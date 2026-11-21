@@ -1684,41 +1684,23 @@ fn FrameTopic(id: String) -> Element {
         |route| Area::of(&route).unwrap_or(Area::Overview)
     ));
     let context = use_context::<TopicContext>();
-    let mut live = use_context::<crate::live_updates::LiveState>();
-    let minimum_cursor = crate::live_updates::use_minimum(
-        Some(id.clone()),
-        &[
-            ideapot_wire::ChangeKind::Topic,
-            ideapot_wire::ChangeKind::AiSession,
-            ideapot_wire::ChangeKind::Share,
-        ],
-    );
-    let mut latch = use_signal(crate::topic_frame::FrameLatch::default);
+    let latch = use_signal(crate::topic_frame::FrameLatch::default);
     let workbench_revision = use_signal(|| 0_u64);
     let assistant = crate::private_facilitator::use_assistant_state();
     let sharing = crate::sharing_preview::use_sharing_state(assistant.session, workbench_revision);
     let expert = crate::expert_records::use_expert_state(assistant.session_revision);
     let suggestions = crate::wording_suggestions::use_suggestion_state(assistant.session);
     let mut session = assistant.session;
-    let mut resource = use_resource(use_reactive!(|id| {
-        let _ = (context.read_again)();
-        let _ = (assistant.session_revision)();
-        let minimum = minimum_cursor();
-        let run = latch.write().start_topic();
-        async move {
-            let result = crate::live_updates::read_reflected(|| {
-                load_topic_ai_reflected(id.clone(), minimum.clone())
-            })
-            .await;
-            if let Ok((_, cursor)) = &result {
-                if minimum.is_some() {
-                    live.applied.set(Some(cursor.clone()));
-                }
-            }
-            latch.write().topic_done(run, result.is_ok());
-            result
-        }
-    }));
+    let mut resource = crate::topic_frame::use_topic_read_from(
+        id.clone(),
+        crate::topic_frame::ReadTriggers {
+            revision: assistant.session_revision,
+            reload: context.read_again,
+            active: None,
+        },
+        latch,
+        load_topic_ai_reflected,
+    );
     let mut loaded_cursor = use_signal(|| None::<String>);
     let mut loaded_topic_id = use_signal(|| None::<String>);
     let mut selected_objection = use_signal(|| None::<Uuid>);
@@ -1883,7 +1865,7 @@ fn FrameTopic(id: String) -> Element {
     // statements: a settled command reads the handoff again, the handoff
     // read's new candidates, failures and explicit reads again reach the
     // state whichever screen is shown, and the app layout's kept requests of
-    // this topic are restored as unknown on a remount.
+    // this topic are restored as unknown when the frame is made again.
     let handoff = crate::handoff_forms::use_handoff_state(id.clone(), handoff_revision);
     crate::handoff_forms::use_handoff_reload(handoff, handoff_read);
     // And the decision screen's, with the agreement read they are compared
@@ -1935,7 +1917,10 @@ fn FrameTopic(id: String) -> Element {
         sharing.open_item(
             ideapot_wire::ShareSelectionWire::Material { material_id },
             crate::sharing_preview::ShareOrigin {
-                focus_return: format!("share-material-{material_id}"),
+                focus_return: format!(
+                    "share-{}",
+                    crate::form::record_anchor("material", &material_id)
+                ),
                 from: Msg::PreviewFromMaterial { title },
             },
         );

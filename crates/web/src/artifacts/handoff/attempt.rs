@@ -11,9 +11,11 @@
 //!
 //! The unresolved requests (never what a read or an answer returned) are
 //! also kept in [`HandoffCommands`], provided by the app layout above the
-//! protected route subtree that every access recheck remounts, so a remount
-//! (an SSE reconnect starts with one) restores them in the new topic frame
-//! instead of losing them; a full page reload does lose them.
+//! topic frame that a move to another topic remounts, so the move restores
+//! them in the new topic frame instead of losing them; a full page reload
+//! does lose them. An access recheck (an SSE reconnect starts with one)
+//! remounts nothing: the frame's reads read again and its kept requests stay
+//! until a refusal clears them.
 
 use crate::i18n::Msg;
 use dioxus::prelude::*;

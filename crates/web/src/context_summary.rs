@@ -61,7 +61,7 @@ pub(crate) fn ContextSummary(
                             for claim_id in &item.claim_ids {
                                 TopicLink {
                                     topic_id: topic.clone(),
-                                    anchor: format!("claim-{claim_id}"),
+                                    anchor: crate::form::record_anchor("claim", claim_id),
                                     current,
                                     "{t.get(Msg::ViewClaim(claim_title(t, &data.claims, *claim_id)))}"
                                 }

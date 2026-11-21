@@ -9,7 +9,7 @@ import {
   openWorkbench, outcomeLabel, pastReview, poseClientQuestion, probe, reasonControl, reconsiderationPanel, recordClientAnswer, recordClientReview, recordResultRelay, register,
   relaySubmit, reloadClientRelay, reloadReflected, replay, resultRelay, resultReview, reviewBinding, reviewBoundary, reviewCause, reviewDateFormat, reviewLine, reviewNotRelayed,
   reviewNotRelayedSince, reviewRelayed, reviewResult, reviewStatus, run, saidBeforeRelay, seedTopicAccounts, setupDecisionTopic, stateDecision, statusLine, topicRevoked,
-  understanding, utcDay, utcMidnight, uuid, workbench,
+  understanding, utcDay, utcMidnight, uuid, workbench, consensusOn, noResponse,
 } from "./support";
 import type { ClientReviewResult } from "./support";
 
@@ -38,8 +38,6 @@ type OfficialView = { latest_client_review?: LatestReview } & Record<string, unk
 
 // Exact S-11, S-02 and server strings (crates/web/src/i18n/en.rs, crates/web/src/official.rs, crates/domain/src/client_relay.rs,
 // crates/application/src/services/client_relay.rs).
-const noResponse = "No client response recorded";
-const consensusOn = "Consensus — all 2 related members agree to wording v1.";
 const saidLater = "The date the client said it cannot be later than today.";
 const quoteControl = "Remove control characters from the client's words.";
 const speakerControl = "Remove control characters and line breaks from who said it.";

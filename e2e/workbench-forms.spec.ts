@@ -5,8 +5,8 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
 import {
-  commit, commitWorkbench, expectExperienceFloor, form, formOutcome, formUnconfirmedEdited, formUnknown, goToArea, loseNextResponse, openDisclosure, openEvidence,
-  register, seedTopic, signIn, workbench,
+  commit, commitWorkbench, evidenceChoice, expectExperienceFloor, form, formOutcome, formUnconfirmedEdited, formUnknown, goToArea, loseNextResponse, openDisclosure, openEvidence,
+  recordAnchor, register, relationAnchor, seedTopic, signIn, workbench,
 } from "./support";
 import type { LostResponse } from "./support";
 
@@ -109,10 +109,10 @@ test("purpose and invariant forms show every problem at once and land on what ch
     await propose.getByLabel("Source", { exact: true }).fill("Pilot charter");
     await propose.getByLabel("Applicability", { exact: true }).fill("Pilot claims");
     const proposed = await commit(page, propose, "Propose invariant");
-    await expect(page.locator(`#invariant-${proposed.target_id}`)).toContainText(proposedStatement);
+    await expect(page.locator(`#${recordAnchor("invariant", proposed.target_id)}`)).toContainText(proposedStatement);
 
     // Revise: the form starts from the current invariant; an emptied statement and no reason are two problems, the focus on the statement.
-    const record = page.locator(`#invariant-${seeded.invariant}`);
+    const record = page.locator(`#${recordAnchor("invariant", seeded.invariant)}`);
     const revise = await form(record, "Revise invariant");
     const submitRevision = revise.getByRole("button", { name: "Revise invariant", exact: true });
     await expect(revise.getByLabel("Statement", { exact: true })).toHaveValue(seeded.invariantStatement);
@@ -122,7 +122,7 @@ test("purpose and invariant forms show every problem at once and land on what ch
     await expectProblems(revise, [["Statement", "Invariant statement is required"], ["Change reason", "A change reason is required"]]);
     await expect(revise.getByLabel("Statement", { exact: true })).toBeFocused();
     expect(posts()).toBe(2);
-    await expectExperienceFloor(disclosure(page, `revise-invariant-${seeded.invariant}`), { present: [submitRevision, record.getByRole("button", { name: "Revise this invariant", exact: true })] });
+    await expectExperienceFloor(disclosure(page, recordAnchor("revise-invariant", seeded.invariant)), { present: [submitRevision, record.getByRole("button", { name: "Revise this invariant", exact: true })] });
     const revisedStatement = `Keep exact source versions ${unique}`;
     await revise.getByLabel("Statement", { exact: true }).fill(revisedStatement);
     await revise.getByLabel("Change reason", { exact: true }).fill("Versions matter");
@@ -148,7 +148,7 @@ test("claim review and relation forms show every problem at once and land on the
     const posts = countWorkbenchPosts(page);
 
     // Review: the confirmation condition exists only for a conditional assumption.
-    const claim = page.locator(`#claim-${seeded.plain}`);
+    const claim = page.locator(`#${recordAnchor("claim", seeded.plain)}`);
     const review = await form(claim, "Review claim");
     const submitReview = review.getByRole("button", { name: "Review claim", exact: true });
     await expect(review.getByLabel("Confirmation condition", { exact: true })).toHaveCount(0);
@@ -165,7 +165,7 @@ test("claim review and relation forms show every problem at once and land on the
     await expect(evidence).toHaveAccessibleDescription(/A verified fact requires readable evidence/);
     await expect(review.getByLabel("Review result", { exact: true })).toBeFocused();
     expect(posts()).toBe(0);
-    await expectExperienceFloor(disclosure(page, `review-claim-${seeded.plain}`), { present: [submitReview, claim.getByRole("button", { name: "Review this claim", exact: true })] });
+    await expectExperienceFloor(disclosure(page, recordAnchor("review-claim", seeded.plain)), { present: [submitReview, claim.getByRole("button", { name: "Review this claim", exact: true })] });
     // Leaving the verified fact clears the evidence problem, and the count follows.
     await review.getByLabel("Verification state", { exact: true }).selectOption({ label: "Uncertainty" });
     await expect(evidence).not.toHaveAttribute("aria-invalid");
@@ -189,18 +189,18 @@ test("claim review and relation forms show every problem at once and land on the
     expect(posts()).toBe(1);
     await expectExperienceFloor(disclosure(page, "relate-claims"), { present: [submitRelation, page.getByRole("button", { name: "Relate two claims", exact: true })] });
     // The same claim on both sides is a problem of the second claim; nothing is sent.
-    await relate.getByLabel("From claim", { exact: true }).selectOption(seeded.cited);
+    await relate.getByLabel("From claim", { exact: true }).selectOption(recordAnchor("claim", seeded.cited));
     await relate.getByLabel("Relation kind", { exact: true }).selectOption({ label: "Depends on" });
-    await relate.getByLabel("To claim", { exact: true }).selectOption(seeded.cited);
+    await relate.getByLabel("To claim", { exact: true }).selectOption(recordAnchor("claim", seeded.cited));
     await submitRelation.click();
     await expect(relate.getByRole("alert")).toHaveText("Not submitted: 1 field needs attention.");
     await expectProblems(relate, [["To claim", "a claim cannot relate to itself"]]);
     await expect(relate.getByLabel("To claim", { exact: true })).toBeFocused();
     expect(posts()).toBe(1);
-    await relate.getByLabel("To claim", { exact: true }).selectOption(seeded.plain);
+    await relate.getByLabel("To claim", { exact: true }).selectOption(recordAnchor("claim", seeded.plain));
     // `commit` checks the focus on the new relation's row.
     await commit(page, relate, "Relate claims");
-    await expect(page.locator(`#relation-depends-on-${seeded.cited}-${seeded.plain}`)).toContainText("Depends on");
+    await expect(page.locator(`#${relationAnchor("Depends on", seeded.cited, seeded.plain)}`)).toContainText("Depends on");
   } finally {
     await context.close();
     rmSync(directory, { recursive: true, force: true });
@@ -216,29 +216,29 @@ test("objection forms raise, maintain and resolve with the same conventions", as
     const page = await context.newPage();
     const seeded = await openFormsTopic(page, directory, unique);
     const posts = countWorkbenchPosts(page);
-    const claim = page.locator(`#claim-${seeded.cited}`);
+    const claim = page.locator(`#${recordAnchor("claim", seeded.cited)}`);
 
     // Raise: a missing reason is one problem; nothing is sent and the focus goes to it.
     const raise = await form(claim, "Raise objection");
     const submitObjection = raise.getByRole("button", { name: "Raise objection", exact: true });
-    await raise.getByLabel("Target cited evidence", { exact: true }).selectOption(`${seeded.material}:1`);
+    await raise.getByLabel("Target cited evidence", { exact: true }).selectOption(evidenceChoice(seeded.material, 1));
     await submitObjection.click();
     await expect(raise.getByRole("alert")).toHaveText("Not submitted: 1 field needs attention.");
     await expectProblems(raise, [["Reason", "An objection reason is required"]]);
     await expect(raise.getByLabel("Reason", { exact: true })).toBeFocused();
     expect(posts()).toBe(0);
-    await expectExperienceFloor(disclosure(page, `raise-objection-${seeded.cited}`), { present: [submitObjection, claim.getByRole("button", { name: "Raise an objection", exact: true })] });
+    await expectExperienceFloor(disclosure(page, recordAnchor("raise-objection", seeded.cited)), { present: [submitObjection, claim.getByRole("button", { name: "Raise an objection", exact: true })] });
     const reason = `The memo predates the pilot ${unique}`;
     await raise.getByLabel("Reason", { exact: true }).fill(reason);
     // `commit` checks `Objection raised.` and the focus on the new objection.
     const raised = await commit(page, raise, "Raise objection");
-    const objection = page.locator(`#objection-${raised.target_id}`);
+    const objection = page.locator(`#${recordAnchor("objection", raised.target_id)}`);
     await expect(objection).toContainText(reason);
     await expect(objection).toContainText("Reviewing");
 
     // Maintain: no rule of its own; the commit lands on the objection.
     const maintain = await form(objection, "Maintain objection");
-    await expectExperienceFloor(disclosure(page, `maintain-objection-${raised.target_id}`), { present: [maintain.getByRole("button", { name: "Maintain objection", exact: true }), objection.getByRole("button", { name: "Maintain this objection", exact: true })] });
+    await expectExperienceFloor(disclosure(page, recordAnchor("maintain-objection", raised.target_id)), { present: [maintain.getByRole("button", { name: "Maintain objection", exact: true }), objection.getByRole("button", { name: "Maintain this objection", exact: true })] });
     await commit(page, maintain, "Maintain objection");
     await expect(objection).toContainText("tracer_owner maintained their position");
 
@@ -260,7 +260,7 @@ test("objection forms raise, maintain and resolve with the same conventions", as
     await expect(acceptance).toHaveAccessibleDescription(/Accepting an objection requires readable evidence/);
     await expect(resolve.getByLabel("Verification state", { exact: true })).toBeFocused();
     expect(posts()).toBe(2);
-    await expectExperienceFloor(disclosure(page, `resolve-objection-${raised.target_id}`), { present: [submitResolution, objection.getByRole("button", { name: "Resolve this objection", exact: true })] });
+    await expectExperienceFloor(disclosure(page, recordAnchor("resolve-objection", raised.target_id)), { present: [submitResolution, objection.getByRole("button", { name: "Resolve this objection", exact: true })] });
     // Accepted with public evidence and an Uncertainty review: the objection corrects the claim's state, which the record shows.
     await resolve.getByLabel("Verification state", { exact: true }).selectOption({ label: "Uncertainty" });
     const accepted = `The memo was checked again ${unique}`;
@@ -271,7 +271,7 @@ test("objection forms raise, maintain and resolve with the same conventions", as
     await expect(objection).toContainText("Accepted · Resolved by tracer_owner");
     await expect(objection).toContainText(`Corrected after objection: Uncertainty → Uncertainty; result ${accepted}`);
     await expect(objection.getByRole("button", { name: "Resolve this objection", exact: true })).toHaveCount(0);
-    await expect(formOutcome(page, `resolve-objection-${raised.target_id}`)).toHaveText("Resolution recorded.");
+    await expect(formOutcome(page, recordAnchor("resolve-objection", raised.target_id))).toHaveText("Resolution recorded.");
   } finally {
     await context.close();
     rmSync(directory, { recursive: true, force: true });
@@ -289,7 +289,7 @@ test("a lost response keeps each form's inputs across an area move and confirmin
     const posts = countWorkbenchPosts(page);
 
     // Revise invariant: the response is lost; the form stays open with its inputs, also after a move to the overview and back.
-    const record = page.locator(`#invariant-${seeded.invariant}`);
+    const record = page.locator(`#${recordAnchor("invariant", seeded.invariant)}`);
     const revise = await form(record, "Revise invariant");
     const revisedStatement = `Keep exact source versions ${unique}`;
     await revise.getByLabel("Statement", { exact: true }).fill(revisedStatement);
@@ -316,9 +316,9 @@ test("a lost response keeps each form's inputs across an area move and confirmin
 
     // Relate: after a lost response, changed input is not sent and is not reported as a problem; put back, the same request is confirmed.
     const relate = await form(page, "Relate claims");
-    await relate.getByLabel("From claim", { exact: true }).selectOption(seeded.cited);
+    await relate.getByLabel("From claim", { exact: true }).selectOption(recordAnchor("claim", seeded.cited));
     await relate.getByLabel("Relation kind", { exact: true }).selectOption({ label: "Depends on" });
-    await relate.getByLabel("To claim", { exact: true }).selectOption(seeded.plain);
+    await relate.getByLabel("To claim", { exact: true }).selectOption(recordAnchor("claim", seeded.plain));
     const lostRelation = await loseNextResponse(page, "submit_workbench");
     await relate.getByRole("button", { name: "Relate claims", exact: true }).click();
     await expect(relate.getByRole("alert")).toHaveText(formUnknown);
@@ -332,11 +332,11 @@ test("a lost response keeps each form's inputs across an area move and confirmin
     await relate.getByLabel("Relation kind", { exact: true }).selectOption({ label: "Depends on" });
     const confirmedRelation = await commitWorkbench(page, relate, "Relate claims");
     expectSameCommand(confirmedRelation, firstRelation);
-    await expect(page.locator(`#relation-depends-on-${seeded.cited}-${seeded.plain}`)).toHaveCount(1);
-    await expect(page.locator(`#relation-disputes-${seeded.cited}-${seeded.plain}`)).toHaveCount(0);
+    await expect(page.locator(`#${relationAnchor("Depends on", seeded.cited, seeded.plain)}`)).toHaveCount(1);
+    await expect(page.locator(`#${relationAnchor("Disputes", seeded.cited, seeded.plain)}`)).toHaveCount(0);
 
     // Raise: the lost objection is confirmed once.
-    const claim = page.locator(`#claim-${seeded.cited}`);
+    const claim = page.locator(`#${recordAnchor("claim", seeded.cited)}`);
     const raise = await form(claim, "Raise objection");
     const reason = `The memo predates the pilot ${unique}`;
     await raise.getByLabel("Reason", { exact: true }).fill(reason);
@@ -349,7 +349,7 @@ test("a lost response keeps each form's inputs across an area move and confirmin
     const confirmedObjection = await commitWorkbench(page, raise, "Raise objection");
     expectSameCommand(confirmedObjection, firstObjection);
     await expect(claim.locator('article[id^="objection-"]').filter({ hasText: reason })).toHaveCount(1);
-    const objection = page.locator(`#objection-${confirmedObjection.result.target_id}`);
+    const objection = page.locator(`#${recordAnchor("objection", confirmedObjection.result.target_id)}`);
 
     // Maintain: the lost position is confirmed once.
     const maintain = await form(objection, "Maintain objection");

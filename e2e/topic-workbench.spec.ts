@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Request } from "@playwright/test";
 import { expectSharingSelection, getPolicy } from "./sharing-policy";
-import { commit, contextHeader, contextSummary, disclosure, form, freshness, goToArea, openDisclosure, openEvidence, openPrivatePanel, openTopic, reloadWorkbench, signIn, summaryOf } from "./support";
+import { commit, contextHeader, contextSummary, disclosure, form, freshness, goToArea, openDisclosure, openEvidence, openPrivatePanel, openTopic, recordAnchor, recordTail, reloadWorkbench, signIn, summaryOf } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const memberPassword = process.env.TRACER_OBSERVER_PASSWORD;
@@ -206,23 +206,23 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     for (const [from, kind, to] of [[fact, "Depends on", conditional], [fact, "Depends on", premise], [uncertainty, "Disputes", fact]]) {
       // A commit closes the form; opened again it starts empty, without the earlier problems.
       relations = await form(owner, "Relate claims");
-      await relations.getByLabel("From claim").selectOption(from);
+      await relations.getByLabel("From claim").selectOption(recordAnchor("claim", from));
       await relations.getByLabel("Relation kind").selectOption({ label: kind });
-      await relations.getByLabel("To claim").selectOption(to);
+      await relations.getByLabel("To claim").selectOption(recordAnchor("claim", to));
       await expect(relations.locator('[aria-invalid="true"]')).toHaveCount(0);
       await commit(owner, relations, "Relate claims");
     }
     // A relation that already exists passes the client's check and is the server's to refuse: its sentence is tied to the To claim.
     relations = await form(owner, "Relate claims");
-    await relations.getByLabel("From claim").selectOption(uncertainty);
+    await relations.getByLabel("From claim").selectOption(recordAnchor("claim", uncertainty));
     await relations.getByLabel("Relation kind").selectOption({ label: "Disputes" });
-    await relations.getByLabel("To claim").selectOption(fact);
+    await relations.getByLabel("To claim").selectOption(recordAnchor("claim", fact));
     await relations.getByRole("button", { name: "Relate claims", exact: true }).click();
     await expect(relations.getByRole("alert")).toHaveText("Not committed: this claim relation already exists. Your inputs are retained.");
     await expect(relations.getByLabel("To claim")).toHaveAttribute("aria-invalid", "true");
     await expect(relations.getByLabel("To claim")).toHaveAccessibleDescription("this claim relation already exists");
     await expect(relations.getByLabel("To claim")).toBeFocused();
-    await expect(relations.getByLabel("From claim")).toHaveValue(uncertainty);
+    await expect(relations.getByLabel("From claim")).toHaveValue(recordAnchor("claim", uncertainty));
     // The refused form stays open with its inputs; the empty and self-directed checks start from nothing chosen.
     for (const name of ["From claim", "Relation kind", "To claim"]) await relations.getByLabel(name).selectOption("");
     // Duplicate/self-directed relations must not be shown as committed.
@@ -230,8 +230,8 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     owner.on("request", countWorkbenchPost);
     await relations.getByRole("button", { name: "Relate claims", exact: true }).click();
     await expect(relations.getByRole("alert")).toBeVisible();
-    await relations.getByLabel("From claim").selectOption(fact);
-    await relations.getByLabel("To claim").selectOption(fact);
+    await relations.getByLabel("From claim").selectOption(recordAnchor("claim", fact));
+    await relations.getByLabel("To claim").selectOption(recordAnchor("claim", fact));
     await relations.getByRole("button", { name: "Relate claims", exact: true }).click();
     await expect(relations.getByRole("alert")).toBeVisible();
     await expect(relations.getByLabel("To claim")).toHaveAttribute("aria-invalid", "true");
@@ -247,7 +247,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await expect(summary).toContainText("Measure peak load");
     await expect(summary).toContainText("if-premise");
     await expect(summary.getByText("1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal", { exact: true })).toBeVisible();
-    await expect(member.locator(`#claim-${conditional}`).getByText("1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal", { exact: true })).toBeVisible();
+    await expect(member.locator(`#${recordAnchor("claim", conditional)}`).getByText("1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal", { exact: true })).toBeVisible();
     await expect(contextHeader(member).getByText(/^Changed by tracer_owner at .* UTC: Clarify the target$/)).toBeVisible();
     const memberInvariantHistory = await openDisclosure(member.getByRole("region", { name: "Invariants", exact: true }), "Change history");
     await expect(memberInvariantHistory.getByRole("listitem")).toHaveCount(2);
@@ -259,7 +259,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
       await expect(member.getByRole("region", { name: "Claims", exact: true })).toContainText(text);
     }
     for (const surface of [await member.content(), await member.locator("body").ariaSnapshot(), await member.title()]) {
-      for (const secret of [secretTitle, secretBody, privateId, uncitedId, `Unreferenced secret ${unique}`, "Uncited private body"]) expect(surface).not.toContain(secret);
+      for (const secret of [secretTitle, secretBody, privateId, recordTail(privateId), uncitedId, recordTail(uncitedId), `Unreferenced secret ${unique}`, "Uncited private body"]) expect(surface).not.toContain(secret);
     }
     const materialRegion = member.getByRole("region", { name: "Materials", exact: true });
     await materialRegion.getByRole("button", { name: "Open material", exact: true }).click();
@@ -298,28 +298,28 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     expect(viewWrites).toBe(0);
 
     // Open the draft before the notification; its captured baseline must stay stale.
-    const staleReviewArticle = member.locator(`#claim-${conditional}`);
+    const staleReviewArticle = member.locator(`#${recordAnchor("claim", conditional)}`);
     const staleReview = await form(staleReviewArticle, "Review claim");
     await expect(staleReview.getByLabel("Shared source v1", { exact: true })).toBeChecked();
     await staleReview.getByLabel("Verification state").selectOption({ label: "Uncertainty" });
     await staleReview.getByLabel("Review result").fill("Stale review draft");
     // Review appends history and retains the previous verification state.
-    const review = await form(owner.locator(`#claim-${conditional}`), "Review claim");
+    const review = await form(owner.locator(`#${recordAnchor("claim", conditional)}`), "Review claim");
     await expect(review.getByLabel(`${secretTitle} v1`, { exact: true })).toBeChecked();
     await expect(review.getByLabel("Shared source v1", { exact: true })).toBeChecked();
     await review.getByLabel("Verification state").selectOption({ label: "Verified fact" });
     await review.getByLabel("Review result").fill("Peak load measured");
     await commit(owner, review, "Review claim");
-    await expect(owner.locator(`#claim-${conditional}`).getByRole("link", { name: `${secretTitle} v1`, exact: true })).toBeVisible();
-    await expect(owner.locator(`#claim-${conditional}`).getByRole("link", { name: "Shared source v1", exact: true })).toBeVisible();
+    await expect(owner.locator(`#${recordAnchor("claim", conditional)}`).getByRole("link", { name: `${secretTitle} v1`, exact: true })).toBeVisible();
+    await expect(owner.locator(`#${recordAnchor("claim", conditional)}`).getByRole("link", { name: "Shared source v1", exact: true })).toBeVisible();
     // Opened again, the review starts from the citations the commit kept.
-    const reviewAgain = await form(owner.locator(`#claim-${conditional}`), "Review claim");
+    const reviewAgain = await form(owner.locator(`#${recordAnchor("claim", conditional)}`), "Review claim");
     await expect(reviewAgain.getByLabel(`${secretTitle} v1`, { exact: true })).toBeChecked();
     await expect(reviewAgain.getByLabel("Shared source v1", { exact: true })).toBeChecked();
-    await owner.locator(`#claim-${conditional}`).getByText("Review history", { exact: true }).click();
-    await expect(owner.locator(`#claim-${conditional}`)).toContainText("Conditional assumption → Verified fact");
-    await expect(owner.locator(`#claim-${conditional}`)).toContainText("Peak load measured");
-    const ifReview = await form(owner.locator(`#claim-${premise}`), "Review claim");
+    await owner.locator(`#${recordAnchor("claim", conditional)}`).getByText("Review history", { exact: true }).click();
+    await expect(owner.locator(`#${recordAnchor("claim", conditional)}`)).toContainText("Conditional assumption → Verified fact");
+    await expect(owner.locator(`#${recordAnchor("claim", conditional)}`)).toContainText("Peak load measured");
+    const ifReview = await form(owner.locator(`#${recordAnchor("claim", premise)}`), "Review claim");
     await ifReview.getByLabel("Verification state").selectOption({ label: "Verified fact" });
     await ifReview.getByLabel("Shared source v1", { exact: true }).check();
     await ifReview.getByLabel("Review result").fill("Cannot adopt hypothetical premise");
@@ -328,7 +328,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await expect(ifReview.getByLabel("Review result")).toHaveValue("Cannot adopt hypothetical premise");
 
     // A claim recorded without a condition can acquire one during review.
-    const uncertainArticle = owner.locator(`#claim-${uncertainty}`);
+    const uncertainArticle = owner.locator(`#${recordAnchor("claim", uncertainty)}`);
     const conditionReview = await form(uncertainArticle, "Review claim");
     await conditionReview.getByLabel("Verification state").selectOption({ label: "Conditional assumption" });
     await conditionReview.getByLabel("Review result").fill("Needs a cost measurement");

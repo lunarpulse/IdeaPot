@@ -818,7 +818,7 @@ fn ChangeRow(
             }
             if let Some(material_id) = change.material_id {
                 p {
-                    InAppLink { class: "link-control".to_owned(), href: anchor_path(&topic, &format!("material-{material_id}"), Area::Impact), exploration: true, "{t.get(Msg::OpenSourceInWorkbench)}" }
+                    InAppLink { class: "link-control".to_owned(), href: anchor_path(&topic, &crate::form::record_anchor("material", &material_id), Area::Impact), exploration: true, "{t.get(Msg::OpenSourceInWorkbench)}" }
                 }
             }
             if let Some(statement) = &change.client_statement {
@@ -964,7 +964,7 @@ fn AffectedClaim(topic_id: Uuid, claim: ImpactClaimWire, hidden: usize) -> Eleme
     let t = use_text();
     let href = anchor_path(
         &topic_id.to_string(),
-        &format!("claim-{}", claim.claim_id),
+        &crate::form::record_anchor("claim", &claim.claim_id),
         Area::Impact,
     );
     rsx! {

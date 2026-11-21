@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
-import { askButton, breadthDepthChecks, checkForm, checkHeading, checkOpener as opener, events, kinds, missingMemberPerspectives, noLeaks, noUnderstanding, openEvidence, openPrivatePanel, openSession, privatePanel, probe, questionInput, ready, readyOverview, recordAnchor, remaining, replay, routes, run, sessionStatus, signIn } from "./support";
+import { askButton, breadthDepthChecks, checkForm, checkHeading, checkOpener as opener, events, kinds, missingMemberPerspectives, noLeaks, noUnderstanding, openEvidence, openPrivatePanel, openSession, privatePanel, probe, questionInput, ready, readyOverview, recordAnchor, registerMaterial, remaining, replay, routes, run, sessionStatus, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -303,9 +303,7 @@ async function setup(browser: Browser) {
 }
 
 function register(directory: string, topic: string, handle: string, title: string, audience: "Topic members" | "Only me") {
-  const path = join(directory, `${randomUUID()}.json`);
-  writeFileSync(path, JSON.stringify({ command_id: randomUUID(), topic_id: topic, action: { RegisterMaterial: { filename: "evidence.md", title, body: `# ${title}\nSECRET BODY ${title}`, audience, original_location: null, source_revision: null, authored_at_micros: null } } }));
-  return JSON.parse(run(["admin", "workbench", "--as", handle, "--command", path]));
+  return registerMaterial(directory, topic, handle, { filename: "evidence.md", title, body: `# ${title}\nSECRET BODY ${title}`, audience });
 }
 
 async function ask(page: Page, question: string): Promise<Session> {

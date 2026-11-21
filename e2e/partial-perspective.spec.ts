@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { commit, contextHeader, form, openEvidence, openPrivatePanel, openSession, partialPerspectiveNotice, partialPerspectiveSymbol, ready, routes, signIn, workbenchRoot } from "./support";
+import { commit, contextHeader, form, openEvidence, openPrivatePanel, openSession, partialPerspectiveNotice, partialPerspectiveSymbol, ready, recordAnchor, recordTail, relationAnchor, routes, signIn, workbenchRoot } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const memberPassword = process.env.TRACER_OBSERVER_PASSWORD;
@@ -83,16 +83,16 @@ test("S-03 identifies omitted perspectives, preserves their detail links, and ex
     await otherPremiseRecord.getByLabel("Verification state").selectOption({ label: "If premise" });
     const otherPremiseId = (await commit(member, otherPremiseRecord, "Record claim")).target_id;
     const otherRelations = await form(member, "Relate claims");
-    await otherRelations.getByLabel("From claim").selectOption(otherUncertaintyId);
+    await otherRelations.getByLabel("From claim").selectOption(recordAnchor("claim", otherUncertaintyId));
     await otherRelations.getByLabel("Relation kind").selectOption({ label: "Disputes" });
-    await otherRelations.getByLabel("To claim").selectOption(otherPremiseId);
+    await otherRelations.getByLabel("To claim").selectOption(recordAnchor("claim", otherPremiseId));
     await commit(member, otherRelations, "Relate claims");
 
     const owner = await ownerContext.newPage();
     await signIn(owner, "tracer_owner", ownerPassword, { defaultTimeout: null });
     await openEvidence(owner, topic);
     await expect(owner.getByRole("heading", { name: title, exact: true })).toBeVisible();
-    await expect(owner.locator(`#claim-${citedCondition}`).getByText("1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal", { exact: true })).toBeVisible();
+    await expect(owner.locator(`#${recordAnchor("claim", citedCondition)}`).getByText("1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal", { exact: true })).toBeVisible();
     const ownerRecord = await form(owner, "Record claim");
     await ownerRecord.getByLabel("Claim body").fill("If demand doubles");
     await ownerRecord.getByLabel("Contribution form").selectOption({ label: "Insight" });
@@ -103,7 +103,9 @@ test("S-03 identifies omitted perspectives, preserves their detail links, and ex
     const completeAnswer = await ask(owner, completeQuestion);
     await expect(partialPerspectiveNotice(completeAnswer)).toHaveCount(0);
     await expect(completeAnswer).not.toContainText("Some perspectives are missing.");
-    const privateValues = [secretTitle, secretBody, privateMaterial, privateQuestion, otherTitle, otherTopic, otherUncertainty, otherUncertaintyId, otherPremise, otherPremiseId];
+    // The page names a record by its pseudonym, so the tails of the records the owner cannot see stay out too (AD-8).
+    const privateRecords = [privateMaterial, otherUncertaintyId, otherPremiseId];
+    const privateValues = [secretTitle, secretBody, privateMaterial, privateQuestion, otherTitle, otherTopic, otherUncertainty, otherUncertaintyId, otherPremise, otherPremiseId, ...privateRecords.map(recordTail)];
     await excludesPrivateContext(owner, privateValues);
 
     // Each body's scalar-value length alone exceeds B, independently of block labels.
@@ -121,9 +123,9 @@ test("S-03 identifies omitted perspectives, preserves their detail links, and ex
     await conditionRecord.getByLabel("Confirmation condition").fill("Measure peak load");
     const condition = (await commit(owner, conditionRecord, "Record claim")).target_id;
     const relations = await form(owner, "Relate claims");
-    await relations.getByLabel("From claim").selectOption(condition);
+    await relations.getByLabel("From claim").selectOption(recordAnchor("claim", condition));
     await relations.getByLabel("Relation kind").selectOption({ label: "Disputes" });
-    await relations.getByLabel("To claim").selectOption(premise);
+    await relations.getByLabel("To claim").selectOption(recordAnchor("claim", premise));
     await commit(owner, relations, "Relate claims");
 
     const longInvariant = `Preserve capacity ${unique} ${"불".repeat(inputBudget + 1)}`;
@@ -136,10 +138,10 @@ test("S-03 identifies omitted perspectives, preserves their detail links, and ex
     const partialQuestion = `Consider the expanded perspectives ${unique}`;
     const partialAnswer = await ask(owner, partialQuestion);
     const anchors = [
-      ["View unresolved dissent 1", `relation-disputes-${condition}-${premise}`],
-      ["View condition 1", `claim-${condition}`],
-      ["View uncertainty 1", `claim-${uncertainty}`],
-      ["View condition 2", `invariant-${invariant}`],
+      ["View unresolved dissent 1", relationAnchor("Disputes", condition, premise)],
+      ["View condition 1", recordAnchor("claim", condition)],
+      ["View uncertainty 1", recordAnchor("claim", uncertainty)],
+      ["View condition 2", recordAnchor("invariant", invariant)],
     ] as const;
     const missingCounts = "1 unresolved dissent, 2 conditions, 1 uncertainty";
     await perspectiveNotice(partialAnswer, anchors, missingCounts);
@@ -176,11 +178,11 @@ test("S-03 identifies omitted perspectives, preserves their detail links, and ex
       await expect(owner.locator(`#${anchor}`)).toBeVisible();
       await expect(owner.locator(`#${anchor}`)).toBeInViewport();
     }
-    await expect(owner.locator(`#invariant-${invariant}`)).toContainText(longInvariant);
+    await expect(owner.locator(`#${recordAnchor("invariant", invariant)}`)).toContainText(longInvariant);
     // Background invalidation must not replay a completed detail-navigation request.
     const main = owner.locator("main");
     await main.evaluate(element => { element.scrollTop = element.scrollHeight; });
-    await expect(owner.locator(`#invariant-${invariant}`)).not.toBeInViewport();
+    await expect(owner.locator(`#${recordAnchor("invariant", invariant)}`)).not.toBeInViewport();
     const commandPath = join(directory, "background-purpose.json");
     writeFileSync(commandPath, JSON.stringify({
       command_id: randomUUID(), topic_id: topic,
@@ -189,9 +191,9 @@ test("S-03 identifies omitted perspectives, preserves their detail links, and ex
     execFileSync(cli, ["admin", "workbench", "--as", "tracer_owner", "--command", commandPath], { env: process.env, stdio: ["ignore", "pipe", "pipe"] });
     await expect(contextHeader(owner)).toContainText("Compare refreshed perspectives");
     await owner.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-    await expect(owner.locator(`#invariant-${invariant}`)).not.toBeInViewport();
+    await expect(owner.locator(`#${recordAnchor("invariant", invariant)}`)).not.toBeInViewport();
     await restoredPartial.getByRole("link", { name: "View condition 2", exact: true }).click();
-    await expect(owner.locator(`#invariant-${invariant}`)).toBeInViewport();
+    await expect(owner.locator(`#${recordAnchor("invariant", invariant)}`)).toBeInViewport();
     await excludesPrivateContext(owner, privateValues);
   } finally {
     await ownerContext.close();
@@ -242,7 +244,7 @@ test("S-03 refreshes a stale workbench before navigating to a newly omitted pers
     await record.getByLabel("Contribution form").selectOption({ label: "Claim" });
     await record.getByLabel("Verification state").selectOption({ label: "Uncertainty" });
     const uncertainty = (await commit(writer, record, "Record claim")).target_id;
-    const anchor = `claim-${uncertainty}`;
+    const anchor = recordAnchor("claim", uncertainty);
     await expect(writer.locator(`#${anchor}`)).toContainText(longUncertainty);
     await expect(owner.locator(`#${anchor}`)).toHaveCount(0);
 

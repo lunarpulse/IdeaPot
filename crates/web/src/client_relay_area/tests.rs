@@ -568,14 +568,16 @@ fn migrated_lines_keep_their_text_order_and_separators() {
 }
 
 #[test]
-fn nothing_the_area_renders_names_an_identifier_beyond_claim_anchors() {
+fn nothing_the_area_renders_names_an_identifier_beyond_the_topics() {
     let html = render_area(rich_read());
-    let claim = Uuid::from_u128(40).to_string();
-    // The one identifier: the interpretation's claim anchor.
-    assert!(html.contains(&format!("#claim-{claim}")), "{html}");
-    let stripped = html
-        .replace(&format!("claim-{claim}"), "claim-anchor")
-        .replace(&topic().to_string(), "topic");
+    let claim = Uuid::from_u128(40);
+    // The interpretation's claim is named by its pseudonym, never by its id.
+    assert!(
+        html.contains(&format!("#{}", crate::form::record_anchor("claim", &claim))),
+        "{html}"
+    );
+    assert!(!html.contains(&claim.to_string()), "{html}");
+    let stripped = html.replace(&topic().to_string(), "topic");
     let area = &stripped[stripped.find("<section id=\"client-relay\"").expect("area")..];
     assert!(!has_uuid(area), "{area}");
 }
@@ -590,9 +592,9 @@ fn links_move_through_the_router_and_name_no_surface_code() {
     );
     assert!(
         link.contains(&format!(
-            "href=\"/topics/{}/evidence#claim-{}\"",
+            "href=\"/topics/{}/evidence#{}\"",
             topic(),
-            Uuid::from_u128(40)
+            crate::form::record_anchor("claim", &Uuid::from_u128(40))
         )),
         "{link}"
     );
@@ -1577,7 +1579,10 @@ fn interpretations_list_each_citing_claim_apart_from_the_clients_words_and_link_
     let html = render_area(read);
     let id = "client-statement-1-interpretation";
     let t = topic();
-    let (ten, eleven) = (Uuid::from_u128(10), Uuid::from_u128(11));
+    let (ten, eleven) = (
+        crate::form::record_anchor("claim", &Uuid::from_u128(10)),
+        crate::form::record_anchor("claim", &Uuid::from_u128(11)),
+    );
     assert_in_order(
         &html,
         &[
@@ -1591,12 +1596,12 @@ fn interpretations_list_each_citing_claim_apart_from_the_clients_words_and_link_
             &format!("<p id=\"{id}-1-label\" class=\"relay-record__kind\">Team interpretation (written by the team, not a client statement)</p>"),
             &format!("<p id=\"{id}-1-text\" class=\"pre-wrap\">Claim 10 reads it as\na monthly need.</p>"),
             &format!("<p id=\"{id}-1-by\">Conditional assumption · Written by owner · claim v2</p>"),
-            &format!("<a id=\"{id}-1-claim\" class=\"link-control\" href=\"/topics/{t}/evidence#claim-{ten}\">Open claim</a></li>"),
+            &format!("<a id=\"{id}-1-claim\" class=\"link-control\" href=\"/topics/{t}/evidence#{ten}\">Open claim</a></li>"),
             &format!("<li id=\"{id}-2\" class=\"relay-record relay-record__interpretation\" data-record-kind=\"team_interpretation\">"),
             &format!("<p id=\"{id}-2-label\" class=\"relay-record__kind\">Team interpretation (written by the team, not a client statement)</p>"),
             &format!("<p id=\"{id}-2-text\" class=\"pre-wrap\">Claim 11 reads it as\na monthly need.</p>"),
             &format!("<p id=\"{id}-2-by\">Uncertainty · Written by a former member · claim v2</p>"),
-            &format!("<a id=\"{id}-2-claim\" class=\"link-control\" href=\"/topics/{t}/evidence#claim-{eleven}\">Open claim</a></li></ul>"),
+            &format!("<a id=\"{id}-2-claim\" class=\"link-control\" href=\"/topics/{t}/evidence#{eleven}\">Open claim</a></li></ul>"),
             // A statement no claim cites says so.
             "<li id=\"client-statement-3\" data-record-kind=\"client_answer\"",
             &no_interpretation(3),
@@ -1612,11 +1617,12 @@ fn interpretations_list_each_citing_claim_apart_from_the_clients_words_and_link_
         2
     );
     assert!(!html.contains("<article"), "{html}");
-    // The only identifiers are the topic's and the citing claims'.
-    let allowed = [topic(), ten, eleven].map(|id| id.to_string());
+    // The only identifier is the topic's: the citing claims are named by
+    // their pseudonyms.
+    let allowed = topic().to_string();
     let mut rest = html.as_str();
     while let Some(at) = rest.find("00000000-") {
-        assert!(allowed.contains(&rest[at..at + 36].to_owned()), "{html}");
+        assert_eq!(&rest[at..at + 36], allowed, "{html}");
         rest = &rest[at + 36..];
     }
     assert_eq!(

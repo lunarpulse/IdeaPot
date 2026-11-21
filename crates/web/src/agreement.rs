@@ -1076,7 +1076,7 @@ fn DecisionPremises(
                             {t.get(Msg::PremiseConditionLine { condition: condition.clone() }).into_owned()}
                         }
                         " "
-                        a { class: "link-control", href: "#claim-{premise.claim_id}", "{t.get(Msg::OpenPremise)}" }
+                        a { class: "link-control", href: format!("#{}", crate::form::record_anchor("claim", &premise.claim_id)), "{t.get(Msg::OpenPremise)}" }
                     }
                 }
             }
@@ -1635,7 +1635,11 @@ mod premise_tests {
         )));
         assert!(html.contains(&format!("Conditional assumption: “{Q}”")));
         assert!(!html.contains(&format!("“{Q}” Condition:")));
-        assert!(html.contains(&format!("href=\"#claim-{}\"", Uuid::from_u128(10))));
+        assert!(html.contains(&format!(
+            "href=\"#{}\"",
+            crate::form::record_anchor("claim", &Uuid::from_u128(10))
+        )));
+        assert!(!html.contains(&Uuid::from_u128(10).to_string()));
         assert_eq!(html.matches("Open premise").count(), 2);
         assert!(html.contains("<p id=\"decision-premise-truncated\">Dependencies more than 8 steps away or beyond 64 claims are not followed for this wording.</p>"));
         assert!(!html.contains("No premises linked."));

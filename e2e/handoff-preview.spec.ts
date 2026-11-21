@@ -5,7 +5,7 @@ import {
   areaRoot, artifactPanel, artifactSummary, artifactsRead, cliLive, conceptMaterialChoice, correctMeaning, countPosts, createConcept, endKey, escape, expectFieldProblems, expectHandoffPreviewReads, form, formOpener, generatePrd,
   handoffForm, handoffPanel, handoffPreview, handoffPreviewPending, handoffRead, kinds, live, loseNextResponse, noLeaks, notSubmitted, officializedWithPremise, onlyIds, openArtifacts, openConcepts, openHandoff, probe,
   readAgainApplied, readyHandoff, recordLink, recordRelation, refusedTopicRead, register, reloadConcepts, reloadHandoff, replay, routes, run, seedTopicAccounts, targetCandidate, topicRevoked,
-  settleHandoffPreview, uuid, workbench,
+  settleHandoffPreview, uuid, workbench, notConfirmed, prepareName as linkName, reachedResult,
 } from "./support";
 
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"] as const;
@@ -46,7 +46,6 @@ type ArtifactsRead = { topic_version: number; official: { wording: string; condi
 type Sent = { payload: { request: PreviewRequest }; response: Response; text: string };
 
 // Exact handoff strings (crates/web/src/{handoff_area,handoff_forms}.rs; the plan's fixed UI wording) and the bundle notices (crates/wire/src/delivery.rs).
-const linkName = "Prepare an external handoff";
 const heading = "External handoff";
 const scopeText = "Choose what an external agent receives for its planning, implementation or review. Only items you select and confirm are included. Being visible to topic members never makes anything shareable outside.";
 const boundaryText = "A handoff grants no permission to write to or execute anything in this product. Copies given outside cannot be recalled.";
@@ -55,7 +54,6 @@ const confirmName = "Allow external sharing of this item and the lineage listed 
 const staleBanner = "The topic changed after this preview. Preview again before relying on it.";
 const nothingIncluded = "Nothing would be included. See the reasons below.";
 const previewFailed = "Not previewed: the preview could not be completed. Preview again.";
-const notConfirmed = "Not included: external sharing was not confirmed for this item.";
 const changedReason = "Not included: it changed after you chose it. Check it and confirm again.";
 const unavailableReason = "Not included: a source was withdrawn or can no longer be read.";
 const needOfficial = "Not included: also select and confirm the official record it is based on.";
@@ -63,7 +61,6 @@ const needConcepts = "Not included: also select and confirm both related concept
 const privateReason = (title: string) => `Not included: ${title} is not shared with every member so it is never shared externally.`;
 const notice = "Read-only context for the stated purpose. It grants no permission to write to or execute anything in IdeaPot, and copies cannot be recalled.";
 const statesNotice = "Each item keeps its recorded state. Conditional assumptions, if premises and uncertainty are not facts; drafts are not official content; team agreement is not client acceptance.";
-const reachedResult = "Meaning corrected. Linked decision context changed.";
 // Fixed key sets; the bundle's keys are in declaration order, which is its JSON order.
 const candidatesKeys = ["items", "read_at_micros", "records", "records_total", "schema_version", "topic_version"];
 const candidateKeys = ["item", "lineage", "note", "title"];

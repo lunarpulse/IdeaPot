@@ -329,7 +329,8 @@ pub(crate) fn StateSelect(
 }
 
 /// The readable-evidence group: every citable material of the topic, each
-/// chosen one at the version it was chosen at. Each check is `{id}-{material}`.
+/// chosen one at the version it was chosen at. Each check is `{id}-{tail}`,
+/// the tail of the material's identifier (never the identifier).
 #[component]
 pub(crate) fn EvidenceGroup(
     id: String,
@@ -360,7 +361,7 @@ pub(crate) fn EvidenceGroup(
                     rsx! {
                         CheckOption {
                             key: "{material_id}",
-                            id: format!("{id}-{material_id}"),
+                            id: format!("{id}-{}", crate::form::record_tail(&material_id)),
                             label: evidence_label(t, chosen, material),
                             checked: chosen.is_some(),
                             onchange: move |event: FormEvent| {
@@ -1307,7 +1308,7 @@ pub(crate) mod tests {
         assert!(!html.contains(">None yet</p>"), "{html}");
         let option = between(
             &html,
-            "<input id=\"record-claim-evidence-00000000-0000-0000-0000-000000000001\"",
+            "<input id=\"record-claim-evidence-000000000001\"",
             ">",
         );
         assert!(option.contains("checked=true"), "{option}");

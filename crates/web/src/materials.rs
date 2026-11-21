@@ -19,7 +19,7 @@ use crate::claim_record::{inaccessible_line, ClaimReference};
 use crate::controls::{
     ActionControl, ActionKind, DetailDisclosure, EmptyState, FeedbackMessage, Tone,
 };
-use crate::form::{use_landing, FormRegion, FormToggle};
+use crate::form::{record_anchor, use_landing, FormRegion, FormToggle};
 use crate::i18n::{use_text, Msg, Text};
 use crate::material_forms::{
     InputKind, RegisterMaterialForm, ReportForm, VersionForm, WithdrawForm,
@@ -381,7 +381,7 @@ pub(crate) fn MaterialsSection(
         section {
             "aria-labelledby": "materials-heading",
             class: "section stack",
-            "data-focus-deferred": deferred().map(|landing| landing.marker()),
+            "data-focus-deferred": deferred().map(|landing| landing.element_id()),
             div { class: "action-row",
                 h2 { id: "materials-heading", class: "type-heading", "{t.get(Msg::MaterialsHeading)}" }
                 FormToggle {
@@ -444,9 +444,10 @@ fn ImportAgain(material_id: Uuid, version: u64) -> Element {
     let Some(import) = try_use_context::<crate::online_material::OnlineMaterial>() else {
         return rsx! {};
     };
+    let anchor = record_anchor("material", &material_id);
     rsx! {
         ActionControl {
-            id: "material-{material_id}-import",
+            id: "{anchor}-import",
             label: t.get(Msg::ImportAgainAction).into_owned(),
             kind: ActionKind::Secondary,
             busy: import.importing(),
@@ -511,6 +512,7 @@ pub(crate) fn SourceRecord(
     let t = use_text();
     let topic_id = data.topic_id;
     let material_id = material.material_id;
+    let anchor = record_anchor("material", &material_id);
     let minimum_cursor = crate::live_updates::use_minimum(
         Some(topic_id.to_string()),
         &[
@@ -526,7 +528,7 @@ pub(crate) fn SourceRecord(
     let current_version = material.version;
     use_effect(use_reactive!(|current_version| {
         let _ = current_version;
-        let minimum = minimum_cursor();
+        let minimum = minimum_cursor().cursor;
         let asked = selected();
         let generation = body_read.write().begin(asked.is_some());
         if let Some(version) = asked {
@@ -613,12 +615,12 @@ pub(crate) fn SourceRecord(
         let machine_extracted = crate::machine_text::EXTRACTED;
         rsx! {
             article {
-                id: "material-{material_id}",
+                id: "{anchor}",
                 class: "source-record",
                 tabindex: "-1",
                 "data-component": "source-record",
-                "aria-labelledby": "material-{material_id}-title",
-                h3 { id: "material-{material_id}-title", class: "type-heading", "{material.title}" }
+                "aria-labelledby": "{anchor}-title",
+                h3 { id: "{anchor}-title", class: "type-heading", "{material.title}" }
                 p { class: "source-record__row",
                     {t.get(Msg::MaterialMeta { contributor: material.contributor.clone(), version: material.version, at: utc(material.registered_at_micros, &t), audience: t.get(audience_msg(&material.audience)).into_owned() }).into_owned()}
                 }
@@ -755,9 +757,9 @@ pub(crate) fn SourceRecord(
                     p { class: "source-record__row", {t.get(Msg::SizeLine { bytes: size }).into_owned()} }
                 }
                 section {
-                    "aria-labelledby": "material-{material_id}-claims-heading",
+                    "aria-labelledby": "{anchor}-claims-heading",
                     class: "source-record__group",
-                    h4 { id: "material-{material_id}-claims-heading", class: "type-label",
+                    h4 { id: "{anchor}-claims-heading", class: "type-label",
                         "{t.get(Msg::LinkedClaimsHeading)}"
                     }
                     if linked.is_empty() {
@@ -777,7 +779,7 @@ pub(crate) fn SourceRecord(
                     }
                 }
                 PermissionPanel {
-                    id: "material-{material_id}-permission",
+                    id: "{anchor}-permission",
                     heading: Msg::PermissionHeading,
                     nested: true,
                     rows: panel_rows,
@@ -785,7 +787,7 @@ pub(crate) fn SourceRecord(
                     if material.can_share {
                         div { class: "action-row",
                             ActionControl {
-                                id: "share-material-{material_id}",
+                                id: "share-{anchor}",
                                 label: t.get(Msg::ShareAction).into_owned(),
                                 kind: ActionKind::Secondary,
                                 onclick: move |_| onshare.call(material_id),
@@ -795,12 +797,12 @@ pub(crate) fn SourceRecord(
                 }
                 div { class: "action-row",
                     ActionControl {
-                        id: "material-{material_id}-open",
+                        id: "{anchor}-open",
                         stays_in_simple: true,
                         label: if open { t.get(Msg::CloseMaterialAction).into_owned() } else { t.get(Msg::OpenMaterialAction).into_owned() },
                         kind: ActionKind::Secondary,
                         expanded: open,
-                        controls: "material-{material_id}-content",
+                        controls: "{anchor}-content",
                         busy: pending,
                         busy_label: if open { t.get(Msg::CloseMaterialAction).into_owned() } else { t.get(Msg::OpenMaterialAction).into_owned() },
                         onclick: move |_| {
@@ -812,18 +814,18 @@ pub(crate) fn SourceRecord(
                         },
                     }
                 }
-                div { id: "material-{material_id}-content", class: "source-record__group", hidden: !open,
+                div { id: "{anchor}-content", class: "source-record__group", hidden: !open,
                     "aria-busy": if content_busy { "true" } else { "false" },
                     if pending {
                         FeedbackMessage {
-                            id: "material-{material_id}-loading",
+                            id: "{anchor}-loading",
                             tone: Tone::Info,
                             text: t.get(Msg::LoadingMaterial).into_owned(),
                         }
                     }
                     if failed {
                         FeedbackMessage {
-                            id: "material-{material_id}-unavailable",
+                            id: "{anchor}-unavailable",
                             tone: Tone::Error,
                             text: t.get(Msg::MaterialUnavailable).into_owned(),
                         }
@@ -852,7 +854,7 @@ pub(crate) fn SourceRecord(
                     }
                 }
                 DetailDisclosure {
-                    id: format!("material-{material_id}-versions"),
+                    id: format!("{anchor}-versions"),
                     summary: t.get(Msg::VersionHistoryHeading).into_owned(),
                     ol { class: "item-list",
                         for record in &material.versions {
@@ -885,7 +887,7 @@ pub(crate) fn SourceRecord(
                                 }
                                 div { class: "action-row",
                                     ActionControl {
-                                        id: "material-{material_id}-version-{record.version}",
+                                        id: "{anchor}-version-{record.version}",
                                         stays_in_simple: true,
                                         label: t.get(Msg::OpenVersionAction { version: record.version }).into_owned(),
                                         kind: ActionKind::Secondary,
@@ -927,7 +929,6 @@ pub(crate) mod tests {
         use_context_provider(|| shown.locale);
         use_context_provider(|| crate::live_updates::LiveState {
             notification: Signal::new(None),
-            #[cfg(feature = "web")]
             epoch: Signal::new(0),
             applied: Signal::new(None),
         });
@@ -977,7 +978,10 @@ pub(crate) mod tests {
     /// The article of material `n`, up to the start of the next one.
     fn record(html: &str, n: u128) -> String {
         let start = html
-            .find(&format!("<article id=\"material-{}\"", Uuid::from_u128(n)))
+            .find(&format!(
+                "<article id=\"{}\"",
+                record_anchor("material", &Uuid::from_u128(n))
+            ))
             .unwrap_or_else(|| panic!("no record {n}: {html}"));
         let rest = &html[start + 1..];
         let end = rest.find("<article ").unwrap_or(rest.len());
@@ -1267,10 +1271,7 @@ pub(crate) mod tests {
         assert!(!cited.contains("Claim 12"), "{cited}");
         // Each is a short claim-record: the body links to the full record on
         // this screen; the state, condition and cited version follow.
-        assert!(
-            cited.contains("#claim-00000000-0000-0000-0000-00000000000a"),
-            "{cited}"
-        );
+        assert!(cited.contains("#claim-00000000000a"), "{cited}");
         assert!(cited.contains("Cited v1 (now v2)"), "{cited}");
         assert!(cited.contains("Cited v2"), "{cited}");
         assert!(cited.contains("Not adopted as true"), "{cited}");
@@ -1477,7 +1478,6 @@ pub(crate) mod tests {
         fn Unknown(material: MaterialWire) -> Element {
             use_context_provider(|| crate::live_updates::LiveState {
                 notification: Signal::new(None),
-                #[cfg(feature = "web")]
                 epoch: Signal::new(0),
                 applied: Signal::new(None),
             });
@@ -1544,7 +1544,7 @@ pub(crate) mod tests {
         );
         // The import button is not a fetch in progress, but it cannot start another.
         let import = &html[html
-            .find("id=\"material-00000000-0000-0000-0000-000000000007-import\"")
+            .find("id=\"material-000000000007-import\"")
             .expect("the button")..];
         let import = &import[..import.find("</button>").expect("end")];
         assert!(import.contains("disabled"), "{import}");
@@ -1556,7 +1556,6 @@ pub(crate) mod tests {
     fn LostImport(materials: Vec<MaterialWire>, retried: usize, result: Option<String>) -> Element {
         use_context_provider(|| crate::live_updates::LiveState {
             notification: Signal::new(None),
-            #[cfg(feature = "web")]
             epoch: Signal::new(0),
             applied: Signal::new(None),
         });
@@ -1760,15 +1759,15 @@ pub(crate) mod tests {
             "class=\"source-record\"",
             "data-component=\"source-record\"",
             "tabindex=\"-1\"",
-            "aria-labelledby=\"material-00000000-0000-0000-0000-000000000001-title\"",
+            "aria-labelledby=\"material-000000000001-title\"",
         ] {
             assert!(tag.contains(attribute), "{attribute}: {tag}");
         }
         assert!(
-            html.contains("<h3 id=\"material-00000000-0000-0000-0000-000000000001-title\""),
+            html.contains("<h3 id=\"material-000000000001-title\""),
             "{html}"
         );
-        let permission = "material-00000000-0000-0000-0000-000000000001-permission-heading";
+        let permission = "material-000000000001-permission-heading";
         assert!(
             html.contains(&format!("<h4 id=\"{permission}\" class=\"type-label\">")),
             "{html}"
@@ -1779,14 +1778,12 @@ pub(crate) mod tests {
         );
         // The body opens by a toggle that names what it controls.
         assert!(
-            html.contains(
-                "aria-controls=\"material-00000000-0000-0000-0000-000000000001-content\""
-            ),
+            html.contains("aria-controls=\"material-000000000001-content\""),
             "{html}"
         );
         assert!(html.contains("aria-expanded=\"false\""), "{html}");
         let content = &html[html
-            .find("id=\"material-00000000-0000-0000-0000-000000000001-content\"")
+            .find("id=\"material-000000000001-content\"")
             .expect("content")..];
         assert!(
             content[..content.find('>').unwrap()].contains("hidden"),

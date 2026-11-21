@@ -8,9 +8,9 @@ import {
   fillClientCorrection, fillLaterStatement, form, formOpener, formRegion, formUnknown, freshCommand, goToArea, impactAt, impactChange, impactReview, interpretations, isOpen, laterResult, live,
   noLeaks, noSuchClientStatement, notSubmitted, nothingToCorrect, notificationKeys, notRecorder, officialize, onlyIds, openClientRelay, opened, openImpactReview, openPreview,
   openTopic, openTopicAttention, openUnderstanding, poseClientQuestion, probe, readyDecision, readyUnderstanding, reasonControl, reconsiderationPanel, recordClientAnswer,
-  recordClientOpinion, recordLaterStatement, registerExecution, relaySubmit, reloadClientRelay, reloadWorkbench, replay, run, loseNextResponse as loseNext, seedTopicAccounts,
+  recordAnchor, recordClientOpinion, recordLaterStatement, registerExecution, relaySubmit, reloadClientRelay, reloadWorkbench, replay, run, loseNextResponse as loseNext, seedTopicAccounts,
   setupDecisionTopic, statementChanged, statementChangedReason, statementChoice, statementCitations, statusLine, submitTo, supersedeCause, supersedeRow, topicLine, topicRevoked,
-  topicVersion, understanding, utcDay, utcMidnight, uuid, workbench, workbenchRead,
+  topicVersion, understanding, utcDay, utcMidnight, uuid, workbench, workbenchRead, laterForm,
 } from "./support";
 import type { ClientCorrectionResult, ClientSupersessionResult } from "./support";
 
@@ -65,7 +65,6 @@ type ExecutionsRead = { executions: { number: number; state: string }[] } & Reco
 // crates/application/src/services/{client_relay,context_reason,impact,attention/items}.rs).
 const conditional = "Conditional assumption";
 const correctForm = "Correct this record";
-const laterForm = "Record what the client said later";
 const quoteBox = "Client's words (verbatim)";
 const speakerBox = "Who said it (client side)";
 const dateBox = "Said on (UTC date)";
@@ -324,13 +323,13 @@ test("the recorder corrects a client answer two interpretations cite: one commit
     await expect(decisionPanel(owner).getByText(cause, { exact: true })).toHaveCount(1);
     await expect(reconsiderationPanel(owner).locator("#decision-reconsideration-causes > li")).toHaveText([opened(t, cause)]);
     await goToArea(owner, "evidence");
-    const pArticle = owner.locator(`#claim-${P}`);
-    await expect(pArticle.locator(`p#claim-${P}-client-statement-changed`)).toHaveText(statementChanged);
-    const pChanges = pArticle.locator(`ul#claim-${P}-client-statement-changes > li > a`);
+    const pArticle = owner.locator(`#${recordAnchor("claim", P)}`);
+    await expect(pArticle.locator(`p#${recordAnchor("claim", P)}-client-statement-changed`)).toHaveText(statementChanged);
+    const pChanges = pArticle.locator(`ul#${recordAnchor("claim", P)}-client-statement-changes > li > a`);
     await expect(pChanges).toHaveText(["Client statement 1 (now wording v2; cited v1)"]);
     await expect(pChanges).toHaveAttribute("href", `/topics/${topic}/client-relay#client-statement-1`);
     await goToArea(observer, "evidence");
-    await expect(observer.locator(`p#claim-${Q}-client-statement-changed`)).toHaveText(statementChanged);
+    await expect(observer.locator(`p#${recordAnchor("claim", Q)}-client-statement-changed`)).toHaveText(statementChanged);
     const [ownerList, observerList, consultantList] = lists;
     const impactLink = { label: "Review the impact", anchor: `impact-change-v${t}`, screen: "impact" };
     for (const [list, own, other] of [[ownerList, P, Q], [observerList, Q, P]] as const) {
@@ -366,7 +365,7 @@ test("the recorder corrects a client answer two interpretations cite: one commit
     const reloaded = workbenchRead<WorkbenchView>(owner, value => value.claims.find(claim => claim.claim_id === P)?.version === 2);
     await reloadWorkbench(owner);
     await reloaded;
-    const kept = await form(owner.locator(`#claim-${P}`), "Review claim");
+    const kept = await form(owner.locator(`#${recordAnchor("claim", P)}`), "Review claim");
     await expect(kept.getByLabel("Review result", { exact: true })).toHaveValue(text.review);
     await expect(kept.getByRole("alert")).toHaveText(formUnknown);
     await expect(statementCitations(kept).getByRole("checkbox", { name: `${choice} · wording v2`, exact: true })).toBeChecked();
@@ -375,9 +374,9 @@ test("the recorder corrects a client answer two interpretations cite: one commit
     expect(confirmed.result).toEqual(receipt);
 
     // Only P's review line goes: Q still needs review on the observer's S-02, and P's attention item and S-11 stale line are gone.
-    await expect(owner.locator(`#claim-${P}`).getByText(`Uncertainty · Claim · Contributor: ${OWNER}`, { exact: true })).toBeVisible();
-    await expect(owner.locator(`p#claim-${P}-client-statement-changed`)).toHaveCount(0);
-    await expect(observer.locator(`p#claim-${Q}-client-statement-changed`)).toHaveText(statementChanged);
+    await expect(owner.locator(`#${recordAnchor("claim", P)}`).getByText(`Uncertainty · Claim · Contributor: ${OWNER}`, { exact: true })).toBeVisible();
+    await expect(owner.locator(`p#${recordAnchor("claim", P)}-client-statement-changed`)).toHaveCount(0);
+    await expect(observer.locator(`p#${recordAnchor("claim", Q)}-client-statement-changed`)).toHaveText(statementChanged);
     const after = await openTopicAttention<AttentionList>(owner, topic);
     await noSurfaceCodes(owner);
     expect(after.items.some(item => item.reason.startsWith(`The topic changed after your understanding check at Topic v${a} (`)), JSON.stringify(after)).toBe(true);

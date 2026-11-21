@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { commit, endpointCommit, expectTopicVersion, form, goToArea, openUnderstanding, readyUnderstandingVersion, shownTopicVersion, signIn, submitForm, understanding } from "./support";
+import { commit, endpointCommit, evidenceChoice, expectTopicVersion, form, goToArea, openUnderstanding, readyUnderstandingVersion, recordAnchor, shownTopicVersion, signIn, submitForm, understanding, workbench } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const owner = "tracer_owner";
@@ -23,12 +23,12 @@ test.describe("S-07 invalidation reasons survive a server-backed reload", () => 
     try {
       const topic = seed(directory);
       const title = "Public versioned evidence";
-      const material = command(directory, topic, { RegisterMaterial: { filename: "memo.md", title, body: "# Public evidence version one", audience: "Topic members", original_location: "https://example.test/evidence", source_revision: null, authored_at_micros: null } });
+      const material = workbench(directory, topic, owner, { RegisterMaterial: { filename: "memo.md", title, body: "# Public evidence version one", audience: "Topic members", original_location: "https://example.test/evidence", source_revision: null, authored_at_micros: null } }).target_id;
       await open(page, topic);
       const before = await align(page);
       await goToArea(page, "evidence");
 
-      const record = page.locator(`#material-${material}`);
+      const record = page.locator(`#${recordAnchor("material", material)}`);
       const revision = await form(record, "Register new version");
       await revision.getByLabel("Markdown file", { exact: true }).setInputFiles({ name: "memo.md", mimeType: "text/markdown", buffer: Buffer.from("# Public evidence version two") });
       await revision.getByLabel("Reason for new version", { exact: true }).fill("Correct the public evidence");
@@ -37,7 +37,7 @@ test.describe("S-07 invalidation reasons survive a server-backed reload", () => 
 
       await assertReloadedReason(page, before, `No longer current: “${title}” changed from v1 to v2 at Topic v${before + 1}. Reason: Correct the public evidence.`);
       await goToArea(page, "evidence");
-      await expect(page.locator(`#material-${material}`)).toContainText("Version 2");
+      await expect(page.locator(`#${recordAnchor("material", material)}`)).toContainText("Version 2");
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -48,16 +48,16 @@ test.describe("S-07 invalidation reasons survive a server-backed reload", () => 
     try {
       const topic = seed(directory);
       const title = "Public review evidence";
-      const material = command(directory, topic, { RegisterMaterial: { filename: "memo.md", title, body: "# Public review evidence", audience: "Topic members", original_location: "https://example.test/evidence", source_revision: null, authored_at_micros: null } });
+      const material = workbench(directory, topic, owner, { RegisterMaterial: { filename: "memo.md", title, body: "# Public review evidence", audience: "Topic members", original_location: "https://example.test/evidence", source_revision: null, authored_at_micros: null } }).target_id;
       const body = "The public record supports the assertion";
-      const claim = command(directory, topic, { RecordClaim: { body, form: "Claim", state: "Uncertainty", evidence: [{ material_id: material, version: 1 }], condition: null, scope: null, review_result: null } });
+      const claim = workbench(directory, topic, owner, { RecordClaim: { body, form: "Claim", state: "Uncertainty", evidence: [{ material_id: material, version: 1 }], condition: null, scope: null, review_result: null } }).target_id;
       await open(page, topic);
       const before = await align(page);
       await goToArea(page, "evidence");
 
-      const record = page.locator(`#claim-${claim}`);
+      const record = page.locator(`#${recordAnchor("claim", claim)}`);
       const raise = await form(record, "Raise objection");
-      await raise.getByRole("combobox", { name: "Target cited evidence", exact: true }).selectOption(`${material}:1`);
+      await raise.getByRole("combobox", { name: "Target cited evidence", exact: true }).selectOption(evidenceChoice(material, 1));
       const reason = "Check the claim against the public evidence";
       await raise.getByLabel("Reason", { exact: true }).fill(reason);
       await commit(page, raise, "Raise objection");
@@ -73,7 +73,7 @@ test.describe("S-07 invalidation reasons survive a server-backed reload", () => 
 
       await assertReloadedReason(page, before, `A claim was corrected after an objection: “${body}” Uncertainty → Verified fact`);
       await goToArea(page, "evidence");
-      await expect(page.locator(`#claim-${claim}`)).toContainText("Corrected after objection: Uncertainty → Verified fact");
+      await expect(page.locator(`#${recordAnchor("claim", claim)}`)).toContainText("Corrected after objection: Uncertainty → Verified fact");
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -83,13 +83,13 @@ test.describe("S-07 invalidation reasons survive a server-backed reload", () => 
     const directory = mkdtempSync(join(tmpdir(), "ideapot-s07-invariant-"));
     try {
       const topic = seed(directory);
-      const invariant = command(directory, topic, { ProposeInvariant: { statement: "Preserve source provenance", source: "Initial charter", applicability: "Every claim" } });
+      const invariant = workbench(directory, topic, owner, { ProposeInvariant: { statement: "Preserve source provenance", source: "Initial charter", applicability: "Every claim" } }).target_id;
       await open(page, topic);
       const before = await align(page);
       await goToArea(page, "evidence");
 
       const statement = "Preserve exact source versions";
-      const record = page.locator(`#invariant-${invariant}`);
+      const record = page.locator(`#${recordAnchor("invariant", invariant)}`);
       const revision = await form(record, "Revise invariant");
       await revision.getByLabel("Statement", { exact: true }).fill(statement);
       await revision.getByLabel("Source", { exact: true }).fill("Reviewed charter");
@@ -100,7 +100,7 @@ test.describe("S-07 invalidation reasons survive a server-backed reload", () => 
 
       await assertReloadedReason(page, before, `Invariant “${statement}” was revised to v2`);
       await goToArea(page, "evidence");
-      await expect(page.locator(`#invariant-${invariant}`).locator(":scope > p").first()).toHaveText(statement);
+      await expect(page.locator(`#${recordAnchor("invariant", invariant)}`).locator(":scope > p").first()).toHaveText(statement);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -122,11 +122,6 @@ function seed(directory: string): string {
   const topic = seeded.topics.find((entry: { key: string }) => entry.key === key)?.topic_id;
   if (!topic) throw new Error("Seed CLI omitted the S-07 reasons topic");
   return topic;
-}
-function command(directory: string, topic_id: string, action: unknown): string {
-  const path = join(directory, `${randomUUID()}.json`);
-  writeFileSync(path, JSON.stringify({ command_id: randomUUID(), topic_id, action }));
-  return JSON.parse(execFileSync(cli!, ["admin", "workbench", "--as", owner, "--command", path], { encoding: "utf8", env: process.env })).target_id;
 }
 async function open(page: Page, topic: string) {
   await signIn(page, owner, password!, { waitHydrated: false });

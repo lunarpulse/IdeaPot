@@ -71,9 +71,13 @@ pub(crate) fn PartialPerspectiveNotice(
             _ => Msg::PartialViewObjection { n },
         };
         let anchor = match &missing.target {
-            PerspectiveTargetWire::Claim { id } => format!("claim-{id}"),
-            PerspectiveTargetWire::Invariant { id } => format!("invariant-{id}"),
-            PerspectiveTargetWire::Objection { id } => format!("objection-{id}"),
+            PerspectiveTargetWire::Claim { id } => crate::form::record_anchor_of("claim", id),
+            PerspectiveTargetWire::Invariant { id } => {
+                crate::form::record_anchor_of("invariant", id)
+            }
+            PerspectiveTargetWire::Objection { id } => {
+                crate::form::record_anchor_of("objection", id)
+            }
             PerspectiveTargetWire::Disputes { from, to } => {
                 crate::workbench::relation_anchor(crate::machine_text::RELATION_DISPUTES, from, to)
             }
@@ -211,6 +215,8 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use crate::form::record_anchor;
+    use crate::workbench::relation_anchor;
 
     fn render_notice(missing: Vec<MissingPerspectiveWire>) -> String {
         fn notice(missing: Vec<MissingPerspectiveWire>) -> Element {
@@ -237,7 +243,11 @@ mod tests {
             target: PerspectiveTargetWire::Objection { id: id.to_string() },
         }]);
         assert!(html.contains("Records not reflected in this answer: 1 objection."));
-        assert!(html.contains(&format!("href=\"#objection-{id}\">View objection 1</a>")));
+        assert!(html.contains(&format!(
+            "href=\"#{}\">View objection 1</a>",
+            record_anchor("objection", &id)
+        )));
+        assert!(!html.contains(&id.to_string()));
         assert!(!html.contains("unresolved"));
     }
 
@@ -271,15 +281,28 @@ mod tests {
         assert!(!html.contains("dissent"));
 
         let condition_1 = html
-            .find(&format!("href=\"#claim-{c1}\">View condition 1</a>"))
+            .find(&format!(
+                "href=\"#{}\">View condition 1</a>",
+                record_anchor("claim", &c1)
+            ))
             .expect("first condition must link to its claim");
         let uncertainty_1 = html
-            .find(&format!("href=\"#claim-{u1}\">View uncertainty 1</a>"))
+            .find(&format!(
+                "href=\"#{}\">View uncertainty 1</a>",
+                record_anchor("claim", &u1)
+            ))
             .expect("uncertainty numbering must start at one");
         let condition_2 = html
-            .find(&format!("href=\"#invariant-{i1}\">View condition 2</a>"))
+            .find(&format!(
+                "href=\"#{}\">View condition 2</a>",
+                record_anchor("invariant", &i1)
+            ))
             .expect("second condition must link to its invariant");
         assert!(condition_1 < uncertainty_1 && uncertainty_1 < condition_2);
+        // No identifier is in the notice.
+        for id in [c1, u1, i1] {
+            assert!(!html.contains(&id.to_string()), "{html}");
+        }
     }
 
     #[test]
@@ -314,15 +337,20 @@ mod tests {
         assert!(html.contains("Records not reflected in this answer: 2 unresolved dissents."));
         let dissent_1 = html
             .find(&format!(
-                "href=\"#relation-disputes-{from}-{to}\">View unresolved dissent 1</a>"
+                "href=\"#{}\">View unresolved dissent 1</a>",
+                relation_anchor("Disputes", from, to)
             ))
             .expect("first dissent must link to its dispute relation");
         let dissent_2 = html
             .find(&format!(
-                "href=\"#relation-disputes-{to}-{from}\">View unresolved dissent 2</a>"
+                "href=\"#{}\">View unresolved dissent 2</a>",
+                relation_anchor("Disputes", to, from)
             ))
             .expect("second dissent must retain same-kind numbering");
         assert!(dissent_1 < dissent_2);
+        for id in [from, to] {
+            assert!(!html.contains(&id.to_string()), "{html}");
+        }
     }
 
     #[component]

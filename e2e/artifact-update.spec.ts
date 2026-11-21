@@ -7,7 +7,7 @@ import {
   freshCommand, generatePrd, kinds, live, loseNextResponse, markBoundary, markButton, markConfirm, markDraft, markedDraft, markFact, noLeaks, notificationKeys, officialize,
   officializedWithPremise, onlyIds, openArtifacts, openOfficialView, openPreview, openRefinement, openWorkbench, partsOf, probe, refusedTopicRead, register, reloadArtifacts, replay,
   reviewedRequest, run, seedTopicAccounts, routes, stateDecision, submitMark, submitRefinement, submitUpdate, topicLine, topicRevoked, updateButton, updateDraft,
-  withoutParagraphs, workbench,
+  withoutParagraphs, workbench, dissentPart, notRelated, unavailable,
 } from "./support";
 import type { DecisionFixture, MarkRequest, PremiseClaims, UpdateRequest } from "./support";
 
@@ -36,13 +36,10 @@ type Receipt = { version: number; cursor: string };
 // Exact S-10 strings (crates/web/src/{artifact_panel,artifact_forms}.rs) and the server's refusals (crates/application/src/services/artifact_generated/revise.rs).
 const officialPart = "Official decision";
 const premisesPart = "Premises and evidence";
-const dissentPart = "Open dissent and unresolved points";
 const unconfirmedPart = "Unconfirmed";
 const sectionHeadings = [officialPart, "Conditions and uncertainty", premisesPart, dissentPart, unconfirmedPart];
-const unavailable = "Source unavailable; draft cannot be displayed.";
 const updateUndetermined = "Affected part: undetermined. The draft cannot be updated until the affected part is known.";
 const markUndetermined = "Affected part: undetermined. This version cannot be marked as an official artifact until the affected part is known.";
-const notRelated = "Only related members can mark an artifact version as official.";
 const alreadyMarked = "This artifact version is already marked as an official artifact.";
 const pendingUndetermined = "Affected part: undetermined. A recorded change reaches this draft but names no part, so it cannot be updated or marked as an official artifact until the affected part is known.";
 const updated = (version: number) => `PRD draft v${version} created by the update.`;

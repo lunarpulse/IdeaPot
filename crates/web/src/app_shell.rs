@@ -5,9 +5,13 @@
 //!   visitor gets an app bar (product name and display language) instead.
 //! * Everything the shell knows about a topic comes from the signed-in
 //!   person's own topic list (see `workspace_nav`) and lives in the
-//!   epoch-keyed `ShellFrame`, so a permission change that bumps the epoch
-//!   unmounts it in the same render as the protected screen. A topic whose
-//!   frame shows its refusal is not named while the list still holds it.
+//!   `ShellFrame`. A permission change (an access recheck, an unreadable
+//!   live frame, a closed connection) bumps the live epoch, and every read
+//!   that follows the live minimum reads again (see `live_updates::Minimum`):
+//!   a coded refusal of one removes the protected screen, its drafts and
+//!   selections in the same render, a transient failure keeps the last read
+//!   and says it is not current. A topic whose frame shows its refusal is
+//!   not named while the list still holds it.
 //! * The signed-in identity is the one the server's authentication layer put
 //!   into the request (`SignedInWire`); the client never supplies it.
 //! * A screen that fails to render is replaced by a catalog error screen inside
@@ -57,18 +61,18 @@ pub(crate) fn AppLayout() -> Element {
     let applied = use_signal(|| None::<String>);
     use_context_provider(|| LiveState {
         notification,
-        #[cfg(feature = "web")]
         epoch,
         applied,
     });
-    // Unresolved handoff requests outlive the epoch-keyed protected subtree.
+    // Unresolved handoff requests outlive the topic frame that made them (a
+    // move to another topic remounts it).
     crate::artifacts::handoff::use_handoff_commands_provider();
     let route = use_route::<Route>();
     let identity = try_use_context::<Option<SignedInWire>>().flatten();
     // The sign-in screen is the signed-out frame even when a session exists.
     let identity = identity.filter(|_| !matches!(route, Route::Login {}));
     rsx! {
-        ShellFrame { key: "{epoch}", route: route.clone(), identity: identity.clone() }
+        ShellFrame { route: route.clone(), identity: identity.clone() }
         if identity.is_some() {
             LiveConnection {}
         }
@@ -80,7 +84,7 @@ pub(crate) fn AppLayout() -> Element {
     }
 }
 
-/// The protected part of the shell. Keyed by the live epoch in `AppLayout`.
+/// The protected part of the shell.
 #[component]
 fn ShellFrame(route: Route, identity: Option<SignedInWire>) -> Element {
     let t = use_text();
@@ -105,10 +109,10 @@ fn ShellFrame(route: Route, identity: Option<SignedInWire>) -> Element {
         )
     });
     // What the topic frame and the context header share; it lives and dies
-    // with this epoch-keyed frame, like everything else about a topic.
+    // with this frame, like everything else about a topic.
     TopicContext::provide();
     // The work mode applies in the signed-in frame only; the registry of what
-    // the simple view would hide dies with this epoch-keyed frame.
+    // the simple view would hide dies with this frame.
     let chosen = crate::work_mode::use_chosen_mode();
     let applies = use_signal(|| identity.is_some());
     if *applies.peek() != identity.is_some() {

@@ -148,7 +148,6 @@ enum AssistantCase {
 fn provide_assistance_contexts() {
     use_context_provider(|| crate::live_updates::LiveState {
         notification: Signal::new(None),
-        #[cfg(feature = "web")]
         epoch: Signal::new(0),
         applied: Signal::new(None),
     });

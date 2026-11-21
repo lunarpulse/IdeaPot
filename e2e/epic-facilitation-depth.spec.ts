@@ -10,7 +10,7 @@ import {
   formOpener, goToArea, incoming, incomingRead,
   kinds, latestCheck, lookupExpertAnswers, nextStep, noLeaks, noUnderstanding, notShared, openReview, openSession, openTopic, perspectiveReason, privateBlock, privatePanel, privatePanelToggle, probe, proposalsOf,
   qaArticle, questionInput, remaining, requestPreview, reusedExpert, reuseCandidates, run, runBreadthDepthCheck, sendExpertRequest, sentAnswerLabel, sentItem, sentList, sessionStatus, shareQaWith,
-  signIn, submitUnderstanding, topicVersion, understand, understanding, workbench, register,
+  recordAnchor, signIn, submitUnderstanding, topicVersion, understand, understanding, workbench, register,
 } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
@@ -359,7 +359,7 @@ test("a breadth and depth check's private questions hold only their owner's alig
     expect(attentionReasons((await bystanderRead).list)).toEqual([dissent]);
     for (const page of [expert, bystander]) {
       await goToArea(page, "evidence");
-      await expect(page.locator(`#material-${fixture.material}`)).toContainText("Version 2", { timeout: 30_000 });
+      await expect(page.locator(`#${recordAnchor("material", fixture.material)}`)).toContainText("Version 2", { timeout: 30_000 });
     }
     const ownerSecrets = [question, ownerQuestion, areaQuestion, recordQuestion, costPoint, ...recordPoints, heldReason, alignedReason, ownerAnswer, secondAnswer, "Your private key questions", "Aligned at Topic", "Alignment held at Topic", "You marked:"];
     for (const page of [expert, bystander]) {

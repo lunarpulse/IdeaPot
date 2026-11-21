@@ -191,13 +191,13 @@ fn transport() -> ServerFnError {
 
 // ── A frame of the handoff ─────────────────────────────────────────────────
 
-/// What the tests drive: the frame's remount (`epoch`, as an access recheck
-/// remounts the protected subtree under the app layout's store), its
+/// What the tests drive: the frame's remount (`moves`, as a move to another
+/// topic remounts the frame under the app layout's store), its
 /// handoff revision and read again, whether the topic is gone for the
 /// member, and what the frame made.
 #[derive(Clone, Copy)]
 struct Probe {
-    epoch: Signal<u64>,
+    moves: Signal<u64>,
     revision: Signal<u64>,
     reload: Signal<u64>,
     active: Signal<bool>,
@@ -222,10 +222,10 @@ fn LayoutHarness() -> Element {
         let mut kept = probe.commands;
         kept.set(Some(commands));
     });
-    let epoch = (probe.epoch)();
+    let moves = (probe.moves)();
     rsx! {
-        for epoch in [epoch] {
-            FrameHarness { key: "{epoch}" }
+        for moves in [moves] {
+            FrameHarness { key: "{moves}" }
         }
     }
 }
@@ -282,7 +282,6 @@ fn FrameHarness() -> Element {
 fn live() -> crate::live_updates::LiveState {
     crate::live_updates::LiveState {
         notification: Signal::new(None),
-        #[cfg(feature = "web")]
         epoch: Signal::new(0),
         applied: Signal::new(None),
     }
@@ -291,7 +290,7 @@ fn live() -> crate::live_updates::LiveState {
 fn frame_dom() -> (VirtualDom, Probe) {
     let mut dom = VirtualDom::new(LayoutHarness);
     let probe = dom.in_scope(ScopeId::ROOT, || Probe {
-        epoch: Signal::new(0),
+        moves: Signal::new(0),
         revision: Signal::new(0),
         reload: Signal::new(0),
         active: Signal::new(true),
@@ -595,11 +594,11 @@ async fn an_unknown_export_stays_in_the_export_area_without_a_preview() {
         assert!(kept.export.pending);
         assert_eq!(kept.export.retained.as_ref(), Some(&first[0]));
     });
-    // An access recheck remounts the frame: the new frame has no preview,
+    // A move to another topic remounts the frame: the new frame has no preview,
     // and the request on its way is unknown now.
     dom.in_runtime(|| {
-        let mut epoch = probe.epoch;
-        epoch += 1;
+        let mut moves = probe.moves;
+        moves += 1;
     });
     let html = settled(&mut dom).await;
     let remounted = state_of(&dom, probe);
@@ -1184,7 +1183,7 @@ fn RefusalFrame() -> Element {
 fn refusal_dom() -> (VirtualDom, Probe) {
     let mut dom = VirtualDom::new(RefusalLayout);
     let probe = dom.in_scope(ScopeId::ROOT, || Probe {
-        epoch: Signal::new(0),
+        moves: Signal::new(0),
         revision: Signal::new(0),
         reload: Signal::new(0),
         active: Signal::new(false),
@@ -1425,7 +1424,7 @@ async fn a_kept_delivery_reopens_its_row_with_the_retained_inputs() {
     let commands = dom
         .in_runtime(|| *probe.commands.peek())
         .expect("the layout's store");
-    // The statement is on its way when an access recheck remounts the frame.
+    // The statement is on its way when a move to another topic remounts the frame.
     dom.in_runtime(|| {
         state.set_delivery_date(1, "2026-11-10".into());
         state.set_delivery_acknowledged(1, true);
@@ -1435,8 +1434,8 @@ async fn a_kept_delivery_reopens_its_row_with_the_retained_inputs() {
     let first = sent(&DELIVERIES);
     assert_eq!(first.len(), 1);
     dom.in_runtime(|| {
-        let mut epoch = probe.epoch;
-        epoch += 1;
+        let mut moves = probe.moves;
+        moves += 1;
     });
     let html = settled(&mut dom).await;
     let remounted = state_of(&dom, probe);

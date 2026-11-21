@@ -5,8 +5,8 @@ import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request, Response } from "@playwright/test";
 import {
   cliLive, commandId, containsJsonString, escape, events, fakeDocument, fakeHits, fakeRemove, form, formUnknown, goToArea, live, noLeaks, notified, onlinePreview,
-  onlineRegister, onlineRegistered, openEvidence, openMembersFixture, openSession, probe, readAgainButton, ready, register, reloadWorkbench, replay, routes, seedMembersTopic,
-  signInMembers,
+  onlineRegister, onlineRegistered, openEvidence, openMembersFixture, openSession, probe, readAgainButton, ready, recordAnchor, register, reloadWorkbench, replay, routes, seedMembersTopic,
+  signInMembers, neverOffered,
 } from "./support";
 import type { FakeDocument, MembersFixture } from "./support";
 
@@ -38,7 +38,6 @@ const changed = "The document changed since your preview. Preview it again.";
 const fetchableNow = "The document can be fetched now. Preview it again before registering.";
 const stored = "What will be stored: the address, the source, the collection time, the version and the text copy below.";
 const storedUnconfirmed = "What will be stored: the address, the source, the collection time and this reason. The material is marked unconfirmed and is never offered as evidence or AI context.";
-const neverOffered = "Never offered as evidence or AI context.";
 const reasons = {
   denied: "The source denied access",
   tooLarge: "The document exceeds the size limit",
@@ -143,7 +142,7 @@ test("a member previews an allowed online document and registers it for themselv
     // The form closed on the receipt, says so beside its opener and moved the focus to the new record.
     await onlineRegistered(owner, receipt);
 
-    const record = owner.locator(`#material-${receipt.material_id}`);
+    const record = owner.locator(`#${recordAnchor("material", receipt.material_id)}`);
     await expect(record.getByRole("heading", { name: title, exact: true })).toBeVisible();
     await expect(record.getByText(new RegExp(`^tracer_owner · Version 1 · ${utc} · Only me$`))).toBeVisible();
     await expect(record.getByText("Channel: Online material", { exact: true })).toBeVisible();
@@ -326,7 +325,7 @@ test("failed fetches show their reason and register only as unconfirmed, never a
     const receipt = JSON.parse(registered.text) as Receipt;
     expect(Object.keys(receipt).sort()).toEqual(receiptKeys);
     expect(await fakeHits(denied.path)).toBe(2);
-    const record = owner.locator(`#material-${receipt.material_id}`);
+    const record = owner.locator(`#${recordAnchor("material", receipt.material_id)}`);
     await expect(record.getByRole("heading", { name: deniedTitle, exact: true })).toBeVisible();
     await expect(record.getByText("Channel: Online material", { exact: true })).toBeVisible();
     const source = record.getByRole("group", { name: "Online source", exact: true });
@@ -436,7 +435,7 @@ test("a lost registration response keeps its recovery through live updates and R
     await expect(previewed.form.getByRole("alert")).toHaveText(formUnknown);
     await expect(retry).toBeEnabled();
     await reloadWorkbench(owner);
-    await expect(owner.locator(`#material-${lostResult.material_id}`).getByRole("heading", { name: title, exact: true })).toBeVisible();
+    await expect(owner.locator(`#${recordAnchor("material", lostResult.material_id)}`).getByRole("heading", { name: title, exact: true })).toBeVisible();
     await expect(previewed.form.getByRole("alert")).toHaveText(formUnknown);
     await expect(retry).toBeEnabled();
 

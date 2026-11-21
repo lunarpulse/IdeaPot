@@ -6,7 +6,7 @@ import {
   expectTopicVersion, expectTopicVersionOf, fillNoChange, form, formOpener, formOutcome, formRegion, formStatus, formUnknown, goToArea, impactChange, impactReview,
   impactSubmit, kinds, noChangeCommit, officialContent, officialize, opened, openHeading, openImpactReview, openOfficialView,
   openPreview, openTopicAttention, probe, readAgainReflected, reconsiderationClosed, reconsiderationPanel, reconsiderationRecord, reloadReflected, reofficializedLine, replay,
-  routes, setupDecisionTopic, stateDecision, statusLine, submitTo, understanding, uuids, workbench,
+  routes, setupDecisionTopic, stateDecision, statusLine, submitTo, understanding, uuids, workbench, consensusOn, reconsiderationReason as attentionReason,
 } from "./support";
 import type { AgreedWording, DecisionFixture, NoChangePayload, NoChangeResult } from "./support";
 
@@ -26,7 +26,6 @@ type Official = DecisionFixture & { material: string; title: string; flow: Agree
 
 // Exact S-08, S-02, S-09 and attention strings (crates/web/src/{reconsideration,reconsideration_records,impact_review,agreement,official,i18n/en}.rs,
 // crates/application/src/services/attention/items.rs).
-const attentionReason = "Official version 1 is under reconsideration after a recorded change.";
 const statementReason = (topic: number) => `The topic changed after your decision statement at Topic v${topic}.`;
 const pastAgreement = (a: number, r: number, t: number) =>
   `This is the past agreement, recorded at Topic v${a}. Reconsideration ${r} opened at Topic v${t} after a recorded change; the official content stays recorded and is not deleted. A new agreement becomes official only when every related member agrees again and it is officialized.`;
@@ -44,7 +43,6 @@ const openLine = (r: number, n: number, t: number) => `Reconsideration ${r} of o
 const noChangeLine = (r: number, n: number, c: number) => `Reconsideration ${r} of official version ${n} — closed at Topic v${c}: no change needed`;
 const added = (x: number, text: string) => `Added while open — Topic v${x}: ${text}`;
 const revisedCause = (title: string, from: number, x: number, why: string) => `No longer current: “${title}” changed from v${from} to v${from + 1} at Topic v${x}. Reason: ${why}.`;
-const consensusOn = "Consensus — all 2 related members agree to wording v1.";
 const requestKeys = ["command_id", "reason", "reconsideration", "topic_id", "topic_version"];
 const resultKeys = ["closed", "cursor", "reconsideration"];
 

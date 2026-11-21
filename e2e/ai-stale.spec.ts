@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
-import { disclosureSummary, form, openEvidence, openSession, privatePanel, ready, settledTopicText, sharingPreview, signIn } from "./support";
+import { disclosureSummary, form, openEvidence, openSession, privatePanel, ready, recordAnchor, recordTail, registerMaterial, settledTopicText, sharingPreview, signIn, workbench } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -44,13 +44,13 @@ for (const change of ["revision", "withdrawal", "access loss"] as const) {
       await expect(answer(page, "Review the cited evidence")).not.toContainText(reason);
       await expect(summary(page, 1)).not.toContainText(reason);
 
-      const record = page.locator(`#material-${material}`);
+      const record = page.locator(`#${recordAnchor("material", material)}`);
       let label: string;
       if (change === "revision") {
         await revise(record);
         label = reason;
-        await expect(page.locator(`#claim-${claim}`)).toContainText("Public evidence v1 (now v2)");
-        await expect(page.locator(`#claim-${claim}`)).toContainText("Not current: cited evidence changed after this claim was recorded. Review needed.");
+        await expect(page.locator(`#${recordAnchor("claim", claim)}`)).toContainText("Public evidence v1 (now v2)");
+        await expect(page.locator(`#${recordAnchor("claim", claim)}`)).toContainText("Not current: cited evidence changed after this claim was recorded. Review needed.");
       } else {
         const name = change === "withdrawal" ? "Withdraw material" : "Report original location unavailable";
         const target = await form(record, name);
@@ -98,8 +98,8 @@ for (const change of ["revision", "withdrawal", "access loss"] as const) {
       await expect(summary(page, 2)).not.toContainText(label);
       await expect(summary(page, 2)).toContainText(marker);
       if (change === "revision") {
-        await expect(page.locator(`#claim-${claim}`)).toContainText("Public evidence v1 (now v2)");
-        await expect(page.locator(`#claim-${claim}`)).toContainText("Not current: cited evidence changed after this claim was recorded. Review needed.");
+        await expect(page.locator(`#${recordAnchor("claim", claim)}`)).toContainText("Public evidence v1 (now v2)");
+        await expect(page.locator(`#${recordAnchor("claim", claim)}`)).toContainText("Not current: cited evidence changed after this claim was recorded. Review needed.");
       }
       await open(page, other);
       expect(await stableText(page)).toBe(otherBefore);
@@ -143,8 +143,8 @@ test("Only-me revision changes registrant derivatives but not recipient shared-s
     const beforeDom = await received.innerHTML();
     const beforeAria = await received.ariaSnapshot();
     const beforeBytes = await dto(member, request);
-    await revise(owner.locator(`#material-${material}`));
-    await expect(owner.locator(`#claim-${claim}`)).toContainText("your Only-me material");
+    await revise(owner.locator(`#${recordAnchor("material", material)}`));
+    await expect(owner.locator(`#${recordAnchor("claim", claim)}`)).toContainText("your Only-me material");
     await expect(answer(owner, "Review the privately cited claim")).toContainText(reason);
     await expect(summary(owner, 1)).toContainText(reason);
     await expect(owner.getByRole("checkbox", { name: "Select summary 1 for sharing", exact: true })).toBeDisabled();
@@ -156,7 +156,7 @@ test("Only-me revision changes registrant derivatives but not recipient shared-s
     expect(await received.ariaSnapshot()).toBe(beforeAria);
     expect(await dto(member, request)).toBe(beforeBytes);
     for (const surface of [await member.content(), await member.locator("body").ariaSnapshot()]) {
-      for (const secret of [material, "Private evidence", "Private revision reason", reason, "your Only-me material"]) expect(surface).not.toContain(secret);
+      for (const secret of [material, recordTail(material), "Private evidence", "Private revision reason", reason, "your Only-me material"]) expect(surface).not.toContain(secret);
     }
   } finally {
     await Promise.all(contexts.map(context => context.close()));
@@ -175,16 +175,11 @@ function seed(directory: string): { topic: string; other: string } {
   const id = (key: string) => seeded.topics.find((entry: { key: string }) => entry.key === `${key}-${unique}`).topic_id;
   return { topic: id("a"), other: id("b") };
 }
-function workbench(directory: string, topic_id: string, action: unknown): string {
-  const path = join(directory, `${randomUUID()}.json`);
-  writeFileSync(path, JSON.stringify({ command_id: randomUUID(), topic_id, action }));
-  return JSON.parse(execFileSync(cli!, ["admin", "workbench", "--as", handles[0], "--command", path], { encoding: "utf8", env: process.env })).target_id;
-}
 function register(directory: string, topic: string, title: string, audience: string) {
-  return workbench(directory, topic, { RegisterMaterial: { filename: "memo.md", title, body: "# Original evidence", audience, original_location: "https://example.test/evidence", source_revision: null, authored_at_micros: null } });
+  return registerMaterial(directory, topic, handles[0], { filename: "memo.md", title, body: "# Original evidence", audience, original_location: "https://example.test/evidence" }).target_id;
 }
 function cite(directory: string, topic: string, material_id: string) {
-  return workbench(directory, topic, { RecordClaim: { body: "A short uncertain claim supported by the cited source", form: "Claim", state: "Uncertainty", evidence: [{ material_id, version: 1 }], condition: null, scope: null, review_result: null } });
+  return workbench(directory, topic, handles[0], { RecordClaim: { body: "A short uncertain claim supported by the cited source", form: "Claim", state: "Uncertainty", evidence: [{ material_id, version: 1 }], condition: null, scope: null, review_result: null } }).target_id;
 }
 async function open(page: Page, topic: string) {
   await openEvidence(page, topic);

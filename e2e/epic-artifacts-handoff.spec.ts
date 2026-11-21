@@ -11,9 +11,10 @@ import {
   handoffExport, handoffPanel, handoffPreview, handoffRead, handoffRecord, handoffRecordPart, handoffRecords, impactChange, kinds, live, markBoundary, markFact, noLeaks,
   notified, officialContent, officializedWithPremise, officializeFrom, officialReview, onlyIds, openArtifacts, openChange, openClientRelay, openConcepts, openDraft, openHandoff,
   openEvidence, openHeading, openImpactReview, openOfficialView, openResultPreview, openSession, openTopicAttention, openWorkbench, partsOf, pendingAction, pendingImpact, pendingReason,
-  prepareButton, previewedHandoff, probe, qaArticle, reconsiderationPanel, recordClientReview, recordLink, recordRelation, recordResultRelay, register, relationsNote, relationsNoteLine, relationsPanel,
+  prepareButton, previewedHandoff, probe, qaArticle, reconsiderationPanel, recordAnchor, recordClientReview, recordLink, recordRelation, recordResultRelay, register, relationsNote, relationsNoteLine, relationsPanel,
   reloadArtifacts, reloadConcepts, replay, reviewLine, reviewStatus, run, seedPremiseClaims, seedTopicAccounts, selectBox, setupDecisionTopic, shownTopicVersion, stateDecision, stateDelivery,
   targetCandidate, topicLine, topicVersion, understanding, utcDay, uuid, withoutConceptsReadTime, withoutParagraphs, workbench, workspaceNav,
+  dissentPart, notConfirmed, prepareName as linkName, reachedResult,
 } from "./support";
 import type { AttentionLink, PremiseClaims, ProbeEvent } from "./support";
 
@@ -65,15 +66,11 @@ type AttentionList = { items: AttentionItem[] };
 // Exact strings (crates/web/src/{artifact_panel,artifact_forms,handoff_area}.rs and crates/wire/src/delivery.rs; the other epic-7 specs assert the same sentences).
 const premisesPart = "Premises and evidence";
 const conditionsPart = "Conditions and uncertainty";
-const dissentPart = "Open dissent and unresolved points";
 const unconfirmedPart = "Unconfirmed";
 const draftLabel = "Draft — not official content";
 const invariantRevised = "Invariant 1 was revised: version 1 → 2.";
-const reachedResult = "Meaning corrected. Linked decision context changed.";
-const linkName = "Prepare an external handoff";
 const statesNotice = "Each item keeps its recorded state. Conditional assumptions, if premises and uncertainty are not facts; drafts are not official content; team agreement is not client acceptance.";
 const redeliveryNotice = (n: number) => `Re-delivery of Export ${n} to the same external target. Choose and confirm every item again; nothing carries over from the earlier confirmation.`;
-const notConfirmed = "Not included: external sharing was not confirmed for this item.";
 const needOfficial = "Not included: also select and confirm the official record it is based on.";
 const needConcepts = "Not included: also select and confirm both related concepts.";
 const notAllIncluded = "Not exported: some chosen items can no longer be included. Preview again to see why.";
@@ -238,7 +235,7 @@ test("the official content becomes selected drafts, a client acceptance apart fr
       const drafts = [ow, cw].map(page => artifactsRead<ArtifactsRead>(page, impacted));
       const attention = [owner, observer].map(page => attentionRead<AttentionList>(page, topic, list => draftItems(list).length === 2));
       await goToArea(observer, "evidence");
-      const revise = await form(observer.locator(`#invariant-${proposed}`), "Revise invariant");
+      const revise = await form(observer.locator(`#${recordAnchor("invariant", proposed)}`), "Revise invariant");
       await revise.getByLabel("Statement", { exact: true }).fill(`Keep a tested rollback path ${tag}`);
       await revise.getByLabel("Source", { exact: true }).fill(`Safety review v2 ${tag}`);
       await revise.getByLabel("Change reason", { exact: true }).fill(`Tests were added ${tag}`);
@@ -864,14 +861,14 @@ test("an Only-me source and a private AI session reach no other member through d
     let secrets: string[] = [];
     await test.step("1: the observer holds an Only-me material and a private AI exchange the other members cannot see", async () => {
       await goToArea(observer, "evidence");
-      await expect(observer.locator(`#material-${privateId}`)).toContainText(privateTitle);
+      await expect(observer.locator(`#${recordAnchor("material", privateId)}`)).toContainText(privateTitle);
       // Positive fence for the body too: its owner opens the material and reads it on their own S-02.
-      await observer.locator(`#material-${privateId}`).getByRole("button", { name: "Open material", exact: true }).click();
-      await expect(observer.locator(`#material-${privateId}`)).toContainText(privateBody);
+      await observer.locator(`#${recordAnchor("material", privateId)}`).getByRole("button", { name: "Open material", exact: true }).click();
+      await expect(observer.locator(`#${recordAnchor("material", privateId)}`)).toContainText(privateBody);
       // The owner's evidence and claims area lists the shared brief (positive control) and not the observer's Only-me notes.
       await goToArea(owner, "evidence");
-      await expect(owner.locator(`#material-${briefId}`)).toBeVisible();
-      await expect(owner.locator(`#material-${privateId}`)).toHaveCount(0);
+      await expect(owner.locator(`#${recordAnchor("material", briefId)}`)).toBeVisible();
+      await expect(owner.locator(`#${recordAnchor("material", privateId)}`)).toHaveCount(0);
       await openSession(observer);
       const { session } = await ask<Session>(observer, privateQuestion);
       await expect(qaArticle(observer, privateQuestion)).toBeVisible();
@@ -1010,7 +1007,7 @@ test("an Only-me source and a private AI session reach no other member through d
       expect(again.value.exportable).toBe(true);
       await probe(ow);
       await openEvidence(owner, topic);
-      const record = owner.locator(`#material-${briefId}`);
+      const record = owner.locator(`#${recordAnchor("material", briefId)}`);
       const withdraw = await form(record, "Withdraw material");
       await withdraw.getByLabel("Reason", { exact: true }).fill(`The pilot brief was withdrawn ${tag}`);
       await withdraw.getByRole("button", { name: "Withdraw material", exact: true }).click();
@@ -1096,8 +1093,8 @@ test("an Only-me source and a private AI session reach no other member through d
       for (const read of others) onlyIds(JSON.stringify(read), unique, [topic]);
       await onEveryArea(owner, () => noLeaks(owner, [privateTitle, privateBody, privateQuestion, secrets[4]]));
       await noLeaks(ow, secrets);
-      await expect(observer.locator(`#material-${privateId}`)).toContainText(privateTitle);
-      await expect(observer.locator(`#material-${privateId}`)).toContainText(privateBody);
+      await expect(observer.locator(`#${recordAnchor("material", privateId)}`)).toContainText(privateTitle);
+      await expect(observer.locator(`#${recordAnchor("material", privateId)}`)).toContainText(privateBody);
       await noUuidIn(ow, [topic, unique]);
     });
   } finally {

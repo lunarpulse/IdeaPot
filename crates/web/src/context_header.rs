@@ -52,7 +52,7 @@ pub(crate) struct HeaderFacts {
 }
 
 /// What the shell shares with the topic frame and the header (inside the
-/// epoch-keyed shell, so a permission change removes it with the screen).
+/// shell frame, so it lives and dies with it).
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct TopicContext {
     /// Set by the frame while it shows an accessible topic; `None` otherwise.

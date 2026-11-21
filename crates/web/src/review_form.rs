@@ -22,7 +22,8 @@ use crate::claim_form::{
 };
 use crate::controls::InputControl;
 use crate::form::{
-    use_form, workbench_request, FormDisclosure, FormShell, FormSpec, FormStatus, Issue, Issues,
+    record_anchor, use_form, workbench_request, FormDisclosure, FormShell, FormSpec, FormStatus,
+    Issue, Issues,
 };
 use crate::i18n::{use_text, Msg};
 use crate::topic_frame::TopicFrameState;
@@ -407,7 +408,7 @@ pub(crate) fn ReviewClaimForm(
     reload_generation: u64,
 ) -> Element {
     let frame = use_context::<TopicFrameState>();
-    let base = format!("review-claim-{claim_id}");
+    let base = record_anchor("review-claim", &claim_id);
     let form = use_form(
         frame.workbench_forms.review,
         claim_id,

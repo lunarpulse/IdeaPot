@@ -8,7 +8,8 @@ import {
   agreeOnWording, areaRoot, areaStatus, attention, attentionItems, commit, contextHeader, contextSummary, decisionPanel, expectExperienceFloor,
   expectPrimaryAction, form, formOpener, freshness, goToArea, isOpen, itemByKey, nextStep, noLeaks, officialContent, openDecision, openEvidence, openOfficialView, openTopic, openTopicAttention,
   openUnderstanding, primaryActionOf, readAgainButton, ready, relaySummary, reliedEvidence, reloadWorkbench, reportDefaultViewBudget, routes, seedPremiseClaims, seedTopic, setupDecisionTopic,
-  openPrivatePanel, privatePanelToggle, questionInput, sharingPreview, signIn, summaryOf, topicFrameParts, topicLine, understanding, workbench, workbenchRoot, workspaceNav,
+  openPrivatePanel, privatePanelToggle, questionInput, sharingPreview, signIn, summaryOf, topicFrameParts, topicLine, understanding, workbench, workbenchRoot, workspaceNav, limit,
+  notCurrent, recordAnchor,
 } from "./support";
 import type { PremiseClaims } from "./support";
 
@@ -16,10 +17,8 @@ const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const memberPassword = process.env.TRACER_OBSERVER_PASSWORD;
 if (!process.env.IDEAPOT_CLI || !ownerPassword || !memberPassword) throw new Error("Set IDEAPOT_CLI, TRACER_OWNER_PASSWORD and TRACER_OBSERVER_PASSWORD");
 
-// Exact catalog and server sentences (crates/web/src/i18n/en.rs, crates/application/src/services/workbench.rs `summarize`).
-const limit = "1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal";
+// Exact catalog sentence (crates/web/src/i18n/en.rs).
 const upToDate = "Up to date";
-const notCurrent = "Not current: updates could not be loaded. Your current view has been kept.";
 
 /** Records a claim of `topic` as `tracer_owner` through the trusted CLI and returns its id. */
 function recordClaim(directory: string, topic: string, body: string, state: string, condition: string | null = null, evidence: { material_id: string; version: number }[] = []): string {
@@ -101,7 +100,7 @@ test("the overview leads with the next step and the current context", async ({ b
     await expect(viewHeader.getByRole("button", { name: "Official view", exact: true })).toHaveAttribute("aria-pressed", "true");
     await expect(nextLink).toBeVisible();
     await nextLink.click();
-    await expect(page).toHaveURL(/\/evidence#claim-/);
+    await expect(page).toHaveURL(/\/evidence#claim-[0-9a-f]{12}$/);
     const claimId = new URL(page.url()).hash.slice(1);
     await expect(page.locator(`[id="${claimId}"]`)).toBeVisible();
     await expect(viewHeader.getByRole("button", { name: "Exploration view", exact: true })).toHaveAttribute("aria-pressed", "true");
@@ -146,8 +145,8 @@ test("summaries keep disagreements, conditions, uncertainty and access limits wi
 
     const member = await memberContext.newPage();
     await signIn(member, "tracer_observer", memberPassword);
-    const toEvidence = (claim: string) => `${routes.evidence(topic)}#claim-${claim}`;
-    const inPlace = (claim: string) => `#claim-${claim}`;
+    const toEvidence = (claim: string) => `${routes.evidence(topic)}#${recordAnchor("claim", claim)}`;
+    const inPlace = (claim: string) => `#${recordAnchor("claim", claim)}`;
     const areas: [string, (page: Page, topic: string) => Promise<void>, (claim: string) => string][] = [
       ["Overview", openTopic, toEvidence],
       ["Evidence and claims", openEvidence, inPlace],
@@ -187,10 +186,10 @@ test("summaries keep disagreements, conditions, uncertainty and access limits wi
     await contextSummary(member).getByRole("link", { name: `View claim: ${text.assumption}`, exact: true }).first().click();
     await expect(member).toHaveURL(new URL(toEvidence(ids.assumption), member.url()).toString());
     await ready(member);
-    const record = member.locator(`#claim-${ids.assumption}`);
+    const record = member.locator(`#${recordAnchor("claim", ids.assumption)}`);
     await expect(record).toBeInViewport();
     // With the review history closed, the state, condition, valid scope and access limit stay visible.
-    expect(await isOpen(member.locator(`#claim-history-${ids.assumption}`))).toBe(false);
+    expect(await isOpen(member.locator(`#${recordAnchor("claim-history", ids.assumption)}`))).toBe(false);
     for (const line of ["Conditional assumption · Claim · Contributor: tracer_owner", `Condition: ${text.assumptionCondition}`, "Valid scope: Unknown", limit]) {
       // The record's own rows; the folded review history repeats the condition line, so it is not searched.
       await expect(record.locator(":scope > p").getByText(line, { exact: true })).toBeVisible();
@@ -202,8 +201,8 @@ test("summaries keep disagreements, conditions, uncertainty and access limits wi
     await signIn(owner, "tracer_owner", ownerPassword);
     await openEvidence(owner, topic);
     // The record's own citation link; the owner's evidence form inside the record names the same material in a label and an option.
-    await expect(owner.locator(`#claim-${ids.assumption}`).locator("a.claim-record__row").filter({ hasText: `${secretTitle} v1` })).toBeVisible();
-    await expect(owner.locator(`#claim-${ids.assumption}`).getByText(limit, { exact: true })).toHaveCount(0);
+    await expect(owner.locator(`#${recordAnchor("claim", ids.assumption)}`).locator("a.claim-record__row").filter({ hasText: `${secretTitle} v1` })).toBeVisible();
+    await expect(owner.locator(`#${recordAnchor("claim", ids.assumption)}`).getByText(limit, { exact: true })).toHaveCount(0);
   } finally {
     await memberContext.close();
     await ownerContext.close();
@@ -251,7 +250,7 @@ test("a claim is recorded from the form next to the claim list", async ({ browse
     await reopened.getByLabel("Contribution form").selectOption({ label: "Claim" });
     await reopened.getByLabel("Verification state").selectOption({ label: "Uncertainty" });
     const claim = (await commit(page, reopened, "Record claim")).target_id;
-    await expect(page.locator(`#claim-${claim}`).getByRole("heading", { name: body, exact: true })).toBeVisible();
+    await expect(page.locator(`#${recordAnchor("claim", claim)}`).getByRole("heading", { name: body, exact: true })).toBeVisible();
 
     // The commit already closed the form (`commit` checks that and the new claim's focus).
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
@@ -297,7 +296,7 @@ test("the header keeps the content view and freshness across areas", async ({ br
     await openPrivatePanel(page);
     await questionInput(page).fill(draft);
     await expect(preview).toHaveCount(0);
-    await page.locator(`#share-material-${material}`).click();
+    await page.locator(`#${recordAnchor("share-material", material)}`).click();
     await frameStateIntact();
     for (const area of ["overview", "understanding", "decision", "evidence"] as const) {
       await goToArea(page, area);
@@ -372,7 +371,7 @@ test("understanding and decision show the evidence they rely on without leaving"
     await add.getByLabel("Key question", { exact: true }).fill(draft);
     await summaryOf(reliedEvidence(owner)).click();
     await expect.poll(() => isOpen(reliedEvidence(owner))).toBe(true);
-    await expect(reliedEvidence(owner).locator(`#claim-${claims!.p}`)).toBeVisible();
+    await expect(reliedEvidence(owner).locator(`#${recordAnchor("claim", claims!.p)}`)).toBeVisible();
     await summaryOf(reliedEvidence(owner)).click();
     await expect.poll(() => isOpen(reliedEvidence(owner))).toBe(false);
     await expect(add.getByLabel("Key question", { exact: true })).toHaveValue(draft);
@@ -389,11 +388,11 @@ test("understanding and decision show the evidence they rely on without leaving"
     await reportDefaultViewBudget(owner, testInfo, "topic-decision", primaryActionOf(owner, "topic-decision"));
     await decisionPanel(owner).getByRole("link", { name: "Open premise", exact: true }).click();
     await expect.poll(() => isOpen(reliedEvidence(owner))).toBe(true);
-    const premise = reliedEvidence(owner).locator(`#claim-${claims!.p}`);
+    const premise = reliedEvidence(owner).locator(`#${recordAnchor("claim", claims!.p)}`);
     await expect(premise).toBeVisible();
     await expect(premise).toBeInViewport();
     expect(new URL(owner.url()).pathname).toBe(routes.decision(topic));
-    expect(new URL(owner.url()).hash).toBe(`#claim-${claims!.p}`);
+    expect(new URL(owner.url()).hash).toBe(`#${recordAnchor("claim", claims!.p)}`);
 
     // The three area addresses refuse exactly as the overview does: someone else's topic, a random id, a malformed id.
     const privateTitle = `Observer-only topic ${unique}`;

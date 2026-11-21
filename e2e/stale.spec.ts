@@ -7,7 +7,7 @@ import { expect as baseExpect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import {
   commit, decisionPanel as panel, expectActionAllowed, expectTopicVersion, form, goToArea, hydrated, keyQuestions, latestCheck, materialBody, openEvidence,
-  openUnderstanding, readAgainButton, readyWorkbenchCursor, shownTopicVersion, signIn, submitForm, topicCommit, understanding, workbenchRoot,
+  openUnderstanding, readAgainButton, readyWorkbenchCursor, recordAnchor, shownTopicVersion, signIn, submitForm, topicCommit, understanding, workbench, workbenchRoot,
 } from "./support";
 import type { TopicArea } from "./support";
 
@@ -36,7 +36,7 @@ test("open material bodies track returned versions, retain historical pins and r
     writeFileSync(path, JSON.stringify(fixture));
     const seeded = JSON.parse(execFileSync(cli!, ["seed", "--fixture", path, "--json"], { encoding: "utf8", env: process.env }));
     const topic = seeded.topics[0].topic_id;
-    const material = workbench(directory, topic, { RegisterMaterial: { filename: "memo.md", title: "Versioned memo", body: "# Body v1", audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } }).target_id;
+    const material = workbench(directory, topic, handles[0], { RegisterMaterial: { filename: "memo.md", title: "Versioned memo", body: "# Body v1", audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } }).target_id;
     const pages = await Promise.all(contexts.map(context => context.newPage()));
     for (const [index, page] of pages.entries()) {
       await signIn(page, handles[index], passwords[index]!, { defaultTimeout: null, waitHydrated: false });
@@ -44,8 +44,8 @@ test("open material bodies track returned versions, retain historical pins and r
       await hydrated(workbenchRoot(page));
     }
     const [currentPage, pinnedPage] = pages;
-    const current = currentPage.locator(`#material-${material}`);
-    const pinned = pinnedPage.locator(`#material-${material}`);
+    const current = currentPage.locator(`#${recordAnchor("material", material)}`);
+    const pinned = pinnedPage.locator(`#${recordAnchor("material", material)}`);
     const header = (version: number) => current.getByText(new RegExp(`^${handles[0]} · Version ${version} · `));
     await current.getByRole("button", { name: "Open material", exact: true }).click();
     await pinned.getByText("Version history", { exact: true }).click();
@@ -68,7 +68,7 @@ test("open material bodies track returned versions, retain historical pins and r
       await detailGate;
       await route.fulfill({ response });
     });
-    workbench(directory, topic, { ReviseMaterial: { material_id: material, version: 1, filename: "memo.md", body: "# Body v2", reason: "Second body" } });
+    workbench(directory, topic, handles[0], { ReviseMaterial: { material_id: material, version: 1, filename: "memo.md", body: "# Body v2", reason: "Second body" } });
     await detailCaptured;
     await expect(header(1)).toBeVisible();
     releaseDetail();
@@ -83,11 +83,11 @@ test("open material bodies track returned versions, retain historical pins and r
     await currentPage.unroute("**/*read_workbench_material_reflected*");
     await expect(header(2)).toBeVisible();
     await currentPage.route("**/*read_workbench_material_reflected*", route => route.abort("failed"));
-    workbench(directory, topic, { ReviseMaterial: { material_id: material, version: 2, filename: "memo.md", body: "# Body v3", reason: "Third body" } });
+    workbench(directory, topic, handles[0], { ReviseMaterial: { material_id: material, version: 2, filename: "memo.md", body: "# Body v3", reason: "Third body" } });
     await expect(header(3)).toBeVisible();
     await expect(current.getByRole("alert")).toHaveText("Material unavailable");
     await currentPage.unroute("**/*read_workbench_material_reflected*");
-    workbench(directory, topic, { ReviseMaterial: { material_id: material, version: 3, filename: "memo.md", body: "# Body v4", reason: "Fourth body" } });
+    workbench(directory, topic, handles[0], { ReviseMaterial: { material_id: material, version: 3, filename: "memo.md", body: "# Body v4", reason: "Fourth body" } });
     await expect(header(4)).toBeVisible();
     await expect(materialBody(current)).toHaveText("# Body v4");
     await expect(current.getByText("Showing version 4 (current).", { exact: true })).toBeVisible();
@@ -117,9 +117,9 @@ test("material revisions invalidate only this topic's evidence, understanding an
     const seeded = JSON.parse(execFileSync(cli!, ["seed", "--fixture", path, "--json"], { encoding: "utf8", env: process.env }));
     const topic = seeded.topics.find((value: { key: string }) => value.key === `a-${unique}`).topic_id;
     const other = seeded.topics.find((value: { key: string }) => value.key === `b-${unique}`).topic_id;
-    const material = workbench(directory, topic, { RegisterMaterial: { filename: "memo.md", title: "Pilot prep meeting memo", body: "# Original memo", audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } }).target_id;
-    for (const version of [1, 2]) workbench(directory, topic, { ReviseMaterial: { material_id: material, version, filename: "memo.md", body: `# Memo version ${version + 1}`, reason: `Preparation ${version + 1}` } });
-    for (const evidence of [[{ material_id: material, version: 3 }], []]) workbench(directory, topic, { RecordClaim: { body: evidence.length ? "Dependent pilot claim" : "Independent pilot claim", form: "Claim", state: "Uncertainty", evidence, condition: null, scope: null, review_result: null } });
+    const material = workbench(directory, topic, handles[0], { RegisterMaterial: { filename: "memo.md", title: "Pilot prep meeting memo", body: "# Original memo", audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } }).target_id;
+    for (const version of [1, 2]) workbench(directory, topic, handles[0], { ReviseMaterial: { material_id: material, version, filename: "memo.md", body: `# Memo version ${version + 1}`, reason: `Preparation ${version + 1}` } });
+    for (const evidence of [[{ material_id: material, version: 3 }], []]) workbench(directory, topic, handles[0], { RecordClaim: { body: evidence.length ? "Dependent pilot claim" : "Independent pilot claim", form: "Claim", state: "Uncertainty", evidence, condition: null, scope: null, review_result: null } });
     const pages = await Promise.all(contexts.map(context => context.newPage()));
     for (const [index, page] of pages.entries()) {
       await signIn(page, handles[index], passwords[index]!, { defaultTimeout: null, waitHydrated: false });
@@ -161,7 +161,7 @@ test("material revisions invalidate only this topic's evidence, understanding an
     await expect(member.getByRole("region", { name: "Official content preview" })).toBeVisible();
     await member.evaluate(() => { window.staleMarker = "retained"; });
     await goToArea(owner, "evidence");
-    const record = owner.locator(`#material-${material}`);
+    const record = owner.locator(`#${recordAnchor("material", material)}`);
     const revision = await form(record, "Register new version");
     await revision.getByLabel("Markdown file", { exact: true }).setInputFiles({ name: "memo.md", mimeType: "text/markdown", buffer: Buffer.from("# Revised pilot scope version four") });
     const reason = "The pilot now excludes irreversible operations";
@@ -253,17 +253,17 @@ test("material revisions invalidate only this topic's evidence, understanding an
         for (const surface of [await page.content(), await page.locator("body").ariaSnapshot(), await page.title()]) for (const secret of [privateAnswer, privateReason]) expect(surface).not.toContain(secret);
       }
     }
-    const history = memberWork.locator(`#material-${material}`);
+    const history = memberWork.locator(`#${recordAnchor("material", material)}`);
     await history.getByText("Version history", { exact: true }).click();
     await history.getByRole("button", { name: "Open version 3", exact: true }).click();
     await expect(history.locator("pre")).toHaveText("# Memo version 3");
     await expect(history.getByText("Showing version 3; the current version is 4.", { exact: true })).toBeVisible();
     for (const page of [member, owner]) await goToArea(page, "understanding");
-    workbench(directory, topic, { ReviseMaterial: { material_id: material, version: 4, filename: "memo.md", body: "# Memo version five", reason: "Second scope revision" } });
+    workbench(directory, topic, handles[0], { ReviseMaterial: { material_id: material, version: 4, filename: "memo.md", body: "# Memo version five", reason: "Second scope revision" } });
     await expect(understanding(member)).toContainText(`Check your understanding again at Topic v${current + 1}; only this topic's key questions need re-checking.`);
     await expect(understanding(member)).toContainText(`No longer current: “Pilot prep meeting memo” changed from v4 to v5 at Topic v${current + 1}. Reason: Second scope revision.`);
     await expect(understanding(owner)).toContainText(`No longer current: “Pilot prep meeting memo” changed from v4 to v5 at Topic v${current + 1}. Reason: Second scope revision.`);
-    workbench(directory, topic, { ReviseMaterial: { material_id: material, version: 5, filename: "memo.md", body: "# Memo version six", reason: "Third scope revision" } });
+    workbench(directory, topic, handles[0], { ReviseMaterial: { material_id: material, version: 5, filename: "memo.md", body: "# Memo version six", reason: "Third scope revision" } });
     await expect(understanding(member)).toContainText(`Check your understanding again at Topic v${current + 2}; only this topic's key questions need re-checking.`);
     await expect(understanding(member)).toContainText(`No longer current: “Pilot prep meeting memo” changed from v4 to v5 at Topic v${current + 1}. Reason: Second scope revision.`);
     await expect(history.locator("pre")).toHaveText("# Memo version 3");
@@ -289,12 +289,12 @@ test("new-version drafts keep their inputs across validation errors and stale-ve
     writeFileSync(path, JSON.stringify(fixture));
     const seeded = JSON.parse(execFileSync(cli!, ["seed", "--fixture", path, "--json"], { encoding: "utf8", env: process.env }));
     const topic = seeded.topics[0].topic_id;
-    const material = workbench(directory, topic, { RegisterMaterial: { filename: "memo.md", title: "Pilot prep meeting memo", body: "# Original memo", audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } }).target_id;
+    const material = workbench(directory, topic, handles[0], { RegisterMaterial: { filename: "memo.md", title: "Pilot prep meeting memo", body: "# Original memo", audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } }).target_id;
     const page = await context.newPage();
     await signIn(page, handles[0], passwords[0]!, { defaultTimeout: null, waitHydrated: false });
     await openEvidence(page, topic, null);
     await readyWorkbenchCursor(page);
-    const record = page.locator(`#material-${material}`);
+    const record = page.locator(`#${recordAnchor("material", material)}`);
     const header = (version: number) => record.getByText(new RegExp(`^${handles[0]} · Version ${version} · `));
     await expect(header(1)).toBeVisible();
     const revision = await form(record, "Register new version");
@@ -308,7 +308,7 @@ test("new-version drafts keep their inputs across validation errors and stale-ve
     await expect(header(1)).toBeVisible();
     const reason = `Draft reason kept across conflict ${unique}`;
     await revision.getByLabel("Reason for new version", { exact: true }).fill(reason);
-    workbench(directory, topic, { ReviseMaterial: { material_id: material, version: 1, filename: "memo.md", body: "# Concurrent version two", reason: "Concurrent edit" } });
+    workbench(directory, topic, handles[0], { ReviseMaterial: { material_id: material, version: 1, filename: "memo.md", body: "# Concurrent version two", reason: "Concurrent edit" } });
     await expect(header(2)).toBeVisible();
     await revision.getByRole("button", { name: "Register new version", exact: true }).click();
     await expect(revision.getByRole("alert")).toHaveText("Not committed: Context changed since you loaded it; reload to compare. Your inputs are retained.");
@@ -336,7 +336,7 @@ test("new-version drafts keep their inputs across validation errors and stale-ve
     await claim.getByRole("combobox", { name: "Contribution form", exact: true }).selectOption("Claim");
     await claim.getByRole("combobox", { name: "Verification state", exact: true }).selectOption("Uncertainty");
     await claim.getByRole("checkbox", { name: "Pilot prep meeting memo v3", exact: true }).check();
-    workbench(directory, topic, { ReviseMaterial: { material_id: material, version: 3, filename: "memo.md", body: "# Current version four", reason: "New evidence after draft" } });
+    workbench(directory, topic, handles[0], { ReviseMaterial: { material_id: material, version: 3, filename: "memo.md", body: "# Current version four", reason: "New evidence after draft" } });
     await expect(header(4)).toBeVisible();
     const pinnedEvidence = claim.getByRole("checkbox", { name: "Pilot prep meeting memo v3 (now v4)", exact: true });
     await expect(pinnedEvidence).toBeChecked();
@@ -368,11 +368,6 @@ test("new-version drafts keep their inputs across validation errors and stale-ve
     rmSync(directory, { recursive: true, force: true });
   }
 });
-function workbench(directory: string, topic_id: string, action: unknown): { target_id: string } {
-  const path = join(directory, `${randomUUID()}.json`);
-  writeFileSync(path, JSON.stringify({ command_id: randomUUID(), topic_id, action }));
-  return JSON.parse(execFileSync(cli!, ["admin", "workbench", "--as", handles[0], "--command", path], { encoding: "utf8", env: process.env }));
-}
 async function addQuestion(page: Page, question: string) {
   const target = await form(understanding(page), "Add key question");
   await target.getByLabel("Key question", { exact: true }).fill(question);

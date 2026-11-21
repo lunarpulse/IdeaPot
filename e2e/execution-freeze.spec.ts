@@ -9,7 +9,7 @@ import {
   executionItem, executionRequest, executions, executionsRead, expectTopicVersionOf, form, formOpener, formOutcome, formRegion, formStatus, formUnknown, goToArea,
   haltedClosed, haltedOpen, haltedState, holds, impactChange, impactSubmit, live, missing, officialContent, officialize, officialTopic, openDecision, openHeading,
   openImpactReview, openOfficialView, openPreview, openTopicAttention, probe, readAgainReflected, reconsiderationPanel, recordProgress,
-  registerExecution, replay, settledTopicText, stateDecision, stateJudgment, statusLine, topicLine, understanding, uuid, workbench,
+  registerExecution, replay, settledTopicText, stateDecision, stateJudgment, statusLine, topicLine, understanding, uuid, workbench, consensusOn,
 } from "./support";
 import { pin } from "./support";
 import type { ExecutionCommand, ExecutionResult, OfficialTopic, StateJudgmentInput } from "./support";
@@ -51,7 +51,6 @@ const stoppedRefusal = "This execution is stopped.";
 const OWNER = "topic owner, related member";
 const RELATED = "related member";
 const notStated = [`${handles[0]} (${OWNER}) — not stated in this round`, `${handles[1]} (${RELATED}) — not stated in this round`];
-const consensusOn = "Consensus — all 2 related members agree to wording v1.";
 const requestKeys = ["effect", "official_version", "reconsideration", "reconsideration_open", "requested_at_micros", "topic_version"];
 // The 5.3 key set: an execution without an open request carries no `judgment_request` key.
 const executionKeys = [

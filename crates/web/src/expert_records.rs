@@ -769,7 +769,7 @@ pub(crate) fn SentExpertRequests(session: ideapot_wire::AiSessionWire) -> Elemen
     let revision = (expert.revision)();
     let resource = use_resource(use_reactive!(|session_id, revision| {
         let _ = revision;
-        let minimum = minimum();
+        let minimum = minimum().cursor;
         async move {
             let result = crate::live_updates::read_reflected(|| {
                 crate::expert_request::read_sent_expert_requests_reflected(
@@ -1010,7 +1010,7 @@ pub(crate) fn IncomingExpertRequests(topic_id: String) -> Element {
     let revision = (expert.revision)();
     let mut resource = use_resource(use_reactive!(|lookup, revision| {
         let _ = revision;
-        let minimum = minimum();
+        let minimum = minimum().cursor;
         async move {
             let result = crate::live_updates::read_reflected(|| {
                 crate::expert_request::read_incoming_expert_requests_reflected(

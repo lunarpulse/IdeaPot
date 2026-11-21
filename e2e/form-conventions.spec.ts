@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
 import {
-  commit, commitWorkbench, claimFocusDeferred, expectExperienceFloor, form, formUnconfirmedEdited, formUnknown, goToArea, loseNextResponse, openEvidence, recordClaimOutcome, register, seedTopic, signIn,
+  commit, commitWorkbench, claimFocusDeferred, expectExperienceFloor, form, formUnconfirmedEdited, formUnknown, goToArea, loseNextResponse, openEvidence, recordAnchor, recordClaimOutcome, register, seedTopic, signIn,
 } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
@@ -120,7 +120,7 @@ test("a recorded claim closes the form and takes the focus", async ({ browser })
     await record.getByLabel(`${memo} v1`, { exact: true }).check();
     // `commit` checks that the form closed, the sentence beside its toggle, and the focus on the new claim.
     const recorded = await commit(page, record, "Record claim");
-    const claim = page.locator(`#claim-${recorded.target_id}`);
+    const claim = page.locator(`#${recordAnchor("claim", recorded.target_id)}`);
     await expect(claim).toBeFocused();
     await expect(claim).toBeInViewport();
     await expect(claim.getByRole("heading", { name: body, exact: true })).toBeVisible();
@@ -305,7 +305,7 @@ test("a new claim takes the focus once it is shown, also when the official view 
     release();
 
     // The claim arrives while its record is hidden; going back to exploration shows it and moves the focus there.
-    const claim = page.locator(`#claim-${recorded.target_id}`);
+    const claim = page.locator(`#${recordAnchor("claim", recorded.target_id)}`);
     await expect(claim).toHaveCount(1);
     // The app has seen the claim in the read while its record is hidden and deferred the focus: that, not elapsed time, is the barrier.
     await expect(claimFocusDeferred(page, recorded.target_id)).toHaveCount(1);

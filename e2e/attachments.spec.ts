@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
-import { commit, form, openEvidence, openSession, reloadWorkbench, signIn } from "./support";
+import { commit, form, openEvidence, openSession, originalHref, recordAnchor, reloadWorkbench, signIn } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const memberPassword = process.env.TRACER_OBSERVER_PASSWORD;
@@ -146,7 +146,7 @@ test("S-05 PDF originals: provenance, download, limits, access and AI-context ex
     const upload = member.waitForResponse(response => response.request().method() === "POST" && response.url().includes(`/api/topics/${topic}/attachments`));
     const registered = await commit(member, registration, "Register material");
     expect((await upload).status()).toBe(200);
-    const record = member.locator(`#material-${registered.target_id}`);
+    const record = member.locator(`#${recordAnchor("material", registered.target_id)}`);
     await expect(record.getByRole("heading", { name: pdfTitle, exact: true })).toBeVisible();
     await expect(record).toContainText("tracer_observer · Version 1");
     await expect(record.getByText("Channel: PDF", { exact: true })).toBeVisible();
@@ -176,7 +176,7 @@ test("S-05 PDF originals: provenance, download, limits, access and AI-context ex
     await expect(registration.getByText(`# Notes ${unique}`, { exact: true })).toBeVisible();
     await registration.getByLabel("Audience").selectOption({ label: "Topic members" });
     const markdown = await commit(member, registration, "Register material");
-    const markdownRecord = member.locator(`#material-${markdown.target_id}`);
+    const markdownRecord = member.locator(`#${recordAnchor("material", markdown.target_id)}`);
     await expect(markdownRecord.getByText("Channel: Markdown", { exact: true })).toBeVisible();
     await expect(markdownRecord.getByRole("link", { name: "Open original", exact: true })).toHaveCount(0);
     await expect(markdownRecord.getByRole("group", { name: "Original and extraction", exact: true })).toHaveCount(0);
@@ -196,8 +196,8 @@ test("S-05 PDF originals: provenance, download, limits, access and AI-context ex
 
     // Someone who cannot see the material gets the same 404 as for a missing one.
     await reloadWorkbench(owner);
-    await expect(owner.locator(`#material-${registered.target_id}`)).toBeVisible();
-    await expect(owner.locator(`#material-${privatePdf.target_id}`)).toHaveCount(0);
+    await expect(owner.locator(`#${recordAnchor("material", registered.target_id)}`)).toBeVisible();
+    await expect(owner.locator(`#${recordAnchor("material", privatePdf.target_id)}`)).toHaveCount(0);
     const denied = await owner.request.get(privateUrl);
     expect(denied.status()).toBe(404);
     expect((await denied.body()).includes(Buffer.from(`private ${unique}`))).toBe(false);
@@ -256,7 +256,7 @@ test("S-05 extraction: text PDF and DOCX beside their originals, cited as eviden
       [pdfMaterial, "PDF", textPdf, ["[page 1]\nIdeaPot extraction page one", "[page 2]\nIdeaPot extraction page two"]],
       [docxMaterial, "DOCX", textDocx, ["[paragraph 1]\nIdeaPot extraction paragraph one", "[paragraph 2]\nIdeaPot extraction paragraph two"]],
     ] as const) {
-      const record = member.locator(`#material-${material}`);
+      const record = member.locator(`#${recordAnchor("material", material)}`);
       await expect(record.getByText(`Channel: ${channel}`, { exact: true })).toBeVisible();
       const sideBySide = record.getByRole("group", { name: "Original and extraction", exact: true });
       await expect(sideBySide.getByText("Extracted", { exact: true })).toBeVisible();
@@ -282,7 +282,7 @@ test("S-05 extraction: text PDF and DOCX beside their originals, cited as eviden
     await claim.getByLabel("Review result").fill("Checked against the extracted pages");
     await claim.getByLabel(`${pdfTitle} v1`, { exact: true }).check();
     const recorded = await commit(member, claim, "Record claim");
-    const claimRecord = member.locator(`#claim-${recorded.target_id}`);
+    const claimRecord = member.locator(`#${recordAnchor("claim", recorded.target_id)}`);
     await expect(claimRecord.getByRole("link", { name: `${pdfTitle} v1`, exact: true })).toBeVisible();
 
     // Extracted materials are offered as AI material.
@@ -295,7 +295,7 @@ test("S-05 extraction: text PDF and DOCX beside their originals, cited as eviden
     }
 
     // A new PDF version keeps the channel, is re-extracted, and version 1 still opens.
-    const record = member.locator(`#material-${pdfMaterial}`);
+    const record = member.locator(`#${recordAnchor("material", pdfMaterial)}`);
     const revision = await form(record, "Register new version");
     const revisionFile = revision.getByLabel("Material file", { exact: true });
     await expect(revisionFile).toHaveAttribute("accept", ".pdf");
@@ -320,7 +320,7 @@ test("S-05 extraction: text PDF and DOCX beside their originals, cited as eviden
     await record.getByRole("button", { name: "Open version 1", exact: true }).click();
     await expect(record.getByText("Showing version 1; the current version is 2.", { exact: true })).toBeVisible();
     await expect(sideBySide.locator("pre")).toHaveText("[page 1]\nIdeaPot extraction page one\n\n[page 2]\nIdeaPot extraction page two");
-    await expect(sideBySide.getByRole("link", { name: "Open original", exact: true })).toHaveAttribute("href", `/api/topics/${topic}/materials/${pdfMaterial}/original?version=1`);
+    await expect(sideBySide.getByRole("link", { name: "Open original", exact: true })).toHaveAttribute("href", originalHref(topic, pdfMaterial, 1));
     const [download] = await Promise.all([
       member.waitForEvent("download"),
       record.getByRole("link", { name: "Open original version 1", exact: true }).click(),
@@ -468,7 +468,7 @@ test("S-05 image originals: contributor interpretation beside the original, neve
     const upload = member.waitForResponse(response => response.request().method() === "POST" && response.url().includes(`/api/topics/${topic}/attachments`));
     const registered = await commit(member, registration, "Register material");
     expect((await upload).status()).toBe(200);
-    const record = member.locator(`#material-${registered.target_id}`);
+    const record = member.locator(`#${recordAnchor("material", registered.target_id)}`);
     await expect(record.getByRole("heading", { name: imageTitle, exact: true })).toBeVisible();
     await expect(record).toContainText("tracer_observer · Version 1");
     await expect(record.getByText("Channel: Image", { exact: true })).toBeVisible();
@@ -512,7 +512,7 @@ test("S-05 image originals: contributor interpretation beside the original, neve
     await expect(claim.getByLabel(`${markdownTitle} v1`, { exact: true })).toBeVisible();
     await expect(claim.getByLabel(`${imageTitle} v1`, { exact: true })).toHaveCount(0);
     await reloadWorkbench(owner);
-    await expect(owner.locator(`#material-${registered.target_id}`)).toBeVisible();
+    await expect(owner.locator(`#${recordAnchor("material", registered.target_id)}`)).toBeVisible();
     await openSession(owner, "always");
     await expect(owner.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
     const composer = await form(owner, "Generate summary");
@@ -561,7 +561,7 @@ test("S-05 image originals: contributor interpretation beside the original, neve
     await expect(record.getByText("Showing version 1; the current version is 2.", { exact: true })).toBeVisible();
     await expect(sideBySide.getByText(`Position: ${position}`, { exact: true })).toBeVisible();
     await expect(sideBySide.locator("pre")).toHaveText(interpretation);
-    await expect(sideBySide.getByRole("link", { name: "Open original", exact: true })).toHaveAttribute("href", `/api/topics/${topic}/materials/${registered.target_id}/original?version=1`);
+    await expect(sideBySide.getByRole("link", { name: "Open original", exact: true })).toHaveAttribute("href", originalHref(topic, registered.target_id, 1));
     for (const [version, bytes, mediaType] of [[1, onePixelPng, PNG_TYPE], [2, revisedImage, JPEG_TYPE]] as const) {
       const original = await member.request.get(`/api/topics/${topic}/materials/${registered.target_id}/original?version=${version}`);
       expect(original.status()).toBe(200);

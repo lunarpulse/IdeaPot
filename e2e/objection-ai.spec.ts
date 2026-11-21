@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
-import { commit, decisionPanel, form, openDecision, openEvidence, openPrivatePanel, openSession, privatePanel, remaining, shownTopicVersion, signIn } from "./support";
+import { commit, decisionPanel, evidenceChoice, form, openDecision, openEvidence, openPrivatePanel, openSession, privatePanel, recordAnchor, recordTail, registerMaterial, remaining, shownTopicVersion, signIn, workbench } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -29,10 +29,10 @@ for (const resolution of ["Rejected", "Accepted"] as const) {
       const otherClaim = cite(directory, other, otherMaterial);
       const page = await context.newPage();
       await signIn(page, handles[0], passwords[0]!, { waitHydrated: false }); await openDecision(page, other);
-      const otherBefore = await page.locator(`#claim-${otherClaim}`).textContent();
-      const otherVersion = await topicVersion(page);
+      const otherBefore = await page.locator(`#${recordAnchor("claim", otherClaim)}`).textContent();
+      const otherVersion = await shownTopicVersion(decisionPanel(page));
       await openEvidence(page, topic);
-      const objection = await raise(page.locator(`#claim-${claim}`), "Recorded concern about the inference", material);
+      const { objection, id: objectionId } = await raise(page.locator(`#${recordAnchor("claim", claim)}`), "Recorded concern about the inference", material);
       const maintain = await form(objection, "Maintain objection");
       await commit(maintain.page(), maintain, "Maintain objection");
       const requests: Request[] = [];
@@ -42,9 +42,11 @@ for (const resolution of ["Rejected", "Accepted"] as const) {
       await objection.getByRole("button", { name: "Ask AI about this objection", exact: true }).click();
       // The line names the objection by its place among its claim's objections (the first) and the claim's start, never by its identifier.
       await expect(page.getByRole("status").filter({ hasText: /^Selected objection/ })).toHaveText(`Selected objection: objection 1 on “${claimBody}”`);
-      const objectionId = (await objection.getAttribute("id"))!.replace("objection-", "");
       expect(objectionId).toMatch(/^[0-9a-f-]{36}$/);
-      for (const surface of [await privatePanel(page).innerHTML(), await privatePanel(page).ariaSnapshot()]) expect(surface).not.toContain(objectionId);
+      await expect(objection).toHaveAttribute("id", recordAnchor("objection", objectionId));
+      for (const surface of [await privatePanel(page).innerHTML(), await privatePanel(page).ariaSnapshot()]) {
+        for (const name of [objectionId, recordTail(objectionId)]) expect(surface).not.toContain(name);
+      }
       await expect(page.getByRole("textbox", { name: "Question", exact: true })).toBeFocused();
       await expect(page.getByRole("button", { name: "Open private session", exact: true })).toBeVisible();
       await expect(page.getByRole("heading", { name: "Private AI response", exact: true })).toHaveCount(0);
@@ -94,8 +96,8 @@ for (const resolution of ["Rejected", "Accepted"] as const) {
       await expect(remaining(page)).toHaveText(`Remaining questions: ${budget - 2}`);
       // Navigating away must not carry the selected objection into another topic.
       await openDecision(page, other);
-      expect(await page.locator(`#claim-${otherClaim}`).textContent()).toBe(otherBefore);
-      expect(await topicVersion(page)).toBe(otherVersion);
+      expect(await page.locator(`#${recordAnchor("claim", otherClaim)}`).textContent()).toBe(otherBefore);
+      expect(await shownTopicVersion(decisionPanel(page))).toBe(otherVersion);
       await openSession(page, "always");
       await ask(page, "Ordinary question in another topic");
       await expect(answer(page, "Ordinary question in another topic")).not.toContainText("[Objection]");
@@ -120,7 +122,7 @@ test("second viewer receives the objection reason but no hidden citation identit
     const [owner, member] = await Promise.all(contexts.map(context => context.newPage()));
     await signIn(owner, handles[0], passwords[0]!, { waitHydrated: false }); await signIn(member, handles[1], passwords[1]!, { waitHydrated: false });
     await openEvidence(owner, topic);
-    const objection = await raise(owner.locator(`#claim-${claim}`), "Topic-visible objection reason", material);
+    const { objection } = await raise(owner.locator(`#${recordAnchor("claim", claim)}`), "Topic-visible objection reason", material);
     const id = await objection.getAttribute("id");
     await openEvidence(member, topic);
     const visible = member.locator(`#${id}`);
@@ -149,26 +151,18 @@ function seed(directory: string): { topic: string; other: string } {
   const id = (key: string) => seeded.topics.find((entry: { key: string }) => entry.key === `${key}-${unique}`).topic_id;
   return { topic: id("a"), other: id("b") };
 }
-function command(directory: string, topic_id: string, action: unknown): string {
-  const path = join(directory, `${randomUUID()}.json`);
-  writeFileSync(path, JSON.stringify({ command_id: randomUUID(), topic_id, action }));
-  return JSON.parse(execFileSync(cli!, ["admin", "workbench", "--as", handles[0], "--command", path], { encoding: "utf8", env: process.env })).target_id;
-}
 function register(directory: string, topic: string, title: string, audience: string) {
-  return command(directory, topic, { RegisterMaterial: { filename: "memo.md", title, body: "SECRET ORIGINAL CONTENT", audience, original_location: "https://example.test/evidence", source_revision: null, authored_at_micros: null } });
+  return registerMaterial(directory, topic, handles[0], { filename: "memo.md", title, body: "SECRET ORIGINAL CONTENT", audience, original_location: "https://example.test/evidence" }).target_id;
 }
 function cite(directory: string, topic: string, material_id: string) {
-  return command(directory, topic, { RecordClaim: { body: "A claim requiring review", form: "Claim", state: "Uncertainty", evidence: [{ material_id, version: 1 }], condition: null, scope: null, review_result: null } });
-}
-async function topicVersion(page: Page) {
-  return shownTopicVersion(decisionPanel(page));
+  return workbench(directory, topic, handles[0], { RecordClaim: { body: "A claim requiring review", form: "Claim", state: "Uncertainty", evidence: [{ material_id, version: 1 }], condition: null, scope: null, review_result: null } }).target_id;
 }
 async function raise(record: Locator, reason: string, material: string) {
   const target = await form(record, "Raise objection");
-  await target.getByRole("combobox", { name: "Target cited evidence", exact: true }).selectOption(`${material}:1`);
-  await target.getByLabel("Reason", { exact: true }).fill(reason); await commit(target.page(), target, "Raise objection");
+  await target.getByRole("combobox", { name: "Target cited evidence", exact: true }).selectOption(evidenceChoice(material, 1));
+  await target.getByLabel("Reason", { exact: true }).fill(reason); const { target_id } = await commit(target.page(), target, "Raise objection");
   const result = record.locator('[id^="objection-"]').filter({ has: record.page().getByText(reason, { exact: true }) });
-  await expect(result).toContainText("Reviewing"); return result;
+  await expect(result).toContainText("Reviewing"); return { objection: result, id: target_id };
 }
 async function ask(page: Page, question: string) {
   await openPrivatePanel(page);

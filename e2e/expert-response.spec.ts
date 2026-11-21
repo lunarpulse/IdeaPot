@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request, Response } from "@playwright/test";
-import { answerExpertRequest, answerForm, answerPreview, ask as askPrivately, askButton, commandId, composer, events, expectExperienceFloor, expertOpener as opener, expertReuse, findExpertAnswers, goToArea, incoming, incomingItem, incomingRead as readIncoming, incomingState, kinds, lookupExpertAnswers, noLeaks, notificationKeys, noUnderstanding, openSession, openTopic, privatePanel, privatePanelToggle, probe, questionInput, readyOverview, register, remaining, requestPreview, reusedExpert, run, sendExpertAnswer, sentAnswerLabel, sentList, signIn } from "./support";
+import { answerExpertRequest, answerForm, answerPreview, ask, askButton, commandId, composer, events, expectExperienceFloor, expertOpener as opener, expertReuse, findExpertAnswers, goToArea, incoming, incomingItem, incomingRead as readIncoming, incomingState, kinds, lookupExpertAnswers, noLeaks, notificationKeys, noUnderstanding, openSession, openTopic, privatePanel, privatePanelToggle, probe, questionInput, readyOverview, register, remaining, requestPreview, reusedExpert, run, sendExpertAnswer, sentAnswerLabel, sentList, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -42,7 +42,7 @@ test("an expert answer sent after its preview reaches only the requester, attrib
       expect((await events(page))[0].notification).toMatchObject({ kind: "resync", topic_id: null });
     }
     await openSession(owner);
-    const { session } = await ask(owner, `Private pilot question ${fixture.unique}`);
+    const { session } = await ask<Session>(owner, `Private pilot question ${fixture.unique}`);
     const question = `Q-${fixture.unique}`;
     const reason = `Reason-${fixture.unique}`;
     const answer = `A-${fixture.unique}`;
@@ -173,7 +173,7 @@ test("earlier expert answers are offered only between the two parties, with attr
   try {
     const [owner, observer] = fixture.pages;
     await openSession(owner);
-    await ask(owner, `Private reuse question ${fixture.unique}`);
+    await ask<Session>(owner, `Private reuse question ${fixture.unique}`);
     const question = `Q-${fixture.unique}`;
     const answer = `A-${fixture.unique}`;
     const sent = await sendRequest(owner, handles[1], question, `Reason-${fixture.unique}`);
@@ -274,7 +274,7 @@ test("declines, withdrawals and responder removal leave only states, never answe
   try {
     const [owner, observer] = fixture.pages;
     await openSession(owner);
-    await ask(owner, `Private lifecycle question ${fixture.unique}`);
+    await ask<Session>(owner, `Private lifecycle question ${fixture.unique}`);
     const texts = [1, 2, 3, 4].map(index => ({
       question: `Expert question R${index} ${fixture.unique}`,
       reason: `Expert reason R${index} ${fixture.unique}`,
@@ -434,8 +434,6 @@ async function setup(browser: Browser) {
     throw error;
   }
 }
-
-const ask = (page: Page, question: string) => askPrivately<Session>(page, question);
 
 /** The 4.5 flow from Q&A 1: choose `recipient`, preview, then send. */
 async function sendRequest(page: Page, recipient: string, question: string, reason: string): Promise<ExpertRequest> {

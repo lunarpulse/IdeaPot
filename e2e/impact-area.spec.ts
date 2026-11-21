@@ -8,9 +8,9 @@ import {
   areaRoot, attentionRead, cliLive, contextHeader, decisionPanel, executionCommit, executionItem, executionRequest, executions, executionsRead, expectExperienceFloor, fillExecutionJudgment,
   fillNoChange, fillScopeObjection, form, formOpener, formOutcome, formRegion, formStatus, formUnconfirmedEdited, formUnknown, goToArea, holdNextResponse, impactActions, impactAt,
   impactChange, impactCommit, impactFocusDeferred, impactReview, impactScope, impactSubmit, impactSummary, impactSummaryLines, itemByKey, live, loseNextResponse, mainContent, markDocument,
-  noChangeCommit, noLeaks, officialTopic, onDemandUnit, onlyTopicAndLinks, openImpactReview, openOfficialView, openTopic, reachesImpact, readAgainButton, readAgainReflected, ready,
+  noChangeCommit, noLeaks, officialTopic, onDemandUnit, openImpactReview, openOfficialView, openTopic, reachesImpact, readAgainButton, readAgainReflected, ready,
   reconsiderationClosed, reconsiderationPanel, refusedTopicRead, registerExecution, primaryActionOf, reportDefaultViewBudget, routes, run, scopeObjection, stateJudgment, summaryLeadsImpactReview,
-  surfacesOf, urlLine, workbench, workspaceNav, confirmNoChange, raiseScopeObjection,
+  plantedSurfaces, recordAnchor, scanPolicy, surfacesOf, urlLine, uuid, workbench, workspaceNav, confirmNoChange, raiseScopeObjection,
 } from "./support";
 import type { AttentionListRead, ExecutionResult, NoChangePayload, NoChangeResult, RaiseScopeObjectionRequest, ScopeObjectionResult, StateJudgmentInput } from "./support";
 
@@ -101,9 +101,9 @@ async function formFloor(page: Page, scope: Locator, name: string, base: string)
   await expectExperienceFloor(onDemandUnit(page, base), { present: [formOpener(scope, name), formRegion(page, base)] });
 }
 
-/** The address of the claim and of the source material a row links to: the only places on the impact area a record's identifier may stand. */
-const claimHref = (topic: string, claim: string) => `${routes.evidence(topic)}#claim-${claim}`;
-const materialHref = (topic: string, material: string) => `${routes.evidence(topic)}#material-${material}`;
+/** The address of the claim and of the source material a row links to: each record is named by its pseudonym, never by its identifier (AD-8). */
+const claimHref = (topic: string, claim: string) => `${routes.evidence(topic)}#${recordAnchor("claim", claim)}`;
+const materialHref = (topic: string, material: string) => `${routes.evidence(topic)}#${recordAnchor("material", material)}`;
 
 /** The read without the read time and the viewer's own understanding check, reconsideration and participation-scope permissions, to compare what members see. */
 function shared(value: ImpactReviewRead) {
@@ -175,25 +175,24 @@ test("the impact area is reached from the navigation with its place marked, lead
     await expect(consultantClaim).toContainText(claimSentence);
     await expect(consultantClaim.getByRole("link", { name: "Open claim", exact: true })).toHaveAttribute("href", claimHref(topic, claim.id));
     await expect(consultantClaim.getByText("1 cited source you cannot open.", { exact: true })).toBeVisible();
-    // The memo is counted, never named: no title, and apart from exactly the claim's and the public material's link addresses (as `href`
-    // attributes and the accessibility tree's `/url:` lines) the page names no record but the topic.
+    // The memo is counted, never named: no title, and the page names no record but the topic: the claim's and the public material's links
+    // are their pseudonyms, with no address exempted from the scan.
     await noLeaks(consultant, [memo]);
     const hrefs = [claimHref(topic, claim.id), materialHref(topic, material)];
     const seen = await surfacesOf(consultant);
-    // Positive controls: both addresses are links in the markup and the tree; exempting only one still finds the other's identifier; and an allowed
-    // address shown as visible text, in the title or as a tree text line is still caught.
+    // Positive controls, through the one scan configuration the page itself is held to (no address is exempted): both addresses are links in
+    // the markup and the tree and carry no identifier but the topic's; and the former link addresses (the claim's and the material's, with
+    // their identifiers), planted into the markup, the tree or the title, are caught.
+    const scan = scanPolicy(unique, topic);
     for (const href of hrefs) {
       expect(seen.html).toContain(`href="${href}"`);
       expect(seen.tree.split("\n").some(line => urlLine(line, href))).toBe(true);
+      expect(href.replace(topic, "")).not.toMatch(uuid);
     }
-    expect(() => onlyTopicAndLinks(seen, unique, topic, [hrefs[1]]), "positive control: the claim's link is scanned when it is not exempted").toThrow();
-    expect(() => onlyTopicAndLinks(seen, unique, topic, [hrefs[0]]), "positive control: the material's link is scanned when it is not exempted").toThrow();
-    for (const planted of [
-      { html: `${seen.html}<p>${hrefs[0]}</p>`, tree: seen.tree, title: seen.title },
-      { html: seen.html, tree: `${seen.tree}\n- text: ${hrefs[0]}`, title: seen.title },
-      { html: seen.html, tree: seen.tree, title: `${seen.title} ${hrefs[0]}` },
-    ]) expect(() => onlyTopicAndLinks(planted, unique, topic, hrefs), "positive control: an allowed address outside a link is still caught").toThrow();
-    onlyTopicAndLinks(seen, unique, topic, hrefs);
+    for (const former of [`${routes.evidence(topic)}#claim-${claim.id}`, `${routes.evidence(topic)}#material-${material}`]) {
+      for (const planted of plantedSurfaces(seen, former)) expect(() => scan(planted), `positive control: the former address ${former} is caught`).toThrow();
+    }
+    scan(seen);
 
     // The observer can open the memo: neither count line, while the same row and claim line are there.
     await expect(impactSummaryLines(observer)).toHaveText(changed.filter(line => line !== changed[2]));
@@ -247,11 +246,11 @@ test("the impact area is reached from the navigation with its place marked, lead
     await expect(impactChange(owner, t)).toBeVisible();
     await expect(executionItem(owner, 1)).toBeVisible();
     await impactChange(owner, t).locator(`#impact-change-v${t}-claims > li`).getByRole("link", { name: "Open claim", exact: true }).click();
-    await owner.waitForURL(url => url.pathname === routes.evidence(topic) && url.hash === `#claim-${claim.id}`);
+    await owner.waitForURL(url => url.pathname === routes.evidence(topic) && url.hash === `#${recordAnchor("claim", claim.id)}`);
     await ready(owner);
     await expect(exploration).toHaveAttribute("aria-pressed", "true");
-    await expect(owner.locator(`[id="claim-${claim.id}"]`)).toBeVisible();
-    await expect(owner.locator(`[id="claim-${claim.id}"]`)).toBeInViewport();
+    await expect(owner.locator(`[id="${recordAnchor("claim", claim.id)}"]`)).toBeVisible();
+    await expect(owner.locator(`[id="${recordAnchor("claim", claim.id)}"]`)).toBeInViewport();
     await goToArea(owner, "overview");
     await expect(exploration).toHaveAttribute("aria-pressed", "true");
     // A move through the impact area alone leaves the Official view as it was.
@@ -408,7 +407,7 @@ test("objection, execution and no-change forms report every problem at once, foc
     await expect(reconsiderationPanel(owner)).toBeFocused();
     await expect(noChangeOpener).toHaveCount(0);
     expect(confirmations()).toBe(1);
-    onlyTopicAndLinks(await surfacesOf(observer), unique, topic, [claimHref(topic, claim.id), materialHref(topic, material)]);
+    scanPolicy(unique, topic)(await surfacesOf(observer));
   } finally {
     await fixture.close();
   }

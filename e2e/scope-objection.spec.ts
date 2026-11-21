@@ -1,19 +1,16 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import type { Browser, Page, Request } from "@playwright/test";
+import type { Page, Request } from "@playwright/test";
 import {
   noSurfaceCodes, attentionReasons, checkUnderstanding, cliLive, commandId, conflict, decisionPanel, escape, events, executionItem,
   executionRequest, executionsRead, fillScopeJudgment, fillScopeObjection, formOpener, formOutcome, formRegion, formStatus, formUnknown, haltedClosed, haltedOpen,
   haltedState, impactChange, impactCommit, impactRead, impactReview, impactScope, impactSubmit, judgeScopeObjection, live, noLeaks, notificationKeys, officialContent,
   officialize, officialTopic, opened, openImpactReview, openOfficialView, openPreview, previewOpener, probe, raiseScopeObjection, readAgainReflected,
   reconsiderationRecord, refusedTopicRead, registerExecution, reofficializedLine, replay, routes, run, scopeJudgedLine,
-  scopeObjection, scopeRaisedLine, seedTopicAccounts, signIn, stateDecision, statusLine, uuid,
-  goToArea, itemByKey, openTopic, openTopicAttention, relatedMembers, impactAt,
+  scopeObjection, scopeRaisedLine, seedTopicAccounts, signInMembers, stateDecision, statusLine, uuid,
+  goToArea, itemByKey, openMembersFixture, openTopic, openTopicAttention, relatedMembers, impactAt,
 } from "./support";
-import type { JudgeScopeObjectionRequest, RaiseScopeObjectionRequest, ScopeObjectionResult } from "./support";
+import type { JudgeScopeObjectionRequest, MembersFixture, RaiseScopeObjectionRequest, ScopeObjectionResult } from "./support";
 
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"] as const;
 const passwords = [process.env.TRACER_OWNER_PASSWORD, process.env.TRACER_OBSERVER_PASSWORD, process.env.TRACER_CONSULTANT_PASSWORD];
@@ -37,7 +34,6 @@ type ImpactReviewRead = { topic_version: number; changes: ImpactChangeRead[]; sc
 type AttentionList = { items: { item_key: string; reason: string; links: { label: string; anchor: string; screen?: string }[] }[] };
 type ExecutionsRead = { executions: { number: number; state: string }[] } & Record<string, unknown>;
 type Lost = { request: Request; body: string; ok: boolean; text: string };
-type Fixture = { directory: string; unique: string; pages: Page[]; close: () => Promise<void> };
 
 // Exact S-09, S-02, S-08, official view and attention strings (crates/web/src/{participation_scope,impact_review,execution_records,workbench,official}.rs,
 // crates/domain/src/topic/scope_objection.rs, crates/application/src/services/{context_reason,attention/items}.rs).
@@ -89,7 +85,7 @@ const reloadImpact = (page: Page) => readAgainReflected<ImpactReviewRead>(page, 
 
 test("an objection every required party accepts makes the objector a related member in its own commit, reopens the official decision, halts the irreversible execution and takes part in the new agreement", async ({ browser }) => {
   test.setTimeout(240_000);
-  const fixture = await open(browser, "accepted");
+  const fixture = await openMembersFixture(browser, "scope-objection-accepted");
   try {
     const [owner, observer, consultant] = fixture.pages;
     const { unique } = fixture;
@@ -339,7 +335,7 @@ test("an objection every required party accepts makes the objector a related mem
 
 test("a rejected objection leaves the scope and topic as they were, a lost raise is confirmed with the same request, retries are authorized first and a later objection gets a new number", async ({ browser }) => {
   test.setTimeout(240_000);
-  const fixture = await open(browser, "rejected");
+  const fixture = await openMembersFixture(browser, "scope-objection-rejected");
   try {
     const [owner, observer, consultant] = fixture.pages;
     const { unique } = fixture;
@@ -349,7 +345,7 @@ test("a rejected objection leaves the scope and topic as they were, a lost raise
       related: [{ handle: OWNER, reason: `Owns the outside topic ${unique}` }],
     }).topic;
     const { topic } = seed(fixture);
-    await signInAll(fixture.pages);
+    await signInMembers(fixture.pages);
     const text = {
       impact: `The decision changes my weekly reports ${unique}`, reason: `I compile the pilot reports ${unique}`, ownerReject: `Reports stay as they are ${unique}`,
       observerReject: `The reports are out of scope ${unique}`, consultantReject: `I can follow the decision without joining ${unique}`,
@@ -489,12 +485,12 @@ test("a rejected objection leaves the scope and topic as they were, a lost raise
 
 test("a removed party's judgment stops counting, the remaining parties decide again, an accepted objection without official content opens nothing, a lost judgment is confirmed with the same request and later scope changes leave the record as decided", async ({ browser }) => {
   test.setTimeout(240_000);
-  const fixture = await open(browser, "parties");
+  const fixture = await openMembersFixture(browser, "scope-objection-parties");
   try {
     const [owner, observer, consultant] = fixture.pages;
     const { unique } = fixture;
     const { topic, ownerId } = seed(fixture);
-    await signInAll(fixture.pages);
+    await signInMembers(fixture.pages);
     const text = {
       ownerReason: `Owns pilot scope ${unique}`, observerReason: `Reviews pilot evidence ${unique}`,
       impact: `The decision moves my support shifts ${unique}`, reason: `I staff the pilot support desk ${unique}`,
@@ -612,35 +608,14 @@ test("a removed party's judgment stops counting, the remaining parties decide ag
   } finally { await fixture.close(); }
 });
 
-/** Three signed-out pages (owner, observer, consultant) and a temporary directory. */
-async function open(browser: Browser, label: string): Promise<Fixture> {
-  const directory = mkdtempSync(join(tmpdir(), `ideapot-scope-objection-${label}-`));
-  const contexts = await Promise.all(handles.map(() => browser.newContext()));
-  try {
-    const pages = await Promise.all(contexts.map(context => context.newPage()));
-    return {
-      directory, unique: randomUUID(), pages,
-      close: async () => { await Promise.all(contexts.map(context => context.close())); rmSync(directory, { recursive: true, force: true }); },
-    };
-  } catch (error) {
-    await Promise.all(contexts.map(context => context.close()));
-    rmSync(directory, { recursive: true, force: true });
-    throw error;
-  }
-}
-
 /** Seeds a topic owned by `tracer_owner` with the owner and the observer related and the consultant a member who is not related. */
-function seed(fixture: Fixture): { topic: string; ownerId: string } {
+function seed(fixture: MembersFixture): { topic: string; ownerId: string } {
   const { unique } = fixture;
   const seeded = seedTopicAccounts(fixture.directory, `scope-objection-${unique}`, {
     owner: OWNER, title: `Scope objection ${unique}`, purpose: "Decide who takes part in the pilot decision", members: [OBSERVER, CONSULTANT],
     related: [{ handle: OWNER, reason: `Owns pilot scope ${unique}` }, { handle: OBSERVER, reason: `Reviews pilot evidence ${unique}` }],
   });
   return { topic: seeded.topic, ownerId: seeded.accountId(OWNER) };
-}
-
-async function signInAll(pages: Page[]) {
-  for (const [index, page] of pages.entries()) await signIn(page, handles[index], passwords[index]!);
 }
 
 /**

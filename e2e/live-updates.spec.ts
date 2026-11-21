@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { contextHeader, form, freshness, noLeaks, openEvidence, readAgainButton, readyWorkbenchCursor, routes, signIn, workspaceNav } from "./support";
+import { contextHeader, form, freshness, noLeaks, notCurrent, openEvidence, readAgainButton, readyWorkbenchCursor, recordTail, registerMaterial, routes, signIn, workbench, workspaceNav } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
@@ -14,7 +14,6 @@ const consultantPassword = process.env.TRACER_CONSULTANT_PASSWORD;
 if (!cli || !ownerPassword || !observerPassword || !consultantPassword) {
   throw new Error("Set IDEAPOT_CLI and all three TRACER account passwords");
 }
-const notCurrent = "Not current: updates could not be loaded. Your current view has been kept.";
 
 type Notification = { schema_version: number; kind: string; topic_id: string | null; cursor: string };
 declare global {
@@ -74,7 +73,7 @@ test("cross-process notifications refresh authorized views, replay and revoke wi
     expect(firstBatch.slice(1).map(entry => entry.notification)).toEqual([
       expect.objectContaining({ schema_version: 1, kind: "material", topic_id: topic }),
     ]);
-    await noLeaks(observer, [secret, hidden.target_id, unrelated, privateTopic]);
+    await noLeaks(observer, [secret, hidden.target_id, recordTail(hidden.target_id), unrelated, privateTopic]);
     expect(await observer.evaluate(() => window.liveMarker)).toBe(unique);
 
     // A draft's baseline and focus survive ordinary invalidation.
@@ -84,7 +83,7 @@ test("cross-process notifications refresh authorized views, replay and revoke wi
     await draft.getByLabel("Purpose", { exact: true }).focus();
     // A failed background read must not unmount the edited workbench.
     await observer.route("**/*load_topic_ai_reflected*", route => route.abort("failed"), { times: 1 });
-    workbench(directory, topic, { RevisePurpose: { purpose_version: 1, purpose: "New server purpose", reason: "External revision" } });
+    workbench(directory, topic, "tracer_owner", { RevisePurpose: { purpose_version: 1, purpose: "New server purpose", reason: "External revision" } });
     await expect(contextHeader(observer)).toContainText("New server purpose");
     await expect(draft.getByLabel("Purpose", { exact: true })).toHaveValue("Preserved draft");
     await expect(draft.getByLabel("Purpose", { exact: true })).toBeFocused();
@@ -154,7 +153,7 @@ test("cross-process notifications refresh authorized views, replay and revoke wi
     const revoked = (await events(consultant))[1].notification;
     expect(revoked).toMatchObject({ kind: "access_recheck", topic_id: null });
     expect(Object.keys(revoked).sort()).toEqual(["cursor", "kind", "schema_version", "topic_id"]);
-    await noLeaks(consultant, [title, visibleTitle, replayTitle, barrierTitle, secret, hidden.target_id]);
+    await noLeaks(consultant, [title, visibleTitle, replayTitle, barrierTitle, secret, hidden.target_id, recordTail(hidden.target_id)]);
     const unavailable = await consultant.locator("main").innerText();
     await consultant.goto(routes.evidence(randomUUID()));
     await expect(consultant.locator("main")).toHaveText(unavailable, { useInnerText: true });
@@ -165,13 +164,8 @@ test("cross-process notifications refresh authorized views, replay and revoke wi
   }
 });
 
-function workbench(directory: string, topic: string, action: unknown): { target_id: string; cursor: string } {
-  const path = join(directory, `${randomUUID()}.json`);
-  writeFileSync(path, JSON.stringify({ command_id: randomUUID(), topic_id: topic, action }));
-  return JSON.parse(execFileSync(cli!, ["admin", "workbench", "--as", "tracer_owner", "--command", path], { encoding: "utf8", env: process.env, stdio: ["ignore", "pipe", "pipe"] }));
-}
 function register(directory: string, topic: string, title: string, audience: string) {
-  return workbench(directory, topic, { RegisterMaterial: { filename: "live.md", title, body: `# ${title}`, audience, original_location: null, source_revision: null, authored_at_micros: null } });
+  return registerMaterial(directory, topic, "tracer_owner", { filename: "live.md", title, body: `# ${title}`, audience });
 }
 async function events(page: Page) { return page.evaluate(() => window.probeEvents); }
 async function probe(page: Page, lastEventId?: string) {

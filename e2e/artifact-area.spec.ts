@@ -10,7 +10,7 @@ import {
   handoffResult, homeReady, live, loseNextResponse, mainSettled, markButton, markConfirm, markDocument, markedDraft, noHorizontalOverflow, noLeaks, notSubmitted, officializedWithPremise,
   onDemandUnit, onlyIds, openArtifacts, openHandoff, openOfficialView, openTopic, permissionPanel, permissionRow, previewedHandoff, privatePanelToggle, readAgainButton, readyArtifacts,
   readyHandoff, readyOverview, reconnect, refusedTopicRead, reloadArtifacts, primaryActionOf, reportDefaultViewBudget, reviewedRequest, routes, run, sameFocusOrder, seedTopicAccounts, stateDelivery,
-  submitForm, summaryLeadsArtifactPanel, surfacesOf, updateButton, utcDay, workbench, workspaceNav, escape,
+  submitForm, summaryLeadsArtifactPanel, surfacesOf, updateButton, utcDay, workbench, workspaceNav, escape, dissentPart, notRelated, prepareName,
 } from "./support";
 import type { GenerateRequest, MarkRequest, UpdateRequest } from "./support";
 
@@ -33,15 +33,12 @@ type ExportRequest = PreviewRequest & { command_id: string; bundle_sha256: strin
 type Receipt = { export: number; bundle_sha256: string; bundle_json: string | null };
 
 const premisesPart = "Premises and evidence";
-const dissentPart = "Open dissent and unresolved points";
 const reviewLine = `PRD draft v1 needs review: 1 affected part — ${premisesPart}.`;
 const officialLine = "Official version 1 · Decision wording v1 is the current official content.";
 const noReview = "No draft needs your review.";
 const noExports = "No bundle has been exported yet.";
-const prepareName = "Prepare an external handoff";
 const chooseKind = "Choose the draft kind.";
 const confirmMissing = "Confirm that you reviewed this exact version before marking it.";
-const notRelated = "Only related members can mark an artifact version as official.";
 const enterTarget = "Enter the external target.";
 const enterPurpose = "Enter the purpose.";
 const noItem = "Choose at least one item.";
@@ -518,7 +515,7 @@ test("lost answers keep each S-10 request through an area move, Read again and a
     await expect(exportStatus(owner)).toHaveText(formUnknown);
     const lostExport = lostExporting();
     await expect(handoffRecordPart(owner, 1, "status")).toHaveText("Not recorded as delivered.", live);
-    // Whether or not the reset frame remounts the screen (and with it the shown preview), the unknown export stays in the execution area with
+    // Whether or not the reset frame reaches the shown preview, the unknown export stays in the execution area with
     // its same Export bundle; that it does so with no preview shown is the frame state's own unit test.
     await reconnect(owner);
     await expect(exportArea(owner)).toBeVisible();

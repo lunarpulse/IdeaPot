@@ -19,7 +19,8 @@ use ideapot_wire::workbench::{
 use crate::claim_form::{optional, toggle_evidence, EvidenceGroup, StateSelect};
 use crate::controls::{InputControl, SelectControl};
 use crate::form::{
-    use_form, workbench_request, FormDisclosure, FormShell, FormSpec, FormStatus, Issue, Issues,
+    record_anchor, use_form, workbench_request, FormDisclosure, FormShell, FormSpec, FormStatus,
+    Issue, Issues,
 };
 use crate::i18n::{use_text, Msg};
 use crate::topic_frame::TopicFrameState;
@@ -93,6 +94,54 @@ pub(crate) enum RaiseEdit {
 /// The token of a cited evidence choice.
 fn citation_token(citation: &MaterialCitationWire) -> String {
     format!("{}:{}", citation.material_id, citation.version)
+}
+
+/// What the choice's option shows of a target token: a citation by its
+/// material's pseudonym and version, never by the identifiers; the claim
+/// alone (`claim-only`) and anything else as it is.
+fn shown_token(token: &str) -> String {
+    match cited_evidence(token) {
+        Some(citation) => format!(
+            "{}-v{}",
+            record_anchor("material", &citation.material_id),
+            citation.version
+        ),
+        None => token.to_owned(),
+    }
+}
+
+/// The values the options of the tokens the form offers carry, in the order
+/// offered: [`shown_token`], told apart when two offered citations share one
+/// (two materials whose ids end in the same 12 hex digits, cited at the same
+/// version; see [`crate::form::distinct_values`]).
+fn token_values(offered: &[String]) -> Vec<String> {
+    crate::form::distinct_values(offered.iter().map(|token| shown_token(token)).collect())
+}
+
+/// What the option of the target the draft names carries. A token the form
+/// does not offer has no option: its shown form, unless another offered
+/// option carries that value, then nothing.
+fn shown_target(offered: &[String], token: &str) -> String {
+    let values = token_values(offered);
+    if let Some(at) = offered.iter().position(|offered| offered == token) {
+        return values[at].clone();
+    }
+    let gone = shown_token(token);
+    if values.contains(&gone) {
+        String::new()
+    } else {
+        gone
+    }
+}
+
+/// The token the option carrying `shown` stands for, among the tokens the
+/// form offers; a value it does not offer is no choice (the claim alone).
+fn chosen_token(offered: &[String], shown: &str) -> String {
+    token_values(offered)
+        .iter()
+        .position(|value| value == shown)
+        .map(|at| offered[at].clone())
+        .unwrap_or_default()
 }
 
 /// The cited evidence a target token names; the claim alone for none.
@@ -206,12 +255,20 @@ pub(crate) fn RaiseObjectionFormView(
             .map(|message| t.get(message.clone()).into_owned())
     };
     let id = |field: RaiseField| RaiseSpec::field_id(field, &base);
-    let options: Vec<(String, String)> = std::iter::once((
+    let offered: Vec<(String, String)> = std::iter::once((
         crate::machine_text::CLAIM_ONLY.to_owned(),
         t.get(Msg::ObjectionTargetClaimOnly).into_owned(),
     ))
     .chain(citations)
     .collect();
+    // The page names a citation by its pseudonym; the draft keeps the token.
+    let tokens: Vec<String> = offered.iter().map(|(token, _)| token.clone()).collect();
+    let options: Vec<(String, String)> = token_values(&tokens)
+        .into_iter()
+        .zip(&offered)
+        .map(|(value, (_, label))| (value, label.clone()))
+        .collect();
+    let shown = shown_target(&tokens, &draft.target);
     rsx! {
         FormShell {
             base: base.clone(),
@@ -229,10 +286,12 @@ pub(crate) fn RaiseObjectionFormView(
                 id: id(RaiseField::Target),
                 label: t.get(Msg::ObjectionTargetLabel).into_owned(),
                 options,
-                value: draft.target.clone(),
+                value: shown,
                 placeholder: t.get(Msg::FormChooseExplicitly).into_owned(),
                 error: error(RaiseField::Target),
-                onchange: move |event: FormEvent| onedit.call(RaiseEdit::Target(event.value())),
+                onchange: move |event: FormEvent| {
+                    onedit.call(RaiseEdit::Target(chosen_token(&tokens, &event.value())));
+                },
             }
             InputControl {
                 id: id(RaiseField::Reason),
@@ -255,7 +314,7 @@ pub(crate) fn RaiseObjectionForm(
 ) -> Element {
     let t = use_text();
     let frame = use_context::<TopicFrameState>();
-    let base = format!("raise-objection-{claim_id}");
+    let base = record_anchor("raise-objection", &claim_id);
     let form = use_form(
         frame.workbench_forms.raise,
         claim_id,
@@ -439,7 +498,7 @@ pub(crate) fn MaintainObjectionForm(
     reload_generation: u64,
 ) -> Element {
     let frame = use_context::<TopicFrameState>();
-    let base = format!("maintain-objection-{objection_id}");
+    let base = record_anchor("maintain-objection", &objection_id);
     let form = use_form(
         frame.workbench_forms.maintain,
         objection_id,
@@ -809,7 +868,7 @@ pub(crate) fn ResolveObjectionForm(
     reload_generation: u64,
 ) -> Element {
     let frame = use_context::<TopicFrameState>();
-    let base = format!("resolve-objection-{objection_id}");
+    let base = record_anchor("resolve-objection", &objection_id);
     let form = use_form(
         frame.workbench_forms.resolve,
         objection_id,
@@ -1332,7 +1391,7 @@ pub(crate) mod tests {
         assert!(
             html.contains(&format!(
                 "<option value=\"{}\">Memo v2</option>",
-                citation_token(&memo(2))
+                shown_token(&citation_token(&memo(2)))
             )),
             "{html}"
         );
@@ -1558,9 +1617,7 @@ pub(crate) mod tests {
                 "{status}: {html}"
             );
             assert!(
-                html.contains(
-                    "aria-controls=\"resolve-objection-00000000-0000-0000-0000-000000000002-form\""
-                ),
+                html.contains("aria-controls=\"resolve-objection-000000000002-form\""),
                 "{status}: {html}"
             );
             assert!(html.contains("aria-label=\"Resolve objection\""), "{html}");
@@ -1586,6 +1643,121 @@ pub(crate) mod tests {
             );
             assert!(html.contains("Outcome unknown"), "{status}: {html}");
         }
+    }
+
+    #[test]
+    fn a_citation_choice_shows_a_pseudonym_and_round_trips_through_the_offered_tokens() {
+        let citation = memo(7);
+        let token = citation_token(&citation);
+        // The page shows the material's pseudonym and the version, never an
+        // identifier; the draft keeps the token and the command carries it.
+        let shown = shown_token(&token);
+        assert_eq!(shown, "material-000000000005-v7");
+        assert!(
+            !shown.contains(&citation.material_id.to_string()),
+            "{shown}"
+        );
+        let offered = vec![
+            crate::machine_text::CLAIM_ONLY.to_owned(),
+            token.clone(),
+            citation_token(&memo(8)),
+        ];
+        assert_eq!(chosen_token(&offered, &shown), token);
+        assert_eq!(
+            chosen_token(&offered, &shown_token(&offered[2])),
+            offered[2]
+        );
+        let chosen = RaiseDraft {
+            claim_id: Uuid::from_u128(1),
+            version: 3,
+            target: chosen_token(&offered, &shown),
+            reason: "Why".into(),
+        };
+        let WorkbenchActionWire::RaiseObjection { cited_evidence, .. } = raise_action(&chosen)
+        else {
+            panic!("an objection is raised");
+        };
+        assert_eq!(cited_evidence, Some(citation.clone()));
+        // The claim alone shows as it is and is offered as it is.
+        assert_eq!(shown_token(crate::machine_text::CLAIM_ONLY), "claim-only");
+        assert_eq!(chosen_token(&offered, "claim-only"), "claim-only");
+        // A value the form did not offer (the placeholder, a token, another
+        // material) is no choice.
+        for unoffered in ["", token.as_str(), "material-000000000009-v1"] {
+            assert_eq!(chosen_token(&offered, unoffered), "", "{unoffered}");
+        }
+    }
+
+    /// The token of a citation of material `n` at version `version`.
+    fn token_of(n: u128, version: u64) -> String {
+        citation_token(&MaterialCitationWire {
+            material_id: Uuid::from_u128(n),
+            version,
+        })
+    }
+
+    #[test]
+    fn two_citations_sharing_a_value_are_offered_under_distinct_values_that_name_their_own() {
+        // Two materials whose ids end in the same 12 hex digits, cited at the
+        // same version.
+        let (first, second) = (token_of((1 << 100) | 9, 1), token_of((2 << 100) | 9, 1));
+        let offered = vec![
+            crate::machine_text::CLAIM_ONLY.to_owned(),
+            first.clone(),
+            second.clone(),
+        ];
+        let values = token_values(&offered);
+        assert_eq!(
+            values,
+            [
+                "claim-only",
+                "material-000000000009-v1",
+                "material-000000000009-v1-2"
+            ]
+        );
+        // Choosing an option names the citation it was offered for, never the
+        // other: the command carries that material.
+        for (value, token) in values.iter().zip(&offered) {
+            assert_eq!(&chosen_token(&offered, value), token);
+            assert_eq!(&shown_target(&offered, token), value);
+            assert!(!value.contains(&Uuid::from_u128((2 << 100) | 9).to_string()));
+        }
+        let draft = |target: String| RaiseDraft {
+            claim_id: Uuid::from_u128(1),
+            version: 1,
+            target,
+            reason: "Why".into(),
+        };
+        let WorkbenchActionWire::RaiseObjection {
+            cited_evidence: cited,
+            ..
+        } = raise_action(&draft(chosen_token(&offered, &values[2])))
+        else {
+            panic!("an objection is raised");
+        };
+        assert_eq!(cited, cited_evidence(&second));
+    }
+
+    #[test]
+    fn a_selection_follows_its_citation_when_the_offered_ones_are_reordered_or_one_is_gone() {
+        let (first, second) = (token_of((1 << 100) | 9, 1), token_of((2 << 100) | 9, 1));
+        let both = vec![first.clone(), second.clone()];
+        let reordered = vec![second.clone(), first.clone()];
+        assert_eq!(
+            chosen_token(&reordered, &shown_target(&reordered, &second)),
+            second
+        );
+        assert_ne!(
+            shown_target(&both, &second),
+            shown_target(&reordered, &second)
+        );
+        // The citation is gone: no option stands for the draft, and the other
+        // citation's value is never shown for it.
+        let gone = vec![first.clone()];
+        assert_eq!(shown_target(&gone, &second), "");
+        assert_eq!(chosen_token(&gone, &shown_target(&both, &second)), "");
+        // Nothing chosen shows the placeholder.
+        assert_eq!(shown_target(&both, ""), "");
     }
 
     #[test]

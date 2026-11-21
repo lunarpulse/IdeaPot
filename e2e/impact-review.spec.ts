@@ -6,9 +6,9 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import {
   noSurfaceCodes, agreeOnWording, attentionItems, checkUnderstanding, cliLive, decisionPanel, expectTopicVersion, expectTopicVersionOf, form, goToArea, impactAt, impactChange, impactRead, impactReview, importArtifact,
-  linkArtifact, live, nextStep, noLeaks, officialize, officialTopic, openDecision, openEvidence, openImpactReview, openPreview, openTopic, registerExecution, replay, routes, seedPremiseClaims,
+  linkArtifact, live, nextStep, noLeaks, officialize, officialTopic, openDecision, openEvidence, openImpactReview, openPreview, openTopic, recordAnchor, registerExecution, replay, routes, seedPremiseClaims,
   refusedTopicRead, seedTopic, setupDecisionTopic, stateDecision, understanding, uuids, workbench, workspaceNav,
-  importedImpactText,
+  importedImpactText, consensusOn,
 } from "./support";
 import type { DecisionFixture, PremiseClaims } from "./support";
 
@@ -42,7 +42,6 @@ type WorkbenchRead = { claims: { claim_id: string; version: number }[]; invarian
 
 // Exact S-09 strings (crates/web/src/{impact_review,i18n/en}.rs) and the attention link (crates/application/src/services/attention/items.rs).
 const conditional = "Conditional assumption";
-const consensusOn = "Consensus — all 2 related members agree to wording v1.";
 const agreedBy = "Agreed by: tracer_observer, tracer_owner";
 const impactLink = "Review the impact";
 const scope = "Changes with a recorded cause in this topic, newest first, each followed by what it affects. You see only what your access allows; other members' understanding checks are never shown.";
@@ -177,12 +176,12 @@ test("a material revision shows its cause, the affected claim and objection, the
     await expect(row.locator(`#impact-change-v${t}-causes > li`)).toHaveText([cause]);
     await expect(row.locator(`#impact-change-v${t}-reason`)).toHaveText(`Reason: ${text.reason}`);
     await expect(row.locator(`#impact-change-v${t}-by`)).toHaveText(changedBy);
-    await expect(row.getByRole("link", { name: "Open the source in the topic workbench", exact: true })).toHaveAttribute("href", `${routes.evidence(topic)}#material-${material}`);
+    await expect(row.getByRole("link", { name: "Open the source in the topic workbench", exact: true })).toHaveAttribute("href", `${routes.evidence(topic)}#${recordAnchor("material", material)}`);
     const claims = row.locator(`#impact-change-v${t}-claims > li`);
     await expect(claims).toHaveCount(1);
     await expect(claims).toHaveAttribute("data-claim-role", "cites_source");
     await expect(claims).toContainText(`“${text.a}” — Verified fact. Cites the changed source. Review needed.`);
-    await expect(claims.getByRole("link", { name: "Open claim", exact: true })).toHaveAttribute("href", `${routes.evidence(topic)}#claim-${a}`);
+    await expect(claims.getByRole("link", { name: "Open claim", exact: true })).toHaveAttribute("href", `${routes.evidence(topic)}#${recordAnchor("claim", a)}`);
     // The claim that does not cite the source is not affected (after the positive claim line above).
     await expect(row).not.toContainText(text.b);
     const objections = row.locator(`#impact-change-v${t}-objections > li`);
@@ -281,7 +280,7 @@ test("a material revision shows its cause, the affected claim and objection, the
     // The observer's Only-me revision shows only the observer's private S-02 line and makes no row anywhere.
     await openEvidence(observer, topic);
     as(handles[1], { ReviseMaterial: { material_id: notes, version: 1, filename: "private-notes.md", body: `# ${text.notes} v2`, reason: `Private correction ${unique}` } });
-    await expect(observer.locator(`#claim-${notesClaim}`).getByText("Cited material revised: v1 → v2 (your Only-me material) — review needed", { exact: true })).toBeVisible(cliLive);
+    await expect(observer.locator(`#${recordAnchor("claim", notesClaim)}`).getByText("Cited material revised: v1 → v2 (your Only-me material) — review needed", { exact: true })).toBeVisible(cliLive);
     const fenced = [owner, consultant].map(page => impactRead<ImpactReviewRead>(page, () => true));
     as(handles[0], { RecordClaim: { body: `Fence claim ${unique}`, form: "Claim", state: "Uncertainty", evidence: [], condition: null, scope: null, review_result: null } });
     const settled = [...await Promise.all(fenced), await openImpactReview<ImpactReviewRead>(observer, topic)];
@@ -352,7 +351,7 @@ test("an accepted objection's correction and an invariant revision show correcte
     // The consultant objects to B; the owner accepts it with public evidence on the evidence and claims area, correcting B (the objection.spec path).
     await goToArea(owner, "evidence");
     workbench(fixture.directory, topic, handles[2], { RaiseObjection: { claim_id: ids.b, version: claimVersion(await freshWorkbench(fixture), ids.b), cited_evidence: null, reason: text.bObjection } });
-    const bObjection = owner.locator(`#claim-${ids.b} article[id^="objection-"]`).filter({ hasText: text.bObjection });
+    const bObjection = owner.locator(`#${recordAnchor("claim", ids.b)} article[id^="objection-"]`).filter({ hasText: text.bObjection });
     await expect(bObjection).toContainText("Reviewing", cliLive);
     const corrected = impactRead<ImpactReviewRead>(consultant, value => value.changes.length === 1);
     const accept = await form(bObjection, "Resolve objection");
@@ -362,7 +361,7 @@ test("an accepted objection's correction and an invariant revision show correcte
     await accept.getByLabel("Known reason", { exact: true }).fill(text.correction);
     await accept.getByRole("checkbox", { name: `Audit notes ${unique} v1`, exact: true }).check();
     await accept.getByRole("button", { name: "Resolve objection", exact: true }).click();
-    await expect(owner.locator(`#claim-${ids.b}`)).toContainText(`Corrected after objection: ${conditional} → Uncertainty; result ${text.correction}`, live);
+    await expect(owner.locator(`#${recordAnchor("claim", ids.b)}`)).toContainText(`Corrected after objection: ${conditional} → Uncertainty; result ${text.correction}`, live);
     const t1 = t0 + 1;
     const correctedRead = await corrected;
     expect(correctedRead.value.topic_version).toBe(t1);
@@ -410,7 +409,7 @@ test("an accepted objection's correction and an invariant revision show correcte
 
     // The observer objects to the dependent claim C; an Unresolved ruling does not advance the topic.
     workbench(fixture.directory, topic, handles[1], { RaiseObjection: { claim_id: ids.c, version: claimVersion(await freshWorkbench(fixture), ids.c), cited_evidence: null, reason: text.cObjection } });
-    const cObjection = owner.locator(`#claim-${ids.c} article[id^="objection-"]`).filter({ hasText: text.cObjection });
+    const cObjection = owner.locator(`#${recordAnchor("claim", ids.c)} article[id^="objection-"]`).filter({ hasText: text.cObjection });
     await expect(cObjection).toContainText("Reviewing", cliLive);
     const ruled = impactRead<ImpactReviewRead>(consultant, value => value.changes[0]?.objections.some(objection => objection.claim_id === ids.c && objection.status === "unresolved") ?? false);
     const rule = await form(cObjection, "Resolve objection");

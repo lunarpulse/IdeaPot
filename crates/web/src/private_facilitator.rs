@@ -742,7 +742,6 @@ mod tests {
         dom.provide_root_context(probe);
         let live = dom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
             notification: Signal::new(None),
-            #[cfg(feature = "web")]
             epoch: Signal::new(0),
             applied: Signal::new(None),
         });
@@ -829,7 +828,6 @@ mod tests {
     fn Panel(props: PanelProps) -> Element {
         use_context_provider(|| crate::live_updates::LiveState {
             notification: Signal::new(None),
-            #[cfg(feature = "web")]
             epoch: Signal::new(0),
             applied: Signal::new(None),
         });

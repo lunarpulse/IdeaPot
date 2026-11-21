@@ -1501,10 +1501,190 @@ fn topic_screen_reads() -> crate::test_support::FrameReads {
     }
 }
 
+/// The page without the original download's address (the one record address
+/// AD-8 lets a screen carry, S2 (a)): exactly an `href` attribute whose value
+/// is `/api/topics/{topic}/materials/{material}/original`, with the version
+/// query when there is one. The same address in any other attribute, or any
+/// other route of the API in an `href`, stays.
+fn without_original_hrefs(html: &str, topic: &Uuid) -> String {
+    let prefix = format!(" href=\"/api/topics/{topic}/materials/");
+    let mut kept = String::new();
+    let mut rest = html;
+    while let Some(at) = rest.find(&prefix) {
+        let after = &rest[at + prefix.len()..];
+        // The material, `/original`, the optional version, the closing quote.
+        let close = after
+            .get(..36)
+            .zip(after.get(36..))
+            .and_then(|(material, tail)| {
+                let value = &tail[..tail.find('"')?];
+                let original = value.strip_prefix("/original")?;
+                (crate::test_support::has_uuid(material) && original_value_is_exact(original))
+                    .then_some(36 + value.len() + 1)
+            });
+        match close {
+            Some(close) => {
+                kept.push_str(&rest[..at]);
+                rest = &after[close..];
+            }
+            None => {
+                kept.push_str(&rest[..at + prefix.len()]);
+                rest = after;
+            }
+        }
+    }
+    kept.push_str(rest);
+    kept
+}
+
+/// What follows `/original` inside the quotes: nothing, or `?version=` and
+/// digits.
+fn original_value_is_exact(rest: &str) -> bool {
+    rest.is_empty()
+        || rest
+            .strip_prefix("?version=")
+            .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Every identifier the page names beyond the topic's own and the original
+/// download's address (the two named exceptions of AD-8: no record id is in
+/// the DOM).
+fn record_uuids(html: &str, topic: &Uuid) -> Vec<String> {
+    let rest = without_original_hrefs(html, topic).replace(&topic.to_string(), "topic");
+    rest.as_bytes()
+        .windows(36)
+        .filter(|window| crate::test_support::has_uuid(&String::from_utf8_lossy(window)))
+        .map(|window| String::from_utf8_lossy(window).into_owned())
+        .collect()
+}
+
+/// The topic of the screens' fixture with one record of every kind the
+/// workbench names: a material with an original to download, a claim citing
+/// it, an objection to that claim citing it, and an invariant.
+fn topic_screen_workbench() -> ideapot_wire::workbench::TopicWorkbenchWire {
+    use crate::form::tests::fixtures;
+    use ideapot_wire::workbench::{MaterialCitationWire, MaterialVersionWire, ObjectionWire};
+    let mut data = crate::topic_screen_tests::e2_wire();
+    let mut material = fixtures::material(30, "Public memo", 2);
+    material.has_original = true;
+    material.can_share = true;
+    material.can_revise = true;
+    material.can_withdraw = true;
+    material.can_report_access_lost = true;
+    material.versions = (1..=2)
+        .map(|version| MaterialVersionWire {
+            version,
+            recorded_by: "owner".into(),
+            recorded_at_micros: 0,
+            reason: None,
+            extraction: None,
+            extraction_reason: None,
+            has_original: true,
+            online_issue: None,
+        })
+        .collect();
+    data.materials = vec![material];
+    let cites = |version| MaterialCitationWire {
+        material_id: Uuid::from_u128(30),
+        version,
+    };
+    data.claims[0].evidence = vec![cites(1)];
+    data.claims[0].objections = vec![ObjectionWire {
+        objection_id: Uuid::from_u128(40),
+        version: 1,
+        status: "Reviewing".into(),
+        raised_by: "reviewer".into(),
+        raised_at_micros: 0,
+        cited_evidence: Some(cites(2)),
+        inaccessible_evidence_count: 0,
+        reason: "Because".into(),
+        positions: vec![],
+        resolutions: vec![],
+        correction: None,
+    }];
+    data.invariants = vec![fixtures::invariant(50, 1)];
+    data
+}
+
 fn assert_topic_screen(area: crate::test_support::TopicArea, sentinel: &str) {
     use crate::test_support::{render_topic_area, TopicRender};
     let focus = focus_rule_classes(include_str!("../../../style/tailwind.css"));
     assert!(!focus.is_empty(), "DESIGN focus registry must not be empty");
+    let workbench = topic_screen_workbench();
+    let topic = workbench.topic_id;
+    // No record identifier is in the page (AD-8): every record the
+    // workbench names (a claim, an objection, an invariant, a material and
+    // the relation) is named by its pseudonym, on every screen of the topic,
+    // closed and expanded, in both languages.
+    for locale in [UiLocale::En, UiLocale::Ko] {
+        for expanded in [false, true] {
+            let html = crate::test_support::render_topic_area(
+                area,
+                workbench.clone(),
+                topic_screen_reads(),
+                locale,
+                crate::test_support::TopicRender {
+                    expanded,
+                    ..Default::default()
+                },
+            );
+            assert!(
+                record_uuids(&html, &topic).is_empty(),
+                "{area:?}/{locale:?}/{expanded}: {:?}",
+                record_uuids(&html, &topic)
+            );
+            // Positive control: the evidence screen does carry the original's
+            // download address, the one exception the scan removes.
+            if area == crate::test_support::TopicArea::Evidence {
+                assert!(html.contains("/api/topics/"), "{html}");
+            }
+        }
+    }
+    // Controls of the scan: a planted identifier is found; the topic's own
+    // and exactly the original download's `href` (with or without the
+    // version) are not; the same address in another attribute, or another
+    // route of the API in an `href`, is.
+    let planted = Uuid::from_u128(0x5eed_0000_0000_0000_0000_0000_0000_0001);
+    let found = vec![planted.to_string()];
+    let api = format!("/api/topics/{topic}/materials/{planted}");
+    for (page, expected) in [
+        (format!("<li id=\"claim-{planted}\"></li>"), found.clone()),
+        (
+            format!("<a href=\"/topics/{topic}/evidence\">x</a>"),
+            vec![],
+        ),
+        (
+            format!("<a class=\"l\" href=\"{api}/original\" download>o</a>"),
+            vec![],
+        ),
+        (
+            format!("<a href=\"{api}/original?version=1\" download>o</a>"),
+            vec![],
+        ),
+        (
+            format!("<a data-href=\"{api}/original\">o</a>"),
+            found.clone(),
+        ),
+        (
+            format!("<a data-original=\"{api}/original\">o</a>"),
+            found.clone(),
+        ),
+        (format!("<a href=\"{api}/preview\">o</a>"), found.clone()),
+        (
+            format!("<a href=\"{api}/original/other\">o</a>"),
+            found.clone(),
+        ),
+        (
+            format!("<a href=\"{api}/original?version=x\">o</a>"),
+            found.clone(),
+        ),
+        (
+            format!("<a href=\"{api}/original\" title=\"{planted}\">o</a>"),
+            found.clone(),
+        ),
+    ] {
+        assert_eq!(record_uuids(&page, &topic), expected, "{page}");
+    }
     for locale in [UiLocale::En, UiLocale::Ko] {
         let mut closed = None;
         for expanded in [false, true] {

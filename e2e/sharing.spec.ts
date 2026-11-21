@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { commit, endpointCommit, form, formOutcome, noLeaks, openEvidence, openPrivatePanel, openSession, partialPerspectiveNotice, permissionPanel, permissionRow, privatePanel, ready, recordAnchor, reloadWorkbench, sharedMaterialMetadata, sharingOutcome, sharingPreview, signIn, submitForm } from "./support";
+import { commit, endpointCommit, form, formOutcome, noLeaks, openEvidence, openPrivatePanel, openSession, partialPerspectiveNotice, permissionPanel, permissionRow, privatePanel, ready, recordAnchor, recordTail, reloadWorkbench, sharedMaterialMetadata, sharingOutcome, sharingPreview, signIn, submitForm } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const passwords = {
@@ -69,7 +69,7 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await expect(sharedMaterialMetadata(consultantPreview)).toContainText(memoRevision);
     await expect(sharedMaterialMetadata(consultantPreview)).toContainText("2026-10-01");
     await confirmShare(consultant);
-    await expect(consultant.locator(`#material-${material.target_id}`)).toContainText("Only me · shared with tracer_owner");
+    await expect(consultant.locator(`#${recordAnchor("material", material.target_id)}`)).toContainText("Only me · shared with tracer_owner");
 
     await reloadWorkbench(owner);
     await expect(sharedMaterialMetadata(owner.getByRole("region", { name: "Shared with you", exact: true }))).toContainText(memoLocation);
@@ -198,7 +198,7 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     const received = observer.getByRole("region", { name: "Shared with you", exact: true });
     await expect(received).toContainText(chosenInsight);
     await expect(received.getByRole("article")).toHaveCount(1);
-    const privateValues = [omittedInsight, ...questions, sessionId, memoTitle, memoBody, material.target_id, freshPrivateTitle, freshPrivateBody];
+    const privateValues = [omittedInsight, ...questions, sessionId, memoTitle, memoBody, material.target_id, recordTail(material.target_id), freshPrivateTitle, freshPrivateBody];
     await noLeaks(observer, privateValues);
 
     await owner.getByRole("checkbox", { name: "Select insight 1 for sharing", exact: true }).uncheck();
@@ -235,7 +235,7 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
 
     // The memo's owner grants the observer a separate share, leaving the owner share active.
     await consultant.reload(); await ready(consultant);
-    await consultant.locator(`#share-material-${material.target_id}`).click();
+    await consultant.locator(`#${recordAnchor("share-material", material.target_id)}`).click();
     await chooseRecipients(consultant, ["tracer_observer"]); await confirmShare(consultant);
     await owner.reload(); await ready(owner);
     await openPrivatePanel(owner);
@@ -268,12 +268,12 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await expect(sharedMaterialMetadata(ownerReceived)).toContainText(memoLocation);
     await expect(sharedMaterialMetadata(received)).toContainText(memoLocation);
     await stopShare(consultant, memoBody, "tracer_observer");
-    await expect(consultant.locator(`#material-${material.target_id}`)).toContainText("Only me · shared with tracer_owner");
-    await expect(consultant.locator(`#material-${material.target_id}`)).not.toContainText("tracer_observer");
+    await expect(consultant.locator(`#${recordAnchor("material", material.target_id)}`)).toContainText("Only me · shared with tracer_owner");
+    await expect(consultant.locator(`#${recordAnchor("material", material.target_id)}`)).not.toContainText("tracer_observer");
     await reloadWorkbench(observer);
     await expect(received.getByRole("heading", { name: "AI summary shared by tracer_owner", exact: true })).toHaveCount(0);
-    await expect(observer.locator(`#material-${material.target_id}`)).toHaveCount(0);
-    await noLeaks(observer, [memoTitle, memoBody, material.target_id, ...questions, sessionId, omittedInsight]);
+    await expect(observer.locator(`#${recordAnchor("material", material.target_id)}`)).toHaveCount(0);
+    await noLeaks(observer, [memoTitle, memoBody, material.target_id, recordTail(material.target_id), ...questions, sessionId, omittedInsight]);
   } finally {
     await Promise.all(contexts.map(context => context.close()));
     rmSync(directory, { recursive: true, force: true });

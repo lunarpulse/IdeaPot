@@ -117,6 +117,8 @@ export const areaStatus = (page: Page) => page.locator('section[data-component="
 export const reliedEvidence = (page: Page) => page.locator('details#relied-evidence[data-component="detail-disclosure"]');
 /** The context header's one "how current is this" line. */
 export const freshness = (page: Page) => page.locator("#topic-freshness");
+/** The freshness line once an update could not be loaded and the last view is kept. */
+export const notCurrent = "Not current: updates could not be loaded. Your current view has been kept.";
 /** The context header's read-again control (reads the topic and its workbench again). */
 export const readAgainButton = (page: Page) => contextHeader(page).getByRole("button", { name: "Read again", exact: true });
 /** The topic frame's parts beside the area screen, on every area: the private AI panel (closed: hidden, never unmounted) and the sharing preview. */
@@ -131,6 +133,8 @@ export const materialRecord = (page: Page, title: string) => page.locator('artic
 export const materialContent = (record: Locator) => record.locator('[id^="material-"][id$="-content"]');
 /** The body of the version a source-record shows: the one `pre` of its content region (not the preview of a form drawn in the same record). */
 export const materialBody = (record: Locator) => record.locator('[id^="material-"][id$="-content"] > pre.source-record__body');
+/** The count line of cited evidence the reader cannot open (on a claim record, in the summaries and in the materials list). */
+export const limit = "1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal";
 export const sharingPreview = (scope: Scope) => scope.locator('[data-component="sharing-preview"]');
 export const permissionPanel = (scope: Scope) => scope.locator('[data-component="permission-panel"]');
 /** The value of a permission-panel row (`Scope` → `This topic`, `Permission` → `Read`): the `dd` after the `dt` named exactly `label`. */
@@ -1221,45 +1225,56 @@ type SentBody = {
   body?: string;
 };
 /**
- * The element id a screen gives a record it must not name (S-07, the private AI panel, the expert requests and the S-11 evidence material
- * choices): its kind and the random tail (the last 12 hex digits) of its id; the page carries no record identifier.
+ * The element id a screen gives a record it must not name (the topic's claims, objections, invariants, materials and relations, S-07, the
+ * private AI panel, the expert requests and the S-11 evidence material choices): its kind and the random tail (the last 12 hex digits) of its
+ * id; the page carries no record identifier (AD-8). The two exceptions are the topic's id and the original download's address
+ * (`originalHref`).
  */
-export const recordAnchor = (
-  kind: "key-question" | "check" | "stance" | "qa" | "insight" | "summary" | "own-share" | "sent-request" | "incoming-request" | "breadth-depth-check" | "key-question-adopted" | "material",
-  id: string,
-) => `${kind}-${id.replace(/-/g, "").slice(-12)}`;
+export type RecordKind =
+  | "claim" | "objection" | "invariant" | "material" | "share-material" | "claim-history" | "claim-history-content" | "invariant-history" | "objections-heading"
+  | "review-claim" | "raise-objection" | "maintain-objection" | "resolve-objection" | "revise-invariant" | "revise-material" | "withdraw-material" | "report-location"
+  | "key-question" | "check" | "stance" | "qa" | "insight" | "summary" | "own-share" | "sent-request" | "incoming-request" | "breadth-depth-check" | "key-question-adopted";
+/** The random tail of a record's identifier: the last 12 hex digits. */
+export const recordTail = (id: string) => id.replace(/-/g, "").slice(-12);
+export const recordAnchor = (kind: RecordKind, id: string) => `${kind}-${recordTail(id)}`;
+/** The id of a relation's list item: its kind in lower case and hyphenated, then the tails of the two claims. */
+export const relationAnchor = (kind: "Depends on" | "Disputes", from: string, to: string) =>
+  `relation-${kind === "Depends on" ? "depends-on" : "disputes"}-${recordTail(from)}-${recordTail(to)}`;
+/** The download address of a material's original (a server route, named by the material: the one record address the page carries). */
+export const originalHref = (topic: string, material: string, version?: number) =>
+  `/api/topics/${topic}/materials/${material}/original${version === undefined ? "" : `?version=${version}`}`;
 
 /** The on-demand authoring forms by name. Each opens in place from its opener, closes on the server's confirmation and moves the focus to the new or changed item. */
 const WORKBENCH_FORMS: Record<string, OnDemandForm> = {
-  "Record claim": { opener: "Record a claim", first: "Claim body", outcome: "Claim recorded.", landing: (_, result) => `claim-${result.target_id}` },
-  "Review claim": { opener: "Review this claim", first: "Verification state", outcome: "Review recorded.", landing: action => `claim-${action.ReviewClaim.claim_id}` },
-  "Raise objection": { opener: "Raise an objection", first: "Target cited evidence", outcome: "Objection raised.", landing: (_, result) => `objection-${result.target_id}` },
-  "Maintain objection": { opener: "Maintain this objection", first: "Known reason", outcome: "Position recorded.", landing: action => `objection-${action.MaintainObjection.objection_id}` },
+  "Record claim": { opener: "Record a claim", first: "Claim body", outcome: "Claim recorded.", landing: (_, result) => recordAnchor("claim", result.target_id!) },
+  "Review claim": { opener: "Review this claim", first: "Verification state", outcome: "Review recorded.", landing: action => recordAnchor("claim", String(action.ReviewClaim.claim_id)) },
+  "Raise objection": { opener: "Raise an objection", first: "Target cited evidence", outcome: "Objection raised.", landing: (_, result) => recordAnchor("objection", result.target_id!) },
+  "Maintain objection": { opener: "Maintain this objection", first: "Known reason", outcome: "Position recorded.", landing: action => recordAnchor("objection", String(action.MaintainObjection.objection_id)) },
   "Resolve objection": {
-    opener: "Resolve this objection", first: "Resolution", outcome: "Resolution recorded.", landing: action => `objection-${action.ResolveObjection.objection_id}`,
+    opener: "Resolve this objection", first: "Resolution", outcome: "Resolution recorded.", landing: action => recordAnchor("objection", String(action.ResolveObjection.objection_id)),
     removesOpener: action => action.ResolveObjection.status === "Accepted" || action.ResolveObjection.status === "Rejected",
   },
   "Revise purpose": { opener: "Revise the purpose", first: "Purpose", outcome: "Purpose revised.", landing: () => "context-purpose" },
-  "Propose invariant": { opener: "Propose an invariant", first: "Statement", outcome: "Invariant proposed.", landing: (_, result) => `invariant-${result.target_id}` },
-  "Revise invariant": { opener: "Revise this invariant", first: "Statement", outcome: "Invariant revised.", landing: action => `invariant-${action.ReviseInvariant.invariant_id}` },
+  "Propose invariant": { opener: "Propose an invariant", first: "Statement", outcome: "Invariant proposed.", landing: (_, result) => recordAnchor("invariant", result.target_id!) },
+  "Revise invariant": { opener: "Revise this invariant", first: "Statement", outcome: "Invariant revised.", landing: action => recordAnchor("invariant", String(action.ReviseInvariant.invariant_id)) },
   "Relate claims": {
     opener: "Relate two claims", first: "From claim", outcome: "Relation recorded.",
-    landing: ({ RelateClaim: relation }) => `relation-${relation.kind === "Depends on" ? "depends-on" : "disputes"}-${relation.claim_id}-${relation.related_claim_id}`,
+    landing: ({ RelateClaim: relation }) => relationAnchor(relation.kind as "Depends on" | "Disputes", String(relation.claim_id), String(relation.related_claim_id)),
   },
   "Register material": {
     opener: "Register a material", first: region => region.getByRole("group", { name: "Material input", exact: true }).getByRole("radio", { checked: true }),
-    outcome: "Material registered.", landing: (_, result) => `material-${result.target_id}`,
+    outcome: "Material registered.", landing: (_, result) => recordAnchor("material", result.target_id!),
   },
   "Register new version": {
     opener: "Register a new version", first: region => region.locator('input[type="file"]'), outcome: "New version registered.",
-    landing: action => `material-${action.ReviseMaterial.material_id}`,
+    landing: action => recordAnchor("material", String(action.ReviseMaterial.material_id)),
   },
   "Withdraw material": {
-    opener: "Withdraw this material", first: "Reason", outcome: "Material withdrawn.", landing: action => `material-${action.WithdrawMaterial.material_id}`, removesOpener: () => true,
+    opener: "Withdraw this material", first: "Reason", outcome: "Material withdrawn.", landing: action => recordAnchor("material", String(action.WithdrawMaterial.material_id)), removesOpener: () => true,
   },
   "Report original location unavailable": {
     opener: "Report the original location unavailable", first: "Reason", outcome: "Original location reported unavailable.",
-    landing: action => `material-${action.ReportMaterialAccessLost.material_id}`, removesOpener: () => true,
+    landing: action => recordAnchor("material", String(action.ReportMaterialAccessLost.material_id)), removesOpener: () => true,
   },
   "Add key question": { opener: "Add a key question", first: "Key question", outcome: "Key question added.", landing: (_, result) => recordAnchor("key-question", result.target_id!) },
   "Check understanding": {
@@ -1826,15 +1841,24 @@ export async function noUnderstanding(page: Page) {
   await goToArea(page, start);
 }
 
-/** Runs one workbench command through the CLI as `as` and returns its JSON result. */
-export function workbench(directory: string, topic: string, as: string, action: unknown): { target_id: string } {
+/** Runs one workbench command through the CLI as `as` and returns its JSON result (the target record and the commit's cursor). */
+export function workbench(directory: string, topic: string, as: string, action: unknown): { target_id: string; cursor: string } {
   const path = join(directory, `${randomUUID()}.json`);
   writeFileSync(path, JSON.stringify({ command_id: randomUUID(), topic_id: topic, action }));
   return JSON.parse(run(["admin", "workbench", "--as", as, "--command", path]));
 }
 
+/** The material a `RegisterMaterial` command registers; no original location unless `original_location` is given. */
+export type RegisteredMaterial = { filename: string; title: string; body: string; audience: string; original_location?: string };
+
+/** Registers `material` through the CLI as `as` (no source revision or authoring time). */
+export function registerMaterial(directory: string, topic: string, as: string, material: RegisteredMaterial) {
+  const { filename, title, body, audience, original_location = null } = material;
+  return workbench(directory, topic, as, { RegisterMaterial: { filename, title, body, audience, original_location, source_revision: null, authored_at_micros: null } });
+}
+
 export function register(directory: string, topic: string, title: string) {
-  return workbench(directory, topic, "tracer_owner", { RegisterMaterial: { filename: "fence.md", title, body: `# ${title}`, audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } });
+  return registerMaterial(directory, topic, "tracer_owner", { filename: "fence.md", title, body: `# ${title}`, audience: "Topic members" });
 }
 
 /** The private AI panel. Closed it is hidden (its contents stay mounted but are outside the accessibility tree), so every role query inside it needs `openPrivatePanel` first after a page load. */
@@ -2218,6 +2242,8 @@ export async function findExpertAnswers<C extends object>(page: Page, question: 
 /** The attention list of the page: the home list, the overview's list of the other items, or the impact area's part (`#impact-actions`). */
 export const attention = (page: Page) => page.locator('[data-component="attention-list"]');
 export const attentionItems = (page: Page) => attention(page).getByRole("list", { name: "Attention items", exact: true }).getByRole("listitem");
+/** The attention reason of an official version under reconsideration. */
+export const reconsiderationReason = "Official version 1 is under reconsideration after a recorded change.";
 /** The overview's next step and the attention list (or, on the home and the impact area, the list alone): the next step shows the first item, the list the rest. */
 export const attentionParts = (page: Page) => page.locator('section[data-component="next-step"], [data-component="attention-list"]');
 /** The attention item `key`, in the next step or in the list. */
@@ -2722,8 +2748,10 @@ export type OfficializePayload = { request: { command_id: string; topic_id: stri
 
 const decisionHandles = ["tracer_owner", "tracer_observer", "tracer_consultant"] as const;
 const decisionPasswordEnv = ["TRACER_OWNER_PASSWORD", "TRACER_OBSERVER_PASSWORD", "TRACER_CONSULTANT_PASSWORD"] as const;
-const officializeDescription = "Officializing is not verification. Claims keep their own review states, and unresolved objections and disputes stay open.";
+export const officializeDescription = "Officializing is not verification. Claims keep their own review states, and unresolved objections and disputes stay open.";
 const previewNotice = "This preview does not formalize the decision.";
+/** The decision panel's consensus line once both related members agree to wording v1. */
+export const consensusOn = "Consensus — all 2 related members agree to wording v1.";
 
 /**
  * Moves every page from the understanding area to the decision area and waits until each decision panel shows the topic version that
@@ -3243,18 +3271,52 @@ export async function surfacesOf(page: Page): Promise<Surfaces> {
 /** The accessibility-tree property line of a link whose address is exactly `href` (quoted when the snapshot quotes it). */
 export const urlLine = (line: string, href: string) => [`- /url: ${href}`, `- /url: "${href}"`].includes(line.trim());
 
+/** The attributes of an opening tag (`<a …>`): each name with its value (quotes dropped; `""` for one with no value), as the browser's markup serializes them. */
+const attributesOf = (tag: string) =>
+  [...tag.replace(/^<[^\s>/]+/, "").matchAll(/\s+([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)].map(match => ({
+    text: match[0],
+    name: match[1].toLowerCase(),
+    value: match[2] ?? match[3] ?? match[4] ?? "",
+  }));
+
 /**
- * `surfaces` name no record by its identifier: once exactly the `href="…"` attributes and the accessibility tree's `/url:` lines of the link
- * addresses in `hrefs` are removed (and the test's marker, as `onlyIds` does), the topic's id is the only identifier left. The same address
- * anywhere else — visible text, another attribute, the title — is still scanned. `others` are identifiers a surface shows of other topics the
- * viewer may see (the home lists every topic of the account); the caller must keep this topic's records out of them.
+ * The markup without the `href="…"` attribute of the download anchors: an `<a>` that has a real `download` attribute (judged by attribute names,
+ * never by the word in another attribute's value) and whose `href` is exactly one of `hrefs`; any other attribute or element stays.
+ */
+export const withoutDownloadHrefs = (html: string, hrefs: string[]) =>
+  html.replace(/<a\b[^>]*>/g, tag => {
+    const attributes = attributesOf(tag);
+    if (!attributes.some(attribute => attribute.name === "download")) return tag;
+    return attributes.reduce((rest, attribute) => (attribute.name === "href" && hrefs.includes(attribute.value) ? rest.replace(attribute.text, "") : rest), tag);
+  });
+
+/**
+ * `surfaces` name no record by its identifier: once exactly the `href="…"` attribute of each download anchor (`<a … download>`) whose address is
+ * in `hrefs` and the accessibility tree's `/url:` lines of those addresses are removed (and the test's marker, as `onlyIds` does), the topic's id
+ * is the only identifier left. The same address anywhere else — visible text, `data-href` or another attribute, a link that is no download, the
+ * title — is still scanned. `others` are identifiers a surface shows of other topics the viewer may see (the home lists every topic of the
+ * account); the caller must keep this topic's records out of them.
  */
 export function onlyTopicAndLinks(surfaces: Surfaces, unique: string, topic: string, hrefs: string[], others: string[] = []) {
   const allowed = [topic, ...others];
-  onlyIds(hrefs.reduce((html, href) => html.split(`href="${href}"`).join(""), surfaces.html), unique, allowed);
+  onlyIds(withoutDownloadHrefs(surfaces.html, hrefs), unique, allowed);
   onlyIds(surfaces.tree.split("\n").filter(line => !hrefs.some(href => urlLine(line, href))).join("\n"), unique, allowed);
   onlyIds(surfaces.title, unique, allowed);
 }
+
+/** The one scan configuration of a spec: the real page and every planted control go through it, so a control exercises the policy the page is held to. */
+export const scanPolicy = (unique: string, topic: string, hrefs: string[] = [], others: string[] = []) => (surfaces: Surfaces) =>
+  onlyTopicAndLinks(surfaces, unique, topic, hrefs, others);
+
+/**
+ * Plants `shape` (the exact text of an address or identifier that a removed exemption used to hide) into the markup as a link, into the
+ * accessibility tree as a `/url:` line and into the title, one surface at a time; each is a copy of `seen` that `scan` must refuse.
+ */
+export const plantedSurfaces = (seen: Surfaces, shape: string): Surfaces[] => [
+  { ...seen, html: `${seen.html}<a href="${shape}">planted</a>` },
+  { ...seen, tree: `${seen.tree}\n- link "planted":\n  - /url: ${shape}` },
+  { ...seen, title: `${seen.title} ${shape}` },
+];
 export const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 export const holdsOnly = "A judgment holds only when every required judge states the same judgment.";
 export const missing = (stated: number, required: number) => `Judgment pending: ${stated} of ${required} required judges stated. ${holdsOnly}`;
@@ -3277,6 +3339,10 @@ export type ClientAnswerInput = { quote: string; speaker: string; channel: "meet
 /** `context_topic_version` is present only when the answer marked records it changes (6.3). */
 export type ClientRelayResult = { question: number; statement: number | null; cursor: string; context_topic_version?: number };
 export type ClientRelayCommand<P, R = ClientRelayResult> = { payload: { request: P }; request: Request; result: R };
+/** The kind line of a client answer. */
+export const answerKind = "Client answer (client statement, verbatim)";
+/** The response line of a client question or relayed result while no client response is recorded. */
+export const noResponse = "No client response recorded";
 
 // The overview's client relay line (its area status's fourth line) and the client relay area's summary (6.9, 12.18).
 /** The overview's client relay line of its area status: the counts, the client review line (with official content) and `Open Client relay`. */
@@ -3490,8 +3556,8 @@ export const formUnconfirmedEdited = "The earlier submission is not confirmed ye
 /** The claim form's help under the client statements it can cite. */
 export const recordCitationHelp = "Citing a client statement records this claim as the team's interpretation of what the client said. A citation is not evidence: a verified fact still needs readable evidence. The client's words on the client relay do not change.";
 /** The claims section marks the new claim whose focus it deferred because its record is hidden (the official view); the marker is the app's own, not user text. */
-export const claimFocusDeferred = (page: Page, claim: string) => page.locator(`section[data-focus-deferred="${claim}"]`);
-/** The success sentence beside the opener of the S-02 authoring form whose ids start with `base` (`review-claim-{claim}`, `revise-purpose`, …) after a confirmed commit. */
+export const claimFocusDeferred = (page: Page, claim: string) => page.locator(`section[data-focus-deferred="${recordAnchor("claim", claim)}"]`);
+/** The success sentence beside the opener of the S-02 authoring form whose ids start with `base` (`review-claim-{tail}`, `revise-purpose`, …) after a confirmed commit. */
 export const formOutcome = (page: Page, base: string) => page.locator(`[id="${base}-outcome"]`);
 /** The status line of the on-demand form whose ids start with `base`: the count of problems, a refusal, a conflict or an unknown outcome. */
 export const formStatus = (page: Page, base: string) => page.locator(`[id="${base}-status"]`);
@@ -4046,6 +4112,9 @@ export const draftDetailClosed = async (page: Page, kind: ArtifactKind, number: 
 };
 /** The five template section headings of a generated draft, in order. */
 export const draftSectionHeadings = ["Official decision", "Conditions and uncertainty", "Premises and evidence", "Open dissent and unresolved points", "Unconfirmed"];
+export const dissentPart = "Open dissent and unresolved points";
+/** A draft whose source the reader cannot open. */
+export const unavailable = "Source unavailable; draft cannot be displayed.";
 
 /** The fixed preamble and the five part texts of a generated body, cut where each `## ` heading starts a line (quoted user text never does). */
 export function partsOf(body: string): { preamble: string; parts: string[] } {
@@ -4184,6 +4253,8 @@ export const artifactStatus = {
 } as const;
 /** The sentence beside every draft's status and above the mark form (it names no surface code: crates/web/src/i18n/en.rs `MarkBoundary`). */
 export const markBoundary = "Official-marked artifact is a member's artifact label, not an official decision, agreement, or fact verification.";
+/** Why the mark opener is blocked for a member who is not related. */
+export const notRelated = "Only related members can mark an artifact version as official.";
 /** The mark form's confirmation of the exact version on screen. */
 export const markConfirm = (version: number, label = "PRD") => `I reviewed ${label} draft v${version} as shown and mark this exact version`;
 /** The recorded mark of a draft. */
@@ -4419,6 +4490,8 @@ export async function correctMeaning(page: Page, meaning: number, input: { text:
   const target = await fillConcept(meaningItem(page, meaning), "Correct meaning", input);
   return conceptSubmit<CorrectMeaningRequest, ConceptResult>(page, target, "Correct meaning", "correct_meaning", result);
 }
+/** The success sentence of a correction whose recorded links reach the decision (`correctMeaning`'s `result`). */
+export const reachedResult = "Meaning corrected. Linked decision context changed.";
 
 /** Posts the raw text `body` to the server function `request` called, with that request's method and content type, and returns the status and response text. */
 export async function replayText(page: Page, request: Request, body: string) {
@@ -4583,15 +4656,16 @@ export async function openMembersFixture(browser: Browser, label: string): Promi
 
 /**
  * Seeds a topic owned (and related) by `tracer_owner` with `tracer_observer` a member, and a second topic only `tracer_consultant`
- * belongs to, so the consultant has an account but is no member of the first.
+ * belongs to, so the consultant has an account but is no member of the first. The topics are keyed by `label`; their titles start with
+ * `title` (by default `label`) and the first topic's purpose is `purpose`.
  */
-export function seedMembersTopic(fixture: MembersFixture, label: string): { topic: string; ownerId: string } {
+export function seedMembersTopic(fixture: MembersFixture, label: string, { title = label, purpose = "Record how meanings relate" }: { title?: string; purpose?: string } = {}): { topic: string; ownerId: string } {
   const { unique, directory } = fixture;
   const seeded = seedTopicAccounts(directory, `${label}-${unique}`, {
-    owner: "tracer_owner", title: `${label} ${unique}`, purpose: "Record how meanings relate", members: ["tracer_observer"], related: [{ handle: "tracer_owner", reason: `Owns the glossary ${unique}` }],
+    owner: "tracer_owner", title: `${title} ${unique}`, purpose, members: ["tracer_observer"], related: [{ handle: "tracer_owner", reason: `Owns the glossary ${unique}` }],
   });
   seedTopic(directory, `${label}-outside-${unique}`, {
-    owner: "tracer_owner", title: `${label} outside ${unique}`, purpose: "Give the consultant an account outside the topic", members: ["tracer_consultant"], related: [{ handle: "tracer_owner", reason: `Owns the outside topic ${unique}` }],
+    owner: "tracer_owner", title: `${title} outside ${unique}`, purpose: "Give the consultant an account outside the topic", members: ["tracer_consultant"], related: [{ handle: "tracer_owner", reason: `Owns the outside topic ${unique}` }],
   });
   return { topic: seeded.topic, ownerId: seeded.accountId("tracer_owner") };
 }
@@ -4613,6 +4687,10 @@ export const handoffPanel = (page: Page) => page.locator('section[data-component
 export const handoffSummary = (page: Page) => handoffPanel(page).locator("section#handoff-summary");
 /** The accessible name of the on-demand choice form (`Choose what to hand off` opens it). */
 export const handoffForm = "Choose the handoff";
+/** The artifact summary's link to this screen. */
+export const prepareName = "Prepare an external handoff";
+/** The preview's reason for leaving out a chosen item whose external sharing was not confirmed. */
+export const notConfirmed = "Not included: external sharing was not confirmed for this item.";
 /** The preview's result section (focused when it arrives while no field of the choice is being edited). */
 export const handoffResult = (page: Page) => handoffPanel(page).locator("section#handoff-result");
 /** The execution area after a shown preview, or while an export's outcome is unknown: its notice, `Export bundle` and its status line. */
@@ -4959,8 +5037,8 @@ export async function captureSources(page: Page) {
 }
 
 /**
- * The live connection's reconnect starts with an `access_recheck` frame, which resets the app's protected state (the protected area remounts;
- * the app layout's kept handoff commands survive it). Delivers a frame the app cannot parse (the same reset) to every connection
+ * The live connection's reconnect starts with an `access_recheck` frame, which resets the app's protected state (every protected read reads again and a refusal clears the frame; nothing remounts, and
+ * the app layout's kept handoff commands survive a move to another topic). Delivers a frame the app cannot parse (the same reset) to every connection
  * `captureSources` captured.
  */
 export async function reconnect(page: Page) {
@@ -5008,6 +5086,8 @@ export const recordedLine = (n: number) => `Recorded as export ${n} earlier. The
 // Online material (S-05 "Online material" input; crates/web/src/online_material.rs, crates/wire/src/connector.rs) and the
 // test-kit fake source `connector-fake` (documents on 8090 behind the allowed origins, control API on 8091 for Playwright only).
 const connectorControl = process.env.CONNECTOR_FAKE_CONTROL_URL ?? "http://connector-fake:8091";
+/** An online material's line that it is never offered as evidence or AI context. */
+export const neverOffered = "Never offered as evidence or AI context.";
 /** One document the fake source serves at a path; omitted keys take the fake's defaults (200, `text/markdown; charset=utf-8`, empty body, no ETag, no delay, the body itself, no `Location`). */
 export type FakeDocument = {
   status?: number; content_type?: string; body?: string; etag?: string | null; delay_ms?: number; size_bytes?: number; location?: string | null;
@@ -5165,7 +5245,7 @@ export async function onlineRegistered(page: Page, receipt: { material_id: strin
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   await expect(page.locator(`[id="${await toggle.getAttribute("aria-controls")}"]`)).toBeHidden();
   await expect(formOutcome(page, "register-material")).toHaveText("Online material registered.");
-  const record = page.locator(`[id="material-${receipt.material_id}"]`);
+  const record = page.locator(`[id="${recordAnchor("material", receipt.material_id)}"]`);
   await expect(record).toBeFocused();
   await expect(record).toBeInViewport();
 }

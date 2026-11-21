@@ -9,8 +9,8 @@ import {
   coverPrimary, createConcept, endKey, expandEverything, expectEverythingExpanded, exportedHandoff, expectPrimaryAction, formOpener, GATE_SCREENS,
   generatePrd, holdNextResponse, materialBody, materialContent, materialRecord, NAMED_COMPONENT_SCREENS, officializedWithPremise, onlyIds, openArtifacts,
   openClientRelay, openConcepts, openHandoff, openPrivatePanel, openSession, plantBudgetButtons, plantControl, plantEmptyField, plantGateDisclosures,
-  poseClientQuestion, previewedHandoff, primaryActionOf, privatePanel, privatePanelToggle, recordRelation,
-  reportDefaultViewBudget, sameNamedActions, seedPremiseClaims, seedTopic, setupDecisionTopic,
+  originalHref, plantedSurfaces, poseClientQuestion, previewedHandoff, primaryActionOf, privatePanel, privatePanelToggle, recordRelation,
+  reportDefaultViewBudget, routes, sameNamedActions, scanPolicy, seedPremiseClaims, seedTopic, setupDecisionTopic,
   shareItem, sharingPreview, signIn, signOut, surfacesOf, visitGateScreen, workbench, workModeFull, workModeState, workspaceNav,
 } from "./support";
 import type { DecisionFixture, GateScreen, PremiseClaims } from "./support";
@@ -52,12 +52,42 @@ async function screenFloor(page: Page, screen: GateScreen, testInfo: TestInfo, e
   }
 }
 
-async function identifiersStayScoped(page: Page, unique: string, topic: string, records: string[] = []) {
-  for (const surface of Object.values(await surfacesOf(page))) onlyIds(surface, unique, [topic, ...records]);
+/** The addresses of the material's original download (AD-8's one named exception: a server route, named by the material), current and per version. */
+const originalHrefs = (topic: string, material: string) => [originalHref(topic, material), ...[1, 2, 3].map(version => originalHref(topic, material, version))];
+
+/** The page names no record by its identifier: the topic's id and the original download's exact address are the only identifiers it carries. */
+async function identifiersStayScoped(page: Page, unique: string, topic: string, material: string) {
+  scanPolicy(unique, topic, originalHrefs(topic, material))(await surfacesOf(page));
+}
+
+/**
+ * Positive control, through the same scan configuration the real pages are held to: the exempted download anchor passes and the same address
+ * anywhere else (a `data-href`, a link that is no download, text, the tree, the title) does not; any record id planted into the page, as an
+ * element id or in the former UUID-bearing link address, is caught. Without the exemption the original's address is scanned.
+ */
+async function expectIdentifierScan(page: Page, unique: string, topic: string, records: string[], material: string) {
+  const seen = await surfacesOf(page);
+  const hrefs = originalHrefs(topic, material);
+  const scan = scanPolicy(unique, topic, hrefs);
+  const withHtml = (html: string) => ({ ...seen, html: `${seen.html}${html}` });
+  scan(withHtml(`<a href="${hrefs[0]}" download>original</a>`));
+  expect(() => scanPolicy(unique, topic, [])(withHtml(`<a href="${hrefs[0]}" download>original</a>`)), "the original's address is scanned when it is not exempted").toThrow();
+  for (const planted of [
+    `<a data-href="${hrefs[0]}">x</a>`, `<a href="${hrefs[0]}">not a download</a>`, `<p>${hrefs[0]}</p>`,
+    `<a href="${hrefs[0]}" title="Open or download a copy">a link whose title says download</a>`,
+  ]) {
+    expect(() => scan(withHtml(planted)), `the original's address outside a download anchor is caught: ${planted}`).toThrow();
+  }
+  for (const record of records) {
+    expect(() => scan(withHtml(`<li id="claim-${record}"></li>`)), `a planted record id ${record} is caught`).toThrow();
+    for (const planted of plantedSurfaces(seen, `${routes.evidence(topic)}#claim-${record}`)) {
+      expect(() => scan(planted), `the former link address of ${record} is caught`).toThrow();
+    }
+  }
 }
 
 /** Populate auxiliary areas once, then measure fresh frames at both widths without changing the records. */
-async function prepareOtherAreaContent(fixture: DecisionFixture): Promise<string> {
+async function prepareOtherAreaContent(fixture: DecisionFixture): Promise<void> {
   const [page] = fixture.pages;
   await openConcepts(page, fixture.topic);
   await createConcept(page, { term: "Account", text: `Billing party ${fixture.unique}` });
@@ -72,7 +102,7 @@ async function prepareOtherAreaContent(fixture: DecisionFixture): Promise<string
   await openClientRelay(page, fixture.topic);
   await poseClientQuestion(page, `Who reviews the pilot ${fixture.unique}?`);
   // Advance the real context; recording a new claim does not invent a material/claim correction with a recorded cause in impact.
-  return workbench(fixture.directory, fixture.topic, OWNER, { RecordClaim: { body: `A further uncertainty ${fixture.unique}`, form: "Claim", state: "Uncertainty", evidence: [], condition: null, scope: null, review_result: null } }).target_id;
+  workbench(fixture.directory, fixture.topic, OWNER, { RecordClaim: { body: `A further uncertainty ${fixture.unique}`, form: "Claim", state: "Uncertainty", evidence: [], condition: null, scope: null, review_result: null } }).target_id;
 }
 
 /** Assistance and sharing retain their opener/region positive controls at the current width. */
@@ -129,6 +159,8 @@ test("every main-flow area of a topic with content meets the floor in its defaul
     await page.setViewportSize(desktop);
     await agreeOnWording(fixture, "Agree", { premise: { state: "Conditional assumption", claim: claims.text.p } });
     const records = [claims.material, claims.p, claims.q, claims.u, objection];
+    await visitGateScreen(page, "topic-evidence", fixture.topic);
+    await expectIdentifierScan(page, fixture.unique, fixture.topic, records, claims.material);
     const measured: string[] = [];
     for (const viewport of [desktop, compactViewport]) {
       await page.setViewportSize(viewport);
@@ -158,11 +190,11 @@ test("every main-flow area of a topic with content meets the floor in its defaul
           const groups = await sameNamedActions(page, screen, testInfo, fixture.unique);
           expect(groups.find(group => group.name === "Review this claim")?.contexts.length).toBeGreaterThanOrEqual(2);
         }
-        await identifiersStayScoped(page, fixture.unique, fixture.topic, records);
+        await identifiersStayScoped(page, fixture.unique, fixture.topic, claims.material);
       }
       await visitGateScreen(page, "topic-evidence", fixture.topic);
       await privateAndSharingFloor(page, viewport === desktop ? `What needs independent review ${fixture.unique}?` : null);
-      await identifiersStayScoped(page, fixture.unique, fixture.topic, records);
+      await identifiersStayScoped(page, fixture.unique, fixture.topic, claims.material);
     }
     expectBothWidths(measured, mainFlow);
   } finally { await fixture.close(); }
@@ -175,7 +207,7 @@ test("every other area meets the floor in its default and expanded states", asyn
     expectInventories(fixture.pages[0]);
     const [page] = fixture.pages;
     await page.setViewportSize(desktop);
-    const changed = await prepareOtherAreaContent(fixture);
+    await prepareOtherAreaContent(fixture);
     const measured: string[] = [];
     for (const viewport of [desktop, compactViewport]) {
       await page.setViewportSize(viewport);
@@ -184,7 +216,7 @@ test("every other area meets the floor in its default and expanded states", asyn
         await screenFloor(page, screen, testInfo, true);
         measured.push(`${screen}@${page.viewportSize()!.width}x${page.viewportSize()!.height}`);
         await sameNamedActions(page, screen, testInfo, fixture.unique);
-        await identifiersStayScoped(page, fixture.unique, fixture.topic, [claims.material, claims.p, claims.q, claims.u, changed]);
+        await identifiersStayScoped(page, fixture.unique, fixture.topic, claims.material);
       }
     }
     expectBothWidths(measured, otherAreas);
@@ -193,14 +225,13 @@ test("every other area meets the floor in its default and expanded states", asyn
 
 test("every screen meets the floor at a phone width with the navigation collapsed and opened", async ({ browser }, testInfo) => {
   test.slow();
-  let objection = "";
   const { fixture, claims } = await officializedWithPremise(browser, "experience-phone", (directory, topic, unique, seeded) => {
-    objection = workbench(directory, topic, "tracer_consultant", { RaiseObjection: { claim_id: seeded.u, version: 1, cited_evidence: null, reason: `Check the source ${unique}` } }).target_id;
+    workbench(directory, topic, "tracer_consultant", { RaiseObjection: { claim_id: seeded.u, version: 1, cited_evidence: null, reason: `Check the source ${unique}` } });
   });
   const context = await browser.newContext({ viewport: compactViewport, isMobile: true, hasTouch: true, locale: "en-US" });
   const page = await context.newPage();
   try {
-    const changed = await prepareOtherAreaContent(fixture);
+    await prepareOtherAreaContent(fixture);
     await visitGateScreen(page, "sign-in");
     await screenFloor(page, "sign-in", testInfo);
     await signIn(page, OWNER, process.env.TRACER_OWNER_PASSWORD!);
@@ -208,9 +239,7 @@ test("every screen meets the floor at a phone width with the navigation collapse
       await visitGateScreen(page, screen, screen === "topic-refused" ? randomUUID() : fixture.topic);
       const populated = screen === "home" || (screen.startsWith("topic-") && screen !== "topic-refused");
       await screenFloor(page, screen, testInfo, populated);
-      if (screen.startsWith("topic-") && screen !== "topic-refused") await identifiersStayScoped(
-        page, fixture.unique, fixture.topic, [claims.material, claims.p, claims.q, claims.u, objection, changed],
-      );
+      if (screen.startsWith("topic-") && screen !== "topic-refused") await identifiersStayScoped(page, fixture.unique, fixture.topic, claims.material);
       if (screen === "home" || screen === "topic-overview") {
         const toggle = page.getByRole("button", { name: "Open navigation", exact: true });
         await expect(toggle).toHaveAttribute("aria-expanded", "false");
@@ -223,7 +252,7 @@ test("every screen meets the floor at a phone width with the navigation collapse
     }
     await visitGateScreen(page, "topic-evidence", fixture.topic);
     await privateAndSharingFloor(page, `What needs independent review on the phone ${fixture.unique}?`);
-    await identifiersStayScoped(page, fixture.unique, fixture.topic, [claims.material, claims.p, claims.q, claims.u, objection, changed]);
+    await identifiersStayScoped(page, fixture.unique, fixture.topic, claims.material);
   } finally { await context.close(); await fixture.close(); }
 });
 

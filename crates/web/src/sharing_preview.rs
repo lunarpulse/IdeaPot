@@ -797,7 +797,7 @@ fn PreviewBody(topic: Uuid, source: PreviewSource, origin: ShareOrigin) -> Eleme
     let reading = source.clone();
     let preview = use_resource(move || {
         let _again = (sharing.refresh)();
-        let minimum = minimum();
+        let minimum = minimum().cursor;
         let request = SharingPreviewRequestWire {
             topic_id: topic,
             items: items_of(&reading, &sharing.selection.read()),
@@ -1103,7 +1103,7 @@ fn YourShares(topic_id: String) -> Element {
     );
     let own = use_resource(move || {
         let _revision = (frame.workbench_revision)();
-        let minimum = minimum();
+        let minimum = minimum().cursor;
         async move {
             crate::live_updates::read_reflected(|| {
                 crate::sharing::read_own_shares_reflected(topic, minimum.clone())
@@ -1245,7 +1245,7 @@ pub(crate) fn ReceivedShares(
     );
     let received = use_resource(move || {
         let _revision = workbench_revision();
-        let minimum = minimum_cursor();
+        let minimum = minimum_cursor().cursor;
         async move {
             crate::live_updates::read_reflected(|| {
                 crate::sharing::read_received_shares_reflected(topic_id, minimum.clone())
@@ -1846,7 +1846,6 @@ mod tests {
     fn Ready(props: ReadyProps) -> Element {
         use_context_provider(|| crate::live_updates::LiveState {
             notification: Signal::new(None),
-            #[cfg(feature = "web")]
             epoch: Signal::new(0),
             applied: Signal::new(None),
         });
@@ -2036,7 +2035,6 @@ mod tests {
     fn Group(props: GroupProps) -> Element {
         use_context_provider(|| crate::live_updates::LiveState {
             notification: Signal::new(None),
-            #[cfg(feature = "web")]
             epoch: Signal::new(0),
             applied: Signal::new(None),
         });

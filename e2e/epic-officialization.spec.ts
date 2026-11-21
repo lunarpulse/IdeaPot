@@ -10,12 +10,12 @@ import {
   impactAt, impactChange, impactRead, impactReview, impactScope, importArtifact, itemByKey, judgeScopeObjection, kinds, linkArtifact, live, missing,
   noLeaks, officialContent, officialize, opened, openDecision, openDisclosure, openEvidence, openHeading, openImpactReview, openOfficialView, openPreview,
   openRefinement, openSession, openTopic, openTopicAttention, premiseStatus, previewOpener, previewRegion, probe, raiseScopeObjection,
-  readAgainReflected, reconsiderationPanel, reconsiderationRecord, recordProgress, refinementRegion, refusedTopicRead, registerExecution, relatedMembers,
+  readAgainReflected, reconsiderationPanel, reconsiderationRecord, recordAnchor, recordProgress, refinementRegion, refusedTopicRead, registerExecution, relatedMembers,
   remaining, reofficializedLine, routes, run, scopeJudgedLine, scopeObjection, seedPremiseClaims, seedTopicAccounts,
   settledTopicText, shownTopicVersion, signIn, stateDecision, stateJudgment, submitRefinement, suggestWording, topicVersion, wordingClarification, workbench,
   workbenchRoot, workspaceNav,
   closedByOfficial,
-  importedImpactText,
+  importedImpactText, reconsiderationReason,
 } from "./support";
 import { pin } from "./support";
 import type { DecisionFixture } from "./support";
@@ -81,7 +81,6 @@ const judgmentReason = (o: string, n: number) => `${o} objects to being left out
 const acceptedReason = (n: number) => `Your participation objection ${n} was accepted.`;
 const rowCause = (o: string, n: number) => `${o} became a related member after participation objection ${n} was accepted by every required party.`;
 const premiseReason = "A premise of the decision changed — review needed.";
-const reconsiderationReason = "Official version 1 is under reconsideration after a recorded change.";
 const joined = "Reconsideration 1 was already open; this change was added to its causes.";
 
 /** The key of the attention item whose reason is `reason` (the overview shows the first item as the next step and the rest in the list). */
@@ -219,7 +218,7 @@ test("a premise change found by a related expert reopens the official decision, 
       const stays = await Promise.all([...decisionViews, ...overviews].map(pin));
       const executionReads = overviews.map(page => executionsRead<ExecutionRead>(page, topic, value => value.executions.find(e => e.number === 1)?.state === "halted"));
       const attentionReads = overviews.map((page, index) => attentionRead<AttentionList>(page, topic, list => attentionReasons(list).includes(index < 2 ? reconsiderationReason : premiseReason)));
-      const review = await form(reviewer.locator(`#claim-${claims.q}`), "Review claim");
+      const review = await form(reviewer.locator(`#${recordAnchor("claim", claims.q)}`), "Review claim");
       await review.getByRole("combobox", { name: "Verification state", exact: true }).selectOption("Uncertainty");
       await review.getByRole("checkbox", { name: `Team folder audit ${unique} v1`, exact: true }).check();
       await review.getByLabel("Review result", { exact: true }).fill(`Two team folders have no notes ${unique}`);
@@ -318,7 +317,7 @@ test("a premise change found by a related expert reopens the official decision, 
       const reads = [observer, member].map(page => impactRead<ImpactRead>(page, value => value.changes.length === 2));
       await expect(contextHeader(owner)).toContainText(`Topic v${t}`, live);
       await goToArea(owner, "evidence");
-      const revise = await form(owner.locator(`#invariant-${invariant}`), "Revise invariant");
+      const revise = await form(owner.locator(`#${recordAnchor("invariant", invariant!)}`), "Revise invariant");
       await revise.getByLabel("Source", { exact: true }).fill(`Audit charter v2 ${unique}`);
       await revise.getByLabel("Applicability", { exact: true }).fill(`Every pilot decision and release ${unique}`);
       await revise.getByLabel("Change reason", { exact: true }).fill(`The audit now covers releases ${unique}`);
@@ -659,7 +658,7 @@ test("an unresolved participation objection, a hold and silent judges settle not
     });
     const reads = pages.map(page => executionsRead<ExecutionRead>(page, topic, value => value.executions.find(e => e.number === 1)?.state === "halted"));
     await goToArea(observer, "evidence");
-    const review = await form(observer.locator(`#claim-${claims.q}`), "Review claim");
+    const review = await form(observer.locator(`#${recordAnchor("claim", claims.q)}`), "Review claim");
     await review.getByRole("combobox", { name: "Verification state", exact: true }).selectOption("Conditional assumption");
     await review.getByLabel("Confirmation condition").fill(`Check five team folders ${unique}`);
     await review.getByLabel("Review result", { exact: true }).fill(`Three folders are not enough ${unique}`);

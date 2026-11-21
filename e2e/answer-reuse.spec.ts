@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
-import { answerMarker, askButton, commit, decisionPanel, earlierAnswer, facilitationMode as mode, findReuseCandidates, form, goToArea, hydrated, keyQuestions, openEvidence, openPrivatePanel, openSession, openUnderstanding, perspectiveReason, privatePanel, questionInput, readAgainButton, readyUnderstanding, remaining, reuseCandidates as candidates, shareQaWith, signIn, understanding } from "./support";
+import { answerMarker, askButton, commit, decisionPanel, earlierAnswer, facilitationMode as mode, findReuseCandidates, form, goToArea, hydrated, keyQuestions, openEvidence, openPrivatePanel, openSession, openUnderstanding, perspectiveReason, privatePanel, questionInput, readAgainButton, readyUnderstanding, recordAnchor, remaining, reuseCandidates as candidates, shareQaWith, signIn, understanding, workbench } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -133,7 +133,7 @@ test("shared candidates show attribution and visible-change reasons without beco
     await record.getByLabel("Contribution form").selectOption({ label: "Claim" });
     await record.getByLabel("Verification state").selectOption({ label: "Uncertainty" });
     const committed = await commit(owner, record, "Record claim");
-    await expect(owner.locator(`#claim-${committed.target_id}`)).toContainText(claimBody);
+    await expect(owner.locator(`#${recordAnchor("claim", committed.target_id)}`)).toContainText(claimBody);
 
     await openTopicSession(member, fixture.topic);
     await mode(member).selectOption("clarification");
@@ -243,8 +243,8 @@ test("a committed public evidence revision excludes stale own and shared answers
   test.setTimeout(180_000);
   const fixture = await setup(browser, 2);
   try {
-    const material = workbench(fixture.directory, fixture.topic, { RegisterMaterial: { filename: "reuse-evidence.md", title: "Reuse evidence", body: "Original evidence for the reuse question", audience: "Topic members", original_location: "https://example.test/reuse-evidence", source_revision: null, authored_at_micros: null } });
-    const claim = workbench(fixture.directory, fixture.topic, { RecordClaim: { body: "A short uncertain claim supported by reuse evidence", form: "Claim", state: "Uncertainty", evidence: [{ material_id: material, version: 1 }], condition: null, scope: null, review_result: null } });
+    const material = workbench(fixture.directory, fixture.topic, handles[0], { RegisterMaterial: { filename: "reuse-evidence.md", title: "Reuse evidence", body: "Original evidence for the reuse question", audience: "Topic members", original_location: "https://example.test/reuse-evidence", source_revision: null, authored_at_micros: null } }).target_id;
+    const claim = workbench(fixture.directory, fixture.topic, handles[0], { RecordClaim: { body: "A short uncertain claim supported by reuse evidence", form: "Claim", state: "Uncertainty", evidence: [{ material_id: material, version: 1 }], condition: null, scope: null, review_result: null } }).target_id;
     const [owner, member] = fixture.pages;
     // The owner revises a material, so the owner works on the evidence and claims area.
     await openTopicSession(owner, fixture.topic, openEvidence);
@@ -255,13 +255,13 @@ test("a committed public evidence revision excludes stale own and shared answers
     expect(await find(member, question)).toHaveLength(1);
     expect(await find(owner, question)).toHaveLength(1);
     await questionInput(owner).fill("");
-    const record = owner.locator(`#material-${material}`);
+    const record = owner.locator(`#${recordAnchor("material", material)}`);
     const revision = await form(record, "Register new version");
     await revision.getByLabel("Markdown file", { exact: true }).setInputFiles({ name: "reuse-evidence.md", mimeType: "text/markdown", buffer: Buffer.from("Revised evidence for the reuse question") });
     await revision.getByLabel("Reason for new version", { exact: true }).fill("Correct the cited reuse evidence");
     await revision.getByRole("button", { name: "Register new version", exact: true }).click();
     await expect(record).toContainText("Version 2");
-    await expect(owner.locator(`#claim-${claim}`)).toContainText("Reuse evidence v1 (now v2)");
+    await expect(owner.locator(`#${recordAnchor("claim", claim)}`)).toContainText("Reuse evidence v1 (now v2)");
     await expect(turn(owner, question)).toContainText("Evidence changed — regenerate before use");
     expect(await find(owner, question)).toEqual([]);
     await expect(candidates(owner)).toHaveCount(0);
@@ -345,10 +345,4 @@ function observeWrites(page: Page) {
   };
   page.on("request", listener);
   return { requests, stop: () => page.off("request", listener) };
-}
-
-function workbench(directory: string, topic_id: string, action: object): string {
-  const path = join(directory, `${randomUUID()}.json`);
-  writeFileSync(path, JSON.stringify({ command_id: randomUUID(), topic_id, action }));
-  return JSON.parse(execFileSync(cli!, ["admin", "workbench", "--as", handles[0], "--command", path], { encoding: "utf8", env: process.env, stdio: ["ignore", "pipe", "pipe"] })).target_id;
 }

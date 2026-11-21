@@ -174,7 +174,7 @@ pub(crate) fn use_topic_list(
             // `trigger` makes a move to another area of the same topic read
             // again, so a transient failure is retried by navigating.
             let _ = &trigger;
-            let minimum = minimum();
+            let minimum = minimum().cursor;
             let current = generation.peek().wrapping_add(1);
             generation.set(current);
             let Some(topic_id) = topic_id else {

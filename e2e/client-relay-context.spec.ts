@@ -7,8 +7,8 @@ import {
   executionRequest, executionsRead, expectFormOutcome, expectFormStatus, fillClientAnswer, form, formOpener, formRegion, formUnknown, freshCommand, haltedOpen, haltedState, impactAt,
   impactChange, impactReview, live, markDocument, noLeaks, noSuchTarget, notificationKeys, notMarked, officialContent, officialize, onlyIds, openClientRelay, opened, openImpactReview,
   openOfficialView, openPreview, goToArea, openTopicAttention, poseClientQuestion, probe, readyClientRelay, readyUnderstanding, reconsiderationPanel, reconsiderationRecord,
-  recordClientAnswer, registerExecution, relaySubmit, reloadClientRelay, replay, run, seedTopicAccounts, setupDecisionTopic, statusLine, tooMany, topicRevoked, topicVersion,
-  understanding, utcDay, utcMidnight, workbench,
+  recordAnchor, recordClientAnswer, registerExecution, relaySubmit, reloadClientRelay, replay, run, seedTopicAccounts, setupDecisionTopic, statusLine, tooMany, topicRevoked, topicVersion,
+  understanding, utcDay, utcMidnight, workbench, answerKind,
 } from "./support";
 import type { ClientRelayResult, DecisionFixture } from "./support";
 
@@ -52,7 +52,6 @@ type Lost = { request: Request; body: string; ok: boolean; text: string };
 // Exact S-11, S-09, S-07 and S-02 strings (crates/web/src/i18n/en.rs, crates/domain/src/client_relay.rs,
 // crates/application/src/services/{client_relay,context_reason,impact}.rs).
 const conditional = "Conditional assumption";
-const answerKind = "Client answer (client statement, verbatim)";
 const changesLegend = "What the client's words change (optional)";
 // The help names no surface code (the catalog's English is the earlier sentence without `(S-09)`).
 const changesHelp = "Mark only the records the client's words change. Marking any record advances the topic context: understanding checks and decision statements stop being current, the impact review lists the change, and an official decision goes under reconsideration. Leave everything unmarked if the answer changes nothing.";
@@ -270,7 +269,7 @@ test("a member who is not related marks a claim and the decision in a client ans
       await expect(executionItem(page, 1).locator("#execution-1-state")).toHaveText(haltedState);
       await expect(executionRequest(page, 1)).toHaveText(haltedOpen(t, 1, 1));
       await goToArea(page, "evidence");
-      await expect(page.locator(`#claim-${ids.a}`).getByText(`${conditional} · Claim · Contributor: ${OWNER}`, { exact: true })).toBeVisible();
+      await expect(page.locator(`#${recordAnchor("claim", ids.a)}`).getByText(`${conditional} · Claim · Contributor: ${OWNER}`, { exact: true })).toBeVisible();
       await goToArea(page, "understanding");
       await workbenchAt(page, t);
     }

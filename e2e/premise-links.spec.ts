@@ -7,7 +7,7 @@ import type { Browser, Page, Request } from "@playwright/test";
 import {
   attentionText, checkUnderstanding, decisionPanel, disclosure, events, expectActionAllowed, expectTopicVersion, expectTopicVersionOf, feedbackMessage, form, formOpener,
   goToArea, keyQuestions, kinds, loseAgreementAcknowledgement, notificationKeys, officialContent, opened, openDecision, openOfficialView, openTopicAttention, premiseBox,
-  premiseStatus, probe, readAgainReflected, register, replay, seedPremiseClaims, seedTopic, shownTopicVersion, signIn, stateDecision, submitTo, summaryOf, topicVersion,
+  premiseStatus, probe, readAgainReflected, recordAnchor, register, replay, seedPremiseClaims, seedTopic, shownTopicVersion, signIn, stateDecision, submitTo, summaryOf, topicVersion,
   understanding, uuids, workbench,
 } from "./support";
 import type { PremiseClaims } from "./support";
@@ -53,7 +53,7 @@ test("a linked premise's chain change advances the topic for every member, and s
       await expect(premises).toHaveCount(1);
       await expect(premises).toHaveAttribute("data-premise-state", conditional);
       await expect(premises).toContainText(`${conditional}: “${claims.text.p}” Condition: ${claims.text.pCondition}`);
-      await expect(premises.getByRole("link", { name: "Open premise", exact: true })).toHaveAttribute("href", `#claim-${claims.p}`);
+      await expect(premises.getByRole("link", { name: "Open premise", exact: true })).toHaveAttribute("href", `#${recordAnchor("claim", claims.p)}`);
     }
     // The consultant reads the same premise list (above) but is offered no wording form or premise choices.
     await expect(decisionPanel(owner).locator("legend", { hasText: "Premises (optional)" })).toHaveCount(1);
@@ -70,7 +70,7 @@ test("a linked premise's chain change advances the topic for every member, and s
     await review(fixture, claims.u, claims.text.uCondition, `Lunch moves are tentative ${unique}`);
     for (const page of fixture.pages) {
       await goToArea(page, "evidence");
-      await expect(page.locator(`#claim-${claims.u} > p`).first()).toHaveText("Uncertainty · Claim · Contributor: tracer_owner");
+      await expect(page.locator(`#${recordAnchor("claim", claims.u)} > p`).first()).toHaveText("Uncertainty · Claim · Contributor: tracer_owner");
       await goToArea(page, "decision");
       const read = await freshAgreement(page);
       expect(read.topic_version).toBe(t);
@@ -250,7 +250,7 @@ test("a revision replaces the premise set; former premises, citation-only review
     await review(fixture, claims.q, claims.text.qCondition, `Two folders had no notes ${unique}`);
     for (const page of fixture.pages) {
       await goToArea(page, "evidence");
-      await expect(page.locator(`#claim-${claims.q} > p`).first()).toHaveText("Uncertainty · Claim · Contributor: tracer_owner");
+      await expect(page.locator(`#${recordAnchor("claim", claims.q)} > p`).first()).toHaveText("Uncertainty · Claim · Contributor: tracer_owner");
       await goToArea(page, "decision");
       expect((await freshAgreement(page)).topic_version).toBe(t);
       await expect(premiseStatus(page)).toHaveCount(0);
@@ -261,7 +261,7 @@ test("a revision replaces the premise set; former premises, citation-only review
       ReviewClaim: { claim_id: claims.u, version: await claimVersion(fixture, claims.u), condition: claims.text.uCondition, state: conditional, evidence: [{ material_id: privateNotes, version: 1 }], result: `Private notes back the noon slot ${unique}` },
     });
     await goToArea(observer, "evidence");
-    await expect(observer.locator(`#claim-${claims.u}`).getByRole("link", { name: `Private notes ${unique} v1`, exact: true })).toBeVisible();
+    await expect(observer.locator(`#${recordAnchor("claim", claims.u)}`).getByRole("link", { name: `Private notes ${unique} v1`, exact: true })).toBeVisible();
     for (const page of fixture.pages) {
       await goToArea(page, "decision");
       const read = await freshAgreement(page);
@@ -272,7 +272,7 @@ test("a revision replaces the premise set; former premises, citation-only review
     // Revising the observer's Only-me material that U cites shows only the observer's private line.
     workbench(fixture.directory, fixture.topic, handles[1], { ReviseMaterial: { material_id: privateNotes, version: 1, filename: "private-notes.md", body: `# Private notes v2 ${unique}`, reason: `Private correction ${unique}` } });
     await goToArea(observer, "evidence");
-    await expect(observer.locator(`#claim-${claims.u}`).getByText("Cited material revised: v1 → v2 (your Only-me material) — review needed", { exact: true })).toBeVisible();
+    await expect(observer.locator(`#${recordAnchor("claim", claims.u)}`).getByText("Cited material revised: v1 → v2 (your Only-me material) — review needed", { exact: true })).toBeVisible();
     for (const page of [owner, consultant]) {
       const read = await freshAgreement(page);
       expect(read.topic_version).toBe(t);

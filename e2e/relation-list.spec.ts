@@ -6,7 +6,7 @@ import {
   fillRetraction, form, formOpener, formOutcome, formRegion, formStatus, formUnconfirmedEdited, formUnknown, goToArea, holdNextResponse, impactChange, linkedClaim, linkItem, live,
   loseNextResponse, mainContent, markDocument, meaningItem, noLeaks, officializedWithPremise, onDemandUnit, onlyIds, openConcepts, openImpactReview, openMembersFixture, readAgainButton,
   ready, recordLink, recordRelation, relationItem, relationListSummary, relationsNote, relationsNoteLine, relationsPanel, reloadConcepts, primaryActionOf, reportDefaultViewBudget, retractRelation, routes, run,
-  seedMembersTopic, selfRelation, signInMembers, summaryLeadsRelationList, targetCandidate, uuid, withoutConceptsReadTime, workbench, workspaceNav,
+  seedMembersTopic, selfRelation, signInMembers, summaryLeadsRelationList, targetCandidate, uuid, withoutConceptsReadTime, workbench, workspaceNav, reachedResult as reached,
 } from "./support";
 import type { ConceptResult, CreateConceptRequest, LinkResult, RecordRelationRequest, RelationResult, RetractLinkRequest } from "./support";
 
@@ -17,7 +17,6 @@ const OBSERVER = "tracer_observer";
 for (const name of ["IDEAPOT_CLI", "TRACER_OWNER_PASSWORD", "TRACER_OBSERVER_PASSWORD", "TRACER_CONSULTANT_PASSWORD"]) {
   if (!process.env[name]) throw new Error("Set IDEAPOT_CLI and all three TRACER account passwords");
 }
-const reached = "Meaning corrected. Linked decision context changed.";
 const conflicted = "Not committed: Context changed since you loaded it; reload to compare. Your inputs are retained.";
 const topicUnavailable = "Topic unavailable";
 

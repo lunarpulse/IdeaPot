@@ -143,7 +143,6 @@ pub(crate) fn render_routed_with_mode(
 pub(crate) fn provide_frame_roots(vdom: &mut VirtualDom) {
     let live = vdom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
         notification: Signal::new(None),
-        #[cfg(feature = "web")]
         epoch: Signal::new(0),
         applied: Signal::new(None),
     });

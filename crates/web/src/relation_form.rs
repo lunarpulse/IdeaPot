@@ -65,6 +65,47 @@ fn chosen_claim(text: &str) -> Option<Uuid> {
     Uuid::parse_str(text).ok()
 }
 
+/// The pseudonym of a claim given by its id, never the id itself.
+fn claim_pseudonym(id: &str) -> String {
+    crate::form::record_anchor_of("claim", id)
+}
+
+/// The values the options of the claims the form offers as `(id, body)`
+/// carry, in the order offered: the claims' pseudonyms, told apart when two
+/// claims share one (see [`crate::form::distinct_values`]).
+fn claim_values(offered: &[(String, String)]) -> Vec<String> {
+    crate::form::distinct_values(offered.iter().map(|(id, _)| claim_pseudonym(id)).collect())
+}
+
+/// What the option of the claim the draft names carries (nothing for no
+/// claim). A claim the form no longer offers (it is gone) has no option: its
+/// pseudonym, unless another offered claim carries that value, then nothing.
+fn shown_claim(offered: &[(String, String)], id: &str) -> String {
+    if id.is_empty() {
+        return String::new();
+    }
+    let values = claim_values(offered);
+    if let Some(at) = offered.iter().position(|(offered_id, _)| offered_id == id) {
+        return values[at].clone();
+    }
+    let gone = claim_pseudonym(id);
+    if values.contains(&gone) {
+        String::new()
+    } else {
+        gone
+    }
+}
+
+/// The claim the option carrying `shown` stands for, among the claims the
+/// form offers as `(id, body)`; a value it does not offer is no choice.
+fn offered_claim(offered: &[(String, String)], shown: &str) -> String {
+    claim_values(offered)
+        .iter()
+        .position(|value| value == shown)
+        .map(|at| offered[at].0.clone())
+        .unwrap_or_default()
+}
+
 fn known_kind(kind: &str) -> bool {
     kind == crate::machine_text::RELATION_DEPENDS_ON
         || kind == crate::machine_text::RELATION_DISPUTES
@@ -179,6 +220,13 @@ pub(crate) fn RelateClaimsFormView(
             .map(|message| t.get(message.clone()).into_owned())
     };
     let id = |field: RelateField| RelateSpec::field_id(field, &base);
+    // The page names a claim by its pseudonym; the draft keeps the id.
+    let claim_options: Vec<(String, String)> = claim_values(&claims)
+        .into_iter()
+        .zip(&claims)
+        .map(|(value, (_, body))| (value, body.clone()))
+        .collect();
+    let (offered_from, offered_to) = (claims.clone(), claims);
     let kinds = [
         (
             crate::machine_text::RELATION_DEPENDS_ON,
@@ -204,11 +252,13 @@ pub(crate) fn RelateClaimsFormView(
             SelectControl {
                 id: id(RelateField::From),
                 label: t.get(Msg::FromClaimLabel).into_owned(),
-                options: claims.clone(),
-                value: draft.from.clone(),
+                options: claim_options.clone(),
+                value: shown_claim(&offered_from, &draft.from),
                 placeholder: t.get(Msg::FormChooseExplicitly).into_owned(),
                 error: error(RelateField::From),
-                onchange: move |event: FormEvent| onedit.call(RelateEdit::From(event.value())),
+                onchange: move |event: FormEvent| {
+                    onedit.call(RelateEdit::From(offered_claim(&offered_from, &event.value())));
+                },
             }
             SelectControl {
                 id: id(RelateField::Kind),
@@ -222,11 +272,13 @@ pub(crate) fn RelateClaimsFormView(
             SelectControl {
                 id: id(RelateField::To),
                 label: t.get(Msg::ToClaimLabel).into_owned(),
-                options: claims,
-                value: draft.to.clone(),
+                options: claim_options,
+                value: shown_claim(&offered_to, &draft.to),
                 placeholder: t.get(Msg::FormChooseExplicitly).into_owned(),
                 error: error(RelateField::To),
-                onchange: move |event: FormEvent| onedit.call(RelateEdit::To(event.value())),
+                onchange: move |event: FormEvent| {
+                    onedit.call(RelateEdit::To(offered_claim(&offered_to, &event.value())));
+                },
             }
             p { class: "type-meta", "{t.get(Msg::RelationDirectionHelp)}" }
         }
@@ -423,6 +475,106 @@ pub(crate) mod tests {
         dioxus_ssr::render(&vdom)
     }
 
+    fn offered(ids: &[u128]) -> Vec<(String, String)> {
+        ids.iter().map(|n| (id(*n), format!("Claim {n}"))).collect()
+    }
+
+    #[test]
+    fn a_claim_choice_shows_a_pseudonym_and_round_trips_through_the_offered_claims() {
+        let offered = offered(&[1, 2, 3]);
+        assert_eq!(shown_claim(&offered, &id(2)), "claim-000000000002");
+        assert_eq!(shown_claim(&offered, ""), "");
+        for (claim, _) in &offered {
+            let shown = shown_claim(&offered, claim);
+            assert!(!shown.contains(claim.as_str()), "{shown}");
+            assert_eq!(offered_claim(&offered, &shown), *claim);
+        }
+        // The command carries the id the draft kept.
+        let chosen = RelateDraft {
+            from: offered_claim(&offered, "claim-000000000001"),
+            kind: crate::machine_text::RELATION_DISPUTES.into(),
+            to: offered_claim(&offered, "claim-000000000003"),
+        };
+        assert_eq!(
+            relate_action(&chosen),
+            WorkbenchActionWire::RelateClaim {
+                claim_id: Uuid::from_u128(1),
+                related_claim_id: Uuid::from_u128(3),
+                kind: crate::machine_text::RELATION_DISPUTES.into(),
+            }
+        );
+        // A value the form did not offer (the placeholder, an id, another
+        // claim) is no choice.
+        for unoffered in ["", id(1).as_str(), "claim-000000000009"] {
+            assert_eq!(offered_claim(&offered, unoffered), "", "{unoffered}");
+        }
+    }
+
+    /// Two claims whose ids end in the same 12 hex digits.
+    fn colliding() -> (u128, u128) {
+        ((1_u128 << 100) | 5, (2_u128 << 100) | 5)
+    }
+
+    #[test]
+    fn two_claims_sharing_a_tail_are_offered_under_distinct_values_that_name_their_own_claim() {
+        let (first, second) = colliding();
+        let offered = offered(&[first, second, 7]);
+        let values = claim_values(&offered);
+        assert_eq!(
+            values,
+            [
+                "claim-000000000005",
+                "claim-000000000005-2",
+                "claim-000000000007"
+            ]
+        );
+        // Choosing either option names the claim it was offered for: the
+        // command never carries the other one.
+        for (value, (claim, _)) in values.iter().zip(&offered) {
+            assert_eq!(&offered_claim(&offered, value), claim);
+            assert_eq!(&shown_claim(&offered, claim), value);
+            assert!(!value.contains(claim.as_str()));
+        }
+        let chosen = RelateDraft {
+            from: offered_claim(&offered, &values[1]),
+            kind: crate::machine_text::RELATION_DEPENDS_ON.into(),
+            to: offered_claim(&offered, &values[2]),
+        };
+        assert_eq!(
+            relate_action(&chosen),
+            WorkbenchActionWire::RelateClaim {
+                claim_id: Uuid::from_u128(second),
+                related_claim_id: Uuid::from_u128(7),
+                kind: crate::machine_text::RELATION_DEPENDS_ON.into(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_selection_follows_its_claim_when_the_offered_claims_are_reordered_or_one_is_gone() {
+        let (first, second) = colliding();
+        let before = offered(&[first, second]);
+        let draft = id(second);
+        // The draft keeps the claim, whatever order the form offers them in.
+        let reordered = offered(&[second, first]);
+        assert_eq!(
+            offered_claim(&reordered, &shown_claim(&reordered, &draft)),
+            draft
+        );
+        assert_ne!(
+            shown_claim(&before, &draft),
+            shown_claim(&reordered, &draft),
+            "the values are the offered list's own"
+        );
+        // The claim is gone: no option stands for the draft (the other
+        // claim's value is never shown for it), as before.
+        let gone = offered(&[first]);
+        assert_eq!(shown_claim(&gone, &draft), "");
+        assert_eq!(offered_claim(&gone, &shown_claim(&before, &draft)), "");
+        let elsewhere = offered(&[1, 2]);
+        assert_eq!(shown_claim(&elsewhere, &id(second)), "claim-000000000005");
+    }
+
     #[test]
     fn the_relation_form_offers_both_claims_the_kind_and_the_direction() {
         let html = render(Shown {
@@ -433,10 +585,15 @@ pub(crate) mod tests {
         // Nothing is chosen for the member: three placeholders, all selected.
         assert_eq!(html.matches("Choose explicitly").count(), 3, "{html}");
         assert_eq!(html.matches(" selected").count(), 3, "{html}");
+        // A claim is offered by its pseudonym, never by its id.
         assert!(
-            html.contains(&format!("<option value=\"{}\">Claim 1</option>", id(1))),
+            html.contains(&format!(
+                "<option value=\"{}\">Claim 1</option>",
+                crate::form::record_anchor("claim", &Uuid::from_u128(1))
+            )),
             "{html}"
         );
+        assert!(!html.contains(&id(1)) && !html.contains(&id(2)), "{html}");
         assert!(
             html.contains("<option value=\"Depends on\">Depends on</option>"),
             "{html}"

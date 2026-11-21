@@ -5,8 +5,8 @@ import {
   noSurfaceCodes, artifactImpacts, artifactsRead, attentionReasons, cliLive, commandId, conceptMaterialChoice, conceptSubmit, conceptsPanel, containsJsonString, correctLink, correctMeaning, createConcept,
   endKey, events, executionItem, executionRequest, fillConcept, formOpener, formRegion, formStatus, formUnknown, generatePrd, haltedOpen, impactAt, impactChange, impactReview, linkItem, live,
   loseNextResponse, meaningItem, noLeaks, goToArea, officializedWithPremise, onlyIds, openArtifacts, openChange, openClientRelay, openConcepts, openHeading, openImpactReview, opened,
-  openRecordedChange, openTopicAttention, poseClientQuestion, probe, reconsiderationPanel, recordClientAnswer, recordLink, recordProgress, registerExecution, reloadConcepts, replayText, retractLink,
-  run, seedTopic, seedTopicAccounts, targetCandidate, routes, utcDay, uuid, workbench,
+  openRecordedChange, openTopicAttention, poseClientQuestion, probe, reconsiderationPanel, recordAnchor, recordClientAnswer, recordLink, recordProgress, registerExecution, reloadConcepts, replayText, retractLink,
+  run, seedTopic, seedTopicAccounts, targetCandidate, routes, utcDay, uuid, workbench, dissentPart, reachedResult,
 } from "./support";
 import type { ArtifactImpactRead, CorrectionImpactRead } from "./support";
 
@@ -31,7 +31,6 @@ type ArtifactsRead = { topic_version: number; drafts: Draft[] };
 // Exact S-06, S-09, S-02, S-08, S-10 and attention strings (crates/web/src/{concept,impact,workbench}.rs,
 // crates/application/src/services/{context_reason,impact,attention/items,artifact_generated/impact}.rs).
 const corrected = "Meaning corrected.";
-const reachedResult = "Meaning corrected. Linked decision context changed.";
 const impactHeading = "Correction impact";
 const linksLabel = "Recorded links at the earlier meaning";
 const noLinks = "No recorded links reach claims or decisions; other dependence is not known.";
@@ -43,7 +42,6 @@ const attentionReason = "A concept meaning your claim is linked to was corrected
 const openConcept = "Open concept";
 const topicUnavailable = "Topic unavailable";
 const conditional = "Conditional assumption";
-const dissentPart = "Open dissent and unresolved points";
 const impactHalted = (r: number, v: number) => `Halted pending judgment since reconsideration ${r} of official version ${v}.`;
 /** The S-09 cause sentence of a correction's row. */
 const rowCause = (c: number, m: number, p: number, n: number) => `Concept ${c}, meaning ${m} was corrected from v${p} to v${n}.`;
@@ -233,13 +231,13 @@ test("a corrected meaning linked to the official premise chain and the official 
     await expect(executionRequest(owner, 2)).toHaveCount(0);
     await goToArea(owner, "evidence");
     for (const claim of [claims.p, claims.q]) {
-      await expect(owner.locator(`#claim-${claim}-meaning-corrected`)).toHaveText(claimLine);
-      await expect(owner.locator(`ul#claim-${claim}-meaning-corrections > li`)).toHaveText(["Concept 1, meaning 1: linked v1 (now v2)"]);
-      await expect(owner.locator(`#claim-${claim}-meaning-corrected-open`)).toHaveText(openConcept);
-      await expect(owner.locator(`#claim-${claim}-meaning-corrected-open`)).toHaveAttribute("href", `/topics/${topic}/concepts#meaning-1`);
+      await expect(owner.locator(`#${recordAnchor("claim", claim)}-meaning-corrected`)).toHaveText(claimLine);
+      await expect(owner.locator(`ul#${recordAnchor("claim", claim)}-meaning-corrections > li`)).toHaveText(["Concept 1, meaning 1: linked v1 (now v2)"]);
+      await expect(owner.locator(`#${recordAnchor("claim", claim)}-meaning-corrected-open`)).toHaveText(openConcept);
+      await expect(owner.locator(`#${recordAnchor("claim", claim)}-meaning-corrected-open`)).toHaveAttribute("href", `/topics/${topic}/concepts#meaning-1`);
     }
-    await expect(owner.locator(`#claim-${claims.u}`)).toBeVisible();
-    await expect(owner.locator(`#claim-${claims.u}-meaning-corrected`)).toHaveCount(0);
+    await expect(owner.locator(`#${recordAnchor("claim", claims.u)}`)).toBeVisible();
+    await expect(owner.locator(`#${recordAnchor("claim", claims.u)}-meaning-corrected`)).toHaveCount(0);
     await goToArea(owner, "decision");
     await expect(reconsiderationPanel(owner).locator("#decision-reconsideration-heading")).toHaveText(openHeading(1, 1));
     await expect(reconsiderationPanel(owner).locator("#decision-reconsideration-causes > li")).toHaveText([opened(t, conceptCause(1, 1, 1, 2))]);
@@ -272,8 +270,8 @@ test("a corrected meaning linked to the official premise chain and the official 
     expect(attentionReasons(cleared)).not.toContain(attentionReason);
     await goToArea(owner, "evidence");
     for (const claim of [claims.p, claims.q]) {
-      await expect(owner.locator(`#claim-${claim}`)).toBeVisible();
-      await expect(owner.locator(`#claim-${claim}-meaning-corrected`)).toHaveCount(0);
+      await expect(owner.locator(`#${recordAnchor("claim", claim)}`)).toBeVisible();
+      await expect(owner.locator(`#${recordAnchor("claim", claim)}-meaning-corrected`)).toHaveCount(0);
     }
     const kept = await openImpactReview<ImpactReviewRead>(owner, topic);
     expect(kept.value.topic_version).toBe(t);
@@ -399,10 +397,10 @@ test("a correction whose links reach only a claim outside the premise chain and 
     await noSurfaceCodes(owner);
     expect(list.items.filter(item => item.reason === attentionReason).map(item => item.links)).toEqual([[{ label: "Open your claim", anchor: `claim-${claims.u}` }]]);
     await goToArea(owner, "evidence");
-    await expect(owner.locator(`#claim-${claims.u}-meaning-corrected`)).toHaveText(claimLine);
-    await expect(owner.locator(`ul#claim-${claims.u}-meaning-corrections > li`)).toHaveText(["Concept 1, meaning 1: linked v1 (now v2)"]);
-    await expect(owner.locator(`#claim-${claims.p}`)).toBeVisible();
-    await expect(owner.locator(`#claim-${claims.p}-meaning-corrected`)).toHaveCount(0);
+    await expect(owner.locator(`#${recordAnchor("claim", claims.u)}-meaning-corrected`)).toHaveText(claimLine);
+    await expect(owner.locator(`ul#${recordAnchor("claim", claims.u)}-meaning-corrections > li`)).toHaveText(["Concept 1, meaning 1: linked v1 (now v2)"]);
+    await expect(owner.locator(`#${recordAnchor("claim", claims.p)}`)).toBeVisible();
+    await expect(owner.locator(`#${recordAnchor("claim", claims.p)}-meaning-corrected`)).toHaveCount(0);
 
     // S-10: review is needed only on the part whose lineage names U; S-06 lists the same impact.
     const artifacts = await openArtifacts<ArtifactsRead>(owner, topic);
@@ -432,8 +430,8 @@ test("a correction whose links reach only a claim outside the premise chain and 
     await noSurfaceCodes(owner);
     expect(attentionReasons(cleared)).not.toContain(attentionReason);
     await goToArea(owner, "evidence");
-    await expect(owner.locator(`#claim-${claims.u}`)).toBeVisible();
-    await expect(owner.locator(`#claim-${claims.u}-meaning-corrected`)).toHaveCount(0);
+    await expect(owner.locator(`#${recordAnchor("claim", claims.u)}`)).toBeVisible();
+    await expect(owner.locator(`#${recordAnchor("claim", claims.u)}-meaning-corrected`)).toHaveCount(0);
   } finally {
     await fixture.close();
   }

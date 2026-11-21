@@ -7,9 +7,9 @@ import type { Browser, Locator, Page, Request, Response } from "@playwright/test
 import {
   noSurfaceCodes, announced, attention, attentionHrefs, attentionItems, attentionRead, cliLive, commandId, contextHeader, expectExperienceFloor, failNextRequest, failRequestsUntil,
   feedbackMessage, formOpener, formUnconfirmedEdited, goToArea, holdNextResponse, impactActions, impactAttention, impactChange, impactRead, itemByKey, loseNextResponse,
-  mainContent, markRead, memberSections, nextStep, noLeaks, officialTopic, onlyTopicAndLinks, openHome, openOfficialView, openSession, openTopic, openTopicAttention, pin,
-  questionInput, reachesImpact, readAgainButton, ready, recordAnnouncements, refusedTopicRead, primaryActionOf, reportDefaultViewBudget, routes, run, surfacesOf, urlLine, uuids,
-  workbench, workbenchRoot,
+  mainContent, markRead, memberSections, nextStep, noLeaks, officialTopic, openHome, openOfficialView, openSession, openTopic, openTopicAttention, pin,
+  questionInput, reachesImpact, readAgainButton, ready, recordAnnouncements, refusedTopicRead, primaryActionOf, reportDefaultViewBudget, plantedSurfaces, recordAnchor, routes, run, scanPolicy, surfacesOf, urlLine, uuid, uuids,
+  workbench, workbenchRoot, reconsiderationReason,
 } from "./support";
 import type { AttentionItemRead, AttentionListRead, Settings, Surfaces } from "./support";
 
@@ -24,7 +24,6 @@ for (const name of ["IDEAPOT_CLI", "TRACER_OWNER_PASSWORD", "TRACER_OBSERVER_PAS
 }
 
 const understandingReason = "The topic changed after your understanding check at Topic v";
-const reconsiderationReason = "Official version 1 is under reconsideration after a recorded change.";
 const disputeReason = `A claim by ${OBSERVER} disputes another claim.`;
 const ownerDisputeReason = `A claim by ${OWNER} disputes another claim.`;
 const reviewReason = "Evidence you cited changed after you recorded this claim.";
@@ -142,21 +141,28 @@ async function surfacesFixture(browser: Browser, label: string): Promise<Surface
   }
 }
 
-/** The address of a claim of the topic: an attention link's and a change row's (the only places a record's identifier may stand). */
-const claimHref = (topic: string, claim: string) => `${routes.evidence(topic)}#claim-${claim}`;
+/** The address of a claim of the topic, as an attention link and a change row name it: by the claim's pseudonym, never its identifier (AD-8). */
+const claimHref = (topic: string, claim: string) => `${routes.evidence(topic)}#${recordAnchor("claim", claim)}`;
 
 /**
- * `seen` names no record but the topic (and `others`, identifiers of other topics the viewer may see) apart from exactly the link addresses
- * `hrefs`, each of which is there as a link; exempting only one fails.
+ * `seen` names no record but the topic (and `others`, identifiers of other topics the viewer may see), with no address exempted: each of
+ * `hrefs` is there as a link in the markup and the tree and carries no identifier but the topic's, and the former link address of each of
+ * `records` (the `claim-`/`material-` fragment with the identifier the removed exemption used to hide), planted into the markup, the tree or
+ * the title, is caught by the same scan configuration the page is held to.
  */
-function onlyTopicAndTheseLinks(seen: Surfaces, unique: string, topic: string, hrefs: [string, string], others: string[] = []) {
+function onlyTopicAndTheseLinks(seen: Surfaces, unique: string, topic: string, hrefs: string[], records: { kind: "claim" | "material"; id: string }[], others: string[] = []) {
+  const scan = scanPolicy(unique, topic, [], others);
   for (const href of hrefs) {
     expect(seen.html).toContain(`href="${href}"`);
     expect(seen.tree.split("\n").some(line => urlLine(line, href))).toBe(true);
+    expect(href.replace(topic, "")).not.toMatch(uuid);
   }
-  expect(() => onlyTopicAndLinks(seen, unique, topic, [hrefs[1]], others), "positive control: the first link is scanned when it is not exempted").toThrow();
-  expect(() => onlyTopicAndLinks(seen, unique, topic, [hrefs[0]], others), "positive control: the second link is scanned when it is not exempted").toThrow();
-  onlyTopicAndLinks(seen, unique, topic, hrefs, others);
+  for (const { kind, id } of records) {
+    for (const planted of plantedSurfaces(seen, `${routes.evidence(topic)}#${kind}-${id}`)) {
+      expect(() => scan(planted), "positive control: the former link address is caught").toThrow();
+    }
+  }
+  scan(seen);
 }
 
 /** The computed colour, weight and background of one line of an item. */
@@ -233,7 +239,7 @@ test("the same change reads alike on the home, the overview and the impact area,
     const impactPrimary = onImpact(understanding.item_key).getByRole("link", { name: "Open understanding and stance", exact: true });
     await expectExperienceFloor(attention(observer), { present: [impactPrimary, onImpact(understanding.item_key).getByRole("button", { name: "Mark as read", exact: true })] });
     // AD-8: the impact area names no record but the topic apart from the change row's links to the cited claim and the material.
-    onlyTopicAndTheseLinks(await surfacesOf(observer), unique, topic, [claimHref(topic, cited), `${routes.evidence(topic)}#material-${material}`]);
+    onlyTopicAndTheseLinks(await surfacesOf(observer), unique, topic, [claimHref(topic, cited), `${routes.evidence(topic)}#${recordAnchor("material", material)}`], [{ kind: "claim", id: cited }, { kind: "material", id: material }]);
 
     // The home: the same lines with the topic's title, the same places; the dispute is listed here (positive control). The home also lists the
     // account's other topics and their items: their identifiers are collected from the reads that brought them (the topic list, and the home
@@ -267,7 +273,7 @@ test("the same change reads alike on the home, the overview and the impact area,
     });
     await reportDefaultViewBudget(observer, testInfo, "home", primaryActionOf(observer, "home"));
     // AD-8: the whole home names no record of this topic but the dispute's two claim links.
-    onlyTopicAndTheseLinks(await surfacesOf(observer), unique, topic, [claimHref(topic, disputing), claimHref(topic, cited)], [...others]);
+    onlyTopicAndTheseLinks(await surfacesOf(observer), unique, topic, [claimHref(topic, disputing), claimHref(topic, cited)], [{ kind: "claim", id: disputing }, { kind: "claim", id: cited }], [...others]);
 
     // The overview: the next step is the server's first item (the reconsideration), the list the rest; the same lines and places.
     const overview = await openTopicAttention<AttentionListRead>(observer, topic);
@@ -289,7 +295,7 @@ test("the same change reads alike on the home, the overview and the impact area,
         attention(observer).getByRole("link", { name: "Notification settings", exact: true }),
       ],
     });
-    onlyTopicAndTheseLinks(await surfacesOf(observer), unique, topic, [claimHref(topic, disputing), claimHref(topic, cited)]);
+    onlyTopicAndTheseLinks(await surfacesOf(observer), unique, topic, [claimHref(topic, disputing), claimHref(topic, cited)], [{ kind: "claim", id: disputing }, { kind: "claim", id: cited }]);
 
     // The impact area of this document, from the frame's read: the same lines and places.
     await goToArea(observer, "impact");
@@ -309,10 +315,10 @@ test("the same change reads alike on the home, the overview and the impact area,
     for (const key of changeKeys) await expect(onImpact(key)).toBeVisible();
     await goToArea(observer, "overview");
     await itemByKey(observer, dispute.item_key).getByRole("link", { name: "Open the disputing claim", exact: true }).click();
-    await observer.waitForURL(url => url.pathname === routes.evidence(topic) && url.hash === `#claim-${disputing}`);
+    await observer.waitForURL(url => url.pathname === routes.evidence(topic) && url.hash === `#${recordAnchor("claim", disputing)}`);
     await ready(observer);
     await expect(contextHeader(observer).getByRole("button", { name: "Exploration view", exact: true })).toHaveAttribute("aria-pressed", "true");
-    await expect(observer.locator(`[id="claim-${disputing}"]`)).toBeInViewport();
+    await expect(observer.locator(`[id="${recordAnchor("claim", disputing)}"]`)).toBeInViewport();
 
     // The consultant is not related: neither of the change's items, on the overview or on the impact area, which says nothing needs the
     // consultant here while it shows the same change row; the dispute is the consultant's too (positive control).

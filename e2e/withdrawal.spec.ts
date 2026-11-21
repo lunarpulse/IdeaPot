@@ -7,7 +7,7 @@ import { expect as baseExpect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import {
   decisionPanel as panel, expectTopicVersion, form, goToArea, latestCheck, materialState, openDecision, openPrivatePanel, openSession, privatePanel, ready, readyDecisionHydrated, sharingPreview,
-  shownTopicVersion, signIn, submitForm, topicCommit, topicVersion as understandingVersion, understanding, workbenchRoot,
+  recordAnchor, recordTail, shownTopicVersion, signIn, submitForm, topicCommit, topicVersion as understandingVersion, understanding, workbench, workbenchRoot, limit,
 } from "./support";
 import type { TopicArea } from "./support";
 
@@ -16,7 +16,6 @@ const handles = ["tracer_owner", "tracer_observer"];
 const passwords = [process.env.TRACER_OWNER_PASSWORD, process.env.TRACER_OBSERVER_PASSWORD];
 if (!cli || passwords.some(value => !value)) throw new Error("Set IDEAPOT_CLI and both tracer passwords");
 const expect = baseExpect.configure({ timeout: 15_000 });
-const limit = "1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal";
 /** The topic's four screens; a check that read the whole topic page reads each of them. */
 const areas: TopicArea[] = ["overview", "evidence", "understanding", "decision"];
 
@@ -34,14 +33,14 @@ test("withdrawal and original-location loss flag only this topic; private withdr
     const seeded = JSON.parse(execFileSync(cli!, ["seed", "--fixture", fixturePath, "--json"], { encoding: "utf8", env: process.env }));
     const topic = seeded.topics.find((value: { key: string }) => value.key === `a-${unique}`).topic_id;
     const other = seeded.topics.find((value: { key: string }) => value.key === `b-${unique}`).topic_id;
-    const register = (title: string, audience = "Topic members") => workbench(directory, topic, { RegisterMaterial: { filename: "memo.md", title, body: `# ${title}`, audience, original_location: "https://example.test/original", source_revision: null, authored_at_micros: null } }).target_id;
+    const register = (title: string, audience = "Topic members") => workbench(directory, topic, handles[0], { RegisterMaterial: { filename: "memo.md", title, body: `# ${title}`, audience, original_location: "https://example.test/original", source_revision: null, authored_at_micros: null } }).target_id;
     const withdrawnTitle = `Public withdrawn memo ${unique}`;
     const lostTitle = `Public unavailable memo ${unique}`;
     const privateTitle = `Private evidence title ${unique}`;
     const withdrawn = register(withdrawnTitle);
     const lost = register(lostTitle);
     const privateMaterial = register(privateTitle, "Only me");
-    const cite = (body: string, material?: string) => workbench(directory, topic, { RecordClaim: { body, form: "Claim", state: "Uncertainty", evidence: material ? [{ material_id: material, version: 1 }] : [], condition: null, scope: null, review_result: null } }).target_id;
+    const cite = (body: string, material?: string) => workbench(directory, topic, handles[0], { RecordClaim: { body, form: "Claim", state: "Uncertainty", evidence: material ? [{ material_id: material, version: 1 }] : [], condition: null, scope: null, review_result: null } }).target_id;
     const dependent = cite("Claim citing withdrawn evidence", withdrawn);
     const lostClaim = cite("Claim citing unavailable evidence", lost);
     const privateClaim = cite("Claim citing restricted evidence", privateMaterial);
@@ -60,40 +59,43 @@ test("withdrawal and original-location loss flag only this topic; private withdr
     expect(otherCheck).toMatch(/^Aligned at Topic v\d+\.$/);
     // The decision panel refreshes after the commit; read the baseline from a settled page.
     await openDecision(member, other, readyDecisionHydrated);
-    const otherVersion = await topicVersion(member);
+    const otherVersion = await shownTopicVersion(panel(member));
     for (const page of pages) { await openDecision(page, topic, readyDecisionHydrated); }
 
     // A viewer is told only how many existing citations are inaccessible.
     await goToArea(member, "evidence");
     await expect(member.getByRole("region", { name: "Materials", exact: true }).getByText(limit, { exact: true })).toBeVisible();
-    await expect(member.locator(`#claim-${privateClaim}`).getByText(limit, { exact: true })).toBeVisible();
+    await expect(member.locator(`#${recordAnchor("claim", privateClaim)}`).getByText(limit, { exact: true })).toBeVisible();
     await onEveryArea(member, async () => {
       await expect(member.locator("body")).not.toContainText(privateTitle);
-      expect(await member.content()).not.toContain(privateMaterial);
+      const html = await member.content();
+      expect(html).not.toContain(privateMaterial);
+      expect(html).not.toContain(recordTail(privateMaterial));
     });
     await goToArea(member, "evidence");
 
     // Explicit sharing followed by stopping it recomputes the same limit, not a rebuttal.
     await goToArea(owner, "evidence");
-    await owner.locator(`#share-material-${privateMaterial}`).click();
+    await owner.locator(`#${recordAnchor("share-material", privateMaterial)}`).click();
     const preview = sharingPreview(owner);
     await preview.getByRole("checkbox", { name: handles[1], exact: true }).check();
     await preview.getByRole("button", { name: "Share", exact: true }).click();
     await expect(owner.getByRole("status").filter({ hasText: /^Shared\.$/ })).toBeVisible();
-    await expect(member.locator(`#material-${privateMaterial}`)).toBeVisible();
+    await expect(member.locator(`#${recordAnchor("material", privateMaterial)}`)).toBeVisible();
     await openPrivatePanel(owner);
     const ownShares = privatePanel(owner).getByRole("region", { name: "Your shares", exact: true });
     await ownShares.getByRole("listitem").filter({ hasText: privateTitle }).getByRole("button", { name: "Stop sharing", exact: true }).click();
     await ownShares.getByRole("button", { name: "Confirm stop sharing", exact: true }).click();
     await expect(owner.getByRole("status").filter({ hasText: /^Sharing stopped\.$/ })).toBeVisible();
-    await expect(member.locator(`#material-${privateMaterial}`)).toHaveCount(0);
-    await expect(member.locator(`#claim-${privateClaim}`).getByText(limit, { exact: true })).toBeVisible();
-    await expect(member.locator(`#claim-${privateClaim}`)).toContainText("Uncertainty");
-    await expect(member.locator(`#claim-${privateClaim}`)).not.toContainText("Evidence withdrawn/unavailable");
+    await expect(member.locator(`#${recordAnchor("material", privateMaterial)}`)).toHaveCount(0);
+    await expect(member.locator(`#${recordAnchor("claim", privateClaim)}`).getByText(limit, { exact: true })).toBeVisible();
+    await expect(member.locator(`#${recordAnchor("claim", privateClaim)}`)).toContainText("Uncertainty");
+    await expect(member.locator(`#${recordAnchor("claim", privateClaim)}`)).not.toContainText("Evidence withdrawn/unavailable");
     await onEveryArea(member, async () => {
       for (const text of [await member.content(), await member.locator("body").ariaSnapshot()]) {
         expect(text).not.toContain(privateTitle);
         expect(text).not.toContain(privateMaterial);
+        expect(text).not.toContain(recordTail(privateMaterial));
       }
     });
 
@@ -117,12 +119,12 @@ test("withdrawal and original-location loss flag only this topic; private withdr
       await agree(page);
     }
     await expect(panel(member).getByRole("status").filter({ hasText: /^Consensus —/ })).toBeVisible();
-    const before = await topicVersion(member);
+    const before = await shownTopicVersion(panel(member));
     await panel(member).getByRole("button", { name: "Preview official content", exact: true }).click();
     await expect(member.getByRole("region", { name: "Official content preview", exact: true })).toBeVisible();
     // The member keeps the decision area, and its open preview, through the withdrawal made on the evidence area.
     await goToArea(owner, "evidence");
-    const record = owner.locator(`#material-${withdrawn}`);
+    const record = owner.locator(`#${recordAnchor("material", withdrawn)}`);
     // Before the withdrawal a new version is offered (the positive control for its absence below).
     await expect(record.getByRole("button", { name: "Register a new version", exact: true })).toBeVisible();
     const withdrawForm = await form(record, "Withdraw material");
@@ -140,11 +142,11 @@ test("withdrawal and original-location loss flag only this topic; private withdr
     await expect(understanding(member)).toContainText(`“${withdrawnTitle}” was withdrawn`);
     await expect(understanding(member)).not.toContainText(`“${withdrawnTitle}” changed from`);
     await goToArea(member, "evidence");
-    await expect(member.locator(`#claim-${dependent}`)).toContainText("Evidence withdrawn/unavailable — 1 cited evidence item(s). Review needed.");
-    await expect(member.locator(`#claim-${independent}`)).not.toContainText("Review needed");
-    await expect(member.locator(`#claim-${lostClaim}`)).not.toContainText("Review needed");
+    await expect(member.locator(`#${recordAnchor("claim", dependent)}`)).toContainText("Evidence withdrawn/unavailable — 1 cited evidence item(s). Review needed.");
+    await expect(member.locator(`#${recordAnchor("claim", independent)}`)).not.toContainText("Review needed");
+    await expect(member.locator(`#${recordAnchor("claim", lostClaim)}`)).not.toContainText("Review needed");
 
-    const lossRecord = member.locator(`#material-${lost}`);
+    const lossRecord = member.locator(`#${recordAnchor("material", lost)}`);
     const lossForm = await form(lossRecord, "Report original location unavailable");
     await lossForm.getByLabel("Reason", { exact: true }).fill("The publisher removed the original location");
     await lossForm.getByRole("button", { name: "Report original location unavailable", exact: true }).click();
@@ -153,7 +155,7 @@ test("withdrawal and original-location loss flag only this topic; private withdr
     // A different named state from the withdrawal (whose record names it).
     await expect(materialState(lossRecord)).toContainText("Original location unavailable");
     await expect(materialState(lossRecord)).not.toContainText("Withdrawn");
-    await expect(member.locator(`#claim-${lostClaim}`)).toContainText("Evidence withdrawn/unavailable");
+    await expect(member.locator(`#${recordAnchor("claim", lostClaim)}`)).toContainText("Evidence withdrawn/unavailable");
     await goToArea(member, "decision");
     await expect(panel(member)).toContainText(`“${lostTitle}” has an unavailable original location`);
     await expect(panel(member)).not.toContainText(`${lostTitle} v0 → v1`);
@@ -162,16 +164,16 @@ test("withdrawal and original-location loss flag only this topic; private withdr
     const privateBefore = before + 2;
     await goToArea(owner, "decision");
     await expectTopicVersion(panel(owner), privateBefore);
-    workbench(directory, topic, { WithdrawMaterial: { material_id: privateMaterial, reason: "Private source withdrawn" } });
+    workbench(directory, topic, handles[0], { WithdrawMaterial: { material_id: privateMaterial, reason: "Private source withdrawn" } });
     await goToArea(owner, "evidence");
-    await expect(owner.locator(`#material-${privateMaterial}`)).toContainText("Private source withdrawn");
-    await expect(owner.locator(`#claim-${privateClaim}`)).toContainText("Evidence withdrawn/unavailable");
+    await expect(owner.locator(`#${recordAnchor("material", privateMaterial)}`)).toContainText("Private source withdrawn");
+    await expect(owner.locator(`#${recordAnchor("claim", privateClaim)}`)).toContainText("Evidence withdrawn/unavailable");
     await goToArea(owner, "decision");
-    expect(await topicVersion(owner)).toBe(privateBefore);
+    expect(await shownTopicVersion(panel(owner))).toBe(privateBefore);
     await goToArea(owner, "evidence");
     await goToArea(member, "evidence");
-    await expect(member.locator(`#claim-${privateClaim}`)).not.toContainText("Evidence withdrawn/unavailable");
-    await expect(member.locator(`#claim-${privateClaim}`).getByText(limit, { exact: true })).toBeVisible();
+    await expect(member.locator(`#${recordAnchor("claim", privateClaim)}`)).not.toContainText("Evidence withdrawn/unavailable");
+    await expect(member.locator(`#${recordAnchor("claim", privateClaim)}`).getByText(limit, { exact: true })).toBeVisible();
 
     for (const [id, title] of [[withdrawn, withdrawnTitle], [lost, lostTitle]]) {
       const claimForm = await form(workbenchRoot(owner), "Record claim");
@@ -203,7 +205,7 @@ test("withdrawal and original-location loss flag only this topic; private withdr
       await expect(owner.getByRole("heading", { name: "AI summary 1", exact: true })).toHaveCount(0);
     }
     await openDecision(member, other, readyDecisionHydrated);
-    expect(await topicVersion(member)).toBe(otherVersion);
+    expect(await shownTopicVersion(panel(member))).toBe(otherVersion);
     await goToArea(member, "understanding");
     await expect(understanding(member).getByText(otherCheck, { exact: true })).toBeVisible();
     await expect(understanding(member)).not.toContainText("No longer current");
@@ -219,9 +221,6 @@ function commandFile(directory: string, topic_id: string, action: unknown): stri
   writeFileSync(path, JSON.stringify({ command_id: randomUUID(), topic_id, action }));
   return path;
 }
-function workbench(directory: string, topic: string, action: unknown): { target_id: string } {
-  return JSON.parse(execFileSync(cli!, ["admin", "workbench", "--as", handles[0], "--command", commandFile(directory, topic, action)], { encoding: "utf8", env: process.env }));
-}
 async function refuseWorkbench(page: Page, directory: string, topic: string, action: unknown) {
   const claims = page.getByRole("region", { name: "Claims", exact: true }).locator("ul.claim-list > li.claim-record");
   const before = await claims.allTextContents();
@@ -236,9 +235,6 @@ async function refuseWorkbench(page: Page, directory: string, topic: string, act
   await ready(page);
   await expect(claims).toHaveCount(before.length);
   expect(await claims.allTextContents()).toEqual(before);
-}
-async function topicVersion(page: Page): Promise<number> {
-  return shownTopicVersion(panel(page));
 }
 /** Runs `check` on each of the topic's four screens in turn; ends on the decision area. */
 async function onEveryArea(page: Page, check: () => Promise<void>) {

@@ -6,7 +6,7 @@ import {
   exportStatus, form, formUnknown, generatePrd, handoffChanges as changes, handoffCompare as compare, handoffExport, handoffForm, handoffPanel, handoffRead, handoffRecord,
   handoffRecordPart as part, handoffRecords, live, loseNextResponse, noChange, noLeaks, noRecall, notified, notRecorded, officializedWithPremise, openArtifacts, openConcepts, openHandoff,
   prepareButton, previewedHandoff, probe, recordLink, recordRelation, refusedTopicRead, reloadConcepts, replay, retractRelation, routes, run, seedTopicAccounts, selectBox, stateDelivery,
-  targetCandidate, utcDay, workbench,
+  targetCandidate, utcDay, workbench, notConfirmed, reachedResult,
 } from "./support";
 
 const OWNER = "tracer_owner";
@@ -33,8 +33,6 @@ type ArtifactsRead = { drafts: { version: number }[] };
 const compareScope = "Only recorded changes to the delivered items are compared.";
 const copiesKept = "Withdrawing or deleting something here does not remove it from copies already given outside. How long records are kept and how they are deleted is not decided yet.";
 const redeliveryNotice = (n: number) => `Re-delivery of Export ${n} to the same external target. Choose and confirm every item again; nothing carries over from the earlier confirmation.`;
-const notConfirmed = "Not included: external sharing was not confirmed for this item.";
-const reachedResult = "Meaning corrected. Linked decision context changed.";
 const deliveredLine = (date: string, by: string, d: number) => `Delivered on ${date} (recorded by ${by} as delivery ${d}).`;
 
 const all = ["official-1", "prd-1", "concept-1", "concept-2", "relation-1"];

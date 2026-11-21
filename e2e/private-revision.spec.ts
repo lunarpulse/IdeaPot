@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
-import { decisionPanel as panel, form, goToArea, materialBody, openDecision, openPrivatePanel, privatePanel, ready, readyDecisionHydrated, settledTopicText, sharingPreview, shownTopicVersion, signIn, workbenchRoot } from "./support";
+import { decisionPanel as panel, form, goToArea, materialBody, openDecision, openPrivatePanel, privatePanel, ready, readyDecisionHydrated, recordAnchor, recordTail, settledTopicText, sharingPreview, shownTopicVersion, signIn, workbench, workbenchRoot } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -28,12 +28,12 @@ test("Only-me revision stays private; active sharing blocks it until sharing sto
     const topic = seeded.topics.find((entry: { key: string }) => entry.key === `a-${unique}`).topic_id;
     const other = seeded.topics.find((entry: { key: string }) => entry.key === `b-${unique}`).topic_id;
     const title = `Private memo ${unique}`;
-    const material = workbench(directory, topic, { RegisterMaterial: { filename: "memo.md", title, body: "# Private version one", audience: "Only me", original_location: null, source_revision: null, authored_at_micros: null } }).target_id;
-    const claim = workbench(directory, topic, { RecordClaim: { body: "Claim with private evidence", form: "Claim", state: "Uncertainty", evidence: [{ material_id: material, version: 1 }], condition: null, scope: null, review_result: null } }).target_id;
+    const material = workbench(directory, topic, handles[0], { RegisterMaterial: { filename: "memo.md", title, body: "# Private version one", audience: "Only me", original_location: null, source_revision: null, authored_at_micros: null } }).target_id;
+    const claim = workbench(directory, topic, handles[0], { RecordClaim: { body: "Claim with private evidence", form: "Claim", state: "Uncertainty", evidence: [{ material_id: material, version: 1 }], condition: null, scope: null, review_result: null } }).target_id;
     const [owner, member] = await Promise.all(contexts.map(context => context.newPage()));
     for (const [index, page] of [owner, member].entries()) await signIn(page, handles[index], passwords[index]!, { waitHydrated: false });
     await openDecision(member, other, readyDecisionHydrated);
-    const otherVersion = await topicVersion(member);
+    const otherVersion = await shownTopicVersion(panel(member));
     await goToArea(member, "evidence");
     const otherText = await workbenchText(member);
     await openDecision(owner, topic, readyDecisionHydrated);
@@ -42,9 +42,9 @@ test("Only-me revision stays private; active sharing blocks it until sharing sto
     await openDecision(member, topic, readyDecisionHydrated);
     const request = (await loaded).request();
     const beforeDto = await dto(member, request);
-    const beforeVersion = await topicVersion(member);
+    const beforeVersion = await shownTopicVersion(panel(member));
     await goToArea(member, "evidence");
-    const card = member.locator(`#claim-${claim}`);
+    const card = member.locator(`#${recordAnchor("claim", claim)}`);
     const beforeCard = await card.innerText();
     const beforeText = await settledTopicText(member, workbenchRoot(member));
     const beforeCursor = await workbenchRoot(member).getAttribute("data-reflected-cursor");
@@ -52,16 +52,16 @@ test("Only-me revision stays private; active sharing blocks it until sharing sto
     await expect.poll(() => notifications(member)).toHaveLength(1);
     const initialNotifications = await notifications(member);
     await goToArea(owner, "evidence");
-    const record = owner.locator(`#material-${material}`);
+    const record = owner.locator(`#${recordAnchor("material", material)}`);
     const revision = await form(record, "Register new version");
     await revision.getByLabel("Markdown file", { exact: true }).setInputFiles({ name: "memo.md", mimeType: "text/markdown", buffer: Buffer.from("# Private version two") });
     await revision.getByLabel("Reason for new version", { exact: true }).fill("Private evidence corrected");
     await revision.getByRole("button", { name: "Register new version", exact: true }).click();
     await expect(record).toContainText("Version 2");
-    await expect(owner.locator(`#claim-${claim}`).getByText("Cited material revised: v1 → v2 (your Only-me material) — review needed", { exact: true })).toBeVisible();
-    await expect(owner.locator(`#claim-${claim}`)).toContainText("Uncertainty");
+    await expect(owner.locator(`#${recordAnchor("claim", claim)}`).getByText("Cited material revised: v1 → v2 (your Only-me material) — review needed", { exact: true })).toBeVisible();
+    await expect(owner.locator(`#${recordAnchor("claim", claim)}`)).toContainText("Uncertainty");
     await goToArea(owner, "decision");
-    expect(await topicVersion(owner)).toBe(beforeVersion);
+    expect(await shownTopicVersion(panel(owner))).toBe(beforeVersion);
     await goToArea(owner, "evidence");
     await record.getByText("Version history", { exact: true }).click();
     await expect(record).toContainText("Reason: Private evidence corrected");
@@ -75,26 +75,27 @@ test("Only-me revision stays private; active sharing blocks it until sharing sto
     expect(await settledTopicText(member, workbenchRoot(member))).toBe(beforeText);
     expect(await workbenchRoot(member).getAttribute("data-reflected-cursor")).toBe(beforeCursor);
     await goToArea(member, "decision");
-    expect(await topicVersion(member)).toBe(beforeVersion);
+    expect(await shownTopicVersion(panel(member))).toBe(beforeVersion);
     expect(await notifications(member)).toEqual(initialNotifications);
-    await expectNoSecrets(member, [title, material, "Private evidence corrected", "your Only-me material"]);
+    // The page names the private material neither by its id nor by its pseudonym's tail (AD-8).
+    await expectNoSecrets(member, [title, material, recordTail(material), "Private evidence corrected", "your Only-me material"]);
     await goToArea(member, "evidence");
-    await expectNoSecrets(member, [title, material, "Private evidence corrected", "your Only-me material"]);
+    await expectNoSecrets(member, [title, material, recordTail(material), "Private evidence corrected", "your Only-me material"]);
     // A visible later event is a processing barrier: the stream must not have
     // delivered a hidden revision before it, on either PostgreSQL or Turso.
     const barrier = `Visible barrier ${unique}`;
-    workbench(directory, topic, { RegisterMaterial: { filename: "barrier.md", title: barrier, body: "# Public barrier", audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } });
+    workbench(directory, topic, handles[0], { RegisterMaterial: { filename: "barrier.md", title: barrier, body: "# Public barrier", audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } });
     await expect(member.getByRole("heading", { name: barrier, exact: true })).toBeVisible();
     await expect.poll(() => notifications(member)).toHaveLength(2);
     expect((await notifications(member)).slice(1)).toEqual([expect.objectContaining({ kind: "material", topic_id: topic })]);
 
     // Share is a sibling of the material article, not a descendant.
-    await owner.locator(`#share-material-${material}`).click();
+    await owner.locator(`#${recordAnchor("share-material", material)}`).click();
     const preview = sharingPreview(owner);
     await preview.getByRole("checkbox", { name: handles[1], exact: true }).check();
     await preview.getByRole("button", { name: "Share", exact: true }).click();
     await expect(owner.getByRole("status").filter({ hasText: /^Shared\.$/ })).toBeVisible();
-    await expect(member.locator(`#material-${material}`)).toContainText("Version 2");
+    await expect(member.locator(`#${recordAnchor("material", material)}`)).toContainText("Version 2");
     // Fresh pages settle server-backed baselines before the rejected command.
     for (const page of [owner, member]) { await page.reload(); await ready(page); }
     const sharedBefore = await dto(member, request);
@@ -107,8 +108,8 @@ test("Only-me revision stays private; active sharing blocks it until sharing sto
     expect(await dto(owner, request)).toBe(ownerBefore);
     expect(await dto(member, request)).toBe(sharedBefore);
     await member.reload(); await ready(member);
-    await expect(member.locator(`#material-${material}`)).toContainText("Version 2");
-    await expect(member.locator(`#material-${material}`)).not.toContainText("Version 3");
+    await expect(member.locator(`#${recordAnchor("material", material)}`)).toContainText("Version 2");
+    await expect(member.locator(`#${recordAnchor("material", material)}`)).not.toContainText("Version 3");
     // The member's own shares are in the private panel (the reload above started it closed).
     await openPrivatePanel(owner);
     const ownShares = privatePanel(owner).getByRole("region", { name: "Your shares", exact: true });
@@ -120,12 +121,12 @@ test("Only-me revision stays private; active sharing blocks it until sharing sto
     await ownShares.getByRole("button", { name: "Confirm stop sharing", exact: true }).click();
     await expect(owner.getByRole("status").filter({ hasText: /^Sharing stopped\.$/ })).toBeVisible();
     await expect(sharedRecord).toHaveCount(0);
-    await expect(member.locator(`#material-${material}`)).toHaveCount(0);
-    workbench(directory, topic, revise(material, 2));
-    await expect(owner.locator(`#material-${material}`)).toContainText("Version 3");
-    await expect(owner.locator(`#claim-${claim}`).getByText("Cited material revised: v1 → v3 (your Only-me material) — review needed", { exact: true })).toBeVisible();
+    await expect(member.locator(`#${recordAnchor("material", material)}`)).toHaveCount(0);
+    workbench(directory, topic, handles[0], revise(material, 2));
+    await expect(owner.locator(`#${recordAnchor("material", material)}`)).toContainText("Version 3");
+    await expect(owner.locator(`#${recordAnchor("claim", claim)}`).getByText("Cited material revised: v1 → v3 (your Only-me material) — review needed", { exact: true })).toBeVisible();
     await openDecision(member, other, readyDecisionHydrated);
-    expect(await topicVersion(member)).toBe(otherVersion);
+    expect(await shownTopicVersion(panel(member))).toBe(otherVersion);
     await goToArea(member, "evidence");
     expect(await workbenchText(member)).toBe(otherText);
   } finally {
@@ -141,12 +142,6 @@ function commandFile(directory: string, topic_id: string, action: unknown) {
   const path = join(directory, `${randomUUID()}.json`);
   writeFileSync(path, JSON.stringify({ command_id: randomUUID(), topic_id, action }));
   return path;
-}
-function workbench(directory: string, topic: string, action: unknown): { target_id: string } {
-  return JSON.parse(execFileSync(cli!, ["admin", "workbench", "--as", handles[0], "--command", commandFile(directory, topic, action)], { encoding: "utf8", env: process.env }));
-}
-async function topicVersion(page: Page) {
-  return shownTopicVersion(panel(page));
 }
 async function workbenchText(page: Page) {
   const workbench = workbenchRoot(page);

@@ -4,7 +4,7 @@ import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
 import {
   cliLive, commandId, containsJsonString, disclosureSummaryContaining, escape, events, fakeDocument, fakeHits, fakeRemove, form, formUnknown, importAgain, live, noLeaks,
-  notified, onlinePreview, onlineRegister, openEvidence, openMembersFixture, probe, register, seedMembersTopic, signInMembers,
+  notified, onlinePreview, onlineRegister, openEvidence, openMembersFixture, probe, recordAnchor, register, seedMembersTopic, signInMembers, neverOffered,
 } from "./support";
 import type { FakeDocument, MembersFixture } from "./support";
 
@@ -41,7 +41,6 @@ const memberBusy = "You already have an import in progress. Wait for it to finis
 const unknownImport = "Outcome unknown: the import may have been recorded.";
 const retryImport = "Retry importing the online material";
 const noStoredCopy = "No stored copy: the import is unconfirmed.";
-const neverOffered = "Never offered as evidence or AI context.";
 
 type Online = { fixture: MembersFixture; topic: string; owner: Page; observer: Page; paths: string[] };
 
@@ -189,7 +188,7 @@ test("an outage registered as unconfirmed survives a lost response, stays out of
     await expect.poll(() => notified(owner, topic, "material"), cliLive).toBe(1);
 
     // S-05 shows it unconfirmed with its reason to its registrant only.
-    const record = owner.locator(`#material-${lostRegistration.material_id}`);
+    const record = owner.locator(`#${recordAnchor("material", lostRegistration.material_id)}`);
     await expect(record.getByRole("heading", { name: title, exact: true })).toBeVisible();
     const source = record.getByRole("group", { name: "Online source", exact: true });
     await expect(source.getByText(`Unconfirmed: ${reasons.providerError}`, { exact: true })).toBeVisible();

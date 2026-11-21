@@ -459,7 +459,7 @@ const RECOVERY_KINDS: &[ideapot_wire::ChangeKind] = &[ideapot_wire::ChangeKind::
 /// frame is not refused and at most one more while a refusal older than it
 /// is in force (a run started before that refusal cannot lift it).
 #[derive(Clone, Copy)]
-struct Recovery {
+pub(crate) struct Recovery {
     /// The latest change of [`RECOVERY_KINDS`] of the topic (its cursor).
     change: Memo<Option<String>>,
     /// Counts the recovery runs: the read's resource follows it.
@@ -484,9 +484,9 @@ struct RecoveryMarks {
     consumed: Option<(String, Option<u64>)>,
 }
 
-fn use_recovery(topic_id: &str) -> Recovery {
+pub(crate) fn use_recovery(topic_id: &str) -> Recovery {
     Recovery {
-        change: crate::live_updates::use_minimum(Some(topic_id.to_owned()), RECOVERY_KINDS),
+        change: crate::live_updates::use_minimum_cursor(Some(topic_id.to_owned()), RECOVERY_KINDS),
         runs: use_signal(|| 0_u64),
         marks: use_hook(|| CopyValue::new(RecoveryMarks::default())),
     }
@@ -494,10 +494,34 @@ fn use_recovery(topic_id: &str) -> Recovery {
 
 impl Recovery {
     /// A run of the read starts: it reflects the change in force.
-    fn run_started(self) {
+    pub(crate) fn run_started(self) {
         let mut marks = self.marks;
         marks.write().reflected = self.change.peek().clone();
     }
+
+    /// The minimum a run of the read starting now reflects: its own (`own`),
+    /// or, when the run is a recovery run (`recovered` is what the read's
+    /// previous run saw of the recovery runs), the latest change after which
+    /// access may have come back.
+    pub(crate) fn minimum(
+        self,
+        own: Option<String>,
+        recovered: &std::cell::Cell<u64>,
+    ) -> Option<String> {
+        let recovering = (self.runs)();
+        if recovered.replace(recovering) == recovering {
+            own
+        } else {
+            self.change.peek().clone()
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many recovery runs the reads of this test's frame have scheduled:
+    /// what the tests pin apart from how many runs the reads started.
+    static RECOVERY_SCHEDULED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Starts a recovery run of `resource` (see [`Recovery`]) for the latest
@@ -509,12 +533,12 @@ impl Recovery {
 /// own kinds follow (`own` is the read's own minimum, `None` for a read with
 /// no live kinds) starts it anyway: no recovery run then, unless the refusal
 /// landed after that run started. `refused` tells a refusal of the read.
-fn use_recovery_runs<T: 'static>(
+pub(crate) fn use_recovery_runs<T: 'static>(
     recovery: Recovery,
-    own: Option<Memo<Option<String>>>,
+    own: Option<Memo<crate::live_updates::Minimum>>,
     active: Option<Signal<bool>>,
     mut latch: Signal<FrameLatch>,
-    resource: Resource<ReadResult<T>>,
+    resource: Resource<Result<T, ServerFnError>>,
     refused: Refused,
 ) {
     let Recovery {
@@ -558,7 +582,7 @@ fn use_recovery_runs<T: 'static>(
             return;
         }
         let cursor = &key.0;
-        let followed = own.is_some_and(|own| own.peek().as_ref() == Some(cursor));
+        let followed = own.is_some_and(|own| own.peek().cursor.as_ref() == Some(cursor));
         // The read's latest run failed and started before the change.
         let stale =
             failure.is_some() && !followed && marks.peek().reflected.as_ref() != Some(cursor);
@@ -576,6 +600,8 @@ fn use_recovery_runs<T: 'static>(
         if (stale && (frame_refused || !refusal)) || lifting {
             marks.write().consumed = Some(key);
             runs += 1;
+            #[cfg(test)]
+            RECOVERY_SCHEDULED.with(|scheduled| scheduled.set(scheduled.get() + 1));
         }
     });
 }
@@ -609,15 +635,10 @@ where
         let started = active.is_none_or(|active| active());
         let _revision = revision();
         let reload = reload();
-        let minimum = minimum();
+        let minimum = minimum().cursor;
         // A recovery run reflects the change after which access may have
         // come back.
-        let recovering = (recovery.runs)();
-        let minimum = if recovered.replace(recovering) == recovering {
-            minimum
-        } else {
-            recovery.change.peek().clone()
-        };
+        let minimum = recovery.minimum(minimum, &recovered);
         let run = started.then(|| {
             recovery.run_started();
             latch.write().start(read)
@@ -673,6 +694,124 @@ where
         refused: panel_read_refused,
         active,
     }
+}
+
+/// The changes after which the topic read (it carries the private AI session)
+/// reads again: the topic's own, the session's and the sharing's, and a
+/// material's — the session's answers go stale when the evidence they used is
+/// revised, withdrawn or lost, and a private revision tells only its owner by
+/// a `Material` change.
+const TOPIC_READ_KINDS: &[ideapot_wire::ChangeKind] = &[
+    ideapot_wire::ChangeKind::Topic,
+    ideapot_wire::ChangeKind::AiSession,
+    ideapot_wire::ChangeKind::Share,
+    ideapot_wire::ChangeKind::Material,
+];
+
+/// Whether a run of the topic read waits before it asks: the read has
+/// answered once and a new change of a material woke it (see
+/// `use_topic_read_from`). The frame's first read asks at once, whatever
+/// notification was there when it was made.
+fn material_wait(
+    loaded: bool,
+    previous: Option<&str>,
+    minimum: Option<&str>,
+    notification: Option<&ideapot_wire::ChangeNotificationWire>,
+) -> bool {
+    loaded
+        && crate::workbench::woken_by(
+            previous,
+            minimum,
+            notification,
+            &[ideapot_wire::ChangeKind::Material],
+        )
+}
+
+/// What the topic read answers: the topic's id, title and purpose and the
+/// person's private AI session about it.
+pub(crate) type TopicReadWire = (String, String, String, Option<ideapot_wire::AiSessionWire>);
+
+/// The frame's topic read: the title, the purpose and the private AI
+/// session. It starts again with the header's Read again (`reload`), a
+/// confirmed AI turn (`revision`) and every live change of the topic, the
+/// AI session or the sharing; a change after which access may have come
+/// back also starts it by recovery (see [`Recovery`]), so a refusal that
+/// lands after the admission lifts through it too. The reads of the frame
+/// that no screen waits for (this one and the workbench read) always run.
+pub(crate) fn use_topic_read_from<F, Fut>(
+    topic_id: String,
+    triggers: ReadTriggers,
+    mut latch: Signal<FrameLatch>,
+    fetch: F,
+) -> Resource<Result<(TopicReadWire, String), ServerFnError>>
+where
+    F: Fn(String, Option<String>) -> Fut + Copy + 'static,
+    Fut: Future<Output = Result<ideapot_wire::ReflectedReadWire<TopicReadWire>, ServerFnError>>
+        + 'static,
+{
+    let ReadTriggers {
+        revision, reload, ..
+    } = triggers;
+    let mut live = use_context::<crate::live_updates::LiveState>();
+    let own = crate::live_updates::use_minimum(Some(topic_id.clone()), TOPIC_READ_KINDS);
+    let recovery = use_recovery(&topic_id);
+    let recovered = use_hook(|| Rc::new(std::cell::Cell::new(0_u64)));
+    // The minimum of the previous read, to tell a change of a material from
+    // the other triggers (see below). Kept outside the render: the resource
+    // runs the latest render's closure.
+    let previous_minimum = use_hook(|| Rc::new(std::cell::RefCell::new(None::<String>)));
+    // Whether the read has answered once: the frame's first read never waits.
+    let loaded = use_hook(|| Rc::new(std::cell::Cell::new(false)));
+    let resource = use_resource(use_reactive!(|topic_id| {
+        let _ = (reload(), revision());
+        let own_cursor = own().cursor;
+        // A public material change is told by a `Material` change and then by
+        // a `Topic` one: a read woken by the first waits briefly, so the
+        // second restarts it before any request is made and the change is
+        // read once. A `Material` change alone (a private revision, told to
+        // its owner only) is read when the wait ends.
+        let debounce = material_wait(
+            loaded.get(),
+            previous_minimum.borrow().as_deref(),
+            own_cursor.as_deref(),
+            live.notification.peek().as_ref(),
+        );
+        *previous_minimum.borrow_mut() = own_cursor.clone();
+        let minimum = recovery.minimum(own_cursor, &recovered);
+        recovery.run_started();
+        let run = latch.write().start_topic();
+        let loaded = loaded.clone();
+        async move {
+            #[cfg(feature = "web")]
+            if debounce {
+                gloo_timers::future::TimeoutFuture::new(300).await;
+            }
+            #[cfg(not(feature = "web"))]
+            let _ = debounce;
+            let result =
+                crate::live_updates::read_reflected(|| fetch(topic_id.clone(), minimum.clone()))
+                    .await;
+            if let Ok((_, cursor)) = &result {
+                if minimum.is_some() {
+                    live.applied.set(Some(cursor.clone()));
+                }
+            }
+            if result.is_ok() {
+                loaded.set(true);
+            }
+            latch.write().topic_done(run, result.is_ok());
+            result
+        }
+    }));
+    use_recovery_runs(
+        recovery,
+        Some(own),
+        None,
+        latch,
+        resource,
+        crate::refusal::topic_read_refusal,
+    );
+    resource
 }
 
 /// The frame's impact read: it starts the first time the impact screen opens
@@ -1961,7 +2100,6 @@ mod tests {
         dom.provide_root_context(probe);
         let live = dom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
             notification: Signal::new(None),
-            #[cfg(feature = "web")]
             epoch: Signal::new(0),
             applied: Signal::new(None),
         });
@@ -1998,7 +2136,8 @@ mod tests {
         /// artifacts read, 9: the handoff read (10: it fails in passing), 11:
         /// the client relay read, 12: the client relay summary read, 13: the
         /// sharing policy read (14: it fails in passing, `denied`), 15: the
-        /// client relay read fails in passing.
+        /// client relay read fails in passing, 16: the topic read is refused
+        /// by the session that ended.
         refusing: Signal<u8>,
         /// Whether the concepts screen has opened (the concepts read runs).
         concepts_active: Signal<bool>,
@@ -2035,6 +2174,42 @@ mod tests {
         /// their answers back, and the wakers of the answers held.
         static HELD: std::cell::RefCell<(bool, Vec<std::task::Waker>)> =
             const { std::cell::RefCell::new((false, Vec::new())) };
+    }
+
+    thread_local! {
+        /// Whether the topic and workbench reads of [`RefusalHarness`] hold
+        /// their answers back, and the wakers of the answers held.
+        static HELD_FRAME: std::cell::RefCell<(bool, Vec<std::task::Waker>)> =
+            const { std::cell::RefCell::new((false, Vec::new())) };
+    }
+
+    /// Holds the answers of the topic and workbench reads started from now
+    /// on (`true`) until it is called with `false`.
+    fn hold_frame_answers(hold: bool) {
+        HELD_FRAME.with(|held| {
+            let mut held = held.borrow_mut();
+            held.0 = hold;
+            if !hold {
+                held.1.drain(..).for_each(std::task::Waker::wake);
+            }
+        });
+    }
+
+    /// Waits while the frame's answers are held, if they were when the read
+    /// started.
+    fn held_frame_answer() -> impl Future<Output = ()> {
+        let held = HELD_FRAME.with(|held| held.borrow().0);
+        std::future::poll_fn(move |cx| {
+            HELD_FRAME.with(|state| {
+                let mut state = state.borrow_mut();
+                if held && state.0 {
+                    state.1.push(cx.waker().clone());
+                    std::task::Poll::Pending
+                } else {
+                    std::task::Poll::Ready(())
+                }
+            })
+        })
     }
 
     /// Holds the answers of the summary and policy reads started from now on
@@ -2076,6 +2251,62 @@ mod tests {
         let refusing = probe.refusing;
         // A topic id the live changes can name.
         let topic = concepts_topic().to_string();
+        // The topic and the workbench reads always run and answer (16: the
+        // topic read is refused by the session that ended).
+        let topic_read = use_topic_read_from(
+            topic.clone(),
+            ReadTriggers {
+                revision: use_signal(|| 0_u64),
+                reload: probe.reload,
+                active: None,
+            },
+            probe.latch,
+            move |_topic: String, _minimum: Option<String>| {
+                let held = held_frame_answer();
+                async move {
+                    held.await;
+                    if *refusing.peek() == 16 {
+                        Err(ServerFnError::ServerError {
+                            message: crate::machine_text::UNAUTHENTICATED_MESSAGE.into(),
+                            code: 401,
+                            details: None,
+                        })
+                    } else {
+                        Ok(ideapot_wire::ReflectedReadWire::Ready {
+                            value: (
+                                concepts_topic().to_string(),
+                                "Pilot evidence".to_owned(),
+                                "Check the pilot".to_owned(),
+                                None,
+                            ),
+                            cursor: "c1".into(),
+                        })
+                    }
+                }
+            },
+        );
+        let topic_refusal = match &*topic_read.read_unchecked() {
+            Some(Err(error)) => topic_read_refusal(error),
+            _ => None,
+        };
+        let _workbench_read = crate::workbench::use_workbench_read_from(
+            topic.clone(),
+            use_signal(|| None),
+            use_signal(|| 0_u64),
+            probe.reload,
+            use_signal(|| None),
+            probe.latch,
+            |_topic: String, _minimum: Option<String>| {
+                let held = held_frame_answer();
+                async move {
+                    held.await;
+                    Ok(ideapot_wire::ReflectedReadWire::Ready {
+                        value: crate::form::tests::fixtures::topic_data(vec![]),
+                        cursor: "c1".into(),
+                    })
+                }
+            },
+        );
         let understanding = use_panel_read(
             FrameRead::Understanding,
             KINDS,
@@ -2383,7 +2614,7 @@ mod tests {
         });
         let purge = use_callback(|_: Refusal| {});
         let refusal = use_frame_refusal(
-            None,
+            topic_refusal,
             None,
             PanelFrame {
                 understanding,
@@ -2498,7 +2729,6 @@ mod tests {
             dom.provide_root_context(probe);
             let live = dom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
                 notification: Signal::new(None),
-                #[cfg(feature = "web")]
                 epoch: Signal::new(0),
                 applied: Signal::new(None),
             });
@@ -2543,7 +2773,6 @@ mod tests {
         dom.provide_root_context(probe);
         let live = dom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
             notification: Signal::new(None),
-            #[cfg(feature = "web")]
             epoch: Signal::new(0),
             applied: Signal::new(None),
         });
@@ -2617,7 +2846,6 @@ mod tests {
             dom.provide_root_context(probe);
             let live = dom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
                 notification: Signal::new(None),
-                #[cfg(feature = "web")]
                 epoch: Signal::new(0),
                 applied: Signal::new(None),
             });
@@ -2712,7 +2940,6 @@ mod tests {
         dom.provide_root_context(probe);
         let live = dom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
             notification: Signal::new(None),
-            #[cfg(feature = "web")]
             epoch: Signal::new(0),
             applied: Signal::new(None),
         });
@@ -2755,7 +2982,6 @@ mod tests {
     fn live_state() -> crate::live_updates::LiveState {
         crate::live_updates::LiveState {
             notification: Signal::new(None),
-            #[cfg(feature = "web")]
             epoch: Signal::new(0),
             applied: Signal::new(None),
         }
@@ -3130,7 +3356,6 @@ mod tests {
             latch: Signal::new(FrameLatch::default()),
             live: crate::live_updates::LiveState {
                 notification: Signal::new(None),
-                #[cfg(feature = "web")]
                 epoch: Signal::new(0),
                 applied: Signal::new(None),
             },
@@ -4677,6 +4902,8 @@ mod tests {
         // Each read that waits for its screen, started alone; whether its own
         // kinds include `Topic` (the summary and policy reads' do not).
         for (read, follows_topic) in [
+            (FrameRead::Topic, true),
+            (FrameRead::Workbench, true),
             (FrameRead::Concepts, true),
             (FrameRead::Impact, true),
             (FrameRead::Executions, true),
@@ -4721,6 +4948,11 @@ mod tests {
             notify_topic(&mut dom, live, "admitted");
             let recovered = settled(&mut dom).await;
             assert!(runs(&mut dom) > at_refusal, "{read:?}");
+            // The topic and the workbench reads follow the change by their
+            // own kinds: one run, no recovery run beside it.
+            if matches!(read, FrameRead::Topic | FrameRead::Workbench) {
+                assert_eq!(runs(&mut dom), at_refusal + 1, "{read:?}");
+            }
             assert!(
                 recovered.contains("refusal=None understanding=true agreement=true"),
                 "{read:?}: {recovered}"
@@ -4797,6 +5029,396 @@ mod tests {
             settled(&mut dom).await;
             assert_eq!(runs(&mut dom, read), at_admission + 1, "{read:?}");
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_late_refusal_after_the_admission_reads_the_topic_and_the_workbench_again_once() {
+        // The panel read that is refused follows no `Topic` change; the topic
+        // and the workbench reads do, and run for the admission before the
+        // refusal lands: only a run after it can lift it.
+        for (read, refusing) in [
+            (FrameRead::ClientRelaySummary, 12_u8),
+            (FrameRead::SharingPolicy, 13_u8),
+        ] {
+            let (mut dom, probe, live) = recovery_dom(read);
+            let runs = |dom: &mut VirtualDom, read: FrameRead| {
+                dom.in_runtime(|| probe.latch.peek().runs[read as usize].started)
+            };
+            let before = settled(&mut dom).await;
+            assert!(before.contains("refusal=None"), "{read:?}: {before}");
+            // The member is removed: the refusal of the panel read is on its
+            // way. Admitted again, told by a `Topic` change: both frame reads
+            // run for it by their own kinds and answer.
+            hold_answers(true);
+            refuse_with(&mut dom, probe, refusing);
+            settled(&mut dom).await;
+            dom.in_runtime(|| {
+                let mut refusing = probe.refusing;
+                refusing.set(0);
+            });
+            notify_topic(&mut dom, live, "admitted");
+            let admitted = settled(&mut dom).await;
+            assert!(admitted.contains("refusal=None"), "{read:?}: {admitted}");
+            let topic = runs(&mut dom, FrameRead::Topic);
+            let workbench = runs(&mut dom, FrameRead::Workbench);
+            // The late refusal latches the frame: both reads run once more
+            // (their runs for the admission started before it) and the
+            // refusal lifts. Every started read schedules exactly one
+            // recovery run for it.
+            let started = started_runs(&mut dom, probe)
+                .iter()
+                .filter(|runs| **runs > 0)
+                .count() as u64;
+            let scheduled_before = scheduled();
+            hold_answers(false);
+            let recovered = settled(&mut dom).await;
+            assert!(
+                dom.in_runtime(|| probe.latch.peek().refusal).is_some(),
+                "{read:?}: the late refusal latched the frame"
+            );
+            assert_eq!(scheduled() - scheduled_before, started, "{read:?}");
+            assert_eq!(runs(&mut dom, FrameRead::Topic), topic + 1, "{read:?}");
+            assert_eq!(
+                runs(&mut dom, FrameRead::Workbench),
+                workbench + 1,
+                "{read:?}"
+            );
+            assert!(recovered.contains("refusal=None"), "{read:?}: {recovered}");
+            assert!(
+                dom.in_runtime(|| probe.latch.peek().in_force()).is_none(),
+                "{read:?}"
+            );
+            // Nothing more for the same change.
+            settled(&mut dom).await;
+            assert_eq!(scheduled() - scheduled_before, started, "{read:?}");
+            assert_eq!(runs(&mut dom, FrameRead::Topic), topic + 1, "{read:?}");
+            assert_eq!(
+                runs(&mut dom, FrameRead::Workbench),
+                workbench + 1,
+                "{read:?}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_topic_change_the_reads_follow_schedules_no_recovery_run_for_a_refusal_in_force() {
+        // The frame is refused when the change arrives and every started read
+        // follows `Topic` by its own kinds: each runs again for it and none
+        // is scheduled besides (that is the start-count guarantee of the
+        // healthy frame, pinned here on the recovery schedule itself). The
+        // topic and workbench reads' answers are held, so the frame is still
+        // refused when recovery looks at the change.
+        let (mut dom, probe, live) = recovery_dom(FrameRead::Concepts);
+        let before = settled(&mut dom).await;
+        assert!(before.contains("refusal=None"), "{before}");
+        refuse_with(&mut dom, probe, 1);
+        let refused = settled(&mut dom).await;
+        assert!(
+            refused.contains("refusal=Some(TopicUnavailable)"),
+            "{refused}"
+        );
+        let scheduled_before = scheduled();
+        let topic = started_runs(&mut dom, probe)[FrameRead::Topic as usize];
+        hold_frame_answers(true);
+        dom.in_runtime(|| {
+            let mut refusing = probe.refusing;
+            refusing.set(0);
+        });
+        notify_topic(&mut dom, live, "admitted");
+        let waiting = settled(&mut dom).await;
+        assert!(
+            waiting.contains("refusal=Some(TopicUnavailable)"),
+            "the frame is refused while the answers are held: {waiting}"
+        );
+        assert_eq!(
+            started_runs(&mut dom, probe)[FrameRead::Topic as usize],
+            topic + 1,
+            "the topic read ran for the change by its own kinds"
+        );
+        assert_eq!(scheduled(), scheduled_before);
+        hold_frame_answers(false);
+        let recovered = settled(&mut dom).await;
+        assert!(recovered.contains("refusal=None"), "{recovered}");
+        assert_eq!(scheduled(), scheduled_before);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_late_refusal_after_a_reset_that_left_no_notification_still_recovers() {
+        // The policy read follows no live change: a reset leaves it alone, so
+        // its refusal, held back, lands after the admission and after the
+        // reset. The frame has rendered again in between, and the change the
+        // admission brought is still the one recovery looks at.
+        let read = FrameRead::SharingPolicy;
+        let (mut dom, probe, live) = recovery_dom(read);
+        let before = settled(&mut dom).await;
+        assert!(before.contains("refusal=None"), "{before}");
+        hold_answers(true);
+        refuse_with(&mut dom, probe, 13);
+        settled(&mut dom).await;
+        dom.in_runtime(|| {
+            let mut refusing = probe.refusing;
+            refusing.set(0);
+        });
+        notify_topic(&mut dom, live, "admitted");
+        settled(&mut dom).await;
+        reset_unreadable(&mut dom, live);
+        let reset = settled(&mut dom).await;
+        assert!(reset.contains("refusal=None"), "{reset}");
+        let topic = started_runs(&mut dom, probe)[FrameRead::Topic as usize];
+        let started = started_runs(&mut dom, probe)
+            .iter()
+            .filter(|runs| **runs > 0)
+            .count() as u64;
+        let scheduled_before = scheduled();
+        hold_answers(false);
+        let recovered = settled(&mut dom).await;
+        assert!(
+            dom.in_runtime(|| probe.latch.peek().refusal).is_some(),
+            "the late refusal latched the frame"
+        );
+        assert_eq!(scheduled() - scheduled_before, started);
+        assert_eq!(
+            started_runs(&mut dom, probe)[FrameRead::Topic as usize],
+            topic + 1
+        );
+        assert!(recovered.contains("refusal=None"), "{recovered}");
+        assert!(dom.in_runtime(|| probe.latch.peek().in_force()).is_none());
+    }
+
+    fn notify_kinds(
+        dom: &mut VirtualDom,
+        live: crate::live_updates::LiveState,
+        changes: &[(ideapot_wire::ChangeKind, &str)],
+    ) {
+        // Every notification of one tick: what the frame sees of them is the
+        // latest, as when they reach it together.
+        dom.in_runtime(|| {
+            let mut notification = live.notification;
+            for (kind, cursor) in changes {
+                notification.set(Some(ideapot_wire::ChangeNotificationWire {
+                    schema_version: 1,
+                    kind: kind.clone(),
+                    topic_id: Some(concepts_topic()),
+                    cursor: (*cursor).to_owned(),
+                }));
+            }
+        });
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_material_change_reads_the_topic_once_alone_or_with_the_topic_change_it_comes_with() {
+        use ideapot_wire::ChangeKind::{ExpertRequest, Material, Topic};
+        let (mut dom, probe, live) = recovery_dom(FrameRead::Concepts);
+        let before = settled(&mut dom).await;
+        assert!(before.contains("refusal=None"), "{before}");
+        let started = |dom: &mut VirtualDom| started_runs(dom, probe)[FrameRead::Topic as usize];
+        let mut expected = started(&mut dom);
+        // A change of a kind the topic read does not follow reads nothing.
+        notify_kinds(&mut dom, live, &[(ExpertRequest, "other")]);
+        settled(&mut dom).await;
+        assert_eq!(started(&mut dom), expected);
+        // A public material change is told by a `Material` and a `Topic`
+        // change: the topic read starts once for both.
+        notify_kinds(&mut dom, live, &[(Material, "m1"), (Topic, "t1")]);
+        settled(&mut dom).await;
+        expected += 1;
+        assert_eq!(started(&mut dom), expected);
+        // A private revision is told to its owner by a `Material` change
+        // alone: the topic read starts once for it (the session's answers it
+        // used may be stale).
+        notify_kinds(&mut dom, live, &[(Material, "m2")]);
+        settled(&mut dom).await;
+        expected += 1;
+        assert_eq!(started(&mut dom), expected);
+    }
+
+    #[test]
+    fn the_first_read_of_the_frame_never_waits_for_a_material_change() {
+        let material = ideapot_wire::ChangeNotificationWire {
+            schema_version: 1,
+            kind: ideapot_wire::ChangeKind::Material,
+            topic_id: Some(concepts_topic()),
+            cursor: "c2".into(),
+        };
+        // A `Material` change that was there when the frame made its first
+        // read: asked at once.
+        assert!(!material_wait(false, None, Some("c2"), Some(&material)));
+        // After the first answer a new one waits, so a `Topic` change that
+        // follows replaces the run before it asks.
+        assert!(material_wait(true, Some("c1"), Some("c2"), Some(&material)));
+        // The same minimum (a reload) and no notification ask at once.
+        assert!(!material_wait(
+            true,
+            Some("c2"),
+            Some("c2"),
+            Some(&material)
+        ));
+        assert!(!material_wait(true, Some("c1"), Some("c2"), None));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_healthy_topic_change_starts_no_recovery_run_of_the_topic_or_workbench_read() {
+        let (mut dom, probe, live) = recovery_dom(FrameRead::Concepts);
+        let runs = |dom: &mut VirtualDom, read: FrameRead| {
+            dom.in_runtime(|| probe.latch.peek().runs[read as usize].started)
+        };
+        let before = settled(&mut dom).await;
+        assert!(before.contains("refusal=None"), "{before}");
+        assert_eq!(runs(&mut dom, FrameRead::Topic), 1);
+        assert_eq!(runs(&mut dom, FrameRead::Workbench), 1);
+        // Each `Topic` change reads both once, by their own kinds, however
+        // long it settles: no recovery run joins them while nothing is refused.
+        for (n, cursor) in ["t1", "t2", "t3"].into_iter().enumerate() {
+            notify_topic(&mut dom, live, cursor);
+            settled(&mut dom).await;
+            settled(&mut dom).await;
+            assert_eq!(runs(&mut dom, FrameRead::Topic), 2 + n as u64, "{cursor}");
+            assert_eq!(
+                runs(&mut dom, FrameRead::Workbench),
+                2 + n as u64,
+                "{cursor}"
+            );
+        }
+    }
+
+    /// A reset of the live connection that carries no notification (an
+    /// unreadable frame, a closed connection): only the epoch moves.
+    fn reset_live(dom: &mut VirtualDom, live: crate::live_updates::LiveState) {
+        dom.in_runtime(|| {
+            let mut epoch = live.epoch;
+            epoch += 1;
+        });
+    }
+
+    /// A reset whose frame could not be read: the epoch moves and no
+    /// notification is left.
+    fn reset_unreadable(dom: &mut VirtualDom, live: crate::live_updates::LiveState) {
+        dom.in_runtime(|| {
+            let (mut epoch, mut notification) = (live.epoch, live.notification);
+            epoch += 1;
+            notification.set(None);
+        });
+    }
+
+    /// The recovery runs scheduled so far on this thread (a test's own).
+    fn scheduled() -> u64 {
+        super::RECOVERY_SCHEDULED.with(std::cell::Cell::get)
+    }
+
+    fn started_runs(dom: &mut VirtualDom, probe: Refuse) -> [u64; 13] {
+        dom.in_runtime(|| {
+            let latch = probe.latch.peek();
+            std::array::from_fn(|read| latch.runs[read].started)
+        })
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_reset_reads_every_started_read_again_once() {
+        // Each read that waits for its screen, started alone, beside the
+        // reads that always run (the topic, the workbench, the understanding
+        // and the agreement). The sharing policy read follows no live
+        // change, so a reset is no reason to read it.
+        for read in [
+            FrameRead::Concepts,
+            FrameRead::Impact,
+            FrameRead::Executions,
+            FrameRead::Attention,
+            FrameRead::Artifacts,
+            FrameRead::Handoff,
+            FrameRead::ClientRelay,
+            FrameRead::ClientRelaySummary,
+        ] {
+            let (mut dom, probe, live) = recovery_dom(read);
+            let before = settled(&mut dom).await;
+            assert!(before.contains("refusal=None"), "{read:?}: {before}");
+            let started = started_runs(&mut dom, probe);
+            assert_eq!(started[read as usize], 1, "{read:?}");
+            reset_live(&mut dom, live);
+            let after = settled(&mut dom).await;
+            settled(&mut dom).await;
+            // Every started read once more, the others none, and the frame
+            // is what it was.
+            let expected: [u64; 13] = std::array::from_fn(|n| match started[n] {
+                0 => 0,
+                runs => runs + 1,
+            });
+            assert_eq!(started_runs(&mut dom, probe), expected, "{read:?}");
+            assert!(after.contains("refusal=None"), "{read:?}: {after}");
+            // A second reset reads them once more.
+            reset_live(&mut dom, live);
+            settled(&mut dom).await;
+            let expected: [u64; 13] = std::array::from_fn(|n| match started[n] {
+                0 => 0,
+                runs => runs + 2,
+            });
+            assert_eq!(started_runs(&mut dom, probe), expected, "{read:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_reset_starts_no_recovery_run_of_a_read_that_follows_no_live_change() {
+        let read = FrameRead::SharingPolicy;
+        let (mut dom, probe, live) = recovery_dom(read);
+        settled(&mut dom).await;
+        // The policy read fails in passing, and a `Topic` change reads it
+        // again by recovery (there is a change to recover from).
+        refuse_with(&mut dom, probe, 14);
+        settled(&mut dom).await;
+        notify_topic(&mut dom, live, "t1");
+        settled(&mut dom).await;
+        let failed = started_runs(&mut dom, probe)[read as usize];
+        // A reset is no change of the topic: it starts no recovery run of
+        // the read, however many times it comes.
+        for _ in 0..2 {
+            reset_live(&mut dom, live);
+            settled(&mut dom).await;
+            settled(&mut dom).await;
+            assert_eq!(started_runs(&mut dom, probe)[read as usize], failed);
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_reset_that_meets_unauthenticated_clears_the_frame() {
+        let (mut dom, probe, live) = recovery_dom(FrameRead::Concepts);
+        let before = settled(&mut dom).await;
+        // Positive control: every read applied, the drafts are there.
+        assert!(
+            before.contains("refusal=None understanding=true agreement=true stance_open=true statement_open=true pending=true question=What matters? session=true"),
+            "{before}"
+        );
+        // The session ended: the live connection closes (the epoch alone
+        // moves) and the topic read, started again, is refused by the
+        // authentication layer.
+        dom.in_runtime(|| {
+            let mut refusing = probe.refusing;
+            refusing.set(16);
+        });
+        reset_live(&mut dom, live);
+        let after = settled(&mut dom).await;
+        assert!(
+            after.contains("refusal=Some(TopicUnavailable) understanding=false agreement=false stance_open=false statement_open=false pending=false question= session=false selection=0 open=false composing=false notice=false outcome=false check_draft=0 adopting=0 suggestion=false confirm=false"),
+            "{after}"
+        );
+        assert!(dom.in_runtime(|| probe.latch.peek().in_force()).is_some());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_reset_keeps_drafts_and_unknown_requests_while_reads_succeed() {
+        let (mut dom, _probe, live) = recovery_dom(FrameRead::Concepts);
+        let before = settled(&mut dom).await;
+        // Positive control: the drafts, the unknown suggestion request and
+        // the read mark whose answer was lost are there.
+        assert!(
+            before.contains("refusal=None understanding=true agreement=true stance_open=true statement_open=true pending=true question=What matters? session=true")
+                && before.contains("suggestion=true")
+                && before.contains("composing=true"),
+            "{before}"
+        );
+        // A reset whose reads all succeed again changes none of it.
+        reset_live(&mut dom, live);
+        settled(&mut dom).await;
+        let after = settled(&mut dom).await;
+        assert_eq!(after, before);
     }
 
     #[tokio::test(flavor = "current_thread")]

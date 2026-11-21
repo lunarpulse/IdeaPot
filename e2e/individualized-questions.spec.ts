@@ -7,7 +7,7 @@ import type { Browser, Locator, Page, Request } from "@playwright/test";
 import {
   adoptKeyQuestions, checkForm, checkOpener as opener, disagree, endsBreadthDepthCheck, events, expectTopicVersion, expectTopicVersionOf, form, goToArea, keyQuestions, kinds,
   latestCheck, noLeaks, openPrivatePanel, openReview, openSession, openUnderstanding, privateBlock, probe, proposalsOf, readAgainReflected, readyUnderstanding as readyAll, recordAnchor, remaining, replay,
-  reviewForm, run, runBreadthDepthCheck, signIn, submitForm, submitUnderstanding, topicCommit, topicVersion, understand, understanding,
+  reviewForm, run, runBreadthDepthCheck, signIn, submitForm, submitUnderstanding, topicCommit, topicVersion, understand, understanding, registerMaterial, workbench,
 } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
@@ -398,7 +398,7 @@ test("a new topic version supersedes the set, adding it again spends no question
     await expect(latestCheck(owner).locator("p").first()).toHaveText(`Aligned at Topic v${v}.`);
 
     // Revising the evidence advances the topic; the check used only its title, so the proposals stay current.
-    command(fixture.directory, fixture.topic, { ReviseMaterial: { material_id: fixture.evidence, version: 1, filename: "evidence.md", body: `# Pilot evidence v2 ${unique}`, reason: `Pilot evidence revised ${unique}` } });
+    workbench(fixture.directory, fixture.topic, handles[0], { ReviseMaterial: { material_id: fixture.evidence, version: 1, filename: "evidence.md", body: `# Pilot evidence v2 ${unique}`, reason: `Pilot evidence revised ${unique}` } });
     const w = v + 1;
     await expectTopicVersion(understanding(owner), w);
     await expect(privateBlock(owner).getByText(`Your private key questions were for Topic v${v}; the topic is now at v${w}. They are not required now. Review the proposals in your breadth and depth check 1 to use them at Topic v${w}.`, { exact: true })).toBeVisible();
@@ -425,7 +425,7 @@ test("a new topic version supersedes the set, adding it again spends no question
     await expect(check.getByRole("group", { name: privateLegend, exact: true })).toBeVisible();
 
     // Withdrawing the evidence revokes the source: no question or point text remains anywhere, answers stay.
-    command(fixture.directory, fixture.topic, { WithdrawMaterial: { material_id: fixture.evidence, reason: `Pilot evidence withdrawn ${unique}` } });
+    workbench(fixture.directory, fixture.topic, handles[0], { WithdrawMaterial: { material_id: fixture.evidence, reason: `Pilot evidence withdrawn ${unique}` } });
     await expect(block.getByText(revokedProposals, { exact: true })).toBeVisible();
     await expect(block.locator("li")).toHaveCount(0);
     await expect(block.getByRole("button")).toHaveCount(0);
@@ -522,15 +522,9 @@ async function ownerAdopts(fixture: Fixture) {
   return { v, left, ownerQuestion };
 }
 
-function command(directory: string, topic: string, action: unknown): { target_id: string } {
-  const path = join(directory, `${randomUUID()}.json`);
-  writeFileSync(path, JSON.stringify({ command_id: randomUUID(), topic_id: topic, action }));
-  return JSON.parse(run(["admin", "workbench", "--as", handles[0], "--command", path]));
-}
-
 /** The owner registers a material every topic member can read; it never advances the topic version. */
 function register(directory: string, topic: string, title: string) {
-  return command(directory, topic, { RegisterMaterial: { filename: "evidence.md", title, body: `# ${title}`, audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } });
+  return registerMaterial(directory, topic, handles[0], { filename: "evidence.md", title, body: `# ${title}`, audience: "Topic members" });
 }
 
 async function remainingCount(page: Page): Promise<number> {

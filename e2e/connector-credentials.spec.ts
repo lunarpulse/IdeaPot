@@ -6,7 +6,7 @@ import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
 import {
   captureResponses, commandId, connectorSecret, connectorSecretsCleanup, containsJsonString, events, fakeAuthStats, fakeDocument, fakeHits, fakeRemove,
-  onlinePreview, onlineRegister, openEvidence, openMembersFixture, probe, run, secretForms, seedMembersTopic, signInMembers,
+  onlinePreview, onlineRegister, openEvidence, openMembersFixture, probe, recordAnchor, run, secretForms, seedMembersTopic, signInMembers, neverOffered,
 } from "./support";
 import type { FakeDocument, MembersFixture } from "./support";
 
@@ -26,7 +26,6 @@ const reasons = {
   denied: "The source denied access",
   unreadable: "The source sent a response that could not be read",
 };
-const neverOffered = "Never offered as evidence or AI context.";
 
 type Online = { fixture: MembersFixture; topic: string; owner: Page; observer: Page; paths: string[] };
 
@@ -139,7 +138,7 @@ test("a missing secret file is no request, an installed one authenticates every 
     const receipt = JSON.parse(registered.text) as { material_id: string; cursor: string };
     expect(Object.keys(receipt).sort()).toEqual(["cursor", "material_id"]);
     expect(await fakeAuthStats(path)).toEqual({ accepted: 2, rejected: 0, missing: 0, pending: 0 });
-    const record = owner.locator(`#material-${receipt.material_id}`);
+    const record = owner.locator(`#${recordAnchor("material", receipt.material_id)}`);
     await expect(record.getByRole("heading", { name: title, exact: true })).toBeVisible();
     const source = record.getByRole("group", { name: "Online source", exact: true });
     await expect(source.getByText("Source: Fake authenticated docs", { exact: true })).toBeVisible();
@@ -216,8 +215,8 @@ test("a secret rotated while a request is held is retried once with the new valu
     await expect(observer.getByRole("heading", { name: observerTitle, exact: true })).toBeVisible();
     await expect(owner.getByRole("heading", { name: observerTitle, exact: true })).toHaveCount(0);
     await expect(observer.getByRole("heading", { name: ownerTitle, exact: true })).toHaveCount(0);
-    await expect(owner.locator(`#material-${observerReceipt.material_id}`)).toHaveCount(0);
-    await expect(observer.locator(`#material-${ownerReceipt.material_id}`)).toHaveCount(0);
+    await expect(owner.locator(`#${recordAnchor("material", observerReceipt.material_id)}`)).toHaveCount(0);
+    await expect(observer.locator(`#${recordAnchor("material", ownerReceipt.material_id)}`)).toHaveCount(0);
     for (const page of [owner, observer]) await noFormLeaks(page, [tokA, tokB]);
     for (const [index, capture] of responses.entries()) {
       await expectNone(capture, [[owner, observer][index]], [[owner, observer][index]], [tokA, tokB], index === 0 ? ownerTitle : observerTitle);
@@ -251,7 +250,7 @@ test("a provider that reflects the token in a denial or a success is a fixed sen
     expect(recorded.response.ok(), recorded.text).toBe(true);
     expect(recorded.payload.request.expectation).toEqual({ kind: "unconfirmed" });
     const receipt = JSON.parse(recorded.text) as { material_id: string };
-    const record = owner.locator(`#material-${receipt.material_id}`);
+    const record = owner.locator(`#${recordAnchor("material", receipt.material_id)}`);
     await expect(record.getByRole("heading", { name: deniedTitle, exact: true })).toBeVisible();
     const source = record.getByRole("group", { name: "Online source", exact: true });
     await expect(source.getByText(`Unconfirmed: ${reasons.denied}`, { exact: true })).toBeVisible();

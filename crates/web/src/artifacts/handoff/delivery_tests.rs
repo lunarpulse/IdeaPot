@@ -1334,7 +1334,7 @@ fn a_request_on_its_way_when_the_screen_went_is_restored_as_unknown() {
             delivery: delivery.attempt.clone(),
         },
     );
-    // The access-recheck remount: the old screen and its tasks are gone.
+    // The frame's remount (a move to another topic): the old screen and its tasks are gone.
     let back = restored(&mut entries, topic());
     assert!(back.export.unknown && !back.export.pending);
     assert!(back.delivery.unknown && !back.delivery.pending);

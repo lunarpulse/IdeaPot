@@ -8,7 +8,7 @@ import type { Locator, Page, Request } from "@playwright/test";
 import { expectSharingSelection, getPolicy } from "./sharing-policy";
 import {
   appliedCursor, expectTopicVersion, form, formOpener, formUnconfirmedEdited, formUnknown, freshness, keyQuestions, memberRow, openSharedStances,
-  openUnderstanding, readAgainButton, readAgainReflected, readySurface, shownTopicVersion, signIn, stateCell, submitForm, understanding, understandingCommit,
+  openUnderstanding, readAgainButton, readAgainReflected, readySurface, shownTopicVersion, signIn, stateCell, submitForm, understanding, understandingCommit, notCurrent,
 } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
@@ -16,7 +16,6 @@ const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const observerPassword = process.env.TRACER_OBSERVER_PASSWORD;
 if (!cli || !ownerPassword || !observerPassword) throw new Error("Set IDEAPOT_CLI and both TRACER account passwords");
 
-const notCurrent = "Not current: updates could not be loaded. Your current view has been kept.";
 /** The key question field has a hint; its description is the hint, then the problem. */
 const keyQuestionHint = "Every key question must be answered for alignment.";
 

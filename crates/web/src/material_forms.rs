@@ -28,8 +28,8 @@ use crate::controls::{
     RadioOption, SelectControl, Tone,
 };
 use crate::form::{
-    action_offered, use_form, use_form_store, workbench_request, FormDisclosure, FormShell,
-    FormSpec, FormStatus, FormStore, Issue, Issues, PendingUpload,
+    action_offered, record_anchor, use_form, use_form_store, workbench_request, FormDisclosure,
+    FormShell, FormSpec, FormStatus, FormStore, Issue, Issues, PendingUpload,
 };
 use crate::i18n::{use_text, Msg};
 use crate::materials::OriginalKind;
@@ -1871,7 +1871,7 @@ pub(crate) fn VersionForm(
     reload_generation: u64,
 ) -> Element {
     let frame = use_context::<TopicFrameState>();
-    let base = format!("revise-material-{}", material.material_id);
+    let base = record_anchor("revise-material", &material.material_id);
     let form = use_form(
         frame.material_forms.version,
         material.material_id,
@@ -1950,7 +1950,7 @@ pub(crate) fn WithdrawForm(
 ) -> Element {
     let frame = use_context::<TopicFrameState>();
     let id = material.material_id;
-    let base = format!("withdraw-material-{id}");
+    let base = record_anchor("withdraw-material", &id);
     let form = use_form(
         frame.material_forms.withdraw,
         id,
@@ -1996,7 +1996,7 @@ pub(crate) fn ReportForm(
 ) -> Element {
     let frame = use_context::<TopicFrameState>();
     let id = material.material_id;
-    let base = format!("report-location-{id}");
+    let base = record_anchor("report-location", &id);
     let form = use_form(
         frame.material_forms.report,
         id,

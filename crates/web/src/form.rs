@@ -494,12 +494,58 @@ impl SharingScopeKey {
     }
 }
 
-/// The element id of an S-07 record: the kind and the random tail of its id.
-/// The record's own identifier is never in the page: the screens carry no
-/// identifier of a record, only this pseudonym, which the landing computes the
-/// same way from the id the server answered with.
+/// The random tail of a record's identifier: the 12 hex digits every name of
+/// the record on the page is made of.
+pub(crate) fn record_tail(id: &Uuid) -> String {
+    format!("{:012x}", id.as_u128() & 0xffff_ffff_ffff)
+}
+
+/// The tail of a record's identifier given as text; text that is no
+/// identifier (a fixture's `c1`) is its own tail.
+pub(crate) fn record_tail_of(text: &str) -> String {
+    Uuid::parse_str(text).map_or_else(|_| text.to_owned(), |id| record_tail(&id))
+}
+
+/// The element id of a record of a topic (an S-07 or workbench record, a
+/// relation, a material, an expert request): the kind and the random tail of
+/// its id. The record's own identifier is never in the page (AD-8): the
+/// screens carry no identifier of a record, only this pseudonym, which the
+/// landing, the links, the forms' bases and the choices' values compute the
+/// same way from the id the server answered with. The two exceptions are the
+/// topic's id and the original download's address (`materials::original_href`).
 pub(crate) fn record_anchor(kind: &str, id: &Uuid) -> String {
-    format!("{kind}-{:012x}", id.as_u128() & 0xffff_ffff_ffff)
+    format!("{kind}-{}", record_tail(id))
+}
+
+/// The values a choice offers for records named `natural` in the order they
+/// are offered: a name two offered records share (the tails of two ids are
+/// 12 hex digits, so only a collision can make two the same) keeps its first
+/// record and numbers the others (`-2`, `-3`), so no value stands for two
+/// records and a selection always names the record it was made on. The
+/// numbers are within the offered list only; nothing is stored under them.
+pub(crate) fn distinct_values(natural: Vec<String>) -> Vec<String> {
+    let mut seen: Vec<(String, usize)> = Vec::new();
+    natural
+        .into_iter()
+        .map(
+            |name| match seen.iter_mut().find(|(known, _)| *known == name) {
+                Some((_, count)) => {
+                    *count += 1;
+                    format!("{name}-{count}")
+                }
+                None => {
+                    seen.push((name.clone(), 1));
+                    name
+                }
+            },
+        )
+        .collect()
+}
+
+/// [`record_anchor`] of an identifier given as text (a wire field that names
+/// a record as text).
+pub(crate) fn record_anchor_of(kind: &str, text: &str) -> String {
+    format!("{kind}-{}", record_tail_of(text))
 }
 
 /// The key a form's state is kept under for a record named by its public
@@ -582,14 +628,14 @@ impl Landing {
     /// is needed the open panel's; see [`Landing::resolve`]).
     pub(crate) fn element_id(&self) -> String {
         match self {
-            Landing::Claim { id, .. } => format!("claim-{id}"),
-            Landing::Objection { id, .. } => format!("objection-{id}"),
-            Landing::Invariant { id, .. } => format!("invariant-{id}"),
+            Landing::Claim { id, .. } => record_anchor("claim", id),
+            Landing::Objection { id, .. } => record_anchor("objection", id),
+            Landing::Invariant { id, .. } => record_anchor("invariant", id),
             Landing::Purpose { .. } => "context-purpose".to_owned(),
             Landing::Relation { from, to, kind } => relation_anchor(kind, *from, *to),
             Landing::Material { id, .. }
             | Landing::MaterialWithdrawn { id }
-            | Landing::MaterialReported { id } => format!("material-{id}"),
+            | Landing::MaterialReported { id } => record_anchor("material", id),
             Landing::KeyQuestion { id } => record_anchor("key-question", id),
             Landing::Check { id } => record_anchor("check", id),
             Landing::Stance { id } => record_anchor("stance", id),
@@ -641,21 +687,6 @@ impl Landing {
             Landing::ClientReview { review } => format!("client-review-{review}"),
             Landing::SettingsSharing { .. } => "settings-sharing".to_owned(),
             Landing::SettingsNotifications { .. } => "notification-settings".to_owned(),
-        }
-    }
-
-    /// What the section's `data-focus-deferred` says while the focus waits
-    /// for the content view: the record's id (the element id for what has
-    /// none).
-    pub(crate) fn marker(&self) -> String {
-        match self {
-            Landing::Claim { id, .. }
-            | Landing::Objection { id, .. }
-            | Landing::Invariant { id, .. }
-            | Landing::Material { id, .. }
-            | Landing::MaterialWithdrawn { id }
-            | Landing::MaterialReported { id } => id.to_string(),
-            _ => self.element_id(),
         }
     }
 
@@ -1484,7 +1515,7 @@ pub(crate) fn FormDisclosureView(
     rsx! {
         div {
             class: "section stack",
-            "data-focus-deferred": deferred.map(|landing| landing.marker()),
+            "data-focus-deferred": deferred.map(|landing| landing.element_id()),
             div { class: "action-row",
                 FormToggle {
                     base: base.clone(),
@@ -3261,14 +3292,20 @@ pub(crate) mod tests {
     #[test]
     fn relation_anchor_keeps_the_dispute_form() {
         let (from, to) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        // The two claims are named by their tails, never by their ids.
         assert_eq!(
             relation_anchor("Disputes", from, to),
-            format!("relation-disputes-{from}-{to}")
+            format!(
+                "relation-disputes-{}-{}",
+                record_tail(&from),
+                record_tail(&to)
+            )
         );
         assert_eq!(
             relation_anchor("Depends on", from, to),
-            format!("relation-depends-on-{from}-{to}")
+            "relation-depends-on-000000000001-000000000002"
         );
+        assert!(!relation_anchor("Disputes", from, to).contains(&from.to_string()));
         // The perspective notice names a dispute by the same anchor.
         assert_eq!(
             relation_anchor("Disputes", from.to_string(), to.to_string()),
@@ -4373,8 +4410,8 @@ pub(crate) mod tests {
         assert_eq!(objection.resolve(&reads(None, None)), None);
         assert_eq!(execution.resolve(&reads(None, None)), None);
         // The anchors are numbers, never an identifier.
-        assert_eq!(objection.marker(), "impact-scope-objection-1");
-        assert_eq!(execution.marker(), "execution-1");
+        assert_eq!(objection.element_id(), "impact-scope-objection-1");
+        assert_eq!(execution.element_id(), "execution-1");
     }
 
     #[test]
@@ -4731,8 +4768,6 @@ pub(crate) mod tests {
             (Landing::HandoffDelivered { export: 1 }, "handoff-record-1"),
         ] {
             assert_eq!(landing.element_id(), element, "{landing:?}");
-            // The deferred marker is the same pseudonym: no identifier.
-            assert_eq!(landing.marker(), element, "{landing:?}");
             let hex: usize = element.chars().filter(char::is_ascii_hexdigit).count();
             assert!(hex < 32, "{element} carries no uuid");
         }
@@ -5170,8 +5205,6 @@ pub(crate) mod tests {
             ),
         ] {
             assert_eq!(landing.element_id(), element, "{landing:?}");
-            // The deferred marker is the same: no identifier.
-            assert_eq!(landing.marker(), element, "{landing:?}");
             let hex: usize = element.chars().filter(char::is_ascii_hexdigit).count();
             assert!(hex < 32, "{element} carries no uuid");
         }
@@ -5337,8 +5370,68 @@ pub(crate) mod tests {
             assert_eq!(anchor, record_anchor(kind, &uuid), "{landing:?}");
             assert!(!crate::test_support::has_uuid(&anchor), "{anchor}");
             assert!(!anchor.contains(&uuid.to_string()), "{anchor}");
-            assert_eq!(landing.marker(), anchor, "{landing:?}");
         }
+    }
+
+    #[test]
+    fn workbench_landings_use_record_anchors() {
+        let uuid = Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
+        let other = Uuid::from_u128(0xfedc_ba98_7654_3210_fedc_ba98_7654_3210);
+        for (landing, kind) in [
+            (
+                Landing::Claim {
+                    id: uuid,
+                    past: None,
+                },
+                "claim",
+            ),
+            (
+                Landing::Objection {
+                    id: uuid,
+                    past: Some(2),
+                },
+                "objection",
+            ),
+            (
+                Landing::Invariant {
+                    id: uuid,
+                    past: None,
+                },
+                "invariant",
+            ),
+            (
+                Landing::Material {
+                    id: uuid,
+                    past: None,
+                },
+                "material",
+            ),
+            (Landing::MaterialWithdrawn { id: uuid }, "material"),
+            (Landing::MaterialReported { id: uuid }, "material"),
+        ] {
+            let anchor = landing.element_id();
+            assert_eq!(anchor, record_anchor(kind, &uuid), "{landing:?}");
+            assert_eq!(anchor, format!("{kind}-456789abcdef"), "{landing:?}");
+            assert!(!crate::test_support::has_uuid(&anchor), "{anchor}");
+            assert!(!anchor.contains(&uuid.to_string()), "{anchor}");
+        }
+        // A relation lands on its row, named by the two claims' tails.
+        let relation = Landing::Relation {
+            from: uuid,
+            to: other,
+            kind: "Disputes".into(),
+        };
+        assert_eq!(
+            relation.element_id(),
+            "relation-disputes-456789abcdef-ba9876543210"
+        );
+        assert!(!crate::test_support::has_uuid(&relation.element_id()));
+        // The text form of the same identifier names the same record.
+        assert_eq!(
+            record_anchor_of("claim", &uuid.to_string()),
+            record_anchor("claim", &uuid)
+        );
+        assert_eq!(record_anchor_of("claim", "c1"), "claim-c1");
     }
 
     // ── Expert requests, breadth and depth checks, key question reviews ──
@@ -5615,7 +5708,6 @@ pub(crate) mod tests {
             assert_eq!(anchor, expected, "{landing:?}");
             assert!(!crate::test_support::has_uuid(&anchor), "{anchor}");
             assert!(!anchor.contains(&uuid.to_string()), "{anchor}");
-            assert_eq!(landing.marker(), anchor, "{landing:?}");
         }
     }
 
@@ -5729,8 +5821,7 @@ pub(crate) mod tests {
             assert_eq!(landed, landing);
             assert_eq!(landed.element_id(), element);
             // The page names the record by its pseudonym, never by its id.
-            assert_eq!(landed.marker(), element);
-            assert!(!landed.marker().contains(&recorded.to_string()));
+            assert!(!landed.element_id().contains(&recorded.to_string()));
         }
         let propose = AgreementActionWire::ProposeDecision {
             topic_version: 7,
@@ -6384,8 +6475,7 @@ pub(crate) mod tests {
             Landing::MaterialWithdrawn { id: id(1) },
             Landing::MaterialReported { id: id(1) },
         ] {
-            assert_eq!(landing.element_id(), format!("material-{}", id(1)));
-            assert_eq!(landing.marker(), id(1).to_string());
+            assert_eq!(landing.element_id(), record_anchor("material", &id(1)));
         }
 
         // And a request lands where it made or changed something.

@@ -5,18 +5,18 @@ import type { Policy } from "./sharing-policy";
 import {
   agreeOnWording, areaRoot, ask, atBothWidths, clientAnswerFormName, clientNoResponseForm, clientQuestion, clientRelay, clientRelayForm, clientReview,
   clientReviewForm, clientStatement, cliLive, confirmEarlierFirst, conflict, contextHeader, corrections, correctForm, correctClientStatement, countPosts, deliveryChoice,
-  evidenceChoice,
+  evidenceChoice, plantedSurfaces, recordAnchor, scanPolicy,
   disclosureText, dissentRow, earlierWordings, earlierWordingsOf, expectExperienceFloor, expectFieldProblems, expectFormStatus, fillClientCorrection, fillClientNoResponse,
   fillClientOpinion, fillClientRelay, fillLaterStatement, form, formOpener, formRegion, formRejected, formStatus, formUnconfirmedEdited, formUnknown, goToArea,
   interpretations, isOpen, laterForm, live, loseNextResponse, mainSettled, markDocument, NAMED_COMPONENT_SCREENS, namedComponent, noLeaks, notificationForm, notificationsRegion,
-  notRecorder, notSubmitted, officializeFrom, onDemandUnit, onlyAdminsCanEdit, onlyIds, onlyTopicAndLinks, openClientRelay, openHome, openOfficialView, openPrivatePanel,
+  notRecorder, notSubmitted, officializeFrom, onDemandUnit, onlyAdminsCanEdit, onlyIds, openClientRelay, openHome, openOfficialView, openPrivatePanel,
   openResultPreview,
   openSession, openTopic, opinionForm, permissionRow, poseClientQuestion, poseForm, privatePanel, privatePanelToggle, readAgainButton, recordClientAnswer, recordClientOpinion,
   readySettings, recordClientRelay, recordLaterStatement, recordResultRelay, register, relayAreaCounts, relayAreaReview, relayAreaSummary, relayCounts, relayHistory,
   relayHistoryOf, relaySources, relaySourcesLine, relaySubmit, relaySummary, relaySummaryCounts, relaySummaryReview, reloadClientRelay, primaryActionOf, reportDefaultViewBudget,
   resultPreview, resultRelay, resultRelayFormName, resultReview, reviewRelayed, routes, run, sameFocusOrder, saveSettings, seedTopicAccounts, settingsForm,
   setupDecisionTopic, sharingDefaultForm, sharingPanel, stageRelayed, summaryLeadsClientRelay, surfacesOf, teamInterpretation, topicRevoked, utcDay, waitingLine, waitingLines,
-  workbench, workspaceNav,
+  workbench, workspaceNav, answerKind,
 } from "./support";
 import type { ClientOpinionResult, ClientRelayResult, NamedComponentScreen, Settings } from "./support";
 
@@ -31,7 +31,6 @@ for (const name of ["IDEAPOT_CLI", "TRACER_OWNER_PASSWORD", "TRACER_OBSERVER_PAS
 }
 
 type ClientRelayView = { topic_version: number; questions: { question: number; answers: { statement: number }[] }[]; opinions?: { statement: number; superseded_by?: number }[] } & Record<string, unknown>;
-const answerKind = "Client answer (client statement, verbatim)";
 const boundaryLine = "A client statement is what the client said, in their own words. It is not the team's interpretation and not the client's acceptance. Recording questions and answers does not change the topic, its agreement or its official content.";
 const titleOf = (label: string, unique: string) => `Officialization ${label} ${unique}`;
 const said = (unique: string, words: string) => ({ quote: `${words} ${unique}`, speaker: `Ms. Han, client PM ${unique}`, channel: "meeting" as const, date: utcDay(-1) });
@@ -152,10 +151,15 @@ test("the client relay is reached from the navigation with its place marked, lea
     await expect(interpretations(consultant, 1).first()).toBeVisible();
     await expect(interpretations(consultant, 1).first().locator("#client-statement-1-interpretation-1-label")).toHaveText(teamInterpretation);
 
-    // No identifier but the topic's and the claim link's (positive control: the scan finds identifiers).
+    // No identifier but the topic's (the claim's link is its pseudonym). Positive controls, through the one scan configuration the page is held
+    // to (no address exempted): the scan finds identifiers, and the former link address of the claim (with its identifier), planted into the
+    // markup, the tree or the title, is caught.
     const seen = await surfacesOf(consultant);
+    const scan = scanPolicy(unique, topic);
     expect(() => onlyIds(seen.html, unique, [])).toThrow();
-    onlyTopicAndLinks(seen, unique, topic, [`${routes.evidence(topic)}#claim-${claim}`]);
+    expect(seen.html).toContain(`href="${routes.evidence(topic)}#${recordAnchor("claim", claim)}"`);
+    for (const planted of plantedSurfaces(seen, `${routes.evidence(topic)}#claim-${claim}`)) expect(() => scan(planted), "positive control: the former claim link is caught").toThrow();
+    scan(seen);
 
     // Under the Official view the area shows as it is and a new question lands on its record without waiting; the overview keeps the view.
     await goToArea(consultant, "overview");

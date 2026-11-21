@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Request } from "@playwright/test";
-import { commit, form, openEvidence, openSession, permissionPanel, readAgainButton, reloadWorkbench, sharingPreview, signIn } from "./support";
+import { commit, form, openEvidence, openSession, permissionPanel, readAgainButton, recordAnchor, reloadWorkbench, sharingPreview, signIn } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const memberPassword = process.env.TRACER_OBSERVER_PASSWORD;
@@ -94,7 +94,7 @@ test("S-05 offline records: recorder, known time and participation context, quot
     await contextField.fill(context);
     await expect(contextField).not.toHaveAttribute("aria-invalid");
     const missing = await commit(member, registration, "Register material");
-    const missingRecord = member.locator(`#material-${missing.target_id}`);
+    const missingRecord = member.locator(`#${recordAnchor("material", missing.target_id)}`);
     await expect(missingRecord.getByRole("heading", { name: missingTitle, exact: true })).toBeVisible();
     await expect(missingRecord.getByText("Channel: Offline record", { exact: true })).toBeVisible();
     const missingGroup = missingRecord.getByRole("group", { name: "Offline record", exact: true });
@@ -122,7 +122,7 @@ test("S-05 offline records: recorder, known time and participation context, quot
     await contextField.fill(context);
     await interpretationField.fill(explanation);
     const explained = await commit(member, registration, "Register material");
-    const explanationRecord = member.locator(`#material-${explained.target_id}`);
+    const explanationRecord = member.locator(`#${recordAnchor("material", explained.target_id)}`);
     const explanationGroup = explanationRecord.getByRole("group", { name: "Offline record", exact: true });
     await expect(explanationGroup.getByText("Kind: Recorder explanation", { exact: true })).toBeVisible();
     await expect(explanationGroup.getByText("Recorder explanation — not verified", { exact: true })).toBeVisible();
@@ -144,7 +144,7 @@ test("S-05 offline records: recorder, known time and participation context, quot
     await interpretationField.fill(interpretation);
     await authoredOn.fill("2026-10-01");
     const recorded = await commit(member, registration, "Register material");
-    const directRecord = member.locator(`#material-${recorded.target_id}`);
+    const directRecord = member.locator(`#${recordAnchor("material", recorded.target_id)}`);
     await expect(directRecord.getByRole("heading", { name: recordTitle, exact: true })).toBeVisible();
     await expect(directRecord.getByText("Channel: Offline record", { exact: true })).toBeVisible();
     const directGroup = directRecord.getByRole("group", { name: "Offline record", exact: true });
@@ -178,14 +178,14 @@ test("S-05 offline records: recorder, known time and participation context, quot
     await claim.getByLabel("Review result").fill("Checked against the quoted minutes");
     await claim.getByLabel(`${recordTitle} v1`, { exact: true }).check();
     const claimed = await commit(member, claim, "Record claim");
-    const claimRecord = member.locator(`#claim-${claimed.target_id}`);
+    const claimRecord = member.locator(`#${recordAnchor("claim", claimed.target_id)}`);
     await expect(claimRecord.getByRole("heading", { name: claimBody, exact: true })).toBeVisible();
     await expect(claimRecord.getByRole("link", { name: `${recordTitle} v1`, exact: true })).toBeVisible();
 
     // Only the direct record is offered as AI material.
     await reloadWorkbench(owner);
     for (const id of [missing.target_id, explained.target_id, recorded.target_id]) {
-      await expect(owner.locator(`#material-${id}`)).toBeVisible();
+      await expect(owner.locator(`#${recordAnchor("material", id)}`)).toBeVisible();
     }
     await openSession(owner, "always");
     await expect(owner.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
@@ -205,7 +205,7 @@ test("S-05 offline records: recorder, known time and participation context, quot
     await contextField.fill(context);
     await reasonField.fill(sharedReason);
     const privateMissing = await commit(member, registration, "Register material");
-    await member.locator(`#share-material-${privateMissing.target_id}`).click();
+    await member.locator(`#${recordAnchor("share-material", privateMissing.target_id)}`).click();
     const preview = sharingPreview(member);
     await expect(permissionPanel(preview)).toBeVisible();
     await preview.getByRole("checkbox", { name: "tracer_owner", exact: true }).check();

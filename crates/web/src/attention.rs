@@ -12,8 +12,8 @@
 //! ([`link_href`]). A topic's read and its read marks belong to the topic
 //! frame (`TopicAttention`): they outlive the screen that shows them. The
 //! home list is no topic frame, so its read and marks belong to the home
-//! screen. All state lives in memory under the epoch-keyed protected routes,
-//! so an access recheck clears it.
+//! screen. All state lives in memory under the protected routes: an access
+//! recheck reads it again and a refusal clears it.
 use crate::controls::{ActionControl, ActionKind, FeedbackMessage, Tone};
 use crate::i18n::{use_text, Msg, Text};
 use crate::topic_frame::{
@@ -1010,7 +1010,7 @@ pub(crate) fn use_home_attention(revision: Signal<u64>, marks: AttentionMarks) -
     let minimum = crate::live_updates::use_minimum(None, ATTENTION_KINDS);
     let mut resource = use_resource(move || {
         let _ = revision();
-        let minimum = minimum();
+        let minimum = minimum().cursor;
         async move {
             // A burst of changes restarts this read; waiting briefly first lets
             // only the last one of the burst reach the server.
@@ -2111,6 +2111,9 @@ mod tests {
         let request = Uuid::from_u128(5);
         let pseudonym = crate::form::record_anchor("incoming-request", &request);
         let incoming = format!("incoming-expert-question-{request}");
+        // The server names a claim by its identifier; the page, by its pseudonym.
+        let claim = Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
+        let claim_anchor = crate::form::record_anchor("claim", &claim);
         let same = |address: String| [address.clone(), address.clone(), address.clone(), address];
         // The destinations per place: home, overview, evidence, impact.
         let rows: Vec<(AttentionScreenWire, String, [String; 4])> = vec![
@@ -2122,6 +2125,16 @@ mod tests {
                     format!("{t}/evidence#claim-0001"),
                     "#claim-0001".into(),
                     format!("{t}/evidence#claim-0001"),
+                ],
+            ),
+            (
+                AttentionScreenWire::Topic,
+                format!("claim-{claim}"),
+                [
+                    format!("{t}/evidence#{claim_anchor}"),
+                    format!("{t}/evidence#{claim_anchor}"),
+                    format!("#{claim_anchor}"),
+                    format!("{t}/evidence#{claim_anchor}"),
                 ],
             ),
             (
@@ -2195,6 +2208,7 @@ mod tests {
                 let href = link_href(place, topic, &link(screen, &anchor));
                 assert_eq!(href, expected, "{place:?} {anchor}");
                 assert!(!href.contains(&request.to_string()), "{href}");
+                assert!(!href.contains(&claim.to_string()), "{href}");
             }
         }
     }
@@ -3439,7 +3453,6 @@ mod tests {
         dom.provide_root_context(probe);
         let live = dom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
             notification: Signal::new(None),
-            #[cfg(feature = "web")]
             epoch: Signal::new(0),
             applied: Signal::new(None),
         });

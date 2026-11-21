@@ -8,7 +8,7 @@ import {
   openOfficialView, openResultPreview, openWorkbench, poseClientQuestion, previewFirst, probe, recordClientAnswer, recordResultRelay, relayedBeforeOfficialization,
   reloadClientRelay, reloadReflected, replay, resultBoundary, resultExcluded, resultPreview, resultRelay, resultRelayConflict, resultRelayForm, resultRelayFormName, resultReview,
   reviewBeforeReconsideration, reviewNotRelayed, reviewNotRelayedSince, reviewRelayed, reviewRelayedAs, run, seedTopic, seedTopicAccounts, setupDecisionTopic, standingCurrent,
-  standingReconsidered, stateDecision, statusLine, topicRevoked, understanding, utcDay, utcMidnight, uuid,
+  standingReconsidered, stateDecision, statusLine, topicRevoked, understanding, utcDay, utcMidnight, uuid, consensusOn, noResponse,
 } from "./support";
 import type { ResultRelayResult } from "./support";
 
@@ -45,11 +45,9 @@ type OfficialView = { latest_client_relay?: LatestClientRelay } & Record<string,
 const resultKind = "Official result relayed to the client (recorded by the team)";
 const relayedCurrent = "Relayed as the current official content.";
 const relayedReconsidered = (r: number, s: number) => `Relayed as under reconsideration (reconsideration ${r}, since Topic v${s}).`;
-const noResponse = "No client response recorded";
 const invalidPreview = "This preview is no longer valid: the official version or its reconsideration state changed. Close it and preview the current official version again.";
 const relayDate = "Enter the date the result was relayed as YYYY-MM-DD.";
 const relayedLater = "The date the result was relayed cannot be later than today.";
-const consensusOn = "Consensus — all 2 related members agree to wording v1.";
 const formerMember = "a former member";
 const requestKeys = ["agreement", "channel", "command_id", "official_version", "relayed_on_micros", "topic_id"];
 const resultKeys = ["cursor", "official_version", "result_relay"];

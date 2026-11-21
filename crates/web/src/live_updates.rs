@@ -7,7 +7,10 @@ use ideapot_wire::{ChangeKind, ChangeNotificationWire, ReflectedReadWire};
 #[derive(Clone, Copy)]
 pub(crate) struct LiveState {
     pub notification: Signal<Option<ChangeNotificationWire>>,
-    #[cfg(feature = "web")]
+    /// Counts the resets: a notification that resets protected state
+    /// (an access recheck, an unknown kind or version), a frame that cannot
+    /// be read and a closed connection. Every read that follows a minimum
+    /// reads again with it (see [`Minimum`]).
     pub epoch: Signal<u64>,
     pub applied: Signal<Option<String>>,
 }
@@ -29,25 +32,55 @@ impl LiveState {
     }
 }
 
+/// What a read follows of the live connection: the latest applicable
+/// cursor and the reset generation ([`LiveState::epoch`]). A reset changes
+/// the generation whether or not a notification came with it (an unreadable
+/// frame and a closed connection carry none), so a read that depends on the
+/// memo reads again for it, once, at the same cursor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Minimum {
+    /// The latest applicable cursor, the minimum a read must reflect.
+    pub(crate) cursor: Option<String>,
+    /// The resets seen so far.
+    pub(crate) reset: u64,
+}
+
 /// Retain the latest applicable minimum across unrelated notifications. The
 /// memo also prevents those unrelated changes from restarting pending reads.
-pub(crate) fn use_minimum(
+/// It follows the resets too, so every read that follows it reads again for
+/// one; a read that needs only the cursor reads `.cursor` of the memo.
+pub(crate) fn use_minimum(topic: Option<String>, kinds: &'static [ChangeKind]) -> Memo<Minimum> {
+    let live = use_context::<LiveState>();
+    // The topic the cursor was retained for and the cursor. The hook owns it:
+    // the memo's closure is replaced with every render of the component, so
+    // anything the closure holds itself is lost with the next render.
+    let retained = use_hook({
+        let topic = topic.clone();
+        move || std::rc::Rc::new(std::cell::RefCell::new((topic, None::<String>)))
+    });
+    use_memo(use_reactive!(|topic| {
+        let mut kept = retained.borrow_mut();
+        if kept.0 != topic {
+            *kept = (topic.clone(), None);
+        }
+        if let Some(minimum) = live.minimum(topic.as_deref(), kinds) {
+            kept.1 = Some(minimum);
+        }
+        Minimum {
+            cursor: kept.1.clone(),
+            reset: *live.epoch.read(),
+        }
+    }))
+}
+
+/// The cursor of [`use_minimum`] alone: a reset does not change it, so what
+/// follows it is not started again by one.
+pub(crate) fn use_minimum_cursor(
     topic: Option<String>,
     kinds: &'static [ChangeKind],
 ) -> Memo<Option<String>> {
-    let live = use_context::<LiveState>();
-    let mut previous_topic = topic.clone();
-    let mut retained = None;
-    use_memo(use_reactive!(|topic| {
-        if previous_topic != topic {
-            retained = None;
-            previous_topic = topic.clone();
-        }
-        if let Some(minimum) = live.minimum(topic.as_deref(), kinds) {
-            retained = Some(minimum);
-        }
-        retained.clone()
-    }))
+    let minimum = use_minimum(topic, kinds);
+    use_memo(move || minimum().cursor)
 }
 
 #[cfg(feature = "server")]
@@ -150,8 +183,9 @@ pub(crate) fn LiveConnection() -> Element {
                             serde_json::from_str::<ChangeNotificationWire>(&data).ok()
                         }));
                     if reset {
-                        // Keyed protected route subtree unmounts all cached bodies, forms,
-                        // private sessions, selections and previews before another read.
+                        // Every protected read reads again (the minimum
+                        // follows the epoch); a refusal of one clears the
+                        // frame's drafts, selections and previews.
                         live.applied.set(None);
                         live.epoch += 1;
                     }
@@ -248,6 +282,86 @@ mod tests {
                 classify_notification(Some(input.clone())),
                 (Some(input), false)
             );
+        }
+    }
+
+    type Seen = std::rc::Rc<std::cell::RefCell<Option<Minimum>>>;
+
+    /// Notes the minimum a read of the topic follows. The component renders
+    /// again whenever `rerender` changes, which replaces the memo's closure.
+    #[component]
+    fn MinimumNote() -> Element {
+        let seen = use_context::<Seen>();
+        let rerender = use_context::<Signal<u64>>();
+        let _ = rerender();
+        let minimum = use_minimum(
+            Some(ideapot_kernel::Uuid::from_u128(7).to_string()),
+            &[ChangeKind::Topic],
+        );
+        use_effect(move || *seen.borrow_mut() = Some(minimum()));
+        rsx! {}
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_reset_changes_the_minimum_without_a_notification() {
+        let mut dom = VirtualDom::new(MinimumNote);
+        let live = dom.in_scope(ScopeId::ROOT, || LiveState {
+            notification: Signal::new(None),
+            epoch: Signal::new(0),
+            applied: Signal::new(None),
+        });
+        let seen = Seen::default();
+        let rerender = dom.in_scope(ScopeId::ROOT, || Signal::new(0_u64));
+        dom.provide_root_context(rerender);
+        dom.provide_root_context(live);
+        dom.provide_root_context(seen.clone());
+        dom.rebuild_in_place();
+        async fn settled(dom: &mut VirtualDom) {
+            for _ in 0..4 {
+                tokio::select! {
+                    biased;
+                    () = dom.wait_for_work() => {}
+                    () = tokio::task::yield_now() => {}
+                }
+                dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+            }
+        }
+        let minimum = |cursor: Option<&str>, reset| {
+            Some(Minimum {
+                cursor: cursor.map(str::to_owned),
+                reset,
+            })
+        };
+        settled(&mut dom).await;
+        assert_eq!(*seen.borrow(), minimum(None, 0));
+        // A change of the topic: the cursor moves, no reset.
+        dom.in_runtime(|| {
+            let mut signal = live.notification;
+            signal.set(Some(notification(1, ChangeKind::Topic)));
+        });
+        settled(&mut dom).await;
+        assert_eq!(*seen.borrow(), minimum(Some("token"), 0));
+        // A reset that came with no notification at all (a closed
+        // connection) and one whose frame could not be read (no
+        // notification either): the same cursor, a new generation each.
+        for reset in 1..=2_u64 {
+            // The component renders again between the cursor and the reset
+            // (the memo's closure is replaced): the cursor is kept all the same.
+            dom.in_runtime(|| {
+                let mut rerender = rerender;
+                rerender += 1;
+            });
+            settled(&mut dom).await;
+            assert_eq!(*seen.borrow(), minimum(Some("token"), reset - 1));
+            dom.in_runtime(|| {
+                let (mut epoch, mut signal) = (live.epoch, live.notification);
+                epoch += 1;
+                if reset == 2 {
+                    signal.set(None);
+                }
+            });
+            settled(&mut dom).await;
+            assert_eq!(*seen.borrow(), minimum(Some("token"), reset));
         }
     }
 

@@ -153,7 +153,7 @@ fn TopicHome() -> Element {
         let minimum_cursor =
             crate::live_updates::use_minimum(None, &[ideapot_wire::ChangeKind::Topic]);
         use_effect(move || {
-            let minimum = minimum_cursor();
+            let minimum = minimum_cursor().cursor;
             let generation = list_generation.peek().wrapping_add(1);
             list_generation.set(generation);
             spawn(async move {

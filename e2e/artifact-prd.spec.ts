@@ -5,7 +5,7 @@ import {
   agreeOnWording, artifactCommit, artifactDraft, artifactForm, artifactPanel, artifactSubmit, artifactsRead, ask, commandId, containsJsonString, countPosts, decisionPanel, decisionPanelText,
   draftDetail, events, fillGenerate, formOpener, formOutcome, formUnknown, freshCommand, kinds, live, generatePrd, loseNextResponse, noLeaks, noOfficialReason, notificationKeys,
   officializeFrom, openArtifacts, openDecision, openOfficialView, openSession, probe, reflected, refusedTopicRead, reloadArtifacts, replay, routes, seedPremiseClaims, onlyIds, seedTopic,
-  setupDecisionTopic, topicLine, withoutParagraphs, workbench, workspaceNav,
+  setupDecisionTopic, topicLine, withoutParagraphs, workbench, workspaceNav, notRelated, unavailable,
 } from "./support";
 import type { DecisionFixture, GenerateRequest, PremiseClaims } from "./support";
 
@@ -33,7 +33,6 @@ const noOfficial = "No official content yet";
 // The server judges the kind it was sent, so its own refusal names it.
 const serverNoOfficial = "Official content is required before generating a PRD draft.";
 const noDrafts = "No artifact drafts yet";
-const unavailable = "Source unavailable; draft cannot be displayed.";
 const reviewNeeded = "Review needed — sources changed since generation.";
 const generated = (version: number) => `PRD draft v${version} generated.`;
 const conditional = "Conditional assumption";
@@ -174,7 +173,6 @@ test("two current members read the same PRD draft and lineage of the official co
     for (const secret of [seeded.privateTitle, seeded.privateBody]) expect(containsJsonString(ownerAfter, secret)).toBe(false);
 
     // Both members read the same draft; only the unrelated member's mark opener says why it is blocked (positive control: the owner's does not).
-    const notRelated = "Only related members can mark an artifact version as official.";
     await expect(artifactDraft(consultant, 1)).toContainText(notRelated);
     const ownerDraft = await artifactDraft(owner, 1).innerText();
     expect(ownerDraft).not.toContain(notRelated);

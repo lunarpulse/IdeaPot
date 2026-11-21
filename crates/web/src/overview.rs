@@ -485,7 +485,6 @@ mod tests {
     fn ViewHarness(official: bool) -> Element {
         use_context_provider(|| crate::live_updates::LiveState {
             notification: Signal::new(None),
-            #[cfg(feature = "web")]
             epoch: Signal::new(0),
             applied: Signal::new(None),
         });

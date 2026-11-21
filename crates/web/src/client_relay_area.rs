@@ -992,7 +992,7 @@ fn Interpretations(
                                 InAppLink {
                                     id: format!("{item}-claim"),
                                     class: "link-control".to_owned(),
-                                    href: record_href(topic_id, format!("claim-{}", interpretation.claim_id)),
+                                    href: record_href(topic_id, crate::form::record_anchor("claim", &interpretation.claim_id)),
                                     exploration: true,
                                     "{t.get(Msg::OpenClaim)}"
                                 }

@@ -25,6 +25,7 @@ use crate::context_header::{
     ContentView, ContextHeader, Freshness, HeaderFacts, PurposeChange, TopicContext,
 };
 use crate::context_summary::ContextSummary;
+use crate::form::record_anchor;
 use crate::i18n::Msg;
 use crate::test_support::{provide_frame, render_topic_area, FrameReads, TopicArea, TopicRender};
 use crate::topic_frame::{TopicFrameState, WorkbenchResult, WorkbenchSnapshot};
@@ -170,7 +171,6 @@ fn render<P: Clone + PartialEq + 'static>(root: fn(P) -> Element, props: P) -> S
 fn provide_live() {
     use_context_provider(|| crate::live_updates::LiveState {
         notification: Signal::new(None),
-        #[cfg(feature = "web")]
         epoch: Signal::new(0),
         applied: Signal::new(None),
     });
@@ -254,11 +254,14 @@ fn the_summary_keeps_every_server_section_and_item() {
         // (a bare fragment on that screen itself).
         let claims_link = |claim: u128| {
             if area == Area::Evidence {
-                format!("href=\"#claim-{}\"", Uuid::from_u128(claim))
+                format!(
+                    "href=\"#{}\"",
+                    record_anchor("claim", &Uuid::from_u128(claim))
+                )
             } else {
                 format!(
-                    "href=\"/topics/{id}/evidence#claim-{}\"",
-                    Uuid::from_u128(claim)
+                    "href=\"/topics/{id}/evidence#{}\"",
+                    record_anchor("claim", &Uuid::from_u128(claim))
                 )
             }
         };
@@ -804,7 +807,7 @@ fn leaving_the_screen_ends_pending_landings_but_keeps_drafts_and_outcomes() {
     set_shown(&mut vdom, show, true);
     let html = dioxus_ssr::render(&vdom);
     assert!(
-        html.contains("id=\"review-claim-00000000-0000-0000-0000-000000000001-outcome\""),
+        html.contains("id=\"review-claim-000000000001-outcome\""),
         "{html}"
     );
     assert!(html.contains("Review recorded."), "{html}");
@@ -901,8 +904,8 @@ fn every_authoring_form_opens_closed_with_its_button_and_a_hidden_region() {
     let claim = Uuid::from_u128(1);
     let bases = [
         "record-claim".to_owned(),
-        format!("review-claim-{claim}"),
-        format!("raise-objection-{claim}"),
+        record_anchor("review-claim", &claim),
+        record_anchor("raise-objection", &claim),
         "revise-purpose".to_owned(),
         "propose-invariant".to_owned(),
         "relate-claims".to_owned(),
@@ -932,8 +935,8 @@ fn every_authoring_form_opens_closed_with_its_button_and_a_hidden_region() {
     }
     // The records the focus lands on can take it.
     for landing in [
-        "id=\"claim-00000000-0000-0000-0000-000000000001\"",
-        "id=\"relation-disputes-00000000-0000-0000-0000-000000000001-00000000-0000-0000-0000-000000000004\"",
+        "id=\"claim-000000000001\"",
+        "id=\"relation-disputes-000000000001-000000000004\"",
     ] {
         let tag = &html[at(&html, landing)..];
         let tag = &tag[..tag.find('>').expect("a tag end")];
@@ -1505,10 +1508,7 @@ fn claim_references_add_no_duplicate_claim_anchor() {
         }];
     }
     let html = render_area(data, 1, false, UiLocale::En);
-    let material = &html[at(
-        &html,
-        "<article id=\"material-00000000-0000-0000-0000-000000000001\"",
-    )..];
+    let material = &html[at(&html, "<article id=\"material-000000000001\"")..];
     let material = &material[..material.find("</article>").expect("the record's end")];
     assert_eq!(
         material.matches("data-component=\"claim-record\"").count(),
@@ -1517,21 +1517,18 @@ fn claim_references_add_no_duplicate_claim_anchor() {
     );
     for id in 1..=4_u128 {
         assert_eq!(
-            html.matches(&format!("id=\"claim-{}\"", Uuid::from_u128(id)))
-                .count(),
+            html.matches(&format!(
+                "id=\"{}\"",
+                record_anchor("claim", &Uuid::from_u128(id))
+            ))
+            .count(),
             1,
             "claim {id}"
         );
     }
     // The short ones link to the full records.
-    assert!(
-        material.contains("#claim-00000000-0000-0000-0000-000000000001"),
-        "{material}"
-    );
-    assert!(
-        material.contains("#claim-00000000-0000-0000-0000-000000000003"),
-        "{material}"
-    );
+    assert!(material.contains("#claim-000000000001"), "{material}");
+    assert!(material.contains("#claim-000000000003"), "{material}");
     assert!(!material.contains("id=\"claim-"), "{material}");
 }
 
@@ -1654,7 +1651,10 @@ fn relied_evidence_is_closed_readonly_and_keeps_limits_visible() {
     let inside = &inside[..inside.find("id=\"understanding\"").unwrap_or(inside.len())];
     assert!(!inside.contains("<form"), "{inside}");
     assert!(
-        inside.contains(&format!("id=\"claim-{}\"", Uuid::from_u128(1))),
+        inside.contains(&format!(
+            "id=\"{}\"",
+            record_anchor("claim", &Uuid::from_u128(1))
+        )),
         "{inside}"
     );
 }
@@ -1824,7 +1824,7 @@ fn an_objections_material_citation_goes_to_the_evidence_screen_from_every_area()
     }];
     let mut data = wire(vec![cited.clone()], vec![]);
     data.materials = vec![material(30, "Public memo")];
-    let target = format!("material-{}", Uuid::from_u128(30));
+    let target = record_anchor("material", &Uuid::from_u128(30));
     // Positive control: on the evidence screen the record is on the page.
     let on_evidence = render_record(data.clone(), cited.clone(), Area::Evidence, UiLocale::En);
     assert!(
@@ -2108,10 +2108,7 @@ fn relied_evidence_on_the_decision_lists_its_premises_first() {
     // their own disclosure with their count.
     let other = at(relied, "id=\"other-evidence\"");
     let (before, after) = relied.split_at(other);
-    for premise in [
-        "id=\"claim-00000000-0000-0000-0000-000000000002\"",
-        "id=\"claim-00000000-0000-0000-0000-000000000004\"",
-    ] {
+    for premise in ["id=\"claim-000000000002\"", "id=\"claim-000000000004\""] {
         assert!(
             before.contains(premise),
             "{premise} before the other claims: {html}"
@@ -2128,12 +2125,7 @@ fn relied_evidence_on_the_decision_lists_its_premises_first() {
         assert!(after.contains(claim), "{claim} stays on the page: {html}");
     }
     // Every claim record stays on the page once: links keep working.
-    assert_eq!(
-        html.matches("id=\"claim-00000000-0000-0000-0000-00000000000")
-            .count(),
-        4,
-        "{html}"
-    );
+    assert_eq!(html.matches("id=\"claim-00000000000").count(), 4, "{html}");
     // Positive control: no premises (or no decision) shows every claim under
     // the one summary, with no second disclosure.
     for agreement in [Some(agreement_with_premises(&[])), None] {
@@ -2141,11 +2133,7 @@ fn relied_evidence_on_the_decision_lists_its_premises_first() {
         assert!(html.contains("Evidence on this topic (4)"), "{html}");
         assert!(!html.contains("other-evidence"), "{html}");
         assert!(!html.contains("Evidence this decision relies on"), "{html}");
-        assert_eq!(
-            html.matches("id=\"claim-00000000-0000-0000-0000-00000000000")
-                .count(),
-            4
-        );
+        assert_eq!(html.matches("id=\"claim-00000000000").count(), 4);
     }
     // The understanding screen keeps its own summary and every claim.
     let understanding = render_area_with(

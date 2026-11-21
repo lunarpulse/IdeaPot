@@ -7,8 +7,8 @@ import { expect as baseExpect, test } from "@playwright/test";
 import type { BrowserContext, Page } from "@playwright/test";
 import {
   contextSummary, decisionPanel as panel, endpointCommit, expectActionAllowed, expectTopicVersion, form, goToArea, keyQuestions, materialBody, memberRow, noLeaks,
-  openSession, partialPerspectiveNotice, permissionRow, readyOverview, reloadWorkbench, routes, sharingPreview, signIn, stateCell, submitForm, topicCommit, topicVersion, understanding,
-  workbenchRoot,
+  openSession, partialPerspectiveNotice, permissionRow, readyOverview, recordAnchor, reloadWorkbench, routes, sharingPreview, signIn, stateCell, submitForm, topicCommit, topicVersion,
+  understanding, workbenchRoot,
 } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
@@ -61,21 +61,21 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     const planTitle = "Pilot onboarding plan";
     const notesTitle = "Client interview notes";
     const plan = await registerMaterial(jimin, planTitle, "pilot-onboarding-plan.md");
-    await expect(minseo.locator(`#material-${plan}`)).toBeVisible();
+    await expect(minseo.locator(`#${recordAnchor("material", plan)}`)).toBeVisible();
     const notes = await registerMaterial(minseo, notesTitle, "client-interview-notes.md");
     await reloadWorkbench(jimin);
     await reloadWorkbench(junho);
-    await expect(junho.locator(`#material-${notes}`)).toBeVisible();
+    await expect(junho.locator(`#${recordAnchor("material", notes)}`)).toBeVisible();
     for (const [id, filename] of [[plan, "pilot-onboarding-plan.md"], [notes, "client-interview-notes.md"]]) {
-      const record = jimin.locator(`#material-${id}`);
+      const record = jimin.locator(`#${recordAnchor("material", id)}`);
       await expect(record).toContainText("Version 1");
       await expect(record).toContainText("Topic members");
       await record.getByRole("button", { name: "Open material", exact: true }).click();
       await expect(materialBody(record)).toHaveText(readFileSync(materialPath(filename), "utf8"));
       await record.getByRole("button", { name: "Close material", exact: true }).click();
     }
-    await expect(jimin.locator(`#material-${plan}`)).toContainText("jimin · Version 1");
-    await expect(jimin.locator(`#material-${notes}`)).toContainText("minseo · Version 1");
+    await expect(jimin.locator(`#${recordAnchor("material", plan)}`)).toContainText("jimin · Version 1");
+    await expect(jimin.locator(`#${recordAnchor("material", notes)}`)).toContainText("minseo · Version 1");
 
     const claimBody = "A guided pilot for three teams is feasible if all can attend setup; self-service is outside the agreed scope.";
     const condition = "All three teams confirm guided-session availability";
@@ -88,7 +88,7 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     await claimForm.getByLabel("Review result", { exact: true }).fill("Plan and synthetic interview notes reviewed; availability remains a condition.");
     for (const name of [planTitle, notesTitle]) await claimForm.getByRole("checkbox", { name: `${name} v1`, exact: true }).check();
     const claim = (await submitForm(junho, claimForm, "Record claim", topicCommit("workbench"))).target_id;
-    const evidenceClaim = jimin.locator(`#claim-${claim}`);
+    const evidenceClaim = jimin.locator(`#${recordAnchor("claim", claim)}`);
     await expect(evidenceClaim).toContainText("junho");
     await expect(evidenceClaim).toContainText("Conditional assumption");
     await expect(evidenceClaim).toContainText(condition);
@@ -125,7 +125,7 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     const missing = partialPerspectiveNotice(answer);
     await expect(missing).toContainText("Some perspectives are missing.");
     await expect(missing).toContainText(/Records not reflected in this answer: .*1 uncertainty/);
-    await expect(missing.getByRole("link", { name: "View uncertainty 1", exact: true })).toHaveAttribute("href", `${routes.evidence(topic)}#claim-${uncertainty}`);
+    await expect(missing.getByRole("link", { name: "View uncertainty 1", exact: true })).toHaveAttribute("href", `${routes.evidence(topic)}#${recordAnchor("claim", uncertainty)}`);
 
     const insight = `Guided-session availability is a condition, not automatic approval of self-service. ${unique}`;
     const insightForm = await form(minseo, "Save insight");
@@ -248,7 +248,7 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     // Keep the unanimous preview mounted: no reload or navigation may hide invalidation.
     await jimin.evaluate(value => { (window as Window & { kf2Document?: string }).kf2Document = value; }, unique);
     await goToArea(minseo, "evidence");
-    const notesRecord = minseo.locator(`#material-${notes}`);
+    const notesRecord = minseo.locator(`#${recordAnchor("material", notes)}`);
     const revision = await form(notesRecord, "Register new version");
     await revision.getByLabel("Markdown file", { exact: true }).setInputFiles(materialPath("client-interview-notes-v2.md"));
     const changeReason = "Cedar can no longer attend guided setup and requests an asynchronous path.";
@@ -280,7 +280,7 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     await expect(evidenceClaim).toContainText(`${notesTitle} v1 (now v2)`);
     await expect(evidenceClaim).toContainText(`${planTitle} v1`);
     await expect(evidenceClaim).toContainText("Not current: cited evidence changed after this claim was recorded. Review needed.");
-    const oldNotes = jimin.locator(`#material-${notes}`);
+    const oldNotes = jimin.locator(`#${recordAnchor("material", notes)}`);
     await expect(oldNotes).toContainText("minseo · Version 2");
     await oldNotes.getByText("Version history", { exact: true }).click();
     await oldNotes.getByRole("button", { name: "Open version 1", exact: true }).click();

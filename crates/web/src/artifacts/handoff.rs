@@ -5,7 +5,7 @@
 //! screen), its state is the frame's (`handoff_forms`); the modules below
 //! hold the requests' retained state and the pure judgments it words:
 //! `attempt` (one recording command until the server settles it, and the
-//! app layout's [`attempt::HandoffCommands`] that outlive a remount),
+//! app layout's [`attempt::HandoffCommands`] that outlive a move to another topic),
 //! `export`, `records`, `compare` and `redelivery`.
 //!
 //! A preview is a read: nothing is recorded, and a lost response is answered

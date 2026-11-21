@@ -11,14 +11,14 @@ import {
   executionRequest, executions, executionsRead, form, formOpener, formRegion, goToArea, haltedClosed, haltedOpen, haltedState, impactAt, impactChange, interpretations, itemByKey, laterResult, live,
   noInterpretation, noLeaks, noRelayRecords, noResponseKind, notificationKeys, officialContent, officializeFrom, officialReview, onlyIds, openClientRelay,
   openDecision, openHeading, openImpactReview, openOfficialView, openResultPreview, openTopic, openTopicAttention, openWorkbench, opened, outcomeLabel, pastReview,
-  poseClientQuestion, probe, readAnswer, readResponse, reconsiderationPanel, recheckAction, recordClientAnswer, refusedTopicRead,
+  plantedSurfaces, poseClientQuestion, probe, readAnswer, readResponse, reconsiderationPanel, recheckAction, recordClientAnswer, refusedTopicRead,
   recordClientNoResponse, recordClientOpinion, recordClientRelay, recordClientReview, recordLaterStatement, recordResultRelay, registerExecution,
-  readyClientRelay, relayCounts, relayHistory, relaySummary, relaySummaryCounts as counts, relaySummaryRead, relaySummaryReview as review, reloadClientRelay, reloadReflected,
+  readyClientRelay, recordAnchor, relayCounts, relayHistory, relaySummary, relaySummaryCounts as counts, relaySummaryRead, relaySummaryReview as review, reloadClientRelay, reloadReflected,
   replay, resultBoundary, resultExcluded, resultRelay, reviewBinding, earlierWordings, expectFormOutcome, readAgainApplied, readyImpact,
-  reviewBoundary, reviewLine, reviewNotRelayed, reviewNotRelayedSince, reviewReason, reviewRelayed, reviewStatus, routes, run, seedTopicAccounts, settledTopicText,
+  reviewBoundary, reviewLine, reviewNotRelayed, reviewNotRelayedSince, reviewReason, reviewRelayed, reviewStatus, routes, run, scanPolicy, seedTopicAccounts, settledTopicText, surfacesOf,
   signIn, stageKept, stageNoResponse, stageRelayed, stateDecision, statementChangedImpact, statementChanged, statementChangedReason, statementChoice,
   statementCitations, statusLine, supersedeCause, teamInterpretation, topicLine, understanding, utcDay, workbenchRead, workbenchRoot, impactReview,
-  clientOpinionKind, closedByOfficial, relayedKind,
+  clientOpinionKind, closedByOfficial, relayedKind, answerKind, noResponse as noClientResponse,
 } from "./support";
 import { pin } from "./support";
 import type { AttentionLink, DecisionFixture } from "./support";
@@ -58,10 +58,8 @@ type ReviewClaimAction = { ReviewClaim: { claim_id: string; version: number; int
 
 // Exact S-11 / S-09 / S-02 strings (crates/web/src/{client_relay,impact,workbench,execution,agreement}.rs); the shared ones come from support.ts.
 const teamQuestion = "Team question (written by the team)";
-const answerKind = "Client answer (client statement, verbatim)";
 const claimInterpretation = `${teamInterpretation} of:`;
 const notRelated = "Only related members can propose wording or state on this decision.";
-const noClientResponse = "No client response recorded";
 const staleLine = (cited: number, current: number) => `This interpretation cites wording v${cited}; the statement is now at wording v${current}.`;
 const correctedLine = (v: number) => `Corrected record: wording v${v} is current. Earlier wording is kept below.`;
 const added = (t: number, text: string) => `Added while open — Topic v${t}: ${text}`;
@@ -441,7 +439,7 @@ test("a client question is kept, relayed, answered apart from the team's interpr
         await expect(item.locator("#client-statement-1-interpretation-1-text")).toHaveText(text.claim);
         await expect(item.locator("#client-statement-1-interpretation-1-by")).toHaveText(byLine("Uncertainty", OBSERVER, 1));
         await expect(item.locator("a#client-statement-1-interpretation-1-claim")).toHaveText("Open claim");
-        await expect(item.locator("a#client-statement-1-interpretation-1-claim")).toHaveAttribute("href", `/topics/${topic}/evidence#claim-${P}`);
+        await expect(item.locator("a#client-statement-1-interpretation-1-claim")).toHaveAttribute("href", `/topics/${topic}/evidence#${recordAnchor("claim", P)}`);
         await expect(clientStatement(page, 1)).toHaveAttribute("data-record-kind", "client_answer");
         await expect(clientStatement(page, 2)).toHaveAttribute("data-record-kind", "client_opinion");
         await expect(clientStatement(page, 2).locator("#client-statement-2-kind")).toHaveText(clientOpinionKind);
@@ -454,9 +452,9 @@ test("a client question is kept, relayed, answered apart from the team's interpr
         await expect(clientStatement(page, 1).locator("#client-statement-1-interpretations-none")).toHaveCount(0);
       }
       // On S-02 the claim is Uncertainty (a client's words are not a verified fact) and marked as the team's interpretation.
-      const article = observer.locator(`li#claim-${P}`);
+      const article = observer.locator(`li#${recordAnchor("claim", P)}`);
       await expect(article.getByText(`Uncertainty · Claim · Contributor: ${OBSERVER}`, { exact: true })).toBeVisible(live);
-      await expect(article.locator(`p#claim-${P}-interpretation`)).toHaveText(claimInterpretation);
+      await expect(article.locator(`p#${recordAnchor("claim", P)}-interpretation`)).toHaveText(claimInterpretation);
       await expect(counts(owner)).toHaveText(relayCounts(1, 0, 0, 2), live);
       pArticleBody = text.claim;
     });
@@ -521,8 +519,8 @@ test("a client question is kept, relayed, answered apart from the team's interpr
         await expect(interpretations(page, 1).first().locator("#client-statement-1-interpretation-1-label")).toHaveText(teamInterpretation);
       }
       await expect(clientRelay(mtab).locator("#client-statement-2-kind")).toHaveText(clientOpinionKind);
-      await expect(observer.locator(`p#claim-${P}-client-statement-changed`)).toHaveText(statementChanged, live);
-      await expect(observer.locator(`ul#claim-${P}-client-statement-changes > li > a`)).toHaveText(["Client statement 1 (now wording v2; cited v1)"]);
+      await expect(observer.locator(`p#${recordAnchor("claim", P)}-client-statement-changed`)).toHaveText(statementChanged, live);
+      await expect(observer.locator(`ul#${recordAnchor("claim", P)}-client-statement-changes > li > a`)).toHaveText(["Client statement 1 (now wording v2; cited v1)"]);
       // The attention lists read on the overview: take them before the pages leave it for the impact area.
       for (const page of pages) await expect(topicLine(page)).toHaveText(new RegExp(`Topic v${tc}$`), live);
       const lists = (await Promise.all(reads)).map(response => response.list);
@@ -577,14 +575,14 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       const cleared = readAll([observer], topic, list => !list.items.some(item => item.item_key === statementItemKey));
       const choice = statementChoice(1, "answer", 1, today, CONSULTANT);
       await goToArea(observer, "evidence");
-      const article = observer.locator(`li#claim-${P}`);
+      const article = observer.locator(`li#${recordAnchor("claim", P)}`);
       const reviewForm = await form(article, "Review claim");
       await expect(statementCitations(reviewForm).getByRole("checkbox", { name: `${choice} · wording v2`, exact: true })).toBeChecked();
       await reviewForm.getByRole("combobox", { name: "Verification state", exact: true }).selectOption("Uncertainty");
       await reviewForm.getByLabel("Review result", { exact: true }).fill(text.review);
       const reviewed = await commitWorkbench<ReviewClaimAction>(observer, reviewForm, "Review claim");
       expect(reviewed.payload.request.action.ReviewClaim).toMatchObject({ claim_id: P, version: 1, interprets: [{ statement: 1, version: 2 }] });
-      await expect(observer.locator(`p#claim-${P}-client-statement-changed`)).toHaveCount(0, live);
+      await expect(observer.locator(`p#${recordAnchor("claim", P)}-client-statement-changed`)).toHaveCount(0, live);
       await goToArea(observer, "overview");
       await cleared;
       await expect(itemByKey(observer, statementItemKey)).toHaveCount(0);
@@ -763,12 +761,12 @@ test("a client question is kept, relayed, answered apart from the team's interpr
         await expect(reconsiderationPanel(page).locator("#decision-reconsideration-heading")).toHaveText(openHeading(2, 2), live);
       }
       await goToArea(observer, "evidence");
-      await expect(observer.locator(`p#claim-${P}-client-statement-changed`)).toHaveText(statementChanged, live);
+      await expect(observer.locator(`p#${recordAnchor("claim", P)}-client-statement-changed`)).toHaveText(statementChanged, live);
       // The acceptance of official version 2 is untouched by the new reconsideration.
       await expect(reviewStatus(ctab)).toHaveText(reviewLine("accepted", 2, 1, 1, today, { r: 2, s: t3 }), live);
       await expect(clientReview(ctab, 1).locator("#client-review-1-binding")).toHaveText(reviewBinding("reconsidered_since", 2, undefined, 2, t3));
       // R reviews the claim against the new statement 3 and drops the superseded 1.
-      const reviewForm = await form(observer.locator(`li#claim-${P}`), "Review claim");
+      const reviewForm = await form(observer.locator(`li#${recordAnchor("claim", P)}`), "Review claim");
       const cites = statementCitations(reviewForm);
       const superseded = cites.getByRole("checkbox", { name: `${statementChoice(1, "answer", 1, today, CONSULTANT)} · wording v2 · superseded by statement 3`, exact: true });
       await expect(superseded).toBeChecked();
@@ -778,7 +776,7 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       await reviewForm.getByLabel("Review result", { exact: true }).fill(`${text.review} (after the later statement)`);
       const reviewed = await commitWorkbench<ReviewClaimAction>(observer, reviewForm, "Review claim");
       expect(reviewed.payload.request.action.ReviewClaim.interprets).toEqual([{ statement: 3, version: 1 }]);
-      await expect(observer.locator(`p#claim-${P}-client-statement-changed`)).toHaveCount(0, live);
+      await expect(observer.locator(`p#${recordAnchor("claim", P)}-client-statement-changed`)).toHaveCount(0, live);
       await expect(interpretations(ctab, 3)).toHaveCount(1, live);
       await expect(interpretations(ctab, 1)).toHaveCount(0);
     });
@@ -860,12 +858,16 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       await onEveryArea(owner, () => noLeaks(owner, observerPrivate));
       await onEveryArea(observer, () => noLeaks(observer, ownerPrivate));
       await noLeaks(outsider, [text.answer, text.corrected, text.reason, text.accepted, text.later, flow.wording, ...secrets]);
+      // The pages name the claim by its pseudonym (AD-8): of the identifiers the reads carry, only the topic's stands on a page.
+      const scan = scanPolicy(unique, topic);
       const onlyAllowedIds = async (page: Page) => {
-        for (const surface of [await page.content(), await page.locator("body").ariaSnapshot(), await page.title()]) {
-          onlyIds(surface, unique, allowedIds);
-          for (const id of accounts) expect(surface).not.toContain(id);
-        }
+        const seen = await surfacesOf(page);
+        scan(seen);
+        for (const surface of Object.values(seen)) for (const id of accounts) expect(surface).not.toContain(id);
       };
+      // Positive control, through the same scan: the former link address of claim P (with its identifier), planted into the markup, the tree
+      // or the title of a real page, is caught.
+      for (const planted of plantedSurfaces(await surfacesOf(owner), `${routes.evidence(topic)}#claim-${P}`)) expect(() => scan(planted), "positive control: the former claim link is caught").toThrow();
       for (const page of [owner, observer, consultant, member]) await onEveryArea(page, () => onlyAllowedIds(page));
       for (const page of [mtab, ctab]) await onlyAllowedIds(page);
       // The client relay summary O's reload reads stands on the overview.

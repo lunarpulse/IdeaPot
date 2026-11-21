@@ -8,6 +8,7 @@ use crate::claim_record::{
 use crate::claim_record::{claim_title, ClaimsSection};
 use crate::context_header::{ContentView, TopicContext};
 use crate::controls::{ActionControl, ActionKind, DetailDisclosure, EmptyState};
+use crate::form::{record_anchor, record_tail_of};
 use crate::i18n::{use_text, Msg};
 use crate::materials::MaterialsSection;
 use crate::relation_form::RelateClaimsForm;
@@ -70,7 +71,7 @@ fn InvariantHistory(
     let t = use_text();
     rsx! {
         DetailDisclosure {
-            id: format!("invariant-history-{invariant_id}"),
+            id: record_anchor("invariant-history", &invariant_id),
             summary: t.get(Msg::ChangeHistory).into_owned(),
             ol { class: "item-list",
                 for change in &history {
@@ -258,13 +259,29 @@ pub(crate) fn burst_woke(
     minimum: Option<&str>,
     notification: Option<&ideapot_wire::ChangeNotificationWire>,
 ) -> bool {
+    woken_by(
+        previous,
+        minimum,
+        notification,
+        &[
+            ideapot_wire::ChangeKind::ClientRelay,
+            ideapot_wire::ChangeKind::Concept,
+        ],
+    )
+}
+
+/// Whether a read was woken by a new change of one of `kinds`: the latest
+/// notification is of one of them and its cursor is the read's new minimum.
+pub(crate) fn woken_by(
+    previous: Option<&str>,
+    minimum: Option<&str>,
+    notification: Option<&ideapot_wire::ChangeNotificationWire>,
+    kinds: &[ideapot_wire::ChangeKind],
+) -> bool {
     minimum.is_some()
         && minimum != previous
         && notification.is_some_and(|notification| {
-            matches!(
-                notification.kind,
-                ideapot_wire::ChangeKind::ClientRelay | ideapot_wire::ChangeKind::Concept
-            ) && Some(notification.cursor.as_str()) == minimum
+            kinds.contains(&notification.kind) && Some(notification.cursor.as_str()) == minimum
         })
 }
 
@@ -276,11 +293,43 @@ pub(crate) fn use_workbench_read(
     detail_request: Signal<Option<crate::topic_frame::DetailRequest>>,
     workbench_revision: Signal<u64>,
     reload: Signal<u64>,
+    selected_objection: Signal<Option<Uuid>>,
+    latch: Signal<crate::topic_frame::FrameLatch>,
+) -> WorkbenchRead {
+    use_workbench_read_from(
+        topic_id,
+        detail_request,
+        workbench_revision,
+        reload,
+        selected_objection,
+        latch,
+        read_topic_workbench_reflected,
+    )
+}
+
+/// [`use_workbench_read`] with the reflected read it makes (the tests stand
+/// in for the server's). A change after which access may have come back
+/// also starts it by recovery (see [`crate::topic_frame::Recovery`]), so a
+/// refusal that lands after the admission lifts through it too.
+pub(crate) fn use_workbench_read_from<F, Fut>(
+    topic_id: String,
+    detail_request: Signal<Option<crate::topic_frame::DetailRequest>>,
+    workbench_revision: Signal<u64>,
+    reload: Signal<u64>,
     mut selected_objection: Signal<Option<Uuid>>,
     mut latch: Signal<crate::topic_frame::FrameLatch>,
-) -> WorkbenchRead {
+    fetch: F,
+) -> WorkbenchRead
+where
+    F: Fn(String, Option<String>) -> Fut + Copy + 'static,
+    Fut: std::future::Future<
+            Output = Result<ideapot_wire::ReflectedReadWire<TopicWorkbenchWire>, ServerFnError>,
+        > + 'static,
+{
     let mut live = use_context::<crate::live_updates::LiveState>();
     let minimum_cursor = crate::live_updates::use_minimum(Some(topic_id.clone()), WORKBENCH_KINDS);
+    let recovery = crate::topic_frame::use_recovery(&topic_id);
+    let recovered = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(0_u64)));
     // The minimum of the previous read, to tell a new live change from a
     // reload or a commit at the same minimum. Kept outside the render: the
     // resource runs the latest render's closure.
@@ -290,13 +339,15 @@ pub(crate) fn use_workbench_read(
         let run = latch.write().start_workbench();
         let _revision = workbench_revision();
         let reload = reload();
-        let minimum = minimum_cursor();
+        let minimum = minimum_cursor().cursor;
         let debounce = burst_woke(
             previous_minimum.borrow().as_deref(),
             minimum.as_deref(),
             live.notification.peek().as_ref(),
         );
         *previous_minimum.borrow_mut() = minimum.clone();
+        let minimum = recovery.minimum(minimum, &recovered);
+        recovery.run_started();
         async move {
             #[cfg(feature = "web")]
             if debounce {
@@ -305,25 +356,32 @@ pub(crate) fn use_workbench_read(
             #[cfg(not(feature = "web"))]
             let _ = debounce;
             let refreshed = minimum.is_some();
-            let result = crate::live_updates::read_reflected(|| {
-                read_topic_workbench_reflected(topic_id.clone(), minimum.clone())
-            })
-            .await
-            .map(|(data, cursor)| {
-                if refreshed {
-                    live.applied.set(Some(cursor.clone()));
-                }
-                std::rc::Rc::new(WorkbenchSnapshot {
-                    requested,
-                    data: std::rc::Rc::new(data),
-                    cursor,
-                    reload,
-                })
-            });
+            let result =
+                crate::live_updates::read_reflected(|| fetch(topic_id.clone(), minimum.clone()))
+                    .await
+                    .map(|(data, cursor)| {
+                        if refreshed {
+                            live.applied.set(Some(cursor.clone()));
+                        }
+                        std::rc::Rc::new(WorkbenchSnapshot {
+                            requested,
+                            data: std::rc::Rc::new(data),
+                            cursor,
+                            reload,
+                        })
+                    });
             latch.write().workbench_done(run, result.is_ok());
             result
         }
     }));
+    crate::topic_frame::use_recovery_runs(
+        recovery,
+        Some(minimum_cursor),
+        None,
+        latch,
+        resource,
+        crate::refusal::topic_read_refusal,
+    );
     let mut state = use_signal(crate::topic_frame::ReadState::default);
     use_effect(move || {
         let response = resource.read();
@@ -537,14 +595,14 @@ fn RelationsSection(data: std::rc::Rc<TopicWorkbenchWire>) -> Element {
                             tabindex: "-1",
                             TopicLink {
                                 topic_id: topic.clone(),
-                                anchor: format!("claim-{}", relation.claim_id),
+                                anchor: record_anchor("claim", &relation.claim_id),
                                 current: Area::Evidence,
                                 "{claim_title(t, &data.claims, relation.claim_id)}"
                             }
                             " {relation.kind} "
                             TopicLink {
                                 topic_id: topic.clone(),
-                                anchor: format!("claim-{}", relation.related_claim_id),
+                                anchor: record_anchor("claim", &relation.related_claim_id),
                                 current: Area::Evidence,
                                 "{claim_title(t, &data.claims, relation.related_claim_id)}"
                             }
@@ -570,7 +628,7 @@ fn InvariantsSection(data: std::rc::Rc<TopicWorkbenchWire>, reload: u64) -> Elem
                     for invariant in &data.invariants {
                         li {
                             key: "{invariant.invariant_id}",
-                            id: "invariant-{invariant.invariant_id}",
+                            id: record_anchor("invariant", &invariant.invariant_id),
                             class: "claim-record",
                             tabindex: "-1",
                             p { "{invariant.statement}" }
@@ -608,14 +666,15 @@ pub(crate) fn Objections(
     let topic_id = data.topic_id;
     let materials = &data.materials;
     let unknown_reason = || t.get(Msg::NoReasonRecorded).into_owned();
+    let heading = record_anchor("objections-heading", &claim.claim_id);
     rsx! {
-        section { "aria-labelledby": "objections-heading-{claim.claim_id}", class: "section stack",
-            h4 { id: "objections-heading-{claim.claim_id}", class: "type-heading", "{t.get(Msg::ObjectionsHeading)}" }
+        section { "aria-labelledby": "{heading}", class: "section stack",
+            h4 { id: "{heading}", class: "type-heading", "{t.get(Msg::ObjectionsHeading)}" }
             if claim.objections.is_empty() {
                 EmptyState { text: t.get(Msg::EmptyNone).into_owned() }
             }
             for objection in &claim.objections {
-                article { key: "{objection.objection_id}", id: "objection-{objection.objection_id}", class: "claim-record", tabindex: "-1",
+                article { key: "{objection.objection_id}", id: record_anchor("objection", &objection.objection_id), class: "claim-record", tabindex: "-1",
                     p { {t.get(Msg::ObjectionRaised { status: objection.status.clone(), by: objection.raised_by.clone(), at: utc(objection.raised_at_micros, &t) }).into_owned()} }
                     p { class: "pre-wrap", "{objection.reason}" }
                     AskAiAboutObjection { objection_id: objection.objection_id, selected_objection }
@@ -623,7 +682,7 @@ pub(crate) fn Objections(
                         if let Some(material) = materials.iter().find(|m| m.material_id == citation.material_id) {
                             TopicLink {
                                 topic_id: topic_id.to_string(),
-                                anchor: format!("material-{}", material.material_id),
+                                anchor: record_anchor("material", &material.material_id),
                                 current,
                                 {t.get(Msg::ObjectionTarget { title: material.title.clone(), version: citation.version }).into_owned()}
                             }
@@ -642,7 +701,7 @@ pub(crate) fn Objections(
                     }
                     if let Some(correction) = &objection.correction {
                         p { {t.get(Msg::ObjectionCorrected { previous: correction.previous_state.clone(), state: correction.state.clone(), result: correction.result.clone() }).into_owned()} }
-                        a { href: "#claim-history-content-{claim.claim_id}", class: "link-control", "{t.get(Msg::ViewPreviousState)}" }
+                        a { href: format!("#{}", record_anchor("claim-history-content", &claim.claim_id)), class: "link-control", "{t.get(Msg::ViewPreviousState)}" }
                     }
                     if !readonly {
                         crate::objection_forms::MaintainObjectionForm {
@@ -848,15 +907,17 @@ pub(crate) fn server_field_name(
 }
 
 /// The id of a relation's list item: the kind in lower case and hyphenated,
-/// then the two claims (`relation-disputes-…` is the dissent links' target).
+/// then the tails of the two claims (`relation-disputes-…` is the dissent links' target).
 pub(crate) fn relation_anchor(
     kind: &str,
     from: impl std::fmt::Display,
     to: impl std::fmt::Display,
 ) -> String {
     format!(
-        "relation-{}-{from}-{to}",
-        kind.to_ascii_lowercase().replace(' ', "-")
+        "relation-{}-{}-{}",
+        kind.to_ascii_lowercase().replace(' ', "-"),
+        record_tail_of(&from.to_string()),
+        record_tail_of(&to.to_string())
     )
 }
 
@@ -1362,25 +1423,19 @@ mod objection_tests {
         let mut vdom = VirtualDom::new(Harness);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains(
-            "aria-labelledby=\"objections-heading-00000000-0000-0000-0000-000000000001\""
-        ));
+        assert!(html.contains("aria-labelledby=\"objections-heading-000000000001\""));
         assert!(html.contains(">Objections</h4>"));
         assert!(!html.contains("member maintained"));
         assert!(html.contains("owner maintained their position"));
         assert_eq!(html.matches("No reason recorded").count(), 2);
         assert!(html.contains("a limit of independent review, not a rebuttal"));
         assert!(html.contains("Corrected after objection: Uncertainty → Verified fact; result Confirmed against public evidence"));
-        assert!(
-            html.contains("href=\"#claim-history-content-00000000-0000-0000-0000-000000000001\"")
-        );
+        assert!(html.contains("href=\"#claim-history-content-000000000001\""));
         // The raise form opens beside the list: a closed region and its opener.
         assert!(html.contains("Audience: Topic members"));
         assert!(html.contains("Target claim: A disputed assertion · version 2"));
-        assert!(html.contains("id=\"raise-objection-00000000-0000-0000-0000-000000000001-toggle\""));
-        assert!(
-            html.contains("id=\"maintain-objection-00000000-0000-0000-0000-000000000002-toggle\"")
-        );
+        assert!(html.contains("id=\"raise-objection-000000000001-toggle\""));
+        assert!(html.contains("id=\"maintain-objection-000000000002-toggle\""));
         assert!(!html.contains("Target evidence:"));
         // A finished objection can no longer be resolved: neither the button nor
         // the form is drawn.
@@ -1592,7 +1647,7 @@ mod interpretation_tests {
         );
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        let id = "claim-00000000-0000-0000-0000-000000000001";
+        let id = "claim-000000000001";
         let relay = "/topics/00000000-0000-0000-0000-000000000003/client-relay";
         assert_eq!(
             html,
@@ -1642,7 +1697,7 @@ mod interpretation_tests {
         );
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        let id = "claim-00000000-0000-0000-0000-000000000001";
+        let id = "claim-000000000001";
         let relay = "/topics/00000000-0000-0000-0000-000000000003/client-relay";
         assert_eq!(
             html,
@@ -1689,13 +1744,35 @@ mod interpretation_tests {
         );
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        let id = "claim-00000000-0000-0000-0000-000000000001";
+        let id = "claim-000000000001";
         assert_eq!(
             html,
             format!(
                 "<p id=\"{id}-meaning-corrected\" class=\"claim-record__row\">A concept meaning this claim is linked to was corrected.</p><ul id=\"{id}-meaning-corrections\" class=\"claim-record__row\"><li>Concept 1, meaning 2: linked v1 (now v3)</li><li>Concept 4, meaning 5: linked v2 (now v3)</li></ul><a id=\"{id}-meaning-corrected-open\" class=\"link-control\" href=\"/topics/00000000-0000-0000-0000-000000000003/concepts#meaning-2\">Open concept</a>"
             )
         );
+    }
+
+    #[test]
+    fn only_a_new_material_change_waits_before_the_topic_reads_again() {
+        let note = |kind, cursor: &str| ideapot_wire::ChangeNotificationWire {
+            schema_version: 1,
+            kind,
+            topic_id: Some(Uuid::from_u128(TOPIC)),
+            cursor: cursor.into(),
+        };
+        let kinds = [ChangeKind::Material];
+        let material = note(ChangeKind::Material, "c2");
+        assert!(woken_by(Some("c1"), Some("c2"), Some(&material), &kinds));
+        // A reload at the same minimum, and the `Topic` change that follows
+        // the material's (a new minimum, another kind), read at once.
+        assert!(!woken_by(Some("c2"), Some("c2"), Some(&material), &kinds));
+        assert!(!woken_by(
+            Some("c2"),
+            Some("c3"),
+            Some(&note(ChangeKind::Topic, "c3")),
+            &kinds
+        ));
     }
 
     #[test]

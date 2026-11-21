@@ -5,10 +5,10 @@ import {
   clientOpinionKind, clientOpinions, clientQuestion, clientRelay, clientRelayAt, clientRelayRead, clientStatement, cliLive, commandId,
   commitWorkbench, conflict, duplicateStatement, events, expectFormOutcome, expectFormStatus, fillClientOpinion, form, formOpener, formRegion, goToArea, impactChange, impactReview,
   interpretations, live, noInterpretation, noLeaks, noSuchStatement, notificationKeys, onlyIds, openClientRelay, openEvidence, openImpactReview,
-  poseClientQuestion, probe, readAgainButton, readyClientRelay, recordClientAnswer, recordClientOpinion, relaySubmit, relaySummary, reloadClientRelay, reloadWorkbench, replay,
+  poseClientQuestion, probe, readAgainButton, readyClientRelay, recordAnchor, recordClientAnswer, recordClientOpinion, relaySubmit, relaySummary, reloadClientRelay, reloadWorkbench, replay,
   routes, run, seedTopicAccounts, setupDecisionTopic, statementChoice, statementCitations, teamInterpretation, tooManyStatements, topicLine, topicRevoked, utcDay,
   utcMidnight, uuid, workbenchRead,
-  formUnknown, recordCitationHelp, register,
+  formUnknown, recordCitationHelp, register, answerKind,
 } from "./support";
 import type { ClientOpinionResult } from "./support";
 
@@ -46,7 +46,6 @@ type Lost = { request: Request; body: string; ok: boolean; text: string };
 
 // Exact S-11, S-02 and S-09 strings (crates/web/src/i18n/en.rs, crates/web/src/workbench.rs, crates/domain/src/client_relay.rs).
 const conditional = "Conditional assumption";
-const answerKind = "Client answer (client statement, verbatim)";
 const reviewCitationHelp = "Current citations start selected. Unchecking removes a citation; the client statement itself does not change.";
 const claimInterpretation = `${teamInterpretation} of:`;
 const noEvidence = "Not committed: verified facts require at least one readable evidence item. Your inputs are retained.";
@@ -100,7 +99,7 @@ async function expectInterpretation(page: Page, topic: string, statement: number
   await expect(item.locator(`#${id}-by`)).toHaveText(claim.by);
   const link = item.locator(`a#${id}-claim`);
   await expect(link).toHaveText("Open claim");
-  await expect(link).toHaveAttribute("href", `${routes.evidence(topic)}#claim-${claim.id}`);
+  await expect(link).toHaveAttribute("href", `${routes.evidence(topic)}#${recordAnchor("claim", claim.id)}`);
 }
 
 test("a member who is not related records a client answer and an opinion, two related members interpret them on S-02, and every S-11 shows the statements and the team's interpretations apart, live, while reviews change only the interpretations", async ({ browser }) => {
@@ -264,14 +263,16 @@ test("a member who is not related records a client answer and an opinion, two re
     const loaded = await consultantWorkbench;
     expect(loaded.value.claims.find(claim => claim.claim_id === P)?.interprets).toEqual([{ statement: 1, version: 1 }]);
     expect(loaded.value.claims.find(claim => claim.claim_id === Q)?.interprets).toEqual([{ statement: 1, version: 1 }, { statement: 2, version: 1 }]);
-    const pArticle = consultant.locator(`li.claim-record#claim-${P}`);
-    const pMarker = pArticle.locator(`p#claim-${P}-interpretation`);
+    const pAnchor = recordAnchor("claim", P);
+    const qAnchor = recordAnchor("claim", Q);
+    const pArticle = consultant.locator(`li.claim-record#${pAnchor}`);
+    const pMarker = pArticle.locator(`p#${pAnchor}-interpretation`);
     await expect(pMarker).toHaveText(claimInterpretation);
     await expect(pMarker).toHaveAttribute("data-record-kind", "team_interpretation");
-    await expect(pArticle.locator(`ul#claim-${P}-interprets a`)).toHaveText(["Client statement 1 (client answer to question 1)"]);
-    await expect(pArticle.locator(`ul#claim-${P}-interprets a`)).toHaveAttribute("href", `/topics/${topic}/client-relay#client-statement-1`);
-    const qLinks = consultant.locator(`li.claim-record#claim-${Q} ul#claim-${Q}-interprets a`);
-    await expect(consultant.locator(`p#claim-${Q}-interpretation`)).toHaveText(claimInterpretation);
+    await expect(pArticle.locator(`ul#${pAnchor}-interprets a`)).toHaveText(["Client statement 1 (client answer to question 1)"]);
+    await expect(pArticle.locator(`ul#${pAnchor}-interprets a`)).toHaveAttribute("href", `/topics/${topic}/client-relay#client-statement-1`);
+    const qLinks = consultant.locator(`li.claim-record#${qAnchor} ul#${qAnchor}-interprets a`);
+    await expect(consultant.locator(`p#${qAnchor}-interpretation`)).toHaveText(claimInterpretation);
     await expect(qLinks).toHaveText(["Client statement 1 (client answer to question 1)", "Client statement 2 (client opinion)"]);
     await expect(qLinks.nth(0)).toHaveAttribute("href", `/topics/${topic}/client-relay#client-statement-1`);
     await expect(qLinks.nth(1)).toHaveAttribute("href", `/topics/${topic}/client-relay#client-statement-2`);
@@ -279,7 +280,7 @@ test("a member who is not related records a client answer and an opinion, two re
 
     // The owner reviews P without touching its citation: the action has no `interprets`, and only the interpretation line changes.
     const observerSeesReview = clientRelayRead<ClientRelayView>(observer, value => citedBy(value, 1)[0]?.version === 2);
-    const review = await form(owner.locator(`li.claim-record#claim-${P}`), "Review claim");
+    const review = await form(owner.locator(`li.claim-record#${pAnchor}`), "Review claim");
     const reviewCite = statementCitations(review);
     await expect(reviewCite.getByRole("checkbox", { name: choices.answer, exact: true })).toBeChecked();
     await expect(reviewCite.getByRole("checkbox", { name: choices.opinion, exact: true })).not.toBeChecked();
@@ -297,7 +298,7 @@ test("a member who is not related records a client answer and an opinion, two re
     // The observer reviews Q and unchecks statement 2: only that interpretation goes, and the statements stay as they were.
     const consultantSeesUncited = clientRelayRead<ClientRelayView>(consultant, value => citedBy(value, 2).length === 0 && citedBy(value, 1).length === 2);
     await openEvidence(observer, topic);
-    const narrowed = await form(observer.locator(`li.claim-record#claim-${Q}`), "Review claim");
+    const narrowed = await form(observer.locator(`li.claim-record#${qAnchor}`), "Review claim");
     const narrowedCite = statementCitations(narrowed);
     await expect(narrowedCite.getByRole("checkbox", { name: choices.answer, exact: true })).toBeChecked();
     await expect(narrowedCite.getByRole("checkbox", { name: choices.opinion, exact: true })).toBeChecked();
@@ -592,7 +593,7 @@ test("a client opinion and a citing claim whose responses are lost are confirmed
 
     // Reload shows the committed claim and keeps the inputs; submitting again resends the exact request and returns the same claim.
     await reloadWorkbench(consultant);
-    await expect(consultant.locator(`li.claim-record#claim-${P}`)).toHaveCount(1);
+    await expect(consultant.locator(`li.claim-record#${recordAnchor("claim", P)}`)).toHaveCount(1);
     const kept = await form(consultant, "Record claim");
     await expect(kept.getByLabel("Claim body", { exact: true })).toHaveValue(text.p);
     await expect(statementCitations(kept).getByRole("checkbox", { name: choice, exact: true })).toBeChecked();
@@ -632,7 +633,7 @@ test("a client opinion and a citing claim whose responses are lost are confirmed
       { version: 2, before: [1], selected: [2], result: `Interpret the changed scope ${unique}` },
       { version: 3, before: [2], selected: [], result: `Withdraw the interpretation links ${unique}` },
     ]) {
-      const review = await form(consultant.locator(`#claim-${P}`), "Review claim");
+      const review = await form(consultant.locator(`#${recordAnchor("claim", P)}`), "Review claim");
       for (const number of [1, 2]) {
         const box = statementCitations(review).getByRole("checkbox", {
           name: statementChoice(number, "opinion", null, date, CONSULTANT), exact: true,
@@ -675,7 +676,7 @@ test("a client opinion and a citing claim whose responses are lost are confirmed
         value.claims.find(claim => claim.claim_id === P)?.version === change.version);
       await readAgainButton(consultant).click();
       await reloadedReview;
-      const keptReview = await form(consultant.locator(`#claim-${P}`), "Review claim");
+      const keptReview = await form(consultant.locator(`#${recordAnchor("claim", P)}`), "Review claim");
       await expect(keptReview.getByLabel("Review result", { exact: true })).toHaveValue(change.result);
       await expect(keptReview.getByRole("alert")).toHaveText(formUnknown);
       for (const number of [1, 2]) {

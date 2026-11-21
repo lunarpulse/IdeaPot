@@ -7,7 +7,7 @@ import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 import {
   aiStaleNotice, decisionPanel, expectTopicVersion, form, goToArea, importArtifact, keyQuestions, moduleCommit, openDecision, openDisclosure, openPrivatePanel, partialPerspectiveNotice,
-  privatePanel, readAgainButton, settledTopicText, shownTopicVersion, signIn, submitForm, topicVersion as understandingVersion, understanding, versionShown, workbenchRoot,
+  privatePanel, readAgainButton, recordAnchor, settledTopicText, shownTopicVersion, signIn, submitForm, topicVersion as understandingVersion, understanding, versionShown, workbenchRoot,
 } from "./support";
 import type { TopicArea } from "./support";
 
@@ -43,7 +43,7 @@ test("invariant revision preserves history, invalidates current understanding an
     await fillInvariant(proposal, versions[0]);
     const invariant = (await submitForm(owner, proposal, "Propose invariant", moduleCommit("workbench"))).target_id as string;
     expect(invariant).toMatch(/^[0-9a-f-]{36}$/);
-    const card = owner.locator(`#invariant-${invariant}`);
+    const card = owner.locator(`#${recordAnchor("invariant", invariant)}`);
     await expect(card.locator(":scope > p").first()).toHaveText(versions[0].statement);
     await revise(card, versions[1]);
 
@@ -84,7 +84,7 @@ test("invariant revision preserves history, invalidates current understanding an
     await expect(decisionPanel(member).getByRole("status").filter({ hasText: /^Consensus —/ })).toBeVisible();
     await decisionPanel(member).getByRole("button", { name: "Preview official content", exact: true }).click();
     await expect(member.getByRole("region", { name: "Official content preview", exact: true })).toBeVisible();
-    const before = await topicVersion(owner);
+    const before = await shownTopicVersion(decisionPanel(owner));
     // The member keeps the decision area, and its open preview, through the revision made on the evidence area.
     await goToArea(owner, "evidence");
     await revise(card, versions[2]);
@@ -107,7 +107,7 @@ test("invariant revision preserves history, invalidates current understanding an
       await expect(understanding(page).getByText(`Invalidated at Topic v${before + 1}`, { exact: true })).toHaveCount(0);
       await expect(understanding(page).getByText(`Invariant “${versions[2].statement}” was revised to v3`, { exact: true })).toBeVisible();
       await goToArea(page, "evidence");
-      const history = await openDisclosure(page.locator(`#invariant-${invariant}`), "Change history");
+      const history = await openDisclosure(page.locator(`#${recordAnchor("invariant", invariant)}`), "Change history");
       await expect(history.getByRole("listitem")).toHaveCount(3);
       for (const [index, version] of versions.entries()) {
         const entry = history.getByRole("listitem").filter({ has: page.getByRole("heading", { name: `Version ${index + 1}`, exact: true }) });
@@ -261,9 +261,6 @@ async function establishConsensus(owner: Page, member: Page) {
     await submitForm(page, statement, "Submit statement", moduleCommit("agreement"));
   }
   for (const page of [owner, member]) await expect(decisionPanel(page).getByRole("status").filter({ hasText: /^Consensus —/ })).toBeVisible();
-}
-async function topicVersion(page: Page) {
-  return shownTopicVersion(decisionPanel(page));
 }
 async function ask(page: Page, text: string) {
   const start = page.getByRole("button", { name: "Open private session", exact: true });

@@ -94,7 +94,7 @@ pub(crate) fn request_work_mode() -> WorkMode {
     WorkMode::default()
 }
 
-/// The browser's choice, kept by `App` (above the router and the epoch-keyed
+/// The browser's choice, kept by `App` (above the router and the shell
 /// frame).
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct WorkModeState {
@@ -142,7 +142,7 @@ impl Add for Held {
     }
 }
 
-/// Sources held by one epoch-keyed frame. Reading the total subscribes only
+/// Sources held by one shell frame. Reading the total subscribes only
 /// while the confirmation is open, including to sources mounting or dropping.
 #[derive(Clone, Copy)]
 pub(crate) struct HeldInputs {

@@ -17,8 +17,8 @@
 //! shown. Exporting sends exactly the shown preview's request with its
 //! digest; an export or delivery statement whose answer was lost keeps its
 //! exact request (also in the app layout's
-//! [`crate::artifacts::handoff::attempt::HandoffCommands`], so a remount of
-//! the frame restores it as unknown) until the same request confirms it.
+//! [`crate::artifacts::handoff::attempt::HandoffCommands`], so a move to
+//! another topic's frame restores it as unknown) until the same request confirms it.
 //!
 //! Each export's delivery statement is a form of its own on its record row
 //! ([`HandoffState::delivery_slot`]): the date and the confirmation are

@@ -1,19 +1,16 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import type { Browser, Locator, Page, Request } from "@playwright/test";
+import type { Locator, Page, Request } from "@playwright/test";
 import {
   addMeaning, cliLive, commandId, conceptItem, conceptSubmit, conceptWarning, conceptsDescription, conceptsEmpty, conceptsHeading, conceptsPanel, conceptsRead, conflict, containsJsonString,
   correctMeaning, createConcept, disclosure, events, fillConcept, formOpener, formRegion, formStatus, formUnknown, goToArea, live, loseNextResponse, conceptMaterialChoice, meaningItem,
-  meaningPrevious, noConcepts, noLeaks, openConcepts, openDisclosure, openTopic, probe, recordClientAnswer, form,
-  poseClientQuestion, openClientRelay, register, reloadConcepts, replay, replayText, routes, run, seedTopic, seedTopicAccounts, signIn, sourceUnavailable, conceptStatementChoice, utcDay, uuid, withoutConceptsReadTime, workbench, workspaceNav,
+  meaningPrevious, noConcepts, noLeaks, openConcepts, openDisclosure, openMembersFixture, openTopic, probe, recordClientAnswer, form,
+  poseClientQuestion, openClientRelay, register, reloadConcepts, replay, replayText, routes, run, seedMembersTopic, signInMembers, sourceUnavailable, conceptStatementChoice, utcDay, uuid, withoutConceptsReadTime, workbench, workspaceNav,
 } from "./support";
 import type { AddMeaningRequest, ConceptResult, ConceptsRead, ConceptSourceChoice, ConceptSourceRead, CorrectMeaningRequest, CreateConceptRequest } from "./support";
 
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"] as const;
-const [OWNER, OBSERVER, CONSULTANT] = handles;
+const [OWNER, OBSERVER] = handles;
 const passwords = [process.env.TRACER_OWNER_PASSWORD, process.env.TRACER_OBSERVER_PASSWORD, process.env.TRACER_CONSULTANT_PASSWORD];
 if (!process.env.IDEAPOT_CLI || passwords.some(value => !value)) throw new Error("Set IDEAPOT_CLI and all three TRACER account passwords");
 
@@ -29,44 +26,8 @@ const versionKeys = ["reason", "recorded_by", "sources", "text", "version"];
 const sourceKeys = ["current_version", "handle", "kind", "title", "version"];
 const notificationKeys = ["cursor", "kind", "schema_version", "topic_id"];
 
-type Fixture = { directory: string; unique: string; tag: string; pages: Page[]; close: () => Promise<void> };
-
-/** Three signed-out pages (owner, observer, consultant) and a temporary directory. `tag` is a short marker that is not UUID-shaped. */
-async function open(browser: Browser, label: string): Promise<Fixture> {
-  const directory = mkdtempSync(join(tmpdir(), `ideapot-concepts-${label}-`));
-  const contexts = await Promise.all(handles.map(() => browser.newContext()));
-  try {
-    const pages = await Promise.all(contexts.map(context => context.newPage()));
-    const unique = randomUUID();
-    return {
-      directory, unique, tag: unique.slice(0, 8), pages,
-      close: async () => { await Promise.all(contexts.map(context => context.close())); rmSync(directory, { recursive: true, force: true }); },
-    };
-  } catch (error) {
-    await Promise.all(contexts.map(context => context.close()));
-    rmSync(directory, { recursive: true, force: true });
-    throw error;
-  }
-}
-
-/**
- * Seeds a topic owned by `tracer_owner` (related) with `tracer_observer` a member, and a second topic that only `tracer_consultant` belongs to,
- * so the consultant has an account but is no member of the first.
- */
-function seed(fixture: Fixture): { topic: string; ownerId: string } {
-  const { unique, directory } = fixture;
-  const seeded = seedTopicAccounts(directory, `concepts-${unique}`, {
-    owner: OWNER, title: `Concepts ${unique}`, purpose: "Record what each member means by the same term", members: [OBSERVER], related: [{ handle: OWNER, reason: `Owns the glossary ${unique}` }],
-  });
-  seedTopic(directory, `concepts-outside-${unique}`, {
-    owner: OWNER, title: `Concepts outside ${unique}`, purpose: "Give the consultant an account outside the topic", members: [CONSULTANT], related: [{ handle: OWNER, reason: `Owns the outside topic ${unique}` }],
-  });
-  return { topic: seeded.topic, ownerId: seeded.accountId(OWNER) };
-}
-
-async function signInAll(pages: Page[]) {
-  for (const [index, page] of pages.entries()) await signIn(page, handles[index], passwords[index]!);
-}
+/** The concepts topic's title start and purpose (`seedMembersTopic`). */
+const glossary = { title: "Concepts", purpose: "Record what each member means by the same term" };
 
 /** The material a candidate list names by `title`. */
 function candidate(read: ConceptsRead, title: string) {
@@ -140,16 +101,16 @@ function reissue(body: string, change: { topic?: string; snapshot?: number; sour
 
 test("two members record independent meanings of the same spelling and an independent concept, see sources, authors and versions, and one corrects the other's meaning with a reason and a new source", async ({ browser }) => {
   test.setTimeout(420_000);
-  const fixture = await open(browser, "independent");
+  const fixture = await openMembersFixture(browser, "concepts-independent");
   try {
     const [owner, observer] = fixture.pages;
     const { directory, tag } = fixture;
-    const { topic } = seed(fixture);
+    const { topic } = seedMembersTopic(fixture, "concepts", glossary);
     const interview = `Interview notes ${tag}`;
     const callLog = `Call log ${tag}`;
     register(directory, topic, interview);
     register(directory, topic, callLog);
-    await signInAll(fixture.pages);
+    await signInMembers(fixture.pages);
 
     // The client's words are a source any member may cite: one statement on S-11.
     await openClientRelay(owner, topic);
@@ -350,11 +311,11 @@ test("two members record independent meanings of the same spelling and an indepe
 
 test("an Only-me material chosen as an explicit source is shown only to its owner while it is current, leaves no placeholder or count for anyone else, and the shared meaning stays apart from the private original", async ({ browser }) => {
   test.setTimeout(420_000);
-  const fixture = await open(browser, "private");
+  const fixture = await openMembersFixture(browser, "concepts-private");
   try {
     const [owner, observer, consultant] = fixture.pages;
     const { directory, tag } = fixture;
-    const { topic } = seed(fixture);
+    const { topic } = seedMembersTopic(fixture, "concepts", glossary);
     const publicTitle = `Public brief ${tag}`;
     const privateTitle = `Observer private notes ${tag}`;
     const privateBody = `Observer private note body ${tag}`;
@@ -362,7 +323,7 @@ test("an Only-me material chosen as an explicit source is shown only to its owne
     const privateMaterial = workbench(directory, topic, OBSERVER, {
       RegisterMaterial: { filename: "private-notes.md", title: privateTitle, body: `# ${privateBody}`, audience: "Only me", original_location: null, source_revision: null, authored_at_micros: null },
     }).target_id;
-    await signInAll(fixture.pages);
+    await signInMembers(fixture.pages);
 
     // Positive fences: the owner of the Only-me material may choose it, another member's candidates are the public material alone, and the consultant is no member.
     const observerOpen = await openConcepts(observer, topic);
@@ -468,16 +429,16 @@ test("an Only-me material chosen as an explicit source is shown only to its owne
 
 test("lost S-06 responses are recovered with the byte-identical request through live updates, Reload and a changed candidate set, giving one concept and one correction, and a removed member's replay is not found", async ({ browser }) => {
   test.setTimeout(480_000);
-  const fixture = await open(browser, "recovery");
+  const fixture = await openMembersFixture(browser, "concepts-recovery");
   try {
     const [owner, observer] = fixture.pages;
     const { directory, tag } = fixture;
-    const { topic, ownerId } = seed(fixture);
+    const { topic, ownerId } = seedMembersTopic(fixture, "concepts", glossary);
     const brief = `Pilot brief ${tag}`;
     const memo = `Rollout memo ${tag}`;
     register(directory, topic, brief);
     register(directory, topic, memo);
-    await signInAll(fixture.pages);
+    await signInMembers(fixture.pages);
     const ownerOpen = await openConcepts(owner, topic);
     // The last reflected-read request the owner's S-06 sent, to replay a read as it is.
     let lastRead: Request | undefined;

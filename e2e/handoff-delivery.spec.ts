@@ -9,7 +9,7 @@ import {
   generatePrd, handoffExport, handoffNotificationMinimum, handoffPanel, handoffRead, handoffRecord as record, handoffRecordPart as recordPart, handoffRecords, handoffResult, holdHandoffNotificationRead, isHandoffDeliveryMinimum, live, loseNextResponse, noLeaks,
   notSubmitted, officializedWithPremise, openArtifacts, openConcepts, openHandoff, openMembersFixture, previewedHandoff, probe, readAgainButton, reconnect, recordedLine, recordLink,
   recordRelation, refusedTopicRead, register, reloadConcepts, reloadHandoff, replay, routes, run, seedMembersTopic, signInMembers, submitForm, targetCandidate, topicRevoked, utcDay,
-  utcMidnight, workbench,
+  utcMidnight, workbench, notCurrent, notRecorded, reachedResult,
 } from "./support";
 
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"] as const;
@@ -50,17 +50,14 @@ const notAllIncluded = "Not exported: some chosen items can no longer be include
 const recordsHeading = "Exports and deliveries";
 const noExports = "No bundle has been exported yet.";
 const recordsBoundary = "A delivered bundle grants no permission to write to or execute anything in this product, and delivered copies cannot be recalled.";
-const notRecorded = "Not recorded as delivered.";
 const deliveryHelp = "IdeaPot records only what you state. It does not send, track or confirm delivery itself.";
 const enterDate = "Enter the delivery date.";
 const inFuture = "The delivery date cannot be later than today.";
 const beforeExport = "The delivery date cannot be earlier than the day of the export.";
 const confirmFile = "Confirm that you gave exactly this file to the recipient.";
 const staleBanner = "The topic changed after this preview. Preview again before relying on it.";
-const reachedResult = "Meaning corrected. Linked decision context changed.";
 const alreadyDelivered = "This export is already recorded as delivered.";
 const loadFailed = "The handoff could not be loaded.";
-const notCurrent = "Not current: updates could not be loaded. Your current view has been kept.";
 const deliveredLine = (date: string, by: string, d: number) => `Delivered on ${date} (recorded by ${by} as delivery ${d}).`;
 const deliveryName = (n: number) => `Record the delivery of export ${n}`;
 const otherUnconfirmed = (n: number) => `The delivery statement of export ${n} is not confirmed yet. Submit it unchanged on its own form first.`;
@@ -229,8 +226,8 @@ test("a member exports the previewed official record, PRD draft, two concepts an
     await expect(recordPart(observer, 1, "status")).toHaveText(notRecorded, live);
     await expect.poll(() => deliveries(observer, topic), live).toBe(1);
 
-    // The live connection's reset frame (what a reconnect starts with) reaches the app: the protected area remounts, and the unknown export is
-    // restored from the app layout's kept commands into the execution area, with its same Export bundle (whether or not a preview is shown).
+    // The live connection's reset frame (what a reconnect starts with) reaches the app: the protected reads read again, and the unknown export stays
+    // in the execution area, with its same Export bundle (whether or not a preview is shown).
     await expect(handoffResult(owner)).toBeVisible();
     await reconnect(owner);
     await exportKept(owner);

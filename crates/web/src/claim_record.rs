@@ -12,7 +12,7 @@ use ideapot_wire::workbench::{ClaimWire, ClientStatementCandidateWire, TopicWork
 
 use crate::claim_form::{ClaimFormState, RecordClaimForm};
 use crate::controls::{DetailDisclosure, EmptyState};
-use crate::form::{use_landing, FormRegion, FormToggle};
+use crate::form::{record_anchor, use_landing, FormRegion, FormToggle};
 use crate::i18n::{use_text, Msg, Text};
 use crate::review_form::ReviewClaimForm;
 use crate::topic_links::TopicLink;
@@ -100,7 +100,7 @@ pub(crate) fn client_statement_review(
     data: &TopicWorkbenchWire,
     claim: &ClaimWire,
 ) -> Element {
-    let id = format!("claim-{}", claim.claim_id);
+    let id = record_anchor("claim", &claim.claim_id);
     rsx! {
         p { id: "{id}-client-statement-changed", class: "claim-record__row",
             "{t.get(Msg::ClientStatementChanged)}"
@@ -129,7 +129,7 @@ pub(crate) fn meaning_correction_review(
     claim: &ClaimWire,
     current: Area,
 ) -> Element {
-    let id = format!("claim-{}", claim.claim_id);
+    let id = record_anchor("claim", &claim.claim_id);
     rsx! {
         p { id: "{id}-meaning-corrected", class: "claim-record__row", "{t.get(Msg::MeaningCorrected)}" }
         ul { id: "{id}-meaning-corrections", class: "claim-record__row",
@@ -179,7 +179,7 @@ pub(crate) fn claim_interpretation(
     claim: &ClaimWire,
     statements: &[ClientStatementCandidateWire],
 ) -> Element {
-    let id = format!("claim-{}", claim.claim_id);
+    let id = record_anchor("claim", &claim.claim_id);
     rsx! {
         p {
             id: "{id}-interpretation",
@@ -223,7 +223,7 @@ pub(crate) fn ClaimRecord(
         let machine_if_premise = crate::machine_text::IF_PREMISE;
         rsx! {
             li {
-                id: "claim-{claim.claim_id}",
+                id: record_anchor("claim", &claim.claim_id),
                 class: "claim-record",
                 tabindex: "-1",
                 "data-component": "claim-record",
@@ -241,7 +241,7 @@ pub(crate) fn ClaimRecord(
                         TopicLink {
                             key: "{material.material_id}",
                             topic_id: topic.clone(),
-                            anchor: format!("material-{}", material.material_id),
+                            anchor: record_anchor("material", &material.material_id),
                             current,
                             class: "link-control claim-record__row",
                             {t.get(Msg::CitationVersion { title: material.title.clone(), version: citation.version }).into_owned()}
@@ -282,9 +282,9 @@ pub(crate) fn ClaimRecord(
                     p { class: "claim-record__row", "{inaccessible_line(t, claim.inaccessible_evidence_count)}" }
                 }
                 DetailDisclosure {
-                    id: format!("claim-history-{}", claim.claim_id),
+                    id: record_anchor("claim-history", &claim.claim_id),
                     summary: t.get(Msg::ReviewHistory).into_owned(),
-                    div { id: "claim-history-content-{claim.claim_id}",
+                    div { id: record_anchor("claim-history-content", &claim.claim_id),
                         if claim.review_history.is_empty() {
                             p { "{t.get(Msg::EmptyNone)}" }
                         }
@@ -350,7 +350,7 @@ pub(crate) fn ClaimReference(
             li { class: "claim-record", "data-component": "claim-record",
                 TopicLink {
                     topic_id: data.topic_id.to_string(),
-                    anchor: format!("claim-{}", claim.claim_id),
+                    anchor: record_anchor("claim", &claim.claim_id),
                     current,
                     "{claim.body}"
                 }
@@ -414,7 +414,7 @@ pub(crate) fn ClaimsSection(
         section {
             "aria-labelledby": "claims-heading",
             class: "section stack",
-            "data-focus-deferred": deferred().map(|landing| landing.marker()),
+            "data-focus-deferred": deferred().map(|landing| landing.element_id()),
             div { class: "action-row",
                 h2 { id: "claims-heading", class: "type-heading", "{t.get(Msg::ClaimsHeading)}" }
                 FormToggle {

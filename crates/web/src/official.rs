@@ -196,7 +196,7 @@ pub fn OfficialContent(
     let previous_minimum = use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(None::<String>)));
     let mut resource = use_resource(use_reactive!(|topic_id| {
         let _ = reload();
-        let minimum = minimum();
+        let minimum = minimum().cursor;
         // Only a read a client relay woke waits briefly, so a burst of relay
         // records reaches the server once; `Topic` and `Agreement` changes
         // and reloads read at once, as before.
@@ -337,7 +337,7 @@ fn OfficialRecords(
                 "{point.text} "
                 a {
                     class: "link-control",
-                    href: crate::topic_links::record_href(&topic_id, format!("claim-{}", point.claim_id)),
+                    href: crate::topic_links::record_href(&topic_id, crate::form::record_anchor("claim", &point.claim_id)),
                     onclick: {
                         let topic_id = topic_id.clone();
                         let scope = scope.clone();
@@ -358,7 +358,7 @@ fn OfficialRecords(
                                 navigator().push(crate::routes::Route::Evidence { topic_id: topic_id.clone() });
                                 crate::section_scroll::focus_main_when_settled();
                             }
-                            detail_request.set(Some(crate::topic_frame::DetailRequest::new(format!("claim-{}", point.claim_id))));
+                            detail_request.set(Some(crate::topic_frame::DetailRequest::new(crate::form::record_anchor("claim", &point.claim_id))));
                         }
                     },
                     "{t.get(Msg::OpenInExploration)}"

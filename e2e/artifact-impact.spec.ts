@@ -5,6 +5,7 @@ import {
   goToArea, generatedDrafts, generatedDraftsHeading, generatePrd, haltedOpen, haltedState, impactChange, impactLines, impactReview, impactReviewHeading, importArtifact, importedImpactText,
   importedImpacts, linkArtifact, live, noDraftImpacts, noLeaks, officializedWithPremise, onlyIds, openArtifacts, openChange, openClientRelay, openDraft, openImpactReview, readAgainApplied,
   readyArtifacts, readyImpact, recordClientOpinion, recordLaterStatement, refusedTopicRead, registerExecution, reloadArtifacts, routes, run, seedTopicAccounts, topicRevoked, utcDay, workbench,
+  dissentPart, unavailable,
 } from "./support";
 import type { ArtifactImpactRead, ArtifactImport } from "./support";
 
@@ -24,9 +25,7 @@ type ImpactReviewRead = { topic_version: number; changes: ImpactChangeRead[] };
 
 // Exact strings of the S-10 template headings, lineage labels, causes and standing line (crates/application/src/services/artifact_generated).
 const premisesPart = "Premises and evidence";
-const dissentPart = "Open dissent and unresolved points";
 const reviewNeeded = "Review needed — sources changed since generation.";
-const unavailable = "Source unavailable; draft cannot be displayed.";
 const citationSource = "Client statement cited by a claim (not verified)";
 const invariantRevised = (from: number, to: number) => `Invariant 1 was revised: version ${from} → ${to}.`;
 const unrelatedRevision = /^Invariant “.+” was revised to v2$/;

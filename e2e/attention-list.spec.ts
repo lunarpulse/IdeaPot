@@ -5,10 +5,10 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
 import {
-  announced, answerPreview, ask as askPrivately, attention, attentionItems, attentionRead as readAttention, attentionText, composer, dissentRow, expectSelection, form, goToArea,
+  announced, answerPreview, ask, attention, attentionItems, attentionRead as readAttention, attentionText, composer, dissentRow, expectSelection, form, goToArea,
   incoming, incomingState, itemByKey, mainSettled, markRead, memberSections, nextStep, noLeaks, notificationForm, notificationsRegion, openHome, openSession, openSettings, openTopic,
   openUnderstanding, permissionRow, privatePanel, readySettings, recordAnchor, recordAnnouncements, refusedTopicRead, replay, requestPreview, routes, run, saveSettings, sentList,
-  settingsForm, signIn, useSettings,
+  settingsForm, signIn, useSettings, workbench,
 } from "./support";
 import type { Delivery, Settings } from "./support";
 
@@ -66,7 +66,7 @@ test("the related expert's batched request item and everyone's unresolved dissen
     // The owner sends a unique request to R while R's S-02 list is already loaded.
     await openSession(owner);
     const privateQuestion = `Private attention question ${fixture.unique}`;
-    const { session } = await ask(owner, privateQuestion);
+    const { session } = await ask<Session>(owner, privateQuestion);
     const question = `Which pilot evidence needs an expert ${fixture.unique}?`;
     const reason = `The rollout depends on that evidence ${fixture.unique}`;
     const delivered = attentionRead(observer, fixture.topic, list => list.items.some(item => item.reason === reasons.incoming));
@@ -102,7 +102,7 @@ test("the related expert's batched request item and everyone's unresolved dissen
     // Fence: a later public material proves the request commit precedes B's fresh reads.
     const fenceTitle = `Fence material ${fixture.unique}`;
     await goToArea(consultant, "evidence");
-    workbench(fixture, handles[0], { RegisterMaterial: { filename: "fence.md", title: fenceTitle, body: `# ${fenceTitle}`, audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } });
+    workbench(fixture.directory, fixture.topic, handles[0], { RegisterMaterial: { filename: "fence.md", title: fenceTitle, body: `# ${fenceTitle}`, audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } });
     await expect(consultant.getByRole("heading", { name: fenceTitle, exact: true })).toBeVisible();
     const unrelated = await topicAttention(consultant, fixture.topic);
     expect(unrelated.list.items).toEqual([]);
@@ -122,18 +122,18 @@ test("the related expert's batched request item and everyone's unresolved dissen
     // B objects to the owner's claim: the contributor's own review item, announced immediately.
     const claim = record(fixture, `Pilot evidence is sufficient ${fixture.unique}`, "Uncertainty", null);
     const objectionReason = `The pilot sample is too small ${fixture.unique}`;
-    const objection = workbench(fixture, handles[2], { RaiseObjection: { claim_id: claim, version: 1, cited_evidence: null, reason: objectionReason } }).target_id;
+    const objection = workbench(fixture.directory, fixture.topic, handles[2], { RaiseObjection: { claim_id: claim, version: 1, cited_evidence: null, reason: objectionReason } }).target_id;
     const review = topicItems(owner).filter({ has: owner.getByText(`Reason: ${reasons.objection}`, { exact: true }) });
     await expect(review.locator("p")).toHaveText(["Normal · Changes that affect you", `Reason: ${reasons.objection}`, "Impact: Your claim is under review.", "Needed action: Respond to the objection.", since, "Unread"]);
-    await expect(review.getByRole("link", { name: "Open the objection", exact: true })).toHaveAttribute("href", `${routes.evidence(fixture.topic)}#claim-${claim}`);
+    await expect(review.getByRole("link", { name: "Open the objection", exact: true })).toHaveAttribute("href", `${routes.evidence(fixture.topic)}#${recordAnchor("claim", claim)}`);
     await expect.poll(() => attentionText(owner)).not.toContain(objectionReason);
     const reviewAnnouncement = announcementOf("Changes that affect you", reasons.objection);
     await expect.poll(() => announced(owner)).toContain(reviewAnnouncement);
 
     // The objection stays unresolved: every member sees and is told, whatever their settings.
-    workbench(fixture, handles[0], { MaintainObjection: { objection_id: objection, version: 1, known_reason: `The owner keeps the claim ${fixture.unique}` } });
+    workbench(fixture.directory, fixture.topic, handles[0], { MaintainObjection: { objection_id: objection, version: 1, known_reason: `The owner keeps the claim ${fixture.unique}` } });
     const dissent = attentionRead(observer, fixture.topic, list => list.items.some(item => item.reason === reasons.unresolved));
-    workbench(fixture, handles[0], { ResolveObjection: { objection_id: objection, version: 2, claim_version: 1, status: "Unresolved", known_reason: null, state: "Uncertainty", evidence: [], condition: null, result: `Members still disagree ${fixture.unique}` } });
+    workbench(fixture.directory, fixture.topic, handles[0], { ResolveObjection: { objection_id: objection, version: 2, claim_version: 1, status: "Unresolved", known_reason: null, state: "Uncertainty", evidence: [], condition: null, result: `Members still disagree ${fixture.unique}` } });
     const unresolved = (await dissent).list.items.find(item => item.reason === reasons.unresolved)!;
     expect(Object.keys(unresolved).sort()).toEqual(itemKeys);
     expect(unresolved).toMatchObject({
@@ -145,7 +145,7 @@ test("the related expert's batched request item and everyone's unresolved dissen
     for (const page of [observer, consultant, owner]) {
       const item = itemByKey(page, unresolved.item_key);
       await expect(item.locator("p")).toHaveText([dissentHeading, `Reason: ${reasons.unresolved}`, "Impact: Members disagree about this claim.", "Needed action: Read the objection before relying on this claim.", since, "Unread"]);
-      await expect(item.getByRole("link", { name: "Open the objection", exact: true })).toHaveAttribute("href", `${routes.evidence(fixture.topic)}#claim-${claim}`);
+      await expect(item.getByRole("link", { name: "Open the objection", exact: true })).toHaveAttribute("href", `${routes.evidence(fixture.topic)}#${recordAnchor("claim", claim)}`);
       await expect.poll(() => announced(page)).toContain(dissentAnnouncement);
       await expect.poll(() => attentionText(page)).not.toContain(objectionReason);
     }
@@ -182,7 +182,7 @@ test("a changed conditional premise reaches every member until the conclusion is
     await fixture.applySettings();
     for (const page of fixture.pages) await topicAttention(page, fixture.topic);
     await openSession(owner);
-    await ask(owner, `Private premise question ${fixture.unique}`);
+    await ask<Session>(owner, `Private premise question ${fixture.unique}`);
     const sent = await sendRequest(owner, `Is the May start realistic ${fixture.unique}?`, `The plan depends on it ${fixture.unique}`);
     const request = topicItems(observer).filter({ has: observer.getByText(`Reason: ${reasons.incoming}`, { exact: true }) });
     await expect(request).toHaveCount(1);
@@ -190,9 +190,9 @@ test("a changed conditional premise reaches every member until the conclusion is
     // P is a conditional assumption that D depends on; P's review changes only its condition.
     const premise = record(fixture, `Pilot sites stay available ${fixture.unique}`, "Conditional assumption", `C1-${fixture.unique}`);
     const conclusion = record(fixture, `The rollout can start in May ${fixture.unique}`, "Uncertainty", null);
-    workbench(fixture, handles[0], { RelateClaim: { claim_id: conclusion, related_claim_id: premise, kind: "Depends on" } });
+    workbench(fixture.directory, fixture.topic, handles[0], { RelateClaim: { claim_id: conclusion, related_claim_id: premise, kind: "Depends on" } });
     const changed = attentionRead(observer, fixture.topic, list => list.items.some(item => item.reason === reasons.premise));
-    workbench(fixture, handles[0], { ReviewClaim: { claim_id: premise, version: 1, condition: `C2-${fixture.unique}`, state: "Conditional assumption", evidence: [], result: `Only the confirmation condition changed ${fixture.unique}` } });
+    workbench(fixture.directory, fixture.topic, handles[0], { ReviewClaim: { claim_id: premise, version: 1, condition: `C2-${fixture.unique}`, state: "Conditional assumption", evidence: [], result: `Only the confirmation condition changed ${fixture.unique}` } });
     const premiseItem = (await changed).list.items.find(item => item.reason === reasons.premise)!;
     expect(premiseItem).toMatchObject({
       category: "dissent_and_premises", importance: "high", premise: { state: "Conditional assumption", condition: `C2-${fixture.unique}` },
@@ -203,15 +203,15 @@ test("a changed conditional premise reaches every member until the conclusion is
     for (const page of [observer, consultant]) {
       const item = itemByKey(page, premiseItem.item_key);
       await expect(item.locator("p")).toHaveText([dissentHeading, `Reason: ${reasons.premise}`, "Impact: A conclusion depends on this premise.", "Needed action: Review the conclusion.", `Premise: Conditional assumption · Condition: C2-${fixture.unique}`, since, "Unread"]);
-      await expect(item.getByRole("link", { name: "Open the conclusion", exact: true })).toHaveAttribute("href", `${routes.evidence(fixture.topic)}#claim-${conclusion}`);
-      await expect(item.getByRole("link", { name: "Open the premise", exact: true })).toHaveAttribute("href", `${routes.evidence(fixture.topic)}#claim-${premise}`);
+      await expect(item.getByRole("link", { name: "Open the conclusion", exact: true })).toHaveAttribute("href", `${routes.evidence(fixture.topic)}#${recordAnchor("claim", conclusion)}`);
+      await expect(item.getByRole("link", { name: "Open the premise", exact: true })).toHaveAttribute("href", `${routes.evidence(fixture.topic)}#${recordAnchor("claim", premise)}`);
       await expect.poll(() => announced(page)).toContain(premiseAnnouncement);
       // R's batched expert request was listed in this document but never announced.
       expect(await announced(page)).toEqual([premiseAnnouncement]);
     }
 
     // Reviewing the conclusion ends the item for everyone.
-    workbench(fixture, handles[0], { ReviewClaim: { claim_id: conclusion, version: 1, condition: null, state: "Uncertainty", evidence: [], result: `Rechecked against the new condition ${fixture.unique}` } });
+    workbench(fixture.directory, fixture.topic, handles[0], { ReviewClaim: { claim_id: conclusion, version: 1, condition: null, state: "Uncertainty", evidence: [], result: `Rechecked against the new condition ${fixture.unique}` } });
     for (const page of [observer, consultant]) await expect(itemByKey(page, premiseItem.item_key)).toHaveCount(0);
     await expect(request).toHaveCount(1);
     await expect(attention(consultant).getByText("Nothing needs your attention right now.", { exact: true })).toBeVisible();
@@ -234,7 +234,7 @@ test("a changed conditional premise reaches every member until the conclusion is
 
     // A dispute keeps the topic on R's S-01 until R loses access.
     const disputing = record(fixture, `A May start is unrealistic ${fixture.unique}`, "Uncertainty", null);
-    workbench(fixture, handles[0], { RelateClaim: { claim_id: disputing, related_claim_id: conclusion, kind: "Disputes" } });
+    workbench(fixture.directory, fixture.topic, handles[0], { RelateClaim: { claim_id: disputing, related_claim_id: conclusion, kind: "Disputes" } });
     await homeAttention(observer, list => list.items.some(item => item.topic_id === fixture.topic && item.reason === reasons.dispute));
     await expect(itemsOfTopic(observer, fixture.title).filter({ has: observer.getByText(`Reason: ${reasons.dispute}`, { exact: true }) })).toHaveCount(1);
     await expect(topicItems(owner).filter({ has: owner.getByText(`Reason: ${reasons.dispute}`, { exact: true }) })).toHaveCount(1);
@@ -260,7 +260,7 @@ test("S-12 personal notification settings persist, never change the list, and do
     // A dispute every member can act on keeps the compared list non-empty.
     const disputed = record(fixture, `Pilot costs are covered ${fixture.unique}`, "Uncertainty", null);
     const disputing = record(fixture, `Pilot costs exceed the budget ${fixture.unique}`, "Uncertainty", null);
-    workbench(fixture, handles[0], { RelateClaim: { claim_id: disputing, related_claim_id: disputed, kind: "Disputes" } });
+    workbench(fixture.directory, fixture.topic, handles[0], { RelateClaim: { claim_id: disputing, related_claim_id: disputed, kind: "Disputes" } });
     await useSettings(consultant, fixture.topic, IMMEDIATE);
     const before = await topicAttention(consultant, fixture.topic, list => list.items.some(item => item.reason === reasons.dispute));
     expect(before.list.settings).toEqual(IMMEDIATE);
@@ -402,15 +402,9 @@ async function setup(browser: Browser): Promise<Fixture> {
   }
 }
 
-function workbench(fixture: Fixture, as: string, action: unknown): { target_id: string } {
-  const path = join(fixture.directory, `${randomUUID()}.json`);
-  writeFileSync(path, JSON.stringify({ command_id: randomUUID(), topic_id: fixture.topic, action }));
-  return JSON.parse(run(["admin", "workbench", "--as", as, "--command", path]));
-}
-
 /** The owner records a claim without evidence. */
 function record(fixture: Fixture, body: string, state: string, condition: string | null): string {
-  return workbench(fixture, handles[0], { RecordClaim: { body, form: "Claim", state, evidence: [], condition, scope: null, review_result: null } }).target_id;
+  return workbench(fixture.directory, fixture.topic, handles[0], { RecordClaim: { body, form: "Claim", state, evidence: [], condition, scope: null, review_result: null } }).target_id;
 }
 
 const attentionRead = (page: Page, scope: string | null, accept: (list: AttentionList) => boolean, timeout?: number) => readAttention<AttentionList>(page, scope, accept, timeout);
@@ -432,8 +426,6 @@ async function homeAttention(page: Page, accept: (list: AttentionList) => boolea
   await expect(attention(page).getByText(settingsLine(result.list.settings), { exact: true })).toBeVisible({ timeout: 60_000 });
   return result;
 }
-
-const ask = (page: Page, question: string) => askPrivately<Session>(page, question);
 
 /** The 4.5 flow from Q&A 1 to the related expert R: choose, preview, then send. */
 async function sendRequest(page: Page, question: string, reason: string): Promise<ExpertRequest> {

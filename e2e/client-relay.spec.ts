@@ -8,7 +8,7 @@ import {
   clientAnswerFormName, clientQuestion, clientRelay, clientRelayAt as relayAt, clientRelayRead, cliLive, commandId, decisionPanel, decisionPanelText, escape, events, fillClientAnswer,
   expectFormOutcome, expectFormStatus, form, formOpener, formRegion, formRejected, formUnknown, freshCommand as fresh, live, noLeaks, notificationKeys, notSubmitted, openClientRelay, openDecision,
   openTopic, poseClientQuestion, probe, recordClientAnswer, reflected, refusedTopicRead, relaySubmit, relaySummary, reloadClientRelay, replay, routes, run, seedTopicAccounts, signIn,
-  topicLine, topicRevoked, utcDay, utcMidnight as midnight, uuid, workspaceNav,
+  topicLine, topicRevoked, utcDay, utcMidnight as midnight, uuid, workspaceNav, answerKind,
 } from "./support";
 import type { ClientRelayResult } from "./support";
 
@@ -35,7 +35,6 @@ const scopeLine = "Questions the team keeps for the client and what the client s
 const boundaryLine = "A client statement is what the client said, in their own words. It is not the team's interpretation and not the client's acceptance. Recording questions and answers does not change the topic, its agreement or its official content.";
 const noQuestions = "No client questions in this topic yet.";
 const teamKind = "Team question (written by the team)";
-const answerKind = "Client answer (client statement, verbatim)";
 const noAnswer = "No client answer recorded";
 const saidLater = "The date the client said it cannot be later than today.";
 const formerMember = "a former member";

@@ -434,13 +434,13 @@ fn a_full_row_renders_cause_then_every_affected_part_in_order() {
             &format!("<p id=\"{row}-reason\""),
             "Reason: Second team dropped",
             &format!("<p id=\"{row}-by\">Changed by owner · 1970-01-01 00:00:02 UTC</p>"),
-            "href=\"/topics/00000000-0000-0000-0000-000000000007/evidence#material-00000000-0000-0000-0000-00000000001e\"",
+            "href=\"/topics/00000000-0000-0000-0000-000000000007/evidence#material-00000000001e\"",
             "Open the source in the topic workbench",
             "Affected claims",
             &format!("<ul id=\"{row}-claims\">"),
             "data-claim-role=\"cites_source\"",
             "“Claim 10” — Verified fact. Cites the changed source. Review needed. ",
-            "#claim-00000000-0000-0000-0000-00000000000a\"",
+            "#claim-00000000000a\"",
             "Open claim",
             "data-claim-role=\"corrected\"",
             "“Claim 11” — corrected from Conditional assumption to Verified fact. ",
@@ -2201,9 +2201,9 @@ fn the_execution_link_stays_on_the_impact_screen() {
 #[test]
 fn affected_claims_are_claim_records_with_their_sentence() {
     let html = render(review(Some(current(true)), vec![full(5)]));
-    let claim = Uuid::from_u128(10);
+    let claim = crate::form::record_anchor("claim", &Uuid::from_u128(10));
     assert!(
-        html.contains(&format!("<li class=\"claim-record\" data-component=\"claim-record\" data-claim-role=\"cites_source\"><p class=\"claim-record__row\">“Claim 10” — Verified fact. Cites the changed source. Review needed. <a class=\"link-control\" href=\"/topics/{}/evidence#claim-{claim}\">Open claim</a></p></li>", topic())),
+        html.contains(&format!("<li class=\"claim-record\" data-component=\"claim-record\" data-claim-role=\"cites_source\"><p class=\"claim-record__row\">“Claim 10” — Verified fact. Cites the changed source. Review needed. <a class=\"link-control\" href=\"/topics/{}/evidence#{claim}\">Open claim</a></p></li>", topic())),
         "{html}"
     );
     assert_eq!(
@@ -2470,8 +2470,14 @@ fn follow(href: &str, view: ContentView) -> (ContentView, String) {
 #[test]
 fn claim_and_material_links_reveal_exploration() {
     let topic = topic();
-    let claim = format!("/topics/{topic}/evidence#claim-{}", Uuid::from_u128(10));
-    let material = format!("/topics/{topic}/evidence#material-{}", Uuid::from_u128(30));
+    let claim = format!(
+        "/topics/{topic}/evidence#{}",
+        crate::form::record_anchor("claim", &Uuid::from_u128(10))
+    );
+    let material = format!(
+        "/topics/{topic}/evidence#{}",
+        crate::form::record_anchor("material", &Uuid::from_u128(30))
+    );
     for href in [&claim, &material] {
         // From the official view the evidence area is reached in the
         // exploration view, which shows the record.

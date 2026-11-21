@@ -3,8 +3,8 @@ import { expect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
 import {
   expectExperienceFloor, noSurfaceCodes, agreeOnWording, checkUnderstanding, commandId, conflict, decisionPanel, events, expectTopicVersion, expectTopicVersionOf, form, goToArea, kinds, noLeaks, notificationKeys, officialContent,
-  officialize, openOfficialView, openPreview, openUnderstanding, previewOpener, previewRegion, probe, register, reloadReflected, replay, routes, setupDecisionTopic as setup,
-  stateDecision as state, submitTo, understanding, uuid, workbench,
+  officialize, openOfficialView, openPreview, openUnderstanding, previewOpener, previewRegion, probe, recordAnchor, register, reloadReflected, replay, routes, setupDecisionTopic as setup,
+  stateDecision as state, submitTo, understanding, uuid, workbench, officializeDescription as notVerification,
 } from "./support";
 import type { OfficializePayload } from "./support";
 
@@ -20,7 +20,6 @@ type OfficialContentRead = { schema_version: number; topic_version: number; read
 type WorkbenchRead = { claims: { claim_id: string; state: string; review_history: unknown[]; objections: { status: string }[] }[]; relations: unknown[] };
 
 // Exact S-08 and S-02 strings (crates/web/src/agreement.rs, crates/web/src/official.rs).
-const notVerification = "Officializing is not verification. Claims keep their own review states, and unresolved objections and disputes stay open.";
 const onlyRelated = "Only related members can officialize this decision.";
 const notConsensus = "Officializing requires explicit agreement from every related member on the current wording at the current topic version.";
 const conflictShown = "Officialization was not recorded: the topic, the wording or the statements changed. Reload the decision and preview again.";
@@ -155,7 +154,7 @@ test("any related member officializes the agreed wording, every member reads it 
     await official.locator('#official-open-points > li[data-point-kind="objection"]').getByRole("link", { name: "Open in exploration view", exact: true }).click();
     await expect(consultant.getByRole("button", { name: "Exploration view", exact: true })).toHaveAttribute("aria-pressed", "true");
     await expect(officialContent(consultant)).toHaveCount(0);
-    await expect(consultant.locator(`#claim-${claims.written}`)).toBeInViewport();
+    await expect(consultant.locator(`#${recordAnchor("claim", claims.written)}`)).toBeInViewport();
 
     await noLeaks(consultant, [flow.observerReason, flow.observerAnswer, flow.observerCheckReason, flow.ownerAnswer, flow.ownerCheckReason]);
     await noLeaks(owner, [flow.observerReason, flow.observerAnswer, flow.observerCheckReason]);
@@ -165,8 +164,8 @@ test("any related member officializes the agreed wording, every member reads it 
     const after = await workbenchRead(owner, fixture.workbenchRequest);
     expect({ claims: after.claims, relations: after.relations }).toEqual({ claims: before.claims, relations: before.relations });
     await goToArea(owner, "evidence");
-    await expect(owner.locator(`#claim-${claims.written}`).getByText("Conditional assumption · Claim · Contributor: tracer_owner", { exact: true })).toBeVisible();
-    await expect(owner.locator(`#claim-${claims.coverage}`).getByText("Verified fact · Claim · Contributor: tracer_owner", { exact: true })).toBeVisible();
+    await expect(owner.locator(`#${recordAnchor("claim", claims.written)}`).getByText("Conditional assumption · Claim · Contributor: tracer_owner", { exact: true })).toBeVisible();
+    await expect(owner.locator(`#${recordAnchor("claim", claims.coverage)}`).getByText("Verified fact · Claim · Contributor: tracer_owner", { exact: true })).toBeVisible();
   } finally { await fixture.close(); }
 });
 
@@ -408,5 +407,5 @@ async function expectPoint(official: Locator, kind: string, text: string, topic:
   const point = official.locator(`#official-open-points > li[data-point-kind="${kind}"]`);
   await expect(point).toHaveCount(1);
   await expect(point).toHaveText(new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*Open in exploration view$`));
-  await expect(point.getByRole("link", { name: "Open in exploration view", exact: true })).toHaveAttribute("href", `${routes.evidence(topic)}#claim-${claim}`);
+  await expect(point.getByRole("link", { name: "Open in exploration view", exact: true })).toHaveAttribute("href", `${routes.evidence(topic)}#${recordAnchor("claim", claim)}`);
 }

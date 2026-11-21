@@ -693,7 +693,6 @@ mod tests {
     fn provide_context(session: Option<AiSessionWire>) -> crate::topic_frame::TopicFrameState {
         use_context_provider(|| crate::live_updates::LiveState {
             notification: Signal::new(None),
-            #[cfg(feature = "web")]
             epoch: Signal::new(0),
             applied: Signal::new(None),
         });

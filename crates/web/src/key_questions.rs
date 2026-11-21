@@ -668,7 +668,6 @@ mod tests {
     fn provide_roots(vdom: &mut VirtualDom) {
         let live = vdom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
             notification: Signal::new(None),
-            #[cfg(feature = "web")]
             epoch: Signal::new(0),
             applied: Signal::new(None),
         });

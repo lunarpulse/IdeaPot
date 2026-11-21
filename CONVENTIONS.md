@@ -236,8 +236,42 @@ titles. `experience-report.mjs` writes JSON/Markdown under `e2e/test-results/`.
   whose frame shows its refusal (`context_header::RefusedTopic`, told by the
   frame in the render that shows the refusal, because the list is read again
   only after the refusal reached the frame's reads) are the same shell. The
-  state lives in the epoch-keyed `ShellFrame`, so a lost permission unmounts it
-  with the protected screen.
+  state lives in the `ShellFrame`. A reset of the live connection (an access
+  recheck, an unreadable frame, a closed connection) raises the live epoch,
+  which `live_updates::use_minimum` hands to every read that follows it
+  (`Minimum { cursor, reset }`), so each of them reads again once; a classified
+  refusal (a coded one, a 401 included) of a read the frame latches clears the
+  protected screen, the drafts and the selections in the same render, and a
+  transient failure of such a read keeps its last read and says it is not
+  current (`ReadState` keeps the last read on an unclassified error). The reads
+  outside the latch (the navigation's topic list, a material's open body, the
+  shares the person sent and received) follow the live minimum too and read
+  again for a reset, but they hold no last read through a failure: they drop
+  what they showed and say so (or name nothing), whether the failure is
+  classified or not. Nothing is remounted: a remount would lose
+  every draft and every request with an unknown outcome at each network drop.
+- Record ids never reach the DOM (AD-8). A claim, objection, invariant,
+  material, relation or any other record of a topic is named on the page by
+  `form::record_anchor(kind, id)` — the kind and the last 12 hex digits of its
+  id (`claim-0123456789ab`) — in every element id, `href` fragment,
+  `aria-labelledby`/`aria-controls`/`for` reference, form base, `<option>`
+  value and `data-*` value; a derived id keeps its suffix after the pseudonym
+  (`material-…-title`, `claim-…-client-statement-changed`), a relation is
+  `relation-{kind}-{tail}-{tail}`, the share button `share-{anchor}`. The
+  landing (`form::Landing::element_id`), the detail requests, `TopicLink`/
+  `InAppLink`/`AnchorScope::href` and the partial-perspective links all make
+  the same name from the same function; the server's own attention anchor
+  (`claim-{uuid}`, wire unchanged) is rewritten only in
+  `topic_links::record_link_anchor`. A choice shows the pseudonym and maps it
+  back to the id only within the list the form was given (a value it did not
+  offer is no choice); the draft in memory, the command and the server field
+  names keep the id. Two identifiers are named exceptions: the topic's id
+  (the path, `data-topic-id`) and the original download's address
+  (`materials::original_href`, a server route named by the material). The
+  screen-level SSR guard (`a11y_shell_keyflow_tests::record_uuids`, with a
+  planted positive control) and the e2e scans (`onlyTopicAndLinks` with the
+  original download's exact address as the only exemption) fail if either
+  grows. e2e names the same records with `recordAnchor`/`relationAnchor`.
 - Exactly one level-one heading per page: the context header's topic title on a
   topic surface; the screen's own `h1` elsewhere (home, sign-in, refusal, not
   found, error). A surface's loaded heading is an `h2`.

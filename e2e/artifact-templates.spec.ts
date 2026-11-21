@@ -6,7 +6,7 @@ import {
   artifactStatus, artifactSubmit, artifactUpdateForm, artifactUpdateOpen, artifactsRead, commandId, containsJsonString, countPosts, decisionText, draftDetail, draftDetailClosed, draftSectionHeadings, fillGenerate,
   form, formOpener, formOutcome, formUnknown, freshCommand, generateKind, generatePrd, live, loseNextResponse, markBoundary, markConfirm, markedDraft, markFact, noLeaks, noOfficialReason,
   officializedWithPremise, onlyIds, openArtifacts, openOfficialView, partsOf, refusedTopicRead, reloadArtifacts, replay, routes, seedTopic, topicLine, updatedDraft,
-  withoutParagraphs, workbench,
+  withoutParagraphs, workbench, dissentPart, notRelated, unavailable,
 } from "./support";
 import type { ArtifactKind, GenerateRequest, MarkRequest, UpdateRequest } from "./support";
 
@@ -38,11 +38,8 @@ const purposes: Record<Exclude<ArtifactKind, "prd">, string[]> = {
   epic: ["Goals and scope", "Outcomes and success criteria", "Dependencies"],
   story: ["Users and needs", "Behavior and scope", "Acceptance criteria"],
 };
-const dissentPart = "Open dissent and unresolved points";
 const reviewNeeded = "Review needed: update the draft before marking it as an official artifact.";
-const notRelated = "Only related members can mark an artifact version as official.";
 const alreadyMarked = "This artifact version is already marked as an official artifact.";
-const unavailable = "Source unavailable; draft cannot be displayed.";
 const versionsOf = (read: ArtifactsRead) => ({ topic_version: read.topic_version, official_version: read.official_stream_version, generated_version: read.generated_version });
 const stripRead = (value: ArtifactsRead) => ({ ...value, read_at_micros: 0 });
 

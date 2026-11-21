@@ -246,15 +246,16 @@ fn follow_link(event: &MouseEvent, target: &str, context: Option<TopicContext>) 
     crate::section_scroll::focus_element_when_settled(fragment);
 }
 
-/// The record anchor a link to an expert request carries: the server names
-/// the request by its identifier in the anchor it puts on an attention item,
-/// and the page names the record by a pseudonym ([`record_anchor`]) that never
-/// carries the identifier. Any other anchor, and a tail that is not an
-/// identifier, is the anchor as it is.
+/// The record anchor a link to a record carries: the server names an expert
+/// request or a claim by its identifier in the anchor it puts on an attention
+/// item, and the page names the record by a pseudonym ([`record_anchor`])
+/// that never carries the identifier. Any other anchor, and a tail that is
+/// not an identifier, is the anchor as it is.
 pub(crate) fn record_link_anchor(anchor: &str) -> Cow<'_, str> {
     for (prefix, kind) in [
         ("sent-expert-question-", "sent-request"),
         ("incoming-expert-question-", "incoming-request"),
+        ("claim-", "claim"),
     ] {
         if let Some(tail) = anchor.strip_prefix(prefix) {
             if let Ok(id) = Uuid::parse_str(tail) {
@@ -635,7 +636,7 @@ mod tests {
     }
 
     #[test]
-    fn record_link_anchor_rewrites_only_the_two_expert_anchors() {
+    fn record_link_anchor_rewrites_the_expert_and_claim_anchors() {
         let id = Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
         assert_eq!(
             record_link_anchor(&format!("sent-expert-question-{id}")),
@@ -645,13 +646,28 @@ mod tests {
             record_link_anchor(&format!("incoming-expert-question-{id}")),
             record_anchor("incoming-request", &id)
         );
-        // The rewritten anchor carries no identifier.
-        assert!(
-            !record_link_anchor(&format!("sent-expert-question-{id}")).contains(&id.to_string())
+        assert_eq!(
+            record_link_anchor(&format!("claim-{id}")),
+            record_anchor("claim", &id)
         );
+        // The rewritten anchor carries no identifier.
+        for anchor in [
+            format!("sent-expert-question-{id}"),
+            format!("incoming-expert-question-{id}"),
+            format!("claim-{id}"),
+        ] {
+            assert!(
+                !record_link_anchor(&anchor).contains(&id.to_string()),
+                "{anchor}"
+            );
+        }
         // Every other anchor, and a tail that is not an identifier, is as it is.
         for anchor in [
             "claim-c1",
+            "claim-",
+            "claim-history-0123456789ab",
+            "claim-0123456789ab",
+            "material-c1",
             "understanding",
             "sent-expert-question-r1",
             "incoming-expert-question-r1",
