@@ -1,8 +1,8 @@
 # 에픽 12 experience-conformance — 다중 세션 로드맵·이행 기록
 
-> 작성: 2026-11-16 · 갱신: 2026-11-21 (HEAD `34e2df4`, 브랜치 `feat/epic3-inputs-and-change`)
+> 작성: 2026-11-16 · 갱신: 2026-11-21 · 14번 준비 기준 커밋 `355740f`
 > 위치: `_bmad-output/initiative-ideapot-shared-context/epic-experience-conformance/` (계획·tickets.toml)
-> 목적: 세션을 넘어 진행 상황·잔여 작업·재개 절차를 한 곳에서 확인한다. 다음 작업: 14 팀 발표·내부 사용 1회차(hitl — 사용자 일정 조율). 종료 질문 3건: 모델 라우팅 저장·컨테이너 제거·/tmp 잔여 정리.
+> 목적: 세션을 넘어 진행 상황·잔여 작업·재개 절차를 한 곳에서 확인한다. 보드 기준 21개 중 20개 완료. 14번은 준비 완료(`built`/`review`), C1 일정·참가자·발견 사항 판단 대기.
 
 ---
 
@@ -21,14 +21,14 @@ initiative-ideapot-shared-context
     │   ├── 12.20 attention-list (S-01·S-02·S-09 알림 통합, 서버 item) [완료]
     │   ├── 12.17 S-10 산출물·전달           [완료]
     │   └── 12.18 S-11 고객 중계·S-12 설정   [완료]
-    ├── Stage D — 전역 스위치·정리 (현재 단계)
+    ├── Stage D — 전역 스위치·정리 [완료]
     │   ├── 12.10 간단보기/전체작업 전환     [완료 — c6cc8bb / done 0d7b218]
     │   ├── 12.19 잔여 정리(구세대 토큰·표면 코드) [완료 — 7dbdb06 / done 0ad5cc2]
     │   └── 12.12 경험 게이트(전 표면 단언·CI compose e2e) [완료 — 5f252d3 / done 05edd71]
     ├── Stage E — 후속
-    │   ├── 13 Refactor sweep (AD-8 잔여 id, ShellFrame 재마운트, 12.18 O2 갭) [계획 없음 → 작성 필요]
-    │   └── 14 팀 발표·합성 사안 내부 사용 1회차 (SM-C1·SM-C2) [hitl — 사용자 참여 필요]
-    └── 종료 질문(사용자): 모델 라우팅 저장 여부 · pg186/rustfs 컨테이너 제거 여부 · /tmp 워크어라운드 정리 여부
+    │   ├── 13 Refactor sweep (AD-8, 접근 재확인 재판독, 늦은 거절 복구) [완료]
+    │   └── 14 팀 발표·합성 사안 내부 사용 1회차 (SM-C1·SM-C2) [준비 완료 — 실제 세션 대기]
+    └── 운영 결정 완료: 모델 라우팅 저장 · 헬퍼 컨테이너와 /tmp 도구 유지
 ```
 
 ### 티켓 상태 표 (tickets.toml 기준)
@@ -55,7 +55,7 @@ initiative-ideapot-shared-context
 | 19 | 잔여 정리 | done | `7dbdb06` | `0ad5cc2` |
 | 12 | 경험 게이트 | done | `5f252d3` | `05edd71` |
 | 13 | Refactor sweep | done | `1240963` | `34e2df4` |
-| 14 | 팀 발표·내부 사용(hitl) | 대기 | — | — |
+| 14 | 팀 발표·내부 사용(hitl) | built / review — C1 대기 | 계획 `355740f` | — |
 
 e2e 규모 추이: 189 → 195 → 199 → 203 → 207 → 211 → 215 → 219 → 223(12.16) → 226(12.20) → 230(12.17) → 236(12.18) → **241 tests / 79 files (12.10)**. 12.12 완료 후 249 tests / 81 files.
 
@@ -122,31 +122,13 @@ e2e 규모 추이: 189 → 195 → 199 → 203 → 207 → 211 → 215 → 219 �
 
 ---
 
-## 5. 잔여 스토리 (순서대로)
+## 5. 남은 단계 — 14 팀 발표·합성 사안 내부 사용 1회차
 
-### 12.19 잔여 정리 (`story-residual-cleanup-plan.md`, 계획 완료 `90d6053`)
-- 구세대 토큰 제거·서버 문장의 표면 코드 제거. `official.rs` 이전(사용자 결정 S1 (a)), `decide.rs:309` 도메인 문장 텍스트 전용 예외(S2 (a) 승인).
-- 빌드 시간 STOP **B1–B4**.
-
-### 12.12 경험 게이트 (`story-experience-gate-plan.md`, 계획 완료 `90d6053`)
-- 전 표면 경험 단언, 예산 보고, 사안 화면 a11y 게이트, CI compose e2e job. 기본안 1–14 승인, STOP S1–S5.
-- 게이트 성공 기준: 스택마다 계획 수치 통과(현재 추세 236 기준 재계산 필요 — 리프레시 때 확인).
-
-### 13 Refactor sweep (계획 미작성 → 작성 필요)
-입력(deferred-work):
-- AD-8 잔여 원시 UUID DOM id: `material-{id}`/`share-material-{id}`(12.15), 워크벤치 주장/반론/불변식 id(12.9 (h), 12.16 (i)).
-- `ShellFrame { key: "{epoch}" }` 단일 노드 — 접근 재확인으로 재마운트되지 않음(12.11 비고; 보호 상태 제거 방식 vs epoch 재마운트 = defaults 후보).
-- 12.18 O2 갭: `routes.rs`(FrameTopic resource)·`workbench.rs` 읽기 무복구 — 재승인 알림이 제거 읽기 응답보다 먼저 오면 다음 알림/다시 읽기까지 거절 유지.
-- 12.2 잔여: 비구조 중복(`ask` 11벌, `topicVersion` 6벌 등).
-- 작성 시 입력: 위 항목 + `git grep` 재조사(HEAD에서), 템플릿은 `story-view-mode-plan.md` 구조 준수.
-
-### 14 팀 발표·합성 사안 내부 사용 1회차 (hitl)
-- SM-C1·SM-C2 확인 기록. **사용자 참여 필수** — 시작 전 일정·형식 `ask`.
-
-### 에픽 종료 질문(사용자에게)
-1. 모델 라우팅 세션 오버라이드 저장 여부(task→sonnet, coder/story-creator→opus, reviewer→gpt-6.1-sol, light/scout/sonic→terra).
-2. `ideapot-32-pg186`·`ideapot-34-rustfs` 컨테이너 제거 여부.
-3. `/tmp` 워크어라운드 정리 여부(`ideapot-32-gates.sh`, `ideapot-e2e-narrow.sh`, `ideapot-31-tools`, `ideapot-34-rustfs.secret`, `Dockerfile.e2e`, `e2e-*.yml`, `/tmp/cat/`, `/tmp/tsenv`, `omp-*`, CleanHuge 미회수 항목: `g1218*`, `head_*.rs`, `n4_area_saved.rs`, `*.saved`, `topic_frame.fixed.rs`, `guard/`, `m1g/`, `r3/`~`r5guard/`, `weblist.txt`, `n_tsc.txt`, `tsc-e2e.sh`, `c1.log`·`c2.log`, `e2ebase/`, `e2e-tc/`, `p20h/`, `h18/`, `f.rs`, `f.log`).
+- **준비 T1–T6 완료.** [운영 절차](../../docs/internal-use.md), [세션 가이드](../initiative-ideapot-shared-context/epic-experience-conformance/internal-use-1/session-guide.md), [기록 양식](../initiative-ideapot-shared-context/epic-experience-conformance/internal-use-1/record-template.md), [드라이런 보고](../initiative-ideapot-shared-context/epic-experience-conformance/internal-use-1/dry-run-2026-11-21.md). PG에서 관련 e2e 8건과 화면 걷기 31단계가 통과했다. 수정 후 런북은 정적·Compose 설정 확인만 했다. 실사용과 참가자 확인은 아직 하지 않았다.
+- **C1:** 발표·세션 날짜와 시간대, 참가자 3–5명과 역할, 관찰 기록자, 열린 이의가 개요·결정 요약에도 나타나야 하는지와 `Disputes` 대체 진행 여부를 확정한다.
+- **T7–T8:** 실제 호스트 LAN 접속을 확인하고 세션 전용 비밀번호를 쓴다. 모델 사용은 스택 시작 전 별도 서면 승인이 있을 때만 가능하다. 발표 후 가상 배송 알림 사안으로 내부 사용을 한 번 진행한다.
+- **T9–T10:** 참가자별 SM-C1·SM-C2 확인과 관찰·발견 사항, 기본 보기 예산을 차단 기준으로 승격할지에 대한 사용자 결정을 기록한다. 정리 후 14번을 종료하고 에픽 종료를 사용자에게 확인한다.
+- 기존 운영 결정: 모델 라우팅 전역 저장 완료. `ideapot-32-pg186`·`ideapot-34-rustfs`와 `/tmp` 게이트·타이핑 검사 도구는 유지.
 
 ---
 
@@ -173,18 +155,13 @@ refresh wiring 회귀 금지; 거절은 lazy read 미시작도 해제(`PanelRead
 - 타이밍: 게이트 docker 빌드가 맥락을 가져간 뒤에만 Rust 편집 착수; e2e 편집은 Playwright 기동 후("E2E-FREE" 전달). 게이트 중 Rust 수정 필요 시 kill→정리→재실행.
 - Cargo: 모든 셸·커널·서브에이전트에 `CARGO_TARGET_DIR=/mnt/build/cargo-magicpot`. 체크아웃당 cargo 1개. 루트 `target/` 금지(끝에 `ls target` 확인). 전체 워크스페이스 `cargo test`·광역 `-p ideopot-server` 금지.
 - CleanHuge: 티켓마다. `cargo-clean-safe`로 물리 target 해제(PSI·D-state 확인), `/tmp/ideapot-<t>-*`·`e2e/test-results`(alpine 마운트) 삭제, `/tmp/cat/`·게이트 스크립트·`/tmp/tsenv`·컨테이너 2개 유지, `docker builder prune -af`는 **시작 시** /mnt/build 여유 200G 미만일 때만.
-- 모델: 위 종료 질문 1 참조. **리뷰는 구현 모델과 다르게**(현재: 구현 sonnet / 리뷰 sol·terra).
+- 모델: 저장한 모델 라우팅을 사용한다. **리뷰는 구현 모델과 다르게** 배정한다.
 
 ---
 
-## 7. 재개 절차 (quota 회복 후 — 2026-11-19 갱신)
+## 7. 재개 절차 — 14번 C1
 
-1. **프로브**: 소형 `task`·`coder` 에이전트 1회씩 호출로 sonnet·opus 가용 확인(429면 계속 대기; 11-19 기준 retry-after ~22h).
-2. **12.19**: `write agent://Plan1219Cleanup` 계획 리프레시(HEAD `0d7b218`, 12.10 커밋 `c6cc8bb` 기준 — work_mode·`edit_implied`·`stays_in_simple` 반영) → 새 STOP `ask` → 계획 커밋 → frontmatter in-progress + baseline → 빌더 spawn(sonnet `task`, 이름 예: `Build1219Cleanup`) → 4관점+패치 검증(sol/terra) → 게이트 → Auto Run Result → 커밋/done → CleanHuge. STOP B1–B4.
-3. **12.12**: `Plan1212ExperienceGate` 동일(12.19 커밋 기준). STOP S1–S5.
-4. **13**: opus planner로 `story-refactor-sweep-plan.md` 작성(§5 입력 목록 + 12.10 이후 변동 재조사) → 사용자 STOP 확인 → 빌드.
-5. **14**: 사용자와 일정 조율 후 진행(hitl).
-6. 종료 질문 3건 `ask`(모델 라우팅 저장 — 이번 세션 세션 전용 오버라이드 reviewer→sol·light→terra 사용 중 · 컨테이너 제거 · /tmp 정리) → 최종 보고.
-
-> 유휴 에이전트(부활: `write agent://<Name>`): 빌더 `Build1210ViewToggleB`(12.10 완료 후 유휴), `Build1218ClientRelaySettings`, `Build1217ArtifactPanel`, `Build1220AttentionList` 등; 플래너 `Plan1219Cleanup`(429로 대기 중 — 리프레시 재지시 필요), `Plan1212ExperienceGate`; 리뷰어 `R1210Intent-2`(=패치 검증 sol) 등; `CleanHuge`(sonnet, 영어 보고 — 429 시 오케스트레이터가 정리 대행한 선례 있음).
+1. [14번 계획](../initiative-ideapot-shared-context/epic-experience-conformance/story-internal-use-first-session-plan.md) C1과 [드라이런 보고](../initiative-ideapot-shared-context/epic-experience-conformance/internal-use-1/dry-run-2026-11-21.md) §9를 기준으로 일정과 실제 세션의 진행 조건을 확정한다.
+2. 운영 절차의 사전 점검을 마치고 실제 세션을 진행한다. 드라이런을 SM-C1·SM-C2 참가자 결과로 사용하지 않는다.
+3. 참가자 확인, 후속 처리 결정, 스택 정리를 기록한 뒤 14번과 에픽을 각각 마감한다.
 > 리포트 파일: `out://progress-12-11-12-16-done.md`, `out://session-status-korean.md`, `out://progress-12-20-done.md`, `out://progress-12-17-done.md`, `out://progress-12-18-done.md`, `out://progress-12-10-done.md`, `out://status-rate-limit.md`, `out://status-12-10-done-quota-wait.md`.

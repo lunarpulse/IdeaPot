@@ -1,0 +1,33 @@
+{
+  "schema_version": 4,
+  "accounts": [
+    { "handle": "iu-owner", "password_env": "IU1_OWNER_PASSWORD" },
+    { "handle": "iu-operator", "password_env": "IU1_OPERATOR_PASSWORD" }
+  ],
+  "topics": [
+    {
+      "key": "internal-use-1-delivery-notice-v1",
+      "owner": "iu-owner",
+      "title": "배송 알림 개편 1단계 범위 (합성 사안)",
+      "purpose": "가상 고객사(식자재 도매, 가상)의 배송 알림 개편 1단계에 무엇을 넣고 무엇을 미룰지 합의한다. 합성 사안이며 실제 팀 자료와 개인 정보가 없다.",
+      "members": [],
+      "related": [
+        { "handle": "iu-owner", "reason": "제품 오너 역할 — 1단계 범위와 결정 문구 책임." }
+      ],
+      "materials": [
+        { "key": "phase1-plan", "registrant": "iu-owner", "title": "1단계 계획 초안", "audience": "Topic members", "body_file": "materials/phase1-plan.md" },
+        { "key": "customer-interviews", "registrant": "iu-owner", "title": "가상 고객 인터뷰 요약", "audience": "Topic members", "body_file": "materials/customer-interviews.md" },
+        { "key": "cost-memo", "registrant": "iu-owner", "title": "내부 비용 추정 메모", "audience": "Only me", "body_file": "materials/cost-memo.md" }
+      ]
+    }
+  ],
+  "data_processing": {
+    "provider": "openai",
+    "model_id": "gpt-6-luna",
+    "purpose": "demo",
+    "store_responses": false,
+    "hosted_tools": [],
+    "approver": "iu-operator",
+    "approved_topics": ["internal-use-1-delivery-notice-v1"]
+  }
+}

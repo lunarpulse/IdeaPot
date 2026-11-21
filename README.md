@@ -227,6 +227,8 @@ docker compose --profile demo run --rm demo-seed
 
 Sign in again in each browser profile after resetting.
 
+For an internal-use session on a synthetic topic (isolated Compose project, team accounts, data processing approval), see [docs/internal-use.md](docs/internal-use.md).
+
 ---
 
 ## Observability (traces, logs, metrics)
