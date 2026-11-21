@@ -54,7 +54,7 @@ initiative-ideapot-shared-context
 | 10 | 간단보기/전체작업 전환 | done | `c6cc8bb` | `0d7b218` |
 | 19 | 잔여 정리 | done | `7dbdb06` | `0ad5cc2` |
 | 12 | 경험 게이트 | done | `5f252d3` | `05edd71` |
-| 13 | Refactor sweep | 계획 미작성 | — | — |
+| 13 | Refactor sweep | done | `1240963` | `34e2df4` |
 | 14 | 팀 발표·내부 사용(hitl) | 대기 | — | — |
 
 e2e 규모 추이: 189 → 195 → 199 → 203 → 207 → 211 → 215 → 219 → 223(12.16) → 226(12.20) → 230(12.17) → 236(12.18) → **241 tests / 79 files (12.10)**. 12.12 완료 후 249 tests / 81 files.
