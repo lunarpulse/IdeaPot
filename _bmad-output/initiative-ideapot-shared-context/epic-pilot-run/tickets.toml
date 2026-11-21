@@ -7,6 +7,6 @@ title = "실제 사안 파일럿 수행과 당사자 검토"
 description = "제품 오너와 파일럿 팀이 파일럿 배포 프로필에 실제 사안과 실제 팀 자료를 넣어 KF-1–KF-3을 수행하고, epic-pilot-readiness 엔트리 9의 평가 절차대로 SM-1–SM-3과 SM-C1–SM-C3을 당사자 검토로 확인해 기록하며 발견 사항을 티켓으로 옮긴다."
 verify = "평가 절차의 기록 양식에 참가자별 SM-1–SM-3, SM-C1–SM-C3 확인 결과가 날짜와 함께 있고 발견 사항마다 티켓이 있다."
 covers = ["R1", "R2", "R3"]
-after = ["13.10", "epic-locale-completion", "11.13", "epic-audit-and-deletion"]
+after = ["13.10", "11.13", "epic-audit-and-deletion"]
 hitl = true
 risk = "high"

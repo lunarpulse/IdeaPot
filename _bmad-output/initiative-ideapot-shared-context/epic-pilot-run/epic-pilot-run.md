@@ -12,7 +12,7 @@ risk: high
 
 ## Description
 
-파일럿 팀이 실제 사안과 실제 팀 자료로 제품을 쓰고, 당사자 검토로 spec의 success signal을 확인한다. 실자료 gate를 티켓 트리에서 강제하기 위한 닫는 epic이다. 실제 팀 자료는 epic-pilot-readiness, epic-locale-completion, epic-connector-inputs, epic-audit-and-deletion이 끝난 뒤에만 넣는다. 코드를 만들지 않는다.
+파일럿 팀이 실제 사안과 실제 팀 자료로 제품을 쓰고, 당사자 검토로 spec의 success signal을 확인한다. 실자료 gate를 티켓 트리에서 강제하기 위한 닫는 epic이다. 실제 팀 자료는 epic-pilot-readiness, epic-connector-inputs, epic-audit-and-deletion이 끝난 뒤에만 넣는다. 코드를 만들지 않는다.
 
 ## Outcome
 
@@ -46,7 +46,7 @@ Not: 제품 코드의 변경(발견 사항은 새 티켓이다), 상용화 판�
 ## Notes
 
 - Waits on epic-pilot-readiness because: 실자료 전의 결정, 파일럿 배포 프로필, 백업·복구, 승인 화면, 평가 절차가 그 epic의 산출물이다.
-- Waits on epic-locale-completion because: 파일럿 팀은 한국어 기본 화면으로 쓴다.
+- Decision: epic-locale-completion은 기다리지 않는다. 한국어 기본 전환은 이월했고(사용자 결정, 2026-11-22) 파일럿은 그 시점의 기본 로케일(영어)로 한다. 화면의 영어 서버 문장은 알려진 한계다(deferred-work 14 절 F4).
 - Waits on epic-connector-inputs because: GitHub와 Slack 자료를 실제 사안에 넣으려면 연결 확인과 공유·파생 경계가 끝나 있어야 한다.
 - Waits on epic-audit-and-deletion because: 실제 팀 자료를 넣기 전에 원문 삭제가 끝까지 확인되고 ledger 변조를 탐지할 수 있어야 한다.
 - Decision: 실제 사안 파일럿을 티켓 트리에 닫는 hitl 항목으로 둔다. `tickets.py next`가 순서를 강제한다 (사용자 결정, 2026-11-12).

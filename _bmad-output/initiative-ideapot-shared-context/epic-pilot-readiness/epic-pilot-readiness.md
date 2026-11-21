@@ -43,7 +43,7 @@ risk: high
 
 배포 프로필, 운영 절차, 보안 잔여, 승인 화면, 평가 절차다.
 
-Not: 원문 삭제 완료와 서명된 checkpoint(epic-audit-and-deletion), connector(epic-connector-inputs), 화면 구조와 경험 게이트(epic-experience-conformance), AI 동작(epic-facilitation-initiative), 서버 문장의 코드 전달과 한국어 기본 전환(epic-locale-completion), OIDC와 검색 provider의 구현(DF-3 결정이 요구하면 엔트리를 더한다), 실제 사안 파일럿의 수행(epic-pilot-run).
+Not: 원문 삭제 완료와 서명된 checkpoint(epic-audit-and-deletion), connector(epic-connector-inputs), 화면 구조와 경험 게이트(epic-experience-conformance), AI 동작(epic-facilitation-initiative), 거절·오류의 코드 전달(epic-locale-completion)과 이월한 한국어 기본 전환, OIDC와 검색 provider의 구현(DF-3 결정이 요구하면 엔트리를 더한다), 실제 사안 파일럿의 수행(epic-pilot-run).
 
 ## References
 
@@ -59,9 +59,9 @@ Not: 원문 삭제 완료와 서명된 checkpoint(epic-audit-and-deletion), conn
 
 - Waits on epic-experience-conformance because: 승인 화면은 공용 컨트롤과 경험 게이트 위에 놓이고, legacy 접근면 축소는 a11y 게이트가 제품 화면으로 옮겨진 뒤(12.12)에 하며, hosted CI는 compose e2e job을 돌리고, 평가 절차는 내부 사용 기록(12.14)을 입력으로 쓴다.
 - Waits on epic-facilitation-initiative because: 프롬프트 분리는 그 epic이 더한 초안 제안·자동 질문 호출과 가짜 모델까지 덮어야 하고(14.8 뒤), 승인 화면은 그 epic이 바꾼 S-12(14.6, 14.7) 뒤에 놓이며, 실제 모델 점검표는 진행 상태와 한도 소진을 확인하고 평가 절차는 내부 사용 2회차 기록(14.10)을 입력으로 쓴다.
-- Waits on epic-locale-completion because: 평가 절차와 실제 모델 점검(엔트리 9)은 팀이 실제로 쓸 한국어 기본 화면으로 한다.
+- Decision: 평가 절차와 실제 모델 점검(엔트리 9)은 기본 로케일(영어)로 한다. 한국어 기본 전환을 이월했으므로 epic-locale-completion을 기다리지 않는다 (사용자 결정, 2026-11-22).
 - Decision: 파일럿 배포(DF-8, DF-2, DF-3 실자료 gate)는 이 epic이 맡는다 (사용자 결정, 2026-11-12).
-- Decision: 화면 정합, AI 주도성, 한국어 기본 로케일 뒤, connector의 남은 엔트리와 원문 삭제 앞에 둔다. 실제 팀 자료는 이 epic, epic-locale-completion, epic-connector-inputs, epic-audit-and-deletion이 끝난 뒤에 넣는다 (사용자 결정, 2026-11-12).
+- Decision: 화면 정합과 AI 주도성 뒤, connector의 남은 엔트리와 원문 삭제 앞에 둔다. 실제 팀 자료는 이 epic, epic-connector-inputs, epic-audit-and-deletion이 끝난 뒤에 넣는다. 2026-11-12 결정이 epic-locale-completion과 한국어 기본 로케일을 선행으로 뒀으나 2026-11-22에 이월해 뺐다 (사용자 결정).
 - Guard: epic-connector-inputs 엔트리 5(connector 자료를 인용한 기록의 AI 맥락·외부 전달 제외) 전에는 e2e 프로필 밖 배포에서 `IDEAPOT_CONNECTORS_CONFIG`를 설정하지 않는다. 엔트리 2의 커밋된 파일럿 프로필은 connector 연결 설정을 두지 않고, epic-connector-inputs 엔트리 14가 커밋하지 않는 override로 시험 연결을 더한다.
 - Note: 이 epic이 더하는 거절과 사용자 문장(엔트리 4의 승인 화면과 전송 차단 거절, 엔트리 7의 응답)은 12.3의 경로대로 닫힌 코드로 전달하고 문장은 카탈로그(영어·한국어)에서 고른다.
 - Decision: DF-3 — OIDC와 검색 provider는 파일럿에 두지 않는다. 로컬 계정과 지금의 직접 조회로 하고 파일럿 뒤에 다시 본다. 이 epic에 구현 엔트리를 더하지 않는다 (사용자 결정, 2026-11-12, D82).
@@ -71,7 +71,7 @@ Not: 원문 삭제 완료와 서명된 checkpoint(epic-audit-and-deletion), conn
 - Decision: connector 자료는 파일럿에서 AI 맥락에 넣지 않는다. 지금의 제외를 유지하고 "일부 관점이 빠짐"으로 표시하므로 숨은 문자 거절 집합은 정하지 않는다 (사용자 결정, 2026-11-12, D82).
 - Decision: 엔트리 1의 결정 묶음 — HTTPS는 사설망 유지와 내부 CA 인증서, 운영 envelope은 단일 호스트 최소 운영, DF-8은 호스트의 k3d에 설치할 RustFS를 파일럿 배포 때(엔트리 2, 11) 기록, DF-3 승인 주체는 운영자(사용자)이고 최소 기준은 학습 미사용·응답 저장 끔과 호스팅 도구 미사용·abuse 로그 최대 30일 수용·하위 처리자 목록 확인과 기록, 새 승인은 이전 범위를 대체, OQ-1은 운영자를 CLI로 지정, OQ-3은 실제 사안 1건의 참가자 확인표와 진행자 관찰, OQ-4 값은 내부 사용 2회차(14.10)의 소진 기록을 보고 정하고 그때까지 10, OQ-5는 파일럿 자료 표본을 재서 엔트리 11에서 정함, OQ-7은 요청 삭제, UX-1·UX-2는 해당 스토리의 수용 기준. 세부는 open-decisions.md와 decisions.md D81–D82 (사용자 결정, 2026-11-12).
 - Assumption: tracer는 엔트리 2다. 파일럿 프로필 하나를 HTTPS로 띄워 로그인과 사안 열기까지 확인한다. 엔트리 1은 결정(hitl)이라 앞에 둔다. 운영 envelope(설정 주입, 배포·롤백, migration 순서, 관측·alert)은 엔트리 11로 나눴다.
-- Assumption: 제안서 초안 13.6의 retro action 5(오류 계약의 타입 변환)는 epic-locale-completion으로 옮겼다. 서버 문장의 코드 전달이 그 계약이다. 남은 두 수정은 코드와 검사가 달라 엔트리 6(advisory-lock)과 12(통지 스냅샷)로 나눴다.
+- Assumption: 제안서 초안 13.6의 retro action 5(오류 계약의 타입 변환)는 epic-locale-completion으로 옮겼다. 2026-11-22에 그 epic은 이 계약(거절·오류의 코드 전달)만 맡도록 줄였다. 남은 두 수정은 코드와 검사가 달라 엔트리 6(advisory-lock)과 12(통지 스냅샷)로 나눴다.
 - Assumption: OQ-5(실제 입력 예산), 승인 변경의 대체·추가 의미, 복구 기준, 숨은 문자 거절 집합, span 속성 processor, hosted CI remote를 엔트리 1의 결정 묶음에 더했다. 제안서 초안 13.1의 목록에는 없었다.
 - Assumption: 엔트리 2, 11, 3, 8, 9는 hitl이다. 인증서와 호스트 이름 준비, 배포·롤백 수행, 복구 연습과 secret 회전, remote에 올리기, 실제 모델로 점검표 수행은 사람이 한다.
 - Assumption: 닫는 통합 e2e suite를 따로 두지 않는다. 각 엔트리의 검사와 hosted CI 실행(엔트리 8)이 그 역할을 한다.
