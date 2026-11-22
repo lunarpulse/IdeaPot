@@ -96,10 +96,18 @@ pub(crate) fn premises_changed(
         .map(|p| p.claim_id)
         .eq(after.iter().map(|p| p.claim_id))
 }
+/// The related members who have not stated on the current decision wording at
+/// the current topic version, in the read's order: the same criterion as the
+/// tally's "not stated" and the member table (a statement at an earlier topic
+/// version is not one now).
 pub(crate) fn pending_statements(data: &TopicAgreementWire) -> Vec<&str> {
     data.related_members
         .iter()
-        .filter(|m| m.statement.is_none())
+        .filter(|m| {
+            m.statement
+                .as_ref()
+                .is_none_or(|statement| statement.topic_version != data.topic_version)
+        })
         .map(|m| m.handle.as_str())
         .collect()
 }
@@ -797,15 +805,20 @@ mod tests {
         assert!(premises_changed(&[], &[a]));
     }
     #[test]
-    fn pending_is_current_related_order_and_any_position_or_topic_counts() {
+    fn pending_counts_only_statements_at_the_current_topic_version() {
         let mut data = data();
-        data.related_members[1].statement = Some(DecisionStatementWire {
+        let statement = |topic_version| DecisionStatementWire {
             position: "Dissent".into(),
             wording_version: 2,
-            topic_version: 6,
+            topic_version,
             reason: None,
             recorded_at_micros: 0,
-        });
+        };
+        // A statement at an earlier topic version (v6 < v7) is still pending.
+        data.related_members[1].statement = Some(statement(6));
+        assert_eq!(pending_statements(&data), ["owner", "observer", "third"]);
+        // Counter-case: the same member at the current topic version has stated.
+        data.related_members[1].statement = Some(statement(7));
         assert_eq!(pending_statements(&data), ["owner", "third"]);
         data.related_members.remove(0);
         assert_eq!(pending_statements(&data), ["third"]);
@@ -971,6 +984,22 @@ mod tests {
                 reason: None,
                 recorded_at_micros: 0,
             });
+        }
+        // Every member stated, but at an earlier topic version (v6 < v7):
+        // the review is not done and all of them are pending, as the tally says.
+        let html = render(value.clone());
+        assert!(html.contains("wording-change-none"));
+        assert!(html.contains("Review needed: decision wording v2 replaces v1."));
+        assert!(!html.contains("Every related member has stated"));
+        let pending = &html[html.find("id=\"wording-review-pending\"").unwrap()..];
+        let pending = &pending[..pending.find("</ul>").unwrap()];
+        assert_eq!(pending.matches("<li").count(), 3, "{pending}");
+        for handle in ["owner", "observer", "third"] {
+            assert!(pending.contains(&format!(">{handle}</li>")), "{pending}");
+        }
+        // The same statements at the current topic version complete the review.
+        for member in &mut value.related_members {
+            member.statement.as_mut().unwrap().topic_version = 7;
         }
         let html = render(value);
         assert!(html.contains("wording-change-none"));

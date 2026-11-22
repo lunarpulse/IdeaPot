@@ -230,7 +230,6 @@ impl TopicListPort for Topics {
                 TopicListItem {
                     topic_id,
                     title,
-                    version: snapshot.facts.version,
                     cursor: String::new(),
                 },
                 snapshot,

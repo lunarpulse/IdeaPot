@@ -489,7 +489,6 @@ impl TopicListPort for Topics {
                 TopicListItem {
                     topic_id: self.topic,
                     title: "Pilot".into(),
-                    version: snapshot.facts.version,
                     cursor: String::new(),
                 },
                 snapshot,

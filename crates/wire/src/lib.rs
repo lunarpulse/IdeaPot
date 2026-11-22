@@ -217,6 +217,7 @@ pub struct TopicOpenResultWire {
 pub struct TopicListItemWire {
     pub topic_id: Uuid,
     pub title: String,
+    /// The topic version, as the context header shows it.
     pub version: u64,
     pub cursor: String,
 }

@@ -182,7 +182,6 @@ impl TopicListPort for Topics {
                     TopicListItem {
                         topic_id,
                         title,
-                        version: snapshot.facts.version,
                         cursor: String::new(),
                     },
                     snapshot,
@@ -1897,7 +1896,7 @@ async fn a_decision_statement_that_no_longer_counts_is_the_stating_members_item(
 // ── Category 3: dissent and conditional premises ─────────────────────────────
 
 #[tokio::test]
-async fn a_dispute_is_shown_to_every_member_while_it_is_recorded() {
+async fn a_dispute_is_shown_to_every_member_but_its_recorder_while_it_is_recorded() {
     let w = World::new(4).await;
     let disputing = w
         .claim(
@@ -1919,15 +1918,47 @@ async fn a_dispute_is_shown_to_every_member_while_it_is_recorded() {
     w.relate_claims(OWNER, disputing, disputed, "Disputes")
         .await;
     let dispute = d2("owner", disputing, disputed, micros(BASE_MS + 10_000));
-    let first = w.shows(&MEMBERS, &dispute).await;
+    let first = w.shows(&[R, B], &dispute).await;
     assert!(
         first.iter().all(|key| *key == first[0]),
         "one fact, one key"
     );
+    // The member who recorded the relation is not told of it.
+    w.none_of(&[OWNER], "D2").await;
 
     // Nothing ends a dispute: it stays through later changes.
     w.propose_invariant().await;
-    assert_eq!(w.shows(&MEMBERS, &dispute).await, first);
+    assert_eq!(w.shows(&[R, B], &dispute).await, first);
+    w.none_of(&[OWNER], "D2").await;
+}
+
+#[tokio::test]
+async fn a_relation_recorded_by_another_member_still_reaches_the_claims_author() {
+    let w = World::new(4).await;
+    let disputing = w
+        .claim(
+            OWNER,
+            "Uncertainty",
+            "SECRET-DISPUTING-BODY",
+            None,
+            Vec::new(),
+        )
+        .await;
+    let disputed = w
+        .claim(
+            OWNER,
+            "Uncertainty",
+            "SECRET-DISPUTED-BODY",
+            None,
+            Vec::new(),
+        )
+        .await;
+
+    w.at(BASE_MS + 10_000);
+    w.relate_claims(R, disputing, disputed, "Disputes").await;
+    let dispute = d2("owner", disputing, disputed, micros(BASE_MS + 10_000));
+    w.shows(&[OWNER, B], &dispute).await;
+    w.none_of(&[R], "D2").await;
 }
 
 #[tokio::test]
@@ -2881,18 +2912,11 @@ async fn items_carry_no_bodies_or_ids_beyond_their_own_screen_anchors() {
     let (w, rich) = rich_world().await;
     let expected: [(u128, &[&str]); 3] = [
         (R, &["C1", "C2", "C3", "C4", "D1", "D2", "D4", "E1"]),
+        // The owner recorded the rich world's dispute: every member but the
+        // owner has its item (D2).
         (
             OWNER,
-            &[
-                "C1",
-                "D1",
-                "D2",
-                "D3",
-                "D4",
-                "D5",
-                "E2 answer",
-                "E2 decline",
-            ],
+            &["C1", "D1", "D3", "D4", "D5", "E2 answer", "E2 decline"],
         ),
         (B, &["D1", "D2", "D3", "D4", "D5"]),
     ];
@@ -3045,7 +3069,19 @@ async fn settings_read_marks_and_list_reads_leave_understanding_and_agreement_un
 #[tokio::test]
 async fn officializing_adds_no_item_and_changes_no_members_list() {
     let w = World::new(4).await;
-    w.dispute_in(w.topic).await;
+    let (_, disputed) = w.dispute_in(w.topic).await;
+    // The owner recorded that dispute and is not told of it; one that R
+    // records reaches the owner, so every member has an item.
+    let r_disputing = w
+        .claim(
+            R,
+            "Uncertainty",
+            "SECRET-R-DISPUTING-BODY",
+            None,
+            Vec::new(),
+        )
+        .await;
+    w.relate_claims(R, r_disputing, disputed, "Disputes").await;
     let question = w.key_question(OWNER).await;
     w.propose_decision(CONDITION).await;
     for member in [OWNER, R] {
@@ -3060,7 +3096,7 @@ async fn officializing_adds_no_item_and_changes_no_members_list() {
     }
     assert!(
         before.iter().all(|list| !list.items.is_empty()),
-        "the dispute is listed for every member"
+        "a dispute is listed for every member"
     );
     let receipt = officialize_decision(
         &TopicCommandPorts {
@@ -3205,7 +3241,19 @@ async fn claim_review_items_agree_with_the_s02_claim_review_need_for_own_claims_
 #[tokio::test]
 async fn executions_and_their_judgments_add_no_item_and_change_no_members_list() {
     let w = World::new(4).await;
-    w.dispute_in(w.topic).await;
+    let (_, disputed) = w.dispute_in(w.topic).await;
+    // The owner recorded that dispute and is not told of it; one that R
+    // records reaches the owner, so every member has an item.
+    let r_disputing = w
+        .claim(
+            R,
+            "Uncertainty",
+            "SECRET-R-DISPUTING-BODY",
+            None,
+            Vec::new(),
+        )
+        .await;
+    w.relate_claims(R, r_disputing, disputed, "Disputes").await;
     let question = w.key_question(OWNER).await;
     w.propose_decision(CONDITION).await;
     for member in [OWNER, R] {
@@ -3237,7 +3285,7 @@ async fn executions_and_their_judgments_add_no_item_and_change_no_members_list()
     }
     assert!(
         before.iter().all(|list| !list.items.is_empty()),
-        "the dispute is listed for every member"
+        "a dispute is listed for every member"
     );
     let events = w.store.event_count();
 

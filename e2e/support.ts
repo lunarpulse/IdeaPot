@@ -109,6 +109,9 @@ const artifactsScreen = (page: Page, screen: "artifacts" | "handoff") => page.lo
 export const workbenchRoot = (page: Page) => areaRoot(page, "evidence");
 /** The context-summary of the current area (overview, evidence and claims, understanding, decision). */
 export const contextSummary = (page: Page) => page.locator('section[data-component="context-summary"]');
+/** One section of the context-summary by its heading (the server's words): its items, and under the disagreements section the open objections. */
+export const summarySection = (page: Page, heading: string) =>
+  contextSummary(page).locator("div.context-summary__section").filter({ has: page.getByRole("heading", { name: heading, exact: true }) });
 /** The overview's next step: the first attention item, or the sentence that nothing is needed. */
 export const nextStep = (page: Page) => page.locator('section[data-component="next-step"]');
 /** The overview's state of each area, with the links that open them. */
@@ -180,6 +183,9 @@ export async function versionShown(surface: Locator): Promise<void> {
 export async function homeReady(page: Page): Promise<void> {
   await expect(page.locator('main[data-hydrated="true"]')).toBeVisible();
 }
+/** The home's card of the topic titled `title` in the signed-in person's topic list. */
+export const homeTopicCard = (page: Page, title: string) =>
+  page.getByRole("main").locator("li[data-topic-id]").filter({ has: page.getByRole("link", { name: title, exact: true }) });
 
 // The application shell around every screen.
 /** The signed-in shell's workspace navigation. */

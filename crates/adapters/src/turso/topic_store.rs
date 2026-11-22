@@ -814,7 +814,6 @@ impl TopicListPort for TursoTopicStore {
                     TopicListItem {
                         topic_id,
                         title,
-                        version: title_version,
                         cursor: self.cursor_token(item_position)?,
                     },
                     access,

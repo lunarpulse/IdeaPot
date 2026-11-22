@@ -232,12 +232,15 @@ test("a changed conditional premise reaches every member until the conclusion is
     await topicAttention(owner, fixture.topic, list => list.items.some(item => item.item_key === answerItem.item_key && item.read));
     await expect(itemByKey(owner, answerItem.item_key).locator("p").last()).toHaveText("Read");
 
-    // A dispute keeps the topic on R's S-01 until R loses access.
+    // A dispute keeps the topic on R's S-01 until R loses access. The consultant records it: every member but the recorder is told.
     const disputing = record(fixture, `A May start is unrealistic ${fixture.unique}`, "Uncertainty", null);
-    workbench(fixture.directory, fixture.topic, handles[0], { RelateClaim: { claim_id: disputing, related_claim_id: conclusion, kind: "Disputes" } });
+    workbench(fixture.directory, fixture.topic, handles[2], { RelateClaim: { claim_id: disputing, related_claim_id: conclusion, kind: "Disputes" } });
     await homeAttention(observer, list => list.items.some(item => item.topic_id === fixture.topic && item.reason === reasons.dispute));
     await expect(itemsOfTopic(observer, fixture.title).filter({ has: observer.getByText(`Reason: ${reasons.dispute}`, { exact: true }) })).toHaveCount(1);
     await expect(topicItems(owner).filter({ has: owner.getByText(`Reason: ${reasons.dispute}`, { exact: true }) })).toHaveCount(1);
+    const recorder = await topicAttention(consultant, fixture.topic);
+    expect(recorder.list.items.map(item => item.reason)).not.toContain(reasons.dispute);
+    await expect(topicItems(consultant).filter({ has: consultant.getByText(`Reason: ${reasons.dispute}`, { exact: true }) })).toHaveCount(0);
 
     fixture.removeObserver();
     await expect(itemByKey(owner, answerItem.item_key)).toHaveCount(0);

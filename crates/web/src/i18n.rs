@@ -3755,6 +3755,11 @@ pub(crate) enum Msg {
     },
     UtcSuffix,
     // </12.19>
+    // <12.23>
+    SummaryObjectionsInaccessible {
+        count: u32,
+    },
+    // </12.23>
 }
 
 impl Msg {
@@ -7071,6 +7076,9 @@ impl Msg {
         Msg::OfficialNoChangeClosed { r: 0 },
         Msg::UtcSuffix,
         // </12.19>
+        // <12.23>
+        Msg::SummaryObjectionsInaccessible { count: 0 },
+        // </12.23>
     ];
 }
 
@@ -9263,6 +9271,9 @@ fn example_index(msg: &Msg) -> usize {
         Msg::OfficialNoChangeClosed { .. } => 2100,
         Msg::UtcSuffix => 2101,
         // </12.19>
+        // <12.23>
+        Msg::SummaryObjectionsInaccessible { .. } => 2102,
+        // </12.23>
     }
 }
 
@@ -9371,8 +9382,8 @@ mod tests {
     fn arguments_are_inserted_verbatim() {
         let en = Text::new(UiLocale::En);
         let ko = Text::new(UiLocale::Ko);
-        assert_eq!(en.get(Msg::TopicVersion(7)), "Version 7");
-        assert!(ko.get(Msg::TopicVersion(7)).contains('7'));
+        assert_eq!(en.get(Msg::TopicVersion(7)), "Topic v7");
+        assert_eq!(ko.get(Msg::TopicVersion(7)), "맥락 v7");
         assert_eq!(
             en.get(Msg::OpenTopicRejected("title is empty".into())),
             "The topic was not opened: title is empty"
@@ -9446,7 +9457,7 @@ mod tests {
             assert_eq!(en.get(msg.clone()), *literal, "{msg:?}");
         }
         // Sentences with arguments, as the old `format!`s composed them.
-        assert_eq!(en.get(Msg::TopicVersion(12)), "Version 12");
+        assert_eq!(en.get(Msg::TopicVersion(12)), "Topic v12");
         assert_eq!(
             en.get(Msg::AttentionSettings {
                 expert_requests: "Immediately".into(),

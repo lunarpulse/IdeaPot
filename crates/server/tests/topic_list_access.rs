@@ -70,7 +70,6 @@ impl TopicListPort for EveryTopic {
                 TopicListItem {
                     topic_id: *topic_id,
                     title: (*title).to_owned(),
-                    version: snapshot.facts.version,
                     cursor: String::new(),
                 },
                 snapshot,
@@ -80,16 +79,25 @@ impl TopicListPort for EveryTopic {
     }
 }
 
-async fn titles(who: Uuid) -> Vec<String> {
+async fn listed(who: Uuid) -> Vec<(String, u64)> {
     match with_request_principal(Some(actor(who)), list_topics_reflected(None))
         .await
         .expect("the list read succeeds for a signed-in person")
     {
-        ReflectedReadWire::Ready { value, .. } => {
-            value.into_iter().map(|topic| topic.title).collect()
-        }
+        ReflectedReadWire::Ready { value, .. } => value
+            .into_iter()
+            .map(|topic| (topic.title, topic.version))
+            .collect(),
         ReflectedReadWire::Pending => panic!("a read without a minimum is ready"),
     }
+}
+
+async fn titles(who: Uuid) -> Vec<String> {
+    listed(who)
+        .await
+        .into_iter()
+        .map(|(title, _)| title)
+        .collect()
 }
 
 #[tokio::test]
@@ -194,4 +202,18 @@ async fn the_topic_list_names_only_topics_the_viewer_can_open() {
     .expect("remove");
     assert!(titles(member).await.is_empty());
     assert_eq!(titles(owner).await, vec!["Shared topic"]);
+
+    // Each topic is listed at its topic version, the one the access decision
+    // read and the context header shows (the title never changed: a title
+    // version would still be 1).
+    let snapshot = store
+        .topic_access_snapshot(shared)
+        .await
+        .expect("the access read succeeds")
+        .expect("the topic exists");
+    assert!(snapshot.facts.version > 1, "{}", snapshot.facts.version);
+    assert_eq!(
+        listed(owner).await,
+        vec![("Shared topic".to_owned(), snapshot.facts.version)]
+    );
 }

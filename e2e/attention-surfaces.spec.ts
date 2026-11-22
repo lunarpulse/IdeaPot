@@ -53,7 +53,7 @@ type SurfacesFixture = {
   revised: AttentionListRead;
   /** The observer's impact area was neither reloaded nor left since the revision. */
   stayed: () => Promise<void>;
-  /** The owner records a claim disputing the observer's cited claim (a new item for every member, announced at once); returns its id. */
+  /** The owner records a claim disputing the observer's cited claim (a new item for every member but the owner, announced at once); returns its id. */
   ownerDispute: () => string;
   close: () => Promise<void>;
 };
@@ -68,8 +68,9 @@ function itemOf(list: AttentionListRead, matches: (reason: string) => boolean): 
 /**
  * Takes a topic to official version 1 (`officialTopic`: owner and observer related and aligned, the consultant a member who is not; every page
  * ends on the impact area, whose first visit started the frame's attention read), then records a public material, the observer's verified claim
- * citing it and the observer's second claim that disputes it (an item every member gets, linked only to the two claims: it does not reach the
- * impact area), and the owner revises the material: one change row at Topic v`t`, which opens reconsideration 1. Every page records its
+ * citing it and the observer's second claim, which the owner relates as disputing it (an item every member but the relation's recorder gets,
+ * linked only to the two claims: it does not reach the impact area), and the owner revises the material: one change row at Topic v`t`, which
+ * opens reconsideration 1. Every page records its
  * attention announcements.
  */
 async function surfacesFixture(browser: Browser, label: string): Promise<SurfacesFixture> {
@@ -94,7 +95,7 @@ async function surfacesFixture(browser: Browser, label: string): Promise<Surface
     const disputing = as(OBSERVER, { RecordClaim: { body: `Only one team joins the pilot ${tag}`, form: "Claim", state: "Uncertainty", evidence: [], condition: null, scope: null, review_result: null } });
     // The observer's frame reads the dispute live on the impact area: it is known before the change.
     const disputed = attentionRead<AttentionListRead>(observer, topic, list => list.items.some(item => item.reason === disputeReason), cliLive.timeout);
-    as(OBSERVER, { RelateClaim: { claim_id: disputing, related_claim_id: cited, kind: "Disputes" } });
+    as(OWNER, { RelateClaim: { claim_id: disputing, related_claim_id: cited, kind: "Disputes" } });
     const disputedList = (await disputed).list;
     const dispute = itemOf(disputedList, reason => reason === disputeReason);
     expect(dispute.links).toEqual([{ label: "Open the disputing claim", anchor: `claim-${disputing}` }, { label: "Open the disputed claim", anchor: `claim-${cited}` }]);
@@ -103,10 +104,13 @@ async function surfacesFixture(browser: Browser, label: string): Promise<Surface
     const changed = impactRead<ImpactReviewRead>(observer, value => value.changes.length === 1, cliLive.timeout);
     const revisedRead = attentionRead<AttentionListRead>(observer, topic, list => [reconsiderationReason, reviewReason].every(reason => list.items.some(item => item.reason === reason))
       && list.items.some(item => item.reason.startsWith(understandingReason)), cliLive.timeout);
+    // The owner's read after the revision (it brings the owner the reconsideration) holds no item for the dispute the owner recorded.
+    const ownerRevisedRead = attentionRead<AttentionListRead>(pages[0], topic, list => list.items.some(item => item.reason === reconsiderationReason), cliLive.timeout);
     as(OWNER, { ReviseMaterial: { material_id: material, version: 1, filename: "pilot-log.md", body: `# ${materialTitle} v2`, reason: `Second team dropped ${tag}` } });
     const impact = (await changed).value;
     const t = impact.changes[0].topic_version;
     const revised = (await revisedRead).list;
+    expect((await ownerRevisedRead).list.items.map(item => item.reason)).not.toContain(disputeReason);
     const understanding = itemOf(revised, reason => reason.startsWith(understandingReason));
     const reconsideration = itemOf(revised, reason => reason === reconsiderationReason);
     expect(understanding).toMatchObject({

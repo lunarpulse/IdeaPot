@@ -610,6 +610,16 @@ pub(crate) fn SourceRecord(
         PanelRow::new(Msg::PermissionWho, who_can_open(&material.audience, online)),
         PanelRow::new(Msg::PermissionEffect, effect_of(material.excluded, online)),
     ];
+    // The card names the version it shows: when and by whom that version was
+    // recorded (the registration's only while the read lists no versions).
+    let (meta_by, meta_at) = material
+        .versions
+        .iter()
+        .find(|record| record.version == material.version)
+        .map_or(
+            (material.contributor.clone(), material.registered_at_micros),
+            |current| (current.recorded_by.clone(), current.recorded_at_micros),
+        );
     let note = material.can_share.then_some(Msg::PermissionShareNote);
     {
         let machine_extracted = crate::machine_text::EXTRACTED;
@@ -622,7 +632,7 @@ pub(crate) fn SourceRecord(
                 "aria-labelledby": "{anchor}-title",
                 h3 { id: "{anchor}-title", class: "type-heading", "{material.title}" }
                 p { class: "source-record__row",
-                    {t.get(Msg::MaterialMeta { contributor: material.contributor.clone(), version: material.version, at: utc(material.registered_at_micros, &t), audience: t.get(audience_msg(&material.audience)).into_owned() }).into_owned()}
+                    {t.get(Msg::MaterialMeta { contributor: meta_by, version: material.version, at: utc(meta_at, &t), audience: t.get(audience_msg(&material.audience)).into_owned() }).into_owned()}
                 }
                 p { class: "source-record__row",
                     {t.get(Msg::ChannelLine { channel: t.get(channel_msg(&material.channel)).into_owned() }).into_owned()}
@@ -1423,6 +1433,61 @@ pub(crate) mod tests {
             has_original: false,
             online_issue: issue.map(Into::into),
         }
+    }
+
+    /// The first row of a record: who, which version, when, for whom.
+    fn meta_line(record: &str) -> String {
+        let start = record
+            .find("class=\"source-record__row\"")
+            .expect("a meta line");
+        let rest = &record[start..];
+        rest[..rest.find("</p>").expect("end")].to_owned()
+    }
+
+    #[test]
+    fn the_card_names_the_time_and_recorder_of_the_version_it_shows() {
+        let (t1, t2) = (1_700_000_000_000_000, 1_710_000_000_000_000);
+        let mut material = fixtures::material(3, "Revised doc", 2);
+        material.contributor = "mina".into();
+        material.registered_at_micros = t1;
+        material.versions = vec![
+            MaterialVersionWire {
+                recorded_at_micros: t1,
+                ..version(1, None)
+            },
+            // A recorder other than the registrant, so the line shows whose
+            // version it is rather than whose registration.
+            MaterialVersionWire {
+                recorded_by: "jun".into(),
+                recorded_at_micros: t2,
+                ..version(2, None)
+            },
+        ];
+        let en = Text::new(UiLocale::En);
+        let line = meta_line(&record(&render(vec![material.clone()]), 3));
+        assert!(
+            line.contains(&format!("jun · Version 2 · {} · ", utc(t2, &en))),
+            "{line}"
+        );
+        assert!(!line.contains("mina"), "{line}");
+        assert!(!line.contains(&crate::workbench::utc_value(t1)), "{line}");
+        let mut data = fixtures::topic_data(vec![]);
+        data.materials = vec![material.clone()];
+        let ko = Text::new(UiLocale::Ko);
+        let line = meta_line(&record(&render_in(data, UiLocale::Ko, true), 3));
+        assert!(
+            line.contains(&format!("jun · 버전 2 · {} · ", utc(t2, &ko))),
+            "{line}"
+        );
+        assert!(!line.contains("mina"), "{line}");
+        assert!(!line.contains(&crate::workbench::utc_value(t1)), "{line}");
+        // Counter-case: a read that lists no versions keeps the registration.
+        material.versions.clear();
+        let line = meta_line(&record(&render(vec![material]), 3));
+        assert!(
+            line.contains(&format!("mina · Version 2 · {} · ", utc(t1, &en))),
+            "{line}"
+        );
     }
 
     fn online_record(

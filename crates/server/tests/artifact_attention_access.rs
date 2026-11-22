@@ -195,7 +195,6 @@ impl TopicListPort for Topics {
                 TopicListItem {
                     topic_id,
                     title: self.0.get(&title).await?.unwrap_or_default(),
-                    version: snapshot.facts.version,
                     cursor: String::new(),
                 },
                 snapshot,

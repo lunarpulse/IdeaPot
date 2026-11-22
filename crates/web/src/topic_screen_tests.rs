@@ -345,6 +345,296 @@ fn the_overview_summary_adds_the_related_members_and_their_links_only_there() {
     assert!(!html.contains("Related members") && !html.contains("participation-scope-link"));
 }
 
+// ── Open objections in the summary ─────────────────────────────────────────
+
+fn objection(
+    id: u128,
+    status: &str,
+    raised_by: &str,
+    inaccessible: u32,
+) -> ideapot_wire::workbench::ObjectionWire {
+    ideapot_wire::workbench::ObjectionWire {
+        objection_id: Uuid::from_u128(id),
+        version: 1,
+        status: status.into(),
+        raised_by: raised_by.into(),
+        raised_at_micros: 0,
+        cited_evidence: None,
+        inaccessible_evidence_count: inaccessible,
+        reason: format!("Objection reason {id}"),
+        positions: vec![],
+        resolutions: vec![],
+        correction: None,
+    }
+}
+
+/// The disagreements section of a rendered summary, up to the next actions.
+fn disagreements(html: &str) -> &str {
+    let start = at(html, ">Disagreements and limits</h3>");
+    let end = at(html, ">Next actions</h3>");
+    &html[start..end]
+}
+
+/// The open objections find their section by its heading, so the web's
+/// heading is the one the application's summary really emits.
+#[tokio::test(flavor = "current_thread")]
+async fn the_disagreements_heading_is_the_one_the_server_summary_emits() {
+    use ideapot_application::testkit::commit_memory::MemoryCommitPort;
+    use ideapot_application::testkit::determinism_fakes::{FakeClock, FakeId};
+    use ideapot_application::{
+        handle_open_topic, Actor, ActorKind, IdPort, OpenTopicRequest, Principal,
+        TopicWorkbenchService,
+    };
+    use std::sync::Arc;
+
+    let store = Arc::new(MemoryCommitPort::default());
+    let ids = FakeId::new(1, 1000);
+    let clock = Arc::new(FakeClock::new(1_700_000_000_000));
+    let owner = Uuid::from_u128(1);
+    store.set_handle(owner, "owner");
+    let principal = Principal {
+        actor: Actor {
+            kind: ActorKind::Human,
+            id: owner.to_string(),
+        },
+    };
+    let topic = handle_open_topic(
+        store.as_ref(),
+        &ids,
+        clock.as_ref(),
+        &principal,
+        OpenTopicRequest {
+            command_id: ids.next_uuid(),
+            title: "Topic A".into(),
+            purpose: "Initial purpose".into(),
+        },
+    )
+    .await
+    .unwrap()
+    .topic_id;
+    let view = TopicWorkbenchService::new(store.clone(), store.clone(), store.clone(), clock)
+        .read(owner, topic)
+        .await
+        .unwrap();
+    let headings: Vec<&str> = view
+        .summary
+        .iter()
+        .map(|section| section.heading.as_str())
+        .collect();
+    assert_eq!(
+        headings
+            .iter()
+            .filter(|heading| **heading == crate::machine_text::SUMMARY_DISAGREEMENTS)
+            .count(),
+        1,
+        "{headings:?}"
+    );
+}
+
+#[test]
+fn open_objections_join_the_disagreements_section_with_their_claim_link() {
+    let mut data = e2_wire();
+    data.claims[0].objections = vec![objection(40, "Reviewing", "tracer_observer", 0)];
+    data.claims[3].objections = vec![objection(41, "Unresolved", "reviewer", 0)];
+    let id = topic();
+    for area in [Area::Overview, Area::Decision] {
+        let html = render_summary(data.clone(), area, false, UiLocale::En);
+        let section = disagreements(&html);
+        let reviewing = ">Objection by tracer_observer to “Claim 1” — under review</p>";
+        let unresolved = ">Objection by reviewer to “Claim 4” — unresolved</p>";
+        // After the server's items, in the server's claim order.
+        let last_server_item = at(
+            section,
+            ">1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal</p>",
+        );
+        assert!(last_server_item < at(section, reviewing), "{section}");
+        assert!(
+            at(section, reviewing) < at(section, unresolved),
+            "{section}"
+        );
+        // Each line links to its claim's record by the pseudonym.
+        let claim_href = |claim: u128| {
+            let anchor = record_anchor("claim", &Uuid::from_u128(claim));
+            if area == Area::Decision {
+                format!("href=\"#{anchor}\"")
+            } else {
+                format!("href=\"/topics/{id}/evidence#{anchor}\"")
+            }
+        };
+        for (line, claim, title) in [(reviewing, 1, "Claim 1"), (unresolved, 4, "Claim 4")] {
+            let after = &section[at(section, line) + line.len()..];
+            let link = &after[..at(after, "</a>")];
+            assert!(link.contains(&claim_href(claim)), "{link}");
+            assert!(link.ends_with(&format!(">View claim: {title}")), "{link}");
+        }
+        // The reason stays on the claim's record, and no record id is on the page.
+        assert!(!html.contains("Objection reason"), "{html}");
+        for record in [1u128, 4, 40, 41] {
+            assert!(
+                !html.contains(&Uuid::from_u128(record).to_string()),
+                "{record}: {html}"
+            );
+        }
+        assert!(!section.contains("None yet"), "{section}");
+    }
+    // The same lines in Korean are catalog text (the server's headings stay).
+    let html = render_summary(data, Area::Overview, false, UiLocale::Ko);
+    let section = disagreements(&html);
+    assert!(
+        section.contains(">tracer_observer의 이의: “Claim 1” — 검토 중</p>"),
+        "{section}"
+    );
+    assert!(
+        section.contains(">reviewer의 이의: “Claim 4” — 미해결</p>"),
+        "{section}"
+    );
+}
+
+#[test]
+fn an_objection_citing_evidence_the_viewer_cannot_access_is_only_counted() {
+    let mut data = e2_wire();
+    data.claims.push(claim(
+        5,
+        "Uncertainty",
+        "Hidden claim body that cites the private file",
+    ));
+    data.claims[4].objections = vec![objection(50, "Reviewing", "tracer_owner", 1)];
+    for area in [Area::Overview, Area::Decision] {
+        let html = render_summary(data.clone(), area, false, UiLocale::En);
+        let section = disagreements(&html);
+        assert_eq!(
+            section
+                .matches(">1 open objection(s) cite evidence you cannot access.</p>")
+                .count(),
+            1,
+            "{section}"
+        );
+        // Neither who raised it, nor the claim, nor the reason, nor a link.
+        for hidden in [
+            "tracer_owner",
+            "Hidden claim body",
+            "Objection reason",
+            "Objection by",
+        ] {
+            assert!(!html.contains(hidden), "{hidden}: {html}");
+        }
+        assert!(
+            !html.contains(&record_anchor("claim", &Uuid::from_u128(5))),
+            "{html}"
+        );
+    }
+    // Two of them are counted together.
+    data.claims[4]
+        .objections
+        .push(objection(51, "Unresolved", "tracer_owner", 1));
+    let html = render_summary(data.clone(), Area::Overview, false, UiLocale::En);
+    assert!(
+        disagreements(&html).contains(">2 open objection(s) cite evidence you cannot access.</p>"),
+        "{html}"
+    );
+    assert!(!html.contains(">1 open objection(s)"), "{html}");
+    let html = render_summary(data.clone(), Area::Overview, false, UiLocale::Ko);
+    assert!(
+        disagreements(&html)
+            .contains(">접근할 수 없는 근거를 인용한 열린 이의가 2개 있습니다.</p>"),
+        "{html}"
+    );
+    // Positive control: the raiser, who can access the evidence, sees the
+    // ordinary lines and no count.
+    for objection in &mut data.claims[4].objections {
+        objection.inaccessible_evidence_count = 0;
+    }
+    let html = render_summary(data, Area::Overview, false, UiLocale::En);
+    let section = disagreements(&html);
+    assert!(
+        section.contains(
+            ">Objection by tracer_owner to “Hidden claim body that cites the private file” — under review</p>"
+        ),
+        "{section}"
+    );
+    assert!(
+        !section.contains("cite evidence you cannot access"),
+        "{section}"
+    );
+}
+
+#[test]
+fn settled_objections_stay_out_of_the_summary() {
+    let mut data = e2_wire();
+    data.claims[0].objections = vec![
+        objection(40, "Accepted", "tracer_observer", 0),
+        objection(41, "Rejected", "tracer_observer", 0),
+        objection(42, "Rejected", "tracer_owner", 1),
+    ];
+    let html = render_summary(data.clone(), Area::Overview, false, UiLocale::En);
+    assert!(!html.contains("Objection by"), "{html}");
+    assert!(!html.contains("cite evidence you cannot access"), "{html}");
+    // The server's items are as they were.
+    assert!(
+        disagreements(&html).contains(">Claim 1 disputes Claim 4 — unresolved</p>"),
+        "{html}"
+    );
+    // Positive control: one still under review is shown.
+    data.claims[0].objections[1].status = "Reviewing".into();
+    let html = render_summary(data, Area::Overview, false, UiLocale::En);
+    assert_eq!(html.matches("Objection by").count(), 1, "{html}");
+    assert!(
+        html.contains(">Objection by tracer_observer to “Claim 1” — under review</p>"),
+        "{html}"
+    );
+}
+
+#[test]
+fn open_objections_keep_the_summary_from_reading_empty() {
+    let empty_sections = || {
+        vec![
+            section("Current purpose", vec![item("Ship the pilot", &[])]),
+            section("Current judgments", vec![]),
+            section("Key evidence", vec![]),
+            section("Conditions", vec![]),
+            section("Disagreements and limits", vec![]),
+            section("Next actions", vec![item("Record a claim", &[])]),
+        ]
+    };
+    let mut data = wire(vec![claim(1, "Uncertainty", "Claim 1")], empty_sections());
+    data.claims[0].objections = vec![objection(40, "Reviewing", "tracer_observer", 0)];
+    let html = render_summary(data.clone(), Area::Overview, false, UiLocale::En);
+    let section = disagreements(&html);
+    assert!(
+        section.contains(">Objection by tracer_observer to “Claim 1” — under review</p>"),
+        "{section}"
+    );
+    assert!(!section.contains("None yet"), "{section}");
+    assert!(
+        !html.contains("The summary has no judgments, conditions or disagreements yet."),
+        "{html}"
+    );
+    assert!(!html.contains("No evidence or claims yet."), "{html}");
+    // A counted one alone keeps it from reading empty too.
+    data.claims[0].objections = vec![objection(40, "Unresolved", "tracer_owner", 1)];
+    let html = render_summary(data.clone(), Area::Overview, false, UiLocale::En);
+    let section = disagreements(&html);
+    assert!(
+        section.contains(">1 open objection(s) cite evidence you cannot access.</p>"),
+        "{section}"
+    );
+    assert!(!section.contains("None yet"), "{section}");
+    assert!(
+        !html.contains("The summary has no judgments, conditions or disagreements yet."),
+        "{html}"
+    );
+    // Positive control: without the objection the summary reads empty again.
+    data.claims[0].objections.clear();
+    let html = render_summary(data, Area::Overview, false, UiLocale::En);
+    assert_eq!(
+        html.matches("The summary has no judgments, conditions or disagreements yet.")
+            .count(),
+        1,
+        "{html}"
+    );
+    assert!(!html.contains(">Disagreements and limits</h3>"), "{html}");
+}
+
 // ── Claim records ──────────────────────────────────────────────────────────
 
 #[derive(Clone, PartialEq)]

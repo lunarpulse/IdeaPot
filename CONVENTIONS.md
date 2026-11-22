@@ -391,7 +391,11 @@ titles. `experience-report.mjs` writes JSON/Markdown under `e2e/test-results/`.
   own read and marks.
 - The context-summary shows every section and item of the server's summary in
   its order and words (no filtering) and links each item's claims to the claim's
-  record. An inaccessible citation is a count and a limit sentence, never a name.
+  record. Under the disagreements section the web adds the read's open
+  objections: one the viewer may see whole as the catalog sentence with a
+  'View claim' link, one citing evidence the viewer cannot access only as a
+  count line (never its raiser, claim or link). An inaccessible citation is a
+  count and a limit sentence, never a name.
   What must be seen (state, condition, scope, review needs, access limits) stays
   outside a folded history (`DetailDisclosure`); a list says "nothing yet" with
   the one `EmptyState`.

@@ -138,7 +138,6 @@ impl TopicListPort for Topics {
                     TopicListItem {
                         topic_id: *topic,
                         title: "Pilot".into(),
-                        version: access.facts.version,
                         cursor: String::new(),
                     },
                     access,

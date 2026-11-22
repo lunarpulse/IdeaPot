@@ -32,7 +32,7 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::TopicsEmpty => "No topics yet. Open one to get started.".into(),
         Msg::TopicsLoadFailed => "Topics could not be loaded.".into(),
         Msg::TopicsLoading => "Loading topics…".into(),
-        Msg::TopicVersion(version) => format!("Version {version}").into(),
+        Msg::TopicVersion(version) => format!("Topic v{version}").into(),
         Msg::TopicUnavailableHeading => "Topic unavailable".into(),
         Msg::TopicUnavailableBody => "This topic could not be loaded.".into(),
         Msg::TopicAccessHint => {
@@ -2264,5 +2264,8 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::OfficialNoChangeClosed { r } => format!("Reconsideration {r}: every related member confirmed that no change is needed.").into(),
         Msg::UtcSuffix => " UTC".into(),
         // </12.19>
+        // <12.23>
+        Msg::SummaryObjectionsInaccessible { count } => format!("{count} open objection(s) cite evidence you cannot access.").into(),
+        // </12.23>
     }
 }

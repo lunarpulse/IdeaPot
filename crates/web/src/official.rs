@@ -100,25 +100,14 @@ pub(crate) fn open_points(data: &TopicWorkbenchWire, t: Text) -> Vec<OpenPoint> 
     let mut points = Vec::new();
     for claim in &data.claims {
         for objection in &claim.objections {
-            let status = match objection.status.as_str() {
-                crate::machine_text::OBJECTION_REVIEWING => {
-                    t.get(Msg::ObjectionUnderReview).into_owned()
-                }
-                crate::machine_text::OBJECTION_UNRESOLVED => {
-                    t.get(Msg::ObjectionUnresolved).into_owned()
-                }
-                _ => continue,
+            let Some(text) = crate::context_summary::open_objection_text(t, claim, objection)
+            else {
+                continue;
             };
             points.push(OpenPoint {
                 kind: "objection",
                 claim_id: claim.claim_id,
-                text: t
-                    .get(Msg::PointObjection {
-                        h: objection.raised_by.clone(),
-                        body: claim.body.clone(),
-                        status,
-                    })
-                    .into_owned(),
+                text,
             });
         }
         if matches!(

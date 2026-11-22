@@ -1771,7 +1771,7 @@ impl ideapot_application::ports::TopicListPort for PgTopicStore {
         // This only narrows candidates. The application applies AD-8 to the
         // facts paired with each metadata item before returning any of them.
         let rows = sqlx::query(
-            "SELECT t.topic_id, c.body AS title, t.title_version, t.ledger_position AS item_position, \
+            "SELECT t.topic_id, c.body AS title, t.ledger_position AS item_position, \
              ARRAY(SELECT member_id FROM topic_member_projection WHERE topic_id = t.topic_id) AS members, \
              ARRAY(SELECT member_id FROM topic_related_projection WHERE topic_id = t.topic_id) AS related, \
              (SELECT COALESCE(MAX(stream_version), 0) FROM events WHERE stream_id = t.topic_id) AS topic_version, \
@@ -1784,14 +1784,11 @@ impl ideapot_application::ports::TopicListPort for PgTopicStore {
         let mut list = Vec::with_capacity(rows.len());
         for row in rows {
             let title = row.get("title");
-            let version =
-                u64::try_from(row.get::<i64, _>("title_version")).map_err(storage_error)?;
             let item_position = row.get("item_position");
             let access = access_snapshot_from_row(row)?;
             let item = ideapot_application::TopicListItem {
                 topic_id: access.facts.topic_id,
                 title,
-                version,
                 cursor: self.cursor_token(item_position)?,
             };
             list.push((item, access));

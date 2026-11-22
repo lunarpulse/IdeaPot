@@ -1122,10 +1122,12 @@ async fn list_topics_snapshot() -> Result<
                 AccessService::<dyn AccessReadPort>::topic_decision(principal_id, facts).allowed
                     && current_ids.contains(&topic.topic_id)
             })
-            .map(|(topic, _)| ideapot_wire::TopicListItemWire {
+            // The topic version of the snapshot the access decision read: the
+            // one the context header shows.
+            .map(|(topic, facts)| ideapot_wire::TopicListItemWire {
                 topic_id: topic.topic_id,
                 title: topic.title,
-                version: topic.version,
+                version: facts.facts.version,
                 cursor: topic.cursor,
             })
             .collect(),

@@ -683,7 +683,7 @@ pub(super) fn dispute_items(read: &TopicRead<'_>, fold: &Fold) -> Vec<Draft> {
         {
             continue;
         }
-        let Some((event_id, at)) =
+        let Some((event_id, at, recorded_by)) =
             read.s0
                 .events
                 .iter()
@@ -694,13 +694,21 @@ pub(super) fn dispute_items(read: &TopicRead<'_>, fold: &Fold) -> Vec<Draft> {
                             && event.claim_id == relation.claim_id
                             && event.related_claim_id == relation.related_claim_id =>
                     {
-                        Some((record.header.event_id, record.header.recorded_at))
+                        Some((
+                            record.header.event_id,
+                            record.header.recorded_at,
+                            event.recorded_by,
+                        ))
                     }
                     _ => None,
                 })
         else {
             continue;
         };
+        // The member who recorded the relation is not told of it.
+        if recorded_by == read.viewer {
+            continue;
+        }
         let contributor = fold
             .claims
             .get(&relation.claim_id)

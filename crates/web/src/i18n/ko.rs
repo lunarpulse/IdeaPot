@@ -29,7 +29,7 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::TopicsEmpty => "아직 사안이 없습니다. 사안을 열어 시작하세요.".into(),
         Msg::TopicsLoadFailed => "사안 목록을 불러오지 못했습니다.".into(),
         Msg::TopicsLoading => "사안 목록을 불러오는 중…".into(),
-        Msg::TopicVersion(version) => format!("버전 {version}").into(),
+        Msg::TopicVersion(version) => format!("맥락 v{version}").into(),
         Msg::TopicUnavailableHeading => "사안을 열 수 없음".into(),
         Msg::TopicUnavailableBody => "이 사안을 불러올 수 없습니다.".into(),
         Msg::TopicAccessHint => "접근할 수 있어야 한다고 생각하면 작업 공간 관리자에게 문의하세요.".into(),
@@ -2249,5 +2249,8 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::OfficialNoChangeClosed { r } => format!("재논의 {r}: 관련 구성원 모두가 변경이 필요 없음을 확인했습니다.").into(),
         Msg::UtcSuffix => " UTC".into(),
         // </12.19>
+        // <12.23>
+        Msg::SummaryObjectionsInaccessible { count } => format!("접근할 수 없는 근거를 인용한 열린 이의가 {count}개 있습니다.").into(),
+        // </12.23>
     }
 }

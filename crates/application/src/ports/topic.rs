@@ -20,7 +20,6 @@ pub struct TopicOpenResult {
 pub struct TopicListItem {
     pub topic_id: Uuid,
     pub title: String,
-    pub version: u64,
     pub cursor: String,
 }
 

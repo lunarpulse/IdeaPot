@@ -363,3 +363,66 @@ mod work_mode_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod topic_card_tests {
+    use std::rc::Rc;
+
+    use super::*;
+    use crate::i18n::Text;
+    use ideapot_wire::{TopicListItemWire, UiLocale};
+
+    #[derive(Routable, Clone, PartialEq)]
+    enum CardRoute {
+        #[route("/")]
+        Cards {},
+    }
+
+    #[component]
+    fn Cards() -> Element {
+        let topics = use_context::<Vec<TopicListItemWire>>();
+        rsx! { TopicsList { topics: Some(Ok(topics)) } }
+    }
+
+    #[component]
+    fn CardRoot(locale: UiLocale, topics: Vec<TopicListItemWire>) -> Element {
+        use_hook(|| {
+            dioxus::history::provide_history_context(Rc::new(
+                dioxus::history::MemoryHistory::with_initial_path("/"),
+            ))
+        });
+        use_context_provider(|| locale);
+        use_context_provider(|| topics.clone());
+        rsx! { Router::<CardRoute> {} }
+    }
+
+    fn render(locale: UiLocale, topics: Vec<TopicListItemWire>) -> String {
+        let mut vdom = VirtualDom::new_with_props(CardRoot, CardRootProps { locale, topics });
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
+
+    #[test]
+    fn the_topic_card_names_the_topic_version() {
+        let topic = TopicListItemWire {
+            topic_id: Uuid::from_u128(7),
+            title: "Pilot".into(),
+            version: 11,
+            cursor: String::new(),
+        };
+        let html = render(UiLocale::En, vec![topic.clone()]);
+        assert!(html.contains(">Topic v11</p>"), "{html}");
+        assert!(!html.contains("Version"), "{html}");
+        let html = render(UiLocale::Ko, vec![topic]);
+        assert!(html.contains(">맥락 v11</p>"), "{html}");
+        assert!(!html.contains("버전"), "{html}");
+        // The card's word is the context header's.
+        for locale in [UiLocale::En, UiLocale::Ko] {
+            let t = Text::new(locale);
+            assert_eq!(
+                t.get(Msg::TopicVersion(11)),
+                t.get(Msg::AtTopicVersion { version: 11 })
+            );
+        }
+    }
+}
