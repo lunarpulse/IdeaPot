@@ -102,3 +102,6 @@ Not: 도메인 규칙·이벤트·ledger·권한 판정의 변경, 새 capabilit
 - Assumption: 엔트리 23(정확성 수정)은 `application`의 요약·attention 항목과 `adapters`·`web`의 읽기 한 곳씩을 고쳐 이 epic의 Boundaries(`web` delivery 계층) 밖에 걸친다. 12.5의 경계 밖 예외와 같은 성격이다. 제안은 파티 모드 권고(2026-11-22)이고 사용자 승인은 이 엔트리의 계획 STOP에서 받는다.
 - Decision: 엔트리 23의 경계 확장을 승인한다: `application`의 attention 항목 하나(관계 기록자 자기 알림 제외), 안 쓰는 `TopicListItem.version` 필드와 PG·Turso `list_topics` 읽기·테스트 스텁·wire 주석 한 줄. 도메인 규칙·이벤트·원장·권한 판정·wire 모양은 바꾸지 않는다 (사용자 결정, 2026-11-22, 12.23 계획 STOP S1).
 - Decision: F1(열린 이의가 개요·결정 요약에 없음)은 E2에 포함되는 B로 분류한다. 이 epic의 Done when 2는 12.23이 끝날 때까지 열려 있다 (사용자 결정, 2026-11-22, 12.23 계획 STOP S2; 파티 모드 이견: M).
+- 엔트리 23 정확성 수정 (2026-11-22): done. 열린 이의가 개요·결정 요약에 보이고(F1, B), 결정 영역의 '모두 표명했다'가 현재 사안 버전 기준이며(D3a, M), 자료 카드·관계 알림·홈 카드 표시를 고쳤다. 이 epic의 Done when 2가 충족됐다. e2e 251 tests / 82 files.
+- Decision: 이 epic을 닫는다. Done when 6(참가자 SM-C1·SM-C2 확인)은 위 면제로 이월한다 (사용자 결정, 2026-11-22).
+- Decision: 닫은 뒤의 후속 엔트리 24(비공개 AI 패널 사용성)를 만들고 epic-facilitation-initiative 14.1보다 먼저 한다. 14.1의 `after`에 12.24를 더했다. 파티 모드 권고 순서는 12.23 → 12.24 → 14.1 → 12.25 → 13.8이고 12.25(개요·결정 화면)는 아직 엔트리로 만들지 않았다 (사용자 결정, 2026-11-22; 이견: 14.1 먼저).
