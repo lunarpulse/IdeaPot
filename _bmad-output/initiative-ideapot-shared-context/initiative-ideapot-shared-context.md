@@ -37,7 +37,7 @@ spec의 CAP-1–CAP-29를 그대로 쓴다. 두 epic이 나눠 맡는 capability
 2. 실제 사안 검토에서 SM-1–SM-3을 확인하고, 당사자가 SM-C1–SM-C3 역효과가 없음을 확인한다.
 3. PostgreSQL과 Turso adapter가 같은 conformance suite를 CI에서 통과한다.
 4. 실제 팀 자료를 넣기 전에 데이터 처리 승인 기준(DF-3)과 HTTPS·운영 envelope(DF-2)을 포함한 epic-pilot-readiness 엔트리 1의 결정이 모두 기록돼 있고, epic-pilot-readiness, epic-connector-inputs, epic-audit-and-deletion이 끝나 있다.
-5. 화면을 가진 모든 표면이 spec의 경험 게이트를 통과하고, 합성 사안 내부 사용에서 SM-C1·SM-C2를 당사자가 확인했다.
+5. 화면을 가진 모든 표면이 spec의 경험 게이트를 통과하고, 합성 사안 내부 사용에서 SM-C1·SM-C2를 당사자가 확인했다. **(2026-11-22 면제: 에이전트 감사로 닫았고 당사자 확인은 충족되지 않아 사람 참가자가 처음 참여하는 단계로 이월한다. epic-experience-conformance Notes의 Decision 참고.)**
 
 ## Boundaries
 
