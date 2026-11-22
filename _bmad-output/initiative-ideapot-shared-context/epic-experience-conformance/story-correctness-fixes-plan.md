@@ -3,7 +3,7 @@ title: '정확성 수정: 열린 이의의 요약 표시(F1)와 에이전트 감
 type: 'bugfix'
 ticket: '23'
 created: '2026-11-22'
-status: in-progress
+status: done
 baseline_revision: '96c1551620c8e9ddf8c4a58d56dbb57a25a0ca3e'
 route: 'full'
 route_source: 'auto'
