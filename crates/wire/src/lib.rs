@@ -46,6 +46,8 @@ pub mod identity;
 pub use identity::*;
 pub mod impact;
 pub use impact::*;
+pub mod progress;
+pub use progress::*;
 pub mod scope_objection;
 pub use scope_objection::*;
 pub mod workbench;

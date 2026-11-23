@@ -3,6 +3,9 @@
 //! authenticated, existence-hiding, and private to the owner's S-03 — never in
 //! another member's panel, the S-04 sharing preview or answer reuse.
 #![cfg(feature = "server")]
+mod support {
+    pub mod ask;
+}
 use async_trait::async_trait;
 use ideapot_application::{
     ports::identity::{with_request_principal, RequestIdentity},
@@ -257,6 +260,7 @@ async fn breadth_depth_check_is_owner_only_and_stays_in_the_owners_panel() {
         ai_model_id: Some("test-model".into()),
         ai_question_limit: Some(5),
         ai_context_input_budget: Some(1500),
+        ai_stage_hook: None,
         durable_doorbell: Arc::new(|_| {}),
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
@@ -296,18 +300,21 @@ async fn breadth_depth_check_is_owner_only_and_stays_in_the_owners_panel() {
             .await
             .expect("owner session");
     let session_id = Uuid::parse_str(&session.session_id).expect("session id");
-    let asked = with_request_principal(
-        Some(actor(owner)),
-        ask_topic_ai(ideapot_wire::AskTopicAiRequestWire {
-            session_id: session.session_id.clone(),
-            command_id: Uuid::now_v7().to_string(),
-            question: "Private question sentinel".into(),
-            objection_id: None,
-            facilitation_mode: None,
-        }),
+    let asked = support::ask::answered(
+        with_request_principal(
+            Some(actor(owner)),
+            ask_topic_ai(ideapot_wire::AskTopicAiRequestWire {
+                session_id: session.session_id.clone(),
+                command_id: Uuid::now_v7().to_string(),
+                question: "Private question sentinel".into(),
+                objection_id: None,
+                facilitation_mode: None,
+            }),
+        )
+        .await
+        .expect("owner question"),
     )
-    .await
-    .expect("owner question");
+    .await;
     assert_eq!(asked.turns.len(), 1);
     assert!(
         asked.breadth_depth_checks.is_empty(),

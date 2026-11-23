@@ -3,6 +3,9 @@
 //! settings: authenticated, viewer-scoped, existence-hiding, and read marks
 //! and settings never change what the list contains.
 #![cfg(feature = "server")]
+mod support {
+    pub mod ask;
+}
 use async_trait::async_trait;
 use ideapot_application::{
     ports::identity::{with_request_principal, RequestIdentity},
@@ -266,6 +269,7 @@ async fn attention_functions_are_viewer_scoped_and_settings_and_reads_never_chan
         ai_model_id: Some("test-model".into()),
         ai_question_limit: Some(2),
         ai_context_input_budget: Some(1500),
+        ai_stage_hook: None,
         durable_doorbell: Arc::new(|_| {}),
         extraction: Some(Arc::new(StubExtractionPort::new())),
         connector: None,
@@ -312,18 +316,21 @@ async fn attention_functions_are_viewer_scoped_and_settings_and_reads_never_chan
         with_request_principal(Some(actor(owner)), open_topic_ai_session(topic.to_string()))
             .await
             .expect("session");
-    let answered = with_request_principal(
-        Some(actor(owner)),
-        ask_topic_ai(ideapot_wire::AskTopicAiRequestWire {
-            session_id: session.session_id.clone(),
-            command_id: Uuid::now_v7().to_string(),
-            question: "What is unclear?".into(),
-            objection_id: None,
-            facilitation_mode: None,
-        }),
+    let answered = support::ask::answered(
+        with_request_principal(
+            Some(actor(owner)),
+            ask_topic_ai(ideapot_wire::AskTopicAiRequestWire {
+                session_id: session.session_id.clone(),
+                command_id: Uuid::now_v7().to_string(),
+                question: "What is unclear?".into(),
+                objection_id: None,
+                facilitation_mode: None,
+            }),
+        )
+        .await
+        .expect("first answer"),
     )
-    .await
-    .expect("first answer");
+    .await;
     let turn = answered.turns[0].turn_id.clone();
     let secret_question = "Which sensor drifted on Tuesday?";
     let request = with_request_principal(

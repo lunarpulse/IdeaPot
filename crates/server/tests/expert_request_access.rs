@@ -3,6 +3,9 @@
 //! responses: owner-only and party-only, authenticated, existence-hiding, and
 //! exhausted sessions keep requests unresolved.
 #![cfg(feature = "server")]
+mod support {
+    pub mod ask;
+}
 use async_trait::async_trait;
 use ideapot_application::{
     ports::identity::{with_request_principal, RequestIdentity},
@@ -221,6 +224,7 @@ async fn expert_request_functions_are_owner_only_and_exhaustion_leaves_requests_
         ai_model_id: Some("test-model".into()),
         ai_question_limit: Some(2),
         ai_context_input_budget: Some(1500),
+        ai_stage_hook: None,
         durable_doorbell: Arc::new(|_| {}),
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
@@ -231,18 +235,21 @@ async fn expert_request_functions_are_owner_only_and_exhaustion_leaves_requests_
         with_request_principal(Some(actor(owner)), open_topic_ai_session(topic.to_string()))
             .await
             .expect("session");
-    let answered = with_request_principal(
-        Some(actor(owner)),
-        ask_topic_ai(ideapot_wire::AskTopicAiRequestWire {
-            session_id: session.session_id.clone(),
-            command_id: Uuid::now_v7().to_string(),
-            question: "What is unclear?".into(),
-            objection_id: None,
-            facilitation_mode: None,
-        }),
+    let answered = support::ask::answered(
+        with_request_principal(
+            Some(actor(owner)),
+            ask_topic_ai(ideapot_wire::AskTopicAiRequestWire {
+                session_id: session.session_id.clone(),
+                command_id: Uuid::now_v7().to_string(),
+                question: "What is unclear?".into(),
+                objection_id: None,
+                facilitation_mode: None,
+            }),
+        )
+        .await
+        .expect("first answer"),
     )
-    .await
-    .expect("first answer");
+    .await;
     let turn = answered.turns[0].turn_id.clone();
     let events = store.event_count();
 

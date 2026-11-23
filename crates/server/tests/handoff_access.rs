@@ -2549,6 +2549,7 @@ async fn handoff_reads_previews_exports_and_deliveries_are_member_only_identical
         ai_model_id: None,
         ai_question_limit: None,
         ai_context_input_budget: None,
+        ai_stage_hook: None,
         durable_doorbell: Arc::new(|_| {}),
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),

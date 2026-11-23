@@ -27,8 +27,8 @@ use ideapot_wire::workbench::{
     MaterialAttachmentWire, TopicWorkbenchWire, WorkbenchActionWire, WorkbenchCommandWire,
 };
 use ideapot_wire::{
-    AiSessionWire, ExpertRequestWire, IncomingExpertRequestWire, NotificationDeliveryWire,
-    NotificationSettingsWire, SharingPolicyWire,
+    AiSessionWire, ExpertRequestWire, IncomingExpertRequestWire, JobKindWire,
+    NotificationDeliveryWire, NotificationSettingsWire, ProgressStageWire, SharingPolicyWire,
 };
 
 use crate::command::{failure, Command, Edited, Failure, Retry};
@@ -1579,6 +1579,12 @@ pub(crate) fn FormShell(
     /// so the ask fits the panel's visible height).
     #[props(default)]
     after_submit: Option<Element>,
+    /// What stands beside the submit button in its row (the private
+    /// question's progress line). The row then keeps one line and the button
+    /// at its top, so what is beside it never moves it; without it the row is
+    /// as every other form's.
+    #[props(default)]
+    beside_submit: Option<Element>,
     children: Element,
 ) -> Element {
     let described = match (described_by, status.is_some()) {
@@ -1605,6 +1611,7 @@ pub(crate) fn FormShell(
         (None, true) => Some(format!("{base}-note")),
         (None, false) => None,
     };
+    let beside = beside_submit.is_some();
     rsx! {
         form {
             id: "{base}-form-element",
@@ -1621,7 +1628,7 @@ pub(crate) fn FormShell(
             if let Some(note) = &submit_note {
                 p { id: "{base}-note", class: "form-note", "{note}" }
             }
-            div { class: "action-row",
+            div { class: if beside { "action-row action-row--beside" } else { "action-row" },
                 if submit_shown {
                     ActionControl {
                         id: "{base}-submit",
@@ -1635,6 +1642,9 @@ pub(crate) fn FormShell(
                         described_by: submit_described,
                     }
                 }
+                if let Some(beside) = beside_submit {
+                    {beside}
+                }
             }
             FormStatusLine { id: format!("{base}-status"), status: status.clone() }
             if let Some(after) = after_submit {
@@ -1642,6 +1652,16 @@ pub(crate) fn FormShell(
             }
         }
     }
+}
+
+/// One stage a running request reported (14.1): the job, the stage it
+/// entered and the server's elapsed seconds when it entered it. It says what
+/// is under way, never that anything succeeded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProgressShown {
+    pub(crate) job: JobKindWire,
+    pub(crate) stage: ProgressStageWire,
+    pub(crate) elapsed_s: u32,
 }
 
 /// The request a form sends: how it is retained (its command id), sent and
@@ -1652,6 +1672,16 @@ pub(crate) trait FormRequest: Command + Debug + 'static {
     type Receipt: Clone + Debug + 'static;
     /// Sends it; the receipt of the record the server confirmed.
     fn send(self) -> impl Future<Output = Result<Self::Receipt, ServerFnError>>;
+    /// Sends it, telling `report` each stage the server says the request
+    /// entered while it runs. A request whose answer reports no stage sends
+    /// as [`FormRequest::send`] does.
+    fn send_reporting(
+        self,
+        report: impl FnMut(ProgressShown) + 'static,
+    ) -> impl Future<Output = Result<Self::Receipt, ServerFnError>> {
+        let _ = report;
+        self.send()
+    }
     /// Where the focus goes once the read holds what the confirmed request
     /// made or changed; `receipt` is what the server answered with.
     fn landing(&self, receipt: &Self::Receipt) -> Option<Landing>;
@@ -1829,6 +1859,8 @@ pub(crate) struct FormModel<S: FormSpec> {
     /// after a confirmed record): `draft` differing from it is the member's
     /// own input (see [`FormModel::holds_input`]).
     pub(crate) start: S::Draft,
+    /// The stage the request in flight last reported; gone once it settles.
+    pub(crate) progress: Option<ProgressShown>,
 }
 
 impl<S: FormSpec> Default for FormModel<S> {
@@ -1843,6 +1875,7 @@ impl<S: FormSpec> Default for FormModel<S> {
             uploading: false,
             applied_reload: None,
             generation: 0,
+            progress: None,
         }
     }
 }
@@ -1854,6 +1887,15 @@ impl<S: FormSpec> FormModel<S> {
         let next = self.generation + 1;
         *self = Self::default();
         self.generation = next;
+    }
+
+    /// A stage the request of `generation` reported while it is in flight.
+    /// A request sent before a reset, or one that already settled, says
+    /// nothing.
+    pub(crate) fn progressed(&mut self, generation: u64, shown: ProgressShown) {
+        if generation == self.generation && self.retry.pending {
+            self.progress = Some(shown);
+        }
     }
 
     /// Whether the form is working: uploading the original or waiting for the
@@ -2091,6 +2133,8 @@ impl<S: FormSpec> FormModel<S> {
         if generation != self.generation {
             return None;
         }
+        // However it ended, nothing is under way any more.
+        self.progress = None;
         Some(match result {
             Ok(recorded) => {
                 self.retry.succeeded();
@@ -2337,7 +2381,14 @@ async fn drive<S: FormSpec>(answers: Answers<S>, first: Outgoing<S>) {
                 base,
                 request,
             } => {
-                let result = request.clone().send().await;
+                let slots = answers.slots;
+                let report = move |shown: ProgressShown| {
+                    if let Some(slot) = slots.peek().get(&key).copied() {
+                        let mut model = slot.model;
+                        model.write().progressed(generation, shown);
+                    }
+                };
+                let result = request.clone().send_reporting(report).await;
                 answers.answered(key, generation, &base, &request, result);
                 return;
             }
@@ -2584,6 +2635,11 @@ impl<S: FormSpec> FormHandle<S> {
             model.status.clone(),
             model.busy(),
         )
+    }
+
+    /// The stage the form's request in flight last reported.
+    pub(crate) fn progress(&self) -> Option<ProgressShown> {
+        self.slot.model.read().progress
     }
 
     pub(crate) fn edit(&self, ctx: &S::Ctx, edit: S::Edit) {
@@ -3098,6 +3154,67 @@ pub(crate) mod tests {
                 Submission::Send(_)
             ));
         }
+    }
+
+    /// 14.1: the stage a request reported is shown only while that request
+    /// is in flight. However it settles (confirmed, refused, outcome
+    /// unknown) the stage is gone, a reset forgets it, and a request of a
+    /// generation before a reset, or one not sent, reports nothing.
+    #[test]
+    fn progress_is_cleared_when_the_request_settles() {
+        let shown = ProgressShown {
+            job: JobKindWire::PrivateQuestion,
+            stage: ProgressStageWire::ModelWait,
+            elapsed_s: 2,
+        };
+        let later = ProgressShown {
+            stage: ProgressStageWire::Recording,
+            elapsed_s: 4,
+            ..shown
+        };
+        for (result, status) in [
+            (Ok(Uuid::from_u128(1)), None),
+            (
+                Err(plain("Purpose is required")),
+                Some(FormStatus::Rejected("Purpose is required".into())),
+            ),
+            (Err(lost()), Some(FormStatus::Unknown)),
+        ] {
+            let mut model = NoteModel::default();
+            touched(&mut model, &read("Mine", 3), "Because");
+            // Nothing is under way before the request is sent.
+            let generation = model.generation;
+            model.progressed(generation, shown);
+            assert_eq!(model.progress, None);
+            let _ = sent(&mut model);
+            model.progressed(generation, shown);
+            assert_eq!(model.progress, Some(shown));
+            model.progressed(generation, later);
+            assert_eq!(model.progress, Some(later));
+            assert!(model.settle(generation, result).is_some());
+            assert_eq!(model.progress, None, "{status:?}");
+            assert_eq!(model.status, status);
+            // A report that comes after its request settled says nothing.
+            model.progressed(model.generation, later);
+            assert_eq!(model.progress, None, "{status:?}");
+        }
+        // A reset forgets the stage; the old request's late reports and
+        // answer settle nothing.
+        let mut model = NoteModel::default();
+        touched(&mut model, &read("Mine", 3), "Because");
+        let _ = sent(&mut model);
+        let old = model.generation;
+        model.progressed(old, shown);
+        model.reset();
+        assert_eq!(model.progress, None);
+        touched(&mut model, &read("Mine", 3), "Typed after");
+        let _ = sent(&mut model);
+        model.progressed(old, later);
+        assert_eq!(model.progress, None);
+        assert!(model.settle(old, Err(lost())).is_none());
+        // Positive control: the request of the current generation shows.
+        model.progressed(model.generation, later);
+        assert_eq!(model.progress, Some(later));
     }
 
     #[test]
@@ -6646,6 +6763,63 @@ pub(crate) mod tests {
         assert!(!html.contains("shell-note"), "{html}");
         assert!(!html.contains("aria-describedby"), "{html}");
         assert_eq!(html, shell(false, false, true));
+    }
+
+    #[component]
+    fn BesideShell(beside: Option<String>) -> Element {
+        rsx! {
+            FormShell {
+                base: "shell",
+                name: "Shell form",
+                submit: "Send",
+                working: "Sending…",
+                busy: false,
+                status: None,
+                onsubmit: |_| {},
+                beside_submit: beside.map(|text| rsx! {
+                    p { id: "shell-beside", "{text}" }
+                }),
+                p { "fields" }
+            }
+        }
+    }
+
+    /// 14.1: every form without something beside its submit button is drawn
+    /// as before: its action row is the plain one and holds the button only.
+    /// With the slot, its content follows the button in the same row.
+    #[test]
+    fn a_form_without_progress_renders_as_before() {
+        let render = |beside: Option<&str>| {
+            let mut vdom = VirtualDom::new_with_props(
+                BesideShell,
+                BesideShellProps {
+                    beside: beside.map(str::to_owned),
+                },
+            );
+            vdom.rebuild_in_place();
+            dioxus_ssr::render(&vdom)
+        };
+        let plain = shell(false, false, true);
+        assert_eq!(render(None), plain);
+        let row = &plain[plain
+            .find("<div class=\"action-row\"><button id=\"shell-submit\"")
+            .expect("the plain row starts with the submit")..];
+        let row = &row[..row.find("</div>").expect("the row ends")];
+        assert!(row.ends_with("Send</button>"), "{row}");
+        assert_eq!(row.matches('<').count(), 3, "the row and its button: {row}");
+        assert!(!plain.contains("action-row--beside"), "{plain}");
+        // Positive control: the slot's content, after the button, in its row.
+        let beside = render(Some("Beside"));
+        assert_ne!(beside, plain);
+        let row = &beside[beside
+            .find("<div class=\"action-row action-row--beside\">")
+            .expect("the row with something beside")..];
+        let row = &row[..row.find("</div>").expect("the row ends")];
+        let submit = row.find("id=\"shell-submit\"").expect("the submit");
+        let next = row
+            .find("<p id=\"shell-beside\">Beside</p>")
+            .expect("beside the submit");
+        assert!(submit < next, "{row}");
     }
 
     // ── A receipt that is not an id ──

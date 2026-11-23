@@ -196,6 +196,13 @@
     align-items: center;
     gap: var(--ds-space-3);
   }
+  /* A row with something beside its submit button (the private question's
+   * progress line): one line, the button at its top, so a taller neighbour
+   * never moves the button. */
+  .action-row--beside {
+    flex-wrap: nowrap;
+    align-items: flex-start;
+  }
   .action-control {
     display: inline-flex;
     align-items: center;
@@ -1833,6 +1840,25 @@
     font-size: var(--ds-type-meta-size);
     font-weight: var(--ds-type-meta-weight);
     line-height: var(--ds-type-meta-line-height);
+  }
+  /* The progress line beside a submit button: it takes the rest of the row
+   * and shrinks there instead of wrapping below the button; its sentence
+   * wraps (two lines in the panel beside `Ask privately`), centred on the
+   * button. The elapsed seconds stay together. */
+  .form-progress {
+    flex: 1 1 0;
+    min-width: 0;
+    align-self: center;
+    margin: 0;
+    color: var(--ds-color-ink-secondary);
+    font-family: var(--ds-type-meta-family);
+    font-size: var(--ds-type-meta-size);
+    font-weight: var(--ds-type-meta-weight);
+    line-height: var(--ds-type-meta-line-height);
+  }
+  .form-progress__elapsed {
+    margin-inline-start: var(--ds-space-2);
+    white-space: nowrap;
   }
   /* impact-review (DESIGN): the impact area. A summary first (what the
    * member needs to do, then what changed), then each change row from its

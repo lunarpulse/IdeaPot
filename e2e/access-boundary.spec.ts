@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { openDecision, openEvidence, openPrivatePanel, openSession, openTopic, openUnderstanding, readyOverview, routes, signIn } from "./support";
+import { askSession, openDecision, openEvidence, openPrivatePanel, openSession, openTopic, openUnderstanding, readyOverview, routes, signIn } from "./support";
 
 const ownerHandle = "tracer_owner";
 const memberHandle = "tracer_observer";
@@ -140,11 +140,11 @@ async function askPrivately(page: Page, question: string): Promise<string> {
     page.getByRole("button", { name: "Ask privately" }).click(),
   ]);
   expect(response.ok()).toBe(true);
-  const session = await response.json();
-  const turn = session.turns.find((turn: { question: string }) => turn.question === question);
+  const session = await askSession<{ turns: { question: string; answer: { evidence: string[] } }[] }>(page, response);
+  const turn = session.turns.find((turn: { question: string }) => turn.question === question)!;
   expect(turn).toBeDefined();
   const marker = turn.answer.evidence.find((value: string) =>
-    /^Synthetic answer marker [0-9a-f]{16}$/.test(value));
+    /^Synthetic answer marker [0-9a-f]{16}$/.test(value))!;
   expect(marker).toBeDefined();
   await expect(page.getByText(question, { exact: true })).toBeVisible();
   await expect(page.getByText(marker, { exact: true })).toBeVisible();

@@ -3770,6 +3770,14 @@ pub(crate) enum Msg {
     ModeGeneral,
     ModeHelp,
     // </12.24>
+    // <14.1>
+    ProgressAskContext,
+    ProgressAskModel,
+    ProgressAskSaving,
+    ProgressElapsed {
+        seconds: u32,
+    },
+    // </14.1>
 }
 
 impl Msg {
@@ -7099,6 +7107,12 @@ impl Msg {
         Msg::ModeGeneral,
         Msg::ModeHelp,
         // </12.24>
+        // <14.1>
+        Msg::ProgressAskContext,
+        Msg::ProgressAskModel,
+        Msg::ProgressAskSaving,
+        Msg::ProgressElapsed { seconds: 0 },
+        // </14.1>
     ];
 }
 
@@ -9304,6 +9318,12 @@ fn example_index(msg: &Msg) -> usize {
         Msg::ModeGeneral => 2109,
         Msg::ModeHelp => 2110,
         // </12.24>
+        // <14.1>
+        Msg::ProgressAskContext => 2111,
+        Msg::ProgressAskModel => 2112,
+        Msg::ProgressAskSaving => 2113,
+        Msg::ProgressElapsed { .. } => 2114,
+        // </14.1>
     }
 }
 
@@ -10573,6 +10593,10 @@ mod tests {
                 Msg::ModeHelp,
                 "Optional. General gives an ordinary answer; a mode asks the AI to clarify, find conflicts, gather minority views, generate insights or question you Socratically.",
             ),
+            (Msg::ProgressAskContext, "Gathering the topic context"),
+            (Msg::ProgressAskModel, "Waiting for the AI model"),
+            (Msg::ProgressAskSaving, "Checking and saving the answer"),
+            (Msg::ProgressElapsed { seconds: 12 }, "12 s"),
             (Msg::AskEmpty, "Ask a question about this topic."),
             (Msg::YourQuestion, "Your question"),
             (Msg::PrivateAiResponse, "Private AI response"),

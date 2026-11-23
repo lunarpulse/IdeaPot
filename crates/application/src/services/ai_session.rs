@@ -5,8 +5,8 @@ use crate::{
     canonicalize,
     ports::{
         AccessReadPort, AiSessionReadPort, ClockPort, CommitBatch, CommitPort, ContentStorePort,
-        ContentWrite, ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, ModelPort,
-        ModelRequest, PortError,
+        ContentWrite, ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, JobProgress,
+        ModelPort, ModelRequest, NoProgress, PortError,
     },
     AiSessionEvent, ApproveDataProcessing, AskQuestion, DataProcessingApproved, DomainEvent,
     IdPort, ModelAnswer, OpenAiSession, Principal, RaiseQuestionLimit, RecordedDomainEvent,
@@ -17,6 +17,7 @@ use ideapot_kernel::{
     sha2::{Digest, Sha256},
     Uuid,
 };
+use ideapot_wire::{JobKindWire, ProgressStageWire};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -308,6 +309,21 @@ pub async fn ask_question(
     principal: &Principal,
     request: AskQuestionRequest<'_>,
 ) -> Result<AiSessionResult, AiSessionCommandError> {
+    ask_question_with_progress(ports, principal, request, &NoProgress).await
+}
+
+/// [`ask_question`] reporting each stage it enters to `progress`: context
+/// assembly once authorization, limit and approval have passed; model wait
+/// once the context is assembled, before the last checks of access, context
+/// and approval that precede the model call; recording once the model has
+/// answered. A refusal before authorization, a replayed command and a failure
+/// end the stages where they occur.
+pub async fn ask_question_with_progress(
+    ports: &AiSessionModelPorts<'_>,
+    principal: &Principal,
+    request: AskQuestionRequest<'_>,
+    progress: &dyn JobProgress,
+) -> Result<AiSessionResult, AiSessionCommandError> {
     let AiSessionModelPorts {
         commit,
         reader,
@@ -416,6 +432,12 @@ pub async fn ask_question(
     if view.state.exhausted && !view.state.resumed {
         return Err(AiSessionCommandError::BudgetExhausted);
     }
+    progress
+        .entered(
+            JobKindWire::PrivateQuestion,
+            ProgressStageWire::ContextAssembly,
+        )
+        .await;
     let question_ref = crate::ContentRef {
         content_id: ids.next_uuid(),
         version: 1,
@@ -584,6 +606,13 @@ pub async fn ask_question(
             facilitation_mode: facilitation_mode.as_deref(),
         },
     )?;
+    // Report the model wait before the last checks, never between them and
+    // the provider call: reporting may await I/O of its own (the server's
+    // sink checks access before each frame), and nothing may pause between
+    // the approval re-check below and the outbound transmission.
+    progress
+        .entered(JobKindWire::PrivateQuestion, ProgressStageWire::ModelWait)
+        .await;
     let refreshed_snapshot = reader
         .topic_access_snapshot(view.state.topic_id)
         .await
@@ -616,8 +645,9 @@ pub async fn ask_question(
     }
     // Re-adjudicate the processing approval immediately before the provider
     // call, after every potentially blocking read: content and snapshot
-    // reads can pause long enough for a revocation to land, and a withdrawn
-    // approval must block the outbound transmission.
+    // reads, and the progress report above, can pause long enough for a
+    // revocation to land, and a withdrawn approval must block the outbound
+    // transmission. These checks are the last awaits before the call.
     let (refreshed_approval, refreshed_approval_position) = reader
         .current_data_processing()
         .await
@@ -639,6 +669,9 @@ pub async fn ask_question(
             crate::ModelError::Unavailable => AiSessionCommandError::ModelUnavailable,
             crate::ModelError::InvalidResponse => AiSessionCommandError::InvalidModelResponse,
         })?;
+    progress
+        .entered(JobKindWire::PrivateQuestion, ProgressStageWire::Recording)
+        .await;
     let refreshed_workbench = workbench
         .workbench_snapshot(view.state.topic_id)
         .await

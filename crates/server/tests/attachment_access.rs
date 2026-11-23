@@ -184,6 +184,7 @@ async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() 
         ai_model_id: None,
         ai_question_limit: None,
         ai_context_input_budget: None,
+        ai_stage_hook: None,
         durable_doorbell: Arc::new(|_| {}),
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),

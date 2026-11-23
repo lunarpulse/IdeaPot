@@ -257,6 +257,7 @@ async fn participation_objections_are_raised_and_judged_only_by_their_parties_an
         ai_model_id: None,
         ai_question_limit: None,
         ai_context_input_budget: None,
+        ai_stage_hook: None,
         durable_doorbell: Arc::new(|_| {}),
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),

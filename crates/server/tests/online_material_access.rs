@@ -160,6 +160,7 @@ async fn online_material_is_a_members_own_and_every_refusal_is_the_same_sentence
         ai_model_id: None,
         ai_question_limit: None,
         ai_context_input_budget: None,
+        ai_stage_hook: None,
         durable_doorbell: Arc::new(|_| {}),
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),

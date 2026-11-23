@@ -1,6 +1,9 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Request-scoped delivery checks: selected-only DTOs, command replay and revocation races.
 #![cfg(feature = "server")]
+mod support {
+    pub mod ask;
+}
 use async_trait::async_trait;
 use ideapot_application::{
     ports::identity::{with_request_principal, RequestIdentity},
@@ -418,6 +421,7 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
         ai_model_id: Some("test-model".into()),
         ai_question_limit: Some(10),
         ai_context_input_budget: Some(1500),
+        ai_stage_hook: None,
         durable_doorbell: Arc::new(|_| {}),
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
@@ -491,30 +495,36 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
             .await
             .expect("session");
     let session_id = Uuid::parse_str(&session.session_id).expect("session id");
-    let turn = with_request_principal(
-        Some(actor(owner)),
-        ask_topic_ai(ideapot_wire::AskTopicAiRequestWire {
-            session_id: session.session_id.clone(),
-            command_id: Uuid::now_v7().to_string(),
-            question: "Private question sentinel".into(),
-            objection_id: None,
-            facilitation_mode: None,
-        }),
+    let turn = support::ask::answered(
+        with_request_principal(
+            Some(actor(owner)),
+            ask_topic_ai(ideapot_wire::AskTopicAiRequestWire {
+                session_id: session.session_id.clone(),
+                command_id: Uuid::now_v7().to_string(),
+                question: "Private question sentinel".into(),
+                objection_id: None,
+                facilitation_mode: None,
+            }),
+        )
+        .await
+        .expect("question"),
     )
-    .await
-    .expect("question");
-    let mut session = with_request_principal(
-        Some(actor(owner)),
-        ask_topic_ai(ideapot_wire::AskTopicAiRequestWire {
-            session_id: turn.session_id.clone(),
-            command_id: Uuid::now_v7().to_string(),
-            question: "Selected second question sentinel".into(),
-            objection_id: None,
-            facilitation_mode: Some("clarification".into()),
-        }),
+    .await;
+    let mut session = support::ask::answered(
+        with_request_principal(
+            Some(actor(owner)),
+            ask_topic_ai(ideapot_wire::AskTopicAiRequestWire {
+                session_id: turn.session_id.clone(),
+                command_id: Uuid::now_v7().to_string(),
+                question: "Selected second question sentinel".into(),
+                objection_id: None,
+                facilitation_mode: Some("clarification".into()),
+            }),
+        )
+        .await
+        .expect("second question"),
     )
-    .await
-    .expect("second question");
+    .await;
     assert_eq!(session.turns.len(), 2);
     assert_eq!(session.turns[0].facilitation_mode, None);
     assert_eq!(

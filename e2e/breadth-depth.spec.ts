@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
-import { askButton, breadthDepthChecks, checkForm, checkHeading, checkOpener as opener, events, kinds, missingMemberPerspectives, noLeaks, noUnderstanding, openEvidence, openPrivatePanel, openPrivateTools, openSession, privatePanel, probe, questionInput, ready, readyOverview, recordAnchor, registerMaterial, remaining, replay, routes, run, sessionStatus, signIn } from "./support";
+import { askButton, askSession, breadthDepthChecks, checkForm, checkHeading, checkOpener as opener, events, kinds, missingMemberPerspectives, noLeaks, noUnderstanding, openEvidence, openPrivatePanel, openPrivateTools, openSession, privatePanel, probe, questionInput, ready, readyOverview, recordAnchor, registerMaterial, remaining, replay, routes, run, sessionStatus, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -321,7 +321,7 @@ async function ask(page: Page, question: string): Promise<Session> {
   await askButton(page).click();
   const response = await pending;
   expect(response.ok()).toBe(true);
-  const session = await response.json() as Session;
+  const session = await askSession<Session>(page, response);
   await expect(questionInput(page)).toHaveValue("");
   await expect(privatePanel(page).getByRole("article").filter({ has: page.getByText(question, { exact: true }) })).toBeVisible();
   await expect(remaining(page)).toHaveText(`Remaining questions: ${session.remaining}`);

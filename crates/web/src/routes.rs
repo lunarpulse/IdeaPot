@@ -663,79 +663,15 @@ pub async fn open_topic_ai_session(topic_id: String) -> Result<AiSessionWire, Se
     session_payload(view).await
 }
 
+/// Asks the session's model a private question. The response is the
+/// question's progress stream (`crate::ask_progress`): its stages, then
+/// exactly one outcome, a refusal included; the client reads it with
+/// `ask_progress::read_ask_stream`.
 #[server]
 pub async fn ask_topic_ai(
     request: ideapot_wire::AskTopicAiRequestWire,
-) -> Result<AiSessionWire, ServerFnError> {
-    let ideapot_wire::AskTopicAiRequestWire {
-        session_id,
-        command_id,
-        question,
-        objection_id,
-        facilitation_mode,
-    } = request;
-    let (state, _) = owned_ai_session(&session_id).await?;
-    let principal = request_principal(state.identity.as_ref())
-        .await
-        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
-    let model_id = state
-        .ai_model_id
-        .as_deref()
-        .filter(|model| !model.trim().is_empty())
-        .ok_or_else(|| ServerFnError::new("AI response unavailable"))?;
-    if state.ai_question_limit.is_none()
-        || state
-            .ai_context_input_budget
-            .is_none_or(|budget| budget == 0)
-    {
-        return Err(ServerFnError::new("request denied"));
-    }
-    let session_id = Uuid::parse_str(&session_id).map_err(|_| ServerFnError::new("not found"))?;
-    let command_id =
-        Uuid::parse_str(&command_id).map_err(|_| ServerFnError::new("invalid request"))?;
-    let objection_id = objection_id
-        .map(|id| Uuid::parse_str(&id).map_err(|_| ServerFnError::new("not found")))
-        .transpose()?;
-    ideapot_application::ask_question(
-        &ideapot_application::AiSessionModelPorts {
-            commit: state
-                .topic_commit
-                .as_deref()
-                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
-            reader: state
-                .ai_session_read
-                .as_deref()
-                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
-            workbench: state
-                .workbench_read
-                .as_deref()
-                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
-            content: state
-                .topic_content
-                .as_deref()
-                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
-            model: state
-                .ai_model
-                .as_deref()
-                .ok_or_else(|| ServerFnError::new("AI response unavailable"))?,
-            ids: state.id_port.as_ref(),
-            clock: state.clock_port.as_ref(),
-        },
-        &principal,
-        ideapot_application::AskQuestionRequest {
-            session_id,
-            command_id,
-            question,
-            objection_id,
-            facilitation_mode,
-            model_id,
-            input_budget: state.ai_context_input_budget,
-        },
-    )
-    .await
-    .map_err(ai_session_failure)?;
-    let (_, view) = owned_ai_session(&session_id.to_string()).await?;
-    session_payload(view).await
+) -> Result<dioxus::fullstack::ByteStream, ServerFnError> {
+    Ok(crate::ask_progress::ask_stream(request).await)
 }
 
 /// Runs the owner's breadth and depth check; a non-owner or unknown session

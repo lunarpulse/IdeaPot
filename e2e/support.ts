@@ -1983,6 +1983,106 @@ export async function reportTask(testInfo: TestInfo, entry: TaskMeasurement): Pr
   console.log(`[task] ${entry.task}: ${measured} (target <= ${entry.target})`);
 }
 
+// The private question's response (14.1): a progress stream the page reads as it arrives (crates/wire/src/progress.rs). Chromium keeps no body of
+// a stream the page reads, and never reports one finished when the page stops reading at its outcome, so no spec reads an `ask_topic_ai` response's
+// body or waits for it to finish: `askSession` reads the session the app's way once the answer has landed in the panel, and `askDirectly` sends the
+// app's request itself and reads the whole stream.
+/** One frame of an `ask_topic_ai` stream: a stage the question entered, or its one outcome, last. */
+export type AskFrame =
+  | { frame: "Progress"; schema_version: number; job: string; stage: string; elapsed_s: number }
+  | { frame: "Completed"; schema_version: number; outcome: { Answered: { session: unknown } } | { Refused: string } };
+
+/** Reads a whole `ask_topic_ai` stream: the magic `IPF1`, then per frame a big-endian u32 length and that many bytes of JSON; anything else fails. */
+export function decodeAskFrames(body: Buffer): AskFrame[] {
+  if (body.subarray(0, 4).toString("latin1") !== "IPF1") throw new Error(`The ask response is not a progress stream: ${body.toString("utf8")}`);
+  const frames: AskFrame[] = [];
+  let at = 4;
+  while (at < body.length) {
+    if (at + 4 > body.length) throw new Error(`The ask response ends inside a frame length at byte ${at}`);
+    const length = body.readUInt32BE(at);
+    at += 4;
+    if (at + length > body.length) throw new Error(`The ask response ends inside a ${length}-byte frame at byte ${at}`);
+    frames.push(JSON.parse(body.subarray(at, at + length).toString("utf8")));
+    at += length;
+  }
+  return frames;
+}
+
+/** The one `Completed` of `frames`, which must be their last. */
+function completedOf(frames: AskFrame[]): Extract<AskFrame, { frame: "Completed" }> {
+  const completed = frames.filter((frame): frame is Extract<AskFrame, { frame: "Completed" }> => frame.frame === "Completed");
+  expect(completed, JSON.stringify(frames)).toHaveLength(1);
+  expect(frames.at(-1), JSON.stringify(frames)).toBe(completed[0]);
+  return completed[0];
+}
+
+/** The session a whole stream answered with: exactly one `Completed`, last, saying `Answered`. */
+export function answeredSession<S>(frames: AskFrame[]): S {
+  const { outcome } = completedOf(frames);
+  if (!("Answered" in outcome)) throw new Error(`The question was not answered: ${JSON.stringify(outcome)}`);
+  // The stream's session is the app's `AiSessionWire`; each spec names the part of it it reads.
+  return outcome.Answered.session as S;
+}
+
+/**
+ * Sends `body` to the question's server function as the app sent `request` (its address and content type, with the page's cookies and Origin) and
+ * reads the whole stream once it has ended. Refusals arrive in the stream too, so the status is 200 whatever the outcome.
+ */
+export async function askDirectly(page: Page, request: Request, body: unknown): Promise<AskFrame[]> {
+  const response = await page.request.post(request.url(), {
+    headers: { Origin: new URL(page.url()).origin, "Content-Type": request.headers()["content-type"] ?? "application/json" },
+    data: JSON.stringify(body),
+  });
+  expect(response.status()).toBe(200);
+  return decodeAskFrames(await response.body());
+}
+
+/**
+ * The private session the member of `page` has on the topic it shows (`null`: none yet), read as the app reads it: through the read that uses no
+ * question, `load_topic_ai_reflected`, with the page's cookies. That server function sits in the same module as the question's `ask`, so its address
+ * is the question's with its own name.
+ */
+export async function privateSession<S>(page: Page, ask: Request): Promise<S | null> {
+  const here = topicAreaOf(page);
+  if (!here) throw new Error(`privateSession: ${page.url()} is not one of a topic's ten addresses`);
+  const response = await page.request.post(ask.url().replace("ask_topic_ai", "load_topic_ai_reflected"), {
+    headers: { Origin: new URL(page.url()).origin, "Content-Type": ask.headers()["content-type"] ?? "application/json" },
+    data: JSON.stringify({ topic_id: here.topic, minimum: null }),
+  });
+  const text = await response.text();
+  expect(response.ok(), text).toBe(true);
+  // `ReflectedReadWire` of (topic id, title, purpose, the member's session).
+  const read = JSON.parse(text);
+  expect(read.status, text).toBe("ready");
+  return read.value[3];
+}
+
+/**
+ * The session after the question `response` answered: once the answer has landed in the panel (its outcome reached the page), the session is read as
+ * the app reads it (`privateSession`, no question used). It is the session the question was asked in, and it holds the question.
+ */
+export async function askSession<S>(page: Page, response: Response): Promise<S> {
+  expect(response.ok()).toBe(true);
+  const { request: asked } = response.request().postDataJSON();
+  await expect(qaArticle(page, asked.question)).toBeVisible();
+  const session = await privateSession<S & { session_id: string; turns: { question: string }[] }>(page, response.request());
+  expect(session?.session_id).toBe(asked.session_id);
+  expect(session!.turns.map(turn => turn.question)).toContain(asked.question);
+  return session!;
+}
+
+/**
+ * The code the question `response` was refused with: once the refusal is shown in the panel (its outcome reached the page), the same request (the same
+ * command, which a refusal never records) is sent again directly and its whole stream read; its one `Completed`, last, says `Refused`.
+ */
+export async function askRefusal(page: Page, response: Response): Promise<string> {
+  expect(response.ok()).toBe(true);
+  await expect(privatePanel(page).getByRole("alert")).toBeVisible();
+  const { outcome } = completedOf(await askDirectly(page, response.request(), response.request().postDataJSON()));
+  if (!("Refused" in outcome)) throw new Error(`The question was not refused: ${JSON.stringify(outcome)}`);
+  return outcome.Refused;
+}
+
 export async function ask<S extends { remaining: number }>(page: Page, question: string): Promise<{ session: S }> {
   await openPrivatePanel(page);
   await expect(askButton(page)).toBeEnabled();
@@ -1990,12 +2090,81 @@ export async function ask<S extends { remaining: number }>(page: Page, question:
   const pending = page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("ask_topic_ai"));
   await askButton(page).click();
   const response = await pending;
-  expect(response.ok(), await response.text()).toBe(true);
-  const session = await response.json() as S;
+  const session = await askSession<S>(page, response);
   await expect(questionInput(page)).toHaveValue("");
   await expect(privatePanel(page).getByRole("article").filter({ has: page.getByText(question, { exact: true }) })).toBeVisible();
   await expect(remaining(page)).toHaveText(`Remaining questions: ${session.remaining}`);
   return { session };
+}
+
+// The private question's progress (14.1): the stages beside `Ask privately` while its `ask_topic_ai` stream runs.
+/**
+ * The progress line beside `Ask privately` (always drawn while the budget allows asking): the stage status, then the seconds outside it. `within` is
+ * the question form by default; a spec reading another display language passes that language's private panel.
+ */
+export const progressLine = (page: Page, within: Locator = askForm(page)) => within.locator("#ask-ai-progress-line");
+/** The progress line's live region: the stage sentence only, empty while nothing is under way. */
+export const progressStatus = (page: Page, within?: Locator) => progressLine(page, within).getByRole("status");
+/** The seconds waited, beside the status and outside it; absent while nothing is under way. */
+export const progressElapsed = (page: Page, within?: Locator) => progressLine(page, within).locator(".form-progress__elapsed");
+
+/**
+ * Records every text the progress status takes from now on, a change at a time (the text it has now is not included); the getter returns them in
+ * order. A page load ends the record.
+ */
+export async function progressLog(page: Page): Promise<() => Promise<string[]>> {
+  const key = `ipProgressLog${randomUUID().replaceAll("-", "")}`;
+  await page.evaluate(key => {
+    const read = () => document.querySelector("#ask-ai-progress")?.textContent ?? null;
+    let last = read();
+    if (last === null) throw new Error("The question form has no progress status");
+    const log: string[] = [];
+    new MutationObserver(() => {
+      const text = read() ?? "";
+      if (text !== last) { log.push(text); last = text; }
+    }).observe(document.body, { subtree: true, childList: true, characterData: true });
+    Reflect.set(window, key, log);
+  }, key);
+  return () => page.evaluate(key => [...Reflect.get(window, key)], key);
+}
+
+type Box = { x: number; y: number; width: number; height: number };
+/** One reading of the question form's action row, all taken in the same frame (viewport pixels). */
+export type AskLayout = {
+  viewport: { width: number; height: number };
+  /** The panel's box, `Ask privately` (whatever its busy label says), its row and the progress line. */
+  panel: Box; button: Box; row: Box; line: Box;
+  /** The status's text, the seconds' text (`null`: not drawn), whether the seconds are inside the status and the focus inside the line. */
+  status: string; elapsed: string | null; elapsedInStatus: boolean; focusInLine: boolean;
+  /** The ask's text and its `aria-busy`. */
+  buttonLabel: string; buttonBusy: string | null;
+  /** The line's computed line height and font size (px), its height in those lines, and the row's wrapping and alignment. */
+  lineHeight: number; fontSize: number; lines: number; rowWrap: string; rowAlign: string;
+};
+
+/** Measures the question form's action row at once, so a stage that changes between two reads cannot mix two layouts. `panel` is the English private panel by default. */
+export async function askLayout(page: Page, panel: Locator = privatePanel(page)): Promise<AskLayout> {
+  return panel.evaluate(panel => {
+    const box = (element: Element) => { const rect = element.getBoundingClientRect(); return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }; };
+    const button = panel.querySelector("#ask-ai-submit");
+    const line = panel.querySelector("#ask-ai-progress-line");
+    const status = line?.querySelector("#ask-ai-progress[role=status]");
+    const row = button?.closest(".action-row");
+    if (!button || !line || !status || !row) throw new Error("The question form has no ask, progress line, status or row");
+    const elapsed = line.querySelector(".form-progress__elapsed");
+    const style = getComputedStyle(line);
+    const rowStyle = getComputedStyle(row);
+    const lineHeight = parseFloat(style.lineHeight);
+    return {
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      panel: box(panel), button: box(button), row: box(row), line: box(line),
+      status: status.textContent ?? "", elapsed: elapsed ? elapsed.textContent ?? "" : null,
+      elapsedInStatus: elapsed !== null && status.contains(elapsed), focusInLine: line.contains(document.activeElement),
+      buttonLabel: (button.textContent ?? "").trim(), buttonBusy: button.getAttribute("aria-busy"),
+      lineHeight, fontSize: parseFloat(style.fontSize), lines: line.getBoundingClientRect().height / lineHeight,
+      rowWrap: rowStyle.flexWrap, rowAlign: rowStyle.alignItems,
+    };
+  });
 }
 
 export async function incomingRead<T>(page: Page, topic: string, accept: (items: T[]) => boolean): Promise<{ items: T[]; text: string }> {
@@ -3872,7 +4041,7 @@ export type ClientNoResponseInput = { reason: string; date: string };
 export type ClientQuestionRelayedResult = { question: number; relay: number; cursor: string };
 export type ClientNoResponseResult = { question: number; no_response: number; cursor: string };
 /** A command whose response was dropped after the server answered it, with the exact body the browser sent. */
-export type LostResponse = { request: Request; body: string; ok: boolean; text: string };
+export type LostResponse = { request: Request; body: string; ok: boolean; text: string; bytes: Buffer };
 
 /** The line under every unanswered question, and the S-11 stage line of each unanswered status. */
 export const clientUnconfirmed = "Unconfirmed by client";
@@ -3902,7 +4071,8 @@ export async function loseNextResponse(page: Page, endpoint: string): Promise<()
   let lost: LostResponse | undefined;
   await page.route(`**/*${endpoint}*`, async route => {
     const response = await route.fetch();
-    lost = { request: route.request(), body: route.request().postData() ?? "", ok: response.ok(), text: await response.text() };
+    const bytes = await response.body();
+    lost = { request: route.request(), body: route.request().postData() ?? "", ok: response.ok(), text: bytes.toString("utf8"), bytes };
     await route.abort("failed");
   }, { times: 1 });
   return () => {

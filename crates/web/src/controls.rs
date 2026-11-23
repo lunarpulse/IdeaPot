@@ -1516,6 +1516,47 @@ mod tests {
         assert!(label.contains("grid-row: 1;"), "{label}");
     }
 
+    /// 14.1 D3 (supporting; the browser measurement in the e2e decides): the
+    /// progress line beside `Ask privately` takes the rest of the row and
+    /// shrinks there (no basis of its own, so it never wraps below the
+    /// button), in the meta type; the row with something beside its button
+    /// keeps one line and the button at its top, so a taller line never
+    /// moves it; the elapsed seconds stay together. Every other action row
+    /// still wraps and centres.
+    #[test]
+    fn the_progress_line_shrinks_beside_the_ask_instead_of_wrapping() {
+        let css = include_str!("../../../style/tailwind.css");
+        let line = css_rule(css, 0, "  .form-progress");
+        for declaration in [
+            "flex: 1 1 0;",
+            "min-width: 0;",
+            "align-self: center;",
+            "font-size: var(--ds-type-meta-size);",
+            "line-height: var(--ds-type-meta-line-height);",
+        ] {
+            assert!(line.contains(declaration), "{declaration}: {line}");
+        }
+        assert!(
+            !line.contains("overflow"),
+            "the sentence wraps, never clips: {line}"
+        );
+        let beside = css_rule(css, 0, "  .action-row--beside");
+        assert!(beside.contains("flex-wrap: nowrap;"), "{beside}");
+        assert!(beside.contains("align-items: flex-start;"), "{beside}");
+        assert!(
+            css_rule(css, 0, "  .form-progress__elapsed").contains("white-space: nowrap;"),
+            "the seconds"
+        );
+        // Counter case: the plain row is as it was.
+        let row = css_rule(css, 0, "  .action-row");
+        assert!(row.contains("flex-wrap: wrap;"), "{row}");
+        assert!(row.contains("align-items: center;"), "{row}");
+        assert!(
+            css.find("  .action-row {").unwrap() < css.find("  .action-row--beside {").unwrap(),
+            "the modifier overrides the row"
+        );
+    }
+
     /// The file control's label names its input (`for` and `id`), in the default
     /// and the error state, so the input has an accessible name.
     #[test]

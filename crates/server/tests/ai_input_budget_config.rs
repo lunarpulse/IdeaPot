@@ -92,6 +92,7 @@ async fn missing_input_budget_denies_session_opening_without_commit_or_model_cal
         ai_model_id: Some("gpt-6-luna".into()),
         ai_question_limit: Some(10),
         ai_context_input_budget: None,
+        ai_stage_hook: None,
         durable_doorbell: Arc::new(|_| {}),
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),

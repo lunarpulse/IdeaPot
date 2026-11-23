@@ -8,6 +8,7 @@ pub mod app_state;
 pub(crate) mod artifact_forms;
 pub(crate) mod artifact_panel;
 pub mod artifacts;
+pub(crate) mod ask_progress;
 pub(crate) mod assistant_forms;
 pub mod attention;
 pub mod breadth_depth;

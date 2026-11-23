@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
-import { answerMarker, askButton, composeExpertRequest, composer, events, expertOpener as opener, goToArea, incoming, incomingRead as readIncoming, kinds, noLeaks, notificationKeys, notShared, openSession, openTopic, privatePanel, probe, questionInput, readyOverview, register, remaining, requestPreview as preview, run, sendExpertRequest, sentItem, sentList, signIn } from "./support";
+import { answerMarker, askButton, askSession, composeExpertRequest, composer, events, expertOpener as opener, goToArea, incoming, incomingRead as readIncoming, kinds, noLeaks, notificationKeys, notShared, openSession, openTopic, privatePanel, probe, questionInput, readyOverview, register, remaining, requestPreview as preview, run, sendExpertRequest, sentItem, sentList, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -376,7 +376,7 @@ async function ask(page: Page, question: string): Promise<{ session: Session }> 
   const payload = response.request().postDataJSON() as { request: { command_id: string; question: string } };
   expect(payload.request.command_id).toMatch(/^[0-9a-f-]{36}$/);
   expect(payload.request.question).toBe(question);
-  const session = await response.json() as Session;
+  const session = await askSession<Session>(page, response);
   await expect(questionInput(page)).toHaveValue("");
   await expect(privatePanel(page).getByRole("article").filter({ has: page.getByText(question, { exact: true }) })).toBeVisible();
   await expect(remaining(page)).toHaveText(`Remaining questions: ${session.remaining}`);

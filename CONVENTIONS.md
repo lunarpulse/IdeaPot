@@ -377,7 +377,15 @@ counts" table and never changes a test's result.
   its status line, the closed `Advanced: facilitation mode` disclosure and the
   session's budget line, all below `Ask privately`; while the budget stops
   asking, its stop and `Resume session` come right after `Ask privately`,
-  inside the form. The breadth and depth results stand with the panel's
+  inside the form. While a question is under way its progress line stands
+  beside `Ask privately` in that button's row (`FormShell`'s `beside_submit`,
+  the private question's only; the row keeps one line, so the button never
+  moves, and the focus never goes to the line), only its stage sentence is the
+  `role="status"`, the seconds count outside that status, a form without the
+  slot renders byte-identically, the progress frames carry closed codes and
+  whole seconds (`crates/wire/src/progress.rs`) and never sentences, questions
+  or identifiers, and the question's response is one stream whose refusals are
+  its `Completed` frame. The breadth and depth results stand with the panel's
   records; the rarer tools (`Open private session`, the way to make a check,
   the insight and summary forms) wait in the closed `More private tools`.
   Sharing has one path per item: each Q&A, insight and summary has one

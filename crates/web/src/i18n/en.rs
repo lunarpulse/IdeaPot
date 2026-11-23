@@ -2279,5 +2279,11 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::ModeGeneral => "General (no particular mode)".into(),
         Msg::ModeHelp => "Optional. General gives an ordinary answer; a mode asks the AI to clarify, find conflicts, gather minority views, generate insights or question you Socratically.".into(),
         // </12.24>
+        // <14.1>
+        Msg::ProgressAskContext => "Gathering the topic context".into(),
+        Msg::ProgressAskModel => "Waiting for the AI model".into(),
+        Msg::ProgressAskSaving => "Checking and saving the answer".into(),
+        Msg::ProgressElapsed { seconds } => format!("{seconds} s").into(),
+        // </14.1>
     }
 }

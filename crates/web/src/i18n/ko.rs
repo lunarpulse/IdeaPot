@@ -2262,5 +2262,11 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::ModeGeneral => "일반(목적 지정 없음)".into(),
         Msg::ModeHelp => "선택 사항입니다. 일반(목적 지정 없음)은 보통의 답을 주고, 명료화·상충 확인·관점 수집·통찰 생성·소크라테스 질문을 고르면 AI가 그 방식으로 답합니다.".into(),
         // </12.24>
+        // <14.1>
+        Msg::ProgressAskContext => "사안 맥락을 모으는 중".into(),
+        Msg::ProgressAskModel => "AI 모델의 답을 기다리는 중".into(),
+        Msg::ProgressAskSaving => "답을 확인하고 저장하는 중".into(),
+        Msg::ProgressElapsed { seconds } => format!("{seconds}초").into(),
+        // </14.1>
     }
 }

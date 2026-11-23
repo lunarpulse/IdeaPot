@@ -685,6 +685,7 @@ async fn artifact_and_handoff_attention_is_member_only_identical_and_identifier_
         ai_model_id: None,
         ai_question_limit: None,
         ai_context_input_budget: None,
+        ai_stage_hook: None,
         durable_doorbell: Arc::new(|_| {}),
         extraction: Some(Arc::new(StubExtractionPort::new())),
         connector: None,

@@ -151,6 +151,8 @@ enum AssistantCase {
     /// A question the server refused with the given sentence (the AI model
     /// gave no usable answer, the topic changed, or the AI is not available).
     Refused(&'static str),
+    /// A question under way: sent, and waiting for the AI model for 7 s.
+    Progressing,
 }
 
 fn provide_assistance_contexts() {
@@ -179,13 +181,15 @@ fn AssistantScreen(case: AssistantCase) -> Element {
     use_hook(|| {
         let mut session = frame.assistant.session;
         let mut current = session_read();
+        let session_id = current.session_id.clone();
         match case {
             AssistantCase::NoSession => {
                 session.set(None);
             }
-            AssistantCase::Open | AssistantCase::Problems | AssistantCase::Refused(_) => {
-                session.set(Some(current))
-            }
+            AssistantCase::Open
+            | AssistantCase::Problems
+            | AssistantCase::Refused(_)
+            | AssistantCase::Progressing => session.set(Some(current)),
             AssistantCase::Exhausted => {
                 current.remaining = 0;
                 current.exhausted = true;
@@ -201,6 +205,33 @@ fn AssistantScreen(case: AssistantCase) -> Element {
                 .model;
             ask.write().draft.question = "What matters?".into();
             ask.write().status = Some(FormStatus::Rejected(sentence.into()));
+        }
+        if case == AssistantCase::Progressing {
+            use crate::assistant_forms::{AskCtx, AskEdit};
+            use crate::form::{ProgressShown, Submission};
+            let mut ask = frame
+                .assistant
+                .forms
+                .ask
+                .slot(ideapot_kernel::Uuid::nil())
+                .model;
+            let mut model = ask.write();
+            model.pin(&AskCtx {
+                session_id,
+                objection: None,
+            });
+            model.edit(AskEdit::Question("What matters?".into()));
+            let submission = model.submit(ideapot_kernel::Uuid::from_u128(7));
+            assert!(matches!(submission, Submission::Send(_)), "sent");
+            let generation = model.generation;
+            model.progressed(
+                generation,
+                ProgressShown {
+                    job: ideapot_wire::JobKindWire::PrivateQuestion,
+                    stage: ideapot_wire::ProgressStageWire::ModelWait,
+                    elapsed_s: 7,
+                },
+            );
         }
         if case == AssistantCase::Problems {
             let mut ask = frame
@@ -1904,6 +1935,42 @@ fn the_private_panel_renders_korean_in_every_state() {
         !english_values_missing_from(&english).is_empty(),
         "{english}"
     );
+}
+
+/// 14.1: a question under way, in the panel, in Korean: the stage beside the
+/// busy `Ask privately` in the status element and the seconds outside it,
+/// both from the catalog, and no English value of the entry left. The same
+/// panel in English is the positive control.
+#[test]
+fn the_question_under_way_renders_korean() {
+    let korean = render(UiLocale::Ko, Screen::Assistant(AssistantCase::Progressing));
+    assert!(
+        korean.contains(
+            "<span id=\"ask-ai-progress\" role=\"status\">AI 모델의 답을 기다리는 중</span><span class=\"form-progress__elapsed\">7초</span>"
+        ),
+        "{korean}"
+    );
+    assert!(korean.contains(">처리 중…</button>"), "{korean}");
+    assert_eq!(
+        english_values_missing_from(&korean),
+        Vec::<String>::new(),
+        "{korean}"
+    );
+    let english = render(UiLocale::En, Screen::Assistant(AssistantCase::Progressing));
+    assert!(
+        english.contains(
+            "<span id=\"ask-ai-progress\" role=\"status\">Waiting for the AI model</span><span class=\"form-progress__elapsed\">7 s</span>"
+        ),
+        "{english}"
+    );
+    assert!(!english.contains("AI 모델의 답을 기다리는 중"), "{english}");
+    // Nothing under way: the empty status element in the same place.
+    let open = render(UiLocale::Ko, Screen::Assistant(AssistantCase::Open));
+    assert!(
+        open.contains("<span id=\"ask-ai-progress\" role=\"status\"></span></p>"),
+        "{open}"
+    );
+    assert!(!open.contains("form-progress__elapsed"), "{open}");
 }
 
 #[test]

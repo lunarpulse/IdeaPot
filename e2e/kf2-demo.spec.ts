@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { BrowserContext, Page } from "@playwright/test";
 import {
-  contextSummary, decisionPanel as panel, endpointCommit, expectActionAllowed, expectTopicVersion, form, goToArea, keyQuestions, materialBody, memberRow, noLeaks,
+  askSession, contextSummary, decisionPanel as panel, endpointCommit, expectActionAllowed, expectTopicVersion, form, goToArea, keyQuestions, materialBody, memberRow, noLeaks,
   openSession, partialPerspectiveNotice, permissionRow, privatePanel, readyOverview, recordAnchor, reloadWorkbench, routes, shareItem, sharingPreview, signIn, stateCell, submitForm, topicCommit,
   topicVersion, understanding, workbenchRoot,
 } from "./support";
@@ -113,10 +113,10 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
       minseo.getByRole("button", { name: "Ask privately", exact: true }).click(),
     ]);
     expect(answerResponse.ok()).toBe(true);
-    const session = await answerResponse.json();
-    const turn = session.turns.find((entry: { question: string }) => entry.question === privateQuestion);
+    const session = await askSession<{ turns: { question: string; answer: { evidence: string[] } }[] }>(minseo, answerResponse);
+    const turn = session.turns.find((entry: { question: string }) => entry.question === privateQuestion)!;
     expect(turn).toBeDefined();
-    const answerMarker = turn.answer.evidence.find((value: string) => /^Synthetic answer marker [0-9a-f]{16}$/.test(value));
+    const answerMarker = turn.answer.evidence.find((value: string) => /^Synthetic answer marker [0-9a-f]{16}$/.test(value))!;
     expect(answerMarker).toBeDefined();
     const answer = minseo.getByRole("region", { name: "Private AI facilitation", exact: true }).getByRole("article").filter({ has: minseo.getByText(privateQuestion, { exact: true }) });
     await expect(answer.getByRole("heading", { name: "Private AI response", exact: true })).toBeVisible();

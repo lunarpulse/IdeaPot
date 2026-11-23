@@ -5,7 +5,8 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 import {
-  alsoShare, ask, askButton, askForm, chooseFacilitationMode, contextHeader, contextSummary, endpointCommit, expectExperienceFloor, form, formOpener, formOutcome,
+  alsoShare, answeredSession, ask, askButton, askForm, askSession, chooseFacilitationMode, contextHeader, contextSummary, decodeAskFrames, endpointCommit,
+  expectExperienceFloor, form, formOpener, formOutcome,
   formUnconfirmedEdited, formUnknown, goToArea, loseNextResponse, mainColumn, onlyIds, openEvidence, openOfficialView, openPrivatePanel, openPrivateTools, openSession,
   partialPerspectiveNotice, permissionPanel, permissionRow, privatePanel, privatePanelToggle, questionInput, recordAnchor, reloadWorkbench, remaining, seedTopic, shareItem,
   sharingOutcome, sharingPreview, signIn, submitForm, workbench, workbenchRoot, workspaceNav,
@@ -500,7 +501,7 @@ test("insight and summary forms follow the conventions and a lost question is co
     await expect(askForm(page).getByRole("alert")).toHaveText(formUnknown);
     await expect(questionInput(page)).toHaveValue(lostQuestion);
     const lostRequest: AskBody = JSON.parse(lost().body);
-    const lostSession = JSON.parse(lost().text) as Session;
+    const lostSession = answeredSession<Session>(decodeAskFrames(lost().bytes));
     expect(lostRequest.request.question).toBe(lostQuestion);
     expect(asks()).toBe(1);
     await goToArea(page, "overview");
@@ -520,12 +521,12 @@ test("insight and summary forms follow the conventions and a lost question is co
       page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("ask_topic_ai")),
       askButton(page).click(),
     ]);
-    expect(confirmed.ok(), await confirmed.text()).toBe(true);
+    expect(confirmed.ok()).toBe(true);
     expect(asks()).toBe(2);
     const resent: AskBody = confirmed.request().postDataJSON();
     expect(resent.request.command_id).toBe(lostRequest.request.command_id);
     expect(resent.request.question).toBe(lostQuestion);
-    const confirmedSession = await confirmed.json() as Session;
+    const confirmedSession = await askSession<Session>(page, confirmed);
     expect(confirmedSession.turns).toHaveLength(asked.turns.length + 1);
     expect(confirmedSession.turns.filter(turn => turn.question === lostQuestion)).toHaveLength(1);
     expect(confirmedSession.remaining).toBe(lostSession.remaining);

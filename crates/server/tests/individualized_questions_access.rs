@@ -336,6 +336,7 @@ async fn private_key_questions_are_owner_only_and_leave_no_trace_for_other_membe
         ai_model_id: Some("test-model".into()),
         ai_question_limit: Some(5),
         ai_context_input_budget: Some(1500),
+        ai_stage_hook: None,
         durable_doorbell: Arc::new(|_| {}),
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),

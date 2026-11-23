@@ -4,6 +4,9 @@
 //! owner, identifier-free in the owner's session DTO, and never in another
 //! member's S-03 or S-08 read, the S-04 sharing preview or answer reuse.
 #![cfg(feature = "server")]
+mod support {
+    pub mod ask;
+}
 use async_trait::async_trait;
 use dioxus::prelude::ServerFnError;
 use ideapot_application::{
@@ -329,6 +332,7 @@ async fn wording_clarification_is_owner_only_and_stays_in_the_owners_session() {
         ai_model_id: Some("test-model".into()),
         ai_question_limit: Some(5),
         ai_context_input_budget: Some(1500),
+        ai_stage_hook: None,
         durable_doorbell: Arc::new(|_| {}),
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
@@ -419,18 +423,21 @@ async fn wording_clarification_is_owner_only_and_stays_in_the_owners_session() {
     let consultant_session = open(consultant).await.expect("consultant session");
     assert_ne!(observer_session.session_id, session.session_id);
     assert_ne!(consultant_session.session_id, session.session_id);
-    let asked = with_request_principal(
-        Some(actor(owner)),
-        ask_topic_ai(ideapot_wire::AskTopicAiRequestWire {
-            session_id: session.session_id.clone(),
-            command_id: Uuid::now_v7().to_string(),
-            question: "Private question sentinel".into(),
-            objection_id: None,
-            facilitation_mode: None,
-        }),
+    let asked = support::ask::answered(
+        with_request_principal(
+            Some(actor(owner)),
+            ask_topic_ai(ideapot_wire::AskTopicAiRequestWire {
+                session_id: session.session_id.clone(),
+                command_id: Uuid::now_v7().to_string(),
+                question: "Private question sentinel".into(),
+                objection_id: None,
+                facilitation_mode: None,
+            }),
+        )
+        .await
+        .expect("owner question"),
     )
-    .await
-    .expect("owner question");
+    .await;
     assert_eq!(asked.turns.len(), 1);
     assert!(asked.wording_clarifications.is_empty());
 

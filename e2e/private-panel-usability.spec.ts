@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContext, Page } from "@playwright/test";
 import {
-  answerMarker, ask, askButton, countedActions, endpointCommit, form, mainColumn, noLeaks, openEvidence, openPrivatePanel, openSession, ownCursor,
+  answerMarker, ask, askButton, askSession, countedActions, endpointCommit, form, mainColumn, noLeaks, openEvidence, openPrivatePanel, openSession, ownCursor,
   permissionPanel, privatePanel, privatePanelToggle, questionInput, ready, recordAnchor, registerMaterial, remaining, reportTask, seedTopic,
   shareItem, sharingFailure, sharingOutcome, sharingPreview, sharingReason, signIn, submitForm, visibleControls, workbench, workbenchRoot,
   workspaceNav,
@@ -120,8 +120,7 @@ test("a new member asks and shares in three actions each, with the provider noti
     // The first `Ask privately` opens the session, then sends the same question.
     await asking.act(() => askButton(page).click());
     const response = await answered;
-    expect(response.ok(), await response.text()).toBe(true);
-    const asked = await response.json() as Session;
+    const asked = await askSession<Session>(page, response);
     expect(opens()).toBe(1);
     expect(asks()).toBe(1);
     expect(asked.turns.map(turn => turn.question)).toEqual([question]);

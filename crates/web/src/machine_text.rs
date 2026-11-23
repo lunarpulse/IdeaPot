@@ -952,6 +952,13 @@ pub(crate) const REQUEST_DENIED: &str = "request denied";
 
 pub(crate) const AI_UNAVAILABLE: &str = "AI response unavailable";
 
+/// What the server says of a private session it cannot read or write, and of
+/// a question it cannot parse (the private question's stream turns its
+/// refusal codes back into these, see `ask_progress::refusal_error`).
+pub(crate) const SESSION_UNAVAILABLE: &str = "session unavailable";
+
+pub(crate) const INVALID_REQUEST: &str = "invalid request";
+
 pub(crate) const NOT_RELATED: &str = "Only related members can request an AI wording suggestion.";
 
 pub(crate) const NO_WORDING: &str = "There is no decision wording to clarify.";

@@ -359,6 +359,7 @@ async fn revision_delivery_filters_serialized_records_errors_and_sse_per_recipie
         ai_model_id: None,
         ai_question_limit: None,
         ai_context_input_budget: None,
+        ai_stage_hook: None,
         durable_doorbell: Arc::new(|_| {}),
         extraction: Some(extraction.clone()),
         connector: None,

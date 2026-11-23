@@ -170,6 +170,7 @@ async fn a_planted_secret_reaches_no_response_error_log_or_span_on_any_server_pa
         ai_model_id: None,
         ai_question_limit: None,
         ai_context_input_budget: None,
+        ai_stage_hook: None,
         durable_doorbell: Arc::new(|_| {}),
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),

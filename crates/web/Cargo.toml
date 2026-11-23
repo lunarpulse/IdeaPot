@@ -16,6 +16,9 @@ uuid = { workspace = true, features = ["v5"] }
 
 # Server-only
 ideapot-application = { workspace = true, optional = true }
+# The private question's task on the server runtime and its frame channel.
+tokio = { workspace = true, features = ["rt"], optional = true }
+futures-channel = { version = "0.3", optional = true }
 
 # Web-only (WASM client)
 console_error_panic_hook = { workspace = true, optional = true }
@@ -35,4 +38,4 @@ tower = { version = "0.5", features = ["util"] }
 
 [features]
 web = ["dioxus/web", "dep:console_error_panic_hook", "dep:wasm-bindgen", "dep:web-sys", "dep:js-sys", "dep:wasm-bindgen-futures", "dep:serde_json", "dep:gloo-timers", "uuid/js"]
-server = ["dioxus/server", "dep:ideapot-application", "dep:serde_json"]
+server = ["dioxus/server", "dep:ideapot-application", "dep:serde_json", "dep:tokio", "dep:futures-channel"]

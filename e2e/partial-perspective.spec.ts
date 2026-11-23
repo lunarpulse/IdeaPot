@@ -272,7 +272,7 @@ async function ask(page: Page, question: string): Promise<Locator> {
     page.waitForResponse(response => response.url().includes("ask_topic_ai") && response.request().method() === "POST"),
     page.getByRole("button", { name: "Ask privately", exact: true }).click(),
   ]);
-  expect(response.ok(), await response.text()).toBe(true);
+  expect(response.ok()).toBe(true);
   const answer = page.getByRole("region", { name: "Private AI facilitation", exact: true }).getByRole("article").filter({ has: page.getByText(question, { exact: true }) });
   await expect(answer.getByRole("heading", { name: "Private AI response", exact: true })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Question", exact: true })).toHaveValue("");

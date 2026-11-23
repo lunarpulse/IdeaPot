@@ -13,6 +13,7 @@
 
 use std::rc::Rc;
 
+use dioxus::fullstack::ByteStream;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::workbench::MaterialWire;
@@ -24,7 +25,7 @@ use crate::controls::{
 };
 use crate::form::{
     use_form, use_form_store, use_landing, FormDisclosure, FormModel, FormRequest, FormShell,
-    FormSpec, FormStatus, FormStore, Issue, Issues, Landing, LandingReads,
+    FormSpec, FormStatus, FormStore, Issue, Issues, Landing, LandingReads, ProgressShown,
 };
 use crate::i18n::{use_text, Msg};
 use crate::private_facilitator::{budget_stop, private_question_input_disabled};
@@ -100,13 +101,77 @@ impl FormRequest for AskTopicAiRequestWire {
     type Receipt = Uuid;
 
     async fn send(self) -> Result<Uuid, ServerFnError> {
+        self.send_reporting(|_| {}).await
+    }
+
+    /// The answer is a progress stream: each stage the question enters is
+    /// reported as it arrives.
+    async fn send_reporting(
+        self,
+        report: impl FnMut(ProgressShown) + 'static,
+    ) -> Result<Uuid, ServerFnError> {
         let question = self.question.clone();
-        let session = crate::routes::ask_topic_ai(self).await?;
-        Ok(recorded_turn(&session, &question))
+        let stream = crate::routes::ask_topic_ai(self).await?;
+        asked_turn(stream, &question, report).await
     }
 
     fn landing(&self, recorded: &Uuid) -> Option<Landing> {
         (!recorded.is_nil()).then_some(Landing::Turn { id: *recorded })
+    }
+}
+
+/// The turn the question of `stream` recorded, each stage it entered told to
+/// `report` on the way. A stream that ends without its outcome is an unknown
+/// one (see [`crate::ask_progress::read_ask_stream`]): the form keeps the
+/// same request to confirm it.
+pub(crate) async fn asked_turn(
+    stream: ByteStream,
+    question: &str,
+    mut report: impl FnMut(ProgressShown),
+) -> Result<Uuid, ServerFnError> {
+    let session = crate::ask_progress::read_ask_stream(stream, |job, stage, elapsed_s| {
+        report(ProgressShown {
+            job,
+            stage,
+            elapsed_s,
+        })
+    })
+    .await?;
+    Ok(recorded_turn(&session, question))
+}
+
+/// Whole seconds since the stage on screen arrived: a one-second tick in the
+/// browser that every new stage starts again (the elapsed time shown is the
+/// stage's own seconds plus these; no clock is read and the server sends no
+/// heartbeat). Nothing ticks in the server render.
+fn use_waited(progress: Option<ProgressShown>) -> u32 {
+    let ticks = use_signal(|| (progress, 0u32));
+    #[cfg(feature = "web")]
+    {
+        let mut ticks = ticks;
+        let _ticking = use_resource(use_reactive!(|progress| async move {
+            ticks.set((progress, 0));
+            if progress.is_some() {
+                loop {
+                    gloo_timers::future::TimeoutFuture::new(1000).await;
+                    ticks.with_mut(|(_, seconds)| *seconds += 1);
+                }
+            }
+        }));
+    }
+    let counted = *ticks.read();
+    waited_since(progress, counted)
+}
+
+/// The seconds `ticks` counted, when they count from the stage on screen; a
+/// stage that just arrived has waited none yet.
+pub(crate) fn waited_since(
+    progress: Option<ProgressShown>,
+    ticks: (Option<ProgressShown>, u32),
+) -> u32 {
+    match ticks {
+        (counted, seconds) if counted == progress => seconds,
+        _ => 0,
     }
 }
 
@@ -275,8 +340,11 @@ pub(crate) fn session_not_opened(model: &mut FormModel<AskSpec>) {
 /// The question form as drawn: the question beside the mark that says it is
 /// private, and, right above `Ask privately`, the sentence that says what
 /// asking sends to the external model provider (it describes the question
-/// too); after the ask, what the panel puts right there (`after_ask`: the
-/// budget's stop and the way to resume while it stops asking), then the
+/// too); beside `Ask privately`, the progress line of a question under way
+/// (the stage, announced as it changes, then the seconds it has taken,
+/// outside the announcement; `waited` is the seconds since the stage
+/// arrived); after the ask, what the panel puts right there (`after_ask`:
+/// the budget's stop and the way to resume while it stops asking), then the
 /// facilitation mode behind a closed "Advanced" disclosure (no mode is the
 /// general answer; a chosen one stays named on the closed summary). A
 /// refused question says its own sentence; an unknown one and the rest say
@@ -290,6 +358,8 @@ pub(crate) fn AskFormView(
     busy: bool,
     disabled: bool,
     blocked_reason: Option<Msg>,
+    #[props(default)] progress: Option<ProgressShown>,
+    #[props(default)] waited: u32,
     #[props(default)] onedit: EventHandler<AskEdit>,
     #[props(default)] onsubmit: EventHandler<()>,
     #[props(default)] after_ask: Option<Element>,
@@ -306,6 +376,32 @@ pub(crate) fn AskFormView(
             label: t.get(mode).into_owned(),
         })
         .into_owned()
+    });
+    // The status element is there before any stage (a live region is read
+    // only when it changes), empty while nothing is under way; it holds the
+    // stage only. While the budget stops asking nothing can be under way,
+    // and the row is as before.
+    let beside_submit = blocked_reason.is_none().then(|| {
+        let stage = progress
+            .map(|shown| {
+                t.get(crate::ask_progress::stage_text(shown.job, shown.stage))
+                    .into_owned()
+            })
+            .unwrap_or_default();
+        let elapsed = progress.map(|shown| {
+            t.get(Msg::ProgressElapsed {
+                seconds: shown.elapsed_s.saturating_add(waited),
+            })
+            .into_owned()
+        });
+        rsx! {
+            p { id: "{base}-progress-line", class: "form-progress",
+                span { id: "{base}-progress", role: "status", "{stage}" }
+                if let Some(elapsed) = elapsed {
+                    span { class: "form-progress__elapsed", "{elapsed}" }
+                }
+            }
+        }
     });
     // What the panel puts right after the ask, then the facilitation mode:
     // both follow `Ask privately` (and the form's status line), so the
@@ -349,6 +445,7 @@ pub(crate) fn AskFormView(
             blocked_reason: blocked_reason.map(|reason| t.get(reason).into_owned()),
             onsubmit,
             after_submit,
+            beside_submit,
             div { class: "private-facilitator__question",
                 span { class: "private-mark", "{t.get(Msg::PrivateMark)}" }
                 InputControl {
@@ -403,6 +500,8 @@ pub(crate) fn AskForm(topic_id: String, #[props(default)] after_ask: Option<Elem
     };
     let form = use_form(assistant.forms.ask, Uuid::nil(), topic, base.clone(), 0);
     let (draft, issues, status, busy) = form.shown(&ctx);
+    let progress = form.progress();
+    let waited = use_waited(progress);
     let _deferred = use_landing(
         form.slot.on_demand,
         LandingReads {
@@ -452,6 +551,8 @@ pub(crate) fn AskForm(topic_id: String, #[props(default)] after_ask: Option<Elem
             busy,
             disabled,
             blocked_reason,
+            progress,
+            waited,
             after_ask,
             onedit: move |edit| editing.edit(&edit_ctx, edit),
             onsubmit: move |_| match start {
@@ -1103,6 +1204,7 @@ mod tests {
     use super::*;
     use crate::form::tests::{fixtures, session_read};
     use crate::form::{FormModel, Submission};
+    use ideapot_wire::{JobKindWire, ProgressStageWire};
 
     fn id(n: u128) -> Uuid {
         Uuid::from_u128(n)
@@ -1258,6 +1360,9 @@ mod tests {
         status: Option<FormStatus>,
         #[props(default)] mode: String,
         #[props(default)] korean: bool,
+        #[props(default)] progress: Option<ProgressShown>,
+        #[props(default)] waited: u32,
+        #[props(default)] blocked: bool,
     ) -> Element {
         use_context_provider(move || {
             if korean {
@@ -1275,9 +1380,11 @@ mod tests {
                 },
                 issues: Issues::none(),
                 status,
-                busy: false,
+                busy: progress.is_some(),
                 disabled: false,
-                blocked_reason: None,
+                blocked_reason: blocked.then_some(Msg::BudgetExhausted),
+                progress,
+                waited,
                 p { "children" }
             }
         }
@@ -1288,16 +1395,46 @@ mod tests {
     }
 
     fn render_ask_with(status: Option<FormStatus>, mode: &str, korean: bool) -> String {
-        let mut vdom = VirtualDom::new_with_props(
-            AskView,
-            AskViewProps {
-                status,
-                mode: mode.to_owned(),
-                korean,
-            },
-        );
+        render_view(AskViewProps {
+            status,
+            mode: mode.to_owned(),
+            korean,
+            progress: None,
+            waited: 0,
+            blocked: false,
+        })
+    }
+
+    fn render_view(props: AskViewProps) -> String {
+        let mut vdom = VirtualDom::new_with_props(AskView, props);
         vdom.rebuild_in_place();
         unescaped(&dioxus_ssr::render(&vdom))
+    }
+
+    /// The question form while its question is under way: the stage the
+    /// server reported with its seconds, and the seconds waited since.
+    fn render_progress(
+        progress: Option<ProgressShown>,
+        waited: u32,
+        korean: bool,
+        blocked: bool,
+    ) -> String {
+        render_view(AskViewProps {
+            status: None,
+            mode: String::new(),
+            korean,
+            progress,
+            waited,
+            blocked,
+        })
+    }
+
+    fn stage(stage: ProgressStageWire, elapsed_s: u32) -> Option<ProgressShown> {
+        Some(ProgressShown {
+            job: JobKindWire::PrivateQuestion,
+            stage,
+            elapsed_s,
+        })
     }
 
     /// The page's text as a reader gets it (the renderer escapes quotes,
@@ -1578,6 +1715,283 @@ mod tests {
                 .as_deref(),
             Some("clarification")
         );
+    }
+
+    // ── The question under way (14.1) ──
+
+    /// D3: the progress line stands beside `Ask privately`, in its action
+    /// row, after it; the question, the provider sentence and the ask keep
+    /// their order (12.24). While the budget stops asking there is no line
+    /// and the row is the plain one.
+    #[test]
+    fn the_progress_line_sits_beside_ask_privately() {
+        let html = render_progress(stage(ProgressStageWire::ModelWait, 3), 0, false, false);
+        let submit = html.find("id=\"ask-ai-submit\"").expect("the ask");
+        let row = html[..submit]
+            .rfind("<div class=\"action-row action-row--beside\">")
+            .expect("the ask's row");
+        let line = html
+            .find("<p id=\"ask-ai-progress-line\" class=\"form-progress\">")
+            .expect("the progress line");
+        let row_end = line + html[line..].find("</div>").expect("the row ends");
+        assert!(row < submit && submit < line && line < row_end, "{html}");
+        // The row holds the ask and the line only.
+        let inside = &html[row..row_end];
+        assert_eq!(inside.matches("<div").count(), 1, "{inside}");
+        assert_eq!(inside.matches("<button").count(), 1, "{inside}");
+        let question = html.find("id=\"private-ai-question\"").expect("question");
+        let provider = html.find("id=\"ask-ai-provider\"").expect("provider");
+        assert!(question < provider && provider < submit, "{html}");
+        let options = html.find("id=\"ask-ai-options\"").expect("options");
+        assert!(row_end < options, "{html}");
+        // Positive control: the budget stops asking, nothing is beside it.
+        let blocked = render_progress(None, 0, false, true);
+        assert!(!blocked.contains("ask-ai-progress"), "{blocked}");
+        assert!(!blocked.contains("action-row--beside"), "{blocked}");
+        assert!(blocked.contains("<div class=\"action-row\">"), "{blocked}");
+    }
+
+    /// D4, a11y: only the stage is in the status element, which is there
+    /// (empty) before any stage; the elapsed seconds (the stage's own plus
+    /// those waited since) are its sibling outside it. Nothing in the line
+    /// takes the focus.
+    #[test]
+    fn only_the_stage_is_announced() {
+        let html = render_progress(stage(ProgressStageWire::ModelWait, 7), 2, false, false);
+        assert!(
+            html.contains(
+                "<p id=\"ask-ai-progress-line\" class=\"form-progress\"><span id=\"ask-ai-progress\" role=\"status\">Waiting for the AI model</span><span class=\"form-progress__elapsed\">9 s</span></p>"
+            ),
+            "{html}"
+        );
+        assert_eq!(html.matches("role=\"status\"").count(), 1, "{html}");
+        let line = &html[html.find("id=\"ask-ai-progress-line\"").unwrap()..];
+        let line = &line[..line.find("</p>").unwrap()];
+        for focus in ["tabindex", "autofocus", "aria-hidden"] {
+            assert!(!line.contains(focus), "{focus}: {line}");
+        }
+        // Nothing under way: the empty status element, no seconds.
+        let idle = render_progress(None, 0, false, false);
+        assert!(
+            idle.contains(
+                "<p id=\"ask-ai-progress-line\" class=\"form-progress\"><span id=\"ask-ai-progress\" role=\"status\"></span></p>"
+            ),
+            "{idle}"
+        );
+        assert!(!idle.contains("form-progress__elapsed"), "{idle}");
+    }
+
+    /// Each stage says its catalog sentence, in English and Korean; a stage
+    /// this build does not know says the general `Working…`. The progress
+    /// never says that anything is done.
+    #[test]
+    fn each_stage_says_its_catalog_sentence_in_both_locales() {
+        let table = [
+            (
+                ProgressStageWire::ContextAssembly,
+                Msg::ProgressAskContext,
+                "Gathering the topic context",
+                "사안 맥락을 모으는 중",
+            ),
+            (
+                ProgressStageWire::ModelWait,
+                Msg::ProgressAskModel,
+                "Waiting for the AI model",
+                "AI 모델의 답을 기다리는 중",
+            ),
+            (
+                ProgressStageWire::Recording,
+                Msg::ProgressAskSaving,
+                "Checking and saving the answer",
+                "답을 확인하고 저장하는 중",
+            ),
+            (
+                ProgressStageWire::Unknown,
+                Msg::AskWorking,
+                "Working…",
+                "처리 중…",
+            ),
+        ];
+        for (code, msg, english, korean) in table {
+            assert_eq!(
+                crate::ask_progress::stage_text(JobKindWire::PrivateQuestion, code),
+                msg,
+                "{code:?}"
+            );
+            let html = render_progress(stage(code, 4), 1, false, false);
+            assert!(
+                html.contains(&format!(
+                    "role=\"status\">{english}</span><span class=\"form-progress__elapsed\">5 s</span>"
+                )),
+                "{code:?}: {html}"
+            );
+            let html = render_progress(stage(code, 4), 1, true, false);
+            assert!(
+                html.contains(&format!(
+                    "role=\"status\">{korean}</span><span class=\"form-progress__elapsed\">5초</span>"
+                )),
+                "{code:?}: {html}"
+            );
+            assert!(!html.contains(english), "{code:?}: {html}");
+        }
+    }
+
+    /// The seconds a tick counted belong to the stage on screen only: a new
+    /// stage has waited none until the tick starts again for it.
+    #[test]
+    fn the_seconds_waited_count_from_the_stage_on_screen() {
+        let model_wait = stage(ProgressStageWire::ModelWait, 3);
+        let recording = stage(ProgressStageWire::Recording, 5);
+        assert_eq!(waited_since(model_wait, (model_wait, 4)), 4);
+        assert_eq!(waited_since(recording, (model_wait, 4)), 0);
+        assert_eq!(waited_since(None, (model_wait, 4)), 0);
+        assert_eq!(waited_since(recording, (recording, 0)), 0);
+    }
+
+    /// The magic, then `frames`, as a progress response body.
+    fn progress_body(frames: &[ideapot_wire::ProgressFrameWire]) -> Vec<u8> {
+        let mut body = ideapot_wire::PROGRESS_MAGIC.to_vec();
+        for frame in frames {
+            body.extend(ideapot_wire::encode_frame(frame).expect("a frame"));
+        }
+        body
+    }
+
+    /// `body` as a response stream in chunks of three bytes (a frame is read
+    /// across chunks), ending after it.
+    fn byte_stream(body: &[u8]) -> ByteStream {
+        let (sender, receiver) = futures_channel::mpsc::unbounded();
+        for chunk in body.chunks(3) {
+            sender
+                .unbounded_send(dioxus::fullstack::body::Bytes::copy_from_slice(chunk))
+                .expect("an open channel");
+        }
+        ByteStream::new(receiver)
+    }
+
+    /// G10: a stream that ends without its outcome (whatever stages it
+    /// reported) is an unknown outcome: the question stays, the progress is
+    /// gone, and the same command confirms it. With its outcome the turn is
+    /// the receipt; a body without the magic and every refusal code are
+    /// classified as the sentences before the stream were.
+    #[tokio::test]
+    async fn a_stream_without_completed_is_an_unknown_outcome() {
+        use ideapot_wire::{JobFailureWire, JobOutcomeWire, ProgressFrameWire};
+        let progress = |stage, elapsed_s| ProgressFrameWire::Progress {
+            schema_version: ideapot_wire::WIRE_SCHEMA_VERSION,
+            job: JobKindWire::PrivateQuestion,
+            stage,
+            elapsed_s,
+        };
+        let completed = |outcome| ProgressFrameWire::Completed {
+            schema_version: ideapot_wire::WIRE_SCHEMA_VERSION,
+            outcome,
+        };
+        let mut model = typed("What matters?", "");
+        let first = sent(model.submit(id(7)));
+        let generation = model.generation;
+        let mut seen = Vec::new();
+        let result = asked_turn(
+            byte_stream(&progress_body(&[
+                progress(ProgressStageWire::ContextAssembly, 0),
+                progress(ProgressStageWire::ModelWait, 1),
+            ])),
+            "What matters?",
+            |shown| seen.push(shown),
+        )
+        .await;
+        assert_eq!(
+            seen,
+            [
+                stage(ProgressStageWire::ContextAssembly, 0).unwrap(),
+                stage(ProgressStageWire::ModelWait, 1).unwrap(),
+            ]
+        );
+        for shown in &seen {
+            model.progressed(generation, *shown);
+        }
+        assert_eq!(model.progress, seen.last().copied());
+        let settled = model
+            .settle(generation, result)
+            .expect("the current request");
+        assert_eq!(settled.0, Err(FormStatus::Unknown));
+        assert!(model.retry.unknown);
+        assert_eq!(model.progress, None);
+        assert_eq!(model.draft.question, "What matters?");
+        assert_eq!(sent(model.submit(id(7))).command_id, first.command_id);
+
+        // Positive control: with its outcome, the turn of the question.
+        let mut session = session_read();
+        session.turns[0].question = "What matters?".into();
+        let expected = recorded_turn(&session, "What matters?");
+        assert!(!expected.is_nil());
+        let answered = asked_turn(
+            byte_stream(&progress_body(&[
+                progress(ProgressStageWire::Recording, 2),
+                completed(JobOutcomeWire::Answered { session }),
+            ])),
+            "What matters?",
+            |_| {},
+        )
+        .await;
+        assert_eq!(answered.expect("answered"), expected);
+
+        // A body without the magic is the error payload a layer in front
+        // wrote, classified as before.
+        let before = ServerFnError::ServerError {
+            message: crate::machine_text::UNAUTHENTICATED_MESSAGE.into(),
+            code: 401,
+            details: None,
+        };
+        let error = asked_turn(
+            byte_stream(br#"{"message":"unauthenticated","code":401}"#),
+            "What matters?",
+            |_| {},
+        )
+        .await
+        .expect_err("refused in front of the server function");
+        assert_eq!(
+            crate::form::classify(&error),
+            crate::form::classify(&before)
+        );
+
+        // Every refusal code says the sentence its refusal said before.
+        for (code, said) in [
+            (JobFailureWire::NotFound, Msg::AskNotAnswered),
+            (JobFailureWire::Unauthenticated, Msg::AskNotAnswered),
+            (JobFailureWire::Denied, Msg::AskFailDenied),
+            (JobFailureWire::BudgetExhausted, Msg::BudgetExhausted),
+            (JobFailureWire::Conflict, Msg::AskFailConflict),
+            (JobFailureWire::AiUnavailable, Msg::AskFailUnavailable),
+            (JobFailureWire::InvalidRequest, Msg::AskNotAnswered),
+            (JobFailureWire::Unavailable, Msg::AskNotAnswered),
+            (JobFailureWire::Unknown, Msg::AskNotAnswered),
+        ] {
+            let mut model = typed("What matters?", "");
+            sent(model.submit(id(7)));
+            let generation = model.generation;
+            let result = asked_turn(
+                byte_stream(&progress_body(&[
+                    progress(ProgressStageWire::ModelWait, 1),
+                    completed(JobOutcomeWire::Refused(code)),
+                ])),
+                "What matters?",
+                |shown| model.progressed(generation, shown),
+            )
+            .await;
+            let settled = model
+                .settle(generation, result)
+                .expect("the current request");
+            assert!(settled.0.is_err(), "{code:?}");
+            match &model.status {
+                Some(FormStatus::Rejected(sentence)) => {
+                    assert_eq!(ask_failure(sentence), said, "{code:?}")
+                }
+                other => panic!("{code:?}: {other:?}"),
+            }
+            assert_eq!(model.progress, None, "{code:?}");
+            assert_eq!(model.draft.question, "What matters?", "{code:?}");
+        }
     }
 
     // ── An insight and a summary ──

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { aiGeneratedNotice, askButton, askForm, chooseFacilitationMode, commit, disclosure, facilitationMode as mode, form, formUnconfirmedEdited, formUnknown, goToArea, isOpen, openEvidence, openFacilitationMode, openPrivatePanel, openPrivateTools, openSession, permissionPanel, privatePanel, questionInput, ready, remaining, sessionStatus, shareItem, sharingPreview, signIn } from "./support";
+import { aiGeneratedNotice, askButton, askForm, askRefusal, askSession, chooseFacilitationMode, commit, disclosure, facilitationMode as mode, form, formUnconfirmedEdited, formUnknown, goToArea, isOpen, openEvidence, openFacilitationMode, openPrivatePanel, openPrivateTools, openSession, permissionPanel, privatePanel, questionInput, ready, remaining, sessionStatus, shareItem, sharingPreview, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -20,6 +20,8 @@ const generatedNotice = "생성된 내용(검증 아님)";
 const general = "General (no particular mode)";
 const modeHelp = "Optional. General gives an ordinary answer; a mode asks the AI to clarify, find conflicts, gather minority views, generate insights or question you Socratically.";
 const answer = (page: Page, question: string) => privatePanel(page).getByRole("article").filter({ has: page.getByText(question, { exact: true }) });
+/** The part of the private session these tests read. */
+type Session = { session_id: string; turns: { facilitation_mode?: string }[] };
 
 test("unselected questions retain the ordinary answer without a facilitation mode", async ({ browser }) => {
   const directory = mkdtempSync(join(tmpdir(), "ideapot-mode-unselected-"));
@@ -147,7 +149,7 @@ test("explicit clarification reaches the model, persists on reopen and resets on
     }
     const resultResponse = await response;
     expect(resultResponse.ok()).toBe(true);
-    const payload = await resultResponse.json();
+    const payload = await askSession<Session>(page, resultResponse);
     expect(payload.turns[0].facilitation_mode).toBe("clarification");
     await expect(questionInput(page)).toHaveValue("");
     await expect(mode(page)).toHaveValue("");
@@ -351,7 +353,7 @@ test("choosing clarification cannot bypass processing approval and preserves the
     await questionInput(page).fill(question);
     const response = page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("ask_topic_ai"));
     await askButton(page).click();
-    expect(await (await response).text()).toContain("request denied");
+    expect(await askRefusal(page, await response)).toBe("Denied");
     await expect(privatePanel(page).getByRole("alert")).toHaveText("Not asked: AI is not available for this topic. No question was used.");
     await expect(askButton(page)).toBeEnabled();
     await expect(mode(page)).toBeEnabled();
@@ -400,7 +402,7 @@ async function ask(page: Page, question: string) {
   await askButton(page).click();
   const result = await response;
   expect(result.ok()).toBe(true);
-  const payload = await result.json();
+  const payload = await askSession<Session>(page, result);
   await expect(questionInput(page)).toHaveValue("");
   await expect(answer(page, question)).toBeVisible();
   return payload;

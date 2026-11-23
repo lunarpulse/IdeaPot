@@ -20,6 +20,7 @@ pub mod ledger;
 pub mod notification;
 pub mod persistence;
 pub mod presence;
+pub mod progress;
 pub mod projection;
 pub mod realtime;
 pub mod render;
@@ -60,6 +61,7 @@ pub use persistence::{
     TopicSnapshotGuardScope, TOPIC_PROJECTION_NAME,
 };
 pub use presence::{PresenceBusPort, PresenceEntry, PresenceError, PresencePort, PresenceSnapshot};
+pub use progress::{JobProgress, NoProgress, StageHook};
 pub use projection::{
     ProjectionReadError, ProjectionReaderPort, ProjectionWriteError, ProjectionWriterPort,
 };

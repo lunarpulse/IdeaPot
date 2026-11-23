@@ -3609,6 +3609,7 @@ dependencies = [
  "dioxus",
  "dioxus-html",
  "dioxus-ssr",
+ "futures-channel",
  "gloo-timers",
  "ideapot-application",
  "ideapot-kernel",

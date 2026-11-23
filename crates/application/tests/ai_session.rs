@@ -10,18 +10,19 @@ use ideapot_application::testkit::{
     determinism_fakes::{FakeClock, FakeId},
 };
 use ideapot_application::{
-    ask_question, handle_membership, open_ai_session, raise_question_limit, resume_ai_session,
-    AccessReadPort, AiSessionCommandError, AiSessionEvent, AiSessionReadPort, AiSessionState,
-    AiSessionView, CommitBatch, CommitPort, ContentRef, ContentStorePort, DataProcessingApproved,
-    DomainEvent, ExpectedStreamVersion, IdPort, IdempotencyKey, IdempotencyRecord,
-    MembershipAction, MembershipError, MembershipRequest, ModelAnswer, ModelError, ModelPort,
-    ModelRequest, PortError, Principal, RecordedDomainEvent, SessionTurn, TopicAiContext,
-    TopicMemberRemoved,
+    ask_question, ask_question_with_progress, handle_membership, open_ai_session,
+    raise_question_limit, resume_ai_session, AccessReadPort, AiSessionCommandError, AiSessionEvent,
+    AiSessionReadPort, AiSessionState, AiSessionView, CommitBatch, CommitPort, ContentRef,
+    ContentStorePort, DataProcessingApproved, DomainEvent, ExpectedStreamVersion, IdPort,
+    IdempotencyKey, IdempotencyRecord, JobProgress, MembershipAction, MembershipError,
+    MembershipRequest, ModelAnswer, ModelError, ModelPort, ModelRequest, PortError, Principal,
+    RecordedDomainEvent, SessionTurn, TopicAiContext, TopicMemberRemoved,
 };
 use ideapot_kernel::{
     hashchain::{Actor, ActorKind, EventHeader},
     Uuid,
 };
+use ideapot_wire::{stages_of, JobKindWire, ProgressStageWire};
 use parking_lot::Mutex;
 struct ReadFixture {
     owner: Uuid,
@@ -3444,4 +3445,794 @@ async fn regenerated_marked_answer_composes_without_reattaching_changed_public_m
             "rejected material selection spends no question"
         );
     }
+}
+
+/// Records each stage a question enters, in order.
+#[derive(Default)]
+struct StageLog {
+    entered: Mutex<Vec<(JobKindWire, ProgressStageWire)>>,
+}
+#[async_trait]
+impl JobProgress for StageLog {
+    async fn entered(&self, job: JobKindWire, stage: ProgressStageWire) {
+        self.entered.lock().push((job, stage));
+    }
+}
+impl StageLog {
+    fn stages(&self) -> Vec<ProgressStageWire> {
+        self.entered
+            .lock()
+            .iter()
+            .map(|(job, stage)| {
+                assert_eq!(*job, JobKindWire::PrivateQuestion);
+                *stage
+            })
+            .collect()
+    }
+}
+
+fn progress_question(
+    command_id: u128,
+    question: &str,
+) -> ideapot_application::AskQuestionRequest<'static> {
+    ideapot_application::AskQuestionRequest {
+        session_id: Uuid::from_u128(10),
+        command_id: Uuid::from_u128(command_id),
+        question: question.into(),
+        objection_id: None,
+        facilitation_mode: None,
+        model_id: "gpt-6-luna",
+        input_budget: Some(12000),
+    }
+}
+
+fn progress_ports<'a>(
+    commit: &'a dyn CommitPort,
+    reader: &'a ReadFixture,
+    model: &'a dyn ModelPort,
+    ids: &'a FakeId,
+    clock: &'a FakeClock,
+) -> ideapot_application::AiSessionModelPorts<'a> {
+    ideapot_application::AiSessionModelPorts {
+        commit,
+        reader,
+        workbench: reader,
+        content: &Content,
+        model,
+        ids,
+        clock,
+    }
+}
+
+fn answerable(owner: Uuid, topic: Uuid) -> ReadFixture {
+    ReadFixture {
+        owner,
+        topic,
+        session: Some(state(owner, topic, 0, 2, false)),
+        approval: Some((approval(topic), ideapot_application::LedgerPosition(50))),
+    }
+}
+
+const ALL_STAGES: [ProgressStageWire; 3] = [
+    ProgressStageWire::ContextAssembly,
+    ProgressStageWire::ModelWait,
+    ProgressStageWire::Recording,
+];
+
+#[tokio::test]
+async fn the_question_passes_three_stages_in_order() {
+    let owner = Uuid::from_u128(30);
+    let topic = Uuid::from_u128(20);
+    let reader = answerable(owner, topic);
+    let commit = MemoryCommitPort::default();
+    let model = Model {
+        calls: AtomicUsize::new(0),
+        fail: false,
+    };
+    let ids = FakeId::new(100, 200);
+    let clock = FakeClock::new(1);
+    let log = StageLog::default();
+    let result = ask_question_with_progress(
+        &progress_ports(&commit, &reader, &model, &ids, &clock),
+        &principal(owner),
+        progress_question(77, "which stages does this pass?"),
+        &log,
+    )
+    .await
+    .expect("answered");
+    assert_eq!(result.remaining, 1);
+    assert_eq!(log.stages(), ALL_STAGES);
+    assert_eq!(log.stages(), stages_of(JobKindWire::PrivateQuestion));
+    assert_eq!(model.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(commit.event_count(), 3);
+}
+
+#[tokio::test]
+async fn refusals_before_authorization_enter_no_stage() {
+    let owner = Uuid::from_u128(30);
+    let topic = Uuid::from_u128(20);
+    let cases = [
+        (
+            "missing session",
+            ReadFixture {
+                session: None,
+                ..answerable(owner, topic)
+            },
+            owner,
+            Some(12000),
+            AiSessionCommandError::NotFound,
+        ),
+        (
+            "foreign session",
+            answerable(owner, topic),
+            Uuid::from_u128(31),
+            Some(12000),
+            AiSessionCommandError::NotFound,
+        ),
+        (
+            "limit spent",
+            ReadFixture {
+                session: Some(state(owner, topic, 2, 2, false)),
+                ..answerable(owner, topic)
+            },
+            owner,
+            Some(12000),
+            AiSessionCommandError::BudgetExhausted,
+        ),
+        (
+            "session exhausted",
+            ReadFixture {
+                session: Some(state(owner, topic, 0, 2, true)),
+                ..answerable(owner, topic)
+            },
+            owner,
+            Some(12000),
+            AiSessionCommandError::BudgetExhausted,
+        ),
+        (
+            "no approval",
+            ReadFixture {
+                approval: None,
+                ..answerable(owner, topic)
+            },
+            owner,
+            Some(12000),
+            AiSessionCommandError::Denied,
+        ),
+        (
+            "approval for another topic",
+            ReadFixture {
+                approval: Some((
+                    approval(Uuid::from_u128(21)),
+                    ideapot_application::LedgerPosition(50),
+                )),
+                ..answerable(owner, topic)
+            },
+            owner,
+            Some(12000),
+            AiSessionCommandError::Denied,
+        ),
+        (
+            "no input budget",
+            answerable(owner, topic),
+            owner,
+            None,
+            AiSessionCommandError::Denied,
+        ),
+    ];
+    for (case, reader, asker, input_budget, refusal) in cases {
+        let commit = MemoryCommitPort::default();
+        let model = Model {
+            calls: AtomicUsize::new(0),
+            fail: false,
+        };
+        let log = StageLog::default();
+        let result = ask_question_with_progress(
+            &progress_ports(
+                &commit,
+                &reader,
+                &model,
+                &FakeId::new(100, 200),
+                &FakeClock::new(1),
+            ),
+            &principal(asker),
+            ideapot_application::AskQuestionRequest {
+                input_budget,
+                ..progress_question(78, "refused question")
+            },
+            &log,
+        )
+        .await;
+        assert_eq!(result, Err(refusal), "{case}");
+        assert!(log.stages().is_empty(), "{case}");
+        assert_eq!(model.calls.load(Ordering::SeqCst), 0, "{case}");
+        assert_eq!(commit.event_count(), 0, "{case}");
+    }
+}
+
+#[tokio::test]
+async fn a_replayed_command_enters_no_stage() {
+    let owner = Uuid::from_u128(30);
+    let topic = Uuid::from_u128(20);
+    let reader = answerable(owner, topic);
+    let commit = MemoryCommitPort::default();
+    let model = Model {
+        calls: AtomicUsize::new(0),
+        fail: false,
+    };
+    let ids = FakeId::new(100, 200);
+    let clock = FakeClock::new(1);
+    let first_log = StageLog::default();
+    let first = ask_question_with_progress(
+        &progress_ports(&commit, &reader, &model, &ids, &clock),
+        &principal(owner),
+        progress_question(79, "asked once"),
+        &first_log,
+    )
+    .await
+    .expect("answered");
+    assert_eq!(first_log.stages(), ALL_STAGES);
+    let replay_log = StageLog::default();
+    let replay = ask_question_with_progress(
+        &progress_ports(&commit, &reader, &model, &ids, &clock),
+        &principal(owner),
+        progress_question(79, "asked once"),
+        &replay_log,
+    )
+    .await
+    .expect("replayed");
+    assert_eq!(replay.session_id, first.session_id);
+    assert_eq!(replay.remaining, first.remaining);
+    assert_eq!(replay.answer, first.answer);
+    assert!(replay_log.stages().is_empty());
+    assert_eq!(model.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(commit.event_count(), 3);
+}
+
+#[tokio::test]
+async fn a_model_failure_stops_after_model_wait() {
+    let owner = Uuid::from_u128(30);
+    let topic = Uuid::from_u128(20);
+    let reader = answerable(owner, topic);
+    let commit = MemoryCommitPort::default();
+    let model = Model {
+        calls: AtomicUsize::new(0),
+        fail: true,
+    };
+    let log = StageLog::default();
+    let result = ask_question_with_progress(
+        &progress_ports(
+            &commit,
+            &reader,
+            &model,
+            &FakeId::new(100, 200),
+            &FakeClock::new(1),
+        ),
+        &principal(owner),
+        progress_question(80, "the model is down"),
+        &log,
+    )
+    .await;
+    assert_eq!(result, Err(AiSessionCommandError::ModelUnavailable));
+    assert_eq!(
+        log.stages(),
+        [
+            ProgressStageWire::ContextAssembly,
+            ProgressStageWire::ModelWait
+        ]
+    );
+    assert_eq!(model.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(commit.event_count(), 0, "nothing recorded, nothing charged");
+}
+
+/// Answers after removing the asker from the topic, so the topic changes
+/// while the model is answering.
+struct RemovingModel {
+    commit: Arc<MemoryCommitPort>,
+    owner: Uuid,
+    topic: Uuid,
+}
+#[async_trait]
+impl ModelPort for RemovingModel {
+    async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
+        let event = DomainEvent::TopicMemberRemoved(TopicMemberRemoved {
+            schema_version: 1,
+            topic_id: self.topic,
+            member_id: self.owner,
+        });
+        self.commit
+            .commit(CommitBatch {
+                topic_guard: None,
+                expected_versions: vec![ExpectedStreamVersion {
+                    stream_id: self.topic,
+                    version: 0,
+                }],
+                events: vec![RecordedDomainEvent {
+                    header: EventHeader {
+                        schema_version: 1,
+                        event_id: Uuid::from_u128(990),
+                        causation_id: Uuid::from_u128(0xdead),
+                        correlation_id: Uuid::from_u128(0xdead),
+                        actor: principal(self.owner).actor,
+                        recorded_at: 1,
+                        stream_id: self.topic,
+                        payload: ideapot_application::canonicalize(&event),
+                    },
+                    event,
+                }],
+                content_writes: vec![],
+                attachment_writes: vec![],
+                reservation_judged_at_micros: None,
+                idempotency: IdempotencyRecord {
+                    key: IdempotencyKey {
+                        principal_id: self.owner,
+                        command_type: "TopicMember".into(),
+                        scope_marker: self.topic.to_string(),
+                        key: Uuid::from_u128(991),
+                    },
+                    request_digest: [1; 32],
+                    result_bytes: vec![],
+                },
+            })
+            .await
+            .expect("the topic changes while the model answers");
+        Model {
+            calls: AtomicUsize::new(0),
+            fail: false,
+        }
+        .answer(request)
+        .await
+    }
+}
+
+/// The asker is removed while the model answers. The read fixture's workbench
+/// snapshot is fixed, so this conflict comes from the commit's own check, not
+/// from the context re-check after the model call; that re-check is
+/// `a_topic_change_during_the_model_call_stops_after_recording`.
+#[tokio::test]
+async fn a_late_conflict_stops_after_recording() {
+    let owner = Uuid::from_u128(30);
+    let topic = Uuid::from_u128(20);
+    let reader = answerable(owner, topic);
+    let commit = Arc::new(MemoryCommitPort::default());
+    let model = RemovingModel {
+        commit: Arc::clone(&commit),
+        owner,
+        topic,
+    };
+    let log = StageLog::default();
+    let result = ask_question_with_progress(
+        &progress_ports(
+            commit.as_ref(),
+            &reader,
+            &model,
+            &FakeId::new(100, 200),
+            &FakeClock::new(1),
+        ),
+        &principal(owner),
+        progress_question(81, "the topic changes meanwhile"),
+        &log,
+    )
+    .await;
+    assert_eq!(result, Err(AiSessionCommandError::Conflict));
+    assert_eq!(log.stages(), ALL_STAGES);
+    assert_eq!(commit.event_count(), 1, "only the removal is recorded");
+    assert!(matches!(
+        commit.events()[0].event,
+        DomainEvent::TopicMemberRemoved(_)
+    ));
+}
+
+/// Stages of one question on the material fixture, optionally with another
+/// member's registrant-only material and a claim citing it, both hidden from
+/// the asker; also the number of recorded events before the question.
+async fn stages_beside_hidden_records(hidden: bool) -> (Vec<ProgressStageWire>, usize) {
+    use ideapot_wire::workbench::{
+        MaterialCitationWire, WorkbenchActionWire, WorkbenchCommandWire,
+    };
+    let (store, reader, ids) =
+        summary_material_fixture(ideapot_application::MaterialAudience::TopicMembers).await;
+    if hidden {
+        let material_id = Uuid::from_u128(110);
+        append_summary_fixture(
+            store.as_ref(),
+            &ids,
+            DomainEvent::MaterialRegistered(ideapot_application::MaterialRegistered {
+                schema_version: 1,
+                material_id,
+                topic_id: reader.topic,
+                title: content_ref(111),
+                body: content_ref(112),
+                original_location: None,
+                source_revision: None,
+                authored_at_micros: None,
+                audience: ideapot_application::MaterialAudience::Registrant,
+                registered_by: Uuid::from_u128(31),
+                attachment: None,
+                offline: None,
+                connector: None,
+            }),
+            material_id,
+            vec![
+                ideapot_application::ContentWrite {
+                    reference: content_ref(111),
+                    body: "Only-me source title".into(),
+                },
+                ideapot_application::ContentWrite {
+                    reference: content_ref(112),
+                    body: "Only-me source body".into(),
+                },
+            ],
+        )
+        .await;
+        ideapot_application::handle_workbench(
+            ideapot_application::WorkbenchCommandPorts {
+                commit: store.as_ref(),
+                reads: store.clone(),
+                access: store.clone(),
+                blobs: &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+                content_store: store.as_ref(),
+                extraction: &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(
+                ),
+                ids: &ids,
+                clock: &FakeClock::new(1),
+            },
+            &principal(Uuid::from_u128(31)),
+            WorkbenchCommandWire {
+                command_id: ids.next_uuid(),
+                topic_id: reader.topic,
+                action: WorkbenchActionWire::RecordClaim {
+                    body: "A claim on a private source".into(),
+                    form: "Claim".into(),
+                    state: "Verified fact".into(),
+                    evidence: vec![MaterialCitationWire {
+                        material_id,
+                        version: 1,
+                    }],
+                    condition: None,
+                    scope: None,
+                    review_result: Some("Checked the source".into()),
+                    interprets: Vec::new(),
+                },
+            },
+        )
+        .await
+        .expect("private claim");
+    }
+    let recorded_before = store.event_count();
+    let owner = reader.owner;
+    ideapot_application::approve_data_processing(
+        store.as_ref(),
+        &ids,
+        &FakeClock::new(1),
+        &principal(owner),
+        ideapot_application::ApproveDataProcessing {
+            provider: "openai".into(),
+            model_id: "gpt-6-luna".into(),
+            purpose: "demo".into(),
+            store_responses: false,
+            hosted_tools: vec![],
+            approver_id: owner,
+            approved_topic_ids: vec![reader.topic],
+        },
+        ids.next_uuid(),
+    )
+    .await
+    .expect("approval");
+    let session = open_ai_session(
+        store.as_ref(),
+        store.as_ref(),
+        &ids,
+        &FakeClock::new(1),
+        &principal(owner),
+        reader.topic,
+        Some(10),
+    )
+    .await
+    .expect("session")
+    .session_id;
+    let model = Model {
+        calls: AtomicUsize::new(0),
+        fail: false,
+    };
+    let log = StageLog::default();
+    ask_question_with_progress(
+        &ideapot_application::AiSessionModelPorts {
+            commit: store.as_ref(),
+            reader: store.as_ref(),
+            workbench: store.as_ref(),
+            content: store.as_ref(),
+            model: &model,
+            ids: &ids,
+            clock: &FakeClock::new(1),
+        },
+        &principal(owner),
+        ideapot_application::AskQuestionRequest {
+            session_id: session,
+            ..progress_question(82, "same question either way")
+        },
+        &log,
+    )
+    .await
+    .expect("answered");
+    (log.stages(), recorded_before)
+}
+
+#[tokio::test]
+async fn hidden_materials_do_not_change_the_stages() {
+    let (visible_only, visible_records) = stages_beside_hidden_records(false).await;
+    let (with_hidden, all_records) = stages_beside_hidden_records(true).await;
+    assert!(
+        all_records > visible_records,
+        "the hidden records really exist"
+    );
+    assert_eq!(visible_only, ALL_STAGES);
+    assert_eq!(with_hidden, visible_only);
+}
+
+#[tokio::test]
+async fn progress_adds_no_ledger_event() {
+    let owner = Uuid::from_u128(30);
+    let topic = Uuid::from_u128(20);
+    let reader = answerable(owner, topic);
+    let model = Model {
+        calls: AtomicUsize::new(0),
+        fail: false,
+    };
+    let plain_store = MemoryCommitPort::default();
+    let plain = ask_question(
+        &progress_ports(
+            &plain_store,
+            &reader,
+            &model,
+            &FakeId::new(100, 200),
+            &FakeClock::new(1),
+        ),
+        &principal(owner),
+        progress_question(83, "the same question"),
+    )
+    .await
+    .expect("answered");
+    let traced_store = MemoryCommitPort::default();
+    let log = StageLog::default();
+    let traced = ask_question_with_progress(
+        &progress_ports(
+            &traced_store,
+            &reader,
+            &model,
+            &FakeId::new(100, 200),
+            &FakeClock::new(1),
+        ),
+        &principal(owner),
+        progress_question(83, "the same question"),
+        &log,
+    )
+    .await
+    .expect("answered");
+    assert_eq!(log.stages(), ALL_STAGES);
+    assert_eq!(traced, plain);
+    assert_eq!(traced_store.event_count(), plain_store.event_count());
+    assert_eq!(traced_store.events(), plain_store.events());
+}
+
+/// Records the processing approval of `owner` covering exactly `topics`.
+async fn approve_topics(store: &MemoryCommitPort, ids: &FakeId, owner: Uuid, topics: Vec<Uuid>) {
+    ideapot_application::approve_data_processing(
+        store,
+        ids,
+        &FakeClock::new(1),
+        &principal(owner),
+        ideapot_application::ApproveDataProcessing {
+            provider: "openai".into(),
+            model_id: "gpt-6-luna".into(),
+            purpose: "demo".into(),
+            store_responses: false,
+            hosted_tools: vec![],
+            approver_id: owner,
+            approved_topic_ids: topics,
+        },
+        ids.next_uuid(),
+    )
+    .await
+    .expect("approval");
+}
+
+/// The material fixture with processing approved for its topic and the
+/// owner's session open: the store, the fixture, its ids and the session.
+async fn approved_store_session() -> (Arc<MemoryCommitPort>, ReadFixture, FakeId, Uuid) {
+    let (store, reader, ids) =
+        summary_material_fixture(ideapot_application::MaterialAudience::TopicMembers).await;
+    approve_topics(store.as_ref(), &ids, reader.owner, vec![reader.topic]).await;
+    let session = open_ai_session(
+        store.as_ref(),
+        store.as_ref(),
+        &ids,
+        &FakeClock::new(1),
+        &principal(reader.owner),
+        reader.topic,
+        Some(10),
+    )
+    .await
+    .expect("session")
+    .session_id;
+    (store, reader, ids, session)
+}
+
+fn store_ports<'a>(
+    store: &'a MemoryCommitPort,
+    model: &'a dyn ModelPort,
+    ids: &'a FakeId,
+    clock: &'a FakeClock,
+) -> ideapot_application::AiSessionModelPorts<'a> {
+    ideapot_application::AiSessionModelPorts {
+        commit: store,
+        reader: store,
+        workbench: store,
+        content: store,
+        model,
+        ids,
+        clock,
+    }
+}
+
+/// Records the stages, and withdraws every topic from the processing
+/// approval while the model wait is being reported.
+struct RevokingProgress {
+    log: StageLog,
+    store: Arc<MemoryCommitPort>,
+    ids: FakeId,
+    owner: Uuid,
+}
+#[async_trait]
+impl JobProgress for RevokingProgress {
+    async fn entered(&self, job: JobKindWire, stage: ProgressStageWire) {
+        self.log.entered(job, stage).await;
+        if stage == ProgressStageWire::ModelWait {
+            approve_topics(self.store.as_ref(), &self.ids, self.owner, Vec::new()).await;
+        }
+    }
+}
+
+/// Reporting a stage may await I/O of its own (the server's sink checks
+/// access before each frame), so no report sits between the last checks and
+/// the model call: an approval withdrawn while the model wait is reported is
+/// still caught before anything reaches the model.
+#[tokio::test]
+async fn the_last_checks_before_the_model_call_follow_the_model_wait_report() {
+    let (store, reader, ids, session) = approved_store_session().await;
+    let progress = RevokingProgress {
+        log: StageLog::default(),
+        store: Arc::clone(&store),
+        ids: FakeId::new(9_000, 90_000),
+        owner: reader.owner,
+    };
+    let model = Model {
+        calls: AtomicUsize::new(0),
+        fail: false,
+    };
+    let before = store.event_count();
+    let result = ask_question_with_progress(
+        &store_ports(store.as_ref(), &model, &ids, &FakeClock::new(1)),
+        &principal(reader.owner),
+        ideapot_application::AskQuestionRequest {
+            session_id: session,
+            ..progress_question(84, "is the approval still in force?")
+        },
+        &progress,
+    )
+    .await;
+    assert_eq!(result, Err(AiSessionCommandError::Denied));
+    assert_eq!(
+        progress.log.stages(),
+        [
+            ProgressStageWire::ContextAssembly,
+            ProgressStageWire::ModelWait
+        ]
+    );
+    assert_eq!(
+        model.calls.load(Ordering::SeqCst),
+        0,
+        "nothing reached the model"
+    );
+    assert_eq!(
+        store.event_count(),
+        before + 1,
+        "only the withdrawal is recorded"
+    );
+}
+
+/// Records another member's claim in the topic while answering, so the
+/// context the answer was built on changes during the model call.
+struct ClaimingModel {
+    store: Arc<MemoryCommitPort>,
+    ids: FakeId,
+    topic: Uuid,
+    inner: Model,
+}
+#[async_trait]
+impl ModelPort for ClaimingModel {
+    async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
+        use ideapot_wire::workbench::{
+            MaterialCitationWire, WorkbenchActionWire, WorkbenchCommandWire,
+        };
+        ideapot_application::handle_workbench(
+            ideapot_application::WorkbenchCommandPorts {
+                commit: self.store.as_ref(),
+                reads: self.store.clone(),
+                access: self.store.clone(),
+                blobs: &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+                content_store: self.store.as_ref(),
+                extraction: &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(
+                ),
+                ids: &self.ids,
+                clock: &FakeClock::new(1),
+            },
+            &principal(Uuid::from_u128(31)),
+            WorkbenchCommandWire {
+                command_id: self.ids.next_uuid(),
+                topic_id: self.topic,
+                action: WorkbenchActionWire::RecordClaim {
+                    body: "A claim recorded while the model answers".into(),
+                    form: "Claim".into(),
+                    state: "Verified fact".into(),
+                    evidence: vec![MaterialCitationWire {
+                        material_id: Uuid::from_u128(90),
+                        version: 1,
+                    }],
+                    condition: None,
+                    scope: None,
+                    review_result: Some("Checked the source".into()),
+                    interprets: Vec::new(),
+                },
+            },
+        )
+        .await
+        .expect("a claim while the model answers");
+        self.inner.answer(request).await
+    }
+}
+
+/// The matrix row "the topic changes after the model": the context re-check
+/// after the model call refuses as a conflict once recording was entered,
+/// and nothing of the question is recorded or charged.
+#[tokio::test]
+async fn a_topic_change_during_the_model_call_stops_after_recording() {
+    let (store, reader, ids, session) = approved_store_session().await;
+    let model = ClaimingModel {
+        store: Arc::clone(&store),
+        ids: FakeId::new(9_000, 90_000),
+        topic: reader.topic,
+        inner: Model {
+            calls: AtomicUsize::new(0),
+            fail: false,
+        },
+    };
+    let log = StageLog::default();
+    let before = store.event_count();
+    let result = ask_question_with_progress(
+        &store_ports(store.as_ref(), &model, &ids, &FakeClock::new(1)),
+        &principal(reader.owner),
+        ideapot_application::AskQuestionRequest {
+            session_id: session,
+            ..progress_question(85, "does the context hold still?")
+        },
+        &log,
+    )
+    .await;
+    assert_eq!(result, Err(AiSessionCommandError::Conflict));
+    assert_eq!(log.stages(), ALL_STAGES);
+    assert_eq!(model.inner.calls.load(Ordering::SeqCst), 1);
+    let recorded = store.events();
+    assert!(
+        recorded[before..]
+            .iter()
+            .any(|record| matches!(record.event, DomainEvent::ClaimRecorded(_))),
+        "the claim was recorded meanwhile"
+    );
+    assert!(
+        recorded[before..]
+            .iter()
+            .all(|record| !matches!(record.event, DomainEvent::AiSession(_))),
+        "the question is neither recorded nor charged"
+    );
 }

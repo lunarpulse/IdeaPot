@@ -165,6 +165,7 @@ async fn the_topic_list_names_only_topics_the_viewer_can_open() {
         ai_model_id: None,
         ai_question_limit: None,
         ai_context_input_budget: None,
+        ai_stage_hook: None,
         durable_doorbell: Arc::new(|_| {}),
         extraction: Some(Arc::new(StubExtractionPort::new())),
         connector: None,

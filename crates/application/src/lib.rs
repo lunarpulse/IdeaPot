@@ -178,6 +178,7 @@ pub use ports::persistence::{
     ProjectionWrite, ReservationState, TopicSnapshotGuard, TopicSnapshotGuardScope,
     TOPIC_PROJECTION_NAME,
 };
+pub use ports::progress::{JobProgress, NoProgress, StageHook};
 pub use ports::projection::{
     ProjectionReadError, ProjectionReaderPort, ProjectionWriteError, ProjectionWriterPort,
 };
@@ -193,10 +194,10 @@ pub use services::access::{
     AccessResult, AccessService, AnswerAccess, EvidenceCandidate, EvidenceFilterResult,
 };
 pub use services::ai_session::{
-    approve_data_processing, ask_question, compose_summary, open_ai_session, raise_question_limit,
-    record_insight, resume_ai_session, AiSessionCommandError, AiSessionCommandPorts,
-    AiSessionModelPorts, AiSessionResult, AskQuestionRequest, ComposeSummaryRequest,
-    RaiseQuestionLimitRequest, RecordInsightRequest,
+    approve_data_processing, ask_question, ask_question_with_progress, compose_summary,
+    open_ai_session, raise_question_limit, record_insight, resume_ai_session,
+    AiSessionCommandError, AiSessionCommandPorts, AiSessionModelPorts, AiSessionResult,
+    AskQuestionRequest, ComposeSummaryRequest, RaiseQuestionLimitRequest, RecordInsightRequest,
 };
 pub use services::artifact_generated::{
     generate_artifact, mark_artifact_official, update_artifact, ArtifactPorts, ArtifactService,

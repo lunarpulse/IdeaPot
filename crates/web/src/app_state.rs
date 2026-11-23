@@ -42,6 +42,9 @@ pub struct AppState {
     pub ai_model_id: Option<String>,
     pub ai_question_limit: Option<u32>,
     pub ai_context_input_budget: Option<u32>,
+    /// Runs after each stage of a private question is reported; `None` in
+    /// production, the test kit's pacing in the `test-kit` build (14.1).
+    pub ai_stage_hook: Option<Arc<dyn ideapot_application::StageHook>>,
     /// Server-owned callback fired after a command commits one durable event.
     pub durable_doorbell: Arc<dyn Fn(u64) + Send + Sync>,
 }

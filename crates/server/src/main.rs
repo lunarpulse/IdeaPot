@@ -218,6 +218,12 @@ fn main() {
             .map(|model| Arc::new(model) as Arc<dyn ModelPort>);
         #[cfg(feature = "test-kit")]
         let ai_model: Option<Arc<dyn ModelPort>> = test_model::from_env();
+        // 14.1: only the test kit paces a question's stages; production has none.
+        #[cfg(not(feature = "test-kit"))]
+        let ai_stage_hook: Option<Arc<dyn ideapot_application::StageHook>> = None;
+        #[cfg(feature = "test-kit")]
+        let ai_stage_hook: Option<Arc<dyn ideapot_application::StageHook>> =
+            Some(test_model::stage_hook());
         let ai_model_id = std::env::var("OPENAI_MODEL")
             .ok()
             .filter(|model| !model.trim().is_empty());
@@ -282,6 +288,7 @@ fn main() {
             ai_model_id,
             ai_question_limit,
             ai_context_input_budget,
+            ai_stage_hook,
             durable_doorbell,
             extraction: Some(extraction),
             connector: Some(connector),

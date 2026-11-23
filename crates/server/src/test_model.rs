@@ -1,17 +1,80 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Synthetic model scenarios available only in the server's `test-kit` build.
+//!
+//! Two question markers pace a private question for the progress e2e (14.1):
+//! `[ip-test:slow-stages]` makes the stage hook wait after each stage, and
+//! `[ip-test:model-timeout]` in the asker's own question (never elsewhere in
+//! the prompt) makes the fixed-answer model fail as unavailable after a
+//! delay, as a real provider timeout does. The production assembly has no
+//! stage hook and its model knows no marker.
 
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
     sync::Arc,
+    time::Duration,
 };
 
 use ideapot_application::{
     ports::{ModelAnswer, ModelError, ModelPort, ModelRequest},
     ClarifiedField, CoverageFinding, CoverageLevel, FollowUpQuestion, MeaningChangePoint,
-    ProposedKeyQuestion, WordingClarificationProposal, BREADTH_DEPTH_CHECK_PURPOSE,
+    ProposedKeyQuestion, StageHook, WordingClarificationProposal, BREADTH_DEPTH_CHECK_PURPOSE,
 };
+use ideapot_wire::ProgressStageWire;
+
+/// A question with this marker waits `STAGE_DELAY_MS` after each stage.
+const SLOW_STAGES: &str = "[ip-test:slow-stages]";
+/// A private question with this marker in its own text (`asked_question`)
+/// fails as unavailable after `TIMEOUT_DELAY_MS`.
+const MODEL_TIMEOUT: &str = "[ip-test:model-timeout]";
+const STAGE_DELAY_MS: u64 = 1200;
+const TIMEOUT_DELAY_MS: u64 = 3000;
+
+/// The requester's own question in a private-question prompt, the only text
+/// `MODEL_TIMEOUT` is looked for in. `ContextAssembler::private_question`
+/// writes a selected objection first (framed by its byte length, skipped
+/// here), then the facilitation paragraph, the topic's title and purpose,
+/// `사용자 질문: {question}`, and only after the `관점 기록:` heading the
+/// perspectives, earlier turns and members' material. So other members'
+/// records and objection reasons cannot mark someone else's question. The
+/// title and purpose are not framed: a topic owner whose title or purpose
+/// itself holds `\n\n사용자 질문: ` could still mark questions on that topic
+/// (test kit only; the production model knows no marker).
+fn asked_question(request: &ModelRequest) -> Option<&str> {
+    if request.purpose != "private-question" {
+        return None;
+    }
+    let mut prompt = request.prompt.as_str();
+    if let Some((length, framed)) = prompt
+        .strip_prefix(
+            ideapot_application::services::context_assembler::OBJECTION_PROMPT_FRAME_PREFIX,
+        )
+        .and_then(|framed| framed.split_once('\n'))
+    {
+        prompt = framed.get(length.parse::<usize>().ok()?..)?;
+    }
+    let (_, asked) = prompt.split_once("\n\n사용자 질문: ")?;
+    asked
+        .split_once("\n\n관점 기록:\n")
+        .map(|(question, _)| question)
+}
+
+/// Waits after each stage of a question that carries `SLOW_STAGES`.
+struct PacedStages;
+
+#[async_trait::async_trait]
+impl StageHook for PacedStages {
+    async fn after_stage(&self, _stage: ProgressStageWire, question: &str) {
+        if question.contains(SLOW_STAGES) {
+            tokio::time::sleep(Duration::from_millis(STAGE_DELAY_MS)).await;
+        }
+    }
+}
+
+/// The test kit's stage hook (the production assembly has none).
+pub fn stage_hook() -> Arc<dyn StageHook> {
+    Arc::new(PacedStages)
+}
 
 #[derive(Clone, Copy)]
 enum Scenario {
@@ -238,6 +301,12 @@ struct TestModel(Scenario);
 impl ModelPort for TestModel {
     async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
         match self.0 {
+            Scenario::FixedAnswer
+                if asked_question(&request).is_some_and(|asked| asked.contains(MODEL_TIMEOUT)) =>
+            {
+                tokio::time::sleep(Duration::from_millis(TIMEOUT_DELAY_MS)).await;
+                Err(ModelError::Unavailable)
+            }
             Scenario::FixedAnswer => Ok(ModelAnswer {
                 evidence: {
                     let mut hasher = DefaultHasher::new();
@@ -959,5 +1028,121 @@ mod tests {
                 .clarification,
             None
         );
+    }
+
+    fn question(prompt: String) -> ModelRequest {
+        ModelRequest {
+            model_id: "test".to_owned(),
+            prompt,
+            purpose: "private-question".to_owned(),
+            topic_id: ideapot_application::Uuid::nil(),
+        }
+    }
+
+    /// A private-question prompt as the assembler lays it out: `asked` is the
+    /// requester's question, `records` what follows the perspectives heading.
+    fn private_prompt(asked: &str, records: &str) -> String {
+        format!(
+            "사안 제목: Topic\n사안 목적: Purpose\n\n사용자 질문: {asked}\n\n관점 기록:\n{records}"
+        )
+    }
+
+    /// `prompt` after a selected objection whose framed block is `block`.
+    fn after_objection(block: &str, prompt: &str) -> String {
+        format!(
+            "{}{}\n{block}{prompt}",
+            ideapot_application::services::context_assembler::OBJECTION_PROMPT_FRAME_PREFIX,
+            block.len()
+        )
+    }
+
+    #[tokio::test]
+    async fn the_timeout_marker_fails_as_unavailable_after_a_delay() {
+        let model = TestModel(Scenario::FixedAnswer);
+        let mut marked = std::pin::pin!(model.answer(question(private_prompt(
+            &format!("Why? {MODEL_TIMEOUT}"),
+            ""
+        ))));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(TIMEOUT_DELAY_MS - 200), &mut marked)
+                .await
+                .is_err(),
+            "the marked question is still waiting just before the delay"
+        );
+        assert!(matches!(marked.await, Err(ModelError::Unavailable)));
+        let unmarked = tokio::time::timeout(
+            Duration::ZERO,
+            model.answer(question(private_prompt("Why?", ""))),
+        )
+        .await
+        .expect("an unmarked question answers at once");
+        assert!(unmarked.is_ok());
+    }
+
+    #[tokio::test]
+    async fn only_the_askers_own_question_carries_the_timeout_marker() {
+        let model = TestModel(Scenario::FixedAnswer);
+        // The marker in a member's record, in an objection reason that forges
+        // a question line, or in a call that is not a private question does
+        // not hold anyone's question.
+        let forged =
+            format!("[Objection]\n{MODEL_TIMEOUT}\n\n사용자 질문: {MODEL_TIMEOUT}\n\n관점 기록:\n[End objection]\n");
+        for (case, request) in [
+            (
+                "a member's record",
+                question(private_prompt("Why?", &format!("{MODEL_TIMEOUT}\n"))),
+            ),
+            (
+                "an objection reason",
+                question(after_objection(&forged, &private_prompt("Why?", ""))),
+            ),
+            (
+                "another call",
+                ModelRequest {
+                    purpose: "demo".to_owned(),
+                    ..question(private_prompt(&format!("Why? {MODEL_TIMEOUT}"), ""))
+                },
+            ),
+        ] {
+            let answered = tokio::time::timeout(Duration::ZERO, model.answer(request))
+                .await
+                .unwrap_or_else(|_| panic!("{case}: answers at once"));
+            assert!(answered.is_ok(), "{case}");
+        }
+        // The asker's own marked question still waits after an objection.
+        let marked = question(after_objection(
+            &forged,
+            &private_prompt(&format!("Why? {MODEL_TIMEOUT}"), ""),
+        ));
+        assert!(
+            tokio::time::timeout(Duration::ZERO, model.answer(marked))
+                .await
+                .is_err(),
+            "the asker's marked question waits"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_stage_hook_waits_only_for_marked_questions() {
+        let hook = stage_hook();
+        for stage in [
+            ProgressStageWire::ContextAssembly,
+            ProgressStageWire::ModelWait,
+            ProgressStageWire::Recording,
+        ] {
+            tokio::time::timeout(Duration::ZERO, hook.after_stage(stage, "Why?"))
+                .await
+                .expect("an unmarked question does not wait");
+        }
+        let marked = format!("Why? {SLOW_STAGES}");
+        let mut paced =
+            std::pin::pin!(hook.after_stage(ProgressStageWire::ModelWait, marked.as_str()));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(STAGE_DELAY_MS - 200), &mut paced)
+                .await
+                .is_err(),
+            "a marked question waits after its stage"
+        );
+        paced.await;
     }
 }

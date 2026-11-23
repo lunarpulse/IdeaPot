@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { alsoShare, commit, endpointCommit, form, formOutcome, noLeaks, openEvidence, openPrivatePanel, openSession, partialPerspectiveNotice, permissionPanel, permissionRow, privatePanel, ready, recordAnchor, recordTail, reloadWorkbench, shareItem, sharedMaterialMetadata, sharingOutcome, sharingPreview, signIn, submitForm } from "./support";
+import { alsoShare, askSession, commit, endpointCommit, form, formOutcome, noLeaks, openEvidence, openPrivatePanel, openSession, partialPerspectiveNotice, permissionPanel, permissionRow, privatePanel, ready, recordAnchor, recordTail, reloadWorkbench, shareItem, sharedMaterialMetadata, sharingOutcome, sharingPreview, signIn, submitForm } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const passwords = {
@@ -108,11 +108,11 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
         owner.getByRole("button", { name: "Ask privately", exact: true }).click(),
       ]);
       expect(response.ok()).toBe(true);
-      const asked = await response.json();
+      const asked = await askSession<{ session_id: string; turns: { turn_id: string }[] }>(owner, response);
       sessionId = asked.session_id;
       await expect(owner.getByRole("textbox", { name: "Question", exact: true })).toHaveValue("");
       // A confirmed question lands on its Q&A turn; the next form opens only after that, or the late landing would take its focus.
-      await expect(owner.locator(`#${recordAnchor("qa", asked.turns.at(-1).turn_id)}`)).toBeFocused();
+      await expect(owner.locator(`#${recordAnchor("qa", asked.turns.at(-1)!.turn_id)}`)).toBeFocused();
     }
     for (const body of [chosenInsight, omittedInsight]) {
       // The insight form opens on demand; a confirmed save closes it, so each insight opens it (again).

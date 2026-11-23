@@ -203,6 +203,7 @@ async fn the_reach_of_a_correction_is_shared_exact_identifier_free_and_hidden_fr
         ai_model_id: None,
         ai_question_limit: None,
         ai_context_input_budget: None,
+        ai_stage_hook: None,
         durable_doorbell: Arc::new(|_| {}),
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
