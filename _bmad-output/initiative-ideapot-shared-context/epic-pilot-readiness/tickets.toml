@@ -103,13 +103,24 @@ hitl = false
 risk = "medium"
 
 [[entry]]
+id = 13
+type = "story"
+title = "e2e 15초 타임아웃 플레이크 원인 조사와 수정"
+description = "전체 compose e2e마다 15초 타임아웃 실패가 몇 개씩 나오고(`invariant-impact.spec.ts:33·34`은 에픽 12 회고 기준 19개 Auto Run Result 중 14곳, `work-mode.spec.ts:41·94·172·231·303`, `expert-request.spec.ts:254`, `workbench-forms.spec.ts:65` 등) 단독 재실행에서는 통과해 담당이 없었다. 12.24 게이트에서 규명한 Turso `live-updates.spec.ts:27`(고정 지연 300ms와 한 번만 거는 `route`의 경쟁)과 같은 부류인지, 아니면 부하·콜드 스타트·공용 fixture 경합인지를 실패 로그와 코드로 규명한다. 실패 로그(`/tmp`의 과거 게이트 로그는 지워졌으므로 새로 모은다)를 전체 실행 여러 번에서 모아 분류하고, 원인별로 (a) 테스트 쪽 대기·라우트 경쟁은 고치고 (b) 제품 쪽 지연(결정·이해 화면 첫 읽기가 15초에 가까운지)은 측정해 알리며 (c) 15초 한도 자체는 늘리지 않는다. 새 기능은 만들지 않는다."
+verify = "플레이크 목록의 각 스펙에 대해 규명된 원인과 수정 또는 '제품 지연' 판정이 기록돼 있고, 수정 뒤 전체 PG·Turso compose e2e를 연속 두 번 돌려 목록의 스펙이 15초 타임아웃으로 실패한 건수가 0이며(새 플레이크가 나오면 그 로그를 같은 방식으로 분류해 기록), 각 수정은 그 경쟁을 되살리면 실패하는 테스트나 반복 실행(`--repeat-each`)으로 입증된다."
+covers = ["P8"]
+after = [1]
+hitl = false
+risk = "medium"
+
+[[entry]]
 id = 8
 type = "story"
 title = "hosted CI 실행 증거"
 description = "사용자가 1에서 정한 remote에 저장소를 올리고 CI의 conformance(PG·Turso), 라이선스 gate, 경험 게이트와 compose e2e job을 hosted 환경에서 실행해 통과 기록을 남기며 hosted 환경에서만 드러난 실패를 고친다."
 verify = "hosted CI의 실행 기록에서 conformance, gate, compose e2e job이 통과하고 그 실행의 식별자가 deferred-work의 'hosted-CI evidence pending' 항목과 epic 2 회고의 hosted conformance 항목에 적혀 있다."
 covers = ["P8"]
-after = [1, "12.12"]
+after = [1, "12.12", 13]
 hitl = true
 risk = "medium"
 
@@ -131,7 +142,7 @@ title = "Refactor sweep"
 description = "이 epic에서 건드린 배포 프로필·서버 설정·모델 호출 계약·PG adapter·SSE 인가·승인 화면의 plan과 리뷰에 기록된 정리만 시작 시 범위를 정해 수행하며 미구현 기능은 포함하지 않는다."
 verify = "정리 후 fmt·clippy·workspace test·conformance·라이선스 gate·경험 게이트와 PG·Turso compose e2e suite가 통과한다."
 covers = []
-after = [1, 2, 11, 3, 4, 5, 6, 12, 7, 8, 9]
+after = [1, 2, 11, 3, 4, 5, 6, 12, 13, 7, 8, 9]
 hitl = false
 risk = "low"
 references = ["_bmad-output/initiative-ideapot-shared-context/deferred-work.md"]
