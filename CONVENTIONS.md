@@ -165,6 +165,10 @@ steps from the skip-link landing, at most 60, and report an unreachable
 action as `null` / `over`. Preserve spec-data rows with their origin and
 visible context counts. Reports and attachments allow no UUIDs or topic
 titles. `experience-report.mjs` writes JSON/Markdown under `e2e/test-results/`.
+Task measurements are report-only too: a `task-…` attachment (one task's
+scripted minimum actions or the controls visible in the private panel, against
+its target, with its context and viewport) lands in the report's "Task action
+counts" table and never changes a test's result.
 
 
 ## UI Text Catalog & Locale
@@ -361,13 +365,33 @@ titles. `experience-report.mjs` writes JSON/Markdown under `e2e/test-results/`.
   `main.screen[aria-label]` with one area root `section[data-area]`.
 - The private AI panel and the sharing preview are the frame's: the panel opens
   from the context header (`TopicContext::assistant`) beside the area and is
-  hidden, never unmounted, when closed (so a draft, a selection and a request
-  in flight survive closing it and moving between screens); the preview opens
-  at the head of the main column, above the area, and Cancel, Back to edit and
-  Escape close only it and return the focus to the control that opened it.
-  Their records (a turn, an insight, a summary, one of your shares) carry
-  `record_anchor` ids, never a record's UUID; a direct share never changes the
-  selection.
+  hidden, never unmounted, when closed (so a draft and a request in flight
+  survive closing it and moving between screens; a preview opened in it closes
+  with it, `SharingState::panel_closed`, and what a share from it says moves to
+  the outcome). While it is open and the window is under 1392px the navigation
+  folds behind its toggle first (`app-frame--assistant-open`); beside the area
+  it is never taller than the visible screen, and only under 1152px does it
+  stack after the area, where it is no scroll box of its own (the screen
+  scrolls through it). Inside the panel the question form comes right after
+  the head: `Ask privately` (which opens the session when there is none), then
+  its status line, the closed `Advanced: facilitation mode` disclosure and the
+  session's budget line, all below `Ask privately`; while the budget stops
+  asking, its stop and `Resume session` come right after `Ask privately`,
+  inside the form. The breadth and depth results stand with the panel's
+  records; the rarer tools (`Open private session`, the way to make a check,
+  the insight and summary forms) wait in the closed `More private tools`.
+  Sharing has one path per item: each Q&A, insight and summary has one
+  `Share …`, and its preview (headed by an `h3`) opens right below that item
+  inside the panel, where `Also share` adds the member's other items and the
+  recipients are chosen; the panel has no selection boxes and no review step.
+  What the share did (`#sharing-outcome`, a status) is said right below that
+  item's `Share …` while the panel is open. A material's `Share` opens its
+  preview (an `h2`) at the head of the main column, above the area, and its
+  outcome is said there, as is any share's while the panel is closed.
+  Cancel, Back to edit and Escape close only the preview and return the focus
+  to the share that opened it; an open preview reads again on every change of
+  its topic. Their records (a turn, an insight, a summary, one of your shares)
+  carry `record_anchor` ids, never a record's UUID.
 - The overview leads with the next step (the first attention item, shown once;
   the list skips it), then the context-summary, the rest of what needs
   attention and the state of each area. Its core (up to the area states) has no

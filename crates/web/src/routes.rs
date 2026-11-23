@@ -1616,11 +1616,12 @@ impl ChromeModal {
 /// evidence and claims, understanding and stance, decision, concepts,
 /// impact, artifacts with its two screens: the drafts and the external
 /// handoff, client relay, and settings). It keeps one frame per topic id,
-/// so the reads, the private AI panel with its forms, the sharing selection
-/// and preview, every draft and the handoff's choice, preview and kept
-/// requests outlive a move between those screens. The panel is a column
-/// beside the area, opened from the context header; the sharing preview
-/// opens at the head of the area's column.
+/// so the reads, the private AI panel with its forms, the sharing preview,
+/// every draft and the handoff's choice, preview and kept requests outlive a
+/// move between those screens. The panel is a column beside the area,
+/// opened from the context header; a private item's sharing preview opens in
+/// the panel below that item's share button, a material's at the head of the
+/// area's column.
 #[component]
 fn TopicFrame() -> Element {
     let route = use_route::<Route>();
@@ -1917,8 +1918,9 @@ fn FrameTopic(id: String) -> Element {
             })
             .unwrap_or_default();
         sharing.open_item(
-            ideapot_wire::ShareSelectionWire::Material { material_id },
+            crate::sharing_preview::PreviewPlace::Column,
             crate::sharing_preview::ShareOrigin {
+                item: ideapot_wire::ShareSelectionWire::Material { material_id },
                 focus_return: format!(
                     "share-{}",
                     crate::form::record_anchor("material", &material_id)
@@ -2159,8 +2161,13 @@ fn FrameTopic(id: String) -> Element {
                     "data-reflected-cursor": "{cursor}",
                     div { class: "topic-workspace",
                         div { class: "screen-column",
-                            crate::sharing_preview::SharingPreview { topic_id: id.clone() }
-                            crate::sharing_preview::SharingOutcome {}
+                            crate::sharing_preview::SharingPreview {
+                                topic_id: id.clone(),
+                                place: crate::sharing_preview::PreviewPlace::Column,
+                            }
+                            crate::sharing_preview::SharingOutcome {
+                                place: crate::sharing_preview::PreviewPlace::Column,
+                            }
                             Outlet::<Route> {}
                         }
                         crate::private_facilitator::PrivateFacilitator {

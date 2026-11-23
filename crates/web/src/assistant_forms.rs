@@ -20,11 +20,11 @@ use ideapot_wire::{AiSessionWire, AskTopicAiRequestWire};
 
 use crate::command::Command;
 use crate::controls::{
-    CheckOption, ChoiceGroup, FeedbackMessage, InputControl, SelectControl, Tone,
+    CheckOption, ChoiceGroup, DetailDisclosure, FeedbackMessage, InputControl, SelectControl, Tone,
 };
 use crate::form::{
-    use_form, use_form_store, use_landing, FormDisclosure, FormRequest, FormShell, FormSpec,
-    FormStatus, FormStore, Issue, Issues, Landing, LandingReads,
+    use_form, use_form_store, use_landing, FormDisclosure, FormModel, FormRequest, FormShell,
+    FormSpec, FormStatus, FormStore, Issue, Issues, Landing, LandingReads,
 };
 use crate::i18n::{use_text, Msg};
 use crate::private_facilitator::{budget_stop, private_question_input_disabled};
@@ -217,9 +217,70 @@ impl FormSpec for AskSpec {
     }
 }
 
-/// The question form as drawn: the facilitation mode and the question, both
-/// beside the mark that says they are private. A refused question says the
-/// ask sentence; an unknown one and the rest say the shared ones.
+/// What a refused question says, chosen by the server's sentence (the same
+/// four the clarification request tells apart): a changed topic, an AI
+/// processing approval that is missing and an unusable model answer each say
+/// that no question was used; a spent budget says the budget's sentence; any
+/// other refusal the general one. The retained command is the form's, as
+/// before.
+pub(crate) fn ask_failure(sentence: &str) -> Msg {
+    match sentence {
+        crate::machine_text::REQUEST_CONFLICT => Msg::AskFailConflict,
+        crate::machine_text::REQUEST_DENIED => Msg::AskFailDenied,
+        crate::machine_text::AI_UNAVAILABLE => Msg::AskFailUnavailable,
+        crate::machine_text::BUDGET_EXHAUSTED => Msg::BudgetExhausted,
+        _ => Msg::AskNotAnswered,
+    }
+}
+
+/// Why `Ask privately` cannot be used now: only the session's question
+/// budget stops it. Without a session the first question opens one.
+pub(crate) fn ask_blocked(session: Option<&AiSessionWire>) -> Option<Msg> {
+    session.and_then(budget_stop)
+}
+
+/// What `Ask privately` does with the draft as it stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AskStart {
+    /// The form submits: to the session, or, without one, to show the
+    /// draft's problems (nothing is sent).
+    Submit,
+    /// No session yet and a question to send: the frame opens the session
+    /// (opening is idempotent), then submits the same form with it.
+    OpenSession,
+    /// Nothing: a request of the panel is under way, or the budget stops it.
+    Wait,
+}
+
+pub(crate) fn ask_start(
+    session: Option<&AiSessionWire>,
+    draft: &AskDraft,
+    sendable: bool,
+) -> AskStart {
+    if !sendable {
+        AskStart::Wait
+    } else if session.is_some() || !AskSpec::validate(draft).is_empty() {
+        AskStart::Submit
+    } else {
+        AskStart::OpenSession
+    }
+}
+
+/// The session could not be opened for a question: the question form's
+/// status line says so; nothing was sent and the question stays.
+pub(crate) fn session_not_opened(model: &mut FormModel<AskSpec>) {
+    model.status = Some(FormStatus::Refused(Msg::SessionUnavailable));
+}
+
+/// The question form as drawn: the question beside the mark that says it is
+/// private, and, right above `Ask privately`, the sentence that says what
+/// asking sends to the external model provider (it describes the question
+/// too); after the ask, what the panel puts right there (`after_ask`: the
+/// budget's stop and the way to resume while it stops asking), then the
+/// facilitation mode behind a closed "Advanced" disclosure (no mode is the
+/// general answer; a chosen one stays named on the closed summary). A
+/// refused question says its own sentence; an unknown one and the rest say
+/// the shared ones.
 #[component]
 pub(crate) fn AskFormView(
     base: String,
@@ -231,20 +292,34 @@ pub(crate) fn AskFormView(
     blocked_reason: Option<Msg>,
     #[props(default)] onedit: EventHandler<AskEdit>,
     #[props(default)] onsubmit: EventHandler<()>,
+    #[props(default)] after_ask: Option<Element>,
     children: Element,
 ) -> Element {
     let t = use_text();
-    let refused = matches!(status, Some(FormStatus::Rejected(_)));
-    rsx! {
-        FormShell {
-            base: base.clone(),
-            name: t.get(Msg::AskFormName).into_owned(),
-            submit: t.get(Msg::AskSubmit).into_owned(),
-            working: t.get(Msg::AskWorking).into_owned(),
-            busy,
-            status: if refused { None } else { status },
-            blocked_reason: blocked_reason.map(|reason| t.get(reason).into_owned()),
-            onsubmit,
+    let refusal = match &status {
+        Some(FormStatus::Rejected(sentence)) => Some(ask_failure(sentence)),
+        _ => None,
+    };
+    let provider = format!("{base}-provider");
+    let chosen_mode = crate::ai_output::facilitation_mode(&draft.mode).map(|mode| {
+        t.get(Msg::FacilitationModeLine {
+            label: t.get(mode).into_owned(),
+        })
+        .into_owned()
+    });
+    // What the panel puts right after the ask, then the facilitation mode:
+    // both follow `Ask privately` (and the form's status line), so the
+    // question, the provider notice and the ask fit the panel's visible
+    // height at a 900px window; the mode is outside the fields' fieldset, so
+    // it takes the busy state itself.
+    let after_submit = rsx! {
+        if let Some(after_ask) = after_ask {
+            {after_ask}
+        }
+        DetailDisclosure {
+            id: "{base}-options",
+            summary: t.get(Msg::AskOptions).into_owned(),
+            note: chosen_mode,
             SelectControl {
                 id: AskSpec::field_id(AskField::Mode, &base),
                 label: t.get(Msg::FacilitationModeField).into_owned(),
@@ -256,11 +331,25 @@ pub(crate) fn AskFormView(
                     ("socratic".to_owned(), t.get(Msg::ModeSocratic).into_owned()),
                 ],
                 value: draft.mode.clone(),
-                placeholder: t.get(Msg::FormChooseExplicitly).into_owned(),
-                disabled,
+                placeholder: t.get(Msg::ModeGeneral).into_owned(),
+                hint: t.get(Msg::ModeHelp).into_owned(),
+                disabled: disabled || busy,
                 onchange: move |event: FormEvent| onedit.call(AskEdit::Mode(event.value())),
             }
-            div { class: "stack-tight",
+        }
+    };
+    rsx! {
+        FormShell {
+            base: base.clone(),
+            name: t.get(Msg::AskFormName).into_owned(),
+            submit: t.get(Msg::AskSubmit).into_owned(),
+            working: t.get(Msg::AskWorking).into_owned(),
+            busy,
+            status: if refusal.is_some() { None } else { status },
+            blocked_reason: blocked_reason.map(|reason| t.get(reason).into_owned()),
+            onsubmit,
+            after_submit,
+            div { class: "private-facilitator__question",
                 span { class: "private-mark", "{t.get(Msg::PrivateMark)}" }
                 InputControl {
                     id: AskSpec::field_id(AskField::Question, &base),
@@ -268,6 +357,7 @@ pub(crate) fn AskFormView(
                     multiline: true,
                     value: Some(draft.question.clone()),
                     hint: t.get(Msg::QuestionHint).into_owned(),
+                    described_by: provider.clone(),
                     error: issues
                         .message_of(AskField::Question)
                         .map(|message| t.get(message.clone()).into_owned()),
@@ -276,22 +366,26 @@ pub(crate) fn AskFormView(
                 }
             }
             {children}
-            if refused {
+            if let Some(refusal) = refusal {
                 FeedbackMessage {
                     id: "{base}-status",
                     tone: Tone::Error,
-                    text: t.get(Msg::AskNotAnswered).into_owned(),
+                    text: t.get(refusal).into_owned(),
                 }
             }
+            p { id: "{provider}", class: "form-note", "{t.get(Msg::AskProviderNotice)}" }
         }
     }
 }
 
-/// The question form on the frame's state. It is always there (a question
-/// can be drafted before the session is opened) and never closes; a confirmed
-/// question lands on its turn.
+/// The question form on the frame's state. It is always there and never
+/// closes; a confirmed question lands on its turn. Without a session the
+/// first `Ask privately` has the frame open it and then send the same
+/// question (see [`ask_start`]); a session that cannot be opened is said in
+/// the form's status line and nothing is asked. `after_ask` is drawn right
+/// after the ask (see [`AskFormView`]).
 #[component]
-pub(crate) fn AskForm(topic_id: String) -> Element {
+pub(crate) fn AskForm(topic_id: String, #[props(default)] after_ask: Option<Element>) -> Element {
     let frame = use_context::<TopicFrameState>();
     let assistant = frame.assistant;
     let base = "ask-ai".to_owned();
@@ -330,10 +424,9 @@ pub(crate) fn AskForm(topic_id: String) -> Element {
     );
     let pending = (assistant.pending)();
     let disabled = private_question_input_disabled(session.as_ref(), pending);
-    let blocked_reason = match &session {
-        None => Some(Msg::AskBlockedNoSession),
-        Some(current) => budget_stop(current),
-    };
+    let blocked_reason = ask_blocked(session.as_ref());
+    // Opening the session for the question is part of asking it.
+    let busy = busy || (session.is_none() && (assistant.opening)().busy);
     let (editing, submitting) = (form.clone(), form.clone());
     let (edit_ctx, submit_ctx) = (ctx.clone(), ctx);
     let reuse = reuse_key(
@@ -349,6 +442,7 @@ pub(crate) fn AskForm(topic_id: String) -> Element {
         request.set(Some(crate::topic_frame::DetailRequest::new(target)));
     });
     let sendable = blocked_reason.is_none() && !pending;
+    let start = ask_start(session.as_ref(), &draft, sendable);
     rsx! {
         AskFormView {
             base,
@@ -358,11 +452,18 @@ pub(crate) fn AskForm(topic_id: String) -> Element {
             busy,
             disabled,
             blocked_reason,
+            after_ask,
             onedit: move |edit| editing.edit(&edit_ctx, edit),
-            onsubmit: move |_| {
-                if sendable {
-                    submitting.submit(&submit_ctx);
-                }
+            onsubmit: move |_| match start {
+                AskStart::Submit => submitting.submit(&submit_ctx),
+                AskStart::OpenSession => assistant.open_session_and_ask(
+                    topic.to_string(),
+                    crate::private_facilitator::AskAfterOpen {
+                        form: submitting.clone(),
+                        objection: submit_ctx.objection,
+                    },
+                ),
+                AskStart::Wait => {}
             },
             if !blank(&question) {
                 for key in [reuse.clone()] {
@@ -796,7 +897,8 @@ impl FormSpec for SummarySpec {
 }
 
 /// The summary form as drawn: the questions to summarize (history cannot be
-/// chosen) and the materials that can be attached.
+/// chosen), the materials that can be attached and, above the submit button
+/// it describes, what generating sends to the external model provider.
 #[component]
 pub(crate) fn SummaryFormView(
     base: String,
@@ -824,6 +926,8 @@ pub(crate) fn SummaryFormView(
             busy,
             status,
             blocked_reason: blocked_reason.map(|reason| t.get(reason).into_owned()),
+            // What generating sends to the external model provider.
+            submit_note: t.get(Msg::SummaryProviderNotice).into_owned(),
             onsubmit,
             ChoiceGroup {
                 id: SummarySpec::field_id(SummaryField::Turns, &base),
@@ -1150,11 +1254,25 @@ mod tests {
     }
 
     #[component]
-    fn AskView(status: Option<FormStatus>) -> Element {
+    fn AskView(
+        status: Option<FormStatus>,
+        #[props(default)] mode: String,
+        #[props(default)] korean: bool,
+    ) -> Element {
+        use_context_provider(move || {
+            if korean {
+                ideapot_wire::UiLocale::Ko
+            } else {
+                ideapot_wire::UiLocale::En
+            }
+        });
         rsx! {
             AskFormView {
                 base: "ask-ai".to_owned(),
-                draft: AskDraft::default(),
+                draft: AskDraft {
+                    mode,
+                    ..AskDraft::default()
+                },
                 issues: Issues::none(),
                 status,
                 busy: false,
@@ -1166,21 +1284,52 @@ mod tests {
     }
 
     fn render_ask(status: Option<FormStatus>) -> String {
-        let mut vdom = VirtualDom::new_with_props(AskView, AskViewProps { status });
+        render_ask_with(status, "", false)
+    }
+
+    fn render_ask_with(status: Option<FormStatus>, mode: &str, korean: bool) -> String {
+        let mut vdom = VirtualDom::new_with_props(
+            AskView,
+            AskViewProps {
+                status,
+                mode: mode.to_owned(),
+                korean,
+            },
+        );
         vdom.rebuild_in_place();
-        dioxus_ssr::render(&vdom)
+        unescaped(&dioxus_ssr::render(&vdom))
+    }
+
+    /// The page's text as a reader gets it (the renderer escapes quotes,
+    /// apostrophes and ampersands).
+    fn unescaped(html: &str) -> String {
+        html.replace("&#39;", "'")
+            .replace("&#34;", "\"")
+            .replace("&#38;", "&")
+            .replace("&quot;", "\"")
+            .replace("&amp;", "&")
+    }
+
+    /// The opening tag of the element with `id`.
+    fn tag<'a>(html: &'a str, id: &str) -> &'a str {
+        let at = html
+            .find(&format!("id=\"{id}\""))
+            .unwrap_or_else(|| panic!("{id}\n{html}"));
+        let start = html[..at].rfind('<').unwrap();
+        &html[start..at + html[at..].find('>').unwrap()]
     }
 
     #[test]
     fn a_refused_question_says_the_ask_sentence() {
-        let refused = render_ask(Some(FormStatus::Rejected("request denied".into())));
+        // A refusal the form does not tell apart says the general sentence.
+        let refused = render_ask(Some(FormStatus::Rejected("session unavailable".into())));
         assert!(
             refused.contains(
                 "The response could not be generated. Your question is still available to retry."
             ),
             "{refused}"
         );
-        assert!(!refused.contains("request denied"), "{refused}");
+        assert!(!refused.contains("session unavailable"), "{refused}");
         assert!(!refused.contains("Not committed"), "{refused}");
         assert!(refused.contains("role=\"alert\""), "{refused}");
         // The unknown outcome and the rest keep the shared sentences.
@@ -1198,6 +1347,237 @@ mod tests {
         // Positive control: no status, no line.
         let none = render_ask(None);
         assert!(!none.contains("role=\"alert\""), "{none}");
+    }
+
+    /// D5c: the four refusals the server says of a question are four
+    /// sentences (a spent budget is the budget's own); any other is the
+    /// general one. The server's words are never shown, and the retained
+    /// command is unchanged: the same input asked again is the same command.
+    #[test]
+    fn each_ask_refusal_says_its_own_sentence() {
+        let table = [
+            (
+                "request conflicts with current state",
+                Msg::AskFailConflict,
+                "The topic changed while the answer was being prepared. No question was used; ask again.",
+            ),
+            (
+                "request denied",
+                Msg::AskFailDenied,
+                "Not asked: AI is not available for this topic. No question was used.",
+            ),
+            (
+                "AI response unavailable",
+                Msg::AskFailUnavailable,
+                "The AI model did not return a usable answer. No question was used; your question is still here to try again.",
+            ),
+            (
+                "question budget exhausted",
+                Msg::BudgetExhausted,
+                "Question budget exhausted. Unresolved questions remain.",
+            ),
+            (
+                "session unavailable",
+                Msg::AskNotAnswered,
+                "The response could not be generated. Your question is still available to retry.",
+            ),
+        ];
+        for (sentence, msg, english) in &table {
+            assert_eq!(ask_failure(sentence), *msg, "{sentence}");
+            let html = render_ask(Some(FormStatus::Rejected((*sentence).to_owned())));
+            let line = &html[html.find("id=\"ask-ai-status\"").expect("the status line")..];
+            assert!(line.contains(english), "{sentence}: {html}");
+            assert!(!html.contains(sentence), "{sentence}: {html}");
+            for (other, _, other_english) in &table {
+                if other != sentence {
+                    assert!(!html.contains(other_english), "{sentence}: {html}");
+                }
+            }
+        }
+        // The same input asked again after a refusal is the same command.
+        let mut model = typed("What matters?", "");
+        let first = sent(model.submit(id(7)));
+        let generation = model.generation;
+        let unavailable = ServerFnError::ServerError {
+            message: "AI response unavailable".into(),
+            code: 500,
+            details: None,
+        };
+        let settled = model.settle(generation, Err(unavailable)).unwrap();
+        assert_eq!(
+            settled.0,
+            Err(FormStatus::Rejected("AI response unavailable".into()))
+        );
+        assert_eq!(model.draft.question, "What matters?");
+        let again = sent(model.submit(id(7)));
+        assert_eq!(again.command_id, first.command_id);
+    }
+
+    /// S5: right above `Ask privately`, always shown, the sentence that says
+    /// what asking sends to OpenAI; it describes the question too. The
+    /// summary form says what generating sends above its own submit button.
+    /// The sentence is short enough (three facts: what is sent, to OpenAI,
+    /// under the topic's approval) for the ask to fit the panel's visible
+    /// height at a 900px window.
+    #[test]
+    fn the_provider_notice_describes_the_question_in_both_locales() {
+        let notice = "Asking sends your questions and the claims, conditions and objections you can see to OpenAI under this topic's data-processing approval.";
+        let html = render_ask(None);
+        assert!(
+            html.contains(&format!(
+                "<p id=\"ask-ai-provider\" class=\"form-note\">{notice}</p>"
+            )),
+            "{html}"
+        );
+        assert!(
+            tag(&html, "private-ai-question")
+                .contains("aria-describedby=\"private-ai-question-hint ask-ai-provider\""),
+            "{html}"
+        );
+        // Directly above the submit button: nothing else is drawn between.
+        let provider = html.find("id=\"ask-ai-provider\"").unwrap();
+        let end = provider + html[provider..].find("</p>").unwrap();
+        let submit = html.find("id=\"ask-ai-submit\"").unwrap();
+        let between = &html[end..submit];
+        for element in ["<p", "<span", "<textarea", "<select", "<details", "<input"] {
+            assert!(!between.contains(element), "{element}: {between}");
+        }
+        // Not behind the closed facilitation mode either: that comes after
+        // the ask, still in the form.
+        let options = html.find("id=\"ask-ai-options\"").unwrap();
+        let options_end = options + html[options..].find("</details>").unwrap();
+        assert!(submit < options, "{html}");
+        assert!(
+            options_end < html.find("</form>").expect("the form ends"),
+            "{html}"
+        );
+        // In Korean, and no English value is left.
+        let korean = render_ask_with(None, "", true);
+        assert!(
+            korean.contains("<p id=\"ask-ai-provider\" class=\"form-note\">질문하면 내 질문과 여기서 볼 수 있는 주장·조건·이의가 이 사안의 데이터 처리 승인에 따라 OpenAI로 전송됩니다.</p>"),
+            "{korean}"
+        );
+        assert!(!korean.contains(notice), "{korean}");
+        assert!(
+            tag(&korean, "private-ai-question").contains("ask-ai-provider"),
+            "{korean}"
+        );
+        // The summary form: above its submit button, which it describes.
+        let summary_notice = "Generating a summary sends the topic's title and purpose, the claims, conditions and objections you can see, the selected questions and answers, and the contents of the selected materials to OpenAI, the external model provider, under this topic's data-processing approval.";
+        let summary = render_summary(false);
+        assert!(
+            summary.contains(&format!(
+                "<p id=\"sharing-summary-note\" class=\"form-note\">{summary_notice}</p>"
+            )),
+            "{summary}"
+        );
+        assert!(
+            tag(&summary, "sharing-summary-submit")
+                .contains("aria-describedby=\"sharing-summary-note\""),
+            "{summary}"
+        );
+        let summary_korean = render_summary(true);
+        assert!(
+            summary_korean.contains("요약을 만들면 사안의 제목과 목적, 여기서 볼 수 있는 주장·조건·이의, 고른 질문과 답, 고른 자료의 본문이 이 사안의 데이터 처리 승인에 따라 외부 모델 제공자 OpenAI로 전송됩니다."),
+            "{summary_korean}"
+        );
+        assert!(!summary_korean.contains(summary_notice), "{summary_korean}");
+    }
+
+    #[component]
+    fn SummaryView(korean: bool) -> Element {
+        use_context_provider(move || {
+            if korean {
+                ideapot_wire::UiLocale::Ko
+            } else {
+                ideapot_wire::UiLocale::En
+            }
+        });
+        rsx! {
+            SummaryFormView {
+                base: "sharing-summary".to_owned(),
+                session: session_read(),
+                materials: Vec::new(),
+                draft: SummaryDraft::default(),
+                issues: Issues::none(),
+                status: None,
+                busy: false,
+                blocked_reason: None,
+            }
+        }
+    }
+
+    fn render_summary(korean: bool) -> String {
+        let mut vdom = VirtualDom::new_with_props(SummaryView, SummaryViewProps { korean });
+        vdom.rebuild_in_place();
+        unescaped(&dioxus_ssr::render(&vdom))
+    }
+
+    /// S4: the facilitation mode waits behind a closed `Advanced`
+    /// disclosure; no mode is `General (no particular mode)` with one line
+    /// of help, a chosen mode stays named on the closed summary, and the
+    /// request is as before (no mode, no value).
+    #[test]
+    fn the_mode_waits_behind_advanced_and_defaults_to_general() {
+        let html = render_ask(None);
+        let details = tag(&html, "ask-ai-options");
+        assert!(details.starts_with("<details"), "{html}");
+        assert!(!details.contains(" open"), "closed: {details}");
+        let summary = &html[html.find("<summary").unwrap()..html.find("</summary>").unwrap()];
+        assert!(
+            summary.contains(">Advanced: facilitation mode</span>"),
+            "{html}"
+        );
+        assert!(!summary.contains("detail-disclosure__note"), "{summary}");
+        // The mode's choice is inside the disclosure's body.
+        let body = &html[html.find("<div class=\"detail-disclosure__body\"").unwrap()
+            ..html.find("</details>").unwrap()];
+        assert!(body.contains("id=\"ask-ai-purpose\""), "{html}");
+        assert!(
+            body.contains("<option value=\"\" selected=true>General (no particular mode)</option>")
+                || body
+                    .contains("<option value=\"\" selected>General (no particular mode)</option>"),
+            "{html}"
+        );
+        assert!(!html.contains("Choose explicitly"), "{html}");
+        assert!(
+            body.contains("<p id=\"ask-ai-purpose-hint\" class=\"input-control__hint\">Optional. General gives an ordinary answer; a mode asks the AI to clarify, find conflicts, gather minority views, generate insights or question you Socratically.</p>"),
+            "{html}"
+        );
+        assert!(
+            tag(&html, "ask-ai-purpose").contains("aria-describedby=\"ask-ai-purpose-hint\""),
+            "{html}"
+        );
+        // A chosen mode is named on the closed summary.
+        let chosen = render_ask_with(None, "clarification", false);
+        let summary = &chosen[chosen.find("<summary").unwrap()..chosen.find("</summary>").unwrap()];
+        assert!(
+            summary.contains(
+                "<span class=\"detail-disclosure__note\">Facilitation mode: Clarification</span>"
+            ),
+            "{chosen}"
+        );
+        assert!(
+            !tag(&chosen, "ask-ai-options").contains(" open"),
+            "{chosen}"
+        );
+        // The request: no mode is no value, a chosen one is sent.
+        let draft = AskDraft {
+            question: "What matters?".into(),
+            session_id: id(7).to_string(),
+            ..AskDraft::default()
+        };
+        assert_eq!(AskSpec::request(id(7), &draft).facilitation_mode, None);
+        let with_mode = AskDraft {
+            mode: "clarification".into(),
+            ..draft
+        };
+        assert_eq!(
+            AskSpec::request(id(7), &with_mode)
+                .facilitation_mode
+                .as_deref(),
+            Some("clarification")
+        );
     }
 
     // ── An insight and a summary ──

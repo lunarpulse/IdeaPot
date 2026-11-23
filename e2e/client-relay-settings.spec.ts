@@ -14,7 +14,7 @@ import {
   openSession, openTopic, opinionForm, permissionRow, poseClientQuestion, poseForm, privatePanel, privatePanelToggle, readAgainButton, recordClientAnswer, recordClientOpinion,
   readySettings, recordClientRelay, recordLaterStatement, recordResultRelay, register, relayAreaCounts, relayAreaReview, relayAreaSummary, relayCounts, relayHistory,
   relayHistoryOf, relaySources, relaySourcesLine, relaySubmit, relaySummary, relaySummaryCounts, relaySummaryReview, reloadClientRelay, primaryActionOf, reportDefaultViewBudget,
-  resultPreview, resultRelay, resultRelayFormName, resultReview, reviewRelayed, routes, run, sameFocusOrder, saveSettings, seedTopicAccounts, settingsForm,
+  resultPreview, resultRelay, resultRelayFormName, resultReview, reviewRelayed, routes, run, sameFocusOrder, saveSettings, seedTopicAccounts, settingsForm, shareItem,
   setupDecisionTopic, sharingDefaultForm, sharingPanel, stageRelayed, summaryLeadsClientRelay, surfacesOf, teamInterpretation, topicRevoked, utcDay, waitingLine, waitingLines,
   workbench, workspaceNav, answerKind,
 } from "./support";
@@ -602,9 +602,13 @@ test("every named component of the experience contract is visible on the screen 
         if (shown.has(screen)) return;
         await openSession(owner);
         await ask(owner, `Which teams use the pilot ${unique}?`);
-        await privatePanel(owner).getByRole("checkbox", { name: "Select Q&A 1 for sharing", exact: true }).check();
-        await owner.getByRole("button", { name: "Review sharing", exact: true }).click();
+        await shareItem(privatePanel(owner), "Share Q&A 1").click();
         return;
+      }
+      // The other screens are checked as a page load leaves them, with the panel closed: open below 1392px, it folds the navigation.
+      if ((await privatePanelToggle(owner).getAttribute("aria-expanded")) === "true") {
+        await privatePanelToggle(owner).click();
+        await expect(privatePanelToggle(owner)).toHaveAttribute("aria-expanded", "false");
       }
       if (screen === "client-relay-invalid") {
         await goToArea(owner, "client-relay");

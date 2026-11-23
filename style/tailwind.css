@@ -1017,6 +1017,45 @@
       padding: var(--ds-space-3) var(--ds-space-5) 0;
     }
   }
+  /* The private panel open (DESIGN Layout: the navigation folds first). The
+   * panel sits beside the area while the topic frame keeps 720px + gap +
+   * 360px = 1104px of its own width; a window narrower than the navigation,
+   * the screen's two paddings and those 1104px (240 + 2 × 24 + 1104 =
+   * 1392px) folds the navigation behind the same toggle as at compact width,
+   * and only a window below 1104 + 2 × 24 = 1152px stacks the panel after the
+   * area (a media query cannot read the tokens, so the number is written
+   * out; a test keeps it equal to them). The open frame's screen is the
+   * container the panel's height cap reads: the header is outside the
+   * screen's scroll box, so the viewport height is not what is visible. Its
+   * height has to be the frame's, never its content's (size containment
+   * counts no content), so while the navigation is folded the content keeps
+   * the frame's flexible row whether the navigation is shown above it or
+   * not. */
+  .app-frame--assistant-open .app-main > .screen {
+    container-type: size;
+  }
+  @media (max-width: 1391.98px) {
+    .app-frame--assistant-open {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto minmax(0, 1fr);
+    }
+    .app-frame--assistant-open .workspace-nav {
+      display: none;
+      max-height: 60vh;
+      border-right: 0;
+      border-bottom: 1px solid var(--ds-color-border);
+    }
+    .app-frame--assistant-open .workspace-nav--open {
+      display: flex;
+    }
+    .app-frame--assistant-open .nav-toggle {
+      display: flex;
+      padding: var(--ds-space-3) var(--ds-space-5) 0;
+    }
+    .app-frame--assistant-open > .app-content {
+      grid-row: 2;
+    }
+  }
   @media (max-width: 719.98px) {
     .source-record__parts {
       grid-template-columns: minmax(0, 1fr);
@@ -1282,19 +1321,25 @@
   }
 
   /* private-facilitator (DESIGN): the private start stays near the head and
-   * every group; the private conversation is a group apart from sharing. */
+   * every group; the private conversation is a group apart from sharing. It
+   * is never taller than the screen's visible content box (`100cqb` of the
+   * open frame's screen, see `.app-frame--assistant-open`): it scrolls inside
+   * itself instead of running past the bottom of the window. Its spacing is
+   * the tight end of the scale, so that the question form up to `Ask
+   * privately` fits that box on a 900px laptop window (a 452px box at
+   * 1280×900 under the context header). */
   .private-facilitator {
     display: flex;
     flex-direction: column;
-    gap: var(--ds-space-4);
+    gap: var(--ds-space-3);
     flex: 0 0 var(--ds-space-assistant-width);
     box-sizing: border-box;
     max-width: 100%;
     position: sticky;
     top: 0;
-    max-height: 100vh;
+    max-height: 100cqb;
     overflow: auto;
-    padding: var(--ds-space-4);
+    padding: var(--ds-space-3);
     background-color: var(--ds-color-surface);
     color: var(--ds-color-ink-primary);
     border: 1px solid var(--ds-color-border);
@@ -1309,12 +1354,14 @@
    * centers: the panel takes the same cap and horizontal margins. The area
    * wraps it below 720px + gap + 360px = 1104px of the frame's own width
    * (a container query cannot read the tokens, so the number is written out;
-   * a test keeps it equal to them). */
+   * a test keeps it equal to them). Below the area it is no scroll box of
+   * its own: the cap is lifted and the screen scrolls through it. */
   @container (width < 1104px) {
     .private-facilitator {
       flex: 1 1 100%;
       max-width: var(--ds-space-reading-max);
       margin-inline: auto;
+      max-height: none;
     }
   }
   .private-facilitator h2,
@@ -1326,7 +1373,7 @@
   .private-facilitator__head {
     display: flex;
     flex-direction: column;
-    gap: var(--ds-space-2);
+    gap: var(--ds-space-1);
   }
   .private-facilitator__scope::before {
     content: "■" / "";
@@ -1337,11 +1384,44 @@
     flex-direction: column;
     gap: var(--ds-space-3);
     box-sizing: border-box;
-    padding: var(--ds-space-3);
+    padding: var(--ds-space-2);
     background-color: var(--ds-color-surface-raised);
     border: 1px solid var(--ds-color-border);
     border-inline-start: var(--ds-space-1) solid var(--ds-color-control-border);
     border-radius: var(--ds-radius-sm);
+  }
+  /* The group's own disclosures (the tools, and the question form's
+   * facilitation mode) are one control-high row while closed. */
+  .private-facilitator__private-group > .detail-disclosure,
+  .private-facilitator__private-group > form > .detail-disclosure {
+    padding-block: 0;
+  }
+  .private-facilitator__private-group > .detail-disclosure[open],
+  .private-facilitator__private-group > form > .detail-disclosure[open] {
+    padding-bottom: var(--ds-space-3);
+  }
+  /* The facilitation mode comes after `Ask privately` (see `AskFormView`). */
+  .private-facilitator__private-group > form > .detail-disclosure {
+    margin-top: var(--ds-space-3);
+  }
+  /* The question: its private mark stands on its label's line, and the
+   * field's own parts (label, field, hint, error) keep their order in the
+   * same grid, the field's box lending them to it. */
+  .private-facilitator__question {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: baseline;
+    gap: var(--ds-space-1) var(--ds-space-2);
+  }
+  .private-facilitator__question > .input-control {
+    display: contents;
+  }
+  .private-facilitator__question > .input-control > * {
+    grid-column: 1 / -1;
+  }
+  .private-facilitator__question > .input-control > .input-control__label {
+    grid-column: 2;
+    grid-row: 1;
   }
   .private-facilitator__sharing-group {
     display: flex;

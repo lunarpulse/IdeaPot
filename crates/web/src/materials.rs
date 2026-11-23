@@ -1095,7 +1095,7 @@ pub(crate) mod tests {
         assert!(d.contains("source-record__state--available"), "{d}");
         assert!(!d.contains("Review the impact"), "{d}");
         assert!(
-            d.contains("Can be cited as evidence and offered as AI context."),
+            d.contains("Can be cited as evidence and selected as input when you generate a private AI summary."),
             "{d}"
         );
     }

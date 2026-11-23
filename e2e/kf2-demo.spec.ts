@@ -7,8 +7,8 @@ import { expect as baseExpect, test } from "@playwright/test";
 import type { BrowserContext, Page } from "@playwright/test";
 import {
   contextSummary, decisionPanel as panel, endpointCommit, expectActionAllowed, expectTopicVersion, form, goToArea, keyQuestions, materialBody, memberRow, noLeaks,
-  openSession, partialPerspectiveNotice, permissionRow, readyOverview, recordAnchor, reloadWorkbench, routes, sharingPreview, signIn, stateCell, submitForm, topicCommit, topicVersion,
-  understanding, workbenchRoot,
+  openSession, partialPerspectiveNotice, permissionRow, privatePanel, readyOverview, recordAnchor, reloadWorkbench, routes, shareItem, sharingPreview, signIn, stateCell, submitForm, topicCommit,
+  topicVersion, understanding, workbenchRoot,
 } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
@@ -132,13 +132,12 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     await insightForm.getByRole("textbox", { name: "Insight", exact: true }).fill(insight);
     await submitForm(minseo, insightForm, "Save insight", endpointCommit("save_private_insight"));
     await expect((await form(minseo, "Save insight")).getByRole("textbox", { name: "Insight", exact: true })).toHaveValue("");
-    await expect(minseo.getByRole("checkbox", { name: "Select insight 1 for sharing", exact: true })).toBeVisible();
+    await expect(shareItem(privatePanel(minseo), "Share insight 1")).toBeVisible();
     for (const page of [jimin, junho]) {
       await reloadWorkbench(page);
       await noLeaks(page, [privateQuestion, answerMarker, insight]);
     }
-    await minseo.getByRole("checkbox", { name: "Select insight 1 for sharing", exact: true }).check();
-    await minseo.getByRole("button", { name: "Review sharing", exact: true }).click();
+    await shareItem(privatePanel(minseo), "Share insight 1").click();
     const sharing = sharingPreview(minseo);
     await expect(sharing.getByRole("heading", { name: "Selected content", exact: true })).toBeVisible();
     await expect(sharing).toContainText(insight);

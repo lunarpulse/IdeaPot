@@ -1830,3 +1830,68 @@ fn a11y_shell_keyflow_topic_screen_routes() {
         }
     }
 }
+
+#[derive(Clone, PartialEq, Props)]
+struct SignedInFrameProps {
+    /// The panel's flag.
+    open: bool,
+    /// Whether the frame shows an accessible topic (its header facts).
+    topic_shown: bool,
+}
+
+#[component]
+fn SignedInFrameHarness(props: SignedInFrameProps) -> Element {
+    use crate::context_header::{ContentView, Freshness, HeaderFacts, TopicContext};
+    let facts = props.topic_shown.then(|| HeaderFacts {
+        topic_id: Uuid::from_u128(7).to_string(),
+        purpose: "Ship".to_owned(),
+        purpose_version: 1,
+        topic_version: 1,
+        purpose_change: None,
+        freshness: Freshness::Current,
+    });
+    use_context_provider(|| TopicContext {
+        facts: Signal::new(facts),
+        view: Signal::new(ContentView::Exploration),
+        read_again: Signal::new(0),
+        assistant: Signal::new(props.open),
+    });
+    rsx! {
+        crate::app_shell::SignedInFrame { p { "screen" } }
+    }
+}
+
+fn signed_in_frame(open: bool, topic_shown: bool) -> String {
+    let mut vdom = VirtualDom::new_with_props(
+        SignedInFrameHarness,
+        SignedInFrameProps { open, topic_shown },
+    );
+    vdom.rebuild_in_place();
+    dioxus_ssr::render(&vdom)
+}
+
+/// DESIGN Layout: the frame tells the stylesheet that a topic's private panel
+/// is open, so the navigation folds first; closed, or with no topic shown
+/// (the flag outlives the topic frame), it is the plain frame.
+#[test]
+fn the_shell_marks_the_frame_while_the_private_panel_is_open() {
+    let open = signed_in_frame(true, true);
+    assert!(
+        open.contains("<div class=\"app-frame app-frame--assistant-open\">"),
+        "{open}"
+    );
+    assert!(open.contains("<p>screen</p>"), "{open}");
+    for (opened, shown) in [(false, true), (true, false), (false, false)] {
+        let plain = signed_in_frame(opened, shown);
+        assert!(
+            plain.contains("<div class=\"app-frame\">"),
+            "{opened}/{shown}: {plain}"
+        );
+        assert!(!plain.contains("app-frame--assistant-open"), "{plain}");
+    }
+    // The routed shell starts with the panel closed: the plain frame.
+    let id = Uuid::from_u128(7);
+    let html = shell_at(&format!("/topic/{id}"), &[listed(id, "Pilot evidence")]);
+    assert!(html.contains("class=\"app-frame\""), "{html}");
+    assert!(!html.contains("app-frame--assistant-open"), "{html}");
+}

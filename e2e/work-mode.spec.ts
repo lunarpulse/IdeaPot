@@ -128,14 +128,20 @@ test("simple view on the home, the overview and the main-flow areas leaves only 
     await expect.poll(() => writeControls(page.locator("body"))).toEqual([]);
     await workModeFloor(page, privatePanel(page));
     await proveWriteControls(page);
-    // The read toggle still closes and reopens the same panel, keeping the past answer.
+    // Back in full work, the preview the simple view hid is there as it was.
+    await switchToFullWork(page);
+    await expect(sharingPreview(page)).toBeVisible();
+    await expect(recipient).toBeChecked();
+    await switchToSimpleView(page, { held: "keep" });
+    await expect(sharingPreview(page)).toBeHidden();
+    // The read toggle still closes and reopens the same panel, keeping the past answer. Closing the panel closes the preview opened in
+    // it (nothing of it was on its way), so full work comes back without it.
     await privatePanel(page).getByRole("button", { name: "Close private questions", exact: true }).click();
     await openPrivatePanel(page);
     await expect(qaArticle(page, question)).toBeVisible();
     await switchToFullWork(page);
-    await expect(sharingPreview(page)).toBeVisible();
-    await expect(recipient).toBeChecked();
-    await sharingPreview(page).getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(sharingPreview(page)).toHaveCount(0);
+    await expect(shareItem(privatePanel(page), "Share Q&A 1")).toBeVisible();
     // A fresh frame clears only this test's retained sharing choice before the next independent surface sweep.
     await openEvidence(page, topic);
     await switchToSimpleView(page);

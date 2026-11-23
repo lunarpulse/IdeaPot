@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Request } from "@playwright/test";
 import { expectSharingSelection, getPolicy } from "./sharing-policy";
-import { commit, contextHeader, contextSummary, disclosure, form, freshness, goToArea, openDisclosure, openEvidence, openPrivatePanel, openTopic, recordAnchor, recordTail, reloadWorkbench, signIn, summaryOf } from "./support";
+import { commit, contextHeader, contextSummary, disclosure, form, freshness, goToArea, openDisclosure, openEvidence, openPrivatePanel, openPrivateTools, openTopic, privatePanel, recordAnchor, recordTail, reloadWorkbench, signIn, summaryOf } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const memberPassword = process.env.TRACER_OBSERVER_PASSWORD;
@@ -462,7 +462,9 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     // Existing S-03 remains independent and available beside S-02, from the context header.
     await openPrivatePanel(owner);
     await expect(owner.getByRole("heading", { name: "Private AI facilitation", exact: true })).toBeVisible();
-    await expect(owner.getByRole("button", { name: "Open private session", exact: true })).toBeVisible();
+    // No session yet: the panel offers to open one in its private tools.
+    await openPrivateTools(owner);
+    await expect(privatePanel(owner).getByRole("button", { name: "Open private session", exact: true })).toBeVisible();
     await openTopic(member, deniedTopic, null);
     await expect(member.getByRole("heading", { name: "Topic unavailable", exact: true })).toBeVisible();
     const deniedText = await member.locator("body").innerText();

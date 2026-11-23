@@ -18,12 +18,15 @@ use ideapot_wire::{AiSessionTurnWire, AiSessionWire, ShareSelectionWire};
 
 use crate::ai_output::{self, SharingAnswer};
 use crate::assistant_forms::{
-    use_assistant_forms, AskForm, AssistantForms, InsightForm, SummaryForm,
+    use_assistant_forms, AskCtx, AskForm, AskSpec, AssistantForms, InsightForm, SummaryForm,
 };
 use crate::context_header::TopicContext;
-use crate::controls::{ActionControl, ActionKind, CheckOption, EmptyState, FeedbackMessage, Tone};
-use crate::form::record_anchor;
+use crate::controls::{
+    ActionControl, ActionKind, DetailDisclosure, EmptyState, FeedbackMessage, Tone,
+};
+use crate::form::{record_anchor, FormHandle};
 use crate::i18n::{use_text, Msg};
+use crate::sharing_preview::{PreviewPlace, ShareOrigin, SharingOutcome, SharingPreview};
 use crate::topic_frame::{DetailRequest, TopicFrameState};
 
 /// How much of a claim a selected objection's line quotes.
@@ -101,6 +104,15 @@ fn held_by_session(opening: &SessionAction, resuming: &SessionAction) -> crate::
     }
 }
 
+/// What follows a session opened for a question: the question form, which is
+/// submitted again with the opened session, and the objection the question
+/// was about when it was asked.
+#[derive(Clone)]
+pub(crate) struct AskAfterOpen {
+    pub(crate) form: FormHandle<AskSpec>,
+    pub(crate) objection: Option<Uuid>,
+}
+
 /// The topic frame's state of the private AI panel. The frame sends what the
 /// panel asks (the session actions here, the three forms' requests through
 /// their stores), so a request outlives a screen and a late answer is
@@ -121,7 +133,7 @@ pub(crate) struct AssistantState {
     /// The breadth and depth check form and the key question reviews.
     pub(crate) checks: crate::breadth_depth::CheckForms,
     generation: Signal<u64>,
-    open_session: Callback<String>,
+    open_session: Callback<(String, Option<AskAfterOpen>)>,
     resume_session: Callback<()>,
 }
 
@@ -142,7 +154,11 @@ pub(crate) fn use_assistant_state() -> AssistantState {
             pending.set(busy);
         }
     });
-    let open_session = use_callback(move |topic_id: String| {
+    // Opening is idempotent (the member's one session of the topic). Opened
+    // for a question, the same question form is submitted with the session
+    // the server answered with, and a failure is said in that form (nothing
+    // is asked); opened from the panel's tools, a failure is said there.
+    let open_session = use_callback(move |(topic_id, then): (String, Option<AskAfterOpen>)| {
         let started = *generation.peek();
         let mut opening = opening;
         opening.set(SessionAction {
@@ -154,13 +170,24 @@ pub(crate) fn use_assistant_state() -> AssistantState {
             if *generation.peek() != started {
                 return;
             }
-            match result {
-                Ok(_) => {
+            match (result, then) {
+                (Ok(opened), then) => {
                     opening.set(SessionAction::default());
                     let mut revision = session_revision;
                     revision += 1;
+                    if let Some(then) = then {
+                        then.form.submit(&AskCtx {
+                            session_id: opened.session_id,
+                            objection: then.objection,
+                        });
+                    }
                 }
-                Err(_) => opening.set(SessionAction {
+                (Err(_), Some(then)) => {
+                    opening.set(SessionAction::default());
+                    let mut model = then.form.slot.model;
+                    crate::assistant_forms::session_not_opened(&mut model.write());
+                }
+                (Err(_), None) => opening.set(SessionAction {
                     problem: Some(Msg::SessionUnavailable),
                     ..SessionAction::default()
                 }),
@@ -228,7 +255,13 @@ pub(crate) fn use_assistant_state() -> AssistantState {
 impl AssistantState {
     /// Opens the member's session for the topic; the frame sends it.
     pub(crate) fn open_session(self, topic_id: String) {
-        self.open_session.call(topic_id);
+        self.open_session.call((topic_id, None));
+    }
+
+    /// Opens the session for the question the member asked, then submits
+    /// the same question form with it (see [`AskAfterOpen`]).
+    pub(crate) fn open_session_and_ask(self, topic_id: String, then: AskAfterOpen) {
+        self.open_session.call((topic_id, Some(then)));
     }
 
     /// Resumes the paused session with its retained command.
@@ -281,8 +314,14 @@ pub(crate) fn PanelToggle(context: TopicContext) -> Element {
     }
 }
 
-/// The panel: the private head, the session, the private conversation and
-/// its forms, and the sharing group. Hidden while closed, never unmounted.
+/// The panel: the private head, the question form right below it, the
+/// session's budget right after `Ask privately` (so the ask fits the panel's
+/// visible height for a returning member too; while the budget stops asking,
+/// its stop and the way to resume are inside the form, right after the
+/// ask), the private conversation and its records, the less frequent
+/// private tools behind one closed disclosure, and the sharing group.
+/// Hidden while closed, never unmounted; closing it closes a preview opened
+/// in it ([`crate::sharing_preview::SharingState::panel_closed`]).
 #[component]
 pub(crate) fn PrivateFacilitator(topic_id: String, topic_title: String) -> Element {
     let t = use_text();
@@ -296,6 +335,17 @@ pub(crate) fn PrivateFacilitator(topic_id: String, topic_title: String) -> Eleme
         let mut request = frame.detail_request;
         request.set(Some(DetailRequest::new(target)));
     });
+    // A preview opened in the panel would be hidden with it, and so would
+    // what a share from it says.
+    let sharing = frame.sharing;
+    use_effect(move || {
+        if !(context.assistant)() {
+            sharing.panel_closed();
+        }
+    });
+    let stopped = current
+        .as_ref()
+        .is_some_and(|current| budget_stop(current).is_some());
     let objection = (frame.selected_objection)().map(|id| {
         let line = frame
             .workbench
@@ -336,31 +386,7 @@ pub(crate) fn PrivateFacilitator(topic_id: String, topic_title: String) -> Eleme
                     }
                 }
             }
-            SessionBlock { topic_id: topic_id.clone() }
             div { class: "private-facilitator__private-group",
-                if let Some(current) = current.clone() {
-                    if current.turns.is_empty() {
-                        EmptyState { text: t.get(Msg::AskEmpty).into_owned() }
-                    }
-                    for (index, turn) in current.turns.iter().enumerate() {
-                        QaTurn { key: "{index}", index, turn: turn.clone() }
-                    }
-                    // The composer of the turn that is open, a keyed one-item
-                    // list: another turn's composer is another one.
-                    if let Some(draft) = (expert.composing)() {
-                        if expert.forms.request.slot(Uuid::parse_str(&draft.turn_id).unwrap_or_default()).on_demand.read().open {
-                            for draft in [draft] {
-                                crate::expert_forms::ExpertRequestComposer {
-                                    key: "{draft.turn_id}",
-                                    session: current.clone(),
-                                    topic_title: topic_title.clone(),
-                                    draft,
-                                }
-                            }
-                        }
-                    }
-                    crate::expert_records::SentExpertRequests { session: current.clone() }
-                }
                 if let Some(objection) = objection {
                     FeedbackMessage {
                         id: "selected-objection",
@@ -379,21 +405,55 @@ pub(crate) fn PrivateFacilitator(topic_id: String, topic_title: String) -> Eleme
                         }
                     }
                 }
-                AskForm { topic_id: topic_id.clone() }
-                crate::breadth_depth::BreadthDepthChecks {
+                AskForm {
                     topic_id: topic_id.clone(),
-                    onfollow: move |target| follow.call(target),
+                    after_ask: stopped.then(|| rsx! { SessionBlock {} }),
+                }
+                if !stopped {
+                    SessionBlock {}
                 }
                 if let Some(current) = current {
+                    if current.turns.is_empty() {
+                        EmptyState { text: t.get(Msg::AskEmpty).into_owned() }
+                    }
+                    for (index, turn) in current.turns.iter().enumerate() {
+                        QaTurn { key: "{index}", index, turn: turn.clone(), topic_id: topic_id.clone() }
+                    }
+                    // The composer of the turn that is open, a keyed one-item
+                    // list: another turn's composer is another one.
+                    if let Some(draft) = (expert.composing)() {
+                        if expert.forms.request.slot(Uuid::parse_str(&draft.turn_id).unwrap_or_default()).on_demand.read().open {
+                            for draft in [draft] {
+                                crate::expert_forms::ExpertRequestComposer {
+                                    key: "{draft.turn_id}",
+                                    session: current.clone(),
+                                    topic_title: topic_title.clone(),
+                                    draft,
+                                }
+                            }
+                        }
+                    }
+                    crate::expert_records::SentExpertRequests { session: current.clone() }
+                    crate::breadth_depth::BreadthDepthResults {
+                        session: current.clone(),
+                        onfollow: move |target| follow.call(target),
+                    }
                     section { class: "stack", "aria-labelledby": "insights-and-summaries-heading",
                         h3 { id: "insights-and-summaries-heading", class: "type-label",
                             "{t.get(Msg::InsightsAndSummaries)}"
                         }
-                        InsightForm { topic_id: topic_id.clone() }
-                        InsightList { session: current.clone() }
-                        SummaryForm { topic_id: topic_id.clone() }
-                        SummaryList { session: current.clone(), onfollow: move |target| follow.call(target) }
+                        InsightList { session: current.clone(), topic_id: topic_id.clone() }
+                        SummaryList {
+                            session: current.clone(),
+                            topic_id: topic_id.clone(),
+                            onfollow: move |target| follow.call(target),
+                        }
                     }
+                }
+                DetailDisclosure {
+                    id: "private-tools",
+                    summary: t.get(Msg::MoreTools).into_owned(),
+                    PrivateTools { topic_id: topic_id.clone() }
                 }
             }
             crate::sharing_preview::SharingSection { topic_id: topic_id.clone() }
@@ -401,16 +461,18 @@ pub(crate) fn PrivateFacilitator(topic_id: String, topic_title: String) -> Eleme
     }
 }
 
-/// The session: not opened yet (with the way to open it), or its question
-/// budget, why it is stopped and the way to resume it.
+/// The panel's less frequent private tools, behind `More private tools`:
+/// without a session the way to open it (the first question opens it too);
+/// with one the way to make a breadth and depth check (its results are with
+/// the panel's records), a private insight and a summary to share, each
+/// opened in place.
 #[component]
-fn SessionBlock(topic_id: String) -> Element {
+fn PrivateTools(topic_id: String) -> Element {
     let t = use_text();
     let frame = use_context::<TopicFrameState>();
     let assistant = frame.assistant;
     let opening = (assistant.opening)();
-    let resuming = (assistant.resuming)();
-    let Some(current) = (assistant.session)() else {
+    if (assistant.session)().is_none() {
         return rsx! {
             div { class: "stack-tight",
                 p { "{t.get(Msg::SessionNotOpened)}" }
@@ -418,7 +480,7 @@ fn SessionBlock(topic_id: String) -> Element {
                     ActionControl {
                         id: "open-private-session",
                         label: t.get(Msg::OpenSession).into_owned(),
-                        kind: ActionKind::Primary,
+                        kind: ActionKind::Secondary,
                         busy: opening.busy,
                         busy_label: t.get(Msg::AskWorking).into_owned(),
                         onclick: move |_| assistant.open_session(topic_id.clone()),
@@ -433,6 +495,24 @@ fn SessionBlock(topic_id: String) -> Element {
                 }
             }
         };
+    }
+    rsx! {
+        crate::breadth_depth::BreadthDepthChecks { topic_id: topic_id.clone() }
+        InsightForm { topic_id: topic_id.clone() }
+        SummaryForm { topic_id: topic_id.clone() }
+    }
+}
+
+/// The session's question budget, why it is stopped and the way to resume
+/// it; nothing before the session is opened.
+#[component]
+fn SessionBlock() -> Element {
+    let t = use_text();
+    let frame = use_context::<TopicFrameState>();
+    let assistant = frame.assistant;
+    let resuming = (assistant.resuming)();
+    let Some(current) = (assistant.session)() else {
+        return rsx! {};
     };
     let stop = budget_stop(&current);
     let paused = current.exhausted && !current.resumed;
@@ -473,36 +553,9 @@ fn SessionBlock(topic_id: String) -> Element {
     }
 }
 
-/// A checkbox that puts one item in the member's selection for sharing; the
-/// simple view hides it and keeps the selection.
-#[component]
-fn SelectionBox(
-    id: String,
-    label: String,
-    value: ShareSelectionWire,
-    #[props(default)] disabled: bool,
-) -> Element {
-    let frame = use_context::<TopicFrameState>();
-    let selection = frame.sharing.selection;
-    rsx! {
-        crate::work_mode::WriteRegion {
-            CheckOption {
-                id,
-                label,
-                checked: !disabled && selection.read().contains(&value),
-                disabled,
-                onchange: move |event: FormEvent| {
-                    if !disabled {
-                        crate::sharing_preview::toggle(selection, value.clone(), event.checked());
-                    }
-                },
-            }
-        }
-    }
-}
-
-/// The direct share of one item: its preview opens, and nothing else changes
-/// (the selection stays as it is). The control keeps the focus's way back.
+/// The share of one item: its preview opens right below this button, in the
+/// item, and is of that item alone until the member adds others there. The
+/// control keeps the focus's way back.
 #[component]
 fn ShareButton(
     id: String,
@@ -522,8 +575,9 @@ fn ShareButton(
             onclick: move |_| {
                 sharing
                     .open_item(
-                        item.clone(),
-                        crate::sharing_preview::ShareOrigin {
+                        PreviewPlace::Panel,
+                        ShareOrigin {
+                            item: item.clone(),
                             focus_return: id.clone(),
                             from: from.clone(),
                         },
@@ -533,11 +587,12 @@ fn ShareButton(
     }
 }
 
-/// One question and the AI's answer: private, with its sharing actions. The
-/// turn is an `article`, the one kind of article the panel has; its id is the
-/// turn's anchor, never the turn's own identifier.
+/// One question and the AI's answer: private, with its share action and,
+/// below it, the preview it opened. The turn is an `article`, the one kind
+/// of article the panel has; its id is the turn's anchor, never the turn's
+/// own identifier.
 #[component]
-fn QaTurn(index: usize, turn: AiSessionTurnWire) -> Element {
+fn QaTurn(index: usize, turn: AiSessionTurnWire, topic_id: String) -> Element {
     let t = use_text();
     let frame = use_context::<TopicFrameState>();
     let assistant = frame.assistant;
@@ -565,12 +620,6 @@ fn QaTurn(index: usize, turn: AiSessionTurnWire) -> Element {
             SharingAnswer { answer: turn.answer.clone(), onfollow: move |target| follow.call(target) }
             div { class: "action-row",
                 if let (Some(session_id), Some(turn_id)) = (session_id, turn_id) {
-                    SelectionBox {
-                        id: "select-qa-{n}",
-                        label: t.get(Msg::SelectQaForSharing { n }).into_owned(),
-                        value: ShareSelectionWire::Turn { session_id, turn_id },
-                        disabled: historical,
-                    }
                     ShareButton {
                         id: "share-{anchor}",
                         label: t.get(Msg::ShareQa { n }).into_owned(),
@@ -581,13 +630,16 @@ fn QaTurn(index: usize, turn: AiSessionTurnWire) -> Element {
                 }
                 crate::expert_forms::ExpertOpener { index, turn: turn.clone() }
             }
+            SharingOutcome { place: PreviewPlace::Panel, opener: "share-{anchor}" }
+            SharingPreview { topic_id, place: PreviewPlace::Panel, opener: "share-{anchor}" }
         }
     }
 }
 
-/// The member's own insights, as a numbered list.
+/// The member's own insights, as a numbered list, each with its share action
+/// and the preview it opened.
 #[component]
-fn InsightList(session: AiSessionWire) -> Element {
+fn InsightList(session: AiSessionWire, topic_id: String) -> Element {
     let t = use_text();
     let current = session;
     let session_id = Uuid::parse_str(&current.session_id).ok();
@@ -611,11 +663,6 @@ fn InsightList(session: AiSessionWire) -> Element {
                                 p { class: "pre-wrap", "{item.body}" }
                                 div { class: "action-row",
                                     if let (Some(session_id), Some(insight_id)) = (session_id, insight_id) {
-                                        SelectionBox {
-                                            id: "select-insight-{n}",
-                                            label: t.get(Msg::SelectInsight { n }).into_owned(),
-                                            value: ShareSelectionWire::Insight { session_id, insight_id },
-                                        }
                                         ShareButton {
                                             id: "share-{anchor}",
                                             label: t.get(Msg::ShareInsight { n }).into_owned(),
@@ -623,6 +670,12 @@ fn InsightList(session: AiSessionWire) -> Element {
                                             from: Msg::PreviewFromInsights,
                                         }
                                     }
+                                }
+                                SharingOutcome { place: PreviewPlace::Panel, opener: "share-{anchor}" }
+                                SharingPreview {
+                                    topic_id: topic_id.clone(),
+                                    place: PreviewPlace::Panel,
+                                    opener: "share-{anchor}",
                                 }
                             }
                         }
@@ -633,9 +686,14 @@ fn InsightList(session: AiSessionWire) -> Element {
     }
 }
 
-/// The member's own summaries, as a numbered list.
+/// The member's own summaries, as a numbered list, each with its share
+/// action and the preview it opened.
 #[component]
-fn SummaryList(session: AiSessionWire, onfollow: EventHandler<String>) -> Element {
+fn SummaryList(
+    session: AiSessionWire,
+    topic_id: String,
+    onfollow: EventHandler<String>,
+) -> Element {
     let t = use_text();
     let session_id = Uuid::parse_str(&session.session_id).ok();
     rsx! {
@@ -665,12 +723,6 @@ fn SummaryList(session: AiSessionWire, onfollow: EventHandler<String>) -> Elemen
                                     }
                                     div { class: "action-row",
                                         if let (Some(session_id), Some(summary_id)) = (session_id, summary_id) {
-                                            SelectionBox {
-                                                id: "select-summary-{n}",
-                                                label: t.get(Msg::SelectSummary { n }).into_owned(),
-                                                value: ShareSelectionWire::Summary { session_id, summary_id },
-                                                disabled: !summary.stale.is_empty(),
-                                            }
                                             ShareButton {
                                                 id: "share-{anchor}",
                                                 label: t.get(Msg::ShareSummary { n }).into_owned(),
@@ -680,9 +732,17 @@ fn SummaryList(session: AiSessionWire, onfollow: EventHandler<String>) -> Elemen
                                             }
                                         }
                                     }
+                                    SharingPreview {
+                                        topic_id: topic_id.clone(),
+                                        place: PreviewPlace::Panel,
+                                        opener: "share-{anchor}",
+                                    }
                                 } else {
                                     p { "{t.get(Msg::SummaryUnavailable)}" }
                                 }
+                                // Also when the summary can no longer be
+                                // read: its preview closed and says so here.
+                                SharingOutcome { place: PreviewPlace::Panel, opener: "share-{anchor}" }
                             }
                         }
                     }
@@ -812,6 +872,13 @@ mod tests {
         draft: String,
         objection: Option<Uuid>,
         data: TopicWorkbenchWire,
+        /// The question form's status line before the render.
+        ask_status: Option<crate::form::FormStatus>,
+        /// A preview opened before the render.
+        preview: Option<(PreviewPlace, ShareOrigin)>,
+        /// What the last share said before the render, and the share button
+        /// it was sent from (none: a material's).
+        outcome: Option<(crate::controls::Tone, Msg, Option<String>)>,
     }
 
     fn panel_props(session: Option<AiSessionWire>) -> PanelProps {
@@ -821,7 +888,61 @@ mod tests {
             draft: String::new(),
             objection: None,
             data: fixtures::topic_data(vec![]),
+            ask_status: None,
+            preview: None,
+            outcome: None,
         }
+    }
+
+    /// The share of the first turn, the insight or the summary of
+    /// `session_read`, or of material 9, as its button opens it.
+    fn opened_from(item: &str) -> (PreviewPlace, ShareOrigin) {
+        let session_id = id(7);
+        let (place, item, focus_return, from) = match item {
+            "qa" => (
+                PreviewPlace::Panel,
+                ShareSelectionWire::Turn {
+                    session_id,
+                    turn_id: id(4),
+                },
+                "share-qa-000000000004",
+                Msg::PreviewFromQuestions,
+            ),
+            "insight" => (
+                PreviewPlace::Panel,
+                ShareSelectionWire::Insight {
+                    session_id,
+                    insight_id: id(5),
+                },
+                "share-insight-000000000005",
+                Msg::PreviewFromInsights,
+            ),
+            "summary" => (
+                PreviewPlace::Panel,
+                ShareSelectionWire::Summary {
+                    session_id,
+                    summary_id: id(6),
+                },
+                "share-summary-000000000006",
+                Msg::PreviewFromInsights,
+            ),
+            _ => (
+                PreviewPlace::Column,
+                ShareSelectionWire::Material { material_id: id(9) },
+                "share-material-000000000009",
+                Msg::PreviewFromMaterial {
+                    title: "Prep".into(),
+                },
+            ),
+        };
+        (
+            place,
+            ShareOrigin {
+                item,
+                focus_return: focus_return.to_owned(),
+                from,
+            },
+        )
     }
 
     #[component]
@@ -845,8 +966,23 @@ mod tests {
             selected.set(props.objection);
             let mut ask = frame.assistant.forms.ask.slot(Uuid::nil()).model;
             ask.write().draft.question = props.draft.clone();
+            ask.write().status = props.ask_status.clone();
+            if let Some((place, origin)) = props.preview.clone() {
+                frame.sharing.open_item(place, origin);
+            }
+            if let Some((tone, message, at)) = props.outcome.clone() {
+                let mut outcome = frame.sharing.outcome;
+                outcome.set(Some((tone, message)));
+                let mut outcome_at = frame.sharing.outcome_at;
+                outcome_at.set(at);
+            }
         });
+        // The head of the area's column, as the topic frame draws it.
         rsx! {
+            div { class: "screen-column",
+                SharingPreview { topic_id: id(7).to_string(), place: PreviewPlace::Column }
+                SharingOutcome { place: PreviewPlace::Column }
+            }
             PrivateFacilitator {
                 topic_id: id(7).to_string(),
                 topic_title: "Pilot".to_owned(),
@@ -864,23 +1000,27 @@ mod tests {
     fn the_share_selection_is_hidden_in_the_simple_view() {
         use crate::work_mode::WorkMode;
         for mode in [WorkMode::Full, WorkMode::Simple] {
-            let mut dom = VirtualDom::new_with_props(Panel, panel_props(Some(session_read())));
+            // What the member chooses to share is in the preview opened in
+            // the panel, which the simple view hides (mounted).
+            let mut props = panel_props(Some(session_read()));
+            props.preview = Some(opened_from("qa"));
+            let mut dom = VirtualDom::new_with_props(Panel, props);
             crate::test_support::provide_mode_root(&mut dom, mode);
             dom.rebuild_in_place();
             let html = dioxus_ssr::render(&dom);
             let at = html
-                .find("id=\"select-qa-1\"")
+                .find("id=\"sharing-preview\"")
                 .unwrap_or_else(|| panic!("{html}"));
             let parent = &html[..at];
             let region = &parent[parent
                 .rfind("class=\"write-region\"")
-                .expect("selection write region")..];
+                .expect("preview write region")..];
             assert_eq!(
                 region.contains("data-work-mode-hidden=\"true\""),
                 mode == WorkMode::Simple,
                 "{region}"
             );
-            assert!(html.contains("type=\"checkbox\""), "{html}");
+            assert!(html.contains("id=\"sharing-preview-preparing\""), "{html}");
         }
     }
 
@@ -929,14 +1069,21 @@ mod tests {
     fn the_panel_says_private_at_its_head_and_beside_each_turn_and_input() {
         let html = render(panel_props(Some(session_read())));
         assert!(
-            html.contains("Private — only you and the AI see this until you choose to share it."),
+            html.contains(
+                "Private — other topic members do not see this until you choose to share it."
+            ),
             "{html}"
+        );
+        assert!(
+            !html.contains("only you and the AI see"),
+            "the head no longer says only the AI sees it: {html}"
         );
         assert!(
             html.contains("This conversation is private to you. AI responses do not represent agreement or shared decisions."),
             "{html}"
         );
-        // A mark in the turn, one by the question input, one on the insight
+        // A mark in the turn, one by the question input (between the head and
+        // the input, the form being right after the head), one on the insight
         // and one on the summary.
         let turn = html.find("<article").unwrap();
         let turn_end = html[turn..].find("</article>").unwrap() + turn;
@@ -944,8 +1091,9 @@ mod tests {
             html[turn..turn_end].contains("class=\"private-mark\">Private</span>"),
             "{html}"
         );
+        let head_end = html.find("id=\"private-facilitator-close\"").unwrap();
         let question = html.find("id=\"private-ai-question\"").unwrap();
-        let before_question = &html[turn_end..question];
+        let before_question = &html[head_end..question];
         assert!(
             before_question.contains("class=\"private-mark\">Private</span>"),
             "{html}"
@@ -977,6 +1125,13 @@ mod tests {
             "{html}"
         );
         assert!(html.contains(">Open private session</button>"), "{html}");
+        // Both are among the panel's tools, behind `More private tools`.
+        let tools = &html[html.find("id=\"private-tools\"").expect("the tools")..];
+        assert!(
+            tools.contains("A private AI session has not been opened for this topic."),
+            "{html}"
+        );
+        assert!(tools.contains(">Open private session</button>"), "{html}");
     }
 
     #[test]
@@ -1014,17 +1169,299 @@ mod tests {
             !tag(&html, "ask-ai-submit").contains("aria-disabled"),
             "{html}"
         );
-        // And before the session is opened the draft is allowed, the ask is not.
+        // And before the session is opened the draft and the ask are both
+        // allowed: the first question opens the session.
         let html = render(panel_props(None));
         assert!(
             !tag(&html, "private-ai-question").contains("disabled"),
             "{html}"
         );
-        assert!(html.contains("Open your private session to ask."), "{html}");
         assert!(
-            tag(&html, "ask-ai-submit").contains("aria-disabled=\"true\""),
+            !tag(&html, "ask-ai-submit").contains("aria-disabled"),
             "{html}"
         );
+        assert!(
+            !html.contains("Open your private session to ask."),
+            "{html}"
+        );
+    }
+
+    /// The panel's head, then a selected objection, then the question form;
+    /// right after `Ask privately` the facilitation mode and (with a session)
+    /// the budget line, so the ask fits the panel's visible height; the
+    /// conversation, the records and the tools come after them, whatever the
+    /// conversation holds.
+    #[test]
+    fn the_question_form_comes_right_after_the_panel_head() {
+        let mut props = panel_props(Some(session_read()));
+        props.data = fixtures::topic_data(vec![claim_with_objections("Ship it", 1)]);
+        props.objection = Some(id(11));
+        let html = render(props);
+        let at = |needle: &str| {
+            html.find(needle)
+                .unwrap_or_else(|| panic!("{needle}: {html}"))
+        };
+        let question = at("id=\"private-ai-question\"");
+        for before in [
+            "id=\"private-facilitator-close\"",
+            "id=\"selected-objection\"",
+        ] {
+            assert!(
+                at(before) < question,
+                "{before} before the question: {html}"
+            );
+        }
+        let submit = at("id=\"ask-ai-submit\"");
+        assert!(question < submit, "{html}");
+        for after_ask in ["id=\"ask-ai-options\"", "id=\"remaining-questions\""] {
+            assert!(submit < at(after_ask), "{after_ask} after the ask: {html}");
+            assert!(
+                at(after_ask) < at("<article id=\"qa-"),
+                "{after_ask} before the conversation: {html}"
+            );
+        }
+        for after in [
+            "<article id=\"qa-",
+            "id=\"insights-and-summaries-heading\"",
+            "id=\"private-tools\"",
+            "class=\"private-facilitator__sharing-group\"",
+        ] {
+            assert!(question < at(after), "{after} after the question: {html}");
+        }
+        // The tools are where the insight and summary forms and the breadth
+        // and depth check open; the records stay outside them.
+        let tools = at("id=\"private-tools\"");
+        for opener in [
+            ">Check breadth and depth</button>",
+            ">Write a private insight</button>",
+            ">Generate a summary</button>",
+        ] {
+            assert!(tools < at(opener), "{opener}: {html}");
+        }
+        assert!(at("<li id=\"insight-000000000005\"") < tools, "{html}");
+        assert!(at("<li id=\"summary-000000000006\"") < tools, "{html}");
+    }
+
+    /// The controls a sighted member sees in the panel: buttons, fields,
+    /// links and the summaries of disclosures, not what a closed disclosure
+    /// or a hidden element holds. A control is named by its id, a summary by
+    /// its disclosure's.
+    fn visible_controls(html: &str) -> Vec<String> {
+        #[derive(Clone, Copy, PartialEq)]
+        enum Children {
+            Shown,
+            Hidden,
+            SummaryOnly,
+        }
+        const VOID: [&str; 6] = ["input", "br", "img", "hr", "meta", "link"];
+        let attr = |tag: &str, name: &str| -> Option<String> {
+            let start = tag.find(&format!(" {name}=\""))? + name.len() + 3;
+            Some(tag[start..start + tag[start..].find('"')?].to_owned())
+        };
+        let mut stack: Vec<(String, Children, Option<String>)> = Vec::new();
+        let mut found = Vec::new();
+        let mut rest = html;
+        while let Some(open) = rest.find('<') {
+            rest = &rest[open + 1..];
+            let end = rest.find('>').expect("a tag ends");
+            let tag = &rest[..end];
+            rest = &rest[end + 1..];
+            if tag.starts_with('!') {
+                continue;
+            }
+            if let Some(name) = tag.strip_prefix('/') {
+                while let Some((element, ..)) = stack.pop() {
+                    if element == name.trim() {
+                        break;
+                    }
+                }
+                continue;
+            }
+            let name = tag
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .trim_end_matches('/')
+                .to_owned();
+            let visible = match stack.last() {
+                None => true,
+                Some((_, Children::Shown, _)) => true,
+                Some((_, Children::Hidden, _)) => false,
+                Some((_, Children::SummaryOnly, _)) => name == "summary",
+            };
+            let control = match name.as_str() {
+                "button" | "textarea" | "select" => attr(tag, "id"),
+                "input" => (attr(tag, "type").as_deref() != Some("hidden"))
+                    .then(|| attr(tag, "id"))
+                    .flatten(),
+                "a" => attr(tag, "href"),
+                "summary" => Some(format!(
+                    "summary:{}",
+                    stack
+                        .last()
+                        .and_then(|(_, _, id)| id.clone())
+                        .unwrap_or_default()
+                )),
+                _ => None,
+            };
+            if visible {
+                if let Some(control) = control {
+                    found.push(control);
+                }
+            }
+            if VOID.contains(&name.as_str()) || tag.ends_with('/') {
+                continue;
+            }
+            let children = if !visible || tag.contains(" hidden=true") {
+                Children::Hidden
+            } else if name == "details" && !tag.contains(" open") {
+                Children::SummaryOnly
+            } else {
+                Children::Shown
+            };
+            stack.push((name, children, attr(tag, "id")));
+        }
+        found
+    }
+
+    /// A new member opens the panel: the close button, the question, `Ask
+    /// privately`, the closed facilitation mode and the closed tools — five
+    /// controls; opening the session is one of the tools.
+    #[test]
+    fn on_open_the_panel_shows_five_controls_for_a_new_member() {
+        let html = render(panel_props(None));
+        let panel = &html[html
+            .find("<section id=\"private-facilitator\"")
+            .expect("the panel")..];
+        assert_eq!(
+            visible_controls(panel),
+            vec![
+                "private-facilitator-close",
+                "private-ai-question",
+                "ask-ai-submit",
+                "summary:ask-ai-options",
+                "summary:private-tools",
+            ],
+            "{html}"
+        );
+        let tools = &html[html
+            .find("<details id=\"private-tools\"")
+            .expect("the tools")..];
+        assert!(tools.contains("id=\"open-private-session\""), "{html}");
+        assert!(!tag(&html, "private-tools").contains(" open"), "{html}");
+        // Positive control: the count sees what an open disclosure holds.
+        let mut dom = VirtualDom::new_with_props(Panel, panel_props(None));
+        dom.provide_root_context(crate::test_support::ExpandedDisclosures(true));
+        dom.rebuild_in_place();
+        let expanded = dioxus_ssr::render(&dom);
+        let controls = visible_controls(&expanded);
+        for control in ["ask-ai-purpose", "open-private-session"] {
+            assert!(
+                controls.iter().any(|seen| seen == control),
+                "{control}: {controls:?}"
+            );
+        }
+    }
+
+    /// S2: without a session `Ask privately` is offered; a question to send
+    /// has the frame open the session and submit the same form with it, a
+    /// draft with a problem only shows it, and a session that cannot be
+    /// opened is said in the question form with nothing sent.
+    #[test]
+    fn asking_without_a_session_opens_it_then_sends_the_same_question() {
+        use crate::assistant_forms::{
+            ask_blocked, ask_start, session_not_opened, AskDraft, AskEdit, AskField, AskStart,
+        };
+        use crate::form::{FormModel, FormStatus, Submission};
+        // The panel offers the ask before the session: nothing blocks it.
+        let mut props = panel_props(None);
+        props.draft = "What matters?".into();
+        let html = render(props.clone());
+        let submit = tag(&html, "ask-ai-submit");
+        assert!(!submit.contains("aria-disabled"), "{submit}");
+        assert!(!html.contains("ask-ai-submit-reason"), "{html}");
+        assert_eq!(ask_blocked(None), None);
+        // Positive control: a spent budget still blocks it.
+        assert_eq!(
+            ask_blocked(Some(&exhausted(false, 0))),
+            Some(Msg::BudgetExhausted)
+        );
+        // A question to send and no session: the session is opened first.
+        let no_session = AskCtx {
+            session_id: String::new(),
+            objection: Some(id(11)),
+        };
+        let mut model = FormModel::<AskSpec>::default();
+        model.pin(&no_session);
+        model.edit(AskEdit::Question("What matters?".into()));
+        model.edit(AskEdit::Mode("clarification".into()));
+        assert_eq!(ask_start(None, &model.draft, true), AskStart::OpenSession);
+        // With a session it is the form's own submit, and so it is for a
+        // draft with a problem, which sends nothing and opens nothing.
+        assert_eq!(
+            ask_start(Some(&session_read()), &model.draft, true),
+            AskStart::Submit
+        );
+        assert_eq!(
+            ask_start(None, &AskDraft::default(), true),
+            AskStart::Submit
+        );
+        let mut empty = FormModel::<AskSpec>::default();
+        empty.pin(&no_session);
+        assert_eq!(empty.submit(id(7)), Submission::Invalid(AskField::Question));
+        assert!(empty.retry.request.is_none());
+        // A request of the panel under way (the opening itself): nothing.
+        assert_eq!(ask_start(None, &model.draft, false), AskStart::Wait);
+        // The session opened: the same form is submitted with it — the same
+        // question, mode and objection, to the opened session.
+        let opened = session_read();
+        let with_session = AskCtx {
+            session_id: opened.session_id.clone(),
+            objection: Some(id(11)),
+        };
+        let mut asked = model.clone();
+        asked.pin(&with_session);
+        let Submission::Send(first) = asked.submit(id(7)) else {
+            panic!("not sent");
+        };
+        assert_eq!(first.session_id, opened.session_id);
+        assert_eq!(first.question, "What matters?");
+        assert_eq!(first.facilitation_mode.as_deref(), Some("clarification"));
+        assert_eq!(first.objection_id, Some(id(11).to_string()));
+        // Its answer lost, asking again with the session read is the same
+        // command (no second question).
+        let generation = asked.generation;
+        let lost = ServerFnError::ServerError {
+            message: "unavailable".into(),
+            code: 500,
+            details: None,
+        };
+        let settled = asked.settle(generation, Err(lost)).expect("settled");
+        assert_eq!(settled.0, Err(FormStatus::Unknown));
+        assert!(asked.retry.unknown);
+        asked.pin(&with_session);
+        let Submission::Send(again) = asked.submit(id(7)) else {
+            panic!("not sent again");
+        };
+        assert_eq!(again.command_id, first.command_id);
+        // The session could not be opened: the question form says so, nothing
+        // was sent and the question stays.
+        session_not_opened(&mut model);
+        assert_eq!(
+            model.status,
+            Some(FormStatus::Refused(Msg::SessionUnavailable))
+        );
+        assert!(model.retry.request.is_none());
+        assert_eq!(model.draft.question, "What matters?");
+        props.ask_status = model.status.clone();
+        let html = render(props);
+        let form = &html[html.find("id=\"ask-ai-form-element\"").expect("the form")..];
+        let status = &form[form.find("id=\"ask-ai-status\"").expect("its status line")..];
+        assert!(
+            status.contains("A private session is unavailable. Please check the session settings."),
+            "{html}"
+        );
+        assert!(html.contains("What matters?"), "the question stays: {html}");
     }
 
     #[test]
@@ -1080,10 +1517,18 @@ mod tests {
     fn a_stale_turn_cannot_be_selected_or_shared() {
         let mut session = session_read();
         session.turns[0].answer.stale = vec![ideapot_wire::AiStaleReasonWire::EvidenceRevised];
-        let html = render(panel_props(Some(session)));
+        let html = render(panel_props(Some(session.clone())));
+        // No selection in the panel; a preview of another item offers the
+        // turn under `Also share`, disabled.
+        assert!(!html.contains("select-qa-"), "{html}");
+        let insight = ShareSelectionWire::Insight {
+            session_id: id(7),
+            insight_id: id(5),
+        };
+        let offered = crate::sharing_preview::also_share_options(&session, &insight);
         assert!(
-            tag(&html, "select-qa-1").contains("disabled=true"),
-            "{html}"
+            offered[0].id == "also-share-qa-1" && offered[0].disabled,
+            "{offered:?}"
         );
         // The direct share is held back with its reason, described by it.
         let share = tag(&html, "share-qa-000000000004");
@@ -1098,9 +1543,13 @@ mod tests {
             ),
             "{html}"
         );
-        // Positive control: a current turn can be selected and shared.
+        // Positive control: a current turn can be offered and shared.
         let html = render(panel_props(Some(session_read())));
-        assert!(!tag(&html, "select-qa-1").contains("disabled"), "{html}");
+        let offered = crate::sharing_preview::also_share_options(&session_read(), &insight);
+        assert!(
+            offered[0].id == "also-share-qa-1" && !offered[0].disabled,
+            "{offered:?}"
+        );
         assert!(
             !tag(&html, "share-qa-000000000004").contains("aria-disabled"),
             "{html}"
@@ -1121,24 +1570,25 @@ mod tests {
             ">Inputs used</h5>",
             ">Share insight 1</button>",
             ">Share summary 1</button>",
-            "Select insight 1 for sharing",
-            "Select summary 1 for sharing",
             ">Write a private insight</button>",
             ">Generate a summary</button>",
         ] {
             assert!(html.contains(text), "{text}: {html}");
         }
+        // One way to share each: no selection box beside them.
+        for text in [
+            "Select insight 1 for sharing",
+            "Select summary 1 for sharing",
+        ] {
+            assert!(!html.contains(text), "{text}: {html}");
+        }
         for id in ["share-insight-000000000005", "share-summary-000000000006"] {
             assert!(!tag(&html, id).contains("aria-disabled"), "{id}: {html}");
         }
-        // A summary that became history cannot be selected or shared.
+        // A summary that became history cannot be shared.
         let mut stale = session_read();
         stale.summaries[0].stale = vec![ideapot_wire::AiStaleReasonWire::EvidenceRevised];
         let html = render(panel_props(Some(stale)));
-        assert!(
-            tag(&html, "select-summary-1").contains("disabled=true"),
-            "{html}"
-        );
         assert!(
             tag(&html, "share-summary-000000000006").contains("aria-disabled=\"true\""),
             "{html}"
@@ -1153,12 +1603,96 @@ mod tests {
             ),
             "{html}"
         );
-        assert!(!html.contains("select-summary-1"), "{html}");
+        assert!(!html.contains("also-share-summary-1"), "{html}");
         assert!(!html.contains("share-summary-"), "{html}");
         // Without a session there are no forms and no lists.
         let html = render(panel_props(None));
         assert!(!html.contains("Write a private insight"), "{html}");
         assert!(!html.contains("<ol"), "{html}");
+    }
+
+    /// G7: one `Share …` per item and no selection or review of it in the
+    /// panel; the preview an item's button opens is in that item, never at
+    /// the head of the area's column, where a material's preview opens.
+    #[test]
+    fn the_panel_has_one_share_action_per_item_and_no_selection_review() {
+        let html = render(panel_props(Some(session_read())));
+        let panel = &html[html
+            .find("<section id=\"private-facilitator\"")
+            .expect("the panel")..];
+        for absent in [
+            "review-sharing",
+            "Review sharing",
+            "select-qa-",
+            "select-insight-",
+            "select-summary-",
+            "for sharing",
+        ] {
+            assert!(!panel.contains(absent), "{absent}: {panel}");
+        }
+        // One share per turn, insight and summary, and no other.
+        assert_eq!(panel.matches(" id=\"share-").count(), 3, "{panel}");
+        for share in [
+            "share-qa-000000000004",
+            "share-insight-000000000005",
+            "share-summary-000000000006",
+        ] {
+            assert_eq!(
+                panel.matches(&format!(" id=\"{share}\"")).count(),
+                1,
+                "{share}: {panel}"
+            );
+        }
+        // Each item's preview opens in it, right after its share button (the
+        // insight and the summary are the only items of their lists).
+        for (item, start, end, share) in [
+            (
+                "qa",
+                "<article id=\"qa-000000000004\"",
+                "</article>",
+                "share-qa-000000000004",
+            ),
+            (
+                "insight",
+                "<li id=\"insight-000000000005\"",
+                "</ol>",
+                "share-insight-000000000005",
+            ),
+            (
+                "summary",
+                "<li id=\"summary-000000000006\"",
+                "</ol>",
+                "share-summary-000000000006",
+            ),
+        ] {
+            let mut props = panel_props(Some(session_read()));
+            props.preview = Some(opened_from(item));
+            let html = render(props);
+            assert_eq!(html.matches("id=\"sharing-preview\"").count(), 1, "{html}");
+            let column = &html[..html
+                .find("<section id=\"private-facilitator\"")
+                .expect("the panel")];
+            assert!(!column.contains("sharing-preview"), "{item}: {html}");
+            let inside = &html[html.find(start).expect("the item")..];
+            let inside = &inside[..inside.find(end).expect("its end")];
+            let preview = inside.find("id=\"sharing-preview\"");
+            let button = inside.find(&format!("id=\"{share}\""));
+            assert!(
+                matches!((button, preview), (Some(button), Some(preview)) if button < preview),
+                "{item}: {html}"
+            );
+        }
+        // Positive control: a material's preview opens at the head of the
+        // column, not in the panel.
+        let mut props = panel_props(Some(session_read()));
+        props.preview = Some(opened_from("material"));
+        let html = render(props);
+        let panel_at = html
+            .find("<section id=\"private-facilitator\"")
+            .expect("the panel");
+        let preview_at = html.find("id=\"sharing-preview\"").expect("the preview");
+        assert!(preview_at < panel_at, "{html}");
+        assert_eq!(html.matches("id=\"sharing-preview\"").count(), 1, "{html}");
     }
 
     #[test]
@@ -1276,5 +1810,172 @@ mod tests {
             held_by_session(&refused, &SessionAction::default()),
             Held::default()
         );
+    }
+
+    /// Intent F1: the stored breadth and depth checks are records of the
+    /// panel, drawn with them after the conversation and never behind the
+    /// closed `More private tools`, where only the way to make one is.
+    #[test]
+    fn breadth_and_depth_results_are_never_behind_the_tools() {
+        let mut session = session_read();
+        session.breadth_depth_checks = vec![ideapot_wire::BreadthDepthCheckWire {
+            check_id: id(20).to_string(),
+            areas: vec![],
+            answer: session.turns[0].answer.clone(),
+            missing_members: vec![],
+            members_changed: false,
+            records_used: ideapot_wire::RecordsUsedWire {
+                perspective_records: 0,
+                materials: 0,
+                related_reasons: 0,
+            },
+            proposals: None,
+        }];
+        let html = render(panel_props(Some(session)));
+        let at = |needle: &str| {
+            html.find(needle)
+                .unwrap_or_else(|| panic!("{needle}: {html}"))
+        };
+        let result = at("Breadth and depth check 1");
+        let tools = at("<details id=\"private-tools\"");
+        assert!(at("<article id=\"qa-") < result, "{html}");
+        assert!(result < tools, "not behind the tools: {html}");
+        assert!(
+            result < at("id=\"insights-and-summaries-heading\""),
+            "{html}"
+        );
+        // The way to make one stays among the tools.
+        assert!(tools < at(">Check breadth and depth</button>"), "{html}");
+        // Positive control: without a check there is no result.
+        let html = render(panel_props(Some(session_read())));
+        assert!(!html.contains("Breadth and depth check 1"), "{html}");
+    }
+
+    /// Intent F3 / UX A1: what a share from the panel did is said right
+    /// below the share button of its item while the panel is open; with the
+    /// panel closed, and for a material's share, at the head of the area's
+    /// column. One place at a time, as a status.
+    #[test]
+    fn a_share_says_its_outcome_beside_the_button_it_was_sent_from() {
+        use crate::controls::Tone;
+        let opener = "share-insight-000000000005";
+        let mut props = panel_props(Some(session_read()));
+        props.outcome = Some((Tone::Success, Msg::Shared, Some(opener.to_owned())));
+        let html = render(props.clone());
+        assert_eq!(html.matches("id=\"sharing-outcome\"").count(), 1, "{html}");
+        let item = &html[html
+            .find("<li id=\"insight-000000000005\"")
+            .expect("the insight")..];
+        let item = &item[..item.find("</li>").expect("its end")];
+        let button = item.find(&format!("id=\"{opener}\"")).expect("its share");
+        let said = item
+            .find("id=\"sharing-outcome\"")
+            .unwrap_or_else(|| panic!("in the insight: {html}"));
+        assert!(button < said, "{item}");
+        assert!(item[said..].contains(">Shared.<"), "{item}");
+        assert!(
+            tag(&html, "sharing-outcome").contains("role=\"status\""),
+            "{html}"
+        );
+        // Positive control for the place: the column says nothing then.
+        let panel_at = html
+            .find("<section id=\"private-facilitator\"")
+            .expect("the panel");
+        assert!(!html[..panel_at].contains("sharing-outcome"), "{html}");
+        // The panel closed: the column says it, once.
+        props.open = false;
+        let html = render(props.clone());
+        assert_eq!(html.matches("id=\"sharing-outcome\"").count(), 1, "{html}");
+        let panel_at = html
+            .find("<section id=\"private-facilitator\"")
+            .expect("the panel");
+        assert!(
+            html.find("id=\"sharing-outcome\"").expect("said") < panel_at,
+            "{html}"
+        );
+        // A material's share is said at the head of the column, the panel
+        // open or not.
+        props.open = true;
+        props.outcome = Some((Tone::Success, Msg::Shared, None));
+        let html = render(props);
+        assert_eq!(html.matches("id=\"sharing-outcome\"").count(), 1, "{html}");
+        let panel_at = html
+            .find("<section id=\"private-facilitator\"")
+            .expect("the panel");
+        assert!(
+            html.find("id=\"sharing-outcome\"").expect("said") < panel_at,
+            "{html}"
+        );
+    }
+
+    /// UX A3: in the panel the preview is a part of the item it was opened
+    /// from, under the panel's `h2`: its heading is an `h3`; at the head of
+    /// the column it is an `h2`. Same id, class and focus target.
+    #[test]
+    fn the_preview_heading_is_an_h3_in_the_panel_and_an_h2_in_the_column() {
+        let mut props = panel_props(Some(session_read()));
+        props.preview = Some(opened_from("insight"));
+        let html = render(props.clone());
+        let heading = tag(&html, "sharing-heading");
+        assert!(heading.starts_with("<h3 "), "{heading}");
+        assert!(
+            heading.contains("class=\"type-heading focus-target\""),
+            "{heading}"
+        );
+        assert!(heading.contains("tabindex=\"-1\""), "{heading}");
+        assert!(html.contains(">Review before sharing</h3>"), "{html}");
+        props.preview = Some(opened_from("material"));
+        let html = render(props);
+        let heading = tag(&html, "sharing-heading");
+        assert!(heading.starts_with("<h2 "), "{heading}");
+        assert!(
+            heading.contains("class=\"type-heading focus-target\""),
+            "{heading}"
+        );
+        assert!(html.contains(">Review before sharing</h2>"), "{html}");
+    }
+
+    /// UX A6: while the budget stops asking (spent, or the session paused)
+    /// the stop and `Resume session` come right after `Ask privately`,
+    /// inside the question form and before the facilitation mode; a session
+    /// that can be asked keeps its budget line below the form.
+    #[test]
+    fn while_the_budget_stops_asking_the_way_on_is_right_after_the_ask() {
+        for session in [exhausted(false, 4), exhausted(false, 0)] {
+            let html = render(panel_props(Some(session.clone())));
+            let at = |needle: &str| {
+                html.find(needle)
+                    .unwrap_or_else(|| panic!("{needle}: {html}"))
+            };
+            let submit = at("id=\"ask-ai-submit\"");
+            let resume = at("id=\"resume-session\"");
+            let form_end = submit + html[submit..].find("</form>").expect("the form ends");
+            assert!(submit < resume, "{html}");
+            assert!(resume < at("id=\"ask-ai-options\""), "{html}");
+            assert!(resume < form_end, "{html}");
+            assert!(at("id=\"remaining-questions\"") < form_end, "{html}");
+            assert_eq!(
+                html.matches("id=\"remaining-questions\"").count(),
+                1,
+                "{html}"
+            );
+            // Between the ask and resuming: no other control (the button
+            // counted is resuming's own).
+            let between = &html[submit..resume];
+            assert_eq!(between.matches("<button").count(), 1, "{between}");
+            for control in ["<textarea", "<select", "<details", "<input", "<a "] {
+                assert!(!between.contains(control), "{control}: {between}");
+            }
+        }
+        // Positive control: a session that can be asked keeps its budget
+        // line below the form, and there is nothing to resume.
+        let html = render(panel_props(Some(session_read())));
+        let submit = html.find("id=\"ask-ai-submit\"").expect("the ask");
+        let form_end = submit + html[submit..].find("</form>").expect("the form ends");
+        assert!(
+            html.find("id=\"remaining-questions\"").expect("the budget") > form_end,
+            "{html}"
+        );
+        assert!(!html.contains("resume-session"), "{html}");
     }
 }

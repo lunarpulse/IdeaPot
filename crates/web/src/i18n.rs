@@ -1177,7 +1177,7 @@ pub(crate) enum Msg {
     AskSubmit,
     AskWorking,
     QuestionRequired,
-    AskBlockedNoSession,
+    MoreTools,
     AskNotAnswered,
     AskEmpty,
     YourQuestion,
@@ -1241,7 +1241,7 @@ pub(crate) enum Msg {
         n: usize,
     },
     SharingHeading,
-    ReviewSharing,
+    PreviewAlsoShare,
     SelectAtLeastOne,
     YourShares,
     NoActiveShares,
@@ -1261,7 +1261,7 @@ pub(crate) enum Msg {
     OwnSharesLoading,
     ReviewBeforeSharing,
     PreviewFromQuestions,
-    PreviewFromSelection,
+    PreviewUpdating,
     PreviewFromMaterial {
         title: String,
     },
@@ -3760,6 +3760,16 @@ pub(crate) enum Msg {
         count: u32,
     },
     // </12.23>
+    // <12.24>
+    AskProviderNotice,
+    SummaryProviderNotice,
+    AskFailConflict,
+    AskFailDenied,
+    AskFailUnavailable,
+    AskOptions,
+    ModeGeneral,
+    ModeHelp,
+    // </12.24>
 }
 
 impl Msg {
@@ -4837,7 +4847,7 @@ impl Msg {
         Msg::AskSubmit,
         Msg::AskWorking,
         Msg::QuestionRequired,
-        Msg::AskBlockedNoSession,
+        Msg::MoreTools,
         Msg::AskNotAnswered,
         Msg::AskEmpty,
         Msg::YourQuestion,
@@ -4881,7 +4891,7 @@ impl Msg {
         Msg::SelectSummary { n: 0 },
         Msg::ShareSummary { n: 0 },
         Msg::SharingHeading,
-        Msg::ReviewSharing,
+        Msg::PreviewAlsoShare,
         Msg::SelectAtLeastOne,
         Msg::YourShares,
         Msg::NoActiveShares,
@@ -4901,7 +4911,7 @@ impl Msg {
         Msg::OwnSharesLoading,
         Msg::ReviewBeforeSharing,
         Msg::PreviewFromQuestions,
-        Msg::PreviewFromSelection,
+        Msg::PreviewUpdating,
         Msg::PreviewFromMaterial {
             title: String::new(),
         },
@@ -7079,6 +7089,16 @@ impl Msg {
         // <12.23>
         Msg::SummaryObjectionsInaccessible { count: 0 },
         // </12.23>
+        // <12.24>
+        Msg::AskProviderNotice,
+        Msg::SummaryProviderNotice,
+        Msg::AskFailConflict,
+        Msg::AskFailDenied,
+        Msg::AskFailUnavailable,
+        Msg::AskOptions,
+        Msg::ModeGeneral,
+        Msg::ModeHelp,
+        // </12.24>
     ];
 }
 
@@ -7904,7 +7924,7 @@ fn example_index(msg: &Msg) -> usize {
         Msg::AskSubmit => 750,
         Msg::AskWorking => 751,
         Msg::QuestionRequired => 752,
-        Msg::AskBlockedNoSession => 753,
+        Msg::MoreTools => 753,
         Msg::AskNotAnswered => 754,
         Msg::AskEmpty => 755,
         Msg::YourQuestion => 756,
@@ -7941,7 +7961,7 @@ fn example_index(msg: &Msg) -> usize {
         Msg::SelectSummary { .. } => 787,
         Msg::ShareSummary { .. } => 788,
         Msg::SharingHeading => 789,
-        Msg::ReviewSharing => 790,
+        Msg::PreviewAlsoShare => 790,
         Msg::SelectAtLeastOne => 791,
         Msg::YourShares => 792,
         Msg::NoActiveShares => 793,
@@ -7955,7 +7975,7 @@ fn example_index(msg: &Msg) -> usize {
         Msg::OwnSharesLoading => 801,
         Msg::ReviewBeforeSharing => 802,
         Msg::PreviewFromQuestions => 803,
-        Msg::PreviewFromSelection => 804,
+        Msg::PreviewUpdating => 804,
         Msg::PreviewFromMaterial { .. } => 805,
         Msg::PreviewFromInsights => 806,
         Msg::SelectedContent => 807,
@@ -9274,6 +9294,16 @@ fn example_index(msg: &Msg) -> usize {
         // <12.23>
         Msg::SummaryObjectionsInaccessible { .. } => 2102,
         // </12.23>
+        // <12.24>
+        Msg::AskProviderNotice => 2103,
+        Msg::SummaryProviderNotice => 2104,
+        Msg::AskFailConflict => 2105,
+        Msg::AskFailDenied => 2106,
+        Msg::AskFailUnavailable => 2107,
+        Msg::AskOptions => 2108,
+        Msg::ModeGeneral => 2109,
+        Msg::ModeHelp => 2110,
+        // </12.24>
     }
 }
 
@@ -10039,7 +10069,7 @@ mod tests {
             (Msg::PermissionTopicMembers, "Every topic member can open it."),
             (Msg::PermissionOnlyMe, "Only you can open it, and anyone you explicitly share it with."),
             (Msg::PermissionOnline, "Only you can open it; online material cannot be shared yet."),
-            (Msg::PermissionEvidenceAndAi, "Can be cited as evidence and offered as AI context."),
+            (Msg::PermissionEvidenceAndAi, "Can be cited as evidence and selected as input when you generate a private AI summary."),
             (Msg::PermissionEvidenceNoAi, "Can be cited as evidence; never sent to the AI."),
             (Msg::PermissionExcluded, "Not offered as evidence or AI context."),
             (Msg::PermissionShareNote, "Sharing shows the recipients and their permission before anything is shared."),
@@ -10466,7 +10496,7 @@ mod tests {
             (Msg::PrivatePanelClose, "Close private questions"),
             (
                 Msg::PrivateScope,
-                "Private — only you and the AI see this until you choose to share it.",
+                "Private — other topic members do not see this until you choose to share it.",
             ),
             (Msg::PrivateMark, "Private"),
             (
@@ -10508,10 +10538,40 @@ mod tests {
             (Msg::AskSubmit, "Ask privately"),
             (Msg::AskWorking, "Working…"),
             (Msg::QuestionRequired, "Question is required"),
-            (Msg::AskBlockedNoSession, "Open your private session to ask."),
+            (Msg::MoreTools, "More private tools"),
             (
                 Msg::AskNotAnswered,
                 "The response could not be generated. Your question is still available to retry.",
+            ),
+            (
+                Msg::QuestionHint,
+                "Other members see it only if you share it.",
+            ),
+            (
+                Msg::AskProviderNotice,
+                "Asking sends your questions and the claims, conditions and objections you can see to OpenAI under this topic's data-processing approval.",
+            ),
+            (
+                Msg::SummaryProviderNotice,
+                "Generating a summary sends the topic's title and purpose, the claims, conditions and objections you can see, the selected questions and answers, and the contents of the selected materials to OpenAI, the external model provider, under this topic's data-processing approval.",
+            ),
+            (
+                Msg::AskFailConflict,
+                "The topic changed while the answer was being prepared. No question was used; ask again.",
+            ),
+            (
+                Msg::AskFailDenied,
+                "Not asked: AI is not available for this topic. No question was used.",
+            ),
+            (
+                Msg::AskFailUnavailable,
+                "The AI model did not return a usable answer. No question was used; your question is still here to try again.",
+            ),
+            (Msg::AskOptions, "Advanced: facilitation mode"),
+            (Msg::ModeGeneral, "General (no particular mode)"),
+            (
+                Msg::ModeHelp,
+                "Optional. General gives an ordinary answer; a mode asks the AI to clarify, find conflicts, gather minority views, generate insights or question you Socratically.",
             ),
             (Msg::AskEmpty, "Ask a question about this topic."),
             (Msg::YourQuestion, "Your question"),
@@ -10566,7 +10626,7 @@ mod tests {
             (Msg::SelectSummary { n: 1 }, "Select summary 1 for sharing"),
             (Msg::ShareSummary { n: 1 }, "Share summary 1"),
             (Msg::SharingHeading, "Sharing"),
-            (Msg::ReviewSharing, "Review sharing"),
+            (Msg::PreviewAlsoShare, "Also share"),
             (Msg::SelectAtLeastOne, "Select at least one item to share."),
             (Msg::YourShares, "Your shares"),
             (Msg::NoActiveShares, "You have no active shares in this topic."),
@@ -10591,7 +10651,10 @@ mod tests {
                 Msg::PreviewFromQuestions,
                 "Opened from your private questions",
             ),
-            (Msg::PreviewFromSelection, "Opened from your selection"),
+            (
+                Msg::PreviewUpdating,
+                "The topic changed; this preview is being updated before you can share.",
+            ),
             (
                 Msg::PreviewFromMaterial { title: "Prep".into() },
                 "Opened from material Prep",
@@ -10654,7 +10717,7 @@ mod tests {
             ),
             (
                 Msg::ShareFailChanged,
-                "Sharing changed since the preview; review again.",
+                "This preview changed after another update in the topic. Review the updated preview and share again.",
             ),
             (
                 Msg::ShareFailDenied,

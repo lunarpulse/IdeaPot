@@ -6,8 +6,9 @@ import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 import {
-  aiStaleNotice, decisionPanel, expectTopicVersion, form, goToArea, importArtifact, keyQuestions, moduleCommit, openDecision, openDisclosure, openPrivatePanel, partialPerspectiveNotice,
-  privatePanel, readAgainButton, recordAnchor, settledTopicText, shownTopicVersion, signIn, submitForm, topicVersion as understandingVersion, understanding, versionShown, workbenchRoot,
+  aiStaleNotice, decisionPanel, expectAlsoShare, expectTopicVersion, form, goToArea, importArtifact, keyQuestions, moduleCommit, openDecision, openDisclosure, openPrivatePanel, openSession,
+  partialPerspectiveNotice, privatePanel, readAgainButton, recordAnchor, settledTopicText, shareHistoricalBlocked, shareItem, shownTopicVersion, signIn, submitForm,
+  topicVersion as understandingVersion, understanding, versionShown, workbenchRoot,
 } from "./support";
 import type { TopicArea } from "./support";
 
@@ -148,9 +149,12 @@ test("invariant revision preserves history, invalidates current understanding an
     await expect(aiStaleNotice(oldAnswer).getByText(staleReason, { exact: true })).toBeVisible();
     await expect(aiStaleNotice(summary(owner, 1)).getByText(staleReason, { exact: true })).toBeVisible();
     const historical = await summaryForm(owner);
-    for (const name of ["Include Q&A 1", "Select Q&A 1 for sharing", "Select summary 1 for sharing"]) {
-      await expect(owner.getByRole("checkbox", { name, exact: true })).toBeDisabled();
-      await expect(owner.getByRole("checkbox", { name, exact: true })).not.toBeChecked();
+    await expect(owner.getByRole("checkbox", { name: "Include Q&A 1", exact: true })).toBeDisabled();
+    await expect(owner.getByRole("checkbox", { name: "Include Q&A 1", exact: true })).not.toBeChecked();
+    // A historical Q&A or summary cannot be shared: its own share is held and says why.
+    for (const name of ["Share Q&A 1", "Share summary 1"]) {
+      await expect(shareItem(privatePanel(owner), name)).toHaveAttribute("aria-disabled", "true");
+      await expect(shareItem(privatePanel(owner), name)).toHaveAccessibleDescription(shareHistoricalBlocked);
     }
     // Nothing current to summarize: generating sends nothing and says why on the Q&A group.
     let summaryPosts = 0;
@@ -171,7 +175,9 @@ test("invariant revision preserves history, invalidates current understanding an
     await current.getByRole("checkbox", { name: "Include Q&A 2", exact: true }).check();
     await compose(owner, 2);
     await expect(aiStaleNotice(summary(owner, 2))).toHaveCount(0);
-    await expect(owner.getByRole("checkbox", { name: "Select summary 2 for sharing", exact: true })).toBeEnabled();
+    // From the current Q&A's preview, the historical items cannot be added and the current summary can.
+    await expect(shareItem(privatePanel(owner), "Share summary 2")).not.toHaveAttribute("aria-disabled");
+    await expectAlsoShare(owner, "Share Q&A 2", { "Select Q&A 1 for sharing": false, "Select summary 1 for sharing": false, "Select summary 2 for sharing": true });
     await expect(aiStaleNotice(oldAnswer).getByText(staleReason, { exact: true })).toBeVisible();
 
     // Reload the unaffected topic through production reads: an unchanged open DOM alone is insufficient.
@@ -185,7 +191,8 @@ test("invariant revision preserves history, invalidates current understanding an
     await expect(understanding(untouched)).not.toContainText("Topic context changed");
     await expect(aiStaleNotice(answer(untouched, "Unrelated topic question"))).toHaveCount(0);
     await expect((await summaryForm(untouched)).getByRole("checkbox", { name: "Include Q&A 1", exact: true })).toBeEnabled();
-    await expect(untouched.getByRole("checkbox", { name: "Select summary 1 for sharing", exact: true })).toBeEnabled();
+    await expect(shareItem(privatePanel(untouched), "Share summary 1")).not.toHaveAttribute("aria-disabled");
+    await expectAlsoShare(untouched, "Share Q&A 1", { "Select summary 1 for sharing": true });
   } finally {
     await Promise.all(contexts.map(context => context.close()));
     rmSync(directory, { recursive: true, force: true });
@@ -263,8 +270,7 @@ async function establishConsensus(owner: Page, member: Page) {
   for (const page of [owner, member]) await expect(decisionPanel(page).getByRole("status").filter({ hasText: /^Consensus —/ })).toBeVisible();
 }
 async function ask(page: Page, text: string) {
-  const start = page.getByRole("button", { name: "Open private session", exact: true });
-  if (await start.count()) await start.click();
+  await openSession(page);
   await expect(page.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
   await page.getByRole("textbox", { name: "Question", exact: true }).fill(text);
   const response = page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("ask_topic_ai"));

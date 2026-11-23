@@ -2,8 +2,10 @@
 //! S-04 sharing: what the member chose to share, the preview that shows what
 //! would be shared with whom before anything is, the member's own shares and
 //! what others shared with them. A preview opens only from an explicit
-//! action (a share button of one item, or the review of the selection) and
-//! the server delivers only after the explicit `Share` of a matching,
+//! action, the share button of one item: a private item's preview opens in
+//! the panel right below that button, where the member may also add their
+//! other private items; a material's opens at the head of the area's column.
+//! The server delivers only after the explicit `Share` of a matching,
 //! unblocked preview. Cancelling closes the preview and nothing else.
 //!
 //! The state is the topic frame's ([`SharingState`]): the frame sends the
@@ -28,37 +30,74 @@ use crate::permission_panel::{PanelRow, PermissionPanel};
 use crate::sharing::FailureKind;
 use crate::topic_frame::TopicFrameState;
 
-/// What a preview shows: the member's live selection, or one item.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PreviewSource {
-    Selection,
-    Item(ShareSelectionWire),
+/// Where an open preview is drawn: in the panel, right below the share
+/// button of the private item it was opened from, or at the head of the
+/// area's column (a material's, opened from its screen).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PreviewPlace {
+    Panel,
+    Column,
 }
 
-/// Where a preview was opened from: the control the focus returns to and the
-/// line that says it.
+/// Where a preview was opened from: the item it is of, the control the focus
+/// returns to and the line that says it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ShareOrigin {
+    /// The item the preview was opened for: always among what it shares, and
+    /// the preview closes when that item can no longer be shared.
+    pub(crate) item: ShareSelectionWire,
     /// The id of the control that opened the preview.
     pub(crate) focus_return: String,
     pub(crate) from: Msg,
 }
 
-/// The topic frame's state of sharing: the selection, the open preview and
-/// its recipients, the requests the frame keeps for an unknown outcome and
-/// the sentences of the last results. A preview, a selection or a request
-/// outlives a move between screens and the panel's closing; a coded refusal
-/// of the topic clears all of it.
+/// Every change of the topic an open preview reads again for: the server
+/// binds a share to the versions the preview was read at, and the web does
+/// not guess which changes those are, so any change of the topic reads the
+/// preview again before `Share` can send. `Resync`, `AccessRecheck` and an
+/// unknown kind already read it again (the reset of `use_minimum`).
+pub(crate) const PREVIEW_WAKE_KINDS: &[ChangeKind] = &[
+    ChangeKind::Topic,
+    ChangeKind::Material,
+    ChangeKind::Claim,
+    ChangeKind::Share,
+    ChangeKind::AiSession,
+    ChangeKind::ExpertRequest,
+    ChangeKind::Understanding,
+    ChangeKind::Agreement,
+    ChangeKind::Execution,
+    ChangeKind::ParticipationScope,
+    ChangeKind::ClientRelay,
+    ChangeKind::Artifact,
+    ChangeKind::Concept,
+    ChangeKind::Delivery,
+];
+
+/// The topic frame's state of sharing: what the open preview shares, the
+/// preview and its recipients, the requests the frame keeps for an unknown
+/// outcome and the sentences of the last results. A preview or a request
+/// outlives a move between screens. Closing the panel closes a preview open
+/// in it, and what a share from it did is said where it stays in view (see
+/// [`SharingState::panel_closed`]); a coded refusal of the topic clears all
+/// of it.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct SharingState {
+    /// What the open preview shares: the item it was opened for, then what
+    /// the member added under `Also share`.
     pub(crate) selection: Signal<Vec<ShareSelectionWire>>,
-    pub(crate) preview: Signal<Option<(PreviewSource, ShareOrigin)>>,
+    pub(crate) preview: Signal<Option<(PreviewPlace, ShareOrigin)>>,
     pub(crate) recipients: Signal<Vec<Uuid>>,
     /// The share request kept until the server confirms it.
     pub(crate) retry: Signal<Option<ShareItemsWire>>,
-    /// The sentence at the head of the main column: shared, or the item was
-    /// no longer there.
+    /// The sentence of what the last share did: shared, did not go through
+    /// after its preview closed, or the item was no longer there.
     pub(crate) outcome: Signal<Option<(Tone, Msg)>>,
+    /// Where `outcome` is said: below the share button with this id in the
+    /// panel while the panel is open; with none (a material's share) or with
+    /// the panel closed, at the head of the area's column.
+    pub(crate) outcome_at: Signal<Option<String>>,
+    /// The panel's share button whose preview sent the share under way.
+    sent_by: Signal<Option<String>>,
     /// The sentence of a share that did not go through, inside the preview.
     pub(crate) failure: Signal<Option<(Tone, Msg)>>,
     pub(crate) stopping: Signal<Option<OwnShareWire>>,
@@ -130,6 +169,97 @@ pub(crate) fn share_ready(
         && !reviewed.recipients.is_empty()
 }
 
+/// Whether the preview shown is being read again for a change of the topic:
+/// it was read for what is chosen now, and that read is not the last one any
+/// more. (A preview read for another choice is not this; `Share` waits for
+/// either.)
+pub(crate) fn preview_updating(
+    loaded: bool,
+    reviewed: &SharingPreviewRequestWire,
+    items_now: &[ShareSelectionWire],
+    recipients_now: &[Uuid],
+) -> bool {
+    !loaded && reviewed.items == items_now && reviewed.recipients == recipients_now
+}
+
+/// One of the member's other private items a panel preview offers under
+/// `Also share`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AlsoShareOption {
+    pub(crate) id: String,
+    pub(crate) label: Msg,
+    pub(crate) item: ShareSelectionWire,
+    /// History (a turn or a summary whose evidence changed) cannot be shared.
+    pub(crate) disabled: bool,
+}
+
+/// The member's private items a preview opened for `opened` offers to share
+/// with it, numbered as the panel numbers them: every turn, insight and
+/// readable summary but `opened` itself; one that became history is offered
+/// disabled.
+pub(crate) fn also_share_options(
+    session: &AiSessionWire,
+    opened: &ShareSelectionWire,
+) -> Vec<AlsoShareOption> {
+    let Ok(session_id) = Uuid::parse_str(&session.session_id) else {
+        return Vec::new();
+    };
+    let turns = session
+        .turns
+        .iter()
+        .enumerate()
+        .filter_map(|(index, turn)| {
+            let n = index + 1;
+            Some(AlsoShareOption {
+                id: format!("also-share-qa-{n}"),
+                label: Msg::SelectQaForSharing { n },
+                item: ShareSelectionWire::Turn {
+                    session_id,
+                    turn_id: Uuid::parse_str(&turn.turn_id).ok()?,
+                },
+                disabled: !turn.answer.stale.is_empty(),
+            })
+        });
+    let insights = session
+        .insights
+        .iter()
+        .enumerate()
+        .filter_map(|(index, insight)| {
+            let n = index + 1;
+            Some(AlsoShareOption {
+                id: format!("also-share-insight-{n}"),
+                label: Msg::SelectInsight { n },
+                item: ShareSelectionWire::Insight {
+                    session_id,
+                    insight_id: Uuid::parse_str(&insight.insight_id).ok()?,
+                },
+                disabled: false,
+            })
+        });
+    let summaries = session
+        .summaries
+        .iter()
+        .enumerate()
+        .filter(|(_, summary)| summary.available)
+        .filter_map(|(index, summary)| {
+            let n = index + 1;
+            Some(AlsoShareOption {
+                id: format!("also-share-summary-{n}"),
+                label: Msg::SelectSummary { n },
+                item: ShareSelectionWire::Summary {
+                    session_id,
+                    summary_id: Uuid::parse_str(&summary.summary_id).ok()?,
+                },
+                disabled: !summary.stale.is_empty(),
+            })
+        });
+    turns
+        .chain(insights)
+        .chain(summaries)
+        .filter(|option| &option.item != opened)
+        .collect()
+}
+
 /// The elements the focus tries, in order, when a preview closes: the control
 /// that opened it, then the panel's heading when that control is gone, then
 /// the context header's button for the panel (focusing it opens nothing) when
@@ -148,7 +278,7 @@ fn focus_return_ids(origin: &ShareOrigin) -> [&str; 4] {
 
 /// Closes the preview and asks for the focus to return to what opened it.
 fn close_preview(
-    preview: Signal<Option<(PreviewSource, ShareOrigin)>>,
+    preview: Signal<Option<(PreviewPlace, ShareOrigin)>>,
     failure: Signal<Option<(Tone, Msg)>>,
     epoch: Signal<u64>,
     focus: impl FnOnce(&[&str]),
@@ -215,6 +345,8 @@ pub(crate) fn use_sharing_state(
     let recipients = use_signal(Vec::new);
     let retry = use_signal(|| None::<ShareItemsWire>);
     let outcome = use_signal(|| None);
+    let outcome_at = use_signal(|| None);
+    let sent_by = use_signal(|| None);
     let failure = use_signal(|| None);
     let stopping = use_signal(|| None);
     let stop_retry = use_signal(|| None::<StopSharingWire>);
@@ -227,6 +359,8 @@ pub(crate) fn use_sharing_state(
         let started = *generation.peek();
         // The preview this share was sent from: the answer belongs to it alone.
         let sent_from = *epoch.peek();
+        let mut sent_by = sent_by;
+        sent_by.set(panel_opener(&preview.peek()));
         let mut retry = retry;
         retry.set(Some(request.clone()));
         let mut busy = busy;
@@ -242,6 +376,8 @@ pub(crate) fn use_sharing_state(
                 ShareCells {
                     retry,
                     outcome,
+                    outcome_at,
+                    sent_by,
                     failure,
                     recipients,
                     preview,
@@ -294,6 +430,8 @@ pub(crate) fn use_sharing_state(
         recipients,
         retry,
         outcome,
+        outcome_at,
+        sent_by,
         failure,
         stopping,
         stop_retry,
@@ -309,7 +447,7 @@ pub(crate) fn use_sharing_state(
     crate::work_mode::use_held_input(move || {
         held_by_sharing(
             (state.busy)() || state.retry.read().is_some() || state.stop_retry.read().is_some(),
-            state.preview.read().is_some() || !state.selection.read().is_empty(),
+            state.preview.read().is_some(),
         )
     });
     use_effect(move || {
@@ -328,8 +466,8 @@ pub(crate) fn use_sharing_state(
             selection.set(retained);
         }
         let gone = match &*state.preview.peek() {
-            Some((PreviewSource::Item(item), _)) => !still_shareable(&current, item),
-            _ => false,
+            Some((_, origin)) => !still_shareable(&current, &origin.item),
+            None => false,
         };
         if gone {
             state.gone();
@@ -340,7 +478,7 @@ pub(crate) fn use_sharing_state(
 
 /// What the simple view would hide of the sharing state: a share or a stop
 /// that is on its way or has no known result is one unconfirmed request;
-/// otherwise an open preview or a chosen selection is one unsent input.
+/// otherwise an open preview (with what it would share) is one unsent input.
 fn held_by_sharing(unconfirmed: bool, unsent: bool) -> crate::work_mode::Held {
     crate::work_mode::Held {
         unsent: u32::from(!unconfirmed && unsent),
@@ -353,19 +491,32 @@ fn held_by_sharing(unconfirmed: bool, unsent: bool) -> crate::work_mode::Held {
 struct ShareCells {
     retry: Signal<Option<ShareItemsWire>>,
     outcome: Signal<Option<(Tone, Msg)>>,
+    outcome_at: Signal<Option<String>>,
+    sent_by: Signal<Option<String>>,
     failure: Signal<Option<(Tone, Msg)>>,
     recipients: Signal<Vec<Uuid>>,
-    preview: Signal<Option<(PreviewSource, ShareOrigin)>>,
+    preview: Signal<Option<(PreviewPlace, ShareOrigin)>>,
     epoch: Signal<u64>,
     refresh: Signal<u64>,
     revision: Signal<u64>,
     busy: Signal<bool>,
 }
 
+/// The share button in the panel whose item preview is `preview`; none for a
+/// material's preview at the head of the column, or no preview.
+fn panel_opener(preview: &Option<(PreviewPlace, ShareOrigin)>) -> Option<String> {
+    match preview {
+        Some((PreviewPlace::Panel, origin)) => Some(origin.focus_return.clone()),
+        _ => None,
+    }
+}
+
 /// What a share's answer does. `sent_from` is the preview's epoch when the
-/// share was sent: when that preview was cancelled or replaced meanwhile the
-/// answer is told at the head of the column and touches nothing of the
-/// preview now open (its recipients, its failure line, its reading).
+/// share was sent: when that preview was cancelled, replaced or closed with
+/// the panel meanwhile, the answer is told as the outcome and touches nothing
+/// of the preview now open (its recipients, its failure line, its reading).
+/// The outcome is said where the share was sent from (`sent_by`): below the
+/// item's share button, or at the head of the column.
 fn settle_share(
     cells: ShareCells,
     sent_from: u64,
@@ -375,6 +526,8 @@ fn settle_share(
     let ShareCells {
         mut retry,
         mut outcome,
+        mut outcome_at,
+        sent_by,
         mut failure,
         mut recipients,
         preview,
@@ -388,6 +541,7 @@ fn settle_share(
         Ok(()) => {
             retry.set(None);
             outcome.set(Some((Tone::Success, Msg::Shared)));
+            outcome_at.set(sent_by.peek().clone());
             if current {
                 recipients.set(Vec::new());
                 close_preview(preview, failure, epoch, focus);
@@ -400,6 +554,7 @@ fn settle_share(
                 failure.set(Some((tone, message)));
             } else {
                 outcome.set(Some((tone, message)));
+                outcome_at.set(sent_by.peek().clone());
             }
             if reread {
                 retry.set(None);
@@ -413,34 +568,27 @@ fn settle_share(
 }
 
 impl SharingState {
-    /// Opens the preview of the whole selection.
-    pub(crate) fn open_selection(self) {
-        if self.selection.peek().is_empty() {
-            return;
-        }
-        self.opened(
-            PreviewSource::Selection,
-            ShareOrigin {
-                focus_return: "review-sharing".to_owned(),
-                from: Msg::PreviewFromSelection,
-            },
-        );
-    }
-
-    /// Opens the preview of one item. The member's selection stays as it is.
-    pub(crate) fn open_item(self, item: ShareSelectionWire, origin: ShareOrigin) {
-        self.opened(PreviewSource::Item(item), origin);
-    }
-
-    fn opened(self, source: PreviewSource, origin: ShareOrigin) {
+    /// Opens the preview of one item, in `place`: what it shares is that item
+    /// alone until the member adds others under `Also share`.
+    pub(crate) fn open_item(self, place: PreviewPlace, origin: ShareOrigin) {
+        let mut selection = self.selection;
+        selection.set(vec![origin.item.clone()]);
         let mut epoch = self.epoch;
         epoch += 1;
         let mut outcome = self.outcome;
         outcome.set(None);
+        let mut outcome_at = self.outcome_at;
+        outcome_at.set(None);
         let mut failure = self.failure;
         failure.set(None);
         let mut preview = self.preview;
-        preview.set(Some((source, origin)));
+        preview.set(Some((place, origin)));
+    }
+
+    /// Adds one of the member's other items to what the open preview shares,
+    /// or takes it out; the preview reads again for it.
+    pub(crate) fn also_share(self, item: ShareSelectionWire, checked: bool) {
+        toggle(self.selection, item, checked);
     }
 
     /// Closes the preview and gives the focus back to what opened it. Nothing
@@ -456,11 +604,35 @@ impl SharingState {
     }
 
     /// The item the preview was of can no longer be shared: the preview
-    /// closes and says so at the head of the column.
+    /// closes and says so where its share would have.
     pub(crate) fn gone(self) {
+        let at = panel_opener(&self.preview.peek());
         self.close();
         let mut outcome = self.outcome;
         outcome.set(Some((Tone::Info, Msg::ShareItemGone)));
+        let mut outcome_at = self.outcome_at;
+        outcome_at.set(at);
+    }
+
+    /// The panel closed. A preview open in it would be hidden with it, and
+    /// so would what a share from it says: the preview closes (the panel's
+    /// closing places the focus), a failure or an unconfirmed result it said
+    /// becomes the outcome, and the answer to a share still under way from
+    /// it, no longer the open preview's, becomes the outcome too — said at
+    /// the head of the area's column while the panel is closed, below the
+    /// item's share button once it is open again. A material's preview, in
+    /// the column, stays.
+    pub(crate) fn panel_closed(self) {
+        let Some((PreviewPlace::Panel, origin)) = self.preview.peek().clone() else {
+            return;
+        };
+        if let Some(said) = self.failure.peek().clone() {
+            let mut outcome = self.outcome;
+            outcome.set(Some(said));
+            let mut outcome_at = self.outcome_at;
+            outcome_at.set(Some(origin.focus_return));
+        }
+        close_preview(self.preview, self.failure, self.epoch, |_| {});
     }
 
     /// Sends the share (the frame sends it); an unknown outcome keeps the
@@ -491,6 +663,10 @@ impl SharingState {
         retry.set(None);
         let mut outcome = self.outcome;
         outcome.set(None);
+        let mut outcome_at = self.outcome_at;
+        outcome_at.set(None);
+        let mut sent_by = self.sent_by;
+        sent_by.set(None);
         let mut failure = self.failure;
         failure.set(None);
         let mut stopping = self.stopping;
@@ -501,14 +677,6 @@ impl SharingState {
         stop_outcome.set(None);
         let mut busy = self.busy;
         busy.set(false);
-    }
-}
-
-/// The items a preview is of: the live selection, or the one item.
-fn items_of(source: &PreviewSource, selection: &[ShareSelectionWire]) -> Vec<ShareSelectionWire> {
-    match source {
-        PreviewSource::Selection => selection.to_vec(),
-        PreviewSource::Item(item) => vec![item.clone()],
     }
 }
 
@@ -758,20 +926,33 @@ pub(crate) fn SharedContent(
     }
 }
 
-/// The preview, at the head of the area's column while one is open. Keyed by
-/// what it shows and where it was opened from, so opening another remounts it:
-/// the read starts again and the focus goes to its heading.
+/// The preview drawn in `place` while one is open there: at the head of the
+/// area's column (`opener` `None`), or in the panel right below the share
+/// button whose id is `opener`. Keyed by the item and the control it was
+/// opened from, so opening another remounts it: the read starts again and
+/// the focus goes to its heading.
 #[component]
-pub(crate) fn SharingPreview(topic_id: String) -> Element {
+pub(crate) fn SharingPreview(
+    topic_id: String,
+    place: PreviewPlace,
+    #[props(default)] opener: Option<String>,
+) -> Element {
     let frame = use_context::<TopicFrameState>();
     let topic = Uuid::parse_str(&topic_id).ok();
-    let (Some(topic), Some((source, origin))) = (topic, (frame.sharing.preview)()) else {
+    let (Some(topic), Some((open_in, origin))) = (topic, (frame.sharing.preview)()) else {
         return rsx! {};
     };
-    let key = format!("{:?}", (&source, &origin.focus_return));
+    if open_in != place
+        || opener
+            .as_ref()
+            .is_some_and(|opener| opener != &origin.focus_return)
+    {
+        return rsx! {};
+    }
+    let key = format!("{:?}", (&origin.item, &origin.focus_return));
     rsx! {
         for key in [key] {
-            PreviewBody { key: "{key}", topic, source: source.clone(), origin: origin.clone() }
+            PreviewBody { key: "{key}", topic, place, origin: origin.clone() }
         }
     }
 }
@@ -779,28 +960,19 @@ pub(crate) fn SharingPreview(topic_id: String) -> Element {
 /// The preview body; the simple view hides all of it (`WriteRegion`: mounted,
 /// so the chosen recipients and the read stay).
 #[component]
-fn PreviewBody(topic: Uuid, source: PreviewSource, origin: ShareOrigin) -> Element {
+fn PreviewBody(topic: Uuid, place: PreviewPlace, origin: ShareOrigin) -> Element {
     let t = use_text();
     let frame = use_context::<TopicFrameState>();
     let sharing = frame.sharing;
     let mut live = use_context::<crate::live_updates::LiveState>();
     let mut cursor = use_signal(String::new);
-    let minimum = crate::live_updates::use_minimum(
-        Some(topic.to_string()),
-        &[
-            ChangeKind::Topic,
-            ChangeKind::Material,
-            ChangeKind::Share,
-            ChangeKind::AiSession,
-        ],
-    );
-    let reading = source.clone();
+    let minimum = crate::live_updates::use_minimum(Some(topic.to_string()), PREVIEW_WAKE_KINDS);
     let preview = use_resource(move || {
         let _again = (sharing.refresh)();
         let minimum = minimum().cursor;
         let request = SharingPreviewRequestWire {
             topic_id: topic,
-            items: items_of(&reading, &sharing.selection.read()),
+            items: (sharing.selection)(),
             recipients: (sharing.recipients)(),
         };
         async move {
@@ -838,23 +1010,41 @@ fn PreviewBody(topic: Uuid, source: PreviewSource, origin: ShareOrigin) -> Eleme
                         sharing.close();
                     }
                 },
-                h2 {
-                    id: "sharing-heading",
-                    class: "type-heading focus-target",
-                    tabindex: "-1",
-                    onmounted: move |event| {
-                        spawn(async move {
-                            let _ = event.set_focus(true).await;
-                        });
-                    },
-                    "{t.get(Msg::ReviewBeforeSharing)}"
+                // In the panel it is a part of the item it was opened from
+                // (the panel's heading is the `h2`); at the head of the
+                // column it is one of the screen's sections.
+                if place == PreviewPlace::Panel {
+                    h3 {
+                        id: "sharing-heading",
+                        class: "type-heading focus-target",
+                        tabindex: "-1",
+                        onmounted: move |event| {
+                            spawn(async move {
+                                let _ = event.set_focus(true).await;
+                            });
+                        },
+                        "{t.get(Msg::ReviewBeforeSharing)}"
+                    }
+                } else {
+                    h2 {
+                        id: "sharing-heading",
+                        class: "type-heading focus-target",
+                        tabindex: "-1",
+                        onmounted: move |event| {
+                            spawn(async move {
+                                let _ = event.set_focus(true).await;
+                            });
+                        },
+                        "{t.get(Msg::ReviewBeforeSharing)}"
+                    }
                 }
                 p { class: "sharing-preview__from", {t.get(origin.from.clone()).into_owned()} }
                 match &*preview.read() {
                     Some((request, Ok(value))) => rsx! {
                         PreviewReady {
                             topic,
-                            source: source.clone(),
+                            place,
+                            opened: origin.item.clone(),
                             request: request.clone(),
                             value: value.clone(),
                             loaded,
@@ -884,13 +1074,16 @@ fn PreviewBody(topic: Uuid, source: PreviewSource, origin: ShareOrigin) -> Eleme
     }
 }
 
-/// What the preview holds once it is read: the content, what is left out, the
-/// recipients with the scope and the permission, why `Share` can or cannot be
-/// used, and `Share` itself with the ways back.
+/// What the preview holds once it is read: the content, the member's other
+/// items to share with it (in the panel), what is left out, the recipients
+/// with the scope and the permission, why `Share` can or cannot be used, and
+/// `Share` itself with the ways back.
 #[component]
 pub(crate) fn PreviewReady(
     topic: Uuid,
-    source: PreviewSource,
+    place: PreviewPlace,
+    /// The item the preview was opened for.
+    opened: ShareSelectionWire,
     request: SharingPreviewRequestWire,
     value: ideapot_wire::SharingPreviewWire,
     loaded: bool,
@@ -900,16 +1093,51 @@ pub(crate) fn PreviewReady(
     let t = use_text();
     let frame = use_context::<TopicFrameState>();
     let sharing = frame.sharing;
-    let items_now = items_of(&source, &sharing.selection.read());
+    let items_now = (sharing.selection)();
+    let also = match place {
+        PreviewPlace::Panel => (frame.assistant.session)()
+            .map(|session| also_share_options(&session, &opened))
+            .unwrap_or_default(),
+        PreviewPlace::Column => Vec::new(),
+    };
     let recipients_now = (sharing.recipients)();
     let busy = (sharing.busy)();
     let failure = (sharing.failure)();
     let blocked = !value.blocks.is_empty();
-    let share_blocked = !share_ready(busy, loaded, &request, &items_now, &recipients_now, blocked);
+    // Nothing to share (every item it held left it): `Share` waits, and the
+    // line says so.
+    let nothing_chosen = items_now.is_empty();
+    let share_blocked = nothing_chosen
+        || !share_ready(busy, loaded, &request, &items_now, &recipients_now, blocked);
+    let updating = preview_updating(loaded, &request, &items_now, &recipients_now);
     rsx! {
         h3 { "{t.get(Msg::SelectedContent)}" }
         for (index, content) in value.content.iter().enumerate() {
             SharedContent { key: "{index}", content: content.clone(), onfollow }
+        }
+        if !also.is_empty() {
+            ChoiceGroup { id: "sharing-also", legend: t.get(Msg::PreviewAlsoShare).into_owned(),
+                for option in also {
+                    {
+                        let AlsoShareOption { id, label, item, disabled } = option;
+                        let checked = !disabled && items_now.contains(&item);
+                        rsx! {
+                            CheckOption {
+                                key: "{id}",
+                                id: id.clone(),
+                                label: t.get(label).into_owned(),
+                                checked,
+                                disabled,
+                                onchange: move |event: FormEvent| {
+                                    if !disabled {
+                                        sharing.also_share(item.clone(), event.checked());
+                                    }
+                                },
+                            }
+                        }
+                    }
+                }
+            }
         }
         p { "{excluded_notice(t, &value.excluded)}" }
         PermissionPanel {
@@ -936,7 +1164,21 @@ pub(crate) fn PreviewReady(
                     }
                 }
             }
-            if blocked {
+            // Read again for a change of the topic: what it says may no
+            // longer hold, and `Share` waits for the new read.
+            if updating {
+                FeedbackMessage {
+                    id: "sharing-reason",
+                    tone: Tone::Info,
+                    text: t.get(Msg::PreviewUpdating).into_owned(),
+                }
+            } else if nothing_chosen {
+                FeedbackMessage {
+                    id: "sharing-reason",
+                    tone: Tone::Info,
+                    text: t.get(Msg::SelectAtLeastOne).into_owned(),
+                }
+            } else if blocked {
                 div {
                     id: "sharing-reason",
                     "data-component": "feedback-message",
@@ -996,15 +1238,17 @@ pub(crate) fn PreviewReady(
                 blocked: share_blocked,
                 described_by: "sharing-reason",
                 onclick: move |_| {
-                    let items_now = items_of(&source, &sharing.selection.peek());
-                    if !share_ready(
+                    let items_now = sharing.selection.peek().clone();
+                    if items_now.is_empty()
+                        || !share_ready(
                         *sharing.busy.peek(),
                         is_ready.call(()),
                         &request,
                         &items_now,
                         &sharing.recipients.peek(),
                         !value.blocks.is_empty(),
-                    ) {
+                        )
+                    {
                         return;
                     }
                     let proposed = share_request(
@@ -1046,42 +1290,43 @@ fn PreviewActions(children: Element) -> Element {
     }
 }
 
-/// The sentence at the head of the area's column: what the last share did.
+/// The sentence of what the last share did, drawn in one place at a time:
+/// in the panel (`place` `Panel`) right below the share button whose id is
+/// `opener` when that button sent it and the panel is open; at the head of
+/// the area's column (`Column`) for a material's share, and for any share
+/// while the panel is closed.
 #[component]
-pub(crate) fn SharingOutcome() -> Element {
+pub(crate) fn SharingOutcome(
+    place: PreviewPlace,
+    #[props(default)] opener: Option<String>,
+) -> Element {
     let t = use_text();
     let frame = use_context::<TopicFrameState>();
+    let panel_open = (use_context::<crate::context_header::TopicContext>().assistant)();
     let Some((tone, message)) = (frame.sharing.outcome)() else {
         return rsx! {};
     };
+    let at = (frame.sharing.outcome_at)();
+    let here = match place {
+        PreviewPlace::Panel => panel_open && at.is_some() && at == opener,
+        PreviewPlace::Column => !panel_open || at.is_none(),
+    };
+    if !here {
+        return rsx! {};
+    }
     rsx! {
         FeedbackMessage { id: "sharing-outcome", tone, text: t.get(message).into_owned() }
     }
 }
 
 /// The panel's sharing group, apart from the private conversation: the
-/// review of what was chosen, and the member's own shares.
+/// member's own shares. Sharing starts from each item's own `Share` button.
 #[component]
 pub(crate) fn SharingSection(topic_id: String) -> Element {
     let t = use_text();
-    let frame = use_context::<TopicFrameState>();
-    let sharing = frame.sharing;
-    let has_session = (frame.assistant.session)().is_some();
-    let nothing_chosen = sharing.selection.read().is_empty();
     rsx! {
         div { class: "private-facilitator__sharing-group",
             h3 { class: "type-label", "{t.get(Msg::SharingHeading)}" }
-            if has_session {
-                div { class: "action-row",
-                    ActionControl {
-                        id: "review-sharing",
-                        label: t.get(Msg::ReviewSharing).into_owned(),
-                        kind: ActionKind::Primary,
-                        blocked_reason: nothing_chosen.then(|| t.get(Msg::SelectAtLeastOne).into_owned()),
-                        onclick: move |_| sharing.open_selection(),
-                    }
-                }
-            }
             YourShares { topic_id }
         }
     }
@@ -1378,55 +1623,68 @@ mod tests {
         }
     }
 
-    fn origin(from: Msg, focus_return: &str) -> ShareOrigin {
+    fn origin(item: ShareSelectionWire, from: Msg, focus_return: &str) -> ShareOrigin {
         ShareOrigin {
+            item,
             focus_return: focus_return.to_owned(),
             from,
         }
     }
 
-    #[test]
-    fn a_direct_share_previews_only_its_item_and_keeps_the_selection() {
-        let (mut dom, sharing, _) = mounted();
-        let chosen = vec![insight()];
-        dom.in_scope(ScopeId::ROOT, || {
-            let mut selection = sharing.selection;
-            selection.set(chosen.clone());
-            sharing.open_item(
-                turn(),
-                origin(Msg::PreviewFromQuestions, "share-qa-000000000004"),
-            );
-        });
-        settle(&mut dom);
-        dom.in_scope(ScopeId::ROOT, || {
-            // The preview is of that item alone; the choice is untouched.
-            assert_eq!(*sharing.selection.peek(), chosen);
-            match &*sharing.preview.peek() {
-                Some((PreviewSource::Item(item), origin)) => {
-                    assert_eq!(item, &turn());
-                    assert_eq!(origin.from, Msg::PreviewFromQuestions);
-                }
-                other => panic!("not an item preview: {other:?}"),
-            }
-        });
-        // Positive control: the review of the selection is the selection's.
-        dom.in_scope(ScopeId::ROOT, || {
-            sharing.close();
-            sharing.open_selection();
-            assert!(matches!(
-                &*sharing.preview.peek(),
-                Some((PreviewSource::Selection, _))
-            ));
-            assert_eq!(*sharing.selection.peek(), chosen);
-        });
+    fn from_turn() -> ShareOrigin {
+        origin(turn(), Msg::PreviewFromQuestions, "share-qa-000000000004")
+    }
+
+    fn from_insight() -> ShareOrigin {
+        origin(
+            insight(),
+            Msg::PreviewFromInsights,
+            "share-insight-000000000005",
+        )
+    }
+
+    fn material(n: u128) -> ShareSelectionWire {
+        ShareSelectionWire::Material { material_id: id(n) }
     }
 
     #[test]
-    fn nothing_chosen_has_nothing_to_review() {
+    fn opening_an_item_previews_it_alone_in_the_place_it_was_opened_from() {
         let (mut dom, sharing, _) = mounted();
-        dom.in_scope(ScopeId::ROOT, || sharing.open_selection());
+        dom.in_scope(ScopeId::ROOT, || {
+            // What an earlier preview shared does not carry over.
+            let mut selection = sharing.selection;
+            selection.set(vec![insight(), material(9)]);
+            sharing.open_item(PreviewPlace::Panel, from_turn());
+        });
         settle(&mut dom);
-        dom.in_scope(ScopeId::ROOT, || assert!(sharing.preview.peek().is_none()));
+        dom.in_scope(ScopeId::ROOT, || {
+            assert_eq!(*sharing.selection.peek(), vec![turn()]);
+            match &*sharing.preview.peek() {
+                Some((PreviewPlace::Panel, origin)) => {
+                    assert_eq!(origin.item, turn());
+                    assert_eq!(origin.from, Msg::PreviewFromQuestions);
+                }
+                other => panic!("not the panel's preview of the turn: {other:?}"),
+            }
+        });
+        // A material's preview is the column's, of that material alone.
+        dom.in_scope(ScopeId::ROOT, || {
+            sharing.open_item(
+                PreviewPlace::Column,
+                origin(
+                    material(9),
+                    Msg::PreviewFromMaterial {
+                        title: "Prep".into(),
+                    },
+                    "share-material-9",
+                ),
+            );
+            assert!(matches!(
+                &*sharing.preview.peek(),
+                Some((PreviewPlace::Column, origin)) if origin.item == material(9)
+            ));
+            assert_eq!(*sharing.selection.peek(), vec![material(9)]);
+        });
     }
 
     /// What a close asks the focus to try, from the preview opened with `origin`.
@@ -1435,7 +1693,7 @@ mod tests {
         let requested = Rc::new(RefCell::new(None::<Vec<String>>));
         let seen = requested.clone();
         dom.in_scope(ScopeId::ROOT, || {
-            sharing.open_item(turn(), origin);
+            sharing.open_item(PreviewPlace::Panel, origin);
             sharing.close_focusing(move |ids| {
                 *seen.borrow_mut() = Some(ids.iter().map(|id| (*id).to_owned()).collect());
             });
@@ -1452,12 +1710,12 @@ mod tests {
         // left, the focus still lands somewhere that is on the screen.
         for control in [
             "share-qa-000000000004",
-            "review-sharing",
+            "share-summary-000000000006",
             "share-material-9",
             "share-insight-000000000005",
         ] {
             assert_eq!(
-                requested_on_close(origin(Msg::PreviewFromQuestions, control)),
+                requested_on_close(origin(turn(), Msg::PreviewFromQuestions, control)),
                 [
                     control,
                     "private-ai-heading",
@@ -1480,17 +1738,16 @@ mod tests {
     fn closing_changes_nothing_but_the_preview() {
         let (mut dom, sharing, _) = mounted();
         dom.in_scope(ScopeId::ROOT, || {
-            let mut selection = sharing.selection;
-            selection.set(vec![insight()]);
-            sharing.open_selection();
-            // The review of the selection came from the review control.
+            sharing.open_item(PreviewPlace::Panel, from_turn());
+            sharing.also_share(insight(), true);
+            // The preview came from the turn's share button.
             let opened_from = sharing.preview.peek().as_ref().unwrap().1.clone();
-            assert_eq!(focus_return_ids(&opened_from)[0], "review-sharing");
+            assert_eq!(focus_return_ids(&opened_from)[0], "share-qa-000000000004");
             let mut recipients = sharing.recipients;
             recipients.set(vec![id(1)]);
             sharing.close();
             assert!(sharing.preview.peek().is_none());
-            assert_eq!(*sharing.selection.peek(), vec![insight()]);
+            assert_eq!(*sharing.selection.peek(), vec![turn(), insight()]);
             assert_eq!(*sharing.recipients.peek(), vec![id(1)]);
         });
         settle(&mut dom);
@@ -1500,6 +1757,8 @@ mod tests {
         ShareCells {
             retry: sharing.retry,
             outcome: sharing.outcome,
+            outcome_at: sharing.outcome_at,
+            sent_by: sharing.sent_by,
             failure: sharing.failure,
             recipients: sharing.recipients,
             preview: sharing.preview,
@@ -1510,14 +1769,126 @@ mod tests {
         }
     }
 
+    /// A share sent from the open preview, as `send_share` marks it: the
+    /// share button of a panel preview is where its answer is said.
+    fn sent_from_open_preview(sharing: SharingState) -> u64 {
+        let mut sent_by = sharing.sent_by;
+        sent_by.set(panel_opener(&sharing.preview.peek()));
+        let mut busy = sharing.busy;
+        busy.set(true);
+        *sharing.epoch.peek()
+    }
+
+    /// UX A2: closing the panel never leaves what a share from it says in
+    /// the hidden preview. Nothing in flight: the preview closes, nothing
+    /// else. A failure or an unconfirmed result it said, and the answer to a
+    /// share still under way, become the outcome, at its share button (said
+    /// at the head of the column while the panel is closed). A material's
+    /// preview, in the column, stays open.
+    #[test]
+    fn closing_the_panel_never_hides_what_a_share_from_it_says() {
+        let (dom, sharing, _) = mounted();
+        dom.in_scope(ScopeId::ROOT, || {
+            // Nothing in flight: the preview closes, the choices stay.
+            sharing.open_item(PreviewPlace::Panel, from_turn());
+            let mut recipients = sharing.recipients;
+            recipients.set(vec![id(1)]);
+            sharing.panel_closed();
+            assert!(sharing.preview.peek().is_none());
+            assert!(sharing.outcome.peek().is_none());
+            assert_eq!(*sharing.recipients.peek(), vec![id(1)]);
+        });
+        dom.in_scope(ScopeId::ROOT, || {
+            // An unconfirmed result said in the preview: it becomes the
+            // outcome, at the turn's share button.
+            sharing.open_item(PreviewPlace::Panel, from_turn());
+            let mut failure = sharing.failure;
+            failure.set(Some((Tone::Warning, Msg::ShareFailUnknown)));
+            sharing.panel_closed();
+            assert!(sharing.preview.peek().is_none());
+            assert!(sharing.failure.peek().is_none());
+            assert_eq!(
+                *sharing.outcome.peek(),
+                Some((Tone::Warning, Msg::ShareFailUnknown))
+            );
+            assert_eq!(
+                sharing.outcome_at.peek().as_deref(),
+                Some("share-qa-000000000004")
+            );
+        });
+        for (answer, said) in [
+            (
+                Err(FailureKind::Unknown),
+                (Tone::Warning, Msg::ShareFailUnknown),
+            ),
+            (
+                Err(FailureKind::Changed),
+                (Tone::Error, Msg::ShareFailChanged),
+            ),
+            (Ok(()), (Tone::Success, Msg::Shared)),
+        ] {
+            dom.in_scope(ScopeId::ROOT, || {
+                // A share under way when the panel closes: its answer is the
+                // outcome, never a line of the closed preview.
+                sharing.open_item(PreviewPlace::Panel, from_insight());
+                let sent_from = sent_from_open_preview(sharing);
+                sharing.panel_closed();
+                assert!(sharing.preview.peek().is_none());
+                settle_share(cells_of(&sharing), sent_from, answer, |_| {
+                    panic!("a closed preview asks for no focus")
+                });
+                assert!(sharing.failure.peek().is_none(), "{said:?}");
+                assert_eq!(*sharing.outcome.peek(), Some(said.clone()));
+                assert_eq!(
+                    sharing.outcome_at.peek().as_deref(),
+                    Some("share-insight-000000000005")
+                );
+                assert!(!*sharing.busy.peek());
+            });
+        }
+        dom.in_scope(ScopeId::ROOT, || {
+            // Positive control: with the panel open the same answer is said
+            // inside the preview still open.
+            sharing.open_item(PreviewPlace::Panel, from_insight());
+            let sent_from = sent_from_open_preview(sharing);
+            settle_share(
+                cells_of(&sharing),
+                sent_from,
+                Err(FailureKind::Unknown),
+                |_| {},
+            );
+            assert!(sharing.preview.peek().is_some());
+            assert_eq!(
+                *sharing.failure.peek(),
+                Some((Tone::Warning, Msg::ShareFailUnknown))
+            );
+            assert!(sharing.outcome.peek().is_none());
+            // A material's preview, in the column, stays when the panel
+            // closes, and its share is said at the head of the column.
+            sharing.open_item(
+                PreviewPlace::Column,
+                origin(
+                    material(9),
+                    Msg::PreviewFromMaterial {
+                        title: "Prep".into(),
+                    },
+                    "share-material-000000000009",
+                ),
+            );
+            sharing.panel_closed();
+            assert!(sharing.preview.peek().is_some());
+            let sent_from = sent_from_open_preview(sharing);
+            settle_share(cells_of(&sharing), sent_from, Ok(()), |_| {});
+            assert_eq!(*sharing.outcome.peek(), Some((Tone::Success, Msg::Shared)));
+            assert!(sharing.outcome_at.peek().is_none());
+        });
+    }
+
     /// A share of the turn is sent from its preview; the member then opens
     /// the preview of the insight with recipient 2 chosen. Returns the epoch
     /// the share was sent from.
     fn share_pending_then_another_preview(sharing: SharingState) -> u64 {
-        sharing.open_item(
-            turn(),
-            origin(Msg::PreviewFromQuestions, "share-qa-000000000004"),
-        );
+        sharing.open_item(PreviewPlace::Panel, from_turn());
         let sent_from = *sharing.epoch.peek();
         let mut busy = sharing.busy;
         busy.set(true);
@@ -1526,10 +1897,7 @@ mod tests {
         // Cancel stays available while the share is under way; another item's
         // preview opens and its own recipient is chosen.
         sharing.close_focusing(|_| {});
-        sharing.open_item(
-            insight(),
-            origin(Msg::PreviewFromInsights, "share-insight-000000000005"),
-        );
+        sharing.open_item(PreviewPlace::Panel, from_insight());
         recipients.set(vec![id(2)]);
         sent_from
     }
@@ -1543,7 +1911,7 @@ mod tests {
             settle_share(cells_of(&sharing), sent_from, Ok(()), |_| {});
             assert!(matches!(
                 &*sharing.preview.peek(),
-                Some((PreviewSource::Item(item), _)) if item == &insight()
+                Some((_, origin)) if origin.item == insight()
             ));
             assert_eq!(*sharing.recipients.peek(), vec![id(2)]);
             assert!(sharing.failure.peek().is_none());
@@ -1583,10 +1951,7 @@ mod tests {
         // say what failed inside it and read it again.
         let (dom, sharing, _) = mounted();
         dom.in_scope(ScopeId::ROOT, || {
-            sharing.open_item(
-                turn(),
-                origin(Msg::PreviewFromQuestions, "share-qa-000000000004"),
-            );
+            sharing.open_item(PreviewPlace::Panel, from_turn());
             let mut recipients = sharing.recipients;
             recipients.set(vec![id(1)]);
             let sent_from = *sharing.epoch.peek();
@@ -1610,18 +1975,228 @@ mod tests {
         });
     }
 
+    fn summary() -> ShareSelectionWire {
+        ShareSelectionWire::Summary {
+            session_id: id(7),
+            summary_id: id(6),
+        }
+    }
+
+    /// G7b: a panel preview offers the member's other items under `Also
+    /// share`, numbered as the panel numbers them, the opened item not among
+    /// them and what became history disabled; choosing one makes it part of
+    /// what the preview is read for and shares.
     #[test]
-    fn a_preview_follows_the_live_selection_but_an_item_preview_does_not() {
-        let selection = vec![turn(), insight()];
-        assert_eq!(items_of(&PreviewSource::Selection, &selection), selection);
+    fn also_share_lists_the_members_other_shareable_items() {
+        let current = session_read();
+        let offered = |opened: &ShareSelectionWire, session: &AiSessionWire| {
+            also_share_options(session, opened)
+                .into_iter()
+                .map(|option| (option.id, option.item, option.disabled))
+                .collect::<Vec<_>>()
+        };
         assert_eq!(
-            items_of(&PreviewSource::Selection, &selection[..1]),
-            vec![turn()]
+            offered(&insight(), &current),
+            vec![
+                ("also-share-qa-1".to_owned(), turn(), false),
+                ("also-share-summary-1".to_owned(), summary(), false),
+            ]
         );
-        // The preview of one item is that item whatever is chosen.
-        let item = PreviewSource::Item(insight());
-        assert_eq!(items_of(&item, &selection), vec![insight()]);
-        assert_eq!(items_of(&item, &[]), vec![insight()]);
+        assert_eq!(
+            also_share_options(&current, &insight())
+                .into_iter()
+                .map(|option| option.label)
+                .collect::<Vec<_>>(),
+            vec![
+                Msg::SelectQaForSharing { n: 1 },
+                Msg::SelectSummary { n: 1 }
+            ]
+        );
+        assert_eq!(
+            offered(&turn(), &current),
+            vec![
+                ("also-share-insight-1".to_owned(), insight(), false),
+                ("also-share-summary-1".to_owned(), summary(), false),
+            ]
+        );
+        // History is offered, disabled; a summary the member can no longer
+        // read is not offered.
+        let mut stale = session_read();
+        stale.turns[0].answer.stale = vec![ideapot_wire::AiStaleReasonWire::EvidenceRevised];
+        stale.summaries[0].stale = vec![ideapot_wire::AiStaleReasonWire::EvidenceRevised];
+        assert_eq!(
+            offered(&insight(), &stale),
+            vec![
+                ("also-share-qa-1".to_owned(), turn(), true),
+                ("also-share-summary-1".to_owned(), summary(), true),
+            ]
+        );
+        let mut unreadable = session_read();
+        unreadable.summaries[0].available = false;
+        assert_eq!(
+            offered(&insight(), &unreadable),
+            vec![("also-share-qa-1".to_owned(), turn(), false)]
+        );
+        // Choosing one: the preview's items follow it, and so does the read
+        // (the request is made of the selection), so Share waits for it.
+        let (mut dom, sharing, _) = mounted();
+        dom.in_scope(ScopeId::ROOT, || {
+            sharing.open_item(PreviewPlace::Panel, from_insight());
+            sharing.also_share(turn(), true);
+            assert_eq!(*sharing.selection.peek(), vec![insight(), turn()]);
+            let mut read_for_insight = reviewed();
+            read_for_insight.items = vec![insight()];
+            assert!(!share_ready(
+                false,
+                true,
+                &read_for_insight,
+                &sharing.selection.peek(),
+                &read_for_insight.recipients,
+                false
+            ));
+            sharing.also_share(turn(), false);
+            assert_eq!(*sharing.selection.peek(), vec![insight()]);
+            // Positive control: read for what is chosen now, Share may send.
+            assert!(share_ready(
+                false,
+                true,
+                &read_for_insight,
+                &sharing.selection.peek(),
+                &read_for_insight.recipients,
+                false
+            ));
+        });
+        settle(&mut dom);
+        // Drawn: the list under its legend, the opened item not in it, the
+        // chosen one checked and history disabled.
+        let mut props = ready(vec![id(20)], vec![id(20)], true);
+        props.session = Some(stale);
+        props.selection = vec![turn(), summary()];
+        let html = render_ready(props.clone());
+        assert!(
+            html.contains("<legend class=\"input-control__label\">Also share</legend>"),
+            "{html}"
+        );
+        assert!(html.contains("Select insight 1 for sharing"), "{html}");
+        assert!(!html.contains("Select Q&#38;A 1 for sharing"), "{html}");
+        let summary_box = tag(&html, "also-share-summary-1");
+        assert!(summary_box.contains("disabled=true"), "{summary_box}");
+        assert!(!summary_box.contains("checked=true"), "{summary_box}");
+        let mut fresh = props;
+        fresh.session = Some(session_read());
+        let html = render_ready(fresh.clone());
+        let summary_box = tag(&html, "also-share-summary-1");
+        assert!(summary_box.contains("checked=true"), "{summary_box}");
+        assert!(!summary_box.contains("disabled"), "{summary_box}");
+        assert!(
+            !tag(&html, "also-share-insight-1").contains("checked"),
+            "{html}"
+        );
+        // A material's preview, at the head of the column, offers nothing.
+        fresh.place = PreviewPlace::Column;
+        let html = render_ready(fresh);
+        assert!(!html.contains("Also share"), "{html}");
+        assert!(!html.contains("also-share-"), "{html}");
+        // Nothing left to share: Share waits and its line says why.
+        let mut nothing = ready(vec![id(20)], vec![id(20)], true);
+        nothing.selection = Vec::new();
+        let html = render_ready(nothing);
+        assert!(
+            tag(&html, "share-confirm").contains("aria-disabled=\"true\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("<p id=\"sharing-reason\" data-component=\"feedback-message\" role=\"status\" class=\"feedback-message feedback-message--info\"><span>Select at least one item to share.</span></p>"),
+            "{html}"
+        );
+        // Positive control: with the item it was read for, Share is on.
+        let html = render_ready(ready(vec![id(20)], vec![id(20)], true));
+        assert!(!html.contains("Select at least one item"), "{html}");
+        assert!(
+            !tag(&html, "share-confirm").contains("aria-disabled"),
+            "{html}"
+        );
+    }
+
+    /// G8: an open preview reads again for every change of its topic, not
+    /// only for the kinds that were once thought to bind a share.
+    #[test]
+    fn the_sharing_preview_reads_again_on_every_topic_change() {
+        // Every kind, classified: a new kind does not compile until it is.
+        fn of_the_topic(kind: &ChangeKind) -> bool {
+            match kind {
+                ChangeKind::Topic
+                | ChangeKind::Material
+                | ChangeKind::Claim
+                | ChangeKind::Share
+                | ChangeKind::AiSession
+                | ChangeKind::ExpertRequest
+                | ChangeKind::Understanding
+                | ChangeKind::Agreement
+                | ChangeKind::Execution
+                | ChangeKind::ParticipationScope
+                | ChangeKind::ClientRelay
+                | ChangeKind::Artifact
+                | ChangeKind::Concept
+                | ChangeKind::Delivery => true,
+                // These reset every read already.
+                ChangeKind::Resync | ChangeKind::AccessRecheck | ChangeKind::Unknown => false,
+            }
+        }
+        let every = [
+            ChangeKind::Resync,
+            ChangeKind::AccessRecheck,
+            ChangeKind::Topic,
+            ChangeKind::Material,
+            ChangeKind::Claim,
+            ChangeKind::Share,
+            ChangeKind::AiSession,
+            ChangeKind::ExpertRequest,
+            ChangeKind::Understanding,
+            ChangeKind::Agreement,
+            ChangeKind::Execution,
+            ChangeKind::ParticipationScope,
+            ChangeKind::ClientRelay,
+            ChangeKind::Artifact,
+            ChangeKind::Concept,
+            ChangeKind::Delivery,
+            ChangeKind::Unknown,
+        ];
+        for kind in &every {
+            assert_eq!(
+                PREVIEW_WAKE_KINDS.contains(kind),
+                of_the_topic(kind),
+                "{kind:?}"
+            );
+        }
+        assert_eq!(
+            PREVIEW_WAKE_KINDS.len(),
+            every.iter().filter(|kind| of_the_topic(kind)).count()
+        );
+        // Through the live state: another member's claim in this topic gives
+        // the preview a minimum to read at; one in another topic does not.
+        let (dom, _, _) = mounted();
+        dom.in_scope(ScopeId::ROOT, || {
+            let topic = id(1);
+            let live = crate::live_updates::LiveState {
+                notification: Signal::new(Some(ideapot_wire::ChangeNotificationWire {
+                    schema_version: 1,
+                    kind: ChangeKind::Claim,
+                    topic_id: Some(topic),
+                    cursor: "c9".into(),
+                })),
+                epoch: Signal::new(0),
+                applied: Signal::new(None),
+            };
+            assert_eq!(
+                live.minimum(Some(&topic.to_string()), PREVIEW_WAKE_KINDS),
+                Some("c9".to_owned())
+            );
+            assert_eq!(
+                live.minimum(Some(&id(2).to_string()), PREVIEW_WAKE_KINDS),
+                None
+            );
+        });
     }
 
     fn reviewed() -> SharingPreviewRequestWire {
@@ -1709,7 +2284,7 @@ mod tests {
             (
                 FailureKind::Changed,
                 Tone::Error,
-                "Sharing changed since the preview; review again.",
+                "This preview changed after another update in the topic. Review the updated preview and share again.",
                 true,
             ),
             (
@@ -1736,10 +2311,7 @@ mod tests {
     fn a_gone_item_closes_its_preview_with_a_sentence() {
         let (mut dom, sharing, session) = mounted();
         dom.in_scope(ScopeId::ROOT, || {
-            sharing.open_item(
-                turn(),
-                origin(Msg::PreviewFromQuestions, "share-qa-000000000004"),
-            );
+            sharing.open_item(PreviewPlace::Panel, from_turn());
         });
         settle(&mut dom);
         dom.in_scope(ScopeId::ROOT, || {
@@ -1766,12 +2338,33 @@ mod tests {
     #[test]
     fn a_material_preview_outlives_the_session_and_what_became_history_leaves_the_selection() {
         let (mut dom, sharing, session) = mounted();
+        // A panel preview of the insight that also shares the turn: the turn
+        // becomes history, so it leaves what is shared; the insight stays and
+        // so does its preview.
         dom.in_scope(ScopeId::ROOT, || {
-            let mut selection = sharing.selection;
-            selection.set(vec![turn(), insight()]);
+            sharing.open_item(PreviewPlace::Panel, from_insight());
+            sharing.also_share(turn(), true);
+            let mut session = session;
+            let mut current = session.write();
+            current.as_mut().unwrap().turns[0].answer.stale =
+                vec![ideapot_wire::AiStaleReasonWire::EvidenceRevised];
+        });
+        settle(&mut dom);
+        dom.in_scope(ScopeId::ROOT, || {
+            assert_eq!(*sharing.selection.peek(), vec![insight()]);
+            assert!(matches!(
+                &*sharing.preview.peek(),
+                Some((PreviewPlace::Panel, origin)) if origin.item == insight()
+            ));
+            assert!(sharing.outcome.peek().is_none());
+        });
+        // A material's preview, and then the session changes again: a
+        // material is not the session's to judge.
+        dom.in_scope(ScopeId::ROOT, || {
             sharing.open_item(
-                ShareSelectionWire::Material { material_id: id(9) },
+                PreviewPlace::Column,
                 origin(
+                    material(9),
                     Msg::PreviewFromMaterial {
                         title: "Prep".into(),
                     },
@@ -1780,17 +2373,15 @@ mod tests {
             );
             let mut session = session;
             let mut current = session.write();
-            current.as_mut().unwrap().turns[0].answer.stale =
+            current.as_mut().unwrap().summaries[0].stale =
                 vec![ideapot_wire::AiStaleReasonWire::EvidenceRevised];
         });
         settle(&mut dom);
         dom.in_scope(ScopeId::ROOT, || {
-            // The stale turn left the choice; the insight stayed.
-            assert_eq!(*sharing.selection.peek(), vec![insight()]);
-            // A material is not the session's to judge.
+            assert_eq!(*sharing.selection.peek(), vec![material(9)]);
             assert!(matches!(
                 &*sharing.preview.peek(),
-                Some((PreviewSource::Item(ShareSelectionWire::Material { .. }), _))
+                Some((PreviewPlace::Column, origin)) if origin.item == material(9)
             ));
             assert!(sharing.outcome.peek().is_none());
         });
@@ -1805,6 +2396,14 @@ mod tests {
         chosen: Vec<Uuid>,
         reviewed: Vec<Uuid>,
         loaded: bool,
+        /// Where it is drawn; it was opened for the turn, and read for it.
+        place: PreviewPlace,
+        /// What it shares now (the turn, and what was added).
+        selection: Vec<ShareSelectionWire>,
+        /// The member's session (what `Also share` offers).
+        session: Option<AiSessionWire>,
+        /// The sentence of a share that did not go through.
+        failure: Option<(Tone, Msg)>,
     }
 
     fn candidate(n: u128, handle: &str) -> SharingRecipientWire {
@@ -1858,15 +2457,20 @@ mod tests {
         let frame = crate::test_support::provide_frame(&fixtures::topic_data(vec![]));
         use_hook(|| {
             let mut selection = frame.sharing.selection;
-            selection.set(vec![turn()]);
+            selection.set(props.selection.clone());
             let mut recipients = frame.sharing.recipients;
             recipients.set(props.chosen.clone());
+            let mut session = frame.assistant.session;
+            session.set(props.session.clone());
+            let mut failure = frame.sharing.failure;
+            failure.set(props.failure.clone());
         });
         let is_ready = use_callback(|_: ()| true);
         rsx! {
             PreviewReady {
                 topic: id(1),
-                source: PreviewSource::Selection,
+                place: props.place,
+                opened: turn(),
                 request: SharingPreviewRequestWire {
                     topic_id: id(1),
                     items: vec![turn()],
@@ -1892,6 +2496,10 @@ mod tests {
             chosen,
             reviewed,
             loaded,
+            place: PreviewPlace::Panel,
+            selection: vec![turn()],
+            session: None,
+            failure: None,
         }
     }
 
@@ -2023,6 +2631,67 @@ mod tests {
         )));
     }
 
+    /// G8b: once read, a preview read again for a change of the topic holds
+    /// `Share` back and says why in the line that describes it; a failure
+    /// that the preview changed says so too, in its own line.
+    #[test]
+    fn a_preview_read_again_blocks_share_with_its_reason() {
+        let reviewed = reviewed();
+        let (items, recipients) = (vec![turn()], vec![id(2)]);
+        assert!(preview_updating(false, &reviewed, &items, &recipients));
+        assert!(!share_ready(
+            false,
+            false,
+            &reviewed,
+            &items,
+            &recipients,
+            false
+        ));
+        // Read: not updating. Read for another choice: not this either (the
+        // member changed it; the line keeps saying what holds for it).
+        assert!(!preview_updating(true, &reviewed, &items, &recipients));
+        assert!(!preview_updating(
+            false,
+            &reviewed,
+            &[insight()],
+            &recipients
+        ));
+        assert!(!preview_updating(false, &reviewed, &items, &[id(3)]));
+        let mut props = ready(vec![id(20)], vec![id(20)], false);
+        props.failure = Some((Tone::Error, Msg::ShareFailChanged));
+        let html = render_ready(props);
+        let share = tag(&html, "share-confirm");
+        assert!(share.contains("aria-disabled=\"true\""), "{share}");
+        assert!(
+            share.contains("aria-describedby=\"sharing-reason\""),
+            "{share}"
+        );
+        assert!(
+            html.contains("<p id=\"sharing-reason\" data-component=\"feedback-message\" role=\"status\" class=\"feedback-message feedback-message--info\"><span>The topic changed; this preview is being updated before you can share.</span></p>"),
+            "{html}"
+        );
+        assert!(
+            !html.contains("All recipients can access every input"),
+            "{html}"
+        );
+        assert!(
+            html.contains("This preview changed after another update in the topic. Review the updated preview and share again."),
+            "{html}"
+        );
+        // Positive control: the same preview read says what holds and Share
+        // may send.
+        let html = render_ready(ready(vec![id(20)], vec![id(20)], true));
+        assert!(!html.contains("The topic changed;"), "{html}");
+        assert!(
+            html.contains("All recipients can access every input of the selected content."),
+            "{html}"
+        );
+        assert!(
+            !tag(&html, "share-confirm").contains("aria-disabled"),
+            "{html}"
+        );
+    }
+
     // ── The panel's sharing group ──
 
     #[derive(Clone, PartialEq)]
@@ -2055,34 +2724,25 @@ mod tests {
     }
 
     #[test]
-    fn the_sharing_group_blocks_review_until_something_is_chosen() {
-        let empty = render_group(Some(session_read()), vec![]);
-        let review = tag(&empty, "review-sharing");
-        assert!(review.contains("aria-disabled=\"true\""), "{empty}");
-        assert!(
-            review.contains("aria-describedby=\"review-sharing-reason\""),
-            "{empty}"
-        );
-        assert!(
-            empty.contains("<p id=\"review-sharing-reason\" class=\"action-reason\">Select at least one item to share.</p>"),
-            "{empty}"
-        );
-        let chosen = render_group(Some(session_read()), vec![insight()]);
-        assert!(
-            !tag(&chosen, "review-sharing").contains("aria-disabled"),
-            "{chosen}"
-        );
-        assert!(
-            !chosen.contains("Select at least one item to share."),
-            "{chosen}"
-        );
-        // The member's own shares show even without a private session; the
-        // review of a selection needs one.
-        let none = render_group(None, vec![]);
-        assert!(!none.contains("review-sharing"), "{none}");
-        assert!(none.contains("aria-label=\"Your shares\""), "{none}");
-        assert!(none.contains(">Your shares</h4>"), "{none}");
-        assert!(none.contains(">Sharing</h3>"), "{none}");
+    fn the_sharing_group_holds_the_members_shares_and_no_review() {
+        // With a session and an open preview's items, as without either:
+        // the group is the member's own shares; sharing starts from an item.
+        for (session, selected) in [
+            (Some(session_read()), vec![]),
+            (Some(session_read()), vec![insight()]),
+            (None, vec![]),
+        ] {
+            let html = render_group(session, selected);
+            assert!(!html.contains("review-sharing"), "{html}");
+            assert!(!html.contains("Review sharing"), "{html}");
+            assert!(
+                !html.contains("Select at least one item to share."),
+                "{html}"
+            );
+            assert!(html.contains("aria-label=\"Your shares\""), "{html}");
+            assert!(html.contains(">Your shares</h4>"), "{html}");
+            assert!(html.contains(">Sharing</h3>"), "{html}");
+        }
     }
 
     // ── What was shared, as the person it was shared with reads it ──

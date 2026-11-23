@@ -138,7 +138,7 @@ fn ShellFrame(route: Route, identity: Option<SignedInWire>) -> Element {
         PageTitle { route: route.clone(), topic: title }
         match identity {
             Some(identity) => rsx! {
-                div { class: "app-frame",
+                SignedInFrame {
                     WorkspaceNav { model: model.clone(), identity, control }
                     div { class: "app-content",
                         NavToggle { control }
@@ -160,6 +160,24 @@ fn ShellFrame(route: Route, identity: Option<SignedInWire>) -> Element {
                     {body}
                 }
             },
+        }
+    }
+}
+
+/// The signed-in frame. While a topic is shown with its private panel open,
+/// the frame says so (`app-frame--assistant-open`): the stylesheet folds the
+/// navigation behind its toggle first when the panel cannot sit beside the
+/// area, and caps the panel at the screen's visible height (DESIGN Layout).
+/// The panel's flag is the shell's and outlives the topic frame, so a screen
+/// without a topic never takes the modifier.
+#[component]
+pub(crate) fn SignedInFrame(children: Element) -> Element {
+    let context = use_context::<TopicContext>();
+    let panel_open = use_memo(move || (context.assistant)() && context.facts.read().is_some());
+    rsx! {
+        div {
+            class: if panel_open() { "app-frame app-frame--assistant-open" } else { "app-frame" },
+            {children}
         }
     }
 }

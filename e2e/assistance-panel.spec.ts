@@ -5,10 +5,10 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 import {
-  ask, askButton, askForm, contextHeader, contextSummary, endpointCommit, expectExperienceFloor, facilitationMode, form, formOpener, formOutcome,
-  formUnconfirmedEdited, formUnknown, goToArea, loseNextResponse, mainColumn, onlyIds, openEvidence, openOfficialView, openPrivatePanel, openSession, partialPerspectiveNotice,
-  permissionPanel, permissionRow, privatePanel, privatePanelToggle, questionInput, recordAnchor, reloadWorkbench, remaining, seedTopic, shareItem, sharingOutcome, sharingPreview,
-  signIn, submitForm, workbench, workbenchRoot,
+  alsoShare, ask, askButton, askForm, chooseFacilitationMode, contextHeader, contextSummary, endpointCommit, expectExperienceFloor, form, formOpener, formOutcome,
+  formUnconfirmedEdited, formUnknown, goToArea, loseNextResponse, mainColumn, onlyIds, openEvidence, openOfficialView, openPrivatePanel, openPrivateTools, openSession,
+  partialPerspectiveNotice, permissionPanel, permissionRow, privatePanel, privatePanelToggle, questionInput, recordAnchor, reloadWorkbench, remaining, seedTopic, shareItem,
+  sharingOutcome, sharingPreview, signIn, submitForm, workbench, workbenchRoot, workspaceNav,
 } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
@@ -21,9 +21,10 @@ const OBSERVER = "tracer_observer";
 const CONSULTANT = "tracer_consultant";
 
 // Exact catalog sentences (crates/web/src/i18n/en.rs).
-const privateScope = "Private — only you and the AI see this until you choose to share it.";
+const privateScope = "Private — other topic members do not see this until you choose to share it.";
 const privateNotice = "This conversation is private to you. AI responses do not represent agreement or shared decisions.";
 const noSession = "A private AI session has not been opened for this topic.";
+const providerNotice = "Asking sends your questions and the claims, conditions and objections you can see to OpenAI under this topic's data-processing approval.";
 const notSubmitted = "Not submitted: 1 field needs attention.";
 const fromQuestions = "Opened from your private questions";
 const fromInsights = "Opened from your insights and summaries";
@@ -124,11 +125,16 @@ test("the private panel opens beside the topic, answers there and leads to the s
     await expect(privatePanel(page).getByText(privateScope, { exact: true })).toBeVisible();
     await expect(privatePanel(page).getByText(privateNotice, { exact: true })).toBeVisible();
 
-    // No session yet: a question can be drafted, asking is blocked with its reason.
+    // No session yet: a question can be drafted and asked at once (asking opens the session); the provider sentence stands right above
+    // `Ask privately`, and the way to open the session alone waits behind `More private tools`, closed.
     const openButton = privatePanel(page).getByRole("button", { name: "Open private session", exact: true });
+    await expect(askButton(page)).toBeEnabled();
+    await expect(askButton(page)).not.toHaveAttribute("aria-disabled");
+    await expect(privatePanel(page).getByText(providerNotice, { exact: true })).toBeVisible();
+    await expect(privatePanel(page).getByText(noSession, { exact: true })).toBeHidden();
+    await expect(openButton).toHaveCount(0);
+    await openPrivateTools(page);
     await expect(privatePanel(page).getByText(noSession, { exact: true })).toBeVisible();
-    await expect(askButton(page)).toHaveAttribute("aria-disabled", "true");
-    await expect(askButton(page)).toHaveAccessibleDescription("Open your private session to ask.");
     const close = privatePanel(page).getByRole("button", { name: "Close private questions", exact: true });
     await expectExperienceFloor(privatePanel(page), { present: [openButton, askButton(page), close] });
 
@@ -165,35 +171,42 @@ test("the private panel opens beside the topic, answers there and leads to the s
     await exploration.click();
     await expect(exploration).toHaveAttribute("aria-pressed", "true");
 
-    // A direct share previews that one Q&A at the head of the main column; the draft, the selection and the panel stay.
+    // A direct share previews that one Q&A inside its turn in the panel, never at the head of the main column; the draft and the panel stay,
+    // and the other Q&A is only offered to add (`Also share`), unchecked.
     const draft = `A third question kept as a draft ${fixture.unique}`;
     await questionInput(page).fill(draft);
-    const select = privatePanel(page).getByRole("checkbox", { name: "Select Q&A 1 for sharing", exact: true });
-    await expect(select).not.toBeChecked();
     const shareFirst = shareItem(privatePanel(page), "Share Q&A 1");
+    const firstTurn = page.locator(`#${recordAnchor("qa", turnOf(asked, first).turn_id)}`);
     const preview = sharingPreview(page);
+    const selectFirst = privatePanel(page).getByRole("checkbox", { name: "Select Q&A 1 for sharing", exact: true });
     const previewShown = async () => {
-      await expect(preview).toBeVisible();
+      await expect(sharingPreview(firstTurn)).toBeVisible();
+      await expect(sharingPreview(mainColumn(page))).toHaveCount(0);
       await expect(preview.getByRole("heading", { name: "Review before sharing", exact: true })).toBeFocused();
       await expect(preview.getByText(fromQuestions, { exact: true })).toBeVisible();
       await expect(preview.getByRole("article")).toHaveCount(1);
       await expect(preview.getByRole("article")).toContainText(first);
       await expect(preview).not.toContainText(second);
+      await expect(alsoShare(preview, "Select Q&A 2 for sharing")).not.toBeChecked();
+      await expect(selectFirst).toHaveCount(0);
       await expect(toggle).toHaveAttribute("aria-expanded", "true");
       await expect(questionInput(page)).toHaveValue(draft);
-      await expect(select).not.toBeChecked();
     };
     const previewClosed = async () => {
       await expect(preview).toHaveCount(0);
       await expect(shareFirst).toBeFocused();
       await expect(questionInput(page)).toHaveValue(draft);
-      await expect(select).not.toBeChecked();
+      await expect(privatePanel(page).getByRole("checkbox", { name: /for sharing$/ })).toHaveCount(0);
       await expect(privatePanel(page)).toBeVisible();
     };
     await shareFirst.click();
     await previewShown();
-    expect((await preview.boundingBox())!.y).toBeLessThan((await workbenchRoot(page).boundingBox())!.y);
+    const turnBox = (await firstTurn.boundingBox())!;
+    const previewBox = (await preview.boundingBox())!;
+    expect(previewBox.x).toBeGreaterThanOrEqual(turnBox.x - 0.5);
+    expect(previewBox.x + previewBox.width).toBeLessThanOrEqual(turnBox.x + turnBox.width + 0.5);
     await expect(workbenchRoot(page)).toBeVisible();
+    await expect(workspaceNav(page)).toBeVisible();
     await preview.getByRole("button", { name: "Cancel", exact: true }).click();
     await previewClosed();
     await shareFirst.click();
@@ -224,7 +237,7 @@ test("another member sees nothing of the panel and receives only what the previe
     await openSession(owner, "always");
     const first = `Which pilot evidence should the team read ${fixture.unique}?`;
     const second = `What does the owner privately doubt ${fixture.unique}?`;
-    await facilitationMode(owner).selectOption("clarification");
+    await chooseFacilitationMode(owner, "clarification");
     await ask<Session>(owner, first);
     const { session } = await ask<Session>(owner, second);
     expect(session.turns).toHaveLength(2);
@@ -234,7 +247,7 @@ test("another member sees nothing of the panel and receives only what the previe
 
     // The observer's own panel holds no session; nothing of the owner's is on any of the observer's four screens.
     const observer = await fixture.member(OBSERVER, observerPassword!);
-    await openPrivatePanel(observer);
+    await openPrivateTools(observer);
     await expect(privatePanel(observer).getByText(noSession, { exact: true })).toBeVisible();
     await expect(privatePanel(observer).getByRole("button", { name: "Open private session", exact: true })).toBeVisible();
     await expect(privatePanel(observer).getByRole("article")).toHaveCount(0);
@@ -322,17 +335,21 @@ test("at 390px the panel stacks after the area and every action stays reachable"
     await expect(page.locator(`#${recordAnchor("qa", turnOf(session, question).turn_id)}`)).toBeFocused();
     await expectExperienceFloor(privatePanel(page), { present: [askButton(page), questionInput(page)] });
 
-    // The preview opens at the head of the main column; Back to edit returns to the Q&A's share with the panel as it was.
+    // The preview opens inside the Q&A's turn in the stacked panel, never at the head of the main column; Back to edit returns to the Q&A's
+    // share with the panel as it was.
     const shareFirst = shareItem(privatePanel(page), "Share Q&A 1");
     await shareFirst.click();
+    const turn = page.locator(`#${recordAnchor("qa", turnOf(session, question).turn_id)}`);
     const preview = sharingPreview(page);
+    await expect(sharingPreview(turn)).toBeVisible();
+    await expect(sharingPreview(mainColumn(page))).toHaveCount(0);
     await expect(preview.getByRole("heading", { name: "Review before sharing", exact: true })).toBeFocused();
     await expect(preview.getByText(fromQuestions, { exact: true })).toBeVisible();
     const previewBox = (await preview.boundingBox())!;
-    const column = (await mainColumn(page).boundingBox())!;
-    expect(previewBox.y).toBeLessThan((await workbenchRoot(page).boundingBox())!.y);
-    expect(previewBox.x).toBeGreaterThanOrEqual(column.x - 0.5);
-    expect(previewBox.x + previewBox.width).toBeLessThanOrEqual(column.x + column.width + 0.5);
+    const panel = (await privatePanel(page).boundingBox())!;
+    expect(previewBox.y).toBeGreaterThanOrEqual((await workbenchRoot(page).boundingBox())!.y);
+    expect(previewBox.x).toBeGreaterThanOrEqual(panel.x - 0.5);
+    expect(previewBox.x + previewBox.width).toBeLessThanOrEqual(panel.x + panel.width + 0.5);
     await expectExperienceFloor(preview, { present: [preview.getByRole("button", { name: "Back to edit", exact: true }), preview.getByRole("button", { name: "Cancel", exact: true })] });
     await preview.getByRole("button", { name: "Back to edit", exact: true }).click();
     await expect(preview).toHaveCount(0);
@@ -340,14 +357,38 @@ test("at 390px the panel stacks after the area and every action stays reachable"
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
     await expect(privatePanel(page).getByRole("article")).toHaveCount(1);
 
-    // At 1280px the area cannot keep its width beside the panel: the panel stacks after it and fills the column, as it does at 390px.
+    // At 1280px the area cannot keep its width beside the panel and the navigation: the navigation folds behind its toggle first, and the
+    // panel stands beside the area at its own width, over nothing.
     await page.setViewportSize({ width: 1280, height: 900 });
-    await expect.poll(async () => Math.abs((await privatePanel(page).boundingBox())!.width - (await mainColumn(page).boundingBox())!.width)).toBeLessThanOrEqual(1);
-    const stacked = (await privatePanel(page).boundingBox())!;
+    await expect(page.getByRole("button", { name: "Open navigation", exact: true })).toBeVisible();
+    await expect(workspaceNav(page)).toBeHidden();
+    await expect.poll(async () => Math.abs((await privatePanel(page).boundingBox())!.width - 360)).toBeLessThanOrEqual(1);
+    const beside = (await privatePanel(page).boundingBox())!;
     const area = (await mainColumn(page).boundingBox())!;
-    expect(stacked.y).toBeGreaterThanOrEqual(area.y + area.height - 0.5);
-    expect(Math.abs(stacked.x - area.x)).toBeLessThanOrEqual(1);
-    expect(stacked.width).toBeGreaterThan(360 + 1);
+    expect(beside.x).toBeGreaterThanOrEqual(area.x + area.width - 0.5);
+    expect(beside.y).toBeLessThan(area.y + area.height);
+    expect(beside.y + beside.height).toBeLessThanOrEqual(900 + 0.5);
+    // Closing the panel gives the navigation its place back.
+    await privatePanel(page).getByRole("button", { name: "Close private questions", exact: true }).click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(workspaceNav(page)).toBeVisible();
+    // Opened again at 1280px (the panel's own scroll no longer at the Q&A the focus came back to), it folds the navigation again and
+    // `Ask privately` is in view beside the area.
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(panelHeading(page)).toBeFocused();
+    await expect(workspaceNav(page)).toBeHidden();
+    const reopened = (await privatePanel(page).boundingBox())!;
+    const reopenedArea = (await mainColumn(page).boundingBox())!;
+    expect(Math.abs(reopened.width - 360)).toBeLessThanOrEqual(1);
+    expect(reopened.x).toBeGreaterThanOrEqual(reopenedArea.x + reopenedArea.width - 0.5);
+    expect(reopened.y).toBeLessThan(reopenedArea.y + reopenedArea.height);
+    expect(reopened.y + reopened.height).toBeLessThanOrEqual(900 + 0.5);
+    await expect(askButton(page)).toBeInViewport();
+    // And closing it again gives the navigation its place back.
+    await privatePanel(page).getByRole("button", { name: "Close private questions", exact: true }).click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(workspaceNav(page)).toBeVisible();
   } finally {
     await fixture.close();
   }

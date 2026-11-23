@@ -44,16 +44,29 @@ function budgetTable(entries, withOrigin) {
   return rows.join("\n");
 }
 
-/** Pure rendering of budget and { screen, groups: [{ name, contexts }] } attachments. */
+function taskTable(entries) {
+  const rows = ["| task | measured | target | context |", "| --- | --- | --- | --- |"];
+  for (const entry of entries) {
+    const measured = "actions" in entry ? `${entry.actions} actions` : `${entry.controls} controls`;
+    rows.push(`| ${markdown(entry.task)} | ${measured} ${entry.verdict === "over" ? "▲ over" : "✓"} | ≤ ${entry.target} | ${markdown(contextCell({ ...entry.context, viewport: entry.viewport }))} |`);
+  }
+  return rows.join("\n");
+}
+
+/** Pure rendering of budget, { screen, groups: [{ name, contexts }] } and { task, actions | controls, target } attachments. */
 export function renderReport(entries) {
   // Check the entire payload, including unused metadata, before writing either format.
   const serialized = JSON.stringify(entries);
   if (UUID.test(serialized)) throw new Error("Experience report must not contain UUIDs");
   const budgets = [];
   const sameNamed = [];
+  const tasks = [];
   for (const entry of JSON.parse(serialized)) {
     if ("groups" in entry) {
       sameNamed.push(entry);
+    } else if ("task" in entry) {
+      entry.verdict = ("actions" in entry ? entry.actions : entry.controls) > entry.target ? "over" : "within";
+      tasks.push(entry);
     } else {
       entry.verdict = Object.fromEntries(METRICS.map(metric => [metric,
         entry.measured[metric] === null || entry.measured[metric] > entry.limits[metric] ? "over" : "within",
@@ -71,12 +84,13 @@ export function renderReport(entries) {
     }
   }
   return {
-    json: `${JSON.stringify({ budgets, sameNamed }, null, 2)}\n`,
+    json: `${JSON.stringify({ budgets, sameNamed, tasks }, null, 2)}\n`,
     markdown: [
-      "# Experience report", "", "Budgets and same-named actions are report only.", "",
+      "# Experience report", "", "Budgets, same-named actions and task action counts are report only.", "",
       "## Contract condition", "", budgetTable(budgets.filter(entry => entry.condition === "contract"), false), "",
       "## Spec measurements", "", budgetTable(budgets.filter(entry => entry.condition === "spec"), true), "",
       "## same-named actions", "", sameNamedRows.join("\n"), "",
+      "## Task action counts (scripted minimum path, report only)", "", taskTable(tasks), "",
     ].join("\n"),
     summary,
   };
@@ -91,7 +105,7 @@ export default class ExperienceReporter {
 
   onTestEnd(_test, result) {
     for (const attachment of result.attachments) {
-      if (attachment.body && (attachment.name.startsWith("budget-") || attachment.name.startsWith("same-named-"))) {
+      if (attachment.body && ["budget-", "same-named-", "task-"].some(prefix => attachment.name.startsWith(prefix))) {
         this.entries.push(JSON.parse(attachment.body.toString("utf8")));
       }
     }
@@ -105,7 +119,7 @@ export default class ExperienceReporter {
       writeFile(join(this.outputDir, "experience-report.md"), report.markdown),
     ]);
     console.log(report.summary);
-    // No returned status: budget overruns never change Playwright's result.
+    // No returned status: budget overruns and task counts over their target never change Playwright's result.
   }
 }
 
@@ -138,7 +152,7 @@ function selfTest() {
     assert.equal(over.summary, "[experience-report] 1 screens measured, 1 over the budget (report only); same-named actions: 0 groups");
   }
   assert.equal(report.markdown, [
-    "# Experience report", "", "Budgets and same-named actions are report only.", "",
+    "# Experience report", "", "Budgets, same-named actions and task action counts are report only.", "",
     "## Contract condition", "",
     "| screen | length | inputs | actions | tab stops | context |",
     "| --- | --- | --- | --- | --- | --- |",
@@ -147,16 +161,35 @@ function selfTest() {
     "| --- | --- | --- | --- | --- | --- | --- |",
     "", "## same-named actions", "",
     "| screen | action | contexts |", "| --- | --- | --- |", "",
+    "## Task action counts (scripted minimum path, report only)", "",
+    "| task | measured | target | context |", "| --- | --- | --- | --- |", "",
   ].join("\n"));
+  // Task counts: an action count and a control count within their target and over it, each its own row; the JSON keeps the verdict.
+  const asked = { task: "ask", actions: 3, target: 3, context: { start: "area screen, panel closed, no session" }, viewport: "1280x900", origin: "panel.spec.ts: ask" };
+  const controls = { task: "controls-new", controls: 5, target: 6, context: { session: "none" }, viewport: "1280x900", origin: "panel.spec.ts: ask" };
+  const tasks = renderReport([asked, controls, { ...asked, actions: 4 }, { ...controls, controls: 7 }]);
+  const taskLines = tasks.markdown.split("\n");
+  for (const row of [
+    "| ask | 3 actions ✓ | ≤ 3 | start: area screen, panel closed, no session, viewport: 1280x900 |",
+    "| controls-new | 5 controls ✓ | ≤ 6 | session: none, viewport: 1280x900 |",
+    "| ask | 4 actions ▲ over | ≤ 3 | start: area screen, panel closed, no session, viewport: 1280x900 |",
+    "| controls-new | 7 controls ▲ over | ≤ 6 | session: none, viewport: 1280x900 |",
+  ]) assert.ok(taskLines.includes(row), `task row ${row}`);
+  assert.deepEqual(JSON.parse(tasks.json).tasks.map(entry => entry.verdict), ["within", "within", "over", "over"]);
+  assert.equal(JSON.parse(tasks.json).budgets.length, 0, "a task count is never a screen budget");
+  assert.equal(tasks.summary, "[experience-report] 0 screens measured, 0 over the budget (report only); same-named actions: 0 groups");
+  assert.ok(taskLines.indexOf("## Task action counts (scripted minimum path, report only)") > taskLines.indexOf("## same-named actions"));
   const unreachable = renderReport([{ ...within, measured: { ...within.measured, tabStops: null } }]);
   assert.ok(unreachable.markdown.split("\n").includes("| home | 2700 ✓ | 1 ✓ | 8 ✓ | not reached within 60 ▲ over | topics: 2, attention: 3 |"));
   assert.equal(JSON.parse(unreachable.json).budgets[0].verdict.tabStops, "over");
   assert.equal(unreachable.summary, "[experience-report] 1 screens measured, 1 over the budget (report only); same-named actions: 0 groups");
   const sameNamed = { screen: "topic-evidence", groups: [{ name: "Review this claim", contexts: ["First claim", "none"] }] };
-  const mixed = renderReport([within, { ...within, condition: "spec" }, sameNamed]);
+  const mixed = renderReport([within, { ...within, condition: "spec" }, sameNamed, asked]);
   assert.ok(mixed.markdown.split("\n").includes("| home | 2700 ✓ | 1 ✓ | 8 ✓ | 15 ✓ | gate.spec.ts: budget | topics: 2, attention: 3 |"));
   assert.ok(mixed.markdown.split("\n").includes("| topic-evidence | Review this claim ×2 | First claim; none |"));
+  assert.ok(mixed.markdown.split("\n").includes("| ask | 3 actions ✓ | ≤ 3 | start: area screen, panel closed, no session, viewport: 1280x900 |"));
   assert.deepEqual(JSON.parse(mixed.json).sameNamed, [sameNamed]);
+  assert.deepEqual(JSON.parse(mixed.json).tasks, [{ ...asked, verdict: "within" }]);
   assert.equal(mixed.summary, "[experience-report] 2 screens measured, 0 over the budget (report only); same-named actions: 1 groups");
   const escaped = renderReport([
     { ...within, condition: "spec", origin: "a|b\nc`d*[e]_\\<f>&" },
@@ -171,16 +204,19 @@ function selfTest() {
     { ...within, extra: { id: planted } },
     { screen: "topic-evidence", groups: [{ name: planted, contexts: ["none", "none"] }] },
     { screen: "topic-evidence", groups: [{ name: "Review this claim", contexts: [planted, "none"] }] },
+    { ...asked, context: { topic: planted } },
+    { ...controls, origin: planted },
   ]) assert.throws(() => renderReport([entry]), /must not contain UUIDs/);
   const reporter = new ExperienceReporter();
   reporter.onBegin({ projects: [{ outputDir: "/unused-self-test-output" }] });
   reporter.onTestEnd({}, { attachments: [
     { name: "budget-home", body: Buffer.from(JSON.stringify(within)) },
     { name: "same-named-topic-evidence", body: Buffer.from(JSON.stringify(sameNamed)) },
+    { name: "task-ask", body: Buffer.from(JSON.stringify(asked)) },
     { name: "budget-path-only", path: "/must-not-be-read" },
     { name: "unrelated", body: Buffer.from("not JSON") },
   ] });
-  assert.deepEqual(reporter.entries, [within, sameNamed]);
+  assert.deepEqual(reporter.entries, [within, sameNamed, asked]);
   assert.equal(renderReport([]).summary, "[experience-report] 0 screens measured, 0 over the budget (report only); same-named actions: 0 groups");
   console.log("self-test ok");
 }

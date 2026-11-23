@@ -5,8 +5,9 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser } from "@playwright/test";
 import {
-  adoptKeyQuestions, aiGeneratedNotice, answerExpertRequest, answerMarker, ask as askPrivately, askButton, attentionItems, attentionReasons, attentionRead, attentionText, checkForm, checkOpener, commandId,
-  composeExpertRequest, composer, decisionPanel, disagree, earlierAnswer, events, expectTopicVersion, expertOpener, expertReuse, facilitationMode, findExpertAnswers, findReuseCandidates, form,
+  adoptKeyQuestions, aiGeneratedNotice, answerExpertRequest, answerMarker, ask as askPrivately, askButton, attentionItems, attentionReasons, attentionRead, attentionText, checkForm, checkOpener,
+  chooseFacilitationMode, commandId, composeExpertRequest, composer, decisionPanel, disagree, earlierAnswer, events, expectTopicVersion, expertOpener, expertReuse, findExpertAnswers,
+  findReuseCandidates, form, openCheckForm, openFacilitationMode,
   formOpener, goToArea, incoming, incomingRead,
   kinds, latestCheck, lookupExpertAnswers, nextStep, noLeaks, noUnderstanding, notShared, openReview, openSession, openTopic, perspectiveReason, privateBlock, privatePanel, privatePanelToggle, probe, proposalsOf,
   qaArticle, questionInput, remaining, requestPreview, reusedExpert, reuseCandidates, run, runBreadthDepthCheck, sendExpertRequest, sentAnswerLabel, sentItem, sentList, sessionStatus, shareQaWith,
@@ -93,27 +94,27 @@ test("a chosen facilitation mode, existing answers, an expert exchange and each 
 
     // An explicit clarification question: the mode is recorded, shown and reset.
     await openSession(owner);
-    await facilitationMode(owner).selectOption("clarification");
+    await chooseFacilitationMode(owner, "clarification");
     const question = `Which pilot evidence should we trust ${unique}`;
     const { session } = await askPrivately<Session>(owner, question);
     expect(session.turns[0].facilitation_mode).toBe("clarification");
     const marker = answerMarker(session);
     await expect(qaArticle(owner, question).getByText("Facilitation mode: Clarification", { exact: true })).toBeVisible();
     await expect(aiGeneratedNotice(qaArticle(owner, question))).toHaveText(generated);
-    await expect(facilitationMode(owner)).toHaveValue("");
+    await expect(await openFacilitationMode(owner)).toHaveValue("");
     await expect(remaining(owner)).toHaveText(`Remaining questions: ${questionLimit - 1}`);
     await shareQaWith(owner, [handles[1], handles[2]], handles[1]);
 
     // The owner's own earlier answer is optional; only an actual re-ask debits.
     const variant = `${question.toUpperCase()}?`;
-    await facilitationMode(owner).selectOption("clarification");
+    await chooseFacilitationMode(owner, "clarification");
     const own = await findReuseCandidates<Candidate>(owner, variant);
     expect(own).toHaveLength(1);
     expect(own[0]).toMatchObject({ source: "own", author: "You", facilitation_mode: "clarification", session_id: session.session_id, turn_id: session.turns[0].turn_id });
     await reuseCandidates(owner).getByRole("button", { name: "Ask again", exact: true }).click();
     await expect(reuseCandidates(owner)).toHaveCount(0);
     await expect(questionInput(owner)).toHaveValue(variant);
-    await expect(facilitationMode(owner)).toHaveValue("clarification");
+    await expect(await openFacilitationMode(owner)).toHaveValue("clarification");
     await expect(remaining(owner)).toHaveText(`Remaining questions: ${questionLimit - 1}`);
     const second = await askPrivately<Session>(owner, variant);
     expect(second.session.turns[1].facilitation_mode).toBe("clarification");
@@ -121,7 +122,7 @@ test("a chosen facilitation mode, existing answers, an expert exchange and each 
 
     // The related expert who was shared Q&A 1 is offered it for the same question; using it only reads.
     await openSession(expert);
-    await facilitationMode(expert).selectOption("clarification");
+    await chooseFacilitationMode(expert, "clarification");
     const shared = await findReuseCandidates<Candidate>(expert, question);
     expect(shared).toHaveLength(1);
     expect(shared[0]).toMatchObject({ source: "shared", author: handles[0], session_id: session.session_id, turn_id: session.turns[0].turn_id, changed_context: [], facilitation_mode: "clarification" });
@@ -245,7 +246,7 @@ test("a chosen facilitation mode, existing answers, an expert exchange and each 
 
     // The bystander looks up the same questions and finds nothing; the lookup text is their own input.
     await openSession(bystander);
-    await facilitationMode(bystander).selectOption("clarification");
+    await chooseFacilitationMode(bystander, "clarification");
     expect(await findReuseCandidates<Candidate>(bystander, question)).toEqual([]);
     await expect(reuseCandidates(bystander)).toHaveCount(0);
     expect(await findExpertAnswers<AnswerCandidate>(bystander, expertQuestion)).toEqual([]);
@@ -263,7 +264,7 @@ test("a breadth and depth check's private questions hold only their owner's alig
     const [owner, expert, bystander] = fixture.pages;
     const { unique, topic } = fixture;
     await openSession(owner);
-    await facilitationMode(owner).selectOption("clarification");
+    await chooseFacilitationMode(owner, "clarification");
     const question = `How firm is the pilot evidence ${unique}`;
     await askPrivately<Session>(owner, question);
     await goToArea(owner, "understanding");
@@ -271,7 +272,7 @@ test("a breadth and depth check's private questions hold only their owner's alig
 
     // A check with one requested area proposes two private questions and spends one question. (The area move kept the panel open.)
     await expect(privatePanelToggle(owner)).toHaveAttribute("aria-expanded", "true");
-    await checkOpener(owner).click();
+    await openCheckForm(owner);
     await checkForm(owner).getByRole("button", { name: "Add area", exact: true }).click();
     await checkForm(owner).getByLabel("Area 1", { exact: true }).fill(`Pilot scope ${unique}`);
     const { response: checked } = await runBreadthDepthCheck<CheckPayload, Session>(owner);
@@ -353,7 +354,7 @@ test("a breadth and depth check's private questions hold only their owner's alig
     const outdated = attentionReasons(ownerList).find(reason => reason.startsWith(`The topic changed after your understanding check at Topic v${v} (`))!;
     expect(attentionReasons(ownerList)).toEqual([reasons.claimChanged, outdated, dissent].sort());
     await expect(privatePanelToggle(owner)).toHaveAttribute("aria-expanded", "true");
-    await facilitationMode(owner).selectOption("clarification");
+    await chooseFacilitationMode(owner, "clarification");
     expect(await findReuseCandidates<Candidate>(owner, question)).toEqual([]);
     expect(attentionReasons((await expertRead).list)).toEqual([dissent]);
     expect(attentionReasons((await bystanderRead).list)).toEqual([dissent]);
@@ -406,7 +407,7 @@ test("an exhausted session still adopts questions and receives an expert answer,
 
     // The first request is sent from a session with questions left.
     await openSession(owner);
-    await facilitationMode(owner).selectOption("clarification");
+    await chooseFacilitationMode(owner, "clarification");
     const budget = `Budget question ${unique}`;
     const { session } = await askPrivately<Session>(owner, budget);
     await expect(remaining(owner)).toHaveText(`Remaining questions: ${questionLimit - 1}`);
@@ -423,13 +424,13 @@ test("an exhausted session still adopts questions and receives an expert answer,
     // Spending the rest on questions and one check exhausts the session.
     for (let index = 1; index <= questionLimit - 3; index += 1) await askPrivately<Session>(owner, `Further question ${index} ${unique}`);
     await expect(remaining(owner)).toHaveText("Remaining questions: 1");
-    await checkOpener(owner).click();
+    await openCheckForm(owner);
     const { response: checked } = await runBreadthDepthCheck<CheckPayload, Session>(owner);
     expect(checked.remaining).toBe(0);
     await expect(sessionStatus(owner, "Question budget exhausted. Unresolved questions remain.")).toBeVisible();
     await expect(askButton(owner)).toBeDisabled();
     await expect(checkOpener(owner)).toBeDisabled();
-    await expect(facilitationMode(owner)).toBeDisabled();
+    await expect(await openFacilitationMode(owner)).toBeDisabled();
 
     // Adopting the proposals is not asking: it still works and spends nothing.
     await goToArea(owner, "understanding");

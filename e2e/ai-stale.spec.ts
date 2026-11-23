@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
-import { disclosureSummary, form, openEvidence, openSession, privatePanel, ready, recordAnchor, recordTail, registerMaterial, settledTopicText, sharingPreview, signIn, workbench } from "./support";
+import { disclosureSummary, expectAlsoShare, form, openEvidence, openSession, privatePanel, ready, recordAnchor, recordTail, registerMaterial, settledTopicText, shareHistoricalBlocked as historicalBlocked, shareItem, sharingPreview, signIn, workbench } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -65,10 +65,8 @@ for (const change of ["revision", "withdrawal", "access loss"] as const) {
       const historical = await summaryForm(page);
       // A withdrawn or unavailable source is no longer offered to attach.
       if (change !== "revision") await expect(historical.getByRole("checkbox", { name: "Attach material: Public evidence", exact: true })).toHaveCount(0);
-      for (const name of ["Include Q&A 1", "Select Q&A 1 for sharing", "Select summary 1 for sharing"]) {
-        await expect(page.getByRole("checkbox", { name, exact: true })).toBeDisabled();
-        await expect(page.getByRole("checkbox", { name, exact: true })).not.toBeChecked();
-      }
+      await expect(page.getByRole("checkbox", { name: "Include Q&A 1", exact: true })).toBeDisabled();
+      await expect(page.getByRole("checkbox", { name: "Include Q&A 1", exact: true })).not.toBeChecked();
       // Nothing current to summarize: generating sends nothing and says why on the Q&A group.
       let summaryPosts = 0;
       const countSummaryPosts = (request: Request) => { if (request.method() === "POST" && request.url().includes("generate_sharing_summary")) summaryPosts += 1; };
@@ -78,7 +76,11 @@ for (const change of ["revision", "withdrawal", "access loss"] as const) {
       await expect(historical.getByRole("group", { name: "Q&A to summarize", exact: true })).toContainText("Choose at least one Q&A to summarize");
       page.off("request", countSummaryPosts);
       expect(summaryPosts).toBe(0);
-      await expect(page.getByRole("button", { name: "Review sharing", exact: true })).toHaveAttribute("aria-disabled", "true");
+      // A historical Q&A or summary cannot be shared: its own share is held and says why.
+      for (const name of ["Share Q&A 1", "Share summary 1"]) {
+        await expect(shareItem(privatePanel(page), name)).toHaveAttribute("aria-disabled", "true");
+        await expect(shareItem(privatePanel(page), name)).toHaveAccessibleDescription(historicalBlocked);
+      }
       await disclosureSummary(old, "Historical — evidence changed").click();
       await expect(old.getByRole("heading", { name: "Private AI response", exact: true })).toBeVisible();
 
@@ -94,7 +96,9 @@ for (const change of ["revision", "withdrawal", "access loss"] as const) {
       if (change === "revision") await current.getByRole("checkbox", { name: "Attach material: Public evidence", exact: true }).check();
       const freshSummaryRequest = await compose(page, 2);
       expect(commandId(freshSummaryRequest)).not.toBe(commandId(firstSummaryRequest));
-      await expect(page.getByRole("checkbox", { name: "Select summary 2 for sharing", exact: true })).toBeEnabled();
+      // From the current Q&A's preview, the historical items cannot be added and the current summary can.
+      await expect(shareItem(privatePanel(page), "Share summary 2")).not.toHaveAttribute("aria-disabled");
+      await expectAlsoShare(page, "Share Q&A 2", { "Select Q&A 1 for sharing": false, "Select summary 1 for sharing": false, "Select summary 2 for sharing": true });
       await expect(summary(page, 2)).not.toContainText(label);
       await expect(summary(page, 2)).toContainText(marker);
       if (change === "revision") {
@@ -104,7 +108,8 @@ for (const change of ["revision", "withdrawal", "access loss"] as const) {
       await open(page, other);
       expect(await stableText(page)).toBe(otherBefore);
       await expect((await summaryForm(page)).getByRole("checkbox", { name: "Include Q&A 1", exact: true })).toBeEnabled();
-      await expect(page.getByRole("checkbox", { name: "Select summary 1 for sharing", exact: true })).toBeEnabled();
+      await expect(shareItem(privatePanel(page), "Share summary 1")).not.toHaveAttribute("aria-disabled");
+      await expectAlsoShare(page, "Share Q&A 1", { "Select summary 1 for sharing": true });
     } finally {
       await context.close();
       rmSync(directory, { recursive: true, force: true });
@@ -127,9 +132,8 @@ test("Only-me revision changes registrant derivatives but not recipient shared-s
     await (await summaryForm(owner)).getByRole("checkbox", { name: "Include Q&A 1", exact: true }).check();
     // Claim-mediated input: do not attach or directly share the Only-me source.
     await compose(owner, 1);
-    await owner.getByRole("checkbox", { name: "Select summary 1 for sharing", exact: true }).check();
-    await owner.getByRole("button", { name: "Review sharing", exact: true }).click();
-    const preview = sharingPreview(owner);
+    await shareItem(privatePanel(owner), "Share summary 1").click();
+    const preview = sharingPreview(privatePanel(owner));
     await preview.getByRole("checkbox", { name: handles[1], exact: true }).check();
     await expect(preview.getByRole("button", { name: "Share", exact: true })).not.toHaveAttribute("aria-disabled");
     await preview.getByRole("button", { name: "Share", exact: true }).click();
@@ -147,7 +151,8 @@ test("Only-me revision changes registrant derivatives but not recipient shared-s
     await expect(owner.locator(`#${recordAnchor("claim", claim)}`)).toContainText("your Only-me material");
     await expect(answer(owner, "Review the privately cited claim")).toContainText(reason);
     await expect(summary(owner, 1)).toContainText(reason);
-    await expect(owner.getByRole("checkbox", { name: "Select summary 1 for sharing", exact: true })).toBeDisabled();
+    await expect(shareItem(privatePanel(owner), "Share summary 1")).toHaveAttribute("aria-disabled", "true");
+    await expect(shareItem(privatePanel(owner), "Share summary 1")).toHaveAccessibleDescription(historicalBlocked);
     expect(await dto(member, request)).toBe(beforeBytes);
     await member.reload(); await ready(member);
     await expect(received.getByRole("heading", { name: "AI summary shared by tracer_owner", exact: true })).toBeVisible();

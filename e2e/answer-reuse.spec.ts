@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
-import { answerMarker, askButton, commit, decisionPanel, earlierAnswer, facilitationMode as mode, findReuseCandidates, form, goToArea, hydrated, keyQuestions, openEvidence, openPrivatePanel, openSession, openUnderstanding, perspectiveReason, privatePanel, questionInput, readAgainButton, readyUnderstanding, recordAnchor, remaining, reuseCandidates as candidates, shareQaWith, signIn, understanding, workbench } from "./support";
+import { answerMarker, askButton, chooseFacilitationMode, commit, decisionPanel, earlierAnswer, findReuseCandidates, form, goToArea, hydrated, keyQuestions, openEvidence, openFacilitationMode, openPrivatePanel, openSession, openUnderstanding, perspectiveReason, privatePanel, questionInput, readAgainButton, readyUnderstanding, recordAnchor, remaining, reuseCandidates as candidates, shareQaWith, signIn, understanding, workbench } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -31,7 +31,7 @@ test("own normalized answers are optional, Use preserves budget, and only an act
   try {
     const [page] = fixture.pages;
     await openTopicSession(page, fixture.topic);
-    await mode(page).selectOption("clarification");
+    await chooseFacilitationMode(page, "clarification");
     const question = `Review the recorded evidence ${randomUUID()}`;
     const first = await ask(page, question);
     const repeated = `  ${question.toUpperCase().replaceAll(" ", "   ")}？！  `;
@@ -43,7 +43,7 @@ test("own normalized answers are optional, Use preserves budget, and only an act
     await expect(candidates(page)).toHaveCount(0);
     // Changing mode triggers the same debounced read as editing the question.
     const listed = page.waitForResponse(response => response.ok() && response.url().includes("find_reuse_candidates"));
-    await mode(page).selectOption("clarification");
+    await chooseFacilitationMode(page, "clarification");
     const own = await (await listed).json() as Candidate[];
     expect(own).toHaveLength(1);
     expect(own[0]).toMatchObject({ source: "own", author: "You", session_id: first.session.session_id, turn_id: first.session.turns[0].turn_id, question, facilitation_mode: "clarification" });
@@ -83,12 +83,12 @@ test("own normalized answers are optional, Use preserves budget, and only an act
     await expect(remaining(page)).toHaveText(`Remaining questions: ${questionLimit - 1}`);
     await expect(privatePanel(page).getByRole("article")).toHaveCount(1);
 
-    await mode(page).selectOption("clarification");
+    await chooseFacilitationMode(page, "clarification");
     expect(await find(page, repeated)).toHaveLength(1);
     await candidates(page).getByRole("button", { name: "Ask again", exact: true }).click();
     await expect(candidates(page)).toHaveCount(0);
     await expect(questionInput(page)).toHaveValue(repeated);
-    await expect(mode(page)).toHaveValue("clarification");
+    await expect(await openFacilitationMode(page)).toHaveValue("clarification");
     await expect(remaining(page)).toHaveText(`Remaining questions: ${questionLimit - 1}`);
     await expect(privatePanel(page).getByRole("article")).toHaveCount(1);
     expect(writes.requests).toEqual([]);
@@ -107,7 +107,7 @@ test("own normalized answers are optional, Use preserves budget, and only an act
 
     // An identical question in another topic must not disclose the prior answer.
     await openTopicSession(page, fixture.other);
-    await mode(page).selectOption("clarification");
+    await chooseFacilitationMode(page, "clarification");
     expect(await find(page, repeated)).toEqual([]);
     await expect(candidates(page)).toHaveCount(0);
     await expect(privatePanel(page)).not.toContainText(marker);
@@ -121,7 +121,7 @@ test("shared candidates show attribution and visible-change reasons without beco
     const [owner, member, third] = fixture.pages;
     // The owner records a claim, so the owner works on the evidence and claims area.
     await openTopicSession(owner, fixture.topic, openEvidence);
-    await mode(owner).selectOption("clarification");
+    await chooseFacilitationMode(owner, "clarification");
     const question = `Which evidence should we review ${randomUUID()}?`;
     const original = await ask(owner, question);
     const marker = answerMarker(original.session);
@@ -136,7 +136,7 @@ test("shared candidates show attribution and visible-change reasons without beco
     await expect(owner.locator(`#${recordAnchor("claim", committed.target_id)}`)).toContainText(claimBody);
 
     await openTopicSession(member, fixture.topic);
-    await mode(member).selectOption("clarification");
+    await chooseFacilitationMode(member, "clarification");
     const visible = await find(member, question);
     expect(visible).toHaveLength(1);
     expect(visible[0]).toMatchObject({ source: "shared", author: handles[0], session_id: original.session.session_id, turn_id: original.session.turns[0].turn_id, changed_context: ["claim"] });
@@ -174,7 +174,7 @@ test("shared candidates show attribution and visible-change reasons without beco
     writes.stop();
 
     await openTopicSession(third, fixture.topic);
-    await mode(third).selectOption("clarification");
+    await chooseFacilitationMode(third, "clarification");
     expect(await find(third, question)).toEqual([]);
     await expect(candidates(third)).toHaveCount(0);
     await expect(privatePanel(third).getByText(perspectiveReason, { exact: true })).toHaveCount(0);

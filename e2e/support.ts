@@ -126,7 +126,7 @@ export const notCurrent = "Not current: updates could not be loaded. Your curren
 export const readAgainButton = (page: Page) => contextHeader(page).getByRole("button", { name: "Read again", exact: true });
 /** The topic frame's parts beside the area screen, on every area: the private AI panel (closed: hidden, never unmounted) and the sharing preview. */
 export const topicFrameParts = (page: Page) => page.locator('main [data-component="private-facilitator"], main [data-component="sharing-preview"]');
-/** The topic frame's main column: the sharing preview and its outcome line at its head, then the area screen. The private AI panel stands beside it (or after it, when the column cannot keep its width). */
+/** The topic frame's main column: a material's sharing preview and the sharing outcome line at its head (a share from the private panel says its outcome there only while the panel is closed), then the area screen. The private AI panel stands beside it (or after it, when the column cannot keep its width even with the navigation folded). */
 export const mainColumn = (page: Page) => page.locator("main .topic-workspace > .screen-column");
 /** A material record's state line (`State: Available`, `Withdrawn`, `Original location unavailable`, `Unconfirmed`). */
 export const materialState = (record: Locator) => record.locator(".source-record__state");
@@ -142,10 +142,27 @@ export const sharingPreview = (scope: Scope) => scope.locator('[data-component="
 export const permissionPanel = (scope: Scope) => scope.locator('[data-component="permission-panel"]');
 /** The value of a permission-panel row (`Scope` → `This topic`, `Permission` → `Read`): the `dd` after the `dt` named exactly `label`. */
 export const permissionRow = (scope: Scope, label: string) => scope.locator("dt").filter({ hasText: new RegExp(`^${label}$`) }).locator("+ dd");
-/** The line at the head of the main column after a share from the preview (`Shared.`, or that the item is gone and nothing was shared). */
-export const sharingOutcome = (page: Page) => page.locator("#sharing-outcome");
-/** The direct share of one item (`Share Q&A 1`, `Share insight 1`, `Share summary 1`, a material's `Share`): it opens the preview of that item alone. */
+/**
+ * The line that says what the last share did (`Shared.`, that it could not be confirmed, or that the item is gone and nothing was shared),
+ * a status in one place at a time: in the private panel right below the share button of the item it was sent from while the panel is
+ * open; at the head of the main column for a material's share and for any share while the panel is closed.
+ */
+export const sharingOutcome = (scope: Scope) => scope.locator("#sharing-outcome");
+/**
+ * The share of one item (`Share Q&A 1`, `Share insight 1`, `Share summary 1`, a material's `Share`): it opens the preview of that item. A
+ * private panel item's preview opens inside the panel, right below that item's actions, where `alsoShare` adds the member's other items; a
+ * material's opens at the head of the main column.
+ */
 export const shareItem = (scope: Scope, label: string) => scope.getByRole("button", { name: label, exact: true });
+/** In an open panel preview, the box that adds one more of the member's items to it (`Select Q&A 2 for sharing`): the `Also share` group. */
+export const alsoShare = (preview: Locator, label: string) =>
+  preview.getByRole("group", { name: "Also share", exact: true }).getByRole("checkbox", { name: label, exact: true });
+/** The preview's line that says why `Share` can or cannot be used (`The topic changed; this preview is being updated …`). */
+export const sharingReason = (preview: Locator) => preview.locator("#sharing-reason");
+/** The preview's line after a share that did not go through (`This preview changed after another update …`). */
+export const sharingFailure = (preview: Locator) => preview.locator("#sharing-failure");
+/** The cursor of the read `surface` itself applied (its own `data-reflected-cursor`): it changes each time the surface applies a new read. */
+export const ownCursor = (surface: Locator) => surface.getAttribute("data-reflected-cursor");
 export const aiGeneratedNotice = (scope: Scope) => scope.locator('[data-component="ai-generated-notice"]');
 export const aiStaleNotice = (scope: Scope) => scope.locator('[data-component="ai-stale"]');
 export const partialPerspectiveNotice = (scope: Scope) => scope.locator('[data-component="partial-perspective"]');
@@ -1202,6 +1219,8 @@ type OnDemandForm = {
   landing: (action: SentAction, result: CommitResult, sent: SentBody, read: unknown, drafted: readonly number[] | undefined) => string;
   /** The commit ends the target's need for this form, so its opener is no longer drawn (a finished resolution, a decided objection, a marked draft). */
   removesOpener?: (action: SentAction, result: CommitResult) => boolean;
+  /** The summary of the closed-by-default disclosure the opener sits in (`More private tools`): `form` opens it first. */
+  within?: string;
 };
 /**
  * What a form's commit answered: a workbench command's target, (the private panel's insight and summary forms) the member's session, (S-06)
@@ -1250,6 +1269,9 @@ export const relationAnchor = (kind: "Depends on" | "Disputes", from: string, to
 export const originalHref = (topic: string, material: string, version?: number) =>
   `/api/topics/${topic}/materials/${material}/original${version === undefined ? "" : `?version=${version}`}`;
 
+/** The summary of the private AI panel's closed-by-default disclosure of its less frequent tools (opening a session, the check, insights, summaries). */
+const PRIVATE_TOOLS = "More private tools";
+
 /** The on-demand authoring forms by name. Each opens in place from its opener, closes on the server's confirmation and moves the focus to the new or changed item. */
 const WORKBENCH_FORMS: Record<string, OnDemandForm> = {
   "Record claim": { opener: "Record a claim", first: "Claim body", outcome: "Claim recorded.", landing: (_, result) => recordAnchor("claim", result.target_id!) },
@@ -1292,15 +1314,16 @@ const WORKBENCH_FORMS: Record<string, OnDemandForm> = {
   },
   "Revise wording": { opener: "Revise the wording", first: "Decision wording", outcome: "New wording version recorded.", landing: () => "decision-wording" },
   "Your statement": { opener: "Record your statement", submit: "Submit statement", first: "Statement on this decision", outcome: "Statement recorded.", landing: () => "alignment-member-you" },
-  // The private AI panel's on-demand forms: the commit answers with the member's session, and the focus lands on the record it added.
+  // The private AI panel's on-demand forms, behind its `More private tools` disclosure: the commit answers with the member's session, and the
+  // focus lands on the record it added.
   "Save insight": {
-    opener: "Write a private insight", first: "Insight", outcome: "Insight saved.",
+    opener: "Write a private insight", within: PRIVATE_TOOLS, first: "Insight", outcome: "Insight saved.",
     landing: (_, result, sent) => recordAnchor("insight", result.insights!.filter(item => item.body === sent.body).at(-1)!.insight_id),
   },
   "Generate summary": {
     // The form focuses its first usable box: Q&A 1 of the group `Q&A to summarize` (a historical Q&A's box is disabled and skipped), or (no Q&A yet) the first material to attach.
-    opener: "Generate a summary", first: region => region.locator("input:not([disabled])").first(), mayOpenWithoutField: true, outcome: "Summary generated.",
-    landing: (_, result) => recordAnchor("summary", result.summaries!.at(-1)!.summary_id),
+    opener: "Generate a summary", within: PRIVATE_TOOLS, first: region => region.locator("input:not([disabled])").first(), mayOpenWithoutField: true,
+    outcome: "Summary generated.", landing: (_, result) => recordAnchor("summary", result.summaries!.at(-1)!.summary_id),
   },
   // The S-06 forms (crates/web/src/concept_forms.rs): the commit answers with public numbers, and the focus lands on the new or changed
   // concept, meaning, relation or link record of the concepts read that holds it. A retraction ends both forms of its record.
@@ -1516,13 +1539,14 @@ export function formOpener(scope: Scope, name: string): Locator {
 }
 
 /**
- * The form named `name`, shown. An on-demand authoring form (`WORKBENCH_FORMS`) opens in place: when closed, its opener in `scope` opens it,
- * `aria-expanded` turns true and focus moves to its first field; the form is the one in the region the opener controls. Every other form
- * opens the disclosure whose summary is its name.
+ * The form named `name`, shown. An on-demand authoring form (`WORKBENCH_FORMS`) opens in place: when closed, its opener in `scope` opens it
+ * (after the disclosure it sits in, when it has one), `aria-expanded` turns true and focus moves to its first field; the form is the one in
+ * the region the opener controls. Every other form opens the disclosure whose summary is its name.
  */
 export async function form(scope: Scope, name: string): Promise<Locator> {
   const onDemand = namedForm(name);
   if (!onDemand) return (await openDisclosure(scope, name)).getByRole("form", { name, exact: true });
+  if (onDemand.within) await openDisclosure(scope, onDemand.within);
   const toggle = formOpener(scope, name);
   const region = pageOf(scope).locator(`[id="${await toggle.getAttribute("aria-controls")}"]`);
   if ((await toggle.getAttribute("aria-expanded")) === "false") {
@@ -1887,12 +1911,76 @@ export async function openPrivatePanel(page: Page): Promise<void> {
   await expect(privatePanel(page)).toBeVisible();
 }
 
+/** Opens the private AI panel and its closed-by-default `More private tools` disclosure (opening a session, the check, insights, summaries); returns the disclosure. */
+export async function openPrivateTools(page: Page): Promise<Locator> {
+  await openPrivatePanel(page);
+  const tools = await openDisclosure(privatePanel(page), PRIVATE_TOOLS);
+  await expect(tools).toHaveJSProperty("open", true);
+  return tools;
+}
+
+/**
+ * Opens the member's private session from `More private tools`: `always` presses `Open private session` (there must be none yet);
+ * `if-shown` presses it only while the panel offers it (no session yet) and does nothing when the session is open. Either way the session's
+ * budget line is then shown and `Ask privately` can be used. (The first `Ask privately` also opens the session; `ask` relies on that.)
+ */
 export async function openSession(page: Page, start: "if-shown" | "always" = "if-shown") {
   await openPrivatePanel(page);
-  const opener = privatePanel(page).getByRole("button", { name: "Open private session", exact: true });
-  if (start === "always") await opener.click();
-  else if (await opener.count()) await opener.click();
+  // The opener stays mounted inside the closed disclosure, so its presence is read from the markup, not the accessibility tree.
+  if (start === "always" || (await privatePanel(page).locator("#open-private-session").count())) {
+    await openPrivateTools(page);
+    await privatePanel(page).getByRole("button", { name: "Open private session", exact: true }).click();
+  }
+  await expect(remaining(page)).toBeVisible();
   await expect(askButton(page)).toBeEnabled();
+}
+
+/** Opens the question form's closed-by-default `Advanced: facilitation mode` disclosure; returns its mode box (`facilitationMode`). */
+export async function openFacilitationMode(page: Page): Promise<Locator> {
+  await openPrivatePanel(page);
+  const options = await openDisclosure(privatePanel(page), "Advanced: facilitation mode");
+  await expect(options).toHaveJSProperty("open", true);
+  return facilitationMode(page);
+}
+
+/** Chooses the facilitation mode `value` (`""`: General, no particular mode) in the question form's advanced disclosure. */
+export async function chooseFacilitationMode(page: Page, value: string): Promise<void> {
+  await (await openFacilitationMode(page)).selectOption(value);
+}
+
+// Task measurements of the private panel (report only, `task-…` attachments in the experience report).
+/** One measurement: the user inputs a scripted minimum path took (`actions`) or the controls visible in the panel (`controls`), against its target. */
+export type TaskMeasurement = { task: string; target: number; context: Record<string, string | number>; viewport: string } & ({ actions: number } | { controls: number });
+
+/** Counts the user inputs of a task: `act` performs one (a click, a fill of the whole text, a check, a choice or a key press) and adds 1. */
+export function countedActions() {
+  let count = 0;
+  return {
+    async act<T>(input: () => Promise<T>): Promise<T> {
+      count += 1;
+      return input();
+    },
+    get count() { return count; },
+  };
+}
+
+/** The controls a person sees in `region`: the visible buttons, links, text boxes, choice boxes, checkboxes, radios and disclosure summaries. */
+export async function visibleControls(region: Locator): Promise<number> {
+  let count = 0;
+  for (const role of ["button", "link", "textbox", "combobox", "checkbox", "radio"] as const) {
+    for (const control of await region.getByRole(role).all()) if (await control.isVisible()) count += 1;
+  }
+  for (const summary of await region.locator("summary").all()) if (await summary.isVisible()) count += 1;
+  return count;
+}
+
+/** Attaches one task measurement as `task-{task}` with the test it came from (no record identifier may be in it); the test's result never depends on it. */
+export async function reportTask(testInfo: TestInfo, entry: TaskMeasurement): Promise<void> {
+  const report = { ...entry, origin: `${basename(testInfo.file)}: ${testInfo.title}` };
+  onlyIds(JSON.stringify(report), "task measurement", []);
+  await testInfo.attach(`task-${entry.task}`, { body: JSON.stringify(report, null, 2), contentType: "application/json" });
+  const measured = "actions" in entry ? `${entry.actions} actions` : `${entry.controls} controls`;
+  console.log(`[task] ${entry.task}: ${measured} (target <= ${entry.target})`);
 }
 
 export async function ask<S extends { remaining: number }>(page: Page, question: string): Promise<{ session: S }> {
@@ -2039,12 +2127,14 @@ export async function findReuseCandidates<C>(page: Page, question: string): Prom
   return result;
 }
 
-/** Shares Q&A 1 with `recipient` only through the selection (`Select Q&A 1 for sharing`, then `Review sharing`); every other of `members` is offered and unchecked. */
+/**
+ * Shares Q&A 1 alone with `recipient` through its own `Share Q&A 1`: its preview opens in the panel, every other of `members` is offered and
+ * left unchecked, and nothing is added through `Also share`.
+ */
 export async function shareQaWith(page: Page, members: readonly string[], recipient: string) {
   await openPrivatePanel(page);
-  await privatePanel(page).getByRole("checkbox", { name: "Select Q&A 1 for sharing", exact: true }).check();
-  await privatePanel(page).getByRole("button", { name: "Review sharing", exact: true }).click();
-  const preview = sharingPreview(page);
+  await shareItem(privatePanel(page), "Share Q&A 1").click();
+  const preview = sharingPreview(privatePanel(page));
   await expect(permissionPanel(preview)).toBeVisible();
   for (const handle of members) await preview.getByRole("checkbox", { name: handle, exact: true }).setChecked(handle === recipient);
   await expect(preview.getByRole("checkbox", { checked: true })).toHaveCount(1);
@@ -2056,6 +2146,29 @@ export async function shareQaWith(page: Page, members: readonly string[], recipi
   expect((await pending).ok()).toBe(true);
   await expect(sharingOutcome(page).and(page.getByRole("status"))).toHaveText("Shared.");
   await expect(preview).toHaveCount(0);
+}
+
+/** Why a historical Q&A's or summary's own `Share …` is held (its accessible description). */
+export const shareHistoricalBlocked = "Historical content cannot be shared. Ask again or generate a new summary.";
+
+/**
+ * Opens the preview of the panel item shared by `opener`, requires each named `Also share` box enabled (`true`) or disabled (`false`) and
+ * unchecked, then cancels it, which returns the focus to `opener`.
+ */
+export async function expectAlsoShare(page: Page, opener: string, boxes: Record<string, boolean>) {
+  const share = shareItem(privatePanel(page), opener);
+  await share.click();
+  const preview = sharingPreview(privatePanel(page));
+  await expect(preview.getByRole("heading", { name: "Review before sharing", exact: true })).toBeFocused();
+  for (const [name, enabled] of Object.entries(boxes)) {
+    const box = alsoShare(preview, name);
+    if (enabled) await expect(box).toBeEnabled();
+    else await expect(box).toBeDisabled();
+    await expect(box).not.toBeChecked();
+  }
+  await preview.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(preview).toHaveCount(0);
+  await expect(share).toBeFocused();
 }
 
 // Expert requests (4.5).
@@ -2371,7 +2484,10 @@ export async function openSharedStances(page: Page): Promise<Locator> {
 export async function appliedCursor(surface: Locator): Promise<string | null> {
   return surface.locator("[data-reflected-cursor]").getAttribute("data-reflected-cursor");
 }
-/** The button that opens and closes the check form in place (`aria-expanded`; pressing it while open closes the form). */
+/**
+ * The button that opens and closes the check form in place (`aria-expanded`; pressing it while open closes the form). It sits in the panel's
+ * `More private tools` disclosure: `openPrivateTools` (or `openCheckForm`) shows it.
+ */
 export const checkOpener = (page: Page) => privatePanel(page).getByRole("button", { name: "Check breadth and depth", exact: true });
 /** The region the check form opens into (hidden, never unmounted, while closed). */
 export const checkRegion = (page: Page) => privatePanel(page).locator("#breadth-depth-form");
@@ -2393,9 +2509,9 @@ export async function topicVersion(page: Page): Promise<number> {
   return shownTopicVersion(understanding(page));
 }
 
-/** Opens the check form in the private panel when it is closed (the opener is a toggle: it is pressed only while it says it is closed). */
+/** Opens the check form in the private panel's tools when it is closed (the opener is a toggle: it is pressed only while it says it is closed). */
 export async function openCheckForm(page: Page): Promise<Locator> {
-  await openPrivatePanel(page);
+  await openPrivateTools(page);
   const opener = checkOpener(page);
   await expect(opener).toHaveAttribute("aria-controls", "breadth-depth-form");
   if ((await opener.getAttribute("aria-expanded")) === "false") await opener.click();

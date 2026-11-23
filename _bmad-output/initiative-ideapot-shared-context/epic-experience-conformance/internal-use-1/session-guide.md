@@ -32,8 +32,8 @@
 | Needs your attention | 내게 필요한 행동 | 홈 |
 | Record a claim → Record claim | 주장 기록 → 주장 기록하기 | 근거와 주장 |
 | Raise an objection → Raise objection | 반론 제기하기 → 반론 제기 | 주장 카드(앞의 것이 열기 버튼, 뒤의 것이 제출 버튼) |
-| Private questions → Private AI facilitation → Open private session → Ask privately | 개인 질문 → 개인 질문 · AI 퍼실리테이터 → 비공개 세션 열기 → 비공개로 질문하기 | 화면 위쪽(맥락 머리글)의 버튼이 비공개 AI 패널을 엽니다 |
-| Write a private insight → Save insight → Select insight n for sharing → Review sharing → Recipients → Share | 비공개 통찰 쓰기 → 통찰 저장 → 공유할 통찰 n 선택 → 공유 검토 → 수신자 → 공유 | 비공개 AI 패널(통찰을 저장하고 선택하기 전에는 공유 검토를 열 수 없습니다) |
+| Private questions → Private AI facilitation → Question → Ask privately | 개인 질문 → 개인 질문 · AI 퍼실리테이터 → 질문 → 비공개로 질문하기 | 화면 위쪽(맥락 머리글)의 버튼이 비공개 AI 패널을 엽니다(첫 질문이 비공개 세션도 엽니다) |
+| More private tools → Write a private insight → Save insight → Share insight n → Recipients → Share | 다른 비공개 도구 → 비공개 통찰 쓰기 → 통찰 저장 → 통찰 n 공유 → 수신자 → 공유 | 비공개 AI 패널(미리보기는 그 통찰 바로 아래에 열립니다) |
 | Add a key question | 핵심 질문 더하기 | 이해와 입장 |
 | Check understanding / Record stance | 이해 확인 / 입장 기록 | 이해와 입장 |
 | Propose decision wording / Your statement / Submit statement | 결정 문구 제안 / 내 표명 / 표명 제출 | 결정 |
@@ -67,7 +67,7 @@
 - iu-research: ① iu-dev의 주장 카드에서 **Raise an objection**(열기 버튼)을 열고 **Target cited evidence**를 고른 뒤 **Reason**을 적어 **Raise objection**(제출)합니다. ② 같은 영역에서 **Record a claim**으로 **Contribution form**을 **Opinion**, **Verification state**를 **Uncertainty**로 한 주장을 기록한 뒤, **Relate two claims**(**Relate claims**)에서 **From claim**=내 주장, **Relation kind**=**Disputes**, **To claim**=iu-dev의 주장으로 잇습니다. 해결 처리는 하지 않습니다.
 - 모두: 다른 사람의 주장이 내 화면에 나타나는 모습을 봅니다(필요하면 **Read again**). 인용 근거 중 **내가 읽을 수 없는 것**이 있으면 화면이 어떻게 말하는지 봅니다.
 
-**S3 — 비공개 AI (10분, AI를 켠 세션(A 갈래)만).** 화면 위쪽의 **Private questions**(개인 질문) 버튼으로 **Private AI facilitation** 패널을 열고 **Open private session**을 누른 뒤 합성 내용으로만 1–2개 질문(**Question** → **Ask privately**)을 합니다. 질문과 화면에서 만들어 보내는 사안 기록 맥락은 **외부 모델 제공자에게 전달**됩니다(다른 구성원에게는 보이지 않지만 제공자에게는 나갑니다). 통찰 공유 순서: **Write a private insight**로 통찰을 쓰고 **Save insight** → **Select insight n for sharing**로 그 통찰을 **선택** → **Review sharing** → **Recipients**에서 받을 사람 선택 → **Share**. 통찰을 저장하고 선택하기 전에는 공유 검토가 막혀 있습니다. 공유하지 않은 질문·답·통찰은 다른 사람에게 보이면 안 됩니다. **AI 없이 시작한 세션(B 갈래)에서는 S3 전체를 건너뜁니다**: 모델이 없으면 비공개 세션을 열 수 없고, 통찰 쓰기 칸은 열린 세션 안에서만 나오므로 질문뿐 아니라 **통찰 쓰기와 공유도 할 수 없습니다.** 진행자가 알리고 패널만 보여 줍니다(기록 양식 보조 표에 "AI 미사용").
+**S3 — 비공개 AI (10분, AI를 켠 세션(A 갈래)만).** 화면 위쪽의 **Private questions**(개인 질문) 버튼으로 **Private AI facilitation** 패널을 열고 합성 내용으로만 1–2개 질문(**Question** → **Ask privately**)을 합니다. 첫 **Ask privately**가 비공개 세션도 엽니다. 질문과 화면에서 만들어 보내는 사안 기록 맥락은 **외부 모델 제공자에게 전달**됩니다(다른 구성원에게는 보이지 않지만 제공자에게는 나갑니다 — **Ask privately** 바로 위 문장이 이를 말합니다). 통찰 공유 순서: **More private tools**를 펼쳐 **Write a private insight**로 통찰을 쓰고 **Save insight** → 그 통찰의 **Share insight n** → 그 통찰 바로 아래에 열린 미리보기의 **Recipients**에서 받을 사람 선택 → **Share**. **Share insight n**은 통찰을 저장한 뒤에만 나옵니다. 공유하지 않은 질문·답·통찰은 다른 사람에게 보이면 안 됩니다. **AI 없이 시작한 세션(B 갈래)에서는 S3 전체를 건너뜁니다**: 모델이 없으면 비공개 세션을 열 수 없고, 통찰 쓰기 칸은 열린 세션 안에서만 나오므로 질문뿐 아니라 **통찰 쓰기와 공유도 할 수 없습니다.** 진행자가 알리고 패널만 보여 줍니다(기록 양식 보조 표에 "AI 미사용").
 
 **S4 — 이해와 입장 (10분).** iu-owner가 **Understanding and stance**에서 **Add a key question**으로 핵심 질문을 더합니다. 모두 **Check understanding**으로 자기 말로 답하고 **Reason**을 적습니다(**답과 Reason 모두 필수**; 뜻이 불분명하면 **Meaning still unclear**를 체크). 입장을 남기고 싶으면 **Record stance**를 씁니다. 이해 확인은 동의가 아닙니다.
 

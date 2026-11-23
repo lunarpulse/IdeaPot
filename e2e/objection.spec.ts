@@ -5,7 +5,10 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { commit, decisionPanel as panel, evidenceChoice, expectTopicVersion, form, goToArea, limit, openDecision, openPrivatePanel, privatePanel, readAgainButton, recordAnchor, recordTail, registerMaterial, relationAnchor, shownTopicVersion, signIn, submitForm, topicCommit, understanding, versionShown, workbench } from "./support";
+import {
+  commit, decisionPanel as panel, evidenceChoice, expectAlsoShare, expectTopicVersion, form, goToArea, limit, openDecision, openPrivatePanel, openSession, privatePanel, readAgainButton,
+  recordAnchor, recordTail, registerMaterial, relationAnchor, shareHistoricalBlocked, shareItem, shownTopicVersion, signIn, submitForm, topicCommit, understanding, versionShown, workbench,
+} from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -157,13 +160,15 @@ test("accepted public-evidence objection corrects history, refreshes another mem
     await expect(answer(owner, "Before accepted correction")).toContainText(corrected);
     await expect(summary(owner, 1)).toContainText(corrected);
     await expect((await summaryForm(owner)).getByRole("checkbox", { name: "Include Q&A 1", exact: true })).toBeDisabled();
-    await expect(owner.getByRole("checkbox", { name: "Select summary 1 for sharing", exact: true })).toBeDisabled();
+    await expect(shareItem(privatePanel(owner), "Share summary 1")).toHaveAttribute("aria-disabled", "true");
+    await expect(shareItem(privatePanel(owner), "Share summary 1")).toHaveAccessibleDescription(shareHistoricalBlocked);
     await ask(owner, "Regenerate after accepted correction");
     await expect(answer(owner, "Regenerate after accepted correction")).not.toContainText(corrected);
     await (await summaryForm(owner)).getByRole("checkbox", { name: "Include Q&A 2", exact: true }).check();
     await compose(owner, 2);
     await expect(summary(owner, 2)).not.toContainText(corrected);
-    await expect(owner.getByRole("checkbox", { name: "Select summary 2 for sharing", exact: true })).toBeEnabled();
+    await expect(shareItem(privatePanel(owner), "Share summary 2")).not.toHaveAttribute("aria-disabled");
+    await expectAlsoShare(owner, "Share Q&A 2", { "Select summary 1 for sharing": false, "Select summary 2 for sharing": true });
     await open(owner, other);
     expect(await shownTopicVersion(panel(owner))).toBe(otherVersion);
     await goToArea(owner, "evidence");
@@ -286,9 +291,7 @@ async function agree(page: Page) {
   await submitForm(target.page(), target, "Submit statement", topicCommit("agreement"));
 }
 async function ask(page: Page, question: string) {
-  await openPrivatePanel(page);
-  const start = privatePanel(page).getByRole("button", { name: "Open private session", exact: true });
-  if (await start.count()) await start.click();
+  await openSession(page);
   await expect(page.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
   await page.getByRole("textbox", { name: "Question", exact: true }).fill(question);
   await page.getByRole("button", { name: "Ask privately", exact: true }).click();

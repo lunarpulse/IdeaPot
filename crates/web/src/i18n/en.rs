@@ -485,7 +485,7 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::PermissionTopicMembers => "Every topic member can open it.".into(),
         Msg::PermissionOnlyMe => "Only you can open it, and anyone you explicitly share it with.".into(),
         Msg::PermissionOnline => "Only you can open it; online material cannot be shared yet.".into(),
-        Msg::PermissionEvidenceAndAi => "Can be cited as evidence and offered as AI context.".into(),
+        Msg::PermissionEvidenceAndAi => "Can be cited as evidence and selected as input when you generate a private AI summary.".into(),
         Msg::PermissionEvidenceNoAi => "Can be cited as evidence; never sent to the AI.".into(),
         Msg::PermissionExcluded => "Not offered as evidence or AI context.".into(),
         Msg::PermissionShareNote => "Sharing shows the recipients and their permission before anything is shared.".into(),
@@ -875,7 +875,7 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::PrivatePanelToggle => "Private questions".into(),
         Msg::PrivatePanelHeading => "Private AI facilitation".into(),
         Msg::PrivatePanelClose => "Close private questions".into(),
-        Msg::PrivateScope => "Private — only you and the AI see this until you choose to share it.".into(),
+        Msg::PrivateScope => "Private — other topic members do not see this until you choose to share it.".into(),
         Msg::PrivateMark => "Private".into(),
         Msg::PrivateNotAgreement => "This conversation is private to you. AI responses do not represent agreement or shared decisions.".into(),
         Msg::SessionNotOpened => "A private AI session has not been opened for this topic.".into(),
@@ -896,11 +896,11 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::ModeInsightGeneration => "Insight generation".into(),
         Msg::ModeSocratic => "Socratic questioning".into(),
         Msg::QuestionField => "Question".into(),
-        Msg::QuestionHint => "Only you and the AI see your question and its answer until you choose to share them.".into(),
+        Msg::QuestionHint => "Other members see it only if you share it.".into(),
         Msg::AskSubmit => "Ask privately".into(),
         Msg::AskWorking => "Working…".into(),
         Msg::QuestionRequired => "Question is required".into(),
-        Msg::AskBlockedNoSession => "Open your private session to ask.".into(),
+        Msg::MoreTools => "More private tools".into(),
         Msg::AskNotAnswered => "The response could not be generated. Your question is still available to retry.".into(),
         Msg::AskEmpty => "Ask a question about this topic.".into(),
         Msg::YourQuestion => "Your question".into(),
@@ -937,7 +937,7 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::SelectSummary { n } => format!("Select summary {n} for sharing").into(),
         Msg::ShareSummary { n } => format!("Share summary {n}").into(),
         Msg::SharingHeading => "Sharing".into(),
-        Msg::ReviewSharing => "Review sharing".into(),
+        Msg::PreviewAlsoShare => "Also share".into(),
         Msg::SelectAtLeastOne => "Select at least one item to share.".into(),
         Msg::YourShares => "Your shares".into(),
         Msg::NoActiveShares => "You have no active shares in this topic.".into(),
@@ -951,7 +951,9 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::OwnSharesLoading => "Reading your shares…".into(),
         Msg::ReviewBeforeSharing => "Review before sharing".into(),
         Msg::PreviewFromQuestions => "Opened from your private questions".into(),
-        Msg::PreviewFromSelection => "Opened from your selection".into(),
+        Msg::PreviewUpdating => {
+            "The topic changed; this preview is being updated before you can share.".into()
+        }
         Msg::PreviewFromMaterial { title } => format!("Opened from material {title}").into(),
         Msg::PreviewFromInsights => "Opened from your insights and summaries".into(),
         Msg::SelectedContent => "Selected content".into(),
@@ -975,7 +977,7 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::Shared => "Shared.".into(),
         Msg::ShareItemGone => "The item you were sharing is no longer available to share. Nothing was shared.".into(),
         Msg::ShareFailStale => "Evidence changed — regenerate before use. Ask the question again or generate a new summary using current inputs.".into(),
-        Msg::ShareFailChanged => "Sharing changed since the preview; review again.".into(),
+        Msg::ShareFailChanged => "This preview changed after another update in the topic. Review the updated preview and share again.".into(),
         Msg::ShareFailDenied => "Not shared: a recipient cannot access every input. Review the preview again.".into(),
         Msg::ShareFailUnknown => "Sharing could not be confirmed. Your selections are retained; retry to confirm the same request.".into(),
         Msg::ExcludedNone => "Not shared: no other private content is included.".into(),
@@ -2267,5 +2269,15 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         // <12.23>
         Msg::SummaryObjectionsInaccessible { count } => format!("{count} open objection(s) cite evidence you cannot access.").into(),
         // </12.23>
+        // <12.24>
+        Msg::AskProviderNotice => "Asking sends your questions and the claims, conditions and objections you can see to OpenAI under this topic's data-processing approval.".into(),
+        Msg::SummaryProviderNotice => "Generating a summary sends the topic's title and purpose, the claims, conditions and objections you can see, the selected questions and answers, and the contents of the selected materials to OpenAI, the external model provider, under this topic's data-processing approval.".into(),
+        Msg::AskFailConflict => "The topic changed while the answer was being prepared. No question was used; ask again.".into(),
+        Msg::AskFailDenied => "Not asked: AI is not available for this topic. No question was used.".into(),
+        Msg::AskFailUnavailable => "The AI model did not return a usable answer. No question was used; your question is still here to try again.".into(),
+        Msg::AskOptions => "Advanced: facilitation mode".into(),
+        Msg::ModeGeneral => "General (no particular mode)".into(),
+        Msg::ModeHelp => "Optional. General gives an ordinary answer; a mode asks the AI to clarify, find conflicts, gather minority views, generate insights or question you Socratically.".into(),
+        // </12.24>
     }
 }

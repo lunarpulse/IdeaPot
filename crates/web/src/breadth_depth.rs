@@ -398,11 +398,30 @@ pub(crate) fn BreadthFormView(
     }
 }
 
-/// The owner's panel for breadth and depth checks: the stored results, then
-/// the opener and form on the frame's state. The form is hidden, not
-/// unmounted, while closed, so what was typed stays.
+/// The owner's stored breadth and depth checks, in ledger order: records of
+/// the panel, drawn with its other records and never behind its tools.
 #[component]
-pub(crate) fn BreadthDepthChecks(topic_id: String, onfollow: EventHandler<String>) -> Element {
+pub(crate) fn BreadthDepthResults(
+    session: AiSessionWire,
+    onfollow: EventHandler<String>,
+) -> Element {
+    rsx! {
+        for (index, check) in session.breadth_depth_checks.iter().enumerate() {
+            BreadthDepthResult {
+                key: "{check.check_id}",
+                number: index + 1,
+                check: check.clone(),
+                onfollow,
+            }
+        }
+    }
+}
+
+/// The owner's way to make a breadth and depth check: the opener and form on
+/// the frame's state (the results are [`BreadthDepthResults`]). The form is
+/// hidden, not unmounted, while closed, so what was typed stays.
+#[component]
+pub(crate) fn BreadthDepthChecks(topic_id: String) -> Element {
     let frame = use_context::<TopicFrameState>();
     let assistant = frame.assistant;
     let topic = Uuid::parse_str(&topic_id).unwrap_or_default();
@@ -431,14 +450,6 @@ pub(crate) fn BreadthDepthChecks(topic_id: String, onfollow: EventHandler<String
     let sendable = stop.is_none() && !(assistant.pending)();
     let count = current.breadth_depth_checks.len();
     rsx! {
-        for (index, check) in current.breadth_depth_checks.iter().enumerate() {
-            BreadthDepthResult {
-                key: "{check.check_id}",
-                number: index + 1,
-                check: check.clone(),
-                onfollow,
-            }
-        }
         FormDisclosure {
             base: BASE.to_owned(),
             label: Msg::CheckBreadthDepth,
@@ -1104,7 +1115,12 @@ mod tests {
     #[component]
     fn PanelHarness(props: PanelProps) -> Element {
         let _frame = provide_context(Some(props.session.clone()));
-        rsx! { BreadthDepthChecks { topic_id: id(8).to_string(), onfollow: move |_| {} } }
+        // As the panel draws them: the results with its records, the opener
+        // and form among its tools.
+        rsx! {
+            BreadthDepthResults { session: props.session.clone(), onfollow: move |_| {} }
+            BreadthDepthChecks { topic_id: id(8).to_string() }
+        }
     }
 
     fn session(checks: Vec<BreadthDepthCheckWire>, remaining: u32) -> AiSessionWire {

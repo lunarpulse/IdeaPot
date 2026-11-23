@@ -1574,6 +1574,11 @@ pub(crate) fn FormShell(
     /// relay's boundary sentence), named before the status line.
     #[props(default)]
     described_by: Option<String>,
+    /// What follows the submit button and the status line, still in the form
+    /// (the private question's facilitation mode, kept below `Ask privately`
+    /// so the ask fits the panel's visible height).
+    #[props(default)]
+    after_submit: Option<Element>,
     children: Element,
 ) -> Element {
     let described = match (described_by, status.is_some()) {
@@ -1632,6 +1637,9 @@ pub(crate) fn FormShell(
                 }
             }
             FormStatusLine { id: format!("{base}-status"), status: status.clone() }
+            if let Some(after) = after_submit {
+                {after}
+            }
         }
     }
 }

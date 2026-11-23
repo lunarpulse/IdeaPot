@@ -81,6 +81,9 @@ test("cross-process notifications refresh authorized views, replay and revoke wi
     await draft.getByLabel("Purpose", { exact: true }).fill("Preserved draft");
     await draft.getByLabel("Change reason").fill("My change");
     await draft.getByLabel("Purpose", { exact: true }).focus();
+    // The topic read the material change woke waits briefly before it asks (a `Material` change alone); let it land, so the one aborted read
+    // below is the purpose revision's.
+    await expect(freshness(observer)).toHaveText("Up to date");
     // A failed background read must not unmount the edited workbench.
     await observer.route("**/*load_topic_ai_reflected*", route => route.abort("failed"), { times: 1 });
     workbench(directory, topic, "tracer_owner", { RevisePurpose: { purpose_version: 1, purpose: "New server purpose", reason: "External revision" } });

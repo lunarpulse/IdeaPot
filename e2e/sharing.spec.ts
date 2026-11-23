@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { commit, endpointCommit, form, formOutcome, noLeaks, openEvidence, openPrivatePanel, openSession, partialPerspectiveNotice, permissionPanel, permissionRow, privatePanel, ready, recordAnchor, recordTail, reloadWorkbench, sharedMaterialMetadata, sharingOutcome, sharingPreview, signIn, submitForm } from "./support";
+import { alsoShare, commit, endpointCommit, form, formOutcome, noLeaks, openEvidence, openPrivatePanel, openSession, partialPerspectiveNotice, permissionPanel, permissionRow, privatePanel, ready, recordAnchor, recordTail, reloadWorkbench, shareItem, sharedMaterialMetadata, sharingOutcome, sharingPreview, signIn, submitForm } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const passwords = {
@@ -147,9 +147,10 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await submitForm(owner, summary, "Generate summary", endpointCommit("generate_sharing_summary"));
     await expect(owner.getByRole("heading", { name: "AI summary 1", exact: true })).toBeVisible();
     await expect(partialPerspectiveNotice(privatePanel(owner).getByRole("listitem").filter({ has: owner.getByRole("heading", { name: "AI summary 1", exact: true }) }))).toContainText("Some perspectives are missing.");
-    await owner.getByRole("checkbox", { name: "Select insight 1 for sharing", exact: true }).check();
-    await owner.getByRole("button", { name: "Review sharing", exact: true }).click();
-    const preview = sharingPreview(owner);
+    // Insight 1's own share opens its preview in the panel; the member's other items are only offered there (`Also share`), unchecked.
+    const shareInsight = shareItem(privatePanel(owner), "Share insight 1");
+    await shareInsight.click();
+    const preview = sharingPreview(privatePanel(owner));
     await expect(preview.getByRole("heading", { name: "Review before sharing", exact: true })).toBeVisible();
     await expect(preview).toContainText(chosenInsight);
     await expect(preview).toContainText("Not shared:");
@@ -157,15 +158,25 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await expect(preview).toContainText("1 insight");
     await expect(preview).toContainText("1 summary");
     await expect(preview.getByRole("checkbox", { checked: true })).toHaveCount(0);
+    for (const other of ["Select Q&A 1 for sharing", "Select Q&A 2 for sharing", "Select insight 2 for sharing", "Select summary 1 for sharing"]) {
+      await expect(alsoShare(preview, other)).toBeEnabled();
+      await expect(alsoShare(preview, other)).not.toBeChecked();
+    }
+    await expect(alsoShare(preview, "Select insight 1 for sharing")).toHaveCount(0);
     await expect(permissionRow(preview, "Scope")).toHaveText("This topic"); await expect(permissionRow(preview, "Permission")).toHaveText("Read");
+    // Cancel and Escape close it and return the focus to the share that opened it; opened again it holds that insight alone again.
     await preview.getByRole("button", { name: "Cancel", exact: true }).click();
-    await expect(owner.getByRole("checkbox", { name: "Select insight 1 for sharing", exact: true })).toBeChecked();
-    await expect(owner.getByRole("button", { name: "Review sharing", exact: true })).toBeFocused();
-    await owner.getByRole("button", { name: "Review sharing", exact: true }).click();
+    await expect(preview).toHaveCount(0);
+    await expect(shareInsight).toBeFocused();
+    await shareInsight.click();
+    await expect(preview.getByRole("heading", { name: "Review before sharing", exact: true })).toBeFocused();
     await preview.press("Escape");
     await expect(preview).toHaveCount(0);
-    await expect(owner.getByRole("checkbox", { name: "Select insight 1 for sharing", exact: true })).toBeChecked();
-    await owner.getByRole("button", { name: "Review sharing", exact: true }).click();
+    await expect(shareInsight).toBeFocused();
+    await shareInsight.click();
+    await expect(preview).toContainText(chosenInsight);
+    await expect(preview).not.toContainText(omittedInsight);
+    await expect(alsoShare(preview, "Select insight 2 for sharing")).not.toBeChecked();
     await chooseRecipients(owner, ["tracer_observer"]);
     // An earlier allowed preview must not authorize changed recipients or selections.
     await expect(preview.getByRole("button", { name: "Share", exact: true })).toBeEnabled();
@@ -182,7 +193,7 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
       const staleShare = preview.getByRole("button", { name: "Share", exact: true });
       await expect(staleShare).toBeDisabled();
       await staleShare.dispatchEvent("click");
-      await owner.getByRole("checkbox", { name: "Select insight 2 for sharing", exact: true }).check();
+      await alsoShare(preview, "Select insight 2 for sharing").check();
       await expect(staleShare).toBeDisabled();
       await staleShare.dispatchEvent("click");
       expect(staleCommits).toBe(0);
@@ -191,7 +202,7 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await expect(preview.getByRole("button", { name: "Share", exact: true })).toBeEnabled();
     await owner.unroute("**/*preview_sharing*");
     owner.off("request", countStaleCommit);
-    await owner.getByRole("checkbox", { name: "Select insight 2 for sharing", exact: true }).uncheck();
+    await alsoShare(preview, "Select insight 2 for sharing").uncheck();
     await chooseRecipients(owner, ["tracer_observer"]);
     await confirmShare(owner);
     await reloadWorkbench(observer);
@@ -201,9 +212,7 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     const privateValues = [omittedInsight, ...questions, sessionId, memoTitle, memoBody, material.target_id, recordTail(material.target_id), freshPrivateTitle, freshPrivateBody];
     await noLeaks(observer, privateValues);
 
-    await owner.getByRole("checkbox", { name: "Select insight 1 for sharing", exact: true }).uncheck();
-    await owner.getByRole("checkbox", { name: "Select summary 1 for sharing", exact: true }).check();
-    await owner.getByRole("button", { name: "Review sharing", exact: true }).click();
+    await shareItem(privatePanel(owner), "Share summary 1").click();
     await chooseRecipients(owner, ["tracer_observer", "tracer_consultant"]);
     await expect(preview).toContainText("Sharing blocked");
     await expect(preview).toContainText(memoTitle);
@@ -239,8 +248,7 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await chooseRecipients(consultant, ["tracer_observer"]); await confirmShare(consultant);
     await owner.reload(); await ready(owner);
     await openPrivatePanel(owner);
-    await owner.getByRole("checkbox", { name: "Select summary 1 for sharing", exact: true }).check();
-    await owner.getByRole("button", { name: "Review sharing", exact: true }).click();
+    await shareItem(privatePanel(owner), "Share summary 1").click();
     await chooseRecipients(owner, ["tracer_observer"]);
     await expect(preview).toContainText("All recipients can access every input");
     await confirmShare(owner);

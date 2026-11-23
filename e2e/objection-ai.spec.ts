@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
-import { commit, decisionPanel, evidenceChoice, form, openDecision, openEvidence, openPrivatePanel, openSession, privatePanel, recordAnchor, recordTail, registerMaterial, remaining, shownTopicVersion, signIn, workbench } from "./support";
+import { commit, decisionPanel, evidenceChoice, form, openDecision, openEvidence, openPrivatePanel, openPrivateTools, openSession, privatePanel, recordAnchor, recordTail, registerMaterial, remaining, shownTopicVersion, signIn, workbench } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -48,7 +48,9 @@ for (const resolution of ["Rejected", "Accepted"] as const) {
         for (const name of [objectionId, recordTail(objectionId)]) expect(surface).not.toContain(name);
       }
       await expect(page.getByRole("textbox", { name: "Question", exact: true })).toBeFocused();
-      await expect(page.getByRole("button", { name: "Open private session", exact: true })).toBeVisible();
+      // No session yet: the panel offers to open one in its private tools.
+      await openPrivateTools(page);
+      await expect(privatePanel(page).getByRole("button", { name: "Open private session", exact: true })).toBeVisible();
       await expect(page.getByRole("heading", { name: "Private AI response", exact: true })).toHaveCount(0);
       expect(requests).toHaveLength(0);
       await openSession(page, "always");

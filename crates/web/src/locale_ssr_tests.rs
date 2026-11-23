@@ -27,11 +27,15 @@ enum Screen {
     Status(crate::form::FormStatus),
     /// The private AI panel, open, in one of its states.
     Assistant(AssistantCase),
-    /// The sharing group of the panel (the review, the member's own shares).
+    /// The sharing group of the panel (the member's own shares).
     SharingGroup,
-    /// The ready preview of a question: nothing in the way, or a recipient
-    /// who cannot reach an input.
+    /// The ready preview of a question, opened in the panel with the
+    /// member's other items to add: nothing in the way, or a recipient who
+    /// cannot reach an input.
     Preview(bool),
+    /// The same preview read again for a change of the topic, after a share
+    /// that found the preview changed.
+    PreviewUpdating,
     /// The same preview of an insight, a summary, a material and a Q&A, by
     /// the numbered titles the server gives them.
     PreviewTitles,
@@ -124,6 +128,7 @@ fn Harness(locale: UiLocale, screen: Screen) -> Element {
         Screen::Assistant(case) => rsx! { AssistantScreen { case } },
         Screen::SharingGroup => rsx! { SharingGroupScreen {} },
         Screen::Preview(blocked) => rsx! { PreviewScreen { blocked } },
+        Screen::PreviewUpdating => rsx! { PreviewScreen { blocked: false, updating: true } },
         Screen::PreviewTitles => rsx! { PreviewScreen { blocked: false, titles: true } },
         Screen::Received => rsx! { ReceivedScreen {} },
         Screen::Shares => rsx! { SharesScreen {} },
@@ -143,6 +148,9 @@ enum AssistantCase {
     Exhausted,
     /// Every form of the panel with its problems.
     Problems,
+    /// A question the server refused with the given sentence (the AI model
+    /// gave no usable answer, the topic changed, or the AI is not available).
+    Refused(&'static str),
 }
 
 fn provide_assistance_contexts() {
@@ -175,12 +183,24 @@ fn AssistantScreen(case: AssistantCase) -> Element {
             AssistantCase::NoSession => {
                 session.set(None);
             }
-            AssistantCase::Open | AssistantCase::Problems => session.set(Some(current)),
+            AssistantCase::Open | AssistantCase::Problems | AssistantCase::Refused(_) => {
+                session.set(Some(current))
+            }
             AssistantCase::Exhausted => {
                 current.remaining = 0;
                 current.exhausted = true;
                 session.set(Some(current));
             }
+        }
+        if let AssistantCase::Refused(sentence) = case {
+            let mut ask = frame
+                .assistant
+                .forms
+                .ask
+                .slot(ideapot_kernel::Uuid::nil())
+                .model;
+            ask.write().draft.question = "What matters?".into();
+            ask.write().status = Some(FormStatus::Rejected(sentence.into()));
         }
         if case == AssistantCase::Problems {
             let mut ask = frame
@@ -243,8 +263,12 @@ fn SharingGroupScreen() -> Element {
 }
 
 #[component]
-fn PreviewScreen(blocked: bool, #[props(default)] titles: bool) -> Element {
-    use crate::form::tests::fixtures;
+fn PreviewScreen(
+    blocked: bool,
+    #[props(default)] titles: bool,
+    #[props(default)] updating: bool,
+) -> Element {
+    use crate::form::tests::{fixtures, session_read};
     use ideapot_wire::{
         ShareSelectionWire, SharingBlockWire, SharingContentWire, SharingExcludedWire,
         SharingPreviewRequestWire, SharingPreviewWire, SharingRecipientWire, SharingVersionWire,
@@ -257,6 +281,15 @@ fn PreviewScreen(blocked: bool, #[props(default)] titles: bool) -> Element {
     };
     let observer = ideapot_kernel::Uuid::from_u128(20);
     use_hook(|| {
+        let mut session = frame.assistant.session;
+        session.set(Some(session_read()));
+        if updating {
+            let mut failure = frame.sharing.failure;
+            failure.set(Some((
+                crate::controls::Tone::Error,
+                crate::i18n::Msg::ShareFailChanged,
+            )));
+        }
         let mut selection = frame.sharing.selection;
         selection.set(vec![turn.clone()]);
         let mut recipients = frame.sharing.recipients;
@@ -321,14 +354,15 @@ fn PreviewScreen(blocked: bool, #[props(default)] titles: bool) -> Element {
     rsx! {
         crate::sharing_preview::PreviewReady {
             topic: ideapot_kernel::Uuid::from_u128(1),
-            source: crate::sharing_preview::PreviewSource::Selection,
+            place: crate::sharing_preview::PreviewPlace::Panel,
+            opened: turn.clone(),
             request: SharingPreviewRequestWire {
                 topic_id: ideapot_kernel::Uuid::from_u128(1),
-                items: vec![turn],
+                items: vec![turn.clone()],
                 recipients: vec![observer],
             },
             value,
-            loaded: true,
+            loaded: !updating,
             is_ready,
             onfollow: |_: String| {},
         }
@@ -1612,8 +1646,10 @@ fn the_materials_section_renders_korean_and_the_english_render_is_the_control() 
     pdf.unconfirmed = true;
     pdf.excluded = true;
     pdf.audience = "Only me".into();
+    // Cited as evidence and offered to a summary: the AI sentence (342).
+    let plan = fixtures::material(3, "Plan", 1);
     let mut data = fixtures::topic_data(vec![]);
-    data.materials = vec![withdrawn, pdf];
+    data.materials = vec![withdrawn, pdf, plan];
     data.inaccessible_evidence_count = 1;
     let korean = crate::materials::tests::render_in(data.clone(), UiLocale::Ko, true);
     for text in [
@@ -1639,6 +1675,7 @@ fn the_materials_section_renders_korean_and_the_english_render_is_the_control() 
         "사안 구성원 모두가 열 수 있습니다.",
         "나와, 내가 명시적으로 공유한 사람만 열 수 있습니다.",
         "근거나 AI 맥락으로 쓰이지 않습니다.",
+        "근거로 인용할 수 있고, 비공개 AI 요약을 만들 때 입력으로 고를 수 있습니다.",
         "공유하기 전에 받는 사람과 권한을 먼저 보여 줍니다.",
         "자료 열기</button>",
         "버전 이력",
@@ -1669,6 +1706,7 @@ fn the_materials_section_renders_korean_and_the_english_render_is_the_control() 
         Msg::PermissionTopicMembers,
         Msg::PermissionOnlyMe,
         Msg::PermissionExcluded,
+        Msg::PermissionEvidenceAndAi,
         Msg::PermissionShareNote,
         Msg::OpenMaterialAction,
         Msg::VersionHistoryHeading,
@@ -1716,19 +1754,23 @@ fn the_private_panel_renders_korean_in_every_state() {
     for text in [
         "개인 질문 · AI 퍼실리테이터",
         "개인 질문 닫기",
-        "비공개 — 공유를 고르기 전까지 나와 AI만 봅니다.",
+        "비공개 — 공유를 고르기 전까지 다른 구성원은 보지 않습니다.",
         "이 대화는 나만 봅니다. AI 응답은 동의나 공유된 결정이 아닙니다.",
         "이 사안의 비공개 AI 세션이 아직 열리지 않았습니다.",
         "비공개 세션 열기",
         "AI에게 비공개로 묻기",
         "퍼실리테이션 목적",
+        "고급: 퍼실리테이션 목적",
+        "일반(목적 지정 없음)",
+        "선택 사항입니다. 일반(목적 지정 없음)은 보통의 답을 주고, 명료화·상충 확인·관점 수집·통찰 생성·소크라테스 질문을 고르면 AI가 그 방식으로 답합니다.",
         "명료화",
         "상충 확인",
         "관점 수집",
         "통찰 생성",
         "소크라테스 질문",
-        "공유를 고르기 전까지 질문과 답은 나와 AI만 봅니다.",
-        "질문하려면 비공개 세션을 여세요.",
+        "공유해야만 다른 구성원이 볼 수 있습니다.",
+        "질문하면 내 질문과 여기서 볼 수 있는 주장·조건·이의가 이 사안의 데이터 처리 승인에 따라 OpenAI로 전송됩니다.",
+        "다른 비공개 도구",
         "비공개로 질문하기",
         "내 공유",
         "공유",
@@ -1742,24 +1784,28 @@ fn the_private_panel_renders_korean_in_every_state() {
         "이 세션의 질문·제안·점검은 모두 이 한도를 씁니다. 한도는 관리자가 정하며 자동으로 늘지 않습니다.",
         "내 질문",
         "비공개 AI 응답",
-        "공유할 Q&#38;A 1 선택",
         "Q&#38;A 1 공유",
         "Q&#38;A 1에 대해 전문가에게 묻기",
         "통찰과 요약",
         "비공개 통찰 쓰기",
         "요약 만들기",
         "통찰 1",
-        "공유할 통찰 1 선택",
         "통찰 1 공유",
         "AI 요약 1",
         "사용한 입력",
-        "공유할 요약 1 선택",
         "요약 1 공유",
-        "공유 검토",
-        "공유할 항목을 하나 이상 고르세요.",
         "생성된 내용(검증 아님)",
     ] {
         assert!(open.contains(text), "{text}: {open}");
+    }
+    // One way to share: no selection or review of it in the panel.
+    for text in [
+        "공유할 Q&#38;A 1 선택",
+        "공유할 통찰 1 선택",
+        "공유할 요약 1 선택",
+        "공유할 항목을 하나 이상 고르세요.",
+    ] {
+        assert!(!open.contains(text), "{text}: {open}");
     }
     // The budget spent and the session paused.
     let exhausted = render(UiLocale::Ko, Screen::Assistant(AssistantCase::Exhausted));
@@ -1781,9 +1827,41 @@ fn the_private_panel_renders_korean_in_every_state() {
         "첨부할 자료(선택)",
         "자료 첨부: Public evidence",
         "통찰 저장",
+        "요약을 만들면 사안의 제목과 목적, 여기서 볼 수 있는 주장·조건·이의, 고른 질문과 답, 고른 자료의 본문이 이 사안의 데이터 처리 승인에 따라 외부 모델 제공자 OpenAI로 전송됩니다.",
     ] {
         assert!(problems.contains(text), "{text}: {problems}");
     }
+    // A refused question says its own sentence, for each refusal the server
+    // tells apart (an unusable answer, a changed topic, no AI for the topic);
+    // the English value is the positive control below.
+    let refusals = [
+        (
+            crate::machine_text::AI_UNAVAILABLE,
+            "AI 모델이 쓸 수 있는 답을 주지 않았습니다. 질문 예산은 줄지 않았고, 질문은 그대로 있으니 다시 시도하세요.",
+            "The AI model did not return a usable answer. No question was used;",
+        ),
+        (
+            crate::machine_text::REQUEST_CONFLICT,
+            "답을 준비하는 동안 사안이 바뀌었습니다. 질문 예산은 줄지 않았으니 다시 물어보세요.",
+            "The topic changed while the answer was being prepared. No question was used;",
+        ),
+        (
+            crate::machine_text::REQUEST_DENIED,
+            "질문하지 않았습니다. 이 사안에서는 AI를 쓸 수 없습니다. 질문 예산은 줄지 않았습니다.",
+            "Not asked: AI is not available for this topic. No question was used.",
+        ),
+    ];
+    let refused: Vec<String> = refusals
+        .iter()
+        .map(|&(sentence, korean, _)| {
+            let html = render(
+                UiLocale::Ko,
+                Screen::Assistant(AssistantCase::Refused(sentence)),
+            );
+            assert!(html.contains(korean), "{sentence}: {html}");
+            html
+        })
+        .collect();
     // No English catalog value of this entry is left in any state (the
     // older markup of the expert-request and breadth-and-depth slots is
     // another entry's, and says nothing the catalog owns).
@@ -1792,7 +1870,10 @@ fn the_private_panel_renders_korean_in_every_state() {
         ("open", &open),
         ("exhausted", &exhausted),
         ("problems", &problems),
-    ] {
+    ]
+    .into_iter()
+    .chain(refused.iter().map(|html| ("refused", html)))
+    {
         assert_eq!(
             english_values_missing_from(html),
             Vec::<String>::new(),
@@ -1803,6 +1884,22 @@ fn the_private_panel_renders_korean_in_every_state() {
     let english = render(UiLocale::En, Screen::Assistant(AssistantCase::Open));
     assert!(english.contains("Private AI facilitation"), "{english}");
     assert!(english.contains("Remaining questions: 4"), "{english}");
+    for text in [
+        "to OpenAI, the external model provider",
+        "Advanced: facilitation mode",
+        "General (no particular mode)",
+        "More private tools",
+    ] {
+        assert!(english.contains(text), "{text}: {english}");
+    }
+    for (sentence, korean, english) in refusals {
+        let refused = render(
+            UiLocale::En,
+            Screen::Assistant(AssistantCase::Refused(sentence)),
+        );
+        assert!(refused.contains(english), "{sentence}: {refused}");
+        assert!(!refused.contains(korean), "{sentence}: {refused}");
+    }
     assert!(
         !english_values_missing_from(&english).is_empty(),
         "{english}"
@@ -1812,12 +1909,7 @@ fn the_private_panel_renders_korean_in_every_state() {
 #[test]
 fn the_sharing_group_and_the_preview_render_korean() {
     let group = render(UiLocale::Ko, Screen::SharingGroup);
-    for text in [
-        "공유 검토",
-        "공유할 항목을 하나 이상 고르세요.",
-        "aria-label=\"내 공유\"",
-        "내 공유를 읽는 중…",
-    ] {
+    for text in [">공유</h3>", "aria-label=\"내 공유\"", "내 공유를 읽는 중…"] {
         assert!(group.contains(text), "{text}: {group}");
     }
     assert_eq!(
@@ -1834,6 +1926,10 @@ fn the_sharing_group_and_the_preview_render_korean() {
             "<dt>범위</dt><dd>이 사안</dd><dt>권한</dt><dd>읽기</dd>",
             "나중에 공유를 중단하면 이후 읽기는 현재 권한을 따릅니다. 이미 읽은 내용은 회수되지 않습니다.",
             "공유되지 않음: 고르지 않은 통찰 1개",
+            // The member's other items, to add to what is shared.
+            "<legend class=\"input-control__label\">함께 공유</legend>",
+            "공유할 통찰 1 선택",
+            "공유할 요약 1 선택",
             ">수정으로 돌아가기</button>",
             ">취소</button>",
         ] {
@@ -1860,12 +1956,34 @@ fn the_sharing_group_and_the_preview_render_korean() {
             "blocked={blocked}: {preview}"
         );
     }
+    // Read again for a change of the topic, after a share that found the
+    // preview changed: both sentences in Korean.
+    let updating = render(UiLocale::Ko, Screen::PreviewUpdating);
+    for text in [
+        "사안이 바뀌어 공유하기 전에 미리보기를 새로 불러오는 중입니다.",
+        "사안의 다른 변경으로 미리보기가 바뀌었습니다. 바뀐 미리보기를 확인하고 다시 공유하세요.",
+    ] {
+        assert!(updating.contains(text), "{text}: {updating}");
+    }
+    assert_eq!(
+        english_values_missing_from(&updating),
+        Vec::<String>::new(),
+        "{updating}"
+    );
     // Positive control: the English preview carries the English sentences.
     let english = render(UiLocale::En, Screen::Preview(false));
     assert!(
         english.contains("Recipients, scope and permission"),
         "{english}"
     );
+    let english = render(UiLocale::En, Screen::PreviewUpdating);
+    for text in [
+        "Also share",
+        "The topic changed; this preview is being updated before you can share.",
+        "This preview changed after another update in the topic.",
+    ] {
+        assert!(english.contains(text), "{text}: {english}");
+    }
     assert!(
         !english_values_missing_from(&english).is_empty(),
         "{english}"

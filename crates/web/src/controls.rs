@@ -134,11 +134,16 @@ pub fn InputControl(
     readonly: bool,
     #[props(default)] hint: Option<String>,
     #[props(default)] error: Option<String>,
+    /// A sentence outside the control that also describes it (the external
+    /// provider notice of the private question), named after the hint.
+    #[props(default)]
+    described_by: Option<String>,
     #[props(default)] oninput: Option<EventHandler<FormEvent>>,
     #[props(default)] onmounted: Option<EventHandler<MountedEvent>>,
 ) -> Element {
     let describedby = join_ids([
         hint.as_ref().map(|_| format!("{id}-hint")),
+        described_by,
         error.as_ref().map(|_| format!("{id}-error")),
     ]);
     let invalid = error.is_some();
@@ -1297,6 +1302,218 @@ mod tests {
             "{}",
             &css[frame..frame + 200]
         );
+    }
+
+    /// The written-out width of a CSS token (`--name: Npx;`).
+    fn css_token(css: &str, name: &str) -> u32 {
+        let start = css.find(&format!("--{name}: ")).expect(name) + name.len() + 4;
+        let value = &css[start..start + css[start..].find("px;").expect("px")];
+        value.parse().expect(name)
+    }
+
+    /// The declarations of the rule `selector` that starts at or after `from`.
+    fn css_rule<'a>(css: &'a str, from: usize, selector: &str) -> &'a str {
+        let start = from
+            + css[from..]
+                .find(&format!("{selector} {{"))
+                .unwrap_or_else(|| panic!("{selector}"));
+        &css[start..start + css[start..].find('}').expect("the rule ends")]
+    }
+
+    /// DESIGN Layout: with the panel open, the navigation folds first. The
+    /// window width below which the open frame folds it is the navigation,
+    /// the screen's two paddings, the area's compact width, the gap and the
+    /// panel (1392px), and inside that query the navigation hides behind the
+    /// toggle exactly as at compact width. The frame without the modifier
+    /// keeps its navigation column.
+    #[test]
+    fn the_navigation_folds_first_when_the_open_panel_cannot_sit_beside_the_area() {
+        let css = include_str!("../../../style/tailwind.css");
+        let folds_below = css_token(css, "ds-space-navigation-width")
+            + 2 * css_token(css, "ds-space-5")
+            + css_token(css, "ds-space-breakpoint-compact")
+            + css_token(css, "ds-space-5")
+            + css_token(css, "ds-space-assistant-width");
+        assert_eq!(folds_below, 1392);
+        let modifier = css
+            .find("    .app-frame--assistant-open {")
+            .expect("the open frame's rule");
+        let query = css[..modifier]
+            .rfind("@media (max-width: ")
+            .expect("the open frame's media query");
+        let rest = &css[query + "@media (max-width: ".len()..];
+        let written = &rest[..rest.find("px)").expect("px")];
+        assert_eq!(
+            written,
+            format!("{}.98", folds_below - 1),
+            "the query is where the open panel no longer fits beside the area"
+        );
+        let block = &css[query..query + css[query..].find("\n  }\n").expect("the query ends")];
+        assert!(block.contains(".app-frame--assistant-open {"), "{block}");
+        // The same fold as at compact width, rule for rule.
+        let compact = css
+            .find("@media (max-width: 719.98px) {\n    .app-frame {")
+            .expect("the compact fold");
+        let compact = &css[compact..compact + css[compact..].find("\n  }\n").expect("end")];
+        for (open, plain) in [
+            (".app-frame--assistant-open", ".app-frame"),
+            (
+                ".app-frame--assistant-open .workspace-nav",
+                ".workspace-nav",
+            ),
+            (
+                ".app-frame--assistant-open .workspace-nav--open",
+                ".workspace-nav--open",
+            ),
+            (".app-frame--assistant-open .nav-toggle", ".nav-toggle"),
+        ] {
+            let folded = css_rule(block, 0, &format!("    {open}"));
+            let at_compact = css_rule(compact, 0, &format!("    {plain}"));
+            let declarations = |rule: &str| -> Vec<String> {
+                rule.lines()
+                    .skip(1)
+                    .map(|line| line.trim().to_owned())
+                    .filter(|line| !line.is_empty())
+                    .collect()
+            };
+            assert_eq!(declarations(folded), declarations(at_compact), "{open}");
+        }
+        assert!(
+            css_rule(block, 0, "    .app-frame--assistant-open .workspace-nav")
+                .contains("display: none;"),
+            "{block}"
+        );
+        assert!(
+            css_rule(block, 0, "    .app-frame--assistant-open .nav-toggle")
+                .contains("display: flex;"),
+            "{block}"
+        );
+        // Counter case: the frame without the modifier keeps the navigation
+        // column, and the compact fold is where it was.
+        assert!(
+            css_rule(css, 0, "  .app-frame").contains(
+                "grid-template-columns: var(--ds-space-navigation-width) minmax(0, 1fr);"
+            ),
+            "the base frame"
+        );
+        assert!(css[..query].contains("@media (max-width: 719.98px) {\n    .app-frame {"));
+    }
+
+    /// The panel is sticky in the screen's scroll box, below the header: it
+    /// is capped at the screen's visible content box (the open frame's screen
+    /// is a size container), never at the viewport's height.
+    #[test]
+    fn the_open_panel_is_never_taller_than_the_visible_screen() {
+        let css = include_str!("../../../style/tailwind.css");
+        let panel = css_rule(css, 0, "  .private-facilitator");
+        assert!(!panel.contains("max-height: 100vh;"), "{panel}");
+        assert!(panel.contains("max-height: 100cqb;"), "{panel}");
+        assert!(panel.contains("position: sticky;"), "{panel}");
+        let screen = css_rule(css, 0, "  .app-frame--assistant-open .app-main > .screen");
+        assert!(screen.contains("container-type: size;"), "{screen}");
+        // The screen is the scroll box the panel sticks in.
+        assert!(
+            css_rule(css, 0, "  .screen").contains("overflow: auto;"),
+            "the screen scrolls"
+        );
+    }
+
+    /// Beside the area the panel is capped at the visible screen; stacked
+    /// below it (the container query that wraps it) the cap is lifted, so
+    /// the screen scrolls through the panel and no scroll box is nested in
+    /// it. The lift is in the stacked rule, after the capped one.
+    #[test]
+    fn a_stacked_panel_is_no_scroll_box_of_its_own() {
+        let css = include_str!("../../../style/tailwind.css");
+        let base = css
+            .find("  .private-facilitator {")
+            .expect("the panel's rule");
+        assert!(
+            css_rule(css, base, "  .private-facilitator").contains("max-height: 100cqb;"),
+            "beside: capped"
+        );
+        let query = css
+            .find("@container (width < ")
+            .expect("the stacked panel's container query");
+        assert!(base < query, "the stacked rule overrides the capped one");
+        let block = &css[query..query + css[query..].find("\n  }\n").expect("the query ends")];
+        let stacked = css_rule(block, 0, "    .private-facilitator");
+        assert!(stacked.contains("max-height: none;"), "{stacked}");
+        assert!(!stacked.contains("100cqb"), "{stacked}");
+    }
+
+    /// The open frame's screen is a size container, which counts none of its
+    /// content: its height has to come from the frame. While the navigation
+    /// is folded (two rows, the navigation's `auto` one above the flexible
+    /// one) the content is placed in the flexible row, whether the
+    /// navigation is shown or not; auto-placed, it would take the `auto` row
+    /// when the navigation is hidden, the screen would be its paddings and
+    /// the panel's cap (`100cqb`) zero.
+    #[test]
+    fn the_folded_frame_keeps_the_screen_in_its_flexible_row() {
+        let css = include_str!("../../../style/tailwind.css");
+        let modifier = css
+            .find("    .app-frame--assistant-open {")
+            .expect("the open frame's rule");
+        let query = css[..modifier]
+            .rfind("@media (max-width: ")
+            .expect("the open frame's media query");
+        let block = &css[query..query + css[query..].find("\n  }\n").expect("the query ends")];
+        assert!(
+            css_rule(block, 0, "    .app-frame--assistant-open")
+                .contains("grid-template-rows: auto minmax(0, 1fr);"),
+            "{block}"
+        );
+        let content = css_rule(block, 0, "    .app-frame--assistant-open > .app-content");
+        assert!(content.contains("grid-row: 2;"), "{content}");
+        // The screen it holds is the size container the panel's cap reads.
+        assert!(
+            css_rule(css, 0, "  .app-frame--assistant-open .app-main > .screen")
+                .contains("container-type: size;"),
+            "the open frame's screen"
+        );
+    }
+
+    /// The panel's ask fits its visible height on a 900px laptop window: the
+    /// panel keeps the tight end of the spacing scale, its own disclosures
+    /// are one control-high row while closed (the summary keeps the control
+    /// minimum), and the question's private mark stands on the label's line
+    /// in one grid with the field's parts.
+    #[test]
+    fn the_panel_keeps_its_ask_within_a_laptop_window() {
+        let css = include_str!("../../../style/tailwind.css");
+        let panel = css_rule(css, 0, "  .private-facilitator");
+        for line in ["gap: var(--ds-space-3);", "padding: var(--ds-space-3);"] {
+            assert!(panel.contains(line), "{line}: {panel}");
+        }
+        assert!(
+            css_rule(css, 0, "  .private-facilitator__head").contains("gap: var(--ds-space-1);"),
+            "the head"
+        );
+        let closed = css_rule(
+            css,
+            0,
+            "  .private-facilitator__private-group > .detail-disclosure,\n  .private-facilitator__private-group > form > .detail-disclosure",
+        );
+        assert!(closed.contains("padding-block: 0;"), "{closed}");
+        assert!(
+            css_rule(css, 0, "  .detail-disclosure__summary")
+                .contains("min-height: var(--ds-space-control-min);"),
+            "the summary stays a control"
+        );
+        let question = css_rule(css, 0, "  .private-facilitator__question");
+        assert!(question.contains("display: grid;"), "{question}");
+        assert!(
+            css_rule(css, 0, "  .private-facilitator__question > .input-control")
+                .contains("display: contents;"),
+            "the field lends its parts"
+        );
+        let label = css_rule(
+            css,
+            0,
+            "  .private-facilitator__question > .input-control > .input-control__label",
+        );
+        assert!(label.contains("grid-row: 1;"), "{label}");
     }
 
     /// The file control's label names its input (`for` and `id`), in the default

@@ -216,14 +216,14 @@ mod tests {
                 false,
                 "Topic members",
                 "Every topic member can open it.",
-                "Can be cited as evidence and offered as AI context.",
+                "Can be cited as evidence and selected as input when you generate a private AI summary.",
             ),
             (
                 false,
                 false,
                 "Only me",
                 "Only you can open it, and anyone you explicitly share it with.",
-                "Can be cited as evidence and offered as AI context.",
+                "Can be cited as evidence and selected as input when you generate a private AI summary.",
             ),
             (
                 true,

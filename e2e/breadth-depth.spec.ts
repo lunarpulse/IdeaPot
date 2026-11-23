@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
-import { askButton, breadthDepthChecks, checkForm, checkHeading, checkOpener as opener, events, kinds, missingMemberPerspectives, noLeaks, noUnderstanding, openEvidence, openPrivatePanel, openSession, privatePanel, probe, questionInput, ready, readyOverview, recordAnchor, registerMaterial, remaining, replay, routes, run, sessionStatus, signIn } from "./support";
+import { askButton, breadthDepthChecks, checkForm, checkHeading, checkOpener as opener, events, kinds, missingMemberPerspectives, noLeaks, noUnderstanding, openEvidence, openPrivatePanel, openPrivateTools, openSession, privatePanel, probe, questionInput, ready, readyOverview, recordAnchor, registerMaterial, remaining, replay, routes, run, sessionStatus, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -51,7 +51,8 @@ test("a private breadth and depth check shows requested and missing areas and mi
     await openSession(owner);
     const first = await ask(owner, `Private pilot question ${fixture.unique}`);
     const articles = await privatePanel(owner).getByRole("article").count();
-    const selections = await privatePanel(owner).getByRole("checkbox", { name: /^Select Q&A \d+ for sharing$/ }).count();
+    // Each Q&A has its own share (the panel has no selection boxes).
+    const selections = await privatePanel(owner).getByRole("button", { name: /^Share Q&A \d+$/ }).count();
     expect(articles).toBe(1);
     expect(selections).toBe(1);
     const left = first.remaining;
@@ -59,6 +60,7 @@ test("a private breadth and depth check shows requested and missing areas and mi
     // The form is not in the DOM until the opener is used, and an unnamed area is refused in the browser.
     await expect(checkForm(owner)).toHaveCount(0);
     await expect(privatePanel(owner).getByRole("alert")).toHaveCount(0);
+    await openPrivateTools(owner);
     await opener(owner).click();
     const form = checkForm(owner);
     await expect(form.getByText("The AI checks which areas the records you can access cover, how deeply, and what is missing. Only you see the result, and it uses one question from this session.", { exact: true })).toBeVisible();
@@ -151,7 +153,7 @@ test("a private breadth and depth check shows requested and missing areas and mi
     expect(await owner.content()).not.toContain(hiddenTitle);
     await openPrivatePanel(owner);
     await expect(privatePanel(owner).getByRole("article")).toHaveCount(articles);
-    await expect(privatePanel(owner).getByRole("checkbox", { name: /^Select Q&A \d+ for sharing$/ })).toHaveCount(selections);
+    await expect(privatePanel(owner).getByRole("button", { name: /^Share Q&A \d+$/ })).toHaveCount(selections);
     await noUnderstanding(owner);
     await owner.reload(); await readyOverview(owner);
     await openPrivatePanel(owner);
@@ -196,6 +198,7 @@ test("related members who changed are shown without a reload and a new check ref
     register(fixture.directory, fixture.topic, handles[1], `Observer evidence ${fixture.unique}`, "Topic members");
     await openSession(owner);
     await expect(remaining(owner)).toHaveText(`Remaining questions: ${questionLimit}`);
+    await openPrivateTools(owner);
     await opener(owner).click();
     const first = await runCheck(owner);
     expect(first.payload.request.areas).toEqual([]);
@@ -215,6 +218,7 @@ test("related members who changed are shown without a reload and a new check ref
     await expect(one.getByText("Some related members' perspectives are missing.")).toHaveCount(0);
     await expect(one.getByText(/^Related members whose perspective is not in the records/)).toHaveCount(0);
 
+    await openPrivateTools(owner);
     await opener(owner).click();
     const second = await runCheck(owner);
     expect(second.payload.request.areas).toEqual([]);
@@ -243,6 +247,7 @@ test("a check spends one question, the last one pauses the session and the resul
     for (let index = 0; index < questionLimit - 1; index++) session = await ask(owner, `Question ${index + 1} ${fixture.unique}`);
     expect(session!.remaining).toBe(1);
     await expect(remaining(owner)).toHaveText("Remaining questions: 1");
+    await openPrivateTools(owner);
     await expect(opener(owner)).toBeEnabled();
     await opener(owner).click();
     await runCheck(owner);
@@ -254,6 +259,9 @@ test("a check spends one question, the last one pauses the session and the resul
     await owner.reload(); await ready(owner);
     await openPrivatePanel(owner);
     await expect(result(owner, 1)).toHaveCount(1);
+    await expect(checkHeading(owner, 1)).toBeVisible();
+    // The way to make another check waits among the private tools, still held by the spent budget.
+    await openPrivateTools(owner);
     await expect(opener(owner)).toBeDisabled();
   } finally { await fixture.close(); }
 });
