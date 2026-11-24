@@ -58,9 +58,10 @@ initiative-ideapot-shared-context
 | 14 | 팀 발표·내부 사용(hitl) | done — 2026-11-22 에이전트 사용성 패스·감사로 닫음, SM-C1·SM-C2는 면제로 이월 | 계획 `355740f` | `107957a` |
 | 23 | 정확성 수정(F1·D3a·D6a·D6c·D6d) | done — 두 렌즈 리뷰·좁은 e2e·전체 게이트 통과, e2e 251 tests / 82 files | `403d387` | `24a524f`, `694446a` |
 | 24 | 비공개 AI 패널 사용성(U1·D5b·D5c·D7) | done — 세 렌즈 리뷰(7 P2 수정)·좁은 e2e 두 백엔드·전체 게이트·Turso `live-updates` 기준선 경쟁 규명과 수정, e2e 256 tests / 83 files | `b6c3518` | (이 커밋) |
+| 25 | 개요·결정 화면 사용성(U2–U4·D3b·D4) | done — 세 렌즈 리뷰(P1 없음, P2 4건·P3 일부 수정, 나머지는 12.26 후보)·좁은 e2e 두 백엔드·전체 게이트(cargo 전 단계, PG 261/265·Turso 265/265; 리포터 `layout-` 접두사 충돌 결함 수정, 홈 읽기 지연은 13.13 입력), e2e 265 tests / 85 files | `5f674b5` | (이 커밋) |
 
 e2e 규모 추이: 189 → 195 → 199 → 203 → 207 → 211 → 215 → 219 → 223(12.16) → 226(12.20) → 230(12.17) → 236(12.18) → **241 tests / 79 files (12.10)**. 12.12 완료 후 249 tests / 81 files.
-12.23 완료 후 251 tests / 82 files(`correctness-fixes.spec.ts` 추가; `playwright.config.ts` `testMatch` 등록 필요 — 목록 수만 보면 등록 누락을 못 잡는다). 12.24 완료 후 256 tests / 83 files(`private-panel-usability.spec.ts`).
+12.23 완료 후 251 tests / 82 files(`correctness-fixes.spec.ts` 추가; `playwright.config.ts` `testMatch` 등록 필요 — 목록 수만 보면 등록 누락을 못 잡는다). 12.24 완료 후 256 tests / 83 files(`private-panel-usability.spec.ts`). 14.1 완료 후 260 / 84(`progress-tracer.spec.ts`). 12.25 완료 후 265 tests / 85 files(`overview-decision-usability.spec.ts`).
 
 ---
 

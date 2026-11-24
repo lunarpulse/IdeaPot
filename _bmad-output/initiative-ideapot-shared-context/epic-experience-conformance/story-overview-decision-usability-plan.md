@@ -3,7 +3,7 @@ title: '개요·결정 화면 사용성: 다음 행동 한 곳, 결정 영역 �
 type: 'feature'
 ticket: '25'
 created: '2026-11-23'
-status: in-progress
+status: done
 baseline_revision: 'e2167a1c25b6c3af5bac07a852c956bce504115a'
 route: 'full'
 route_source: 'pinned'
