@@ -753,7 +753,6 @@ fn ImpactSummary(summary: Summary) -> Element {
                         read_again += 1;
                     }
                 },
-                skip_first: false,
             }
             if !summary.lines.is_empty() {
                 h3 { id: "impact-summary-heading", class: "type-label", "{t.get(Msg::ImpactChangedHeading)}" }

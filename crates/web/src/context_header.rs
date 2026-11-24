@@ -5,11 +5,13 @@
 //!
 //! On the topic's four screens (overview, evidence and claims, understanding
 //! and stance, decision) it also carries what the topic frame has read: the
-//! purpose and versions, the one "how current is this" line with its read-again
-//! control, and the content-view choice. Those facts name the topic they were
-//! read for and are shown only for the header's own topic. The work mode area
-//! is its last child; the read-again control and the content-view choice stay
-//! in the simple view.
+//! purpose (in full), the versions on the meta line beside the area's name,
+//! and one wrapping control bar with the "how current is this" line and its
+//! read-again control, the content-view choice and the private panel's
+//! button. Those facts name the topic they were read for and are shown only
+//! for the header's own topic. The work mode area is the bar's last child
+//! (the bar's only one while no facts are read); the read-again control and
+//! the content-view choice stay in the simple view.
 
 use dioxus::prelude::*;
 
@@ -125,24 +127,30 @@ pub(crate) fn ContextHeader(
         .filter(|facts| facts.topic_id == topic_id);
     rsx! {
         header { class: "context-header", "data-component": "context-header",
-            p { class: "type-meta", "{area}" }
+            p { class: "type-meta context-header__meta",
+                span { "{area}" }
+                if let Some(facts) = &facts {
+                    span { class: "context-header__versions",
+                        {t.get(Msg::HeaderVersions { purpose: facts.purpose_version, topic: facts.topic_version }).into_owned()}
+                    }
+                }
+            }
             h1 { class: "type-heading", "{title}" }
-            if let Some(facts) = facts {
+            if let Some(facts) = &facts {
                 p {
                     id: "context-purpose",
                     class: "type-body focus-target",
                     tabindex: "-1",
                     "{t.get(Msg::HeaderPurpose(facts.purpose.clone()))}"
                 }
-                p { class: "type-meta",
-                    {t.get(Msg::HeaderVersions { purpose: facts.purpose_version, topic: facts.topic_version }).into_owned()}
-                }
                 if let Some(change) = &facts.purpose_change {
                     p { class: "type-meta",
                         {t.get(Msg::PurposeChanged { by: change.by.clone(), at: crate::workbench::utc(change.at_micros, &t), reason: change.reason.clone() }).into_owned()}
                     }
                 }
-                if let Some(context) = context {
+            }
+            div { class: "context-header__bar",
+                if let (Some(facts), Some(context)) = (&facts, context) {
                     div { class: "freshness", "data-component": "freshness",
                         FeedbackMessage {
                             id: "topic-freshness",
@@ -154,12 +162,10 @@ pub(crate) fn ContextHeader(
                     if shows_content_views(area_kind) {
                         ContextViews { context }
                     }
-                    div { class: "action-row",
-                        crate::private_facilitator::PanelToggle { context }
-                    }
+                    crate::private_facilitator::PanelToggle { context }
                 }
+                crate::work_mode::WorkModeControl {}
             }
-            crate::work_mode::WorkModeControl {}
         }
     }
 }
@@ -428,7 +434,12 @@ mod tests {
                             && at < html.rfind("</header>").unwrap(),
                         "{html}"
                     );
-                    assert!(html[at..].ends_with("</div></header>"), "{html}");
+                    // The bar's last child, and the bar the header's last.
+                    assert!(
+                        at > html.find("class=\"context-header__bar\"").unwrap(),
+                        "{html}"
+                    );
+                    assert!(html[at..].ends_with("</div></div></header>"), "{html}");
                     assert!(html.contains("aria-label=\"Work mode\""), "{html}");
                     assert_eq!(
                         html.contains("id=\"work-mode-note\""),
@@ -451,5 +462,88 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// S5 (12.25): one meta line (the area, then the versions in their own
+    /// span, the sentence as it was), the title, the purpose in full and one
+    /// control bar after it with the four groups in this order: how current
+    /// and `Read again`, the content views, `Private questions`, the work
+    /// mode. Nothing of the bar is above it, and no control has a row of its
+    /// own any more.
+    #[test]
+    fn the_header_holds_its_controls_in_one_bar() {
+        let html = render_header(Some("t1"), Area::Decision, false);
+        assert_eq!(
+            html.matches("class=\"context-header__bar\"").count(),
+            1,
+            "{html}"
+        );
+        let bar = html.find("class=\"context-header__bar\"").unwrap();
+        assert!(
+            html.contains(
+                "<p class=\"type-meta context-header__meta\"><span>Decision</span>\
+                 <span class=\"context-header__versions\">Purpose v1 · Topic v1</span></p>"
+            ),
+            "{html}"
+        );
+        let purpose = html.find("id=\"context-purpose\"").unwrap();
+        assert!(html[purpose..bar].contains(">Purpose: Ship</p>"), "{html}");
+        let order = [
+            "data-component=\"freshness\"",
+            "id=\"topic-freshness\"",
+            "id=\"topic-read-again\"",
+            "data-component=\"context-views\"",
+            "id=\"private-facilitator-toggle\"",
+            "id=\"work-mode\"",
+        ]
+        .map(|needle| {
+            assert!(
+                !html[..bar].contains(needle),
+                "{needle} above the bar: {html}"
+            );
+            bar + html[bar..]
+                .find(needle)
+                .unwrap_or_else(|| panic!("{needle}: {html}"))
+        });
+        assert!(
+            order.windows(2).all(|pair| pair[0] < pair[1]),
+            "{order:?}: {html}"
+        );
+        assert!(!html.contains("class=\"action-row\""), "{html}");
+        // A screen without content views keeps the other three in the bar.
+        let impact = render_header(Some("t1"), Area::Impact, false);
+        let bar = impact.find("class=\"context-header__bar\"").unwrap();
+        for needle in [
+            "id=\"topic-read-again\"",
+            "id=\"private-facilitator-toggle\"",
+            "id=\"work-mode\"",
+        ] {
+            assert!(impact[bar..].contains(needle), "{needle}: {impact}");
+        }
+        // Counter cases: before the facts are read (or for another topic)
+        // the bar holds the work mode alone and the meta line the area
+        // alone; a screen without a topic has no header and so no bar.
+        for unread in [None, Some("t2")] {
+            let html = render_header(unread, Area::Decision, false);
+            let bar = html.find("class=\"context-header__bar\"").unwrap();
+            assert!(html[bar..].contains("id=\"work-mode\""), "{html}");
+            for absent in [
+                "data-component=\"freshness\"",
+                "data-component=\"context-views\"",
+                "id=\"private-facilitator-toggle\"",
+                "context-header__versions",
+            ] {
+                assert!(!html.contains(absent), "{absent}: {html}");
+            }
+        }
+        let home = crate::test_support::render_routed(
+            "/",
+            ideapot_wire::UiLocale::En,
+            Some(ideapot_wire::SignedInWire {
+                handle: Some("tracer_owner".to_owned()),
+            }),
+        );
+        assert!(home.contains("id=\"work-mode\""), "{home}");
+        assert!(!home.contains("context-header__bar"), "{home}");
     }
 }

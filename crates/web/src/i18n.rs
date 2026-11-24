@@ -126,9 +126,9 @@ pub(crate) enum Msg {
     ShellErrorRetry,
     ViewRefreshed,
     NextStepHeading,
-    NextStepNone,
+    SummaryActionsAbove,
     OverviewGuidance,
-    AttentionNoOther,
+    SummaryActionsOnOverview,
     ContextSummaryHeading,
     ContextSummaryNote,
     ViewClaim(String),
@@ -3778,6 +3778,20 @@ pub(crate) enum Msg {
         seconds: u32,
     },
     // </14.1>
+    // <12.25>
+    RecheckAction,
+    AgreeNeedsAlignment {
+        version: u64,
+    },
+    AgreeCheckLink {
+        version: u64,
+    },
+    AgreeNeedsKeyQuestion {
+        version: u64,
+    },
+    SummaryJudgmentsEmpty,
+    SummaryEvidenceEmpty,
+    // </12.25>
 }
 
 impl Msg {
@@ -3895,9 +3909,9 @@ impl Msg {
         Msg::ShellErrorRetry,
         Msg::ViewRefreshed,
         Msg::NextStepHeading,
-        Msg::NextStepNone,
+        Msg::SummaryActionsAbove,
         Msg::OverviewGuidance,
-        Msg::AttentionNoOther,
+        Msg::SummaryActionsOnOverview,
         Msg::ContextSummaryHeading,
         Msg::ContextSummaryNote,
         Msg::ViewClaim(String::new()),
@@ -7113,6 +7127,14 @@ impl Msg {
         Msg::ProgressAskSaving,
         Msg::ProgressElapsed { seconds: 0 },
         // </14.1>
+        // <12.25>
+        Msg::RecheckAction,
+        Msg::AgreeNeedsAlignment { version: 0 },
+        Msg::AgreeCheckLink { version: 0 },
+        Msg::AgreeNeedsKeyQuestion { version: 0 },
+        Msg::SummaryJudgmentsEmpty,
+        Msg::SummaryEvidenceEmpty,
+        // </12.25>
     ];
 }
 
@@ -7273,9 +7295,9 @@ fn example_index(msg: &Msg) -> usize {
         Msg::ShellErrorRetry => 90,
         Msg::ViewRefreshed => 91,
         Msg::NextStepHeading => 92,
-        Msg::NextStepNone => 93,
+        Msg::SummaryActionsAbove => 93,
         Msg::OverviewGuidance => 94,
-        Msg::AttentionNoOther => 95,
+        Msg::SummaryActionsOnOverview => 95,
         Msg::ContextSummaryHeading => 96,
         Msg::ContextSummaryNote => 97,
         Msg::ViewClaim(_) => 98,
@@ -9324,6 +9346,14 @@ fn example_index(msg: &Msg) -> usize {
         Msg::ProgressAskSaving => 2113,
         Msg::ProgressElapsed { .. } => 2114,
         // </14.1>
+        // <12.25>
+        Msg::RecheckAction => 2115,
+        Msg::AgreeNeedsAlignment { .. } => 2116,
+        Msg::AgreeCheckLink { .. } => 2117,
+        Msg::AgreeNeedsKeyQuestion { .. } => 2118,
+        Msg::SummaryJudgmentsEmpty => 2119,
+        Msg::SummaryEvidenceEmpty => 2120,
+        // </12.25>
     }
 }
 
@@ -10346,7 +10376,7 @@ mod tests {
             (Msg::ColStance, "Stance"),
             (Msg::ColStatement, "Statement on this decision"),
             (Msg::StateNoCheck, "No understanding check yet"),
-            (Msg::StateLimit, "Cannot be confirmed with your access"),
+            (Msg::StateLimit, "Not shared with you"),
             (Msg::StanceSupport, "Support"),
             (Msg::StanceOppose, "Oppose"),
             (Msg::StanceUndecided, "Undecided"),
@@ -10400,7 +10430,7 @@ mod tests {
             (Msg::KeyQuestionHelp, "Every key question must be answered for alignment."),
             (Msg::PrivateGroupLegend, "Your private key questions (only you can see these)"),
             (Msg::PrivateQuestionsOnly, "Only you can see these questions, your answers and that you have them."),
-            (Msg::MeaningUnclear, "Meaning still unclear"),
+            (Msg::MeaningUnclear, "I don't understand this question"),
             (Msg::MarkUnderstand, "I understand"),
             (Msg::MarkDisagree, "I disagree or have an objection"),
             (Msg::UnderstandingLoadFailed, "Understanding could not be loaded."),
@@ -10436,16 +10466,53 @@ mod tests {
             (Msg::NoClaimsToLink, "No claims to link yet."),
             (Msg::NoPremisesLinked, "No premises linked."),
             (Msg::NoneStated, "None stated"),
+            (Msg::RecheckAction, "Re-check now"),
         ];
         for (msg, literal) in fixed {
             assert_eq!(en.get(msg.clone()), *literal, "{msg:?}");
         }
-        assert_eq!(fixed.len(), 97);
+        assert_eq!(fixed.len(), 98);
         // With arguments: the argument is inserted as it came.
         assert_eq!(
             en.get(Msg::StateAligned { version: 3 }),
             "Aligned at Topic v3"
         );
+        // 12.25: the states and the change heading say what to do, not an
+        // error; Agree says what it needs before it is submitted.
+        for (msg, sentence) in [
+            (Msg::StateHeld { version: 3 }, "Not aligned yet at Topic v3"),
+            (
+                Msg::CheckHeld {
+                    version: 3,
+                    unresolved: 2,
+                },
+                "Not aligned yet at Topic v3: 2 key question(s) unanswered or marked as not understood.",
+            ),
+            (
+                Msg::MeaningUnclearFor {
+                    question: "Who signs?".into(),
+                },
+                "I don't understand this question: Who signs?",
+            ),
+            (
+                Msg::ContextChangeHeading { version: 11 },
+                "Changed at Topic v11: re-check before you state",
+            ),
+            (
+                Msg::AgreeNeedsAlignment { version: 11 },
+                "Agree needs your aligned understanding check at Topic v11. Dissent and Hold do not.",
+            ),
+            (
+                Msg::AgreeCheckLink { version: 11 },
+                "Check your understanding at Topic v11",
+            ),
+            (
+                Msg::AgreeNeedsKeyQuestion { version: 11 },
+                "Agree needs an aligned understanding check at Topic v11, and this topic has no key question to check against yet.",
+            ),
+        ] {
+            assert_eq!(en.get(msg.clone()), sentence, "{msg:?}");
+        }
         assert_eq!(
             en.get(Msg::StateNotCurrentSuffix { current: 5 }),
             "; the topic is now at v5"

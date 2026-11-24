@@ -233,10 +233,11 @@ fn apply(
 
 /// The mode area: the current mode, the switch, in the simple view the note
 /// that points back to full work, and, while the member decides, what the
-/// simple view would hide. It is the context header's last child on a topic
-/// surface and a standalone area (never inside `main`) on the screens
-/// without a header; its ids are all `work-mode…` (not a form's `base`, so
-/// no suffix of a form's ids collides: `work-mode-note` is not a form note).
+/// simple view would hide. It is the last child of the context header's
+/// control bar on a topic surface and a standalone area (never inside
+/// `main`) on the screens without a header; its ids are all `work-mode…`
+/// (not a form's `base`, so no suffix of a form's ids collides:
+/// `work-mode-note` is not a form note).
 #[component]
 pub(crate) fn WorkModeControl() -> Element {
     let t = use_text();

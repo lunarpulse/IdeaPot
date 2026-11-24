@@ -595,12 +595,18 @@
     display: none;
   }
 
+  /* The context header (12.25 S5): one meta line, the title, the purpose in
+   * full and one wrapping control bar, one spacing step tighter than an
+   * area's records. It never caps its height or forces one line: zoomed or
+   * narrow, the bar wraps. Its wrapped rows and its distance from the
+   * purpose are the small step (adjacent controls, DESIGN Layout), so two
+   * rows of controls on a laptop window keep the header near 200px. */
   .context-header {
     flex: 0 0 auto;
     box-sizing: border-box;
     min-height: var(--ds-space-6);
-    margin: var(--ds-space-4) var(--ds-space-5) 0;
-    padding: var(--ds-space-4);
+    margin: var(--ds-space-3) var(--ds-space-5) 0;
+    padding: var(--ds-space-3);
     background-color: var(--ds-color-surface-raised);
     color: var(--ds-color-ink-primary);
     border: 1px solid var(--ds-color-border);
@@ -617,6 +623,22 @@
   }
   .context-header .type-meta {
     color: var(--ds-color-ink-secondary);
+  }
+  .context-header__meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--ds-space-2);
+  }
+  .context-header__versions::before {
+    content: "·" / "";
+    margin-inline-end: var(--ds-space-2);
+  }
+  .context-header__bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ds-space-1) var(--ds-space-2);
+    margin-top: var(--ds-space-1);
   }
 
   .visually-hidden {
@@ -665,7 +687,7 @@
     align-items: center;
     gap: var(--ds-space-2);
     box-sizing: border-box;
-    padding: var(--ds-space-2);
+    padding: 0 var(--ds-space-1);
     background-color: var(--ds-color-surface);
     color: var(--ds-color-ink-secondary);
     border-radius: var(--ds-radius-sm);
@@ -937,23 +959,6 @@
     white-space: pre-wrap;
   }
 
-  .next-step {
-    display: flex;
-    flex-direction: column;
-    gap: var(--ds-space-3);
-    box-sizing: border-box;
-    padding: var(--ds-space-4);
-    background-color: var(--ds-color-surface-raised);
-    color: var(--ds-color-ink-primary);
-    border: 1px solid var(--ds-color-border);
-    border-left: var(--ds-space-1) solid var(--ds-color-primary);
-    border-radius: var(--ds-radius-md);
-  }
-  .next-step p,
-  .next-step h2 {
-    margin: 0;
-  }
-
   .area-status {
     display: flex;
     flex-direction: column;
@@ -976,13 +981,14 @@
     border-radius: var(--ds-radius-sm);
   }
 
-  /* Freshness: one line in the context header. Tone colours stay on the
-   * feedback-message symbol; the sentence says what the state is. */
+  /* Freshness: the first group of the context header's bar. Tone colours
+   * stay on the feedback-message symbol; the sentence says what the state
+   * is. */
   .freshness {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--ds-space-3);
+    gap: var(--ds-space-2);
     color: var(--ds-color-ink-secondary);
     font-family: var(--ds-type-meta-family);
     font-size: var(--ds-type-meta-size);
@@ -1061,6 +1067,60 @@
     }
     .app-frame--assistant-open > .app-content {
       grid-row: 2;
+    }
+  }
+  /* 12.25 S5: while the open panel folds the navigation on a laptop window
+   * (from the compact width up to the fold above), the toggle shares the
+   * header's first row instead of taking a row of its own above it. The
+   * content is a two-column grid: the toggle at the start of the first row
+   * (its own end padding is the gap; its top padding and the header's top
+   * margin are the same step, so the two tops align), the header beside it,
+   * the screen across the second, flexible row. The DOM and Tab order stay
+   * toggle, header, screen. Below the compact width the toggle keeps its own
+   * row, so the header keeps the window's width. */
+  @media (min-width: 720px) and (max-width: 1391.98px) {
+    .app-frame--assistant-open > .app-content {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      grid-template-rows: auto minmax(0, 1fr);
+    }
+    .app-frame--assistant-open .app-content > .nav-toggle {
+      grid-row: 1;
+      grid-column: 1;
+      align-self: start;
+    }
+    .app-frame--assistant-open .app-content > .context-header {
+      grid-row: 1;
+      grid-column: 2;
+      margin-inline-start: 0;
+    }
+    .app-frame--assistant-open .app-content > .app-main {
+      grid-row: 2;
+      grid-column: 1 / -1;
+    }
+  }
+  /* 12.25 S5 (K1 follow-up): below the compact width the header is too tall
+   * to stay above a screen that scrolls on its own (on a 320×568 window it
+   * takes the whole height and the screen shows nothing). There the content
+   * column is the scroll box instead: the toggle's row, the header and the
+   * screen scroll together as one page. The screen is its content's height,
+   * no scroll box of its own and no size container (the open frame's cap
+   * reads none here: the panel is stacked and uncapped), and the column
+   * still hides horizontal overflow as before. Focus moving into the screen
+   * or the panel scrolls the column, and scrolling back reaches the toggle;
+   * no part of the column stays fixed over the rest, so nothing covers the
+   * focus. From the compact width up the toggle and the header stay outside
+   * the screen's scroll box. */
+  @media (max-width: 719.98px) {
+    .app-content {
+      overflow-y: auto;
+    }
+    .app-content > .app-main {
+      flex: 1 0 auto;
+    }
+    .app-content > .app-main > .screen {
+      overflow: visible;
+      container-type: normal;
     }
   }
   @media (max-width: 719.98px) {
@@ -1306,8 +1366,7 @@
   .context-summary a:focus-visible,
   .claim-record a:focus-visible,
   .area-status a:focus-visible,
-  .partial-perspective a:focus-visible,
-  .next-step a:focus-visible {
+  .partial-perspective a:focus-visible {
     outline: var(--ds-space-focus-width) solid var(--ds-color-focus-ring);
     outline-offset: var(--ds-space-1);
   }
@@ -1362,7 +1421,8 @@
    * wraps it below 720px + gap + 360px = 1104px of the frame's own width
    * (a container query cannot read the tokens, so the number is written out;
    * a test keeps it equal to them). Below the area it is no scroll box of
-   * its own: the cap is lifted and the screen scrolls through it. */
+   * its own: the cap is lifted and the screen (below the compact width, the
+   * content column) scrolls through it. */
   @container (width < 1104px) {
     .private-facilitator {
       flex: 1 1 100%;
@@ -2268,8 +2328,7 @@
   .attention-item__links {
     min-width: 0;
   }
-  .attention-list .feedback-message:focus,
-  .next-step .feedback-message:focus {
+  .attention-list .feedback-message:focus {
     outline: var(--ds-space-focus-width) solid var(--ds-color-focus-ring);
     outline-offset: var(--ds-space-1);
   }

@@ -2154,11 +2154,28 @@ fn the_received_shares_and_the_header_button_render_korean() {
         Vec::<String>::new(),
         "{header}"
     );
+    // 12.25 S5: the meta line carries the area and the versions in Korean,
+    // and the bar's controls are Korean too.
+    assert!(
+        header.contains(
+            "<p class=\"type-meta context-header__meta\"><span>근거와 주장</span>\
+             <span class=\"context-header__versions\">목적 v1 · 사안 v1</span></p>"
+        ),
+        "{header}"
+    );
+    let bar = &header[header
+        .find("class=\"context-header__bar\"")
+        .expect("the bar")..];
+    assert!(bar.contains(">다시 읽기</button>"), "{bar}");
     // Positive control: English.
     let english = render(UiLocale::En, Screen::Received);
     assert!(english.contains("Reading shared content…"), "{english}");
     let english = render(UiLocale::En, Screen::Header);
     assert!(english.contains(">Private questions</button>"), "{english}");
+    assert!(
+        english.contains("<span class=\"context-header__versions\">Purpose v1 · Topic v1</span>"),
+        "{english}"
+    );
 }
 
 /// Every state of the expert requests, the check and the suggestions the
@@ -3842,4 +3859,92 @@ fn the_official_view_renders_korean() {
         assert!(!korean.contains("(S-"), "{korean}");
         assert!(!english.contains("(S-"), "{english}");
     }
+}
+
+/// The decision area after a change for a member who is not aligned at the
+/// current version, and the understanding area's check form, in `locale`:
+/// the change's heading and `Re-check now`, what `Agree` needs and its link,
+/// the member states and the check's "I don't understand" choice (12.25).
+fn decision_and_check_in(locale: UiLocale) -> (String, String) {
+    use crate::member_states::tests::{agreement, check, decision, member, understanding};
+    use crate::test_support::{render_topic_area, FrameReads, TopicArea, TopicRender};
+    let mut read = agreement(vec![member("owner", true), member("observer", false)]);
+    read.decision = Some(decision());
+    read.context_change = Some(ideapot_wire::agreement::DecisionContextChangeWire {
+        since_topic_version: 2,
+        changes: vec![],
+        other_topic_changes: false,
+        reasons: vec![],
+    });
+    let mut mine = understanding();
+    mine.my_checks = vec![check("Held", 3)];
+    mine.key_questions = vec![ideapot_wire::understanding::KeyQuestionWire {
+        question_id: ideapot_kernel::Uuid::from_u128(40),
+        question: "Who signs?".into(),
+        posed_by: "owner".into(),
+        posed_at_micros: 0,
+    }];
+    let reads = FrameReads {
+        understanding: Some(mine),
+        agreement: Some(read),
+        ..FrameReads::default()
+    };
+    let data = crate::form::tests::fixtures::topic_data(vec![]);
+    (
+        render_topic_area(
+            TopicArea::Decision,
+            data.clone(),
+            reads.clone(),
+            locale,
+            TopicRender::default(),
+        ),
+        render_topic_area(
+            TopicArea::Understanding,
+            data,
+            reads,
+            locale,
+            TopicRender::default(),
+        ),
+    )
+}
+
+#[test]
+fn the_decision_change_and_what_agree_needs_render_korean() {
+    let (korean, korean_check) = decision_and_check_in(UiLocale::Ko);
+    let (english, english_check) = decision_and_check_in(UiLocale::En);
+    assert_korean(
+        &korean,
+        &english,
+        vec![
+            Msg::ContextChangeHeading { version: 3 },
+            Msg::AgreeNeedsAlignment { version: 3 },
+            Msg::AgreeCheckLink { version: 3 },
+            Msg::StateHeld { version: 3 },
+            Msg::StateLimit,
+        ],
+    );
+    assert_korean_labels(&korean, &english, vec![Msg::RecheckAction]);
+    // The check's choice: its label and its accessible name per question.
+    for (msg, english_value) in [
+        (Msg::MeaningUnclear, "I don&#39;t understand this question"),
+        (
+            Msg::MeaningUnclearFor {
+                question: "Who signs?".into(),
+            },
+            "I don&#39;t understand this question: Who signs?",
+        ),
+    ] {
+        assert!(english_check.contains(english_value), "{english_check}");
+        let korean_value = Text::new(UiLocale::Ko).get(msg.clone()).into_owned();
+        assert!(
+            korean_check.contains(&korean_value),
+            "{msg:?}: {korean_check}"
+        );
+        assert!(
+            !korean_check.contains("understand this question"),
+            "{korean_check}"
+        );
+    }
+    // The read failure keeps "Not current"; the change never says it.
+    assert!(!english.contains("Not current"), "{english}");
 }

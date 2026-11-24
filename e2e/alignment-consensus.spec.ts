@@ -5,9 +5,9 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Locator, Page, Request } from "@playwright/test";
 import {
-  areaStatus, checkUnderstanding, consensusLine, decisionPanel, expectExperienceFloor, form, formOpener, formUnconfirmedEdited, formUnknown, goToArea, limitLine,
-  loseNextResponse, memberRow, noLeaks, openUnderstanding, readAgainButton, readAgainReflected, seedTopic, signIn, stateCell, submitForm, topicCommit, topicVersion,
-  understanding,
+  agreeNeedsAlignment, areaStatus, checkUnderstanding, consensusLine, decisionPanel, expectAgreeBlocked, expectExperienceFloor, form, formOpener, formUnconfirmedEdited, formUnknown,
+  goToArea, limitLine, loseNextResponse, memberRow, noLeaks, openUnderstanding, readAgainButton, readAgainReflected, seedTopic, sendStatementDirectly, shownTopicVersion, signIn,
+  stateCell, submitForm, topicCommit, topicVersion, understanding,
 } from "./support";
 import type { LostResponse } from "./support";
 
@@ -100,7 +100,7 @@ test("the member table keeps understanding, stance and statement apart and other
         [own, "Understanding", "aligned", `Aligned at Topic v${v}`],
         [own, "Stance", "none", "No stance recorded"],
         [own, "Statement on this decision", "no-decision", "No decision wording yet"],
-        [other, "Understanding", "limit", "Cannot be confirmed with your access"],
+        [other, "Understanding", "limit", "Not shared with you"],
         [other, "Stance", "none-shared", "No stance shared with you"],
         [other, "Statement on this decision", "no-decision", "No decision wording yet"],
       ] as const) {
@@ -294,8 +294,10 @@ test("decision forms follow the conventions and the table shows each statement",
     await statement.getByLabel("Statement on this decision", { exact: true }).selectOption("Agree");
     await statement.getByLabel("Reason", { exact: true }).fill(`The pilot is reversible ${unique}`);
     await statement.getByLabel("Reason visibility", { exact: true }).selectOption("RelatedMembers");
-    // `submitForm` checks `Statement recorded.` and the focus on `#alignment-member-you`.
+    // `submitForm` checks `Statement recorded.` and the focus on `#alignment-member-you`. Its request is the app's own Agree, sent again below.
+    const ownerAgree = owner.waitForRequest(request => request.method() === "POST" && request.url().includes("submit_agreement"));
     await submitForm(owner, statement, "Submit statement", topicCommit("agreement"));
+    const agreeSent = await ownerAgree;
     const ownRow = memberRow(decisionPanel(owner), `${OWNER} (you)`);
     await expect(stateCell(ownRow, "Statement on this decision")).toHaveAttribute("data-state", "agree");
     await expect(stateCell(ownRow, "Statement on this decision")).toHaveText("Agree (v2)");
@@ -303,18 +305,23 @@ test("decision forms follow the conventions and the table shows each statement",
     await expect(consensusLine(owner)).toHaveAttribute("data-state", "not-consensus");
     await expect(consensusLine(owner)).toHaveText("Not consensus — of 2 related members: 1 agree, 1 not stated");
 
-    // The observer has no aligned understanding: only the server refuses an Agree, in its own words, and the inputs stay.
+    // The observer has no aligned understanding: the form says so before anything is sent and keeps the inputs; Agree is not sent.
     const refused = await form(decisionPanel(observer), "Your statement");
     const observerReason = `Observer agrees without a check ${unique}`;
+    const observerPosts = countPosts(observer, "submit_agreement");
     await refused.getByLabel("Statement on this decision", { exact: true }).selectOption("Agree");
     await refused.getByLabel("Reason", { exact: true }).fill(observerReason);
     await refused.getByLabel("Reason visibility", { exact: true }).selectOption("Holder");
-    const answered = observer.waitForResponse(response => response.request().method() === "POST" && response.url().includes("submit_agreement"));
-    await refused.getByRole("button", { name: "Submit statement", exact: true }).click();
-    expect((await answered).ok()).toBe(false);
-    await expect(refused.getByRole("alert")).toContainText("Not committed: Agreeing requires your aligned understanding check at Topic v");
+    const observerVersion = await shownTopicVersion(decisionPanel(observer));
+    await expectAgreeBlocked(observer, refused, observerVersion, observerPosts);
+    expect(observerPosts()).toBe(0);
     await expect(refused.getByLabel("Reason", { exact: true })).toHaveValue(observerReason);
     await expect(refused.getByLabel("Statement on this decision", { exact: true })).toHaveValue("Agree");
+    // The server stays the authority: the same Agree, sent directly in the observer's session, is refused in the server's own words.
+    const direct = await sendStatementDirectly(observer, agreeSent, { position: "Agree", reason: observerReason, audience: "Holder" });
+    expect(direct.ok, direct.text).toBe(false);
+    expect(direct.text).toContain(`Agreeing requires your aligned understanding check at Topic v${observerVersion}.`);
+    await expect(refused.getByRole("combobox", { name: "Statement on this decision", exact: true })).toHaveAccessibleDescription(agreeNeedsAlignment(observerVersion));
 
     // The overview says only each member's own state and the counts.
     await goToArea(owner, "overview");

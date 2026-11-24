@@ -606,6 +606,89 @@ impl UnderstandingForms {
         self.check.reset();
         self.stance.reset();
     }
+
+    /// Opens the form of `step`, as its opening button does; a form already
+    /// open stays as it is (its draft and what it says are not touched).
+    pub(crate) fn open_step(self, step: UnderstandingStep) {
+        let mut on_demand = match step {
+            UnderstandingStep::Check => self.check.slot(Uuid::nil()).on_demand,
+            UnderstandingStep::KeyQuestion => self.key_question.slot(Uuid::nil()).on_demand,
+        };
+        if !on_demand.peek().open {
+            on_demand.write().opened();
+        }
+    }
+}
+
+// ── A step another area leads to ──────────────────────────────────────────
+
+/// A form of the understanding screen another area leads to (12.25): the
+/// decision screen's `Re-check now` and the step an `Agree` needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnderstandingStep {
+    /// "Check your understanding".
+    Check,
+    /// "Add a key question": there is nothing to check understanding against.
+    KeyQuestion,
+}
+
+impl UnderstandingStep {
+    /// The id base of the step's form.
+    pub(crate) fn base(self) -> &'static str {
+        match self {
+            Self::Check => "check-understanding",
+            Self::KeyQuestion => "add-key-question",
+        }
+    }
+}
+
+/// Moves through the router to the understanding screen of `topic_id` with
+/// the form of `step` open; its first field takes the focus once it is shown.
+/// Nothing of the screen left behind is touched: its drafts and open forms
+/// are the frame's.
+pub(crate) fn go_to_step(forms: UnderstandingForms, topic_id: Uuid, step: UnderstandingStep) {
+    forms.open_step(step);
+    navigator().push(crate::topic_links::area_path(
+        &topic_id.to_string(),
+        crate::workspace_nav::Area::Understanding,
+    ));
+    crate::section_scroll::focus_first_field_when_shown(&format!("{}-form", step.base()));
+}
+
+/// A link to the understanding screen that opens the form of `step` there
+/// ([`go_to_step`]); a modified click (a new tab or window) is the browser's
+/// own and opens nothing.
+#[component]
+pub(crate) fn UnderstandingStepLink(
+    id: String,
+    topic_id: Uuid,
+    step: UnderstandingStep,
+    children: Element,
+) -> Element {
+    let forms = try_use_context::<TopicFrameState>().map(|frame| frame.understanding_forms);
+    let href = crate::topic_links::area_path(
+        &topic_id.to_string(),
+        crate::workspace_nav::Area::Understanding,
+    );
+    let target = href.clone();
+    rsx! {
+        a {
+            id,
+            class: "link-control",
+            href: "{href}",
+            onclick: move |event: MouseEvent| {
+                let Some(forms) = forms else {
+                    return;
+                };
+                if !crate::topic_links::moves_through_router(event.modifiers().is_empty(), &target) {
+                    return;
+                }
+                event.prevent_default();
+                go_to_step(forms, topic_id, step);
+            },
+            {children}
+        }
+    }
 }
 
 // ── The forms as drawn ────────────────────────────────────────────────────
@@ -654,7 +737,7 @@ pub(crate) fn KeyQuestionForm(
     reload_generation: u64,
 ) -> Element {
     let frame = use_context::<TopicFrameState>();
-    let base = "add-key-question".to_owned();
+    let base = UnderstandingStep::KeyQuestion.base().to_owned();
     let form = use_form(
         frame.understanding_forms.key_question,
         Uuid::nil(),
@@ -753,7 +836,7 @@ fn PrivateAnswers(
 }
 
 /// The understanding-check form as drawn: an answer for each key question
-/// with "Meaning still unclear" beside it, the private questions when the
+/// with "I don't understand this question" beside it, the private questions when the
 /// member has a current set, and the reason.
 #[component]
 pub(crate) fn CheckFormView(
@@ -828,7 +911,7 @@ pub(crate) fn CheckForm(
     reload_generation: u64,
 ) -> Element {
     let frame = use_context::<TopicFrameState>();
-    let base = "check-understanding".to_owned();
+    let base = UnderstandingStep::Check.base().to_owned();
     let form = use_form(
         frame.understanding_forms.check,
         Uuid::nil(),

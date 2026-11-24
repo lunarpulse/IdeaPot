@@ -721,6 +721,43 @@ fn a11y_shell_keyflow_accessible_topic_names_area_title_and_header() {
     assert!(settings_tag.contains("aria-current=\"page\""), "{nav}");
 }
 
+/// 12.25 S5: the stylesheet may put the folded navigation toggle on the
+/// header's first row, but the DOM (and so the Tab order) stays toggle,
+/// header, screen; the header's controls are in its one bar, the work mode
+/// last, all before `main`.
+#[test]
+fn a11y_shell_keyflow_the_toggle_the_header_and_its_bar_keep_their_order() {
+    let id = Uuid::from_u128(7);
+    let topics = [listed(id, "Pilot evidence")];
+    for path in [format!("/topic/{id}"), format!("/topics/{id}/decision")] {
+        let html = shell_at(&path, &topics);
+        let order = [
+            "id=\"nav-toggle\"",
+            "data-component=\"context-header\"",
+            "<h1",
+            "class=\"context-header__bar\"",
+            "id=\"work-mode-switch\"",
+            "</header>",
+            "id=\"main-content\"",
+        ]
+        .map(|needle| {
+            assert_eq!(occurrences(&html, needle), 1, "{path} {needle}: {html}");
+            html.find(needle).unwrap()
+        });
+        assert!(
+            order.windows(2).all(|pair| pair[0] < pair[1]),
+            "{path}: {order:?}"
+        );
+    }
+    // Counter case: a screen without a topic has no header and no bar; its
+    // work mode stands alone, still after the toggle and before `main`.
+    let home = shell_at("/", &topics);
+    assert!(!home.contains("context-header"), "{home}");
+    let toggle = home.find("id=\"nav-toggle\"").unwrap();
+    let mode = home.find("id=\"work-mode\"").unwrap();
+    assert!(toggle < mode && mode < home.find("id=\"main-content\"").unwrap());
+}
+
 #[test]
 fn a11y_shell_keyflow_unlisted_topics_get_one_and_the_same_shell() {
     let mine = Uuid::from_u128(0xabc);

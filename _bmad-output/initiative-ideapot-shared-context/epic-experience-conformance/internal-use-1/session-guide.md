@@ -28,15 +28,18 @@
 |---|---|---|
 | Overview / Evidence and claims / Understanding and stance / Decision | 개요 / 근거와 주장 / 이해와 입장 / 결정 | 사안의 영역(내비게이션 **Main flow**·주 흐름) |
 | Impact, Artifacts, Concepts, Client relay, Settings | 영향, 산출물, 개념, 고객 중계, 설정 | **Other areas**·그 밖 |
-| Next step / Current context / Areas | 다음 한 걸음 / 현재 맥락 / 영역별 상태 | 개요 |
-| Needs your attention | 내게 필요한 행동 | 홈 |
+| Needs your attention (first item: Next step) / Current context / Areas | 내게 필요한 행동(첫 항목: 다음 한 걸음) / 현재 맥락 / 영역별 상태 | 개요(맨 위 한 목록의 첫 항목에 **Next step** 표지; 따로 된 다음 한 걸음 칸은 없음) |
+| Needs your attention | 내게 필요한 행동 | 홈(그 사안 항목은 개요 목록과 같은 항목·같은 순서) |
 | Record a claim → Record claim | 주장 기록 → 주장 기록하기 | 근거와 주장 |
 | Raise an objection → Raise objection | 반론 제기하기 → 반론 제기 | 주장 카드(앞의 것이 열기 버튼, 뒤의 것이 제출 버튼) |
 | Private questions → Private AI facilitation → Question → Ask privately | 개인 질문 → 개인 질문 · AI 퍼실리테이터 → 질문 → 비공개로 질문하기 | 화면 위쪽(맥락 머리글)의 버튼이 비공개 AI 패널을 엽니다(첫 질문이 비공개 세션도 엽니다) |
 | More private tools → Write a private insight → Save insight → Share insight n → Recipients → Share | 다른 비공개 도구 → 비공개 통찰 쓰기 → 통찰 저장 → 통찰 n 공유 → 수신자 → 공유 | 비공개 AI 패널(미리보기는 그 통찰 바로 아래에 열립니다) |
 | Add a key question | 핵심 질문 더하기 | 이해와 입장 |
-| Check understanding / Record stance | 이해 확인 / 입장 기록 | 이해와 입장 |
-| Propose decision wording / Your statement / Submit statement | 결정 문구 제안 / 내 표명 / 표명 제출 | 결정 |
+| Check your understanding → Check understanding / Record your stance → Record stance | 내 이해 확인하기 → 이해 확인 / 내 입장 기록하기 → 입장 기록 | 이해와 입장(앞의 것이 열기 버튼, 뒤의 것이 제출 버튼) |
+| Propose a decision wording → Propose decision wording (문구가 있으면 Revise the wording) / Record your statement → Your statement → Submit statement | 결정 문구 제안하기 → 결정 문구 제안 (문구가 있으면 문구 고치기) / 내 표명 작성 → 내 표명 → 표명 제출 | 결정(**Record your statement**는 결정 문구 바로 아래, **Your statement**는 열린 폼의 이름) |
+| Check your understanding at Topic vN | 맥락 vN에서 내 이해 확인하기 | 결정 → 표명 폼(내 이해가 현재 버전에서 정렬되지 않았을 때 **Agree** 안내 아래 링크) |
+| Changed at Topic vN: re-check before you state / Re-check now | 맥락 vN에서 바뀜: 표명하기 전에 다시 확인하세요 / 지금 다시 확인하기 | 결정 영역 맨 위(근거가 바뀐 뒤) |
+| I don't understand this question / Not aligned yet at Topic vN / Not shared with you | 이 질문의 뜻을 모르겠음 / 맥락 vN에서 아직 정렬되지 않음 / 나에게 공유되지 않음 | 이해 확인 폼의 체크 상자 / 구성원 표의 이해 상태 |
 | Register new version | 새 버전 등록 | 근거와 주장 → 자료 카드 |
 | Switch to simple view / Switch to full work | 간단보기로 전환 / 전체작업으로 전환 | 화면 위쪽 모드 영역 |
 | Read again | 다시 읽기 | 화면 위쪽(다른 사람의 변경이 안 보일 때) |
@@ -59,7 +62,7 @@
 
 **S0 — 로그인·로케일 (고지·로그인 시간).** 자기 브라우저 프로필에서 접속 주소를 열고 **Account handle**과 **Password**로 로그인합니다. 홈에서 **한국어로 보기**(또는 **View in English**)로 로케일을 고르고 진행자에게 알립니다. **Topics**에서 「배송 알림 개편 1단계 범위 (합성 사안)」을 엽니다.
 
-**S1 — 첫 파악 (5분, 아무것도 누르기 전).** 개요 화면을 **읽기만** 합니다. 종이에 네 가지를 적습니다: ① 현재 판단 ② 핵심 근거 ③ 남은 불확실성 ④ 내가 다음에 할 행동. 그리고 확인표 C1-1(읽기 부담)·C1-5(행동 찾기)에 **첫인상**을 바로 표시합니다.
+**S1 — 첫 파악 (5분, 아무것도 누르기 전).** 개요 화면을 **읽기만** 합니다(맨 위가 **Needs your attention**(내게 필요한 행동) 한 목록이고, 그 첫 항목에 **Next step**(다음 한 걸음) 표지가 있습니다). 종이에 네 가지를 적습니다: ① 현재 판단 ② 핵심 근거 ③ 남은 불확실성 ④ 내가 다음에 할 행동. 그리고 확인표 C1-1(읽기 부담)·C1-5(행동 찾기)에 **첫인상**을 바로 표시합니다.
 
 **S2 — 근거와 주장 (15분).** **Evidence and claims**(근거와 주장)에서 자료(계획 초안, 고객 인터뷰 요약)를 **Open material**로 열어 읽습니다. 주장을 기록할 때 **필수 입력은 Claim body·Contribution form(기여 형태)·Verification state**입니다(하나라도 비면 "Not submitted: … fields need attention."으로 막히고 입력은 남습니다). 조건부 가정이면 **Confirmation condition**도 적습니다.
 - iu-dev: **Record a claim**으로 주장을 기록합니다. **Contribution form**은 **Claim**, **Verification state**는 **Conditional assumption**(조건부 가정), **Confirmation condition**을 적고, 인용할 근거를 체크합니다.
@@ -69,11 +72,11 @@
 
 **S3 — 비공개 AI (10분, AI를 켠 세션(A 갈래)만).** 화면 위쪽의 **Private questions**(개인 질문) 버튼으로 **Private AI facilitation** 패널을 열고 합성 내용으로만 1–2개 질문(**Question** → **Ask privately**)을 합니다. 첫 **Ask privately**가 비공개 세션도 엽니다. 질문과 화면에서 만들어 보내는 사안 기록 맥락은 **외부 모델 제공자에게 전달**됩니다(다른 구성원에게는 보이지 않지만 제공자에게는 나갑니다 — **Ask privately** 바로 위 문장이 이를 말합니다). 통찰 공유 순서: **More private tools**를 펼쳐 **Write a private insight**로 통찰을 쓰고 **Save insight** → 그 통찰의 **Share insight n** → 그 통찰 바로 아래에 열린 미리보기의 **Recipients**에서 받을 사람 선택 → **Share**. **Share insight n**은 통찰을 저장한 뒤에만 나옵니다. 공유하지 않은 질문·답·통찰은 다른 사람에게 보이면 안 됩니다. **AI 없이 시작한 세션(B 갈래)에서는 S3 전체를 건너뜁니다**: 모델이 없으면 비공개 세션을 열 수 없고, 통찰 쓰기 칸은 열린 세션 안에서만 나오므로 질문뿐 아니라 **통찰 쓰기와 공유도 할 수 없습니다.** 진행자가 알리고 패널만 보여 줍니다(기록 양식 보조 표에 "AI 미사용").
 
-**S4 — 이해와 입장 (10분).** iu-owner가 **Understanding and stance**에서 **Add a key question**으로 핵심 질문을 더합니다. 모두 **Check understanding**으로 자기 말로 답하고 **Reason**을 적습니다(**답과 Reason 모두 필수**; 뜻이 불분명하면 **Meaning still unclear**를 체크). 입장을 남기고 싶으면 **Record stance**를 씁니다. 이해 확인은 동의가 아닙니다.
+**S4 — 이해와 입장 (10분).** iu-owner가 **Understanding and stance**에서 **Add a key question**으로 핵심 질문을 더합니다. 모두 **Check your understanding**(내 이해 확인하기)으로 폼을 열어 자기 말로 답하고 **Reason**을 적어 **Check understanding**(이해 확인)으로 제출합니다(**답과 Reason 모두 필수**; 질문의 뜻을 모르겠으면 **I don't understand this question: …**(이 질문의 뜻을 모르겠음: …)을 체크 — 그러면 결과는 **Not aligned yet at Topic vN**(맥락 vN에서 아직 정렬되지 않음)입니다). 입장을 남기고 싶으면 **Record your stance**(내 입장 기록하기) → **Record stance**(입장 기록)를 씁니다. 이해 확인은 동의가 아닙니다.
 
-**S5 — 결정 (10분).** iu-owner가 **Decision**에서 **Propose decision wording**으로 결정 문구를 제안하되 **Conditions**(조건)와 **Known uncertainty**(알려진 불확실성)를 채웁니다. 각자 **Your statement**에서 **Statement on this decision**을 고르고(카드 방향대로, **Agree**만 고르지 않습니다 — iu-support는 **Hold**), **Reason visibility**를 고르고 **Reason**을 적어 **Submit statement**합니다(**Reason 필수**).
+**S5 — 결정 (10분).** iu-owner가 **Decision**에서 **Propose a decision wording**(결정 문구 제안하기)으로 폼을 열어 **Propose decision wording**(결정 문구 제안)으로 결정 문구를 제안하되(문구가 이미 있으면 그 자리의 버튼은 **Revise the wording**(문구 고치기)입니다) **Conditions**(조건)와 **Known uncertainty**(알려진 불확실성)를 채웁니다. 각자 결정 문구 바로 아래 **Record your statement**(내 표명 작성)로 **Your statement**(내 표명) 폼을 열고 **Statement on this decision**을 고르고(카드 방향대로, **Agree**만 고르지 않습니다 — iu-support는 **Hold**), **Reason visibility**를 고르고 **Reason**을 적어 **Submit statement**합니다(**Reason 필수**). 내 이해가 현재 버전에서 정렬되지 않았으면 폼이 제출 전에 **Agree**에 무엇이 필요한지 말하고 **Check your understanding at Topic vN**(맥락 vN에서 내 이해 확인하기) 링크를 줍니다 — **Agree**를 고른 채 제출하면 이유만 보이고 보내지 않습니다(**Dissent**·**Hold**는 막히지 않음).
 
-**S6 — 변경 (5분).** iu-owner가 근거 변경을 등록합니다: **Evidence and claims**의 고객 인터뷰 요약 카드에서 **Register new version**으로 v2 파일을 올리고 **Reason for new version**을 적습니다. 그 뒤 **모두**가 **Decision**·**Overview**·홈의 **Needs your attention**·**Impact**를 봅니다. 화면이 "더 이상 현재가 아님"을 어떻게 알리는지, 이전 표명이 어떻게 남는지, 나에게 필요한 행동이 무엇으로 나오는지 봅니다.
+**S6 — 변경 (5분).** iu-owner가 근거 변경을 등록합니다: **Evidence and claims**의 고객 인터뷰 요약 카드에서 **Register new version**으로 v2 파일을 올리고 **Reason for new version**을 적습니다. 그 뒤 **모두**가 **Decision**·**Overview**·홈의 **Needs your attention**·**Impact**를 봅니다. **Decision** 맨 위에 **Changed at Topic vN: re-check before you state**(맥락 vN에서 바뀜: 표명하기 전에 다시 확인하세요) 안내가 나오는지, 그 안의 **Re-check now**(지금 다시 확인하기)로 다시 확인·표명을 해 보고, **Overview** 맨 위 목록에서 내 재확인 항목이 먼저 오는지, 이전 표명이 어떻게 남는지, 나에게 필요한 행동이 무엇으로 나오는지 봅니다.
 
 **S7 — 간단보기 (5분).** **Switch to simple view**로 한 번 전환해 읽고, **Switch to full work**로 되돌립니다. 쓰기 컨트롤이 사라지고 읽을 것은 남는지 봅니다.
 
@@ -114,11 +117,11 @@ S7이 끝나면 `record-template.md` 2절 「참가자별 확인표」 **내 줄
 
 | 단계 | 관찰 |
 |---|---|
-| S1 | 개요만으로 네 가지(판단·근거·불확실성·다음 행동)를 적는 데 걸린 시간·막힌 곳. **다음 한 걸음**을 읽었는가, 지시로 느꼈는가. |
+| S1 | 개요만으로 네 가지(판단·근거·불확실성·다음 행동)를 적는 데 걸린 시간·막힌 곳. 개요 맨 위 목록의 첫 항목 **다음 한 걸음**을 읽었는가, 지시로 느꼈는가. |
 | S2 | 인용 근거 접근 한계 문구(`… you cannot access — a limit of independent review, not a rebuttal` / 한국어 카탈로그)를 본 사람과 이해한 사람. 이의 제기 폼과 주장 관계 폼에서 막힌 곳. 열린 이의는 **근거와 주장**의 주장 카드에 보이고, Disputes 관계의 `… disputes … — unresolved` 문장은 개요 **Current context**의 **Disagreements and limits**에 보이는가(열린 이의 자체는 요약에 나오지 않는 것이 dry-run에서 관찰됨 — 참가자가 어디서 이견을 알아봤는지 기록). |
 | S3 | 질문 수(총 허용량에 가까워지는가), 답의 "일부 관점이 빠짐" 문구를 본 사람, 통찰 공유 시 무엇이 안 나가는지(**Not shared**)를 읽었는가. |
 | S4–S5 | 이해 확인과 입장·표명이 서로 다른 것임을 구분했는가, **Conditions**·**Known uncertainty** 칸을 채웠는가. |
-| S6 | 새 버전 등록 뒤 **Not current — …** 문구를 보고 자기에게 필요한 행동을 알았는가, **Needs your attention** 항목이 불필요·중복·이유 없음이었는가. 이전 표명이 이력으로 남아 보이는가. |
+| S6 | 새 버전 등록 뒤 결정 영역 맨 위 **Changed at Topic vN: re-check before you state** 안내와 **Re-check now**를 보고 자기에게 필요한 행동을 알았는가, **Needs your attention** 항목이 불필요·중복·이유 없음이었는가. 이전 표명이 이력으로 남아 보이는가. |
 | S7 | 전환 뒤 읽기 내용이 남았는가, 되돌리기가 쉬웠는가. |
 | 전체 | 영역 선택부터 주요 행동까지의 탭 정지, 같은 이름의 행동(예: **Close**)이 헷갈린 곳, 화면 길이·행동 수가 무겁다고 말한 화면(예산 보고의 `▲ over` 화면과 연결). |
 

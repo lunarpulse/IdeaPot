@@ -237,6 +237,26 @@ impl LandingReads {
             notifications: None,
         }
     }
+
+    /// The newest topic version any of these reads is at: a read that holds a
+    /// record the member just made is at least at the version that record
+    /// left the topic in.
+    pub(crate) fn topic_version(&self) -> Option<u64> {
+        [
+            self.workbench.as_ref().map(|read| read.topic_version),
+            self.understanding.as_ref().map(|read| read.topic_version),
+            self.agreement.as_ref().map(|read| read.topic_version),
+            self.concepts.as_ref().map(|read| read.topic_version),
+            self.impact.as_ref().map(|read| read.topic_version),
+            self.executions.as_ref().map(|read| read.topic_version),
+            self.artifacts.as_ref().map(|read| read.topic_version),
+            self.handoff.as_ref().map(|read| read.topic_version),
+            self.client_relay.as_ref().map(|read| read.topic_version),
+        ]
+        .into_iter()
+        .flatten()
+        .max()
+    }
 }
 
 impl From<Rc<TopicWorkbenchWire>> for LandingReads {
@@ -1245,6 +1265,12 @@ pub(crate) struct OnDemand {
     /// frame still sends confirms into the state but must not schedule a
     /// landing nobody is there for.
     pub(crate) away: bool,
+    /// The topic version of the read the last confirmed record landed in
+    /// (`None` until it has): once the topic is past it, the topic has moved
+    /// on since (another member's change) and the success sentence is no
+    /// longer said. A record that itself moved the topic lands in a read at
+    /// the version it made, so its own sentence stays.
+    pub(crate) recorded_at: Option<u64>,
 }
 
 impl OnDemand {
@@ -1252,6 +1278,7 @@ impl OnDemand {
         self.open = true;
         self.recorded = false;
         self.focus_pending = None;
+        self.recorded_at = None;
     }
 
     pub(crate) fn closed(&mut self) {
@@ -1262,6 +1289,21 @@ impl OnDemand {
         self.open = false;
         self.recorded = true;
         self.focus_pending = (!self.away).then_some(landing);
+        self.recorded_at = None;
+    }
+
+    /// The confirmed record is in a read on the screen at topic `version`;
+    /// only the first read it is found in counts.
+    pub(crate) fn landed_at(&mut self, version: u64) {
+        if self.recorded && self.recorded_at.is_none() {
+            self.recorded_at = Some(version);
+        }
+    }
+
+    /// Whether the topic, now at `current`, has moved past the read the last
+    /// confirmed record landed in.
+    pub(crate) fn moved_on(&self, current: Option<u64>) -> bool {
+        matches!((self.recorded_at, current), (Some(landed), Some(now)) if now > landed)
     }
 
     /// A submission settled: only a confirmed record closes the form; any
@@ -1293,20 +1335,40 @@ impl OnDemand {
 /// official view hides the exploration content the attempt is deferred (the
 /// returned landing is the one waiting), and leaving the screen ends the wait:
 /// coming back much later must not pull the focus to an old record. The
-/// draft, the retained request and the success line are not touched.
+/// draft and the retained request are not touched; the topic version the
+/// record landed at is kept for its success sentence
+/// ([`OnDemand::landed_at`]): the newest of the reads and of the header.
 pub(crate) fn use_landing(
     on_demand: Signal<OnDemand>,
     reads: impl Into<LandingReads>,
 ) -> Signal<Option<Landing>> {
     let reads: LandingReads = reads.into();
     let mut on_demand = on_demand;
-    let official = try_use_context::<TopicContext>()
-        .is_some_and(|context| (context.view)() == ContentView::Official);
+    let context = try_use_context::<TopicContext>();
+    let official = context.is_some_and(|context| (context.view)() == ContentView::Official);
     let ready = on_demand().focus_pending.and_then(|landing| {
         landing
             .resolve(&reads)
             .map(|element_id| (landing, element_id))
     });
+    let landed = ready.as_ref().and_then(|_| {
+        reads
+            .topic_version()
+            .max(context.and_then(shown_topic_version))
+    });
+    use_effect(use_reactive!(|landed| {
+        if let Some(version) = landed {
+            let waiting = {
+                let state = on_demand.peek();
+                state.recorded && state.recorded_at.is_none()
+            };
+            if waiting {
+                if let Ok(mut state) = on_demand.try_write() {
+                    state.landed_at(version);
+                }
+            }
+        }
+    }));
     let mut deferred = use_signal(|| None::<Landing>);
     let focus_scope = crate::section_scroll::use_focus_scope();
     use_effect(use_reactive!(|ready, official| {
@@ -1361,6 +1423,32 @@ pub(crate) fn FormOutcome(base: String, text: Msg) -> Element {
     }
 }
 
+/// The topic version the header shows now (`None` before the frame's read).
+fn shown_topic_version(context: TopicContext) -> Option<u64> {
+    (context.facts)().map(|facts| facts.topic_version)
+}
+
+/// Whether the success sentence of the last record confirmed through
+/// `on_demand` is still said: until the topic the header shows moves past the
+/// read that record landed in ([`OnDemand::moved_on`]). A record confirmed
+/// while its screen was away is never landed on: it is taken as landed at the
+/// version the header shows when its sentence is drawn again.
+pub(crate) fn use_outcome_shown(on_demand: Signal<OnDemand>) -> bool {
+    let mut on_demand = on_demand;
+    let now = try_use_context::<TopicContext>().and_then(shown_topic_version);
+    let state = on_demand();
+    let unlanded = now
+        .filter(|_| state.recorded && state.recorded_at.is_none() && state.focus_pending.is_none());
+    use_effect(use_reactive!(|unlanded| {
+        if let Some(version) = unlanded {
+            if let Ok(mut state) = on_demand.try_write() {
+                state.landed_at(version);
+            }
+        }
+    }));
+    state.recorded && !state.moved_on(now)
+}
+
 /// The id of the reason drawn beside the opening button of form `base`
 /// while it is blocked ([`FormToggle`]'s `blocked_reason`): the form's own
 /// submit button names it with [`FormShell`]'s `blocked_by` instead of
@@ -1371,9 +1459,11 @@ pub(crate) fn opener_reason_id(base: &str) -> String {
 
 /// The button that opens a form in place (`{base}-toggle`, controlling
 /// `{base}-form`) and, beside it, the success sentence of the last confirmed
-/// record. A form that is no longer offered keeps the sentence and loses the
-/// button. Opening the form focuses its first field, or the element
-/// `open_focus` names (a region the form opens with, read before its fields).
+/// record until the topic moves past the read that record landed in
+/// ([`OnDemand::moved_on`]). A form that is no longer offered keeps the
+/// sentence and loses the button. Opening the form focuses its first field,
+/// or the element `open_focus` names (a region the form opens with, read
+/// before its fields).
 #[component]
 pub(crate) fn FormToggle(
     base: String,
@@ -1387,7 +1477,7 @@ pub(crate) fn FormToggle(
     let t = use_text();
     let mut on_demand = on_demand;
     let open = on_demand().open;
-    let recorded = on_demand().recorded;
+    let recorded = use_outcome_shown(on_demand);
     rsx! {
         if offered {
             ActionControl {
@@ -7155,6 +7245,140 @@ pub(crate) mod tests {
                 .with(|cancelled| cancelled.borrow().len()),
             1
         );
+    }
+
+    // ── A success sentence after the topic moved on (12.25) ────────────────
+
+    fn facts(topic_version: u64) -> crate::context_header::HeaderFacts {
+        crate::context_header::HeaderFacts {
+            topic_id: id(100).to_string(),
+            purpose: "Purpose".into(),
+            purpose_version: 1,
+            topic_version,
+            purpose_change: None,
+            freshness: crate::context_header::Freshness::Current,
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct Outcome {
+        facts: Signal<Option<crate::context_header::HeaderFacts>>,
+        on_demand: Signal<OnDemand>,
+    }
+
+    /// The check form's opener and sentence with the header at
+    /// [`Outcome::facts`] and the understanding read (Topic v4) holding the
+    /// check `id(2)`.
+    #[component]
+    fn OutcomeHarness() -> Element {
+        let probe = use_context::<Outcome>();
+        use_context_provider(move || TopicContext {
+            facts: probe.facts,
+            view: Signal::new(ContentView::Exploration),
+            read_again: Signal::new(0),
+            assistant: Signal::new(false),
+        });
+        rsx! {
+            FormDisclosure {
+                base: "check-understanding",
+                label: Msg::CheckUnderstandingOpen,
+                outcome: Msg::CheckRecorded,
+                offered: true,
+                on_demand: probe.on_demand,
+                data: reads(Some(understanding_read()), None),
+                p { "the form" }
+            }
+        }
+    }
+
+    fn outcome_dom(header: u64, on_demand: OnDemand) -> (VirtualDom, Outcome) {
+        let mut dom = VirtualDom::new(OutcomeHarness);
+        let probe = dom.in_scope(ScopeId::ROOT, || Outcome {
+            facts: Signal::new(Some(facts(header))),
+            on_demand: Signal::new(on_demand),
+        });
+        dom.provide_root_context(probe);
+        dom.rebuild_in_place();
+        settle_outcome(&mut dom);
+        (dom, probe)
+    }
+
+    fn settle_outcome(dom: &mut VirtualDom) {
+        for _ in 0..4 {
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        }
+    }
+
+    /// Moves the header to `topic_version`; whether the sentence is said then.
+    fn header_at(dom: &mut VirtualDom, probe: Outcome, topic_version: u64) -> bool {
+        dom.in_runtime(|| {
+            let mut shown = probe.facts;
+            shown.set(Some(facts(topic_version)));
+        });
+        settle_outcome(dom);
+        let html = dioxus_ssr::render(dom);
+        assert!(html.contains("id=\"check-understanding-toggle\""), "{html}");
+        html.contains("id=\"check-understanding-outcome\"")
+    }
+
+    #[test]
+    fn a_success_line_goes_once_the_topic_moves_on() {
+        // The rule: said until the topic is past the read the record landed
+        // in; the first read it lands in counts; opening again forgets it.
+        let mut state = OnDemand::default();
+        state.committed(Landing::Check { id: id(2) });
+        assert!(!state.moved_on(Some(9)), "not landed yet");
+        state.landed_at(4);
+        state.landed_at(6);
+        assert_eq!(state.recorded_at, Some(4));
+        assert!(!state.moved_on(Some(4)));
+        assert!(state.moved_on(Some(5)));
+        assert!(!state.moved_on(None));
+        state.opened();
+        assert_eq!(state.recorded_at, None);
+        let mut unconfirmed = OnDemand::default();
+        unconfirmed.landed_at(3);
+        assert_eq!(unconfirmed.recorded_at, None, "nothing was recorded");
+
+        // The member's own record moved the topic to v4: the read that holds
+        // it is at v4 while the header still says v3. The sentence stays at
+        // v3 and v4, and goes when another member moves the topic to v5.
+        let committed = OnDemand {
+            recorded: true,
+            focus_pending: Some(Landing::Check { id: id(2) }),
+            ..OnDemand::default()
+        };
+        let (mut dom, probe) = outcome_dom(3, committed);
+        assert_eq!(
+            dom.in_runtime(|| probe.on_demand.peek().recorded_at),
+            Some(4)
+        );
+        assert!(header_at(&mut dom, probe, 3));
+        assert!(header_at(&mut dom, probe, 4));
+        assert!(!header_at(&mut dom, probe, 5));
+        // The same version: still said.
+        let (mut dom, probe) = outcome_dom(4, committed_at(Landing::Check { id: id(2) }));
+        assert!(header_at(&mut dom, probe, 4));
+
+        // Confirmed while the screen was away (no landing): taken as landed at
+        // the version the header shows when the sentence is drawn again.
+        let away = OnDemand {
+            recorded: true,
+            ..OnDemand::default()
+        };
+        let (mut dom, probe) = outcome_dom(7, away);
+        assert_eq!(
+            dom.in_runtime(|| probe.on_demand.peek().recorded_at),
+            Some(7)
+        );
+        assert!(header_at(&mut dom, probe, 7));
+        assert!(!header_at(&mut dom, probe, 8));
+    }
+
+    fn committed_at(landing: Landing) -> OnDemand {
+        let mut state = OnDemand::default();
+        state.committed(landing);
+        state
     }
 }
 

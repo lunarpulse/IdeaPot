@@ -5,17 +5,17 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Locator, Page, Request, Response } from "@playwright/test";
 import {
-  noSurfaceCodes, announced, attention, attentionHrefs, attentionItems, attentionRead, cliLive, commandId, contextHeader, expectExperienceFloor, failNextRequest, failRequestsUntil,
-  feedbackMessage, formOpener, formUnconfirmedEdited, goToArea, holdNextResponse, impactActions, impactAttention, impactChange, impactRead, itemByKey, loseNextResponse,
-  mainContent, markRead, memberSections, nextStep, noLeaks, officialTopic, openHome, openOfficialView, openSession, openTopic, openTopicAttention, pin,
-  questionInput, reachesImpact, readAgainButton, ready, recordAnnouncements, refusedTopicRead, primaryActionOf, reportDefaultViewBudget, plantedSurfaces, recordAnchor, routes, run, scanPolicy, surfacesOf, urlLine, uuid, uuids,
-  workbench, workbenchRoot, reconsiderationReason,
+  noSurfaceCodes, announced, attention, attentionHrefs, attentionItems, attentionKeys, attentionRead, cliLive, commandId, contextHeader, expectAttentionOrder, expectExperienceFloor,
+  expectNextStep, failNextRequest, failRequestsUntil, feedbackMessage, formOpener, formUnconfirmedEdited, goToArea, holdNextResponse, impactActions, impactAttention, impactChange,
+  impactRead, itemByKey, itemLines, itemParts, loseNextResponse, mainContent, markRead, memberSections, nextStep, noLeaks, officialTopic, openHome, openOfficialView, openSession,
+  openTopic, openTopicAttention, pin, questionInput, reachesImpact, readAgainButton, ready, recordAnnouncements, redoAction, refusedTopicRead, primaryActionOf,
+  reportDefaultViewBudget, plantedSurfaces, recordAnchor, routes, run, scanPolicy, surfacesOf, urlLine, uuid, uuids, workbench, workbenchRoot, reconsiderationReason,
 } from "./support";
 import type { AttentionItemRead, AttentionListRead, Settings, Surfaces } from "./support";
 
-// The one attention-list component (crates/web/src/attention.rs) on the home (S-01), the topic overview (S-02: the next step and the list) and
-// the impact area (S-09), with the topic frame's attention read and read marks; sentences from crates/web/src/i18n/en.rs, items and their
-// sentences from the server (crates/application/src/services/attention/items.rs).
+// The one attention-list component (crates/web/src/attention.rs) on the home (S-01), the topic overview (S-02: one list, its first item the next
+// step) and the impact area (S-09), with the topic frame's attention read and read marks; sentences from crates/web/src/i18n/en.rs, items and
+// their sentences from the server (crates/application/src/services/attention/items.rs), in the server's one order.
 const OWNER = "tracer_owner";
 const OBSERVER = "tracer_observer";
 const CONSULTANT = "tracer_consultant";
@@ -175,13 +175,12 @@ const look = (line: Locator) => line.evaluate(element => {
   return { color: style.color, weight: style.fontWeight, background: style.backgroundColor };
 });
 
-/** The item's lines and then its links are drawn top to bottom in their order. */
+/** The item's parts are drawn top to bottom in their DOM order: the next step's mark, the lines, the links, the next step's guidance. */
 async function linesInOrder(item: Locator) {
-  const tops = await item.locator("p").evaluateAll(lines => lines.map(line => line.getBoundingClientRect().top));
-  const firstLink = await item.getByRole("link").first().boundingBox();
-  expect(firstLink).not.toBeNull();
-  tops.push(firstLink!.y);
-  for (let index = 1; index < tops.length; index++) expect(tops[index], `line ${index} below line ${index - 1}`).toBeGreaterThan(tops[index - 1]);
+  await expect(item.getByRole("link").first()).toBeVisible();
+  const tops = await itemParts(item).evaluateAll(parts => parts.map(part => part.getBoundingClientRect().top));
+  expect(tops.length).toBeGreaterThan(1);
+  for (let index = 1; index < tops.length; index++) expect(tops[index], `part ${index} below part ${index - 1}`).toBeGreaterThan(tops[index - 1]);
 }
 
 /** Counts the read-mark POSTs the page sends from now on. */
@@ -271,6 +270,10 @@ test("the same change reads alike on the home, the overview and the impact area,
       expect(await attentionHrefs(itemByKey(observer, key))).toEqual(destinations[key]);
     }
     await expect(itemByKey(observer, dispute.item_key)).toHaveCount(1);
+    // One order across the home's topics (12.25 S2): the viewer's own re-checks first, then Important before Normal, the newest, the key; the
+    // home draws the read in that order.
+    expectAttentionOrder(homeList.items);
+    await expect.poll(() => attentionKeys(observer)).toEqual(homeList.items.map(item => item.item_key));
     const homePrimary = itemByKey(observer, understanding.item_key).getByRole("link", { name: "Open understanding and stance", exact: true });
     await expectExperienceFloor(attention(observer), {
       present: [homePrimary, itemByKey(observer, understanding.item_key).getByRole("button", { name: "Mark as read", exact: true }), attention(observer).getByRole("button", { name: "Mark all as read", exact: true })],
@@ -279,22 +282,30 @@ test("the same change reads alike on the home, the overview and the impact area,
     // AD-8: the whole home names no record of this topic but the dispute's two claim links.
     onlyTopicAndTheseLinks(await surfacesOf(observer), unique, topic, [claimHref(topic, disputing), claimHref(topic, cited)], [{ kind: "claim", id: disputing }, { kind: "claim", id: cited }], [...others]);
 
-    // The overview: the next step is the server's first item (the reconsideration), the list the rest; the same lines and places.
+    // The overview: one list in the server's order, the home's items of this topic in the same order (12.25 S3). The observer's own re-checks
+    // (understanding and statement, the same change's time, so the key decides between them) lead it, before the Important reconsideration and
+    // dispute (S2); the first is the next step; the same lines and places.
     const overview = await openTopicAttention<AttentionListRead>(observer, topic);
     await noSurfaceCodes(observer);
-    expect(overview.items[0].item_key).toBe(reconsideration.item_key);
-    await expect(nextStep(observer).getByRole("listitem")).toHaveAttribute("data-item-key", reconsideration.item_key);
+    expectAttentionOrder(overview.items);
+    const first = overview.items[0];
+    expect(first.action).toMatch(redoAction);
+    const at = (key: string) => overview.items.findIndex(item => item.item_key === key);
+    for (const later of [reconsideration.item_key, dispute.item_key]) expect(at(understanding.item_key)).toBeLessThan(at(later));
+    expect(overview.items.map(item => item.item_key)).toEqual(homeList.items.filter(item => item.topic_id === topic).map(item => item.item_key));
+    await expect.poll(() => attentionKeys(observer)).toEqual(overview.items.map(item => item.item_key));
+    await expectNextStep(observer, first.item_key);
     for (const key of changeKeys) {
-      await expect(itemByKey(observer, key).locator("p")).toHaveText(lines[key]);
+      await expect(itemLines(itemByKey(observer, key))).toHaveText(lines[key]);
       expect(await attentionHrefs(itemByKey(observer, key))).toEqual(destinations[key]);
     }
     await expect(attentionItems(observer).and(itemByKey(observer, dispute.item_key))).toHaveCount(1);
     const nextMark = nextStep(observer).getByRole("button", { name: "Mark as read", exact: true });
-    await expectExperienceFloor(nextStep(observer), { present: [nextStep(observer).getByRole("link", { name: "Open decision and consensus", exact: true }), nextMark] });
+    await expectExperienceFloor(nextStep(observer), { present: [nextStep(observer).getByRole("link", { name: first.links[0].label, exact: true }), nextMark] });
     await expectExperienceFloor(attention(observer), {
       present: [
-        itemByKey(observer, understanding.item_key).getByRole("link", { name: "Open understanding and stance", exact: true }),
-        itemByKey(observer, understanding.item_key).getByRole("button", { name: "Mark as read", exact: true }),
+        itemByKey(observer, reconsideration.item_key).getByRole("link", { name: "Open decision and consensus", exact: true }),
+        itemByKey(observer, reconsideration.item_key).getByRole("button", { name: "Mark as read", exact: true }),
         attention(observer).getByRole("button", { name: "Mark all as read", exact: true }),
         attention(observer).getByRole("link", { name: "Notification settings", exact: true }),
       ],
@@ -309,12 +320,12 @@ test("the same change reads alike on the home, the overview and the impact area,
     }
     await expect(itemByKey(observer, dispute.item_key)).toHaveCount(0);
 
-    // Under the Official view the next step, the list and the impact area's items stay; a claim link turns the exploration view on.
+    // Under the Official view the list (its next step first) and the impact area's items stay; a claim link turns the exploration view on.
     await goToArea(observer, "overview");
     await openOfficialView(observer);
     await expect(contextHeader(observer).getByRole("button", { name: "Official view", exact: true })).toHaveAttribute("aria-pressed", "true");
-    await expect(nextStep(observer).getByRole("listitem")).toHaveAttribute("data-item-key", reconsideration.item_key);
-    for (const key of [understanding.item_key, dispute.item_key]) await expect(attentionItems(observer).and(itemByKey(observer, key))).toBeVisible();
+    await expectNextStep(observer, first.item_key);
+    for (const key of [reconsideration.item_key, dispute.item_key]) await expect(attentionItems(observer).and(itemByKey(observer, key))).toBeVisible();
     await goToArea(observer, "impact");
     for (const key of changeKeys) await expect(onImpact(key)).toBeVisible();
     await goToArea(observer, "overview");
@@ -380,68 +391,75 @@ test("read marks and importance never read as agreement or alignment, and a mark
     const overview = await openTopicAttention<AttentionListRead>(observer, topic);
     await noSurfaceCodes(observer);
     expect(overview.items.find(item => item.item_key === understanding.item_key)?.read).toBe(true);
-    await expect(itemByKey(observer, understanding.item_key).locator("p").last()).toHaveText("Read");
+    await expect(itemLines(itemByKey(observer, understanding.item_key)).last()).toHaveText("Read");
     await expect(itemByKey(observer, understanding.item_key).getByRole("button", { name: "Mark as read", exact: true })).toHaveCount(0);
     const homeRead = attentionRead<AttentionListRead>(observer, null, list => list.items.some(item => item.item_key === understanding.item_key && item.read));
     await openHome(observer);
     await homeRead;
-    await expect(itemByKey(observer, understanding.item_key).locator("p").last()).toHaveText("Read");
+    await expect(itemLines(itemByKey(observer, understanding.item_key)).last()).toHaveText("Read");
     await expect(itemByKey(observer, understanding.item_key).getByRole("button", { name: "Mark as read", exact: true })).toHaveCount(0);
     // A read mark records nothing on S-07 or S-08.
     expect(await memberSections(observer, topic)).toEqual(sections);
 
     // Read and Unread, Important and Normal differ only in their words: the same colour, weight and background, the state in the colour of the
     // Since line; no symbol and no feedback message in an item.
-    await openTopicAttention<AttentionListRead>(observer, topic);
+    const marked = await openTopicAttention<AttentionListRead>(observer, topic);
     await noSurfaceCodes(observer);
     const readItem = itemByKey(observer, understanding.item_key);
     const unreadItem = itemByKey(observer, dispute.item_key);
     await expect(readItem).toHaveAttribute("data-read", "true");
     await expect(unreadItem).toHaveAttribute("data-read", "false");
-    await expect(readItem.locator("p").last()).toHaveText("Read");
-    await expect(unreadItem.locator("p").last()).toHaveText("Unread");
-    expect(await look(readItem.locator("p").last())).toEqual(await look(unreadItem.locator("p").last()));
-    expect((await look(unreadItem.locator("p").last())).color).toBe((await look(unreadItem.locator("p").filter({ hasText: since }))).color);
+    await expect(itemLines(readItem).last()).toHaveText("Read");
+    await expect(itemLines(unreadItem).last()).toHaveText("Unread");
+    expect(await look(itemLines(readItem).last())).toEqual(await look(itemLines(unreadItem).last()));
+    expect((await look(itemLines(unreadItem).last())).color).toBe((await look(itemLines(unreadItem).filter({ hasText: since }))).color);
     expect([understanding.importance, dispute.importance, reconsideration.importance]).toEqual(["normal", "high", "high"]);
     await expect(readItem).toHaveAttribute("data-importance", "normal");
     await expect(unreadItem).toHaveAttribute("data-importance", "high");
-    await expect(readItem.locator("p").first()).toHaveText("Normal · Changes that affect you");
-    await expect(unreadItem.locator("p").first()).toHaveText("Important · Dissent and conditional premises");
-    expect(await look(readItem.locator("p").first())).toEqual(await look(unreadItem.locator("p").first()));
+    await expect(itemLines(readItem).first()).toHaveText("Normal · Changes that affect you");
+    await expect(itemLines(unreadItem).first()).toHaveText("Important · Dissent and conditional premises");
+    expect(await look(itemLines(readItem).first())).toEqual(await look(itemLines(unreadItem).first()));
     for (const key of [understanding.item_key, dispute.item_key, reconsideration.item_key]) {
       await expect(itemByKey(observer, key)).toBeVisible();
       await expect(itemByKey(observer, key).locator('[aria-hidden="true"]')).toHaveCount(0);
       await expect(feedbackMessage(itemByKey(observer, key))).toHaveCount(0);
     }
 
-    // A mark that never reaches the server: the next step's own failure line (not the list's), the button stays; pressed again, the same request
-    // is sent and recorded.
-    const nextItem = nextStep(observer).getByRole("listitem");
-    await expect(nextItem).toHaveAttribute("data-item-key", reconsideration.item_key);
-    const nextMark = nextItem.getByRole("button", { name: "Mark as read", exact: true });
-    const nextOutcome = nextStep(observer).locator("#next-step-mark-outcome");
+    // The observer's own re-checks lead the list and the first is the next step. Both share the change's time, so the key decides which leads:
+    // the re-check of understanding was marked read on the impact area above (no `Mark as read`), the statement's re-check never was. A mark
+    // that never reaches the server is said by the list's one outcome line (the next step, the list's first item, has none of its own), and the
+    // button stays; pressed again, the same request is sent and recorded.
+    const first = marked.items[0];
+    expect(first.action).toMatch(redoAction);
+    await expectNextStep(observer, first.item_key);
+    const firstMarked = first.item_key === understanding.item_key;
+    expect(first.read).toBe(firstMarked);
+    await expect(nextStep(observer)).toHaveAttribute("data-read", String(firstMarked));
+    await expect(itemLines(nextStep(observer)).last()).toHaveText(firstMarked ? "Read" : "Unread");
+    await expect(nextStep(observer).getByRole("button", { name: "Mark as read", exact: true })).toHaveCount(firstMarked ? 0 : 1);
+    const reconsiderationItem = attentionItems(observer).and(itemByKey(observer, reconsideration.item_key));
+    const reconsiderationMark = reconsiderationItem.getByRole("button", { name: "Mark as read", exact: true });
     const listOutcome = attention(observer).locator("#attention-mark-outcome");
     const failed = await failNextRequest(observer, "mark_attention_read");
-    await nextMark.click();
-    await expect(nextOutcome).toHaveText(failedLine);
-    await expect(nextOutcome).toHaveAttribute("role", "alert");
-    await expect(listOutcome).toHaveCount(0);
-    await expect(nextMark).toBeVisible();
-    await expectExperienceFloor(nextStep(observer), { present: [nextMark, nextOutcome] });
+    await reconsiderationMark.click();
+    await expect(listOutcome).toHaveText(failedLine);
+    await expect(listOutcome).toHaveAttribute("role", "alert");
+    await expect(observer.getByRole("alert").filter({ hasText: failedLine })).toHaveCount(1);
+    await expect(reconsiderationMark).toBeVisible();
+    await expectExperienceFloor(attention(observer), { present: [reconsiderationMark, listOutcome] });
     const failedBody = failed();
     expect(JSON.parse(failedBody)).toEqual({ request: { command_id: commandId, topic_id: topic, item_keys: [reconsideration.item_key] } });
     const [again] = await Promise.all([
       observer.waitForResponse(response => response.request().method() === "POST" && response.url().includes("mark_attention_read")),
-      nextMark.click(),
+      reconsiderationMark.click(),
     ]);
     expect(again.ok()).toBe(true);
     expect(again.request().postData()).toBe(failedBody);
-    await expect(nextOutcome).toHaveText(markedLine);
-    await expect(nextOutcome).toHaveAttribute("role", "status");
+    await expect(listOutcome).toHaveText(markedLine);
+    await expect(listOutcome).toHaveAttribute("role", "status");
     await expect(observer.getByRole("status").filter({ hasText: /^Marked as read\.$/ })).toHaveCount(1);
-    await expect(listOutcome).toHaveCount(0);
-    await expect(nextItem.locator("p").last()).toHaveText("Read");
-    await expect(nextMark).toHaveCount(0);
+    await expect(itemLines(reconsiderationItem).last()).toHaveText("Read");
+    await expect(reconsiderationMark).toHaveCount(0);
 
     // A mark whose answer is lost after the server recorded it: the list's failure line until the next read shows the key read, which settles it.
     const listItem = attentionItems(observer).and(itemByKey(observer, dispute.item_key));
@@ -453,7 +471,7 @@ test("read marks and importance never read as agreement or alignment, and a mark
     await listMark.click();
     await expect(listOutcome).toHaveText(failedLine);
     await expect(listOutcome).toHaveAttribute("role", "alert");
-    await expect(nextOutcome).toHaveCount(0);
+    await expect(observer.getByRole("alert").filter({ hasText: failedLine })).toHaveCount(1);
     // The unknown request can be sent again whatever the list shows: its own control, in the part's outcome line.
     const resendMark = attention(observer).getByRole("button", { name: "Send the mark again", exact: true });
     await expect(resendMark).toBeVisible();
@@ -463,18 +481,26 @@ test("read marks and importance never read as agreement or alignment, and a mark
     await settled;
     await expect(resendMark).toHaveCount(0);
     await expect(listOutcome).toHaveCount(0);
-    await expect(listItem.locator("p").last()).toHaveText("Read");
+    await expect(itemLines(listItem).last()).toHaveText("Read");
     await expect(listMark).toHaveCount(0);
     expect(marks()).toBe(1);
 
-    // While a mark is unconfirmed (its answer lost, no read has confirmed it yet), another item cannot be marked: nothing is sent and the part
-    // that was pressed says the earlier submission must be confirmed first; the earlier one sent again unchanged is the same command, and then the
-    // other item marks. A new dissent (the owner's dispute) is the overview's next step now: the other item is in another part.
+    // While a mark is unconfirmed (its answer lost, no read has confirmed it yet), another item cannot be marked: nothing is sent and the list's
+    // line says the earlier submission must be confirmed first; the earlier one sent again unchanged is the same command, and then the other item
+    // marks. A new dissent (the owner's dispute, Important and the newest) comes right after the observer's own re-checks, and the re-check of
+    // understanding stays the next step (12.25 S2).
     const ownerDisputeRead = attentionRead<AttentionListRead>(observer, topic, list => list.items.some(item => item.reason === ownerDisputeReason), cliLive.timeout);
     fixture.ownerDispute();
-    const ownerItem = itemOf((await ownerDisputeRead).list, reason => reason === ownerDisputeReason);
-    await expect(nextItem).toHaveAttribute("data-item-key", ownerItem.item_key, cliLive);
-    const ownerMark = nextItem.getByRole("button", { name: "Mark as read", exact: true });
+    const disputed = (await ownerDisputeRead).list;
+    const ownerItem = itemOf(disputed, reason => reason === ownerDisputeReason);
+    expectAttentionOrder(disputed.items);
+    const rechecks = disputed.items.filter(item => redoAction.test(item.action)).length;
+    expect(rechecks).toBeGreaterThan(0);
+    expect(disputed.items[rechecks].item_key).toBe(ownerItem.item_key);
+    await expect.poll(() => attentionKeys(observer), cliLive).toEqual(disputed.items.map(item => item.item_key));
+    expect(disputed.items[0].item_key).toBe(first.item_key);
+    await expectNextStep(observer, first.item_key);
+    const ownerMark = itemByKey(observer, ownerItem.item_key).getByRole("button", { name: "Mark as read", exact: true });
     const reviewItem = attentionItems(observer).and(itemByKey(observer, review.item_key));
     const reviewMark = reviewItem.getByRole("button", { name: "Mark as read", exact: true });
     const releaseHeld = await holdNextResponse(observer, "read_attention_reflected");
@@ -485,11 +511,10 @@ test("read marks and importance never read as agreement or alignment, and a mark
     expect(JSON.parse(lostReviewBody)).toEqual({ request: { command_id: commandId, topic_id: topic, item_keys: [review.item_key] } });
     expect(marks()).toBe(2);
     await ownerMark.click();
-    await expect(nextOutcome).toHaveText(formUnconfirmedEdited);
-    await expect(nextOutcome).toHaveAttribute("role", "alert");
-    await expect(listOutcome).toHaveCount(0);
+    await expect(listOutcome).toHaveText(formUnconfirmedEdited);
+    await expect(listOutcome).toHaveAttribute("role", "alert");
     await expect(ownerMark).toBeVisible();
-    await expectExperienceFloor(nextStep(observer), { present: [ownerMark, nextOutcome] });
+    await expectExperienceFloor(attention(observer), { present: [ownerMark, listOutcome] });
     expect(marks()).toBe(2);
     const [resent] = await Promise.all([
       observer.waitForResponse(response => response.request().method() === "POST" && response.url().includes("mark_attention_read")),
@@ -498,14 +523,13 @@ test("read marks and importance never read as agreement or alignment, and a mark
     expect(resent.ok()).toBe(true);
     expect(resent.request().postData()).toBe(lostReviewBody);
     await expect(listOutcome).toHaveText(markedLine);
-    await expect(nextOutcome).toHaveCount(0);
     const reviewRead = attentionRead<AttentionListRead>(observer, topic, list => list.items.find(item => item.item_key === review.item_key)?.read === true);
     await releaseHeld();
     await reviewRead;
-    await expect(reviewItem.locator("p").last()).toHaveText("Read");
+    await expect(itemLines(reviewItem).last()).toHaveText("Read");
     await expect(reviewMark).toHaveCount(0);
     await markRead(observer, topic, ownerItem.item_key);
-    await expect(nextOutcome).toHaveText(markedLine);
+    await expect(listOutcome).toHaveText(markedLine);
     expect(marks()).toBe(4);
   } finally {
     await fixture.close();
@@ -544,16 +568,19 @@ test("the frame keeps the attention read and marks across areas, and the attenti
     await expect(loadFailed).toHaveText("Attention items could not be loaded.");
     await expect(loadFailed).toHaveAttribute("role", "alert");
     await expect(listReadAgain).toHaveAttribute("id", "attention-read-again");
-    await expect(nextStep(observer).getByRole("listitem")).toHaveCount(0);
+    await expect(nextStep(observer)).toHaveCount(0);
     await expectExperienceFloor(attention(observer), { present: [listReadAgain, loadFailed] });
     expect(topicFailing.aborted()).toBeGreaterThan(0);
     await topicFailing.restore();
     const topicRecovered = attentionRead<AttentionListRead>(observer, topic, list => list.items.some(item => item.item_key === dispute.item_key));
     await listReadAgain.click();
-    await topicRecovered;
+    const recovered = (await topicRecovered).list;
     await expect(loadFailed).toHaveCount(0);
     await expect(listReadAgain).toHaveCount(0);
-    await expect(nextStep(observer).getByRole("listitem")).toHaveAttribute("data-item-key", reconsideration.item_key);
+    expectAttentionOrder(recovered.items);
+    const first = recovered.items[0];
+    expect(first.action).toMatch(redoAction);
+    await expectNextStep(observer, first.item_key);
 
     // A mark pressed on the overview's list and answered while the observer works in another area: the answer settles the frame's state without
     // pulling the focus, and the overview shows it on return without taking the focus either.
@@ -582,7 +609,7 @@ test("the frame keeps the attention read and marks across areas, and the attenti
     await expect.poll(active, { message: "the focus stays on the opener (the id or tag of what holds it is the value)" }).toBe("register-material-toggle");
     await expect(opener).toBeFocused();
     await goToArea(observer, "overview");
-    await expect(listItem.locator("p").last()).toHaveText("Read");
+    await expect(itemLines(listItem).last()).toHaveText("Read");
     await expect(listItem.getByRole("button", { name: "Mark as read", exact: true })).toHaveCount(0);
     const listOutcome = attention(observer).locator("#attention-mark-outcome");
     await expect(listOutcome).toHaveText(markedLine);
@@ -602,7 +629,7 @@ test("the frame keeps the attention read and marks across areas, and the attenti
     const reviewRead = attentionRead<AttentionListRead>(observer, topic, list => list.items.find(item => item.item_key === review.item_key)?.read === true);
     expect((await releaseMark()).ok()).toBe(true);
     await reviewRead;
-    await expect(reviewItem.locator("p").last()).toHaveText("Read");
+    await expect(itemLines(reviewItem).last()).toHaveText("Read");
     await expect(listOutcome).toHaveText(markedLine);
     await expect(listOutcome).not.toBeFocused();
     await expect(field).toBeFocused();
@@ -623,15 +650,15 @@ test("the frame keeps the attention read and marks across areas, and the attenti
     await linesInOrder(homeItem);
     await openTopicAttention<AttentionListRead>(observer, topic);
     await noSurfaceCodes(observer);
-    const nextItem = nextStep(observer).getByRole("listitem");
-    await expectExperienceFloor(nextStep(observer), {
-      present: [nextItem.getByRole("link", { name: "Open decision and consensus", exact: true }), nextItem.getByRole("button", { name: "Mark as read", exact: true })],
+    const nextItem = nextStep(observer);
+    await expectExperienceFloor(nextItem, {
+      present: [nextItem.getByRole("link", { name: first.links[0].label, exact: true }), nextItem.getByRole("button", { name: "Mark as read", exact: true })],
     });
     await linesInOrder(nextItem);
-    const overviewItem = itemByKey(observer, understanding.item_key);
+    const overviewItem = attentionItems(observer).and(itemByKey(observer, reconsideration.item_key));
     await expectExperienceFloor(attention(observer), {
       present: [
-        overviewItem.getByRole("link", { name: "Open understanding and stance", exact: true }), overviewItem.getByRole("button", { name: "Mark as read", exact: true }),
+        overviewItem.getByRole("link", { name: "Open decision and consensus", exact: true }), overviewItem.getByRole("button", { name: "Mark as read", exact: true }),
         attention(observer).getByRole("button", { name: "Mark all as read", exact: true }), attention(observer).getByRole("link", { name: "Notification settings", exact: true }),
       ],
     });

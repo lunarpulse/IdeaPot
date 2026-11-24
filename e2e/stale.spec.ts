@@ -6,8 +6,8 @@ import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import {
-  commit, decisionPanel as panel, expectActionAllowed, expectTopicVersion, form, goToArea, hydrated, keyQuestions, latestCheck, materialBody, openEvidence,
-  openUnderstanding, readAgainButton, readyWorkbenchCursor, recordAnchor, shownTopicVersion, signIn, submitForm, topicCommit, understanding, workbench, workbenchRoot,
+  commit, decisionChangeHeading, decisionPanel as panel, expectActionAllowed, expectDecisionOrder, expectTopicVersion, form, goToArea, hydrated, keyQuestions, latestCheck, materialBody,
+  openEvidence, openUnderstanding, readAgainButton, readyWorkbenchCursor, recordAnchor, shownTopicVersion, signIn, submitForm, topicCommit, understanding, workbench, workbenchRoot,
 } from "./support";
 import type { TopicArea } from "./support";
 
@@ -168,7 +168,8 @@ test("material revisions invalidate only this topic's evidence, understanding an
     await revision.getByLabel("Reason for new version", { exact: true }).fill(reason);
     await submitForm(owner, revision, "Register new version", topicCommit("workbench"));
     const current = before + 1;
-    await expect(panel(member).getByRole("heading", { name: `Not current — the topic context changed to Topic v${current}`, exact: true })).toBeVisible();
+    await expect(panel(member).getByRole("heading", { name: decisionChangeHeading(current), exact: true })).toBeVisible();
+    await expectDecisionOrder(member, decisionChangeHeading(current));
     await expect(panel(member)).toContainText(`“Pilot prep meeting memo” changed from v3 to v4`);
     await expect(panel(member)).toContainText(reason);
     await expect(panel(member).getByRole("alert")).toContainText(`This preview is no longer valid: the topic context changed to Topic v${current}`);
@@ -208,7 +209,8 @@ test("material revisions invalidate only this topic's evidence, understanding an
       await agree(page);
     }
     await expect(panel(member).getByRole("status").filter({ hasText: /^Consensus —/ })).toBeVisible();
-    await expect(panel(member).getByRole("heading", { name: /^Not current —/ })).toHaveCount(0);
+    await expect(panel(member).getByRole("heading", { name: /^Changed at Topic v\d+: re-check before you state$/ })).toHaveCount(0);
+    await expectDecisionOrder(member, null);
     await expect(member.getByRole("region", { name: "Official content preview" })).toHaveCount(0);
     const invalidation = panel(member).getByRole("alert");
     const previewOpener = panel(member).getByRole("button", { name: "Preview official content", exact: true });

@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 import {
-  adoptKeyQuestions, agreeOnWording, answerForm, answerPreview, answerRegion, ask, attentionParts, checkForm, checkHeading, checkOpener, checkRegion, composeExpertRequest, composer, declineRegion, editExpertRequest,
+  adoptKeyQuestions, agreeOnWording, answerForm, answerPreview, answerRegion, ask, attention, checkForm, checkHeading, checkOpener, checkRegion, composeExpertRequest, composer, declineRegion, editExpertRequest,
   expectExperienceFloor, expertDeclineForm, expertOpener, expertRequestForm, formUnconfirmedEdited, formUnknown, goToArea, incoming, incomingRecord, incomingState, loseNextResponse,
   notShared, onlyIds, openCheckForm, openExpertAnswer, openExpertComposer, openExpertDecline, openReview, openSession, openTopic, pressAdoptKeyQuestions, pressRunCheck,
   pressSendAnswer, pressSendRequest, pressSuggestWording, previewExpertAnswer, previewExpertRequest, privatePanel, privatePanelToggle, proposalsOf, recordAnchor,
@@ -93,13 +93,11 @@ async function onlyTopicIdInPage(page: Page, unique: string, topic: string) {
   for (const surface of [await page.content(), await page.locator("body").ariaSnapshot(), await page.title()]) onlyIds(surface, unique, [topic]);
 }
 
-/** The same for every attention part of the overview (the next step and the list; a part with nothing to show may be empty). */
+/** The same for the overview's one attention list (its first item the next step; it may have nothing to show). */
 async function onlyTopicIdInAttention(page: Page, unique: string, topic: string) {
-  const parts = await attentionParts(page).all();
-  expect(parts.length).toBeGreaterThan(0);
-  for (const part of parts) {
-    for (const surface of [await part.evaluate(element => element.outerHTML), await part.ariaSnapshot()]) onlyIds(surface, unique, [topic]);
-  }
+  const list = attention(page);
+  await expect(list).toHaveCount(1);
+  for (const surface of [await list.evaluate(element => element.outerHTML), await list.ariaSnapshot()]) onlyIds(surface, unique, [topic]);
 }
 
 /** The positive control of the scans: an identifier outside the allowed set is found. */
@@ -285,7 +283,7 @@ test("the recipient answers on the overview by the conventions and the draft sur
     await expect(answerForm(observer)).toHaveCount(0);
     await expectExperienceFloor(incoming(observer), { present: [answerToggle, declineToggle] });
     const anchor = recordAnchor("incoming-request", sent.request_id);
-    const openRequest = attentionParts(observer).getByRole("link", { name: "Open the request", exact: true });
+    const openRequest = attention(observer).getByRole("link", { name: "Open the request", exact: true });
     await expect(openRequest).toHaveAttribute("href", `#${anchor}`);
     await expect(incoming(observer).locator(`#${anchor}`)).toHaveText(`Question: ${question}`);
     await onlyTopicIdInAttention(observer, fixture.unique, fixture.topic);
@@ -355,7 +353,7 @@ test("the recipient answers on the overview by the conventions and the draft sur
     await expect(ownerItem.getByText(`Answered by ${OBSERVER}.`, { exact: true })).toBeVisible();
     await expect(ownerItem.getByText(`Answer: ${answer}`, { exact: true })).toHaveCount(1);
     await expect(sentAnswerLabel(owner, sent)).toHaveText(`Expert answer by ${OBSERVER} · not your understanding check`);
-    const openYours = attentionParts(owner).getByRole("link", { name: "Open your request", exact: true });
+    const openYours = attention(owner).getByRole("link", { name: "Open your request", exact: true });
     await expect(openYours).toHaveAttribute("href", `#${recordAnchor("sent-request", sent.request_id)}`);
     const toggle = privatePanelToggle(owner);
     await toggle.click();

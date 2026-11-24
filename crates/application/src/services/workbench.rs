@@ -1438,9 +1438,6 @@ fn summarize(view: &TopicWorkbenchWire, denied: usize) -> Vec<SummarySectionWire
             Vec::new(),
         ));
     }
-    for action in ["Register evidence", "Record a claim", "Ask AI privately"] {
-        sections[5].items.push(summary_item(action, Vec::new()));
-    }
     for claim in view
         .claims
         .iter()

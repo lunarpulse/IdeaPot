@@ -1474,6 +1474,227 @@ mod tests {
         );
     }
 
+    /// The numbers a rule's spacing declarations (margins, paddings, gaps)
+    /// write out themselves, outside their `var(--ds-…)` tokens (a bare `0`
+    /// is not a size).
+    fn written_spacing(rule: &str) -> Vec<String> {
+        let mut rest = rule.to_owned();
+        while let Some(start) = rest.find("var(") {
+            let end = start + rest[start..].find(')').expect("the token closes");
+            rest.replace_range(start..=end, " ");
+        }
+        rest.lines()
+            .skip(1)
+            .map(str::trim)
+            .filter(|line| {
+                ["margin", "padding", "gap", "row-gap", "column-gap"]
+                    .iter()
+                    .any(|name| line.starts_with(name))
+            })
+            .flat_map(|line| line.split([' ', ':', ';', '/', ',', '(', ')']))
+            .filter(|word| word.starts_with(|c: char| c.is_ascii_digit()) && *word != "0")
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// G1b (12.25 S5): the header's bar is one wrapping row of the four
+    /// groups, and the header spends one spacing step less than before
+    /// (`space-4` → `space-3`; the freshness line one step less too); the
+    /// bar's wrapped rows and its distance from the purpose take the small
+    /// step and the content views keep only their inline padding (the
+    /// group is its buttons' height), so two rows of controls keep the
+    /// header near 200px on a laptop window. All in DESIGN tokens; no
+    /// height cap, no forced line.
+    #[test]
+    fn the_header_bar_wraps_and_spends_one_step_less() {
+        let css = include_str!("../../../style/tailwind.css");
+        let bar = css_rule(css, 0, "  .context-header__bar");
+        for declaration in [
+            "display: flex;",
+            "flex-wrap: wrap;",
+            "gap: var(--ds-space-1) var(--ds-space-2);",
+            "margin-top: var(--ds-space-1);",
+        ] {
+            assert!(bar.contains(declaration), "{declaration}: {bar}");
+        }
+        let header = css_rule(css, 0, "  .context-header");
+        for declaration in [
+            "margin: var(--ds-space-3) var(--ds-space-5) 0;",
+            "padding: var(--ds-space-3);",
+        ] {
+            assert!(header.contains(declaration), "{declaration}: {header}");
+        }
+        assert!(!header.contains("--ds-space-4"), "{header}");
+        let views = css_rule(css, 0, "  .context-views");
+        assert!(views.contains("padding: 0 var(--ds-space-1);"), "{views}");
+        let freshness = css_rule(css, 0, "  .freshness");
+        assert!(freshness.contains("gap: var(--ds-space-2);"), "{freshness}");
+        let meta = css_rule(css, 0, "  .context-header__meta");
+        assert!(meta.contains("flex-wrap: wrap;"), "{meta}");
+        for rule in [bar, header, views, freshness, meta] {
+            assert!(written_spacing(rule).is_empty(), "{rule}");
+            for capped in ["max-height", "nowrap", "overflow"] {
+                assert!(!rule.contains(capped), "{capped}: {rule}");
+            }
+        }
+        // Counter cases: the standalone work mode keeps its look, and the
+        // scan finds a number a rule writes out.
+        assert!(
+            css_rule(css, 0, "  .work-mode").contains("gap: var(--ds-space-3);"),
+            "the work mode"
+        );
+        assert_eq!(
+            written_spacing("  .x {\n    padding: 6px var(--ds-space-1) 0;\n"),
+            vec!["6px".to_owned()]
+        );
+    }
+
+    /// S5 (12.25): while the open panel folds the navigation on a laptop
+    /// window (from the compact width up to the fold), the toggle shares
+    /// the header's first row: the content is two columns, the toggle in
+    /// the first beside the header, the screen across the flexible second
+    /// row; the toggle's top padding is the header's top margin, so the two
+    /// tops align. The query's numbers are the tokens'. Below the compact
+    /// width the toggle keeps its own row.
+    #[test]
+    fn the_folded_toggle_shares_the_headers_first_row() {
+        let css = include_str!("../../../style/tailwind.css");
+        let compact = css_token(css, "ds-space-breakpoint-compact");
+        let folds_below = css_token(css, "ds-space-navigation-width")
+            + 2 * css_token(css, "ds-space-5")
+            + compact
+            + css_token(css, "ds-space-5")
+            + css_token(css, "ds-space-assistant-width");
+        let opener = format!(
+            "@media (min-width: {compact}px) and (max-width: {}.98px) {{",
+            folds_below - 1
+        );
+        let query = css.find(&opener).unwrap_or_else(|| panic!("{opener}"));
+        let block = &css[query..query + css[query..].find("\n  }\n").expect("the query ends")];
+        let content = css_rule(block, 0, "    .app-frame--assistant-open > .app-content");
+        for declaration in [
+            "display: grid;",
+            "grid-template-columns: auto minmax(0, 1fr);",
+            "grid-template-rows: auto minmax(0, 1fr);",
+        ] {
+            assert!(content.contains(declaration), "{declaration}: {content}");
+        }
+        let toggle = css_rule(
+            block,
+            0,
+            "    .app-frame--assistant-open .app-content > .nav-toggle",
+        );
+        for declaration in ["grid-row: 1;", "grid-column: 1;", "align-self: start;"] {
+            assert!(toggle.contains(declaration), "{declaration}: {toggle}");
+        }
+        let header = css_rule(
+            block,
+            0,
+            "    .app-frame--assistant-open .app-content > .context-header",
+        );
+        for declaration in ["grid-row: 1;", "grid-column: 2;"] {
+            assert!(header.contains(declaration), "{declaration}: {header}");
+        }
+        let screen = css_rule(
+            block,
+            0,
+            "    .app-frame--assistant-open .app-content > .app-main",
+        );
+        for declaration in ["grid-row: 2;", "grid-column: 1 / -1;"] {
+            assert!(screen.contains(declaration), "{declaration}: {screen}");
+        }
+        // The tops align: the folded toggle's top padding is the header's
+        // top margin.
+        let fold = css
+            .find("@media (max-width: 1391.98px) {")
+            .expect("the fold");
+        let folded = css_rule(css, fold, "    .app-frame--assistant-open .nav-toggle");
+        assert!(
+            folded.contains("padding: var(--ds-space-3) var(--ds-space-5) 0;"),
+            "{folded}"
+        );
+        assert!(
+            css_rule(css, 0, "  .context-header")
+                .contains("margin: var(--ds-space-3) var(--ds-space-5) 0;"),
+            "the header"
+        );
+        // Counter cases: the plain content stays one column, and below the
+        // compact width the toggle keeps its own row.
+        assert!(
+            css_rule(css, 0, "  .app-content").contains("flex-direction: column;"),
+            "the plain content"
+        );
+        let compact_fold = css
+            .find("@media (max-width: 719.98px) {\n    .app-frame {")
+            .expect("the compact fold");
+        let own_row = css_rule(css, compact_fold, "    .nav-toggle");
+        assert!(!own_row.contains("grid-"), "{own_row}");
+    }
+
+    /// S5 (12.25, K1 follow-up): below the compact width the toggle's row,
+    /// the header and the screen scroll together: the content column is the
+    /// scroll box (vertically; it still hides horizontal overflow), its
+    /// screen grows with its content and is no scroll box or size container
+    /// of its own. The rules come after the open frame's size container, so
+    /// they win there too. From the compact width up nothing of it applies:
+    /// the column hides its overflow and the screen scrolls under the header.
+    #[test]
+    fn below_the_compact_width_the_header_scrolls_with_the_screen() {
+        let css = include_str!("../../../style/tailwind.css");
+        let compact = css_token(css, "ds-space-breakpoint-compact");
+        let opener = format!(
+            "@media (max-width: {}.98px) {{\n    .app-content {{",
+            compact - 1
+        );
+        let query = css.find(&opener).unwrap_or_else(|| panic!("{opener}"));
+        let block = &css[query..query + css[query..].find("\n  }\n").expect("the query ends")];
+        let column = css_rule(block, 0, "    .app-content");
+        assert!(column.contains("overflow-y: auto;"), "{column}");
+        assert!(!column.contains("overflow-x"), "{column}");
+        let main = css_rule(block, 0, "    .app-content > .app-main");
+        assert!(main.contains("flex: 1 0 auto;"), "{main}");
+        let screen = css_rule(block, 0, "    .app-content > .app-main > .screen");
+        for declaration in ["overflow: visible;", "container-type: normal;"] {
+            assert!(screen.contains(declaration), "{declaration}: {screen}");
+        }
+        // Later than the rules they override at the same specificity.
+        let sized = css
+            .find("  .app-frame--assistant-open .app-main > .screen {")
+            .expect("the open frame's screen");
+        assert!(
+            sized < query,
+            "the compact screen comes after the sized one"
+        );
+        assert!(css.find("  .app-content {").expect("the column") < query);
+        // Counter cases: from the compact width up the column hides its
+        // overflow, the screen scrolls, the header stays outside it, and no
+        // other rule makes the column scroll.
+        let base = css_rule(css, 0, "  .app-content");
+        assert!(base.contains("overflow: hidden;"), "{base}");
+        assert!(
+            css_rule(css, 0, "  .screen").contains("overflow: auto;"),
+            "the screen"
+        );
+        assert!(
+            css_rule(css, 0, "  .context-header").contains("flex: 0 0 auto;"),
+            "the header"
+        );
+        assert!(
+            css_rule(css, 0, "  .app-frame").contains("height: 100vh;"),
+            "the frame"
+        );
+        assert_eq!(
+            css.matches("    .app-content {").count(),
+            1,
+            "one compact rule"
+        );
+        assert_eq!(
+            css.matches("overflow-y: auto;").count(),
+            1,
+            "one column scroll"
+        );
+    }
+
     /// The panel's ask fits its visible height on a 900px laptop window: the
     /// panel keeps the tight end of the spacing scale, its own disclosures
     /// are one control-high row while closed (the summary keeps the control

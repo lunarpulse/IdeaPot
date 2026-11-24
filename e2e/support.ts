@@ -112,8 +112,40 @@ export const contextSummary = (page: Page) => page.locator('section[data-compone
 /** One section of the context-summary by its heading (the server's words): its items, and under the disagreements section the open objections. */
 export const summarySection = (page: Page, heading: string) =>
   contextSummary(page).locator("div.context-summary__section").filter({ has: page.getByRole("heading", { name: heading, exact: true }) });
-/** The overview's next step: the first attention item, or the sentence that nothing is needed. */
-export const nextStep = (page: Page) => page.locator('section[data-component="next-step"]');
+// The summary's sentences for its empty sections (12.25 D3b) and its next actions without a server item (crates/web/src/i18n/en.rs).
+/** An empty `Current judgments`. */
+export const summaryJudgmentsEmpty = "No claim is used as a judgment yet: a judgment is a claim that depends on other claims, linked with Depends on.";
+/** An empty `Key evidence`. */
+export const summaryEvidenceEmpty = "No claim is marked as a verified fact yet.";
+/** An empty `Next actions` on the overview, whose one list is at its top. */
+export const summaryActionsAbove = "What to do now is the list at the top of this page.";
+/** An empty `Next actions` on another area: the link to the overview (`a#summary-actions-link`). */
+export const summaryActionsLink = (page: Page) => summarySection(page, "Next actions").getByRole("link", { name: "See what to do now on the overview", exact: true });
+/**
+ * The overview's next step (12.25 S3): the first item of its one attention list, the only item marked `data-next-step`. It matches only while it
+ * is the list's first item; `expectNextStep` checks its mark and its guidance.
+ */
+export const nextStep = (page: Page) => attentionItems(page).and(page.locator('li:first-child[data-next-step="true"]'));
+/** The guidance line that closes the next step (crates/web/src/i18n/en.rs `OverviewGuidance`). */
+export const nextStepGuidance = "This is guidance, not an order: you can use every area and every action you are allowed without following it.";
+/**
+ * The overview's next step is the attention item `key`, the first item of the one list and the only one marked: its first child is the level-three
+ * heading `Next step` and its last child the guidance line; no other item of the list carries either.
+ */
+export async function expectNextStep(page: Page, key: string): Promise<void> {
+  const item = nextStep(page);
+  await expect(item).toHaveAttribute("data-item-key", key);
+  await expect(attentionItems(page).first()).toHaveAttribute("data-item-key", key);
+  await expect(attention(page).locator("[data-next-step]")).toHaveCount(1);
+  await expect(attention(page).getByRole("heading", { name: "Next step", exact: true })).toHaveCount(1);
+  await expect(item.locator(":scope > :first-child").and(page.getByRole("heading", { level: 3, name: "Next step", exact: true }))).toBeVisible();
+  await expect(item.locator(":scope > :last-child")).toHaveText(nextStepGuidance);
+  await expect(attention(page).getByText(nextStepGuidance, { exact: true })).toHaveCount(1);
+}
+/** The overview's first element is its one attention list (12.25 S3): before the current context and the areas, in the DOM. */
+export async function expectOverviewLeadsWithList(page: Page): Promise<void> {
+  await expect(areaRoot(page, "overview").locator(":scope > :first-child").and(attention(page))).toHaveCount(1);
+}
 /** The overview's state of each area, with the links that open them. */
 export const areaStatus = (page: Page) => page.locator('section[data-component="area-status"]');
 /** The understanding or decision area's closed-by-default disclosure of the claims the judgment relies on. */
@@ -955,27 +987,25 @@ export async function visitGateScreen(page: Page, screen: GateScreen, topic?: st
   }
 }
 
-/** A ready HTTP body is not a rendered list: match all visible keys and the loaded/empty state. */
+/**
+ * A ready HTTP body is not a rendered list: match all visible keys, in order, and the loaded/empty state. The overview's one list holds every item
+ * and marks its first as the next step (12.25 S3); with no item it says so once and marks none.
+ */
 export async function expectGateAttentionApplied(page: Page, screen: GateScreen, list: AttentionListRead): Promise<void> {
   await attentionText(page);
   const items = screen === "topic-impact" ? list.items.filter(reachesImpact) : list.items;
-  await expect.poll(() => attentionParts(page).locator("li[data-item-key]").filter({ visible: true }).evaluateAll(
+  await expect.poll(() => attention(page).locator("li[data-item-key]").filter({ visible: true }).evaluateAll(
     elements => elements.map(element => element.getAttribute("data-item-key")),
   )).toEqual(items.map(item => item.item_key));
+  await expect(attentionItems(page)).toHaveCount(items.length);
+  if (!items.length) await expect(attention(page).getByText(
+    screen === "topic-impact" ? "Nothing here needs your action." : "Nothing needs your attention right now.",
+    { exact: true },
+  )).toBeVisible();
   if (screen === "topic-overview") {
-    await expect(nextStep(page)).toBeVisible();
-    await expect(nextStep(page).locator("li[data-item-key]")).toHaveCount(items.length ? 1 : 0);
-    await expect(attentionItems(page)).toHaveCount(Math.max(0, items.length - 1));
-    if (!items.length) {
-      await expect(nextStep(page).getByText("No action is needed from you right now.", { exact: true })).toBeVisible();
-      await expect(attention(page).getByText("Nothing needs your attention right now.", { exact: true })).toBeVisible();
-    } else if (items.length === 1) await expect(attention(page).getByText("No other actions.", { exact: true })).toBeVisible();
-  } else {
-    await expect(attentionItems(page)).toHaveCount(items.length);
-    if (!items.length) await expect(attention(page).getByText(
-      screen === "topic-impact" ? "Nothing here needs your action." : "Nothing needs your attention right now.",
-      { exact: true },
-    )).toBeVisible();
+    if (items.length) await expectNextStep(page, items[0].item_key);
+    else await expect(attention(page).locator("[data-next-step]")).toHaveCount(0);
+    for (const gone of ["No action is needed from you right now.", "No other actions."]) await expect(page.getByText(gone, { exact: true })).toHaveCount(0);
   }
 }
 
@@ -1856,7 +1886,7 @@ export async function noUnderstanding(page: Page) {
   if (!start) throw new Error(`noUnderstanding: ${page.url()} is not one of a topic's ten addresses`);
   const noneShown = async () => {
     await expect(page.getByText(/^Aligned at Topic/)).toHaveCount(0);
-    await expect(page.getByText(/^Alignment held at Topic/)).toHaveCount(0);
+    await expect(page.getByText(/^Not aligned yet at Topic/)).toHaveCount(0);
     await expect(page.getByText("Current stance", { exact: true })).toHaveCount(0);
   };
   await goToArea(page, "understanding");
@@ -1981,6 +2011,19 @@ export async function reportTask(testInfo: TestInfo, entry: TaskMeasurement): Pr
   await testInfo.attach(`task-${entry.task}`, { body: JSON.stringify(report, null, 2), contentType: "application/json" });
   const measured = "actions" in entry ? `${entry.actions} actions` : `${entry.controls} controls`;
   console.log(`[task] ${entry.task}: ${measured} (target <= ${entry.target})`);
+}
+
+// Layout measurements (12.25 S9, report only, `screen-measure-…` attachments in the experience report; progress-tracer.spec.ts's own `layout-…`
+// attachments are not the report's).
+/** One measurement in CSS pixels (a box's height, or an edge in window coordinates) against its report-only target (`px` at most `target`). */
+export type LayoutMeasurement = { measure: string; px: number; target: number; viewport: string; context: Record<string, string | number> };
+
+/** Attaches one layout measurement as `screen-measure-{measure}` with the test it came from (no record identifier may be in it); the test's result never depends on it. */
+export async function reportLayout(testInfo: TestInfo, entry: LayoutMeasurement): Promise<void> {
+  const report = { ...entry, px: Math.round(entry.px * 100) / 100, origin: `${basename(testInfo.file)}: ${testInfo.title}` };
+  onlyIds(JSON.stringify(report), "layout measurement", []);
+  await testInfo.attach(`screen-measure-${entry.measure}`, { body: JSON.stringify(report, null, 2), contentType: "application/json" });
+  console.log(`[screen-measure] ${entry.measure}: ${report.px}px (target <= ${entry.target}) ${entry.viewport} ${JSON.stringify(entry.context)}`);
 }
 
 // The private question's response (14.1): a progress stream the page reads as it arrives (crates/wire/src/progress.rs). Chromium keeps no body of
@@ -2527,19 +2570,39 @@ export async function findExpertAnswers<C extends object>(page: Page, question: 
 }
 
 // Attention list (4.7): the one attention-list component of the home (S-01), the overview's list (S-02) and the impact area (S-09).
-/** The attention list of the page: the home list, the overview's list of the other items, or the impact area's part (`#impact-actions`). */
+/** The attention list of the page: the home list, the overview's one list (its first item the next step) or the impact area's part (`#impact-actions`). */
 export const attention = (page: Page) => page.locator('[data-component="attention-list"]');
 export const attentionItems = (page: Page) => attention(page).getByRole("list", { name: "Attention items", exact: true }).getByRole("listitem");
+/** The keys of the attention items `page` shows, top to bottom. */
+export const attentionKeys = (page: Page) => attentionItems(page).evaluateAll(items => items.map(item => item.getAttribute("data-item-key")));
 /** The attention reason of an official version under reconsideration. */
 export const reconsiderationReason = "Official version 1 is under reconsideration after a recorded change.";
-/** The overview's next step and the attention list (or, on the home and the impact area, the list alone): the next step shows the first item, the list the rest. */
-export const attentionParts = (page: Page) => page.locator('section[data-component="next-step"], [data-component="attention-list"]');
-/** The attention item `key`, in the next step or in the list. */
-export const itemByKey = (page: Page, key: string) => attentionParts(page).locator(`li[data-item-key="${key}"]`);
+/** The attention item `key` of the page's list. */
+export const itemByKey = (page: Page, key: string) => attention(page).locator(`li[data-item-key="${key}"]`);
+/** An attention item's lines top to bottom: its paragraphs, without the guidance that closes the overview's next step (the state is the last). */
+export const itemLines = (item: Locator) => item.locator(":scope > p").filter({ hasNotText: nextStepGuidance });
+/** An attention item's parts top to bottom in the DOM: the next step's mark, the lines, the links and the next step's guidance. */
+export const itemParts = (item: Locator) => item.locator(":scope > *");
 /** The links of an attention item as `[name, absolute address]` pairs, in order (the `href` property, so a same-page `#…` is resolved too). */
 export async function attentionHrefs(item: Locator): Promise<[string, string][]> {
   await expect(item).toHaveCount(1);
   return item.getByRole("link").evaluateAll(links => links.map(link => [(link.textContent ?? "").trim(), (link as HTMLAnchorElement).href] as [string, string]));
+}
+
+/** The needed action of an item that asks the viewer to redo their own record at the current topic version (C1, C4). */
+export const redoAction = /^(?:Check your understanding|State your position) again at Topic v\d+\.$/;
+/**
+ * `items` (one attention read, of the home's every topic or of one topic) are in the one order of every list (12.25 S2): the viewer's own
+ * re-checks first, then Important before Normal, then the newest, then the key.
+ */
+export function expectAttentionOrder(items: AttentionItemRead[]): void {
+  const rank = (item: AttentionItemRead) => [redoAction.test(item.action) ? 0 : 1, item.importance === "high" ? 0 : 1, -item.since_micros] as const;
+  const ordered = [...items].sort((a, b) => {
+    const [left, right] = [rank(a), rank(b)];
+    for (let index = 0; index < left.length; index++) if (left[index] !== right[index]) return left[index] - right[index];
+    return a.item_key < b.item_key ? -1 : a.item_key > b.item_key ? 1 : 0;
+  });
+  expect(items.map(item => item.item_key), JSON.stringify(items.map(item => [item.action, item.importance, item.since_micros]))).toEqual(ordered.map(item => item.item_key));
 }
 
 /** One attention item as the server sends it. */
@@ -2552,14 +2615,14 @@ export type AttentionListRead = { scope_topic_id: string | null; settings: Setti
 /** Whether `item` is one the impact area lists: one of its links opens an S-09 row, or a record the impact area shows (an `impact-…` or `execution-…` anchor). */
 export const reachesImpact = (item: { links: AttentionLink[] }) =>
   item.links.some(link => link.screen === "impact" || (link.screen === undefined && /^(impact|execution)-/.test(link.anchor)));
-/** The text of the next step and the attention list together; assert on it with `expect.poll(() => attentionText(page))`. */
+/** The text of the page's attention list; assert on it with `expect.poll(() => attentionText(page))`. */
 export async function attentionText(page: Page): Promise<string> {
-  const parts = attentionParts(page);
-  // A page with neither the next step nor the attention list (not on the overview, or its read not drawn) fails here, so an absence check
-  // asserted on this text never passes on a surface that is not there; and the text counts only once the read has settled.
-  await expect(parts.first(), "attentionText: the next step or attention list must be on the page").toBeVisible();
-  await expect.poll(async () => (await parts.allInnerTexts()).join("\n"), { message: "attentionText: the attention read must have settled" }).not.toContain("Loading attention items…");
-  return (await parts.allInnerTexts()).join("\n");
+  const list = attention(page);
+  // A page without the attention list (not a surface that shows it, or its read not drawn) fails here, so an absence check asserted on this
+  // text never passes on a surface that is not there; and the text counts only once the read has settled.
+  await expect(list.first(), "attentionText: the attention list must be on the page").toBeVisible();
+  await expect.poll(async () => (await list.allInnerTexts()).join("\n"), { message: "attentionText: the attention read must have settled" }).not.toContain("Loading attention items…");
+  return (await list.allInnerTexts()).join("\n");
 }
 
 /** Waits for a settled attention read of `scope` (null = S-01) whose list satisfies `accept`. */
@@ -2576,8 +2639,8 @@ export async function attentionRead<L>(page: Page, scope: string | null, accept:
 
 /**
  * Presses `Mark as read` on the item `key` of `scope`'s list: the button is described by the item's reason, the browser posts exactly that key,
- * and the outcome line of the part that holds the item (the list, the next step or the impact area's part) says `Marked as read.` and takes the
- * focus; the item then reads `Read` without the button.
+ * and the outcome line of the part that holds the item (the list, the next step's included, or the impact area's part) says `Marked as read.` and
+ * takes the focus; the item then reads `Read` without the button.
  */
 export async function markRead(page: Page, scope: string, key: string) {
   const item = itemByKey(page, key);
@@ -2589,11 +2652,11 @@ export async function markRead(page: Page, scope: string, key: string) {
   ]);
   expect(response.ok()).toBe(true);
   expect(response.request().postDataJSON()).toEqual({ request: { command_id: commandId, topic_id: scope, item_keys: [key] } });
-  // The outcome line of the attention list, or of the next step when the item is the first one, or of the impact area's part.
+  // The outcome line of the attention list (the next step being its first item) or of the impact area's part.
   const outcome = page.getByRole("status").filter({ hasText: /^Marked as read\.$/ });
   await expect(outcome).toBeVisible();
   await expect(outcome).toBeFocused();
-  await expect(item.locator("p").last()).toHaveText("Read");
+  await expect(itemLines(item).last()).toHaveText("Read");
   await expect(button).toHaveCount(0);
 }
 
@@ -2787,6 +2850,145 @@ export const stateCell = (row: Locator, column: keyof typeof memberColumns) => r
 export const limitLine = (scope: Scope) => scope.locator(".limit-line");
 /** The S-08 consensus line under the table (`data-state` is `consensus` or `not-consensus`). */
 export const consensusLine = (page: Page) => decisionPanel(page).locator("p.consensus-panel__tally");
+
+// The decision area's order, its change banner and the statement form's Agree guidance (12.25 S4, S6, S7).
+/** The heading of the S-08 change banner once the topic context has moved to Topic v`version` since the members stated. */
+export const decisionChangeHeading = (version: number) => `Changed at Topic v${version}: re-check before you state`;
+/** The statement form's sentence while the viewer's understanding is not aligned at Topic v`version`: the `Statement`'s hint and, with Agree chosen, the submit button's reason. */
+export const agreeNeedsAlignment = (version: number) => `Agree needs your aligned understanding check at Topic v${version}. Dissent and Hold do not.`;
+/** The S-08 change banner: the first element of the panel's read while the topic context has moved since the members stated. */
+export const decisionBanner = (page: Page) => decisionPanel(page).locator(":scope > div.stack[data-reflected-cursor] > section.consensus-panel__change:first-child");
+/** The decision wording's heading (`Decision wording v{w} · Topic v{t}`) and the statement form's opener (`Record your statement`). */
+export const wordingHeading = (page: Page) => decisionPanel(page).locator("#decision-wording");
+export const statementOpener = (page: Page) => formOpener(decisionPanel(page), "Your statement");
+
+/**
+ * The window coordinates of `element`'s top and bottom as they are with every scroll box around it at its start (the screen's `main`, or below
+ * 720px the content column): where the element is in the first viewport of the screen, however far the page was scrolled.
+ */
+export async function edgesAtScrollStart(element: Locator): Promise<{ top: number; bottom: number }> {
+  return element.evaluate(node => {
+    let scrolled = 0;
+    for (let box = node.parentElement; box; box = box.parentElement) scrolled += box.scrollTop;
+    const rect = node.getBoundingClientRect();
+    return { top: rect.top + scrolled, bottom: rect.bottom + scrolled };
+  });
+}
+
+/**
+ * The decision area leads with what to do (12.25 S4): with `banner` (its heading) the change banner is the panel's first element and holds the one
+ * `Re-check now`; without it there is no banner. Then the wording's heading and the statement opener come before the context summary, the summary
+ * (not folded into any disclosure) before `Evidence on this topic`, each in the DOM and down the screen.
+ */
+export async function expectDecisionOrder(page: Page, banner: string | null): Promise<void> {
+  const panel = decisionPanel(page);
+  const first = panel.locator(":scope > div.stack[data-reflected-cursor] > :first-child");
+  if (banner === null) await expect(panel.getByRole("heading", { name: /^Changed at Topic v\d+: re-check before you state$/ })).toHaveCount(0);
+  else {
+    await expect(first.getByRole("heading", { name: banner, exact: true })).toBeVisible();
+    await expect(panel.getByRole("button", { name: "Re-check now", exact: true })).toHaveCount(1);
+    await expect(first.getByRole("button", { name: "Re-check now", exact: true })).toBeVisible();
+  }
+  const parts = [panel.locator("#decision-wording"), panel.locator("#record-statement-toggle"), contextSummary(page), reliedEvidence(page)];
+  for (const part of parts) await expect(part).toBeVisible();
+  const placed = await areaRoot(page, "decision").evaluate((area, selectors) => {
+    const elements = selectors.map(selector => area.querySelector(selector)!);
+    return elements.map((element, index) => {
+      const box = element.getBoundingClientRect();
+      return {
+        element: selectors[index], top: box.top, bottom: box.bottom, folded: !!element.parentElement?.closest("details"),
+        after: index === 0 || !!(elements[index - 1].compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING),
+      };
+    });
+  }, ["#decision-wording", "#record-statement-toggle", 'section[data-component="context-summary"]', "details#relied-evidence"]);
+  for (const [index, part] of placed.entries()) {
+    expect(part.after, `${part.element} follows ${placed[index - 1]?.element}`).toBe(true);
+    if (index > 0) expect(part.top, `${part.element} is below ${placed[index - 1].element}`).toBeGreaterThanOrEqual(placed[index - 1].bottom - 0.5);
+  }
+  expect(placed[2].folded, "the context summary is not folded").toBe(false);
+}
+
+/**
+ * Presses the change banner's `Re-check now` for a member whose understanding is not aligned at the current topic version (12.25 S6): the router
+ * moves to the understanding area, where the `Check understanding` form is open with the focus on its first field (the first key question's
+ * answer). Returns that form.
+ */
+export async function recheckNow(page: Page): Promise<Locator> {
+  const here = topicAreaOf(page);
+  if (here?.area !== "decision") throw new Error(`recheckNow: ${page.url()} is not a topic's decision area`);
+  await decisionPanel(page).getByRole("button", { name: "Re-check now", exact: true }).click();
+  return expectUnderstandingStep(page, here.topic);
+}
+
+/**
+ * After a step to the check (the change banner's `Re-check now`, or the statement form's `Check your understanding at Topic v…`): the router has
+ * moved to the understanding area of `topic`, where the `Check understanding` form is open with the focus on its first field (the first key
+ * question's answer). Returns that form.
+ */
+export async function expectUnderstandingStep(page: Page, topic: string): Promise<Locator> {
+  await page.waitForURL(url => url.pathname === areaPaths.understanding(topic));
+  await readyUnderstanding(page);
+  await expect(formOpener(understanding(page), "Check understanding")).toHaveAttribute("aria-expanded", "true");
+  const check = understanding(page).getByRole("form", { name: "Check understanding", exact: true });
+  await expect(check).toBeVisible();
+  await expect(check.getByRole("textbox").first()).toBeFocused();
+  return check;
+}
+
+/**
+ * With Agree chosen in the S-08 statement form `statement` of a member whose understanding is not aligned at Topic v`version` (12.25 S7), the form
+ * says why before anything is sent: the `Statement`'s description, the reason beside the submit button and the one step to the check. Pressing the
+ * submit button keeps it focused and sends nothing — `sent` (the page's `submit_agreement` POSTs) is unchanged once a read the page sends after the
+ * press has been applied — and the inputs stay as they were.
+ */
+export async function expectAgreeBlocked(page: Page, statement: Locator, version: number, sent: () => number): Promise<void> {
+  const needs = agreeNeedsAlignment(version);
+  const position = statement.getByRole("combobox", { name: "Statement on this decision", exact: true });
+  const visibility = statement.getByRole("combobox", { name: "Reason visibility", exact: true });
+  const reason = statement.getByLabel("Reason", { exact: true });
+  const submit = statement.getByRole("button", { name: "Submit statement", exact: true });
+  await expect(position).toHaveValue("Agree");
+  await expect(position).toHaveAccessibleDescription(needs);
+  await expect(statement.locator("#record-statement-position-hint")).toHaveText(needs);
+  await expect(statement.locator("#record-statement-position-hint")).toBeVisible();
+  await expect(statement.getByRole("link", { name: `Check your understanding at Topic v${version}`, exact: true })).toBeVisible();
+  await expect(submit).toHaveAttribute("aria-disabled", "true");
+  await expect(submit).toHaveAccessibleDescription(needs);
+  await expect(statement.locator("#record-statement-submit-reason")).toHaveText(needs);
+  await expect(statement.locator("#record-statement-submit-reason")).toBeVisible();
+  const inputs = { audience: await visibility.inputValue(), reason: await reason.inputValue() };
+  const before = sent();
+  // `aria-disabled` reads as not enabled to Playwright's actionability check; the press itself is a real click on the focusable button.
+  await submit.click({ force: true });
+  await expect(submit).toBeFocused();
+  await readAgainReflected(page, decisionPanel(page), "read_topic_agreement_reflected");
+  expect(sent()).toBe(before);
+  await expect(position).toHaveValue("Agree");
+  await expect(visibility).toHaveValue(inputs.audience);
+  await expect(reason).toHaveValue(inputs.reason);
+  await expect(statement.locator("#record-statement-submit-reason")).toHaveText(needs);
+}
+
+/** The JSON of an S-08 statement request (`AgreementCommandWire` with `RecordDecisionStatement`). */
+type StatementPayload = {
+  request: {
+    command_id: string; topic_id: string;
+    action: { RecordDecisionStatement: { topic_version: number; wording_version: number; position: string; reason: string; audience: string } };
+  };
+};
+
+/**
+ * Sends from `page` (its session) the S-08 statement request the app sent as `sent` again as a new command: the same address, content type, topic
+ * and versions, a fresh command id and `statement`'s position, reason and audience. Returns the server's answer, whatever it is — the server, not
+ * the form's guidance, is the authority on what it records.
+ */
+export async function sendStatementDirectly(page: Page, sent: Request, statement: { position: string; reason: string; audience: string }) {
+  const { request } = sent.postDataJSON() as StatementPayload;
+  expect(Object.keys(request.action)).toEqual(["RecordDecisionStatement"]);
+  return replay(page, sent, {
+    request: { ...request, command_id: randomUUID(), action: { RecordDecisionStatement: { ...request.action.RecordDecisionStatement, ...statement } } },
+  });
+}
 
 type SeedTopic = { owner: string; title: string; purpose: string; members: string[]; related: { handle: string; reason: string }[]; approved?: boolean };
 
@@ -3904,8 +4106,23 @@ export function countPosts(page: Page, fragment: string): () => number {
   return () => posts;
 }
 
-/** The context header's line `Purpose v{p} · Topic v{t}`. */
-export const topicLine = (page: Page) => contextHeader(page).locator(":scope > p").filter({ hasText: /^Purpose v\d+ · Topic v\d+$/ });
+/** The context header's versions `Purpose v{p} · Topic v{t}`: the meta line's span after the area's name. */
+export const topicLine = (page: Page) => contextHeader(page).locator(":scope > p.context-header__meta > span.context-header__versions").filter({ hasText: /^Purpose v\d+ · Topic v\d+$/ });
+/** The context header's one tool bar (12.25 S5), its last child. */
+export const headerBar = (page: Page) => contextHeader(page).locator(":scope > div.context-header__bar:last-child");
+/**
+ * The header's controls are in its one tool bar, in order: the freshness line with `Read again`, the content views (where the area has them),
+ * `Private questions` and the work mode; the header has none of them outside the bar.
+ */
+export async function expectHeaderBar(page: Page, views: boolean): Promise<void> {
+  await expect(headerBar(page)).toBeVisible();
+  const groups = await headerBar(page).evaluate(bar => Array.from(bar.children).map(child => child.id || child.getAttribute("data-component")));
+  expect(groups).toEqual(["freshness", ...(views ? ["context-views"] : []), "private-facilitator-toggle", "work-mode"]);
+  for (const name of ["Read again", "Private questions"]) {
+    await expect(contextHeader(page).getByRole("button", { name, exact: true })).toHaveCount(1);
+    await expect(headerBar(page).getByRole("button", { name, exact: true })).toHaveCount(1);
+  }
+}
 /** The open S-11's opinion list, newest first; absent while the topic has no client opinion. */
 export const clientOpinions = (page: Page) => clientRelay(page).locator("ol#client-opinions-list");
 /** The team interpretations shown under client statement `statement` in the open S-11, in claim record order. */
@@ -5713,14 +5930,14 @@ export async function proveWriteControls(page: Page): Promise<void> {
   }
 }
 
-/** The mode area is once per screen, before main, and either the header's last child or standalone. */
+/** The mode area is once per screen, before main, and either the last child of the header's tool bar (the bar being the header's last child) or standalone. */
 export async function expectWorkModePlace(page: Page, place: "header" | "standalone"): Promise<void> {
   await expect(workMode(page)).toHaveCount(1);
   await expect.poll(() => workMode(page).evaluate(element => ({
     outsideMain: !element.closest("main"),
     beforeMain: !!(element.compareDocumentPosition(document.getElementById("main-content")!) & Node.DOCUMENT_POSITION_FOLLOWING),
     header: !!element.closest('[data-component="context-header"]'),
-    last: element.parentElement?.lastElementChild === element,
+    last: element.parentElement?.lastElementChild === element && element.parentElement.matches('[data-component="context-header"] > .context-header__bar:last-child'),
   }))).toMatchObject({ outsideMain: true, beforeMain: true, header: place === "header", ...(place === "header" ? { last: true } : {}) });
 }
 

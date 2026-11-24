@@ -5,8 +5,9 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 import {
-  agreeOnWording, areaRoot, areaStatus, attention, attentionItems, commit, contextHeader, contextSummary, decisionPanel, expectExperienceFloor,
-  expectPrimaryAction, form, formOpener, freshness, goToArea, isOpen, itemByKey, nextStep, noLeaks, officialContent, openDecision, openEvidence, openOfficialView, openTopic, openTopicAttention,
+  agreeOnWording, areaRoot, areaStatus, attention, attentionKeys, commit, contextHeader, contextSummary, decisionPanel, expectExperienceFloor, expectNextStep,
+  expectPrimaryAction, form, formOpener, freshness, goToArea, isOpen, itemByKey, noLeaks, officialContent, openDecision, openEvidence, openOfficialView, openTopic, openTopicAttention,
+  summaryActionsAbove, summaryEvidenceEmpty, summaryJudgmentsEmpty, summarySection,
   openUnderstanding, primaryActionOf, readAgainButton, ready, relaySummary, reliedEvidence, reloadWorkbench, reportDefaultViewBudget, routes, seedPremiseClaims, seedTopic, setupDecisionTopic,
   openPrivatePanel, privatePanelToggle, questionInput, sharingPreview, signIn, summaryOf, topicFrameParts, topicLine, understanding, workbench, workbenchRoot, workspaceNav, limit,
   notCurrent, recordAnchor,
@@ -61,16 +62,22 @@ test("the overview leads with the next step and the current context", async ({ b
     const [first, second] = list.items.map(item => item.item_key);
     await expect(page.getByRole("main", { name: "Overview", exact: true })).toBeVisible();
 
-    // The next step takes the first item; the list below shows only the rest.
-    await expect(nextStep(page).getByRole("heading", { level: 2, name: "Next step", exact: true })).toBeVisible();
-    await expect(itemByKey(page, first)).toBeVisible();
-    await expect(attentionItems(page).and(itemByKey(page, first))).toHaveCount(0);
-    await expect(attentionItems(page).and(itemByKey(page, second))).toHaveCount(1);
-    await expect(attentionItems(page)).toHaveCount(1);
+    // One list leads the overview (12.25 S3): it holds both items in the server's order, each once, and its first item is the next step.
+    await expectNextStep(page, first);
+    await expect.poll(() => attentionKeys(page)).toEqual([first, second]);
+    for (const key of [first, second]) await expect(itemByKey(page, key)).toHaveCount(1);
 
-    // Order: next step, current context, what else needs attention, areas; the client relay is the areas' last line, not a section of its own.
-    const core = [nextStep(page), contextSummary(page), attention(page), areaStatus(page)];
+    // Order: what needs attention (the next step first), the current context, areas; the client relay is the areas' last line, not a section of its own.
+    const core = [attention(page), contextSummary(page), areaStatus(page)];
     expectTopToBottom(await tops(core));
+    // The summary's next actions are the server's review of the conditional assumption and no fixed action; the empty judgments and key
+    // evidence say what those sections hold instead of `None yet`.
+    await expect(summarySection(page, "Next actions").locator("p")).toHaveText([`Review conditional assumption: Capacity holds ${unique}`]);
+    for (const [heading, sentence] of [["Current judgments", summaryJudgmentsEmpty], ["Key evidence", summaryEvidenceEmpty]]) {
+      await expect(summarySection(page, heading).getByText(sentence, { exact: true })).toBeVisible();
+      await expect(summarySection(page, heading).getByText("None yet", { exact: true })).toHaveCount(0);
+    }
+    for (const gone of ["Register evidence", "Record a claim", "Ask AI privately", summaryActionsAbove]) await expect(contextSummary(page).getByText(gone, { exact: true })).toHaveCount(0);
     await expect(relaySummary(page)).toBeVisible();
     await expect(contextSummary(page).getByRole("heading", { level: 2, name: "Current context", exact: true })).toBeVisible();
     await expect(areaStatus(page).getByRole("heading", { level: 2, name: "Areas", exact: true })).toBeVisible();
@@ -377,10 +384,11 @@ test("understanding and decision show the evidence they rely on without leaving"
     await expect(add.getByLabel("Key question", { exact: true })).toHaveValue(draft);
     expect(new URL(owner.url()).pathname).toBe(routes.understanding(topic));
 
-    // Decision: the panel's "Open premise" opens the evidence in place and shows that claim.
+    // Decision: the panel leads (12.25 S4), then the summary and the closed relied-on evidence; the panel's "Open premise" opens the evidence in
+    // place and shows that claim.
     await openDecision(owner, topic);
     await expect(owner.getByRole("main", { name: "Decision", exact: true })).toBeVisible();
-    expectTopToBottom(await tops([contextSummary(owner), reliedEvidence(owner), decisionPanel(owner)]));
+    expectTopToBottom(await tops([decisionPanel(owner), contextSummary(owner), reliedEvidence(owner)]));
     expect(await isOpen(reliedEvidence(owner))).toBe(false);
     // The decision's own premise comes first in the evidence it relies on.
     await expect(summaryOf(reliedEvidence(owner))).toContainText("Evidence this decision relies on (1 premises)");

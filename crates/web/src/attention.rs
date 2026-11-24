@@ -355,16 +355,15 @@ pub(crate) fn announce(
     (text, next)
 }
 
-/// The places an attention list is drawn: the home list, and the topic's
-/// overview (its next step and the list) and impact area. A part keeps its
+/// The places an attention list is drawn: the home list, the topic's overview
+/// (one list, its first item the next step) and impact area. A part keeps its
 /// own outcome line, so a mark made in one never reports in another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AttentionPart {
     /// S-01: every topic of the viewer.
     Home,
-    /// The overview's next step: the first item of the topic's list.
-    NextStep,
-    /// The overview's list of the other items.
+    /// The overview's list: every item of the topic, the first marked as the
+    /// next step.
     List,
     /// The impact area: the items that reach it.
     Impact,
@@ -375,7 +374,7 @@ impl AttentionPart {
     fn place(self) -> LinkPlace {
         match self {
             Self::Home => LinkPlace::Home,
-            Self::NextStep | Self::List => LinkPlace::Area(Area::Overview),
+            Self::List => LinkPlace::Area(Area::Overview),
             Self::Impact => LinkPlace::Area(Area::Impact),
         }
     }
@@ -384,7 +383,6 @@ impl AttentionPart {
     fn outcome_id(self) -> &'static str {
         match self {
             Self::Home | Self::List => "attention-mark-outcome",
-            Self::NextStep => "next-step-mark-outcome",
             Self::Impact => "impact-attention-mark-outcome",
         }
     }
@@ -418,9 +416,6 @@ struct MarkState {
     asked: Signal<Option<AttentionPart>>,
     /// Counts the answers: the owner reads its list again with each.
     revision: Signal<u64>,
-    /// The keys the outcome shown is about (a part that draws one item shows
-    /// only the outcome of its own).
-    keys: Signal<Vec<String>>,
     /// The outcome is a refused change of input, not an answer.
     edited: Signal<bool>,
 }
@@ -498,7 +493,6 @@ pub(crate) fn use_attention_marks(revision: Signal<u64>) -> AttentionMarks {
         retained: use_signal(|| None),
         generation: use_signal(|| 0_u64),
         asked: use_signal(|| None),
-        keys: use_signal(Vec::new),
         edited: use_signal(|| false),
         revision,
     };
@@ -547,13 +541,10 @@ impl AttentionMarks {
         }
     }
 
-    /// How the last answer for `part` ended. `shown`: the keys of the one
-    /// item the part draws; a request for other keys is not the part's.
-    fn outcome_for(self, part: AttentionPart, shown: Option<&[String]>) -> Option<MarkLine> {
+    /// How the last answer for `part` ended.
+    fn outcome_for(self, part: AttentionPart) -> Option<MarkLine> {
         let (of, recorded) = (self.state.outcome)()?;
-        if of != part
-            || shown.is_some_and(|shown| !shown.is_empty() && *shown != *(self.state.keys)())
-        {
+        if of != part {
             return None;
         }
         Some(match (recorded, (self.state.edited)()) {
@@ -577,7 +568,6 @@ impl AttentionMarks {
             retained,
             generation,
             asked,
-            keys: shown_keys,
             edited,
             ..
         } = self.state;
@@ -587,10 +577,9 @@ impl AttentionMarks {
         let kept = retained.peek().clone();
         let (mut pending, mut outcome, mut retained, mut asked) =
             (pending, outcome, retained, asked);
-        let (mut shown_keys, mut edited) = (shown_keys, edited);
+        let mut edited = edited;
         if let Some(kept) = &kept {
             if kept.topic_id != scope || kept.item_keys != keys {
-                shown_keys.set(keys);
                 edited.set(true);
                 outcome.set(Some((part, false)));
                 asked.set(Some(part));
@@ -602,7 +591,6 @@ impl AttentionMarks {
             topic_id: scope,
             item_keys: keys,
         });
-        shown_keys.set(request.item_keys.clone());
         edited.set(false);
         retained.set(Some(request.clone()));
         pending.set(true);
@@ -654,19 +642,17 @@ impl AttentionMarks {
             retained,
             generation,
             asked,
-            keys,
             edited,
             ..
         } = self.state;
         let (mut pending, mut outcome, mut retained, mut generation, mut asked) =
             (pending, outcome, retained, generation, asked);
-        let (mut keys, mut edited) = (keys, edited);
+        let mut edited = edited;
         generation += 1;
         pending.set(false);
         outcome.set(None);
         retained.set(None);
         asked.set(None);
-        keys.set(Vec::new());
         edited.set(false);
     }
 
@@ -697,22 +683,15 @@ pub(crate) fn use_marks_observing(marks: AttentionMarks, list: Option<Rc<Attenti
 /// The outcome of the last mark of `part`, and the focus on it once the
 /// answer to a request this screen asked for arrives (the button that was
 /// pressed is gone by then). A request answered after the screen went away
-/// is shown when it is back, and takes nothing from where the focus is.
-/// `shown` names the keys of the one item a part draws (the next step): the
-/// outcome of a request for other keys is not its own.
+/// is shown when it is back, and takes nothing from where the focus is. The
+/// line is the part's, not an item's: a live read that replaces the item
+/// before the answer comes leaves it standing.
 #[component]
-pub(crate) fn AttentionOutcome(
-    part: AttentionPart,
-    marks: AttentionMarks,
-    #[props(default)] shown: Option<Vec<String>>,
-) -> Element {
+fn AttentionOutcome(part: AttentionPart, marks: AttentionMarks) -> Element {
     let t = use_text();
     let focus = crate::section_scroll::use_focus_scope();
-    let own = shown.clone();
-    use_effect(use_reactive!(|own| {
-        if marks.outcome_for(part, own.as_deref()).is_none()
-            || *marks.state.asked.peek() != Some(part)
-        {
+    use_effect(move || {
+        if marks.outcome_for(part).is_none() || *marks.state.asked.peek() != Some(part) {
             return;
         }
         let mut asked = marks.state.asked;
@@ -721,9 +700,9 @@ pub(crate) fn AttentionOutcome(
         spawn(async move {
             let _ = focus.focus_when_shown(part.outcome_id()).await;
         });
-    }));
+    });
     use_drop(move || marks.forget(part));
-    let line = marks.outcome_for(part, shown.as_deref());
+    let line = marks.outcome_for(part);
     // A request whose outcome is unknown can be sent again whatever is listed
     // now: its item may be gone, and absence is no confirmation.
     let resend =
@@ -757,17 +736,19 @@ pub(crate) fn AttentionOutcome(
     }
 }
 
-/// One attention list: the home list (S-01), the overview's list of the other
-/// items and the impact area's items. All three draw the same items the same
-/// way; the impact area shows the items that reach it and nothing else.
+/// One attention list: the home list (S-01), the overview's list and the
+/// impact area's items. All three draw the same items in the same order the
+/// same way; the impact area shows the items that reach it and nothing else.
 #[component]
 pub(crate) fn AttentionSection(
     part: AttentionPart,
     view: AttentionView,
     marks: AttentionMarks,
     onretry: EventHandler<()>,
-    /// The first item is shown elsewhere (the overview's next step).
-    skip_first: bool,
+    /// The first item is marked as the next step, with the guidance that it
+    /// is no order (the overview's list, the first thing on the screen).
+    #[props(default)]
+    lead: bool,
 ) -> Element {
     let t = use_text();
     let impact = part == AttentionPart::Impact;
@@ -783,7 +764,7 @@ pub(crate) fn AttentionSection(
     } = view;
     let pending = marks.pending();
     let scope = list.as_deref().and_then(|list| list.scope_topic_id);
-    let visible: Vec<AttentionItemWire> = list
+    let shown: Vec<AttentionItemWire> = list
         .as_deref()
         .map(|list| {
             list.items
@@ -793,8 +774,6 @@ pub(crate) fn AttentionSection(
                 .collect()
         })
         .unwrap_or_default();
-    let nothing = visible.is_empty();
-    let shown: Vec<AttentionItemWire> = visible.into_iter().skip(usize::from(skip_first)).collect();
     rsx! {
         section {
             id: if impact { "impact-actions" },
@@ -846,16 +825,14 @@ pub(crate) fn AttentionSection(
                         }
                     }
                 }
-                if nothing {
+                if shown.is_empty() {
                     if impact {
                         p { id: "impact-no-actions", "{t.get(Msg::ImpactNoActions)}" }
                     } else {
                         p { "{t.get(Msg::AttentionNothing)}" }
                     }
-                } else if shown.is_empty() {
-                    p { "{t.get(Msg::AttentionNoOther)}" }
                 } else {
-                    AttentionItems { part, items: shown, marks, scope }
+                    AttentionItems { part, items: shown, marks, scope, lead }
                 }
                 if !impact && list.items.iter().any(|item| !item.read) {
                     div { class: "action-row",
@@ -890,22 +867,21 @@ pub(crate) fn AttentionSection(
 
 /// The items of one part as a list. The part's outcome line is not drawn
 /// here: an item may be replaced by a live read before its answer comes, and
-/// the line belongs to the part, not to the item (the next step draws
-/// [`AttentionOutcome`] itself).
+/// the line belongs to the part, not to the item. With `lead`, the first item
+/// is the next step.
 #[component]
 pub(crate) fn AttentionItems(
     part: AttentionPart,
     items: Vec<AttentionItemWire>,
     marks: AttentionMarks,
     scope: Option<Uuid>,
+    #[props(default)] lead: bool,
 ) -> Element {
     let t = use_text();
-    let label =
-        (part != AttentionPart::NextStep).then(|| t.get(Msg::AttentionItemsLabel).into_owned());
     rsx! {
-        ul { class: "item-list", "aria-label": label,
-            for item in items {
-                AttentionItem { key: "{item.item_key}", part, scope, item, marks }
+        ul { class: "item-list", "aria-label": "{t.get(Msg::AttentionItemsLabel)}",
+            for (index , item) in items.into_iter().enumerate() {
+                AttentionItem { key: "{item.item_key}", part, scope, item, marks, lead: lead && index == 0 }
             }
         }
     }
@@ -919,12 +895,16 @@ fn link_reveals_exploration(link: &AttentionLinkWire) -> bool {
         && crate::topic_links::anchor_area(&link.anchor, Area::Overview) == Area::Evidence
 }
 
+/// One item. The next step (`lead`) says so first, and after its links that
+/// it is guidance rather than an order: every area and every allowed action
+/// stays available.
 #[component]
 fn AttentionItem(
     part: AttentionPart,
     scope: Option<Uuid>,
     item: AttentionItemWire,
     marks: AttentionMarks,
+    lead: bool,
 ) -> Element {
     let t = use_text();
     let place = part.place();
@@ -946,6 +926,10 @@ fn AttentionItem(
             "data-item-key": "{item.item_key}",
             "data-read": "{item.read}",
             "data-importance": importance,
+            "data-next-step": if lead { "true" },
+            if lead {
+                h3 { id: "next-step-heading", class: "type-label", "{t.get(Msg::NextStepHeading)}" }
+            }
             p { class: "attention-item__label", "{heading}" }
             if part == AttentionPart::Home {
                 p { class: "attention-item__meta", "{t.get(Msg::AttentionTopic(item.topic_title.clone()))}" }
@@ -986,6 +970,9 @@ fn AttentionItem(
                         }
                     }
                 }
+            }
+            if lead {
+                p { class: "type-meta", "{t.get(Msg::OverviewGuidance)}" }
             }
         }
     }
@@ -1088,7 +1075,6 @@ pub fn AttentionList() -> Element {
             view: home.view,
             marks,
             onretry: move |_| home.read_again.call(()),
-            skip_first: false,
         }
     }
 }
@@ -1400,7 +1386,6 @@ mod tests {
                 view,
                 marks,
                 onretry: move |_: ()| {},
-                skip_first: false,
             }
         }
     }
@@ -2321,13 +2306,13 @@ mod tests {
     }
 
     #[component]
-    fn ItemsHarness(part: AttentionPart, items: Vec<AttentionItemWire>) -> Element {
+    fn ItemsHarness(part: AttentionPart, items: Vec<AttentionItemWire>, lead: bool) -> Element {
         let marks = use_attention_marks(use_signal(|| 0_u64));
-        rsx! { AttentionItems { part, items, marks, scope: Some(Uuid::from_u128(7)) } }
+        rsx! { AttentionItems { part, items, marks, scope: Some(Uuid::from_u128(7)), lead } }
     }
 
-    fn render_items(part: AttentionPart, items: Vec<AttentionItemWire>) -> String {
-        render(ItemsHarness, ItemsHarnessProps { part, items })
+    fn render_items(part: AttentionPart, items: Vec<AttentionItemWire>, lead: bool) -> String {
+        render(ItemsHarness, ItemsHarnessProps { part, items, lead })
     }
 
     #[test]
@@ -2342,7 +2327,8 @@ mod tests {
             AttentionPart::List,
             list(scope, immediate(), vec![shown.clone()]),
         ));
-        let next_step = item_lines(&render_items(AttentionPart::NextStep, vec![shown.clone()]));
+        let lead = render_items(AttentionPart::List, vec![shown.clone()], true);
+        let next_step = item_lines(&lead);
         let impact = item_lines(&render_part(
             AttentionPart::Impact,
             list(scope, immediate(), vec![shown]),
@@ -2361,7 +2347,20 @@ mod tests {
                 "Unread",
             ]
         );
-        assert_eq!(next_step, overview);
+        // The next step is the same item, marked first and followed by the
+        // guidance that it is no order.
+        assert_eq!(next_step[..next_step.len() - 1], overview);
+        assert_eq!(
+            next_step.last().map(String::as_str),
+            Some("This is guidance, not an order: you can use every area and every action you are allowed without following it.")
+        );
+        let item = &lead[lead.find("<li").expect("an item")..];
+        assert!(
+            item.starts_with(
+                "<li class=\"attention-item\" data-item-key=\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" data-read=\"false\" data-importance=\"normal\" data-next-step=\"true\"><h3 id=\"next-step-heading\" class=\"type-label\">Next step</h3><p class=\"attention-item__label\">"
+            ),
+            "{lead}"
+        );
         assert_eq!(impact, overview);
         // Only the home list names the topic, between the category and the reason.
         let mut with_topic = overview.clone();
@@ -2550,7 +2549,6 @@ mod tests {
                 view,
                 marks,
                 onretry: move |_: ()| {},
-                skip_first: false,
             }
         }
     }
@@ -2741,7 +2739,8 @@ mod tests {
         revision: Signal<u64>,
         list: Signal<Option<Rc<AttentionListWire>>>,
         show: Signal<bool>,
-        /// The letter of the item the next step draws (none: no item).
+        /// The letter of the list's first item, the next step (none: nothing
+        /// is listed).
         first: Signal<Option<&'static str>>,
     }
 
@@ -2756,7 +2755,8 @@ mod tests {
             handed.set(Some(marks));
         });
         use_marks_observing(marks, (probe.list)());
-        // The screens that show the marks: the overview's next step and list.
+        // The screens that show the marks: the overview's one list (its first
+        // item the next step) and the impact area's part.
         let first_letter = (probe.first)();
         // No first letter: nothing is listed at all (the item is gone).
         let mut items = Vec::new();
@@ -2772,17 +2772,18 @@ mod tests {
         };
         rsx! {
             if (probe.show)() {
-                crate::overview::NextStep {
-                    topic_id: "topic".to_owned(),
-                    attention: view.clone(),
-                    marks,
-                }
                 AttentionSection {
                     part: AttentionPart::List,
+                    view: view.clone(),
+                    marks,
+                    onretry: move |_: ()| {},
+                    lead: true,
+                }
+                AttentionSection {
+                    part: AttentionPart::Impact,
                     view,
                     marks,
                     onretry: move |_: ()| {},
-                    skip_first: true,
                 }
             }
         }
@@ -3047,14 +3048,18 @@ mod tests {
     async fn the_outcome_shows_only_in_the_part_that_marked() {
         let held = hold_marks();
         let (mut dom, _probe, marks) = marks_dom();
-        // The next step is marked: its outcome line is drawn, the list's is not.
-        assert!(dom.in_runtime(|| marks.mark(AttentionPart::NextStep, topic(), vec![key("a")])));
+        // The impact area's part is marked: its outcome line is drawn, the
+        // overview list's is not.
+        assert!(dom.in_runtime(|| marks.mark(AttentionPart::Impact, topic(), vec![key("a")])));
         drive(&mut dom).await;
         answer_mark(&held, 0, true);
         drive(&mut dom).await;
         let html = dioxus_ssr::render(&dom);
         assert_eq!(html.matches("Marked as read.").count(), 1, "{html}");
-        assert!(html.contains("id=\"next-step-mark-outcome\""), "{html}");
+        assert!(
+            html.contains("id=\"impact-attention-mark-outcome\""),
+            "{html}"
+        );
         assert!(!html.contains("id=\"attention-mark-outcome\""), "{html}");
         // Then the list: only its own line.
         assert!(dom.in_runtime(|| marks.mark(AttentionPart::List, topic(), vec![key("b")])));
@@ -3068,7 +3073,10 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("id=\"attention-mark-outcome\""), "{html}");
-        assert!(!html.contains("id=\"next-step-mark-outcome\""), "{html}");
+        assert!(
+            !html.contains("id=\"impact-attention-mark-outcome\""),
+            "{html}"
+        );
         assert!(!html.contains("Marked as read."), "{html}");
     }
 
@@ -3139,8 +3147,8 @@ mod tests {
         for leave in [false, true] {
             let held = hold_marks();
             let (mut dom, probe, marks, buttons) = marks_dom_with_buttons();
-            // The next step's button asks; the request goes out in the
-            // frame's scope.
+            // The next step's button (the list's first item) asks; the
+            // request goes out in the frame's scope.
             press(
                 &mut dom,
                 button(&buttons, &format!("attention-mark-{}", key("a"))),
@@ -3151,7 +3159,7 @@ mod tests {
             assert_eq!(held.borrow().sent[0].topic_id, topic());
             let line = dom.in_runtime(|| marks.describe());
             assert!(
-                line.contains("pending=true") && line.contains("asked=Some(NextStep)"),
+                line.contains("pending=true") && line.contains("asked=Some(List)"),
                 "leave {leave}: {line}"
             );
             if leave {
@@ -3166,7 +3174,7 @@ mod tests {
             drive(&mut dom).await;
             let line = dom.in_runtime(|| marks.describe());
             assert!(
-                line.contains("pending=false outcome=Some((NextStep, true)) retained=false"),
+                line.contains("pending=false outcome=Some((List, true)) retained=false"),
                 "leave {leave}: {line}"
             );
             assert_eq!(
@@ -3184,7 +3192,7 @@ mod tests {
             }
             let html = dioxus_ssr::render(&dom);
             assert!(
-                html.contains("id=\"next-step-mark-outcome\"")
+                html.contains("id=\"attention-mark-outcome\"")
                     && html.matches("Marked as read.").count() == 1,
                 "leave {leave}: {html}"
             );
@@ -3221,7 +3229,7 @@ mod tests {
 
     #[cfg(feature = "server")]
     #[tokio::test(flavor = "current_thread")]
-    async fn the_next_step_outcome_belongs_to_the_section_and_to_the_item_it_asked_for() {
+    async fn the_next_steps_outcome_is_the_lists_whatever_item_is_first_now() {
         let held = hold_marks();
         let (mut dom, probe, marks, buttons) = marks_dom_with_buttons();
         press(
@@ -3229,40 +3237,37 @@ mod tests {
             button(&buttons, &format!("attention-mark-{}", key("a"))),
         );
         drive(&mut dom).await;
-        // A live read replaces the first item (another one is first now)
-        // before the answer comes: the section stays, and so does who asked.
+        // A live read replaces the first item (another one is the next step
+        // now) before the answer comes: the list stays, and its line tells
+        // the answer and takes the focus it was asked for.
         set_first(&mut dom, probe, Some("c"));
         drive(&mut dom).await;
         answer_mark(&held, 0, true);
         drive(&mut dom).await;
         let line = dom.in_runtime(|| marks.describe());
         assert!(
-            line.contains("outcome=Some((NextStep, true))")
-                && line.contains("asked=Some(NextStep)"),
+            line.contains("outcome=Some((List, true))") && line.contains("asked=None"),
             "{line}"
         );
-        // The other item does not show the first item's outcome.
-        let html = dioxus_ssr::render(&dom);
-        assert!(!html.contains("id=\"next-step-mark-outcome\""), "{html}");
-        assert!(!html.contains("Marked as read."), "{html}");
-        // Positive control: the item it was asked for, when it is first again,
-        // shows it.
-        set_first(&mut dom, probe, Some("a"));
-        drive(&mut dom).await;
         let html = dioxus_ssr::render(&dom);
         assert!(
-            html.contains("id=\"next-step-mark-outcome\"")
+            html.contains("id=\"attention-mark-outcome\"")
                 && html.matches("Marked as read.").count() == 1,
             "{html}"
         );
-        // With no first item the section still tells it, and takes the focus
-        // it was asked for.
+        assert!(
+            html.contains(&format!("data-item-key=\"{}\"", key("c"))),
+            "{html}"
+        );
+        // With no item at all the list still tells it.
         set_first(&mut dom, probe, None);
         drive(&mut dom).await;
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("Marked as read."), "{html}");
-        let line = dom.in_runtime(|| marks.describe());
-        assert!(line.contains("asked=None"), "{line}");
+        assert!(
+            html.contains("Nothing needs your attention right now."),
+            "{html}"
+        );
     }
 
     #[cfg(feature = "server")]
@@ -3409,7 +3414,7 @@ mod tests {
                 view: attention.view(),
                 marks: attention.marks,
                 onretry: move |_: ()| {},
-                skip_first: false,
+                lead: true,
             }
         }
     }
@@ -3425,7 +3430,6 @@ mod tests {
                 view: attention.view(),
                 marks: attention.marks,
                 onretry: move |_: ()| {},
-                skip_first: false,
             }
         }
     }

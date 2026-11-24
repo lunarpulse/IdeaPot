@@ -304,8 +304,9 @@ test("between 1152 and 1392px the navigation folds and the panel stands beside t
   try {
     const page = await fixture.member(OWNER);
     const openNavigation = page.getByRole("button", { name: "Open navigation", exact: true });
-    // 1200×900 (the plan's laptop window height; at 800 the 360px panel's own box ends above `Ask privately`): once the navigation folds, the frame keeps the area and the panel side by side.
-    await page.setViewportSize({ width: 1200, height: 900 });
+    // 1200×800 (the laptop window of DW :671; the one-bar header, 12.25 S5, leaves the panel's box room for `Ask privately`): once the navigation
+    // folds, the frame keeps the area and the panel side by side, and `Ask privately` is inside the panel's box and the window.
+    await page.setViewportSize({ width: 1200, height: 800 });
     await openPrivatePanel(page);
     await expect(workspaceNav(page)).toBeHidden();
     await expect(openNavigation).toBeVisible();
@@ -314,8 +315,11 @@ test("between 1152 and 1392px the navigation folds and the panel stands beside t
     const area = (await mainColumn(page).boundingBox())!;
     expect(beside.x).toBeGreaterThanOrEqual(area.x + area.width - 0.5);
     expect(beside.y).toBeLessThan(area.y + area.height);
-    expect(beside.y + beside.height).toBeLessThanOrEqual(900 + 0.5);
+    expect(beside.y + beside.height).toBeLessThanOrEqual(800 + 0.5);
     await expect(askButton(page)).toBeInViewport();
+    const askBox = (await askButton(page).boundingBox())!;
+    expect(askBox.y).toBeGreaterThanOrEqual(beside.y - 0.5);
+    expect(askBox.y + askBox.height).toBeLessThanOrEqual(beside.y + beside.height + 0.5);
 
     // 1100×800: even with the navigation folded the area cannot keep its width beside the panel, so the panel stacks after it, as wide as
     // the area, and is no scroll box of its own: the screen scrolls through it.

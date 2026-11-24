@@ -306,13 +306,18 @@ impl AttentionService<'_> {
         }
         let (preferences, _) = load_preferences(ports.ledger, person).await?;
         let now = ports.clock.now_micros();
+        // The viewer's own records that no longer count come first (re-check,
+        // state again), then importance, the newest and the key: one order for
+        // the home's every topic and for one topic's overview and impact area.
         drafts.sort_by(|a, b| {
             (
+                std::cmp::Reverse(a.redo),
                 std::cmp::Reverse(importance(a.category)),
                 std::cmp::Reverse(a.since_micros),
                 a.key,
             )
                 .cmp(&(
+                    std::cmp::Reverse(b.redo),
                     std::cmp::Reverse(importance(b.category)),
                     std::cmp::Reverse(b.since_micros),
                     b.key,

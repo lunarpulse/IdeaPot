@@ -1988,6 +1988,126 @@ async fn a_dissent_on_the_current_wording_is_shown_to_every_other_member() {
     w.none_of(&MEMBERS, "D3").await;
 }
 
+/// 12.25 S2: the viewer's own records that no longer count (an outdated
+/// understanding check, a statement on an earlier version) lead the list,
+/// ahead of an older important dissent and of every other topic's items;
+/// below them the order is importance, then the newest. One topic's list is
+/// the same items in the same order as that topic's part of the whole list.
+/// The order is display only: importance and every item stay as they were.
+#[tokio::test]
+async fn attention_puts_your_own_rechecks_first() {
+    let w = World::new(4).await;
+    let private = w.material(R, "Only me", "SECRET-PRIVATE-TITLE").await;
+    w.claim(
+        R,
+        "Uncertainty",
+        "SECRET-PRIVATE-CLAIM",
+        None,
+        vec![cite(private, 1)],
+    )
+    .await;
+    let invariant = w.propose_invariant().await;
+    let question = w.key_question(OWNER).await;
+    w.propose_decision("").await;
+    w.align(R, question).await;
+    w.state(R, 1, "Hold").await;
+    // Another member's dissent: important, and older than the change.
+    w.at(BASE_MS + 10_000);
+    w.state(OWNER, 1, "Dissent").await;
+    // The change: R's check and statement no longer count.
+    w.at(BASE_MS + 20_000);
+    w.revise_invariant(invariant, 1).await;
+    // A normal item newer than the dissent (an Only-me revision changes no
+    // topic version).
+    w.at(BASE_MS + 30_000);
+    w.revise_material(R, private, 1).await;
+    // The newest important item, in another topic of R.
+    w.at(BASE_MS + 40_000);
+    let second = w.open_topic("Second topic").await;
+    w.member(second, R, MembershipAction::Admit).await;
+    w.dispute_in(second).await;
+
+    let order = |list: &AttentionListWire| -> Vec<(&'static str, bool)> {
+        list.items
+            .iter()
+            .map(|item| (kind(item), item.topic_id == second))
+            .collect()
+    };
+    let importance_kept = |list: &AttentionListWire| {
+        list.items
+            .iter()
+            .all(|item| item.importance == importance_of(item.category))
+    };
+    let home = w.list(R).await;
+    let shown = order(&home);
+    assert_eq!(shown.len(), 5, "{:#?}", home.items);
+    let mut first_two: Vec<&str> = shown[..2].iter().map(|(kind, _)| *kind).collect();
+    first_two.sort_unstable();
+    assert_eq!(first_two, ["C1", "C4"], "{:#?}", home.items);
+    assert!(shown[..2].iter().all(|(_, other)| !other));
+    assert_eq!(
+        shown[2..],
+        [("D2", true), ("D3", false), ("C2", false)],
+        "{:#?}",
+        home.items
+    );
+    assert!(importance_kept(&home), "{:#?}", home.items);
+    // The topic's own list (its overview, and the impact area's subset) is
+    // the home's items of that topic, in the same order.
+    let topic = w.read(R, Some(w.topic)).await.unwrap().0;
+    let keys_of = |list: &AttentionListWire, only: Option<Uuid>| -> Vec<String> {
+        list.items
+            .iter()
+            .filter(|item| only.is_none_or(|topic| item.topic_id == topic))
+            .map(|item| item.item_key.clone())
+            .collect()
+    };
+    assert_eq!(keys_of(&topic, None), keys_of(&home, Some(w.topic)));
+    assert_eq!(keys_of(&topic, None).len(), 4);
+
+    // Another viewer in the same world: R's re-checks are R's own. B, who
+    // neither checked nor stated, has nothing to redo, and B's list keeps
+    // importance, then the newest, then the key.
+    let other = w.list(B).await;
+    assert!(
+        other.items.iter().any(|item| kind(item) == "D3"),
+        "{:#?}",
+        other.items
+    );
+    assert!(
+        other
+            .items
+            .iter()
+            .all(|item| !matches!(kind(item), "C1" | "C4")),
+        "{:#?}",
+        other.items
+    );
+    assert!(
+        other.items.is_sorted_by_key(|item| (
+            item.importance != Importance::High,
+            std::cmp::Reverse(item.since_micros),
+            item.item_key.clone(),
+        )),
+        "{:#?}",
+        other.items
+    );
+    assert!(importance_kept(&other), "{:#?}", other.items);
+
+    // Counter-case: once R checks and states again, nothing is to redo and
+    // the order is importance, then the newest: the older important dissent
+    // stays above the newer normal item.
+    w.align(R, question).await;
+    w.state(R, 1, "Hold").await;
+    let home = w.list(R).await;
+    assert_eq!(
+        order(&home),
+        [("D2", true), ("D3", false), ("C2", false)],
+        "{:#?}",
+        home.items
+    );
+    assert!(importance_kept(&home), "{:#?}", home.items);
+}
+
 #[tokio::test]
 async fn a_changed_conditional_premise_is_shown_to_every_member_until_the_conclusion_is_reviewed() {
     let w = World::new(4).await;

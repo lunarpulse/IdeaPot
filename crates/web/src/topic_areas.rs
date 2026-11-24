@@ -1,7 +1,11 @@
 //! The understanding and stance screen and the decision screen of a topic.
-//! Each puts the context-summary and the evidence the judgment relies on above
-//! the existing panel, which is mounted as it is: the panel's own structure,
-//! wording and member states are not part of this screen.
+//! The understanding screen puts the context-summary and the evidence the
+//! judgment relies on above its panel; the decision screen puts its panel
+//! (the change, the wording, the member's statement, the members, the
+//! officialization) first and the summary, never folded, with the evidence
+//! below it on the same screen (12.25). The panels are mounted as they are:
+//! their own structure, wording and member states are not part of this
+//! screen.
 
 use std::rc::Rc;
 
@@ -180,8 +184,10 @@ pub(crate) fn UnderstandingArea(topic_id: String) -> Element {
     }
 }
 
-/// `/topics/:topic_id/decision`. The official view shows the official content
-/// in place of the relied-on evidence; the decision panel is the same in both.
+/// `/topics/:topic_id/decision`: the decision panel first, then the summary
+/// and the relied-on evidence. The official view shows the official content
+/// in place of the summary and the evidence (hidden, never unmounted); the
+/// decision panel is the same in both.
 #[component]
 pub(crate) fn DecisionArea(topic_id: String) -> Element {
     let official_text = crate::i18n::use_text();
@@ -223,6 +229,10 @@ pub(crate) fn DecisionArea(topic_id: String) -> Element {
                     detail_request: state.detail_request,
                 }
             }
+            crate::agreement::TopicAgreement {
+                key: "agreement-{topic_id}",
+                private_session: state.assistant.session,
+            }
             // Exploration content is hidden in the official view, never
             // unmounted: the decision panel's premise links name claims in it.
             div { hidden: official,
@@ -235,10 +245,75 @@ pub(crate) fn DecisionArea(topic_id: String) -> Element {
                     premises,
                 }
             }
-            crate::agreement::TopicAgreement {
-                key: "agreement-{topic_id}",
-                private_session: state.assistant.session,
-            }
         }
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use crate::form::tests::fixtures;
+    use crate::member_states::tests::{agreement, decision, member};
+    use crate::test_support::{render_topic_area, FrameReads, TopicArea, TopicRender};
+    use ideapot_wire::UiLocale;
+
+    fn at(html: &str, needle: &str) -> usize {
+        html.find(needle)
+            .unwrap_or_else(|| panic!("{needle:?} missing in {html}"))
+    }
+
+    fn decision_area(official: bool) -> String {
+        let mut read = agreement(vec![member("owner", true), member("observer", false)]);
+        read.decision = Some(decision());
+        render_topic_area(
+            TopicArea::Decision,
+            fixtures::topic_data(vec![fixtures::claim(1, 2)]),
+            FrameReads {
+                agreement: Some(read),
+                ..FrameReads::default()
+            },
+            UiLocale::En,
+            TopicRender {
+                official,
+                ..TopicRender::default()
+            },
+        )
+    }
+
+    #[test]
+    fn the_decision_area_puts_its_panel_before_the_summary_and_the_evidence() {
+        let html = decision_area(false);
+        // The wording and the member's statement come first; the summary
+        // follows on the same screen, not folded, then the evidence.
+        let order = [
+            at(&html, "data-component=\"consensus-panel\""),
+            at(&html, "id=\"decision-wording\""),
+            at(&html, "id=\"record-statement-toggle\""),
+            at(&html, "data-component=\"context-summary\""),
+            at(&html, "id=\"relied-evidence\""),
+        ];
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{html}");
+        assert!(
+            html.contains("<div><section class=\"context-summary section stack\""),
+            "the summary is not folded: {html}"
+        );
+        let before = &html[..at(&html, "data-component=\"context-summary\"")];
+        assert_eq!(
+            before.matches("<details").count(),
+            before.matches("</details>").count(),
+            "the summary is inside no disclosure: {html}"
+        );
+        // The official view shows its content first and keeps the summary and
+        // the evidence mounted, hidden, below the panel.
+        let official = decision_area(true);
+        let order = [
+            at(&official, "data-component=\"official-content\""),
+            at(&official, "data-component=\"consensus-panel\""),
+            at(
+                &official,
+                "<div hidden=true><section class=\"context-summary section stack\"",
+            ),
+            at(&official, "id=\"relied-evidence\""),
+        ];
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{official}");
     }
 }

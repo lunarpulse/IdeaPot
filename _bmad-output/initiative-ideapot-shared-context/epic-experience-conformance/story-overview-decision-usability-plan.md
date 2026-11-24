@@ -3,8 +3,8 @@ title: '개요·결정 화면 사용성: 다음 행동 한 곳, 결정 영역 �
 type: 'feature'
 ticket: '25'
 created: '2026-11-23'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: in-progress
+baseline_revision: 'e2167a1c25b6c3af5bac07a852c956bce504115a'
 route: 'full'
 route_source: 'pinned'
 risk: 'high'
@@ -133,17 +133,17 @@ deferred: []
 
 **Execution:** (소유 = 그 배치의 파일만 바꾼다; 한 checkout에 cargo·compose 하나; 빌더는 배치 중 다른 배치 파일을 건드리지 않는다)
 
-- [ ] **K1 머리글** (소유: 빌더 A — `crates/web/src/context_header.rs`, `style/tailwind.css`, `crates/web/src/app_shell.rs`(토글 행 합침이 markup을 요구할 때만), `crates/web/src/work_mode.rs`(필요할 때만), `crates/web/src/controls.rs` 시험, `crates/web/src/a11y_shell_keyflow_tests.rs`, `crates/web/src/locale_ssr_tests.rs`) -- 메타 한 줄·도구 막대 하나·여백 한 단계, 패널 열림 때 토글과 같은 행(S5). 시험 G1·G1b. -- U5·DW :670.
+- [x] **K1 머리글** (소유: 빌더 A — `crates/web/src/context_header.rs`, `style/tailwind.css`, `crates/web/src/app_shell.rs`(토글 행 합침이 markup을 요구할 때만), `crates/web/src/work_mode.rs`(필요할 때만), `crates/web/src/controls.rs` 시험, `crates/web/src/a11y_shell_keyflow_tests.rs`, `crates/web/src/locale_ssr_tests.rs`) -- 메타 한 줄·도구 막대 하나·여백 한 단계, 패널 열림 때 토글과 같은 행(S5). 시험 G1·G1b. -- U5·DW :670.
   - 받아들임: Verification "배치 공통" 다섯 명령 + `cargo test -p ideapot-web --features server --lib -- context_header controls a11y_shell_keyflow workspace_nav work_mode locale_ssr` 통과(새 시험 이름이 `running` 목록에 있음); 가드 G1 실패 관찰.
-- [ ] **K1b e2e helper 이전** (소유: e2e 작업자 E — `e2e/support.ts`만) -- `topicLine`을 새 구조(메타 줄 안 버전 `span`)로, 머리글 helper 문서 주석. 문장·단언 무변경.
-- [ ] **K1-M 실제 브라우저 측정(첫 레이아웃 배치 직후, 필수)** (소유: E — 저장소 밖 `/tmp/ideapot-25-k1/diag/`만) -- PG compose에서 진단 스펙으로 1280×900(패널 닫힘·열림), 1440×900, 1200×800(패널 열림: `Ask privately` 창 안?), 390×844, 320×568, 한국어 1280×900의 머리글 상자·막대 줄 수·가로 넘침·컨트롤 크기·패널 보이는 높이를 재고 스크린샷; 그다음 narrow PG·Turso: `topic-workbench.spec`, `work-mode.spec`, `experience-gate.spec`, `live-updates.spec`, `private-panel-usability.spec`, `progress-tracer.spec`, `client-relay-correction.spec`, `artifact-prd.spec`(`topicLine`). 수치는 Implementation Notes에. 240px 초과·겹침·잘림이면 B2.
-- [ ] **K2 결정 영역·Agree·옛 문장·용어** (소유: 빌더 A — `crates/web/src/topic_areas.rs`, `agreement.rs`, `agreement_forms.rs`, `understanding_forms.rs`, `understanding.rs`(착지 포커스가 필요할 때만), `form.rs`(`OnDemand`·`FormToggle`), `i18n.rs`·`i18n/en.rs`·`i18n/ko.rs`(K2 키), `locale_ssr_tests.rs`, `member_states.rs` 시험 문장) -- S4·S6·S7·S8. 시험 G2–G5·G10.
+- [x] **K1b e2e helper 이전** (소유: e2e 작업자 E — `e2e/support.ts`만) -- `topicLine`을 새 구조(메타 줄 안 버전 `span`)로, 머리글 helper 문서 주석. 문장·단언 무변경.
+- [x] **K1-M 실제 브라우저 측정(첫 레이아웃 배치 직후, 필수)** (소유: E — 저장소 밖 `/tmp/ideapot-25-k1/diag/`만) -- PG compose에서 진단 스펙으로 1280×900(패널 닫힘·열림), 1440×900, 1200×800(패널 열림: `Ask privately` 창 안?), 390×844, 320×568, 한국어 1280×900의 머리글 상자·막대 줄 수·가로 넘침·컨트롤 크기·패널 보이는 높이를 재고 스크린샷; 그다음 narrow PG·Turso: `topic-workbench.spec`, `work-mode.spec`, `experience-gate.spec`, `live-updates.spec`, `private-panel-usability.spec`, `progress-tracer.spec`, `client-relay-correction.spec`, `artifact-prd.spec`(`topicLine`). 수치는 Implementation Notes에. 240px 초과·겹침·잘림이면 B2.
+- [x] **K2 결정 영역·Agree·옛 문장·용어** (소유: 빌더 A — `crates/web/src/topic_areas.rs`, `agreement.rs`, `agreement_forms.rs`, `understanding_forms.rs`, `understanding.rs`(착지 포커스가 필요할 때만), `form.rs`(`OnDemand`·`FormToggle`), `i18n.rs`·`i18n/en.rs`·`i18n/ko.rs`(K2 키), `locale_ssr_tests.rs`, `member_states.rs` 시험 문장) -- S4·S6·S7·S8. 시험 G2–G5·G10.
   - 받아들임: 공통 명령 + `cargo test -p ideapot-web --features server --lib -- agreement agreement_forms understanding understanding_forms form member_states wording_refinement topic_areas i18n locale_ssr` 통과; 가드 G2–G5·G10 실패 관찰.
-- [ ] **K2b e2e 이전(K2 몫)** (소유: E — `e2e/support.ts`, `e2e/stale.spec.ts`, `invariant-impact.spec.ts`, `kf2-demo.spec.ts`, `withdrawal.spec.ts`(배너 머리), `alignment-stance.spec.ts`, `epic-facilitation-depth.spec.ts`, `individualized-questions.spec.ts`(`Alignment held`), `alignment-consensus.spec.ts`, `consensus.spec.ts`(`Cannot be confirmed`), 결정 패널 순서를 단언하는 스펙(`rg -n "next-steps-heading|consensus-panel__tally|decision-wording"`로 찾음)) -- 같은 강도로 새 문장·순서.
-- [ ] **K2-M 실제 브라우저 측정** (소유: E — 저장소 밖) -- 1280×900·390×844에서 결정 영역(변경 전·후)의 배너·문구 머리·`Record your statement`·요약 머리 y, `Re-check now`·Agree 링크가 연 폼의 포커스; narrow PG·Turso: K2b 스펙 전부 + `wording-refinement.spec`, `premise-links.spec`, `officialization.spec`, `reconsideration.spec`, `consensus.spec`, `alignment-consensus.spec`, `work-mode.spec`, `experience-gate.spec`. B3·B5·B8이면 멈춤.
-- [ ] **K3 개요 한 목록·순서·요약** (소유: 빌더 A — `crates/web/src/overview.rs`, `attention.rs`, `context_summary.rs`, `topic_screen_tests.rs`, `i18n*`(K3 키), `locale_ssr_tests.rs`, `crates/application/src/services/attention/{mod.rs,items.rs}`, `crates/application/src/services/workbench.rs`, `crates/application/tests/workbench.rs`, 그 attention 시험 파일(빌더가 `rg -l "statement_not_current\|dissent_items" crates/application`로 찾음)) -- S2·S3·D3b. 시험 G6–G9.
+- [x] **K2b e2e 이전(K2 몫)** (소유: E — `e2e/support.ts`, `e2e/stale.spec.ts`, `invariant-impact.spec.ts`, `kf2-demo.spec.ts`, `withdrawal.spec.ts`(배너 머리), `alignment-stance.spec.ts`, `epic-facilitation-depth.spec.ts`, `individualized-questions.spec.ts`(`Alignment held`), `alignment-consensus.spec.ts`, `consensus.spec.ts`(`Cannot be confirmed`), 결정 패널 순서를 단언하는 스펙(`rg -n "next-steps-heading|consensus-panel__tally|decision-wording"`로 찾음)) -- 같은 강도로 새 문장·순서.
+- [x] **K2-M 실제 브라우저 측정** (소유: E — 저장소 밖) -- 1280×900·390×844에서 결정 영역(변경 전·후)의 배너·문구 머리·`Record your statement`·요약 머리 y, `Re-check now`·Agree 링크가 연 폼의 포커스; narrow PG·Turso: K2b 스펙 전부 + `wording-refinement.spec`, `premise-links.spec`, `officialization.spec`, `reconsideration.spec`, `consensus.spec`, `alignment-consensus.spec`, `work-mode.spec`, `experience-gate.spec`. B3·B5·B8이면 멈춤.
+- [x] **K3 개요 한 목록·순서·요약** (소유: 빌더 A — `crates/web/src/overview.rs`, `attention.rs`, `context_summary.rs`, `topic_screen_tests.rs`, `i18n*`(K3 키), `locale_ssr_tests.rs`, `crates/application/src/services/attention/{mod.rs,items.rs}`, `crates/application/src/services/workbench.rs`, `crates/application/tests/workbench.rs`, 그 attention 시험 파일(빌더가 `rg -l "statement_not_current\|dissent_items" crates/application`로 찾음)) -- S2·S3·D3b. 시험 G6–G9.
   - 받아들임: 공통 명령 + `cargo test -p ideapot-web --features server --lib -- overview attention context_summary topic_screen i18n locale_ssr` 통과; `env -u RUST_LOG cargo test -p ideapot-application -- attention workbench`와 `env -u RUST_LOG cargo clippy -p ideapot-application --all-targets -- -D warnings` 통과; 그다음 `cargo test -p ideapot-web --features server --lib` 전체 통과(수치를 Notes에); 가드 G6–G9 실패 관찰.
-- [ ] **K4 e2e·보고서·문서** (소유: E — `e2e/overview-decision-usability.spec.ts`(새), `e2e/support.ts`, `e2e/experience-report.mjs`, `e2e/playwright.config.ts`, `attention-list.spec.ts`·`attention-surfaces.spec.ts`·`epic-facilitation-depth.spec.ts`·`impact-review.spec.ts`·`topic-screen.spec.ts`(`nextStep(` 21곳), `private-panel-usability.spec.ts`(1200×800 조건부); 문서 작성자 D — `README.md`, `CONVENTIONS.md`, `docs/demo-presentation.md`, `deferred-work.md`, `internal-use-1/session-guide.md`) -- Design Notes "새 스펙"·"측정"·"e2e 이전"·"문서". **새 스펙을 `testMatch` 맨 앞과 README 스펙 목록·수치에 등록한다.**
+- [x] **K4 e2e·보고서·문서** (소유: E — `e2e/overview-decision-usability.spec.ts`(새), `e2e/support.ts`, `e2e/experience-report.mjs`, `e2e/playwright.config.ts`, `attention-list.spec.ts`·`attention-surfaces.spec.ts`·`epic-facilitation-depth.spec.ts`·`impact-review.spec.ts`·`topic-screen.spec.ts`(`nextStep(` 21곳), `private-panel-usability.spec.ts`(1200×800 조건부); 문서 작성자 D — `README.md`, `CONVENTIONS.md`, `docs/demo-presentation.md`, `deferred-work.md`, `internal-use-1/session-guide.md`) -- Design Notes "새 스펙"·"측정"·"e2e 이전"·"문서". **새 스펙을 `testMatch` 맨 앞과 README 스펙 목록·수치에 등록한다.**
   - 받아들임: `npm --prefix e2e run check:helpers`·`check:helpers:self-test`·`report:self-test` 통과(`0 violations in 85 spec files`); `rg -c '"overview-decision-usability.spec.ts"' e2e/playwright.config.ts` = 1, `rg -c 'overview-decision-usability.spec.ts' README.md` ≥ 1; dummy env `--list`가 `Total: 265 tests in 85 files`(기준 260/84는 README :1307 값 — `--list`로 다시 셈)이고 새 스펙 다섯 이름이 목록에 있으며 그 밖 목록 diff는 이전한 시험 이름 변화뿐; 바꾼 스펙 `tsc` 오류 0; 새 스펙과 이전한 스펙 narrow **PG와 Turso 둘 다**(이름으로, 하나씩); 그다음에만 전체 게이트.
 - [ ] 각 배치 — Implementation Notes(한국어)에 바꾼 파일, HEAD `0561860` 이름과 다른 점, 계획 밖 결정, 가드 제거 결과(sha256 복원), 명령·종료 코드·시간·로그 경로(A8)를 적는다.
 
@@ -158,6 +158,563 @@ deferred: []
 - Given 전체 게이트(fmt, clippy host·wasm·PG·Turso, `cargo test --workspace`, PG 무시 시험, conformance, `cargo xtask verify`, `cargo xtask experience-check`·`--self-test`, 라이선스), when 실행하면, then 모두 통과하고 경고 0; Given PG·Turso compose e2e 전체, then 스택마다 `265 passed`.
 
 ## Implementation Notes
+
+### K1 머리글 (빌더 A, 2026-11-23)
+
+**A8 preflight.** `RUST_LOG=debug`(cargo는 모두 `env -u RUST_LOG`), `RUST_BACKTRACE=1`, `RUSTFLAGS` 빈 값, `CARGO_TARGET_DIR=/mnt/build/cargo-magicpot` 상속, `IDEAPOT_*` 없음, `/mnt/build` 여유 174G(82% 사용), 다른 cargo 프로세스 없음, `target/` 없음. HEAD = `baseline_revision` `e2167a1c25`(그대로). 로그 `/tmp/ideapot-125-k1/logs/`, 가드 백업 `/tmp/ideapot-125-k1/backup/`(`fixed.sha256`).
+
+**바꾼 파일.**
+
+- `crates/web/src/context_header.rs` — `ContextHeader` markup: `p.type-meta.context-header__meta` > `span`(영역 이름) + `span.context-header__versions`(`HeaderVersions` 문장 바이트 그대로, 사실이 있을 때만) → `h1` → `p#context-purpose`(그대로, 줄임 없음) → 목적 변경 줄(있을 때, 그대로) → `div.context-header__bar`(사실이 있을 때 `div.freshness[data-component=freshness]`(`#topic-freshness` + `#topic-read-again`) → `ContextViews`(개요·근거·결정만) → `PanelToggle`(`#private-facilitator-toggle`, 예전 `div.action-row` 감싸개 없음), 그리고 늘 마지막에 `WorkModeControl`). 옛 버전 `p`·`div.action-row` 없음. 모듈 문서 갱신. 시험: 기존 `the_header_shows_the_work_mode_on_every_area`를 "막대의 마지막 자식, 막대는 머리글의 마지막 자식"(`…</div></div></header>`)으로 갱신, 새 G1 `the_header_holds_its_controls_in_one_bar`.
+- `style/tailwind.css` — `.context-header` margin `space-4 space-5 0` → `space-3 space-5 0`, padding `space-4` → `space-3`; 새 `.context-header__meta`(flex·wrap·gap `space-2`), `.context-header__versions::before`(`content: "·" / ""` — 장식, 접근 가능한 이름·textContent에 없음, `state-mark` 선례), `.context-header__bar`(flex·wrap·`align-items: center`·gap `space-1 space-2`·margin-top `space-1`); `.context-views` padding `space-2` → `0 space-1`; `.freshness` gap `space-3` → `space-2`; 새 미디어 블록 `@media (min-width: 720px) and (max-width: 1391.98px)`: `.app-frame--assistant-open > .app-content`를 2열 grid(`auto minmax(0, 1fr)` × `auto minmax(0, 1fr)`), `.app-content > .nav-toggle` 1행 1열 `align-self: start`, `.app-content > .context-header` 1행 2열 `margin-inline-start: 0`, `.app-content > .app-main` 2행 `1 / -1`. 새 토큰·새 수치 없음(미디어 질의 수치는 기존 1392 접힘 질의와 같은 방식, 시험이 토큰과 대조).
+- `crates/web/src/controls.rs`(시험만) — 새 G1b `the_header_bar_wraps_and_spends_one_step_less`(막대 flex·wrap·gap 토큰, 머리글 `space-3`·`space-4` 없음, 보기·최신 여부 값, 간격 선언에 쓴 수치 0 — 보조 `written_spacing`과 그 반대 사례, 높이 상한·`nowrap`·`overflow` 없음; 반대 사례: 독립 작업 모드 gap `space-3` 그대로), 새 `the_folded_toggle_shares_the_headers_first_row`(질의 수치 = 토큰 720·1392, grid 배치, 토글 위 padding = 머리글 위 margin; 반대 사례: 평소 `.app-content`는 flex column, 좁은 폭 토글 규칙에 grid 없음).
+- `crates/web/src/a11y_shell_keyflow_tests.rs` — 새 `a11y_shell_keyflow_the_toggle_the_header_and_its_bar_keep_their_order`(라우팅된 셸에서 `#nav-toggle` → 머리글 → `h1` → 막대 → `#work-mode-switch` → `</header>` → `#main-content` DOM 순서 = Tab 순서; 반대 사례: 사안 없는 홈은 머리글·막대 없음, 작업 모드는 토글 뒤·`main` 앞).
+- `crates/web/src/locale_ssr_tests.rs` — `the_received_shares_and_the_header_button_render_korean`에 한국어 메타 줄(`근거와 주장` + `목적 v1 · 사안 v1` span)과 막대 안 `다시 읽기`, 영어 양성 대조(`Purpose v1 · Topic v1` span) 추가.
+- `crates/web/src/app_shell.rs`·`crates/web/src/work_mode.rs` — 문서 주석만("머리글의 마지막 자식" → "머리글 도구 막대의 마지막 자식"). markup 변경 없음(토글 행은 CSS만으로 됨).
+
+**계획과 다른 점·계획 밖 결정.**
+
+1. **막대 간격.** Design Notes의 `gap: space-2` 대신 `gap: space-1 space-2`(행 사이 `space-1`, 열 사이 `space-2`), 막대 위 `margin-top: space-1`, 콘텐츠 보기 묶음 padding `0 space-1`(묶음 높이 = 버튼 높이). 이유: 높이는 글꼴과 무관하게 줄 높이 토큰으로 정해진다 — 머리글 = 테두리 2 + padding 24 + 메타 18.85 + 제목 31.2 + 목적 24.8(한 줄) + 막대 위 간격 + 막대. 1280×900 패널 닫힘은 내용 폭 966px에 네 묶음(추정 약 970–1090px)이 들어가지 않아 두 줄이 된다. `gap: space-2`·margin `space-2`·보기 padding `space-1`이면 두 줄 머리글이 212.85px(목표 200 초과), 지금 값이면 196.85px. 행 사이 4px는 DESIGN Layout의 "인접 레이블·기호" 작은 값이며 히트 영역은 겹치지 않는다. 사용자 결정 S5(frozen)의 "padding·margin 한 단계 작게"는 머리글 상자에 그대로다.
+2. **막대는 사안 머리글에 늘 있다.** 사실(facts)이 아직 없거나 다른 사안의 것이면 막대에는 작업 모드만 있다. 이유: 사실이 도착할 때 `WorkModeControl`이 다른 부모로 옮겨 다시 마운트되지 않게(확인 질문 상태·포커스 보존). G1의 "반대 사례: 사안 아닌 화면은 막대 없음"은 머리글 없는 화면(홈 — 독립 작업 모드)으로 시험한다.
+3. **토글 행.** 패널이 열려 내비가 접히는 노트북 폭(720–1391.98px)에서만 토글이 머리글 왼쪽 같은 행에 선다(둘 다 위 `space-3`, 토글 오른쪽 padding `space-5`가 간격). 720px 미만은 토글이 지금처럼 머리글 위 자기 행에 있다(390·320 폭에서 머리글 폭을 줄이지 않으려고). DOM·Tab 순서·`NavControl` 동작 그대로.
+4. **메타 줄 구분점** "·"은 CSS `::before`(대체 텍스트 빈 값)다 — 카탈로그 문장 추가 없음(B6 아님). 메타 `p`의 textContent는 영역 이름 + `Purpose v{p} · Topic v{t}`(구분점 없음), 두 `span`은 flex 항목이라 화면 낭독기에는 따로 읽힌다.
+5. 새 시험 둘(`the_folded_toggle_shares_the_headers_first_row`, a11y 순서 시험)과 한국어 단언은 계획의 G1·G1b 밖 추가다. 새 카탈로그 키 없음(다음 빈 index 2115 그대로). 이벤트·ledger·권한·application·wire 변경 없음, AD-8: 새 DOM에 기록 id 없음.
+
+**명령·종료 코드·시간(모두 `env -u RUST_LOG CARGO_TARGET_DIR=/mnt/build/cargo-magicpot`, 한 번에 cargo 하나, 최종 바이트 기준).**
+
+| 명령 | 결과 | 시간 | 로그 |
+|---|---|---|---|
+| `cargo fmt --check` | 첫 실행 exit 1(새 시험 줄바꿈) → `cargo fmt` exit 0 → 다시 exit 0 | 2–3s | `fmt-check-1.log`, `fmt-1.log`, `fmt-check-3.log` |
+| `cargo test -p ideapot-web --features server --lib -- context_header controls a11y_shell_keyflow workspace_nav work_mode locale_ssr` | exit 0, `145 passed; 0 failed; 1144 filtered out`; `running` 목록에 G1·G1b·토글 행·a11y 순서 시험 있음 | 123s | `test-k1-2.log`(첫 통과 `test-k1-1.log`) |
+| `cargo clippy -p ideapot-web --features server --all-targets -- -D warnings` | exit 0, 경고 0 | 47s | `clippy-server-2.log` |
+| `cargo clippy -p ideapot-web --features web --target wasm32-unknown-unknown -- -D warnings` | exit 0, 경고 0 | 17s | `clippy-wasm-2.log` |
+| `cargo xtask experience-check` | exit 0, `0 violations in 2385 scoped items` | 8s | `xp-2.log` |
+| `cargo xtask experience-check --self-test` | exit 0, `19 rules each found at their planted line, negative fixtures clean` | 0s | `xp-self-2.log` |
+| `cargo test -p ideapot-web --features server --lib`(전체, 참고) | exit 0, `1289 passed; 0 failed` — 내 파일 밖에서 깨진 시험 없음 | 1s(빌드 재사용) | `test-web-lib-full.log` |
+
+**가드(백업 `/tmp/ideapot-125-k1/backup/`, 복원 뒤 `sha256sum -c fixed.sha256` → `context_header.rs: OK`, `tailwind.css: OK`; 최종 sha256 `context_header.rs` `e317b8d9…478f`, `tailwind.css` `869aa467…55dc`).**
+
+- **G1** 막대 `div`를 없애고 `PanelToggle`을 예전 `div.action-row`로 → exit 101, 4 실패: `context_header::tests::the_header_holds_its_controls_in_one_bar`(:476), `the_header_shows_the_work_mode_on_every_area`(:439), `a11y_shell_keyflow_the_toggle_the_header_and_its_bar_keep_their_order`(:744), `locale_ssr_tests::the_received_shares_and_the_header_button_render_korean`(:2168). `guard-G1.log`. (`context_header.rs` 최종 바이트는 이 가드 때와 같은 sha256.)
+- **G1b** `.context-header__bar`의 `flex-wrap: wrap` 제거 → exit 101, `controls::tests::the_header_bar_wraps_and_spends_one_step_less` 실패(:1518, 최종 CSS 기준 `guard-G1b-2.log`; 간격 조정 전 바이트에서도 같은 결과 `guard-G1b.log`).
+- **토글 행(추가)** 접힘 블록의 `.app-content` `display: grid` 제거 → exit 101, `controls::tests::the_folded_toggle_shares_the_headers_first_row` 실패(:1580, `guard-G1c-2.log`; 이전 바이트 `guard-G1c.log`).
+
+**K1b(E)에게 — 바뀐 구조·선택자.**
+
+- 버전 줄: 옛 `header > p`(텍스트 `^Purpose v\d+ · Topic v\d+$`)가 없어졌다. 새 자리 `[data-component="context-header"] > p.context-header__meta > span.context-header__versions`, 텍스트는 바이트 그대로 `Purpose v{p} · Topic v{t}`(영역 이름은 같은 `p`의 첫 `span`, 그 사이 "·"은 CSS라 textContent에 없음). `topicLine`(`support.ts:3908`)을 이 `span`으로 옮기면 된다(문장·정규식 그대로).
+- 막대: `[data-component="context-header"] > div.context-header__bar`, 자식 순서 `div.freshness[data-component="freshness"]`(`#topic-freshness`, `#topic-read-again`) → `div.context-views[data-component="context-views"]`(개요·근거·결정만) → `button#private-facilitator-toggle`(더 이상 `div.action-row` 안이 아님) → `div#work-mode`. 사실이 없으면 막대에 `#work-mode`만.
+- `expectWorkModePlace`(`support.ts:5715-`): 단언(`header: true`, `last: true` = 부모의 마지막 자식)은 그대로 통과해야 한다 — 부모가 이제 막대다. 문서 주석 "the header's last child"만 낡았다.
+- `#nav-toggle`·`readAgainButton`·`privatePanelToggle`·`freshness`·`contextHeader` 이름 기반 선택자는 그대로.
+
+**K1-M(E)에게 — 기대 수치(계산값, 실측 아님).** 줄 높이 토큰으로 정해지는 부분: 머리글 = 2 + 24 + 18.85(메타) + 31.2 × 제목 줄 + 24.8 × 목적 줄 + 4 + 막대; 막대 = 44 × n + 4 × (n − 1)(보기 묶음이 좁은 폭에서 안에서 접히면 그 항목은 44 + 8 + 44 = 96). 제목·목적 한 줄이면 막대 1줄 148.85, 2줄 196.85, 3줄 244.85. 몇 줄이 되는지는 글꼴 폭에 달려 실측이 정한다.
+
+| 창 | 상태 | 머리글 상자(기대) | 막대 줄 | 기대 높이 |
+|---|---|---|---|---|
+| 1280×900 | 패널 닫힘(내비 240 보임) | x 264, y 12, 폭 992(내용 966) | 2(1이면 149) | ≈197 (목표 ≤200, B2 >240) |
+| 1280×900 | 패널 열림(내비 접힘) | `.nav-toggle`이 1열(왼쪽 24 + 버튼 + 오른쪽 24), 버튼 y 12–56; 머리글 x ≈ 190–200, y 12(토글 버튼 위끝과 같음), 폭 ≈ 1056–1066 | 1–2 | ≈149–197; `#main-content` 위끝 ≈ 머리글 아래끝(12 + 높이), 토글 행 없음(예전 y 74 → 12) |
+| 1440×900 | 닫힘·열림(≥1392, 내비 그대로, 토글 숨김) | x 264, 폭 1152(내용 1126) | 1 | ≈149 |
+| 1200×800 | 닫힘 | 폭 912(내용 886) | 2 | ≈197 |
+| 1200×800 | 열림(내비 접힘, 토글 옆) | 폭 ≈ 976–986 | 2 | ≈197 — `Ask privately`가 창 안인지(DW :671 1200×800 복귀 판단) |
+| 390×844 | 좁은 폭(토글은 자기 행 56px, 머리글 y 68) | 폭 342(내용 316) | 4(최신 여부 / 보기 묶음 96 / `Private questions` / 작업 모드) | ≈345 + 제목·목적 줄바꿈 |
+| 320×568 | 좁은 폭 | 폭 272(내용 246) | 4, 작업 모드도 안에서 접힘(상태 37 + gap 12 + 전환 44) | ≈390 + 줄바꿈 — 화면에 남는 높이가 약 100px로 작다(예전보다는 낮음). 겹침·잘림·가로 넘침은 없어야 하지만 B2 판단은 실측으로 |
+| 한국어 1280×900 | 닫힘 | 위와 같음 | 1–2 | ≈149–197 |
+
+확인할 것: 모든 막대 컨트롤 44×44 이상·보임, 가로 넘침 0(`scrollWidth ≤ clientWidth`), 패널 열림 때 `#nav-toggle` 상자와 머리글 상자가 겹치지 않고 세로로 같은 행(토글 위끝 = 머리글 위끝), 포커스 링이 머리글·토글에서 잘리지 않음(`.app-content`는 `overflow: hidden` 그대로), 12.24 `Ask privately` 1280×900 보임이 회귀하지 않음(머리글이 줄어 패널 보이는 높이가 늘어야 함).
+
+**끝 상태.** `ls target` → exit 2(없음). 커밋 안 함. `git diff --name-only e2167a1c25` = 위 7파일 + 이 계획(+ 이 엔트리와 무관한 사용자 변경 `docs/devcontainer-host-browser.md`, 건드리지 않음); 새 `#[allow`·`serde_json::Value` 줄 0, golden `.hex` 변경 0.
+
+### K1b e2e helper 이전 (e2e 작업자 E, 2026-11-23)
+
+**바꾼 파일: `e2e/support.ts`만.** 스펙 파일 변경 없음.
+
+- `topicLine`(:3907-3908): `contextHeader(page).locator(":scope > p")` → `":scope > p.context-header__meta > span.context-header__versions"`, 같은 `filter({ hasText: /^Purpose v\d+ · Topic v\d+$/ })`(문장·정규식 그대로, 머리글의 직계 자식 줄 → 직계 메타 줄 안의 버전 `span`으로 같은 강도). 구분점 "·"은 CSS `::before`라 `textContent`·`innerText`에 없어, `innerText()`로 읽은 줄을 뒤에 `toHaveText`로 다시 견주는 스펙들은 그대로다. 문서 주석 갱신.
+- `expectWorkModePlace`(:5716-5725): 문서 주석 "the header's last child" → "the last child of the header's tool bar (the bar being the header's last child)". 단언 강도 유지를 위해 `last`를 "부모의 마지막 자식"에서 "부모의 마지막 자식이고 그 부모가 `[data-component="context-header"] > .context-header__bar:last-child`"로 바꿨다 — 예전 단언(머리글의 마지막 = 머리글 끝)이 막대 도입 뒤 "아무 부모의 마지막"으로 약해지지 않게.
+- 옛 머리글 구조에 기대던 다른 선택자 찾기: `rg -n "context-header|action-row|:scope > p|lastElementChild|header > " e2e`. 나머지는 이름·id 기반(`contextHeader`·`readAgainButton`·`privatePanelToggle`·`freshness`(`#topic-freshness`)·`workMode`)이거나 머리글과 무관(`askLayout`의 `.action-row`는 패널 질문 폼). `app-shell.spec` :125 `header.getByText("Impact", { exact: true })`(메타 줄 첫 `span`)와 `epic-officialization.spec` :203·:318 `contextHeader(...).toContainText("Topic v…")`는 새 구조에서도 같은 뜻이라 그대로 두고 narrow로 확인했다.
+
+**정적 확인(모두 `e2e/`에서).** `npm run check:helpers` exit 0 `0 violations in 84 spec files`; `check:helpers:self-test` exit 0 `self-test ok: R1-R8 …`; `report:self-test` exit 0 `self-test ok`; `tsc --noEmit --target ES2024 --lib ES2024,DOM,DOM.Iterable --module nodenext --strict --skipLibCheck --typeRoots /tmp/tsenv/node_modules/@types --types node support.ts` exit 0; dummy env `npx playwright test --list --reporter=list`(`IDEAPOT_CONTEXT_INPUT_BUDGET=1500` 등) exit 0 `Total: 260 tests in 84 files`(변화 없음; 기본 reporter는 root 소유 `test-results/experience-report.json` 쓰기 EACCES라 `--reporter=list`로 돌림). 로그 `/tmp/ideapot-125-k1m/logs/`.
+
+**narrow e2e(`/tmp/ideapot-e2e-narrow.sh <pg|turso> "<spec>"`, 스펙 하나씩, 로그 `/tmp/ideapot-125-k1m/logs/<backend>-<spec>.log`, 요약 `narrow-summary.txt`).** 재실행·flaky 없음.
+
+- PG(`topicLine` 사용 13 + 머리글 구조 사용 `app-shell`·`epic-officialization` + 지정 5 + 계획 K1-M 목록): `work-mode` 5 passed, `topic-screen` 5, `correctness-fixes` 2, `app-shell` 4, `artifact-prd` 3, `experience-gate` 6, `live-updates` 1, `private-panel-usability` 5, `assistance-panel` 4, `topic-workbench` 1, `progress-tracer` 4, `client-relay-correction` 3, `artifact-templates` 4, `artifact-update` 4, `client-relay-interpretation` 3, `client-relay-record` 3, `client-relay` 4, `epic-artifacts-handoff` 3, `epic-client-relay` 2, `execution-freeze` 3, `epic-officialization` 2 — 모두 `exit=0`.
+- Turso(바꾼 helper를 쓰는 스펙 + 계획 K1-M 목록 여덟 전부): `work-mode` 5 passed, `correctness-fixes` 2, `topic-screen` 5, `artifact-prd` 3, `client-relay-correction` 3, `topic-workbench` 1, `experience-gate` 6, `live-updates` 1, `private-panel-usability` 5, `progress-tracer` 4 — 모두 `exit=0`.
+
+**끝 상태.** compose `e2e`·`turso-e2e` 프로젝트는 실행마다 `down -v`(남은 컨테이너 `ideapot-32-pg186`뿐), `ls target` exit 2(없음), 제품 코드 변경 없음, 커밋 없음.
+
+### K1-M 실제 브라우저 측정 (e2e 작업자 E, 2026-11-23)
+
+**방법.** 저장소 밖 진단 스펙 `/tmp/ideapot-125-k1m/diag/k1m.spec.ts`(+ `k1m.config.ts`, compose override `/tmp/ideapot-125-k1m/diag-override.yml`, 실행 `/tmp/ideapot-125-k1m/run-diag.sh`)를 PG e2e compose 스택(`/tmp/ideapot-e2e-narrow.sh pg`와 같은 이미지, 작업 트리 = K1 + K1b)의 playwright 컨테이너에서 실제 Chromium으로 돌렸다. 저장소에 스펙을 더하지 않았다. 리사이즈·토글 뒤에는 고정 대기 없이 두 프레임 연속 같은 수치가 나올 때까지 읽었다. 측정마다 머리글 상자, 막대 항목의 서로 다른 위끝 수(= 막대 줄), 각 항목 안 줄바꿈, 머리글·토글의 모든 컨트롤 상자, `scrollWidth − clientWidth`(문서·body·`.app-content`·머리글·막대·`main.screen`), 패널 열림 때 `#nav-toggle`과 머리글의 겹친 넓이·위끝 차, 컨트롤마다 키보드 방식 포커스(Shift 뒤 `focus`) 후 링(외곽선 3px + offset 4px = 7px)이 `overflow`가 있는 모든 조상·창 안에 있는지와 중심 hit, `main.screen` 상자·`clientHeight`·창 안 보이는 높이, 패널 상자와 `#ask-ai-submit`(창 안·패널 상자 안)을 한 프레임에서 읽었다. 원자료 `/tmp/ideapot-125-k1m/diag/all-results.jsonl`, 로그 `/tmp/ideapot-125-k1m/logs/diag-1.log`, 스크린샷 `/tmp/ideapot-125-k1m/diag/shots/`(1280×900 닫힘·열림, 1200×800 열림, 390×844, 320×568, 한국어 1280×900 닫힘·열림, 한국어 390×844, 시드 사안 1280×900·1200×800 열림). 진단 실행은 exit 1이었는데, 원인은 마지막 정리 단계(한국어 화면에서 영어 이름으로 내비를 찾은 `View in English` 클릭)뿐이고 모든 측정은 그 전에 끝나 기록됐다.
+
+**대상.** (가) 시연 사안 `Pilot onboarding scope`(jimin, 개요) — 목적이 길어 1280 폭에서 두 줄. (나) 시드 사안(tracer_consultant, 새 구성원, 근거 영역; 제목 `Private panel usability paths {uuid}`, 목적 한 줄) — 12.24 `private-panel-usability.spec`과 같은 조건.
+
+| 창 | 상태 | 머리글 (x, y, w × h) | 막대 줄 | 컨트롤(전부 44 이상?) | 가로 넘침 | 토글 대 머리글 | 포커스 링 잘림 | `main.screen` 보이는 높이 | `Ask privately` |
+|---|---|---|---|---|---|---|---|---|---|
+| 1280×900 영어 (가) | 닫힘 | 264, 12, 992 × **224.81** (목적 2줄) | 2 (작업 모드가 둘째 줄) | 102–165 × 45.59, 예 | 0 | 토글 숨김 | 없음 | 663 (y 236.8) | — |
+| 1280×900 영어 (가) | 열림 | 180, 12, 1076 × 150.42 (목적 1줄) | 1 | 예(`#nav-toggle` 132 × 45.59 포함) | 0 | 토글 24, 12 — 위끝 차 0, 겹침 0, 같은 행 | 없음 | 738 (y 162.4) | 576.6–622.2, 창 안·패널(186.4–876.0) 안 |
+| 1440×900 영어 (가) | 닫힘 / 열림 | 264, 12, 1152 × 150.42 | 1 | 예 | 0 | 토글 숨김 | 없음 | 738 | 열림: 창 안·패널 안 |
+| 1200×800 영어 (가) | 닫힘 | 264, 12, 912 × 224.81 | 2 | 예 | 0 | 토글 숨김 | 없음 | 563 | — |
+| 1200×800 영어 (가) | 열림 | 180, 12, 996 × 224.81 | 2 | 예 | 0 | 위끝 차 0, 겹침 0 | 없음 | 563 | **651.0–696.6, 창 안·패널(260.8–776.0) 안** |
+| 390×844 영어 (가) | 닫힘 | 24, 70, 342 × 422.44 (목적 4줄) | 4 (작업 모드 안에서 접힘 94.4) | 예 | 0 | 토글 자기 행 0–57.6, 겹침 0 | 없음 | 352 (y 492) | — |
+| 390×844 영어 (가) | 열림 | 위와 같음 | 4 | 예 | 0 | 위와 같음 | 없음 | 352 | 패널이 쌓임(y 639), 버튼 y 1029 — 화면 스크롤로 닿음(12.24 쌓임 동작) |
+| 320×568 영어 (가) | 닫힘 | 24, 70, 272 × **500.83** (목적 5줄) | 4 (보기 묶음 안 접힘 99.2, 작업 모드 94.4) | 예 | 0 | 토글 자기 행 | 없음 | **0** (screen 상자 y 570.4 > 568, `clientHeight` 48 = padding뿐) | — |
+| 320×568 영어 (가) | 열림 | 24, 20, 272 × 500.83 (`.app-content`가 50px 스크롤됨) | 4 | 예 | 0 | `#nav-toggle` y −38 | **`#nav-toggle` 45px 잘림(`.app-content`·창), 중심 hit 없음** | 47.6 (padding뿐) | 쌓임, 버튼 y 982 |
+| 1280×900 한국어 (가) | 닫힘 | 264, 12, 992 × 175.22 (목적 2줄) | 1 | 94–136 × 45.59, 예 | 0 | 토글 숨김 | 없음 | 713 | — |
+| 1280×900 한국어 (가) | 열림 | 142, 12, 1114 × 150.42 | 1 | 예 | 0 | 토글 24, 12(94 × 45.59), 위끝 차 0, 겹침 0 | 없음 | 738 | `비공개로 질문하기` 576.6–622.2, 창 안·패널 안 |
+| 390×844 한국어 (가) | 닫힘 | 24, 70, 342 × 373.59 | 4 | 예 | 0 | 토글 자기 행 | 없음 | 401 | — |
+| 320×568 한국어 (가) | 닫힘 | 24, 70, 272 × 447.23 | 4 | 예 | 0 | 토글 자기 행 | 없음 | 51 | — |
+| 1280×900 영어 (나) 근거·개요 | 닫힘 | 264, 12, 992 × 200.02 | 2 | 예 | 0 | 토글 숨김 | 없음 | 688 | — |
+| 1280×900 영어 (나) 근거 | 열림 | 180, 12, 1076 × 150.42 | 1 | 예 | 0 | 위끝 차 0, 겹침 0 | 없음 | 738 | 576.6–622.2, 창 안·패널 안 |
+| 1200×800 영어 (나) 근거 | 열림 | 180, 12, 996 × 200.02 | 2 | 예 | 0 | 위끝 차 0, 겹침 0 | 없음 | 588 | **626.2–671.8, 창 안·패널(236.0–776.0) 안** |
+| 1200×900 영어 (나) 근거 | 열림 | 180, 12, 996 × 200.02 | 2 | 예 | 0 | 위끝 차 0, 겹침 0 | 없음 | 688 | 창 안·패널 안 |
+| 1440×900 영어 (나) 근거·개요 | 닫힘 / 열림 | 264, 12, 1152 × 150.42 | 1 | 예 | 0 | 토글 숨김 | 없음 | 738 | 열림: 창 안·패널 안 |
+| 1280×900 한국어 (나) 근거 | 열림 | 142, 12, 1114 × 150.42 | 1 | 예 | 0 | 위끝 차 0, 겹침 0 | 없음 | 738 | 창 안·패널 안 |
+
+**계산값과의 대조.** 막대 컨트롤의 실제 높이는 45.59px(계산 44)라 한 줄 머리글 150.42(계산 148.85, +1.57), 두 줄 200.02(계산 196.85, +3.17)다. 1280×900 패널 닫힘에서 막대는 계산대로 두 줄(최신 여부·보기 묶음·`Private questions` / 작업 모드). 목적 한 줄인 시드 사안은 200.02px — 목표 200에서 0.02 넘음; 시연 사안은 목적이 두 줄이라 +24.8 = **224.81px**(목표 200 초과, 보고만; 240 이하라 B2 아님 — 오케스트레이터가 받아들임). 패널 열림 때 토글과 머리글이 둘 다 y 12(예전 토글 행 y 74 → 12), `main.screen` 위끝 162.4, 패널 보이는 높이 689.6(12.24 측정 때 1440에서 510) — 12.24 `Ask privately` 1280×900 보임은 회귀하지 않았고 여유가 늘었다. 모든 창에서 가로 넘침 0, 모든 막대·토글 컨트롤 45.59px 높이(44 이상), 포커스가 `:focus-visible`이고 링(실선 3px, offset 4px)이 잘리지 않음 — 아래 320×568 열림 한 경우만 예외.
+
+**1200×800 판단(DW :671).** 패널 열림 1200×800에서 `Ask privately`가 두 사안 모두 창 안이고 패널 상자 안이다(시연 사안 버튼 아래끝 696.6, 시드 사안 671.8; 패널 아래끝 776, 창 800). 따라서 12.24 `private-panel-usability.spec`의 1200폭 시험을 1200×800으로 되돌릴 수 있다 — K4에서 단언을 되돌린다(이 배치에서는 스펙을 바꾸지 않음).
+
+**B2(320×568) — 보고, 오케스트레이터 결정.** 320×568 패널 닫힘에서 고정 영역(토글 행 0–57.6 + 머리글 위 margin 12 + 머리글 500.83)이 창 높이 568을 넘어 `main.screen`이 y 570.4에서 시작하고 `clientHeight` 48(= padding) — 화면 내용이 보이는 높이 0px(계획 추정 약 100px). 한국어는 머리글 447.23px로 51px. 패널을 열면 패널 머리로 가는 포커스가 `overflow: hidden`인 `.app-content`를 50px 스크롤해 `#nav-toggle`이 y −38(45px 잘림, 중심 hit 없음)이 되고 사용자는 되돌려 스크롤할 수 없다. 원인: 화면의 스크롤 상자 밖에 있는 스크롤되지 않는 머리 영역 — `.app-frame { height: 100vh }`(`style/tailwind.css:441-447`), `.app-content { overflow: hidden }`(:452-458), `.context-header { flex: 0 0 auto }`(:604-614), `.screen { flex: 1 1 auto; overflow: auto }`(:123-134). 이 구조는 K1 전부터 있었고 K1은 머리글 높이만 줄였다(K1 전 320×568 수치는 재지 않음). 오케스트레이터 결정(2026-11-23): 720px 미만 폭에서는 머리글과 내비 토글 행이 페이지와 함께 스크롤된다(720px 이상은 지금 모양 유지) — 빌더 A가 K1 후속으로 적용하고, 320×568 수치는 그 뒤 다시 잰다. 그래서 K1-M은 이 항목이 다시 측정될 때까지 체크하지 않는다.
+
+### K1 후속(B2) 좁은 폭 머리글 스크롤 (빌더 A, 2026-11-23)
+
+**바꾼 파일: `style/tailwind.css`, `crates/web/src/controls.rs`(시험)만.** 마크업·Rust 제품 코드·카탈로그·이벤트·ledger·권한·application·wire 변경 없음. K1·K1b 미커밋 변경은 그대로 두었다.
+
+**규칙(`style/tailwind.css`).**
+
+- 새 블록 `:1119-1142` — 주석(:1119-1130) + `@media (max-width: 719.98px)`(:1131-1142), K1의 720–1391.98 grid 블록 바로 뒤, 기존 좁은 폭 `.source-record__parts` 블록 앞:
+  - `.app-content { overflow-y: auto; }` — 좁은 폭에서는 내용 열(토글 행 + 머리글 + 화면)이 스크롤 상자. 기본 `overflow: hidden`(:452-458)은 그대로라 가로는 계속 숨김(`overflow-x: hidden`), 세로만 `auto`.
+  - `.app-content > .app-main { flex: 1 0 auto; }` — 주 영역이 내용 높이 아래로 줄지 않고(기본 `min-height: 0` 축소 막음) 남는 높이는 채운다.
+  - `.app-content > .app-main > .screen { overflow: visible; container-type: normal; }` — 화면은 더 이상 자기 스크롤 상자가 아니고, 열린 프레임의 크기 컨테이너(`.app-frame--assistant-open .app-main > .screen { container-type: size }`, :1064-1066)도 좁은 폭에서는 풀린다(크기 컨테이너는 내용 높이를 세지 않아 화면이 padding 48px로 남고 내용이 넘친다). 같은 특이도(0,3,0)이고 그 규칙보다 뒤라 이긴다. 좁은 폭에서 패널은 늘 쌓임(`@container (width < 1104px)` → `max-height: none`)이라 `100cqb`를 읽는 일이 없다.
+- 쌓인 패널 주석(:1436-1443)에 "좁은 폭에서는 내용 열이 스크롤한다" 한 구절만 더했다.
+- 720px 이상: 규칙 바이트 무변경(`.app-frame` `height: 100vh`, `.app-content` `overflow: hidden`, `.screen` `overflow: auto`, `.context-header` `flex: 0 0 auto`, :1064 크기 컨테이너, 720–1391.98 grid 블록 그대로). 새 규칙은 모두 `max-width: 719.98px` 안이다. 로그인(서명 안 함) 프레임은 `.app-content`가 없어 영향 없음.
+- 포커스·스크롤: 패널 머리·`#main-content`(건너뛰기 링크)로 가는 포커스는 이제 `.app-content`(진짜 스크롤 상자)를 스크롤하고, 사용자는 휠·키·터치로 되돌려 `#nav-toggle`에 닿는다. 내용 열 안에 고정(sticky) 요소가 가리는 부분 없음 — 패널의 `position: sticky`는 쌓였을 때 자기 블록의 끝 항목이라 움직일 자리가 없다(전과 같음) → `scroll-padding` 불필요. `scroll-behavior` 규칙이 없어 `prefers-reduced-motion` 영향 없음. DESIGN 토큰 밖 값 없음(키워드만). 열린 내비(`.workspace-nav--open`, 프레임 1행, `max-height: 60vh`)는 그대로 열 위에 남는다(결정 범위 밖).
+
+**시험(`controls.rs:1634-1685`, 새 `below_the_compact_width_the_header_scrolls_with_the_screen`).** 토큰(`ds-space-breakpoint-compact`)으로 만든 `@media (max-width: 719.98px) {\n    .app-content {` 블록에서 세 규칙의 선언(`overflow-y: auto;`, `overflow-x` 없음, `flex: 1 0 auto;`, `overflow: visible;`, `container-type: normal;`), 그 블록이 열린 프레임의 크기 컨테이너 규칙과 기본 `.app-content`보다 뒤임을 단언; 반대 경우로 기본 `.app-content` `overflow: hidden;`, `.screen` `overflow: auto;`, `.context-header` `flex: 0 0 auto;`, `.app-frame` `height: 100vh;`, `    .app-content {` 규칙 하나뿐, `overflow-y: auto;` 하나뿐.
+
+**명령·종료 코드·시간(모두 `env -u RUST_LOG CARGO_TARGET_DIR=/mnt/build/cargo-magicpot`, 한 번에 cargo 하나, 로그 `/tmp/ideapot-125-k1fix/logs/`).**
+
+| 명령 | 결과 | 시간 | 로그 |
+|---|---|---|---|
+| `cargo fmt --check` | 첫 실행 exit 1(새 시험의 `assert!` 줄바꿈 세 곳) → `cargo fmt` exit 0 → exit 0, 최종 바이트에서 다시 exit 0 | 2–6s | `fmt-check-1.log`, `fmt-1.log`, `fmt-check-2.log`, `fmt-check-3.log` |
+| `cargo test -p ideapot-web --features server --lib -- controls::` | exit 0, `31 passed; 0 failed; 1259 filtered out`(새 시험 ok) | 75s | `test-controls-1.log` |
+| `cargo test -p ideapot-web --features server --lib`(전체) | exit 0, `1290 passed; 0 failed`(K1 때 1289 + 새 시험 1) | 59s | `test-web-lib.log` |
+| `cargo clippy -p ideapot-web --features server --all-targets -- -D warnings` | exit 0, 경고·오류 줄 0 | 28s | `clippy-server.log` |
+| `cargo clippy -p ideapot-web --features web --target wasm32-unknown-unknown -- -D warnings` | exit 0, 경고·오류 줄 0 | 16s | `clippy-wasm.log` |
+| `cargo xtask experience-check` | exit 0, `0 violations in 2385 scoped items` | 9s | `xp.log` |
+| `cargo xtask experience-check --self-test` | exit 0, `19 rules each found at their planted line, negative fixtures clean` | 0s | `xp-self.log` |
+
+**가드(백업 `/tmp/ideapot-125-k1fix/backup/`, 매번 복원 뒤 `sha256sum -c fixed.sha256` → `style/tailwind.css: OK`, `crates/web/src/controls.rs: OK`; 최종 sha256 `tailwind.css` `9bedd2fe…7e40`, `controls.rs` `95e5ff98…d53c` — 위 전체 명령은 이 바이트에서 돌았다).**
+
+- **가드 A** 좁은 폭 `.app-content`의 `overflow-y: auto;` 줄 제거 → exit 101, `controls::tests::below_the_compact_width_the_header_scrolls_with_the_screen` 실패(`controls.rs:1652`), 30 passed. `guard-A.log`.
+- **가드 B** 좁은 폭 화면 규칙의 `container-type: normal;` 줄 제거 → exit 101, 같은 시험 실패(`controls.rs:1658`), 30 passed. `guard-B.log`.
+
+**K1-M 재측정(E)에게 — 기대 수치(계산값, 실측 아님; K1-M 수치 + 새 규칙).** 스크롤 상자가 `.app-content`로 바뀌었으니 "보이는 높이"는 스크롤 위치마다 다르다. 문서(`document.scrollingElement`)는 스크롤하지 않는다(scrollHeight = 창 높이). 확인할 계산 스타일: 좁은 폭 `.app-content` `overflowY: auto`·`overflowX: hidden`, `main.screen` `overflow: visible`·`containerType: normal`; 720 이상은 `.app-content` `overflow: hidden`, `main.screen` `overflow: auto`(열림이면 `containerType: size`).
+
+| 창 | 상태 | scrollTop 0일 때 | 스크롤 뒤 | 확인 |
+|---|---|---|---|---|
+| 320×568 영어 | 닫힘 | 토글 행 0–57.6(버튼 12–57.6), 머리글 24, ≈69.6, 272 × 500.83(바뀌지 않음), `main.screen` 위끝 ≈570.4(창 밖), `.app-content` clientHeight 568, scrollHeight ≈ 570.4 + 화면 높이 | `main.screen` `clientHeight` = 내용 높이(더 이상 48 아님); 화면을 끝까지 스크롤하면 화면 보이는 높이 = min(568, 화면 높이) | 가로 넘침 0(문서·body·`.app-content`), 컨트롤 44 이상 |
+| 320×568 영어 | 열림 | 같음(패널은 영역 뒤에 쌓임, `max-height: none`) | 패널 머리 포커스 → `.app-content`가 스크롤해 머리가 창 안; 그 뒤 `.app-content.scrollTop = 0`(또는 휠 위로) → `#nav-toggle` 버튼 y 12–57.6, 잘림 0, 중심 hit 있음 | 예전 y −38·되돌릴 수 없음이 사라져야 함 |
+| 320×568 한국어 | 닫힘·열림 | 머리글 447.23 → `main.screen` 위끝 ≈517.2, scrollTop 0에서 화면 보이는 높이 ≈50.8 | 스크롤하면 최대 568 | 위와 같음 |
+| 390×844 영어 | 닫힘·열림 | 머리글 24, ≈69.6, 342 × 422.44, `main.screen` 위끝 ≈492.4, scrollTop 0에서 보이는 높이 ≈351.6 | 최대 844; 열림 `Ask privately`(쌓임, 예전 y 1029)는 `.app-content` 스크롤로 닿음 | 위와 같음 |
+| 1280×900, 1200×800, 1440×900, 한국어 1280×900 | 닫힘·열림 | K1-M 표와 같은 수치여야 함(규칙 무변경) | — | `.app-content` `overflowY: hidden`, `Ask privately` 1200×800·1280×900 창 안 그대로 |
+
+폭 주의: 헤드리스 Chromium이 스크롤바를 숨기면(Playwright 기본) 머리글 폭은 그대로 272/342다. 스크롤바가 자리를 차지하는 환경이면 `.app-content` 내용 폭이 스크롤바 폭만큼 줄어 머리글 줄바꿈이 늘 수 있다(예전에는 `main.screen`만 스크롤바를 가졌다) — 실측으로 기록. 건너뛰기 링크(`#main-content`로 포커스)는 `.app-content`를 화면 위끝(≈570.4, 또는 최대 scrollTop)까지 스크롤해야 한다. 좁은 폭을 쓰는 스펙(`setViewportSize` 720 미만): `app-shell`, `attention-surfaces`, `private-panel-usability`, `progress-tracer`, `work-mode` — narrow로 다시 돌릴 대상. `partial-perspective.spec` :184의 `main.scrollTop`은 기본 창(1280×720, 720 이상)이라 영향 없음.
+
+**끝 상태.** `ls target` → exit 2(없음). 커밋 안 함. tickets.toml·epic Notes·roadmap·EXPERIENCE 손대지 않음. 새 `#[allow`·`serde_json::Value` 없음, golden `.hex` 변경 없음, docker·e2e 실행 안 함.
+
+### K1-M (재측정) — K1 후속(B2) 뒤 (e2e 작업자 E, 2026-11-23)
+
+**방법.** K1-M과 같은 방법(저장소 밖 진단 스펙, PG e2e compose 스택의 playwright 컨테이너, 실제 Chromium, 두 프레임 연속 같은 수치까지 읽기)으로, 작업 트리 = K1 + K1b + K1 후속(B2). 스펙 `/tmp/ideapot-125-k1m/diag/k1m2.spec.ts`(+ `k1m2.config.ts`, `/tmp/ideapot-125-k1m/diag-override2.yml`, 실행 `/tmp/ideapot-125-k1m/run-diag2.sh`), 키보드 경로 보조 스펙 `k1m3.spec.ts`(`run-diag3.sh`). 결과 `/tmp/ideapot-125-k1m/logs2/k1m2-results.jsonl`(46 측정)·`k1m3-results.jsonl`, 요약 `logs2/summary.txt`, 스크린샷 `diag/shots2/`(좁은 폭은 scrollTop 0·끝·패널 열림 직후 세 장씩). 대상은 K1-M과 같은 두 사안 — (가) 시연 `Pilot onboarding scope`(jimin, 개요), (나) 시드 사안(tracer_consultant, 근거) — 을 영어·한국어 × 1280×900·1200×800·1440×900·390×844·320×568 × 패널 닫힘·열림으로 쟀다. 720 미만에서는 스크롤을 사용자처럼 했다(`.app-content` 위에서 마우스 휠, 멈출 때까지 읽음). 토글 도달 = scrollTop 0으로 휠 올린 뒤 상자, 중심 `elementFromPoint`, Playwright 실행 가능성 검사(`click({ trial: true })`). 건너뛰기 링크 = scrollTop 0에서 링크에 포커스 → Enter. 포커스 링 = 머리글 컨트롤·`#nav-toggle`·패널 버튼·입력에 차례로 포커스(좁은 폭은 포커스가 열을 스크롤하게 둠)하고, 링(3px + offset 4px)을 잘라내는 모든 조상·창과 대조. 진단 스펙 첫 실행은 측정 46개를 모두 기록한 뒤 마지막 한국어→영어 되돌리기에서 실패했다(한국어 화면에서 내비 접근 이름이 바뀌어 `workspaceNav`가 못 찾음 — 진단 스펙 결함, 고침); 수치는 그 실행의 로그에서 가져왔다(`logs2/diag-1.log`).
+
+**계산 스타일.** 720 미만 모든 측정: `.app-content` `overflowX: hidden`·`overflowY: auto`, `main.screen` `overflow: visible`·`containerType: normal`, 문서 스크롤 없음(`document.scrollingElement` scrollHeight = 창 높이 — 예외 하나, 아래 발견 (2)). 720 이상 모든 측정: `.app-content` `overflow: hidden`, `main.screen` `overflow: auto`, 패널 열림이면 `containerType: size`.
+
+**720 미만 (모두 가로 넘침 0 — 문서·body·`.app-content`·머리글·막대·화면; 머리글·토글 컨트롤 전부 45.59 높이(44 이상); 토글은 scrollTop 0에서 버튼 24, 12–57.59, 중심 hit·trial 통과, 머리글과 겹침 0; 건너뛰기 링크 → 포커스 `#main-content`, 그 위끝 y −0.2…0.42).**
+
+| 사안·언어·창 | 패널 | 머리글 (x, y, w × h, scrollTop 0) | `.app-content` scrollTop 범위 (scrollHeight) | `main.screen` (scrollTop 0의 y, 높이) / 0에서 보이는 높이 / 끝까지 스크롤 | 열림 직후(패널 머리 포커스) | 건너뛰기 링크 scrollTop | `Ask privately` |
+|---|---|---|---|---|---|---|---|
+| (가) 영어 320×568 | 닫힘 | 24, 69.59, 272 × 500.83 (목적 5줄, 막대 4줄) | 0–2472 (3040) | 570.42, 2469.53 / **0** / 화면 끝 도달(끝에서 보이는 높이 567.95) | — | 570 | — |
+| (가) 영어 320×568 | 열림 | 같음 | 0–3322 (3890) | 570.42, 3319.25(쌓인 패널 825.72 포함) / 0 / 끝 도달 | scrollTop 2785, 머리 y 267.95–299.14 창 안; 토글 y −2773 → 휠로 0 → 12–57.59 hit | 570 | 열림 직후 y 721.3(창 아래 198.9) → 스크롤로 y 261.3–306.89, hit·trial 통과 |
+| (가) 한국어 320×568 | 닫힘 | 24, 69.59, 272 × 447.23 | 0–2258 (2826) | 516.83, 2309.48 / **51.17** / 끝 도달 | — | 517 | — |
+| (가) 한국어 320×568 | 열림 | 같음 | 0–3082 (3650) | 516.83, 3133.11 / 51.17 / 끝 도달 | scrollTop 2587, 머리 252.31–314.69 창 안; 휠로 0 → 토글 hit | 517 | 679.56 → 스크롤로 261.56–307.16, hit·trial 통과 |
+| (가) 영어 390×844 | 닫힘 | 24, 69.59, 342 × 422.44 | 0–1771 (2615) | 492.03, 2123.02 / 351.97 / 끝 도달 | — | 492 | — |
+| (가) 영어 390×844 | 열림 | 같음 | 0–2520 (3364) | 492.03, 2871.81 / 351.97 / 끝 도달 | scrollTop 2222, 머리 406.05–437.23; 휠로 0 → 토글 hit | 492 | 열림 직후 783.27–828.86 창 안, hit·trial 통과 |
+| (가) 한국어 390×844 | 닫힘 | 24, 69.59, 342 × 373.59 | 0–1611 (2455) | 443.19, 2011.83 / 400.81 / 끝 도달 | — | 443 | — |
+| (가) 한국어 390×844 | 열림 | 같음 | 0–2385 (3229) | 443.19, 2785.42 / 400.81 / 끝 도달 | scrollTop 2062, 머리 406.02–437.2; 휠로 0 → 토글 hit | 443 | 783.23 창 안, hit·trial 통과 |
+| (나) 영어 320×568 | 닫힘 | 24, 69.59, 272 × **571.64** (제목 4줄·목적 3줄) | 0–1371 (1939) | 641.23, 1298 / 0 / 끝 도달 | — | 641 | — |
+| (나) 영어 320×568 | 열림 | 같음 | 0–2221 (2789) | 641.23, 2147.72 / 0 / 끝 도달 | scrollTop 1684, 머리 268.23–299.42; 휠로 0 → 토글 hit | 641 | 721.58 → 스크롤로 261.58–307.17, hit·trial 통과 |
+| (나) 한국어 320×568 | 닫힘 | 24, 69.59, 272 × 491.2 | 0–1204 (1772) | 560.8, 1211.63 / 7.2 / 끝 도달 | — | 561 | — |
+| (나) 한국어 320×568 | 열림 | 같음 | 0–2028 (2596) | 560.8, 2035.25 / 7.2 / 끝 도달 | scrollTop 1533, 머리 252.42–314.8; 휠로 0 → 토글 hit | 561 | 679.67 → 스크롤로 261.67–307.27, hit·trial 통과 |
+| (나) 영어 390×844 | 닫힘 | 24, 69.59, 342 × 435.22 | 0–804 (1648) | 504.81, 1143.19 / 339.19 / 끝 도달 | — | 505 | — |
+| (나) 영어 390×844 | 열림 | 같음 | 0–1553 (2397) | 504.81, 1891.98 / 339.19 / 끝 도달 | scrollTop 1255, 머리 406–437.19; 휠로 0 → 토글 hit | 505 | 783.22 창 안, hit·trial 통과 |
+| (나) 한국어 390×844 | 닫힘 | 24, 69.59, 342 × 386.38 | 0–755 (1599) | 455.97, 1143.19 / 388.03 / 끝 도달 | — | 456 | — |
+| (나) 한국어 390×844 | 열림 | 같음 | 0–1529 (2373) | 455.97, 1916.78 / 388.03 / 끝 도달 | scrollTop 1206, 머리 406.16–437.34; 휠로 0 → 토글 hit | 456 | 783.38 창 안, hit·trial 통과 |
+
+판단: 예전 결함 셋이 사라졌다 — 320×568 영어 닫힘 "보이는 높이 0·닿을 수 없음"(이제 화면 전체 2469.53px이 스크롤로 닿고 끝까지 보임), 한국어 51px(같음), 열림 때 `#nav-toggle` y −38·되돌릴 수 없음(이제 패널 머리 포커스가 열을 스크롤해도 휠로 0까지 되돌아가 토글 12–57.59, hit 있음). scrollTop 0에서 320×568의 화면 첫 줄이 창 밖인 것은 머리글이 내용과 함께 스크롤하는 설계대로다(머리글 높이는 K1-M과 같음: 500.83/447.23/422.44/373.59). 머리글은 스크롤 전후 크기 그대로(예: (가) 영어 320 끝에서 y −2402.41, 272 × 500.83). 쌓인 패널은 `max-height: none`, 화면(`main.screen`) 안.
+
+포커스 링(K1-M 방법 + 열 스크롤): 머리글 컨트롤 5–6개와 `#nav-toggle` — 모든 창에서 잘림 0, 가림 0, `:focus-visible`. 패널 열림 좁은 폭에서 패널 버튼·입력까지 9개: 잘림 0, 예외 `#ask-ai-submit` 하나가 320×568 열림 넷((가) 영어·한국어, (나) 영어·한국어)에서 `.app-content`·창 아래 끝에 6.9–7.3px 잘림 — 프로그램 `focus()` 순서(위에서 내려옴)가 버튼 상자를 열 아래 끝에 맞춘 결과. 실제 키보드 경로(`k1m3`: 패널 머리 포커스 → Tab 3번 → `Ask privately`)에서는 네 창(320·390·1280·1200, (가)·(나)) 모두 잘림 0(320에서 y 261.3–306.89). 이 끝맞춤 잘림은 아래 발견 (1)과 같은 원인이다.
+
+스크롤바(보고): Playwright 기본은 `--hide-scrollbars`(위 수치, 스크롤바 폭 0). 고전 스크롤바를 켜면(`ignoreDefaultArgs: ["--hide-scrollbars"]`, 15px) 열 내용 폭이 375/305로 줄어 머리글 폭 327/257, 높이 (가) 영어 390×844 476.03(+53.59), 320×568 532.02(+31.19, 제목 2줄) — 줄바꿈이 늘지만 가로 넘침 0, 화면 끝 도달, 토글 그대로(`scrollbars-*` 측정·스크린샷). 겹치는 오버레이 스크롤바(모바일)에서는 폭 변화 없음.
+
+**720 이상 — K1-M과 같음(규칙 무변경 확인).**
+
+| 사안·언어·창 | 닫힘 머리글 h / 화면 보이는 높이 | 열림 머리글 h / 화면 | 열림 `Ask privately` (y, 창 안·패널 안) | K1-M 대비 |
+|---|---|---|---|---|
+| (가) 영어 1280×900 | **224.81** (264, 12, 992) / 663.19 | **150.42** (180.13, 12, 1075.88; 토글 24, 12 같은 행) / 737.58 | 576.64–622.23, 예·예(패널 186.42–876.0) | 같음 |
+| (가) 영어 1200×800 | 224.81 / 563.19 | 224.81 / 563.19 | **651.03–696.62**, 예·예(패널 260.81–776.0) | 같음 |
+| (가) 영어 1440×900 | 150.42 / 737.58 | 150.42 / 737.58 | 576.64–622.23, 예·예 | 같음 |
+| (가) 한국어 1280×900 | 175.22 / 712.78 | 150.42 (142.2, 12) / 737.58 | 576.64–622.23, 예·예 | 같음 |
+| (가) 한국어 1200×800 | 175.22 / 612.78 | 150.42 / 637.58 | 576.64–622.23, 예·예 | 새로 잼 |
+| (가) 한국어 1440×900 | 150.42 / 737.58 | 150.42 / 737.58 | 576.64–622.23, 예·예 | 새로 잼 |
+| (나) 영어 개요 1280×900 / 1440×900 | **200.02** / 687.98; 150.42 / 737.58 | — | — | 같음 |
+| (나) 영어 근거 1280×900 | 200.02 / 687.98 | 150.42 / 737.58 | 576.64–622.23, 예·예 | 같음 |
+| (나) 영어 근거 1200×800 | 200.02 / 587.98 | 200.02 / 587.98 | **626.23–671.82**, 예·예(패널 236.02–776.0) | 같음 |
+| (나) 영어 근거 1440×900 | 150.42 / 737.58 | 150.42 / 737.58 | 576.64–622.23, 예·예 | 같음 |
+| (나) 한국어 근거 1280×900 | 150.42 / 737.58 | 150.42 / 737.58 | 576.64–622.23, 예·예 | 같음(열림), 닫힘은 새로 잼 |
+| (나) 한국어 근거 1200×800 / 1440×900 | 150.42 / 637.58; 150.42 / 737.58 | 150.42 / 637.58; 150.42 / 737.58 | 576.64–622.23, 예·예 | 새로 잼 |
+
+720 이상 전부: 가로 넘침 0, 컨트롤 45.59(44 이상), 링 잘림 0(K1-M 방법), `.app-content` scrollTop 범위 0(scrollHeight = 창 높이).
+
+**발견 — 기존 결함, B2 후속이 만들지 않음(오케스트레이터: 12.26 후보로 deferred-work, 12.25 범위 아님).**
+
+1. **키보드 포커스 스크롤이 링을 2–7.5px 자름(모든 폭).** 브라우저의 포커스 스크롤은 컨트롤의 border box를 스크롤 상자 끝에 맞추고, 링(outline 3px + offset 4px, `style/tailwind.css:1373-1390`)을 위한 `scroll-margin`/`scroll-padding`이 없다. `k1m3` Tab 경로(건너뛰기 링크부터 60번): 720 이상 1200×800 `main.screen` 안 `Notification settings` 7.5px, `Record a claim` 6.6px, `Register a material` 2.6px, 내비 `#locale-switch` 6.6px(`nav.workspace-nav`); 720 미만 `.app-content` 안 320×568 `Open Client relay` 7.0px, `Open Evidence and claims` 3.2px, 390×844 `Open Client relay` 2.0px, `Propose an invariant` 7.4px. 건너뛰기 링크(`.skip-link` `top: 0`, `:486-490`)는 모든 폭에서 창 위로 7px 잘림. 패널 입력 `#private-ai-question`(textarea)은 320×568에서 Tab으로 포커스할 때 브라우저가 캐럿만 보이게 스크롤해 상자 아래 31px가 창 밖(텍스트 입력의 브라우저 동작).
+2. **(나) 영어 320×568에서 문서가 세로로 14px 스크롤됨.** `#work-mode-announce`(`crates/web/src/work_mode.rs:302`, `.visually-hidden` `position: absolute`, `style/tailwind.css:644-654`)의 조상에 위치 지정 요소가 없어(`.work-mode` `:2360`에 `position` 없음) 초기 포함 블록 기준으로 놓이고, 머리글(571.64)이 창보다 길어 y 580.52–581.52가 `.app-content`의 잘라내기를 벗어난다 → `document.scrollingElement` scrollHeight 582 / 568. 다른 측정(머리글이 창 안에 끝나는 경우)에서는 0. 가로 넘침은 0.
+
+**narrow e2e (각 스펙 하나씩, `/tmp/ideapot-e2e-narrow.sh <pg|turso> "<spec>"`, 실행 `/tmp/ideapot-125-k1m/run-narrow2.sh`, 로그 `/tmp/ideapot-125-k1m/logs2/<backend>-<spec>.log`, 요약 `logs2/narrow-summary.txt`).**
+
+- PG: `app-shell` 4 passed, `attention-surfaces` 3, `private-panel-usability` 5, `progress-tracer` 4, `work-mode` 5, `assistance-panel` 4, `experience-gate` 6, `topic-screen` 5 — 모두 `exit=0`, 재시도·flaky 없음.
+- Turso: `app-shell` 4 passed, `private-panel-usability` 5, `progress-tracer` 4, `work-mode` 5, `experience-gate` 6 — 모두 `exit=0`, 재시도·flaky 없음.
+
+**정적.** `npm --prefix e2e run check:helpers` exit 0(`0 violations in 84 spec files`), `check:helpers:self-test` exit 0(`R1-R8 each fire on their planted line`), `report:self-test` exit 0. e2e 파일 변경 없음(`git status --short e2e` = K1b의 `e2e/support.ts`만).
+
+**판정.** 720 미만: 화면 전체가 스크롤로 닿고, 토글은 늘 되돌아와 닿으며(320×568 영어·한국어, 닫힘·열림 포함), 패널 머리 포커스는 창 안, 건너뛰기 링크는 `#main-content`를 위끝에, 가로 넘침 0, 컨트롤 44 이상, K1-M 방법의 링 잘림 0, 쌓인 패널의 `Ask privately`는 스크롤로 닿음. 720 이상 수치 K1-M과 같음. K1-M 체크. 발견 (1)(2)는 기존 결함으로 12.26 후보.
+
+**끝 상태.** 제품 코드·e2e·문서 변경 없음(이 Notes와 K1-M 체크만). compose `e2e`·`turso-e2e` 프로젝트는 실행마다 `down -v`(남은 컨테이너 `ideapot-32-pg186`뿐). 커밋 안 함.
+
+### K2 결정 영역·Agree·옛 문장·용어 (빌더 A, 2026-11-23)
+
+**A8 preflight.** `RUST_LOG=debug`(cargo는 모두 `env -u RUST_LOG`), `RUST_BACKTRACE=1`, `RUSTFLAGS` 빈 값, `CARGO_TARGET_DIR=/mnt/build/cargo-magicpot` 상속, `IDEAPOT_*` 0개, `/mnt/build` 여유 172G(82%), 다른 cargo 프로세스 없음, `target/` 없음. HEAD = `baseline_revision` `e2167a1c25`(그대로). K1·K1b·K1 후속 미커밋 변경은 건드리지 않았다. 로그 `/tmp/ideapot-125-k2/logs/`, 가드 백업 `/tmp/ideapot-125-k2/backup/`(`fixed.sha256`, K2가 바꾼 12파일).
+
+**바꾼 파일.**
+
+- `crates/web/src/topic_areas.rs` — `DecisionArea`: 공식 보기 내용(있으면) → `TopicAgreement` → `div[hidden=official]`(`ReliedEvidence` = 맥락 요약(접지 않음) + `details#relied-evidence`). 이해 영역은 그대로(요약 → 패널). 모듈·컴포넌트 문서 갱신. 새 시험 모듈(G2b).
+- `crates/web/src/agreement.rs` — `AgreementBody` 순서(S4): `DecisionChangeBanner`(있을 때) → 재논의 → 무변경 확인 → `section[aria-labelledby=decision-wording]`(머리·문구·조건·불확실성·전제·작성자·개정 이유, 관련 구성원 아닐 때 문장, `ProposeWordingForm`) → `section.stack`(`StatementForm`, 결정 문구가 있을 때) → `section.stack`(구성원 표·`p.consensus-panel__tally`) → `section[aria-labelledby=next-steps-heading]`(h3 `Next steps` → h4 `Officialization` → 공식 상태·미리보기 opener·공식화 문장·`#wording-refinement-status`·오류·복구·미리보기·개정 편집기 — 표명만 빠짐) → 새 `section.stack`(`WordingChangeSection`·`details#earlier-wording-versions`·`WordingClarifications`, 그리고 `ReviseWordingForm`) → `details#statement-history`. 새 `DecisionChangeBanner`(예전 `consensus-panel__change` 마크업·문장 그대로, 머리만 새 문장, 끝에 `div.action-row` 안 `button#decision-recheck`(`Re-check now`) + 기존 `a#decision-impact-link`). 새 `Recheck`/`recheck_step`: 내 이해가 현재 버전 `Aligned`가 아니면 이해 단계(핵심 질문이 없으면 `add-key-question`), 아니면 표명 폼(이미 열려 있으면 그대로 두고 `focus_first_field_when_shown("record-statement-form")`), 둘 다 내 몫이 아니면 버튼 없음. `refinement_success`는 `use_outcome_shown(refinement_landing)`일 때만. 시험: :1794를 `the_decision_area_leads_with_the_change_the_wording_and_the_statement`(G2)로 새 순서·같은 강도로, :1907 `a_context_change_leads_the_panel_with_its_reasons`(G10) 새 머리·`Re-check now`·"Not current" 없음, 새 `the_recheck_action_opens_the_step_that_is_due`(G3, 메모리 라우터에서 실제 클릭 리스너 호출), 한국어 시험의 `StateLimit` 값.
+- `crates/web/src/agreement_forms.rs` — 새 `AgreeNeeds { CheckFirst { version } | KeyQuestionFirst { version } }`·`AgreeNeeds::of(agreement, understanding)`(`member_states::own_understanding`, 이해 읽기 없으면 합의 읽기의 내 행), `sentence`/`link`/`step`. `StatementFormView`에 `agree_needs`·`topic_id` prop: 안내 문장 = `Statement` 선택 상자의 hint(`#record-statement-position-hint`, `aria-describedby`), 그 바로 아래 `UnderstandingStepLink#record-statement-agree-step`; `draft.position == Agree`일 때만 `FormShell.blocked_reason` = 같은 문장(`#record-statement-submit-reason`, 버튼 `aria-disabled`·포커스 가능·요청 없음). `StatementForm`이 `AgreeNeeds::of(&wire, reads.understanding)`를 넘김. 새 시험 `agree_says_what_it_needs_before_submit`(G5).
+- `crates/web/src/understanding_forms.rs` — 새 `UnderstandingStep { Check, KeyQuestion }`(`base()`), `UnderstandingForms::open_step`(닫혀 있을 때만 `opened()`), `go_to_step`(열기 → `navigator().push(/topics/{id}/understanding)` → `focus_first_field_when_shown("{base}-form")`), `UnderstandingStepLink`(수정 키 클릭은 브라우저 기본). `KeyQuestionForm`·`CheckForm`의 base 문자열은 `UnderstandingStep::*.base()`로(바이트 같음). 문서 주석 문장 갱신.
+- `crates/web/src/form.rs` — `OnDemand.recorded_at: Option<u64>`(+ `landed_at`, `moved_on`; `opened`·`committed`가 지움), `LandingReads::topic_version()`(읽기들의 최대 사안 버전), `use_landing`이 착지 해소 때 `max(읽기 버전, 머리글 버전)`을 `recorded_at`로, 새 `use_outcome_shown`(문장 = `recorded && !moved_on(머리글 버전)`; 화면이 없을 때 확정된 기록(착지 없음)은 다시 그릴 때의 머리글 버전으로 착지한 것으로 봄), `FormToggle`이 그것을 씀. 새 시험 `a_success_line_goes_once_the_topic_moves_on`(G4).
+- `crates/web/src/i18n.rs`·`i18n/en.rs`·`i18n/ko.rs` — `// <12.25>` 2115 `RecheckAction`, 2116 `AgreeNeedsAlignment { version }`, 2117 `AgreeCheckLink { version }`, 2118 `AgreeNeedsKeyQuestion { version }`(Design Notes 문장 그대로). 바뀐 문장(S6·S8, 영어/한국어): 483 `StateHeld`, 485 `StateLimit`, 572 `MeaningUnclear`, 573 `MeaningUnclearFor`, 594 `CheckHeld`, 625 `ContextChangeHeading`. 영어 고정 표(`alignment_consensus_english_equals_the_contract_sentences`) 97 → 98행 + 인자 있는 일곱 문장. **다음 빈 index 2119**(K3 몫 2119–2122; `NextStepNone` 93·`AttentionNoOther` 95 재사용 여부는 K3가 정함).
+- `crates/web/src/locale_ssr_tests.rs` — 새 `the_decision_change_and_what_agree_needs_render_korean`(결정 영역: 배너 머리·`Re-check now`·Agree 안내·링크·`StateHeld`·`StateLimit`; 이해 영역: `MeaningUnclear`·`MeaningUnclearFor`; 영어 렌더가 대조, "Not current" 없음).
+- 시험 문장만: `member_states.rs`(:850 `StateLimit`, :879 `StateHeld`), `understanding.rs`(:968·:1020 `CheckHeld`, :1156 `MeaningUnclear`, :1336·:1511·:1524 `StateLimit`).
+- **K2 소유 밖(계획 밖 결정 7).** `crates/web/src/topic_screen_tests.rs`(K3 소유) 두 줄: :1975 결정 영역에서 패널이 요약·근거보다 앞(예전 단언의 반대, 이해 영역 단언 그대로), :2242 한국어 결정 화면의 "패널 밖" 조각을 요약부터로. S4의 직접 결과라 같은 강도로 고쳤다.
+
+**계획과 다른 점·계획 밖 결정.**
+
+1. **`ProposeWordingForm`은 문구 절 안(표명 앞)에 남겼다.** Design Notes는 "제안/개정 폼"을 공식화 뒤로 묶지만 제안 폼은 결정 문구가 없을 때(또는 첫 문구 요청이 미확정일 때)만 열리며 그때는 표명 폼·문구가 없다 — 문구가 들어갈 자리가 그 행동의 자리다. 매트릭스 "결정 순서"(문구 있음)에는 영향 없음. 개정 폼(`ReviseWordingForm`)은 계획대로 아래 절.
+2. **`Next steps` h3를 남겼다.** 표명이 빠져 이제 공식화만 묶는다(카탈로그·한국어 시험 무변경). 표명 절은 머리 없는 `section.stack`(여는 버튼 이름이 이름).
+3. `Re-check now`의 이해 단계는 확인할 핵심 질문이 없으면(`check_blocked`) `Add a key question` 폼을 연다(Agree 링크와 같은 규칙, S7). 관련 구성원이 아니고 이미 정렬이면 버튼을 그리지 않는다(할 단계가 없음).
+4. 옛 성공 문장의 착지 버전 = `max(LandingReads의 사안 버전, 머리글 버전)` — 자기 기록이 버전을 올렸는데 머리글(작업대 읽기)이 아직 이전 버전인 경쟁에서도 B5를 지킨다(G4가 머리글 v3·읽기 v4로 시험). 착지 없이 확정된 기록(화면이 없을 때)의 대체 규칙은 계획 밖 추가(`use_outcome_shown`).
+5. G2b는 계획대로 `topic_areas` 시험(`the_decision_area_puts_its_panel_before_the_summary_and_the_evidence`)으로 새로 만들었다(요약이 어떤 `details`에도 들어 있지 않음, 공식 보기는 공식 내용 → 패널 → 숨은 요약·근거).
+6. CSS 변경 없음(기존 `.action-row`·`.link-control`·`.input-control__hint`·`.action-reason`만). D3b는 K3 몫이라 하지 않았다. 이벤트·ledger·권한·application·wire·서버 함수 변경 없음, 판정 규칙 불변(서버 `AlignRequired`는 그대로 안전망), AD-8: 새 DOM의 id는 고정 문자열, 새 href는 사안 id만(`/topics/{id}/understanding`).
+7. 위 "K2 소유 밖" `topic_screen_tests.rs` 두 줄.
+
+**명령·종료 코드·시간(모두 `env -u RUST_LOG CARGO_TARGET_DIR=/mnt/build/cargo-magicpot`, 한 번에 cargo 하나, 최종 바이트 = `fixed.sha256`).**
+
+| 명령 | 결과 | 시간 | 로그 |
+|---|---|---|---|
+| `cargo fmt --check` | 첫 실행 exit 1(새 시험 20곳) → `cargo fmt` exit 0 → 최종 exit 0 | 3–5s | `fmt-check-1.log`, `fmt-1.log`, `fmt-check-final.log` |
+| `cargo clippy -p ideapot-web --features server --all-targets -- -D warnings` | exit 0, 경고·오류 0 | 28s | `clippy-server-final.log` |
+| `cargo clippy -p ideapot-web --features web --target wasm32-unknown-unknown -- -D warnings` | exit 0, 경고·오류 0 | 17s | `clippy-wasm-final.log` |
+| `cargo xtask experience-check` | exit 0, `0 violations in 2396 scoped items` | 8s | `xp-final.log` |
+| `cargo xtask experience-check --self-test` | exit 0, `19 rules each found at their planted line, negative fixtures clean` | 0s | `xp-self-final.log` |
+| `cargo test -p ideapot-web --features server --lib -- agreement agreement_forms understanding understanding_forms form member_states wording_refinement topic_areas i18n locale_ssr` | exit 0, `622 passed; 0 failed; 673 filtered out`; 새·바뀐 시험 일곱(G2·G2b·G3·G4·G5·G10·한국어) 모두 `running`·ok | 60s | `test-k2-final.log` |
+| `cargo test -p ideapot-web --features server --lib`(전체) | exit 0, `1295 passed; 0 failed`(K1 후속 1290 + 새 시험 5) | 2s(빌드 재사용) | `test-web-lib-final.log` |
+
+첫 K2 실행(`test-k2-1.log`)에서 둘 실패 → 고침: `topic_screen_tests::the_decision_screen_in_korean_is_catalog_text_outside_the_panel`(패널이 앞으로 와 조각 기준을 요약부터로), 내 새 한국어 시험의 `CheckHeld` 단언(이해 영역 시드가 그 문장을 그리지 않음 — 단언 제거, `CheckHeld` 영어는 `understanding.rs` 시험·고정 표가, 한국어는 카탈로그 시험이 덮음).
+
+**가드(하나씩 바꾸고 실패 관찰 → 백업 복원 → `sha256sum -c fixed.sha256` 12파일 모두 OK).**
+
+- **G2b** `DecisionArea`에서 요약·근거를 패널 앞으로 → exit 101, `topic_areas::tests::the_decision_area_puts_its_panel_before_the_summary_and_the_evidence`(:294), `topic_screen_tests::understanding_and_decision_areas_mount_the_existing_panels`(:1975). `guard-G2b.log`.
+- **G2** 패널에서 표명 절을 구성원 표 뒤로 → exit 101, `agreement::screen_tests::the_decision_area_leads_with_the_change_the_wording_and_the_statement`(:1915). `guard-G2.log`.
+- **G3** `recheck_step`이 늘 `Statement` → exit 101, `agreement::screen_tests::the_recheck_action_opens_the_step_that_is_due`(:2080). `guard-G3.log`.
+- **G4** `use_outcome_shown`에서 `!moved_on` 비교 제거 → exit 101, `form::tests::a_success_line_goes_once_the_topic_moves_on`(:7358, 다른 사람의 v5에서 문장이 남음). `guard-G4.log`.
+- **G5** `StatementFormView`가 `agree_needs`를 무시 → exit 101, `agreement_forms::tests::agree_says_what_it_needs_before_submit`(:2518), `locale_ssr_tests::the_decision_change_and_what_agree_needs_render_korean`(:2619). `guard-G5.log`.
+- **G10** `ContextChangeHeading` 영어를 옛 문장으로 → exit 101, `agreement::screen_tests::a_context_change_leads_the_panel_with_its_reasons`(:1870), `i18n::tests::alignment_consensus_english_equals_the_contract_sentences`(:10508), `locale_ssr_tests::the_decision_change_and_what_agree_needs_render_korean`(:3949). `guard-G10.log`.
+
+최종 sha256(앞 12자): `topic_areas.rs` 3921a8d6d3a5, `agreement.rs` 5281ace7d8fe, `agreement_forms.rs` 7fd949f9daf2, `form.rs` 0fe2ca69dac4, `i18n/en.rs` 081a0b82cbfe, `i18n/ko.rs` c1171ba26324, `i18n.rs` 962779a15326, `understanding_forms.rs` b4619a025a09, `understanding.rs` 8d9c3bed4723, `member_states.rs` 506a807b9dd4, `locale_ssr_tests.rs` 73c355bbf333, `topic_screen_tests.rs` 50ea851fed86.
+
+**K2b(E)에게 — 바뀐 문장(영어 / 한국어).**
+
+| 키(index) | 예전 영어 | 새 영어 | 새 한국어 |
+|---|---|---|---|
+| `ContextChangeHeading`(625) | `Not current — the topic context changed to Topic v{n}` | `Changed at Topic v{n}: re-check before you state` | `맥락 v{n}에서 바뀜: 표명하기 전에 다시 확인하세요` |
+| `StateHeld`(483) | `Alignment held at Topic v{n}` | `Not aligned yet at Topic v{n}` | `맥락 v{n}에서 아직 정렬되지 않음` |
+| `CheckHeld`(594) | `Alignment held at Topic v{n}: {k} key question(s) unanswered or unclear.` | `Not aligned yet at Topic v{n}: {k} key question(s) unanswered or marked as not understood.` | `맥락 v{n}에서 아직 정렬되지 않음: 답이 없거나 이해하지 못했다고 표시한 핵심 질문 {k}개.` |
+| `StateLimit`(485) | `Cannot be confirmed with your access` | `Not shared with you` | `나에게 공유되지 않음` |
+| `MeaningUnclear`(572) | `Meaning still unclear` | `I don't understand this question` | `이 질문의 뜻을 모르겠음` |
+| `MeaningUnclearFor`(573) | `Meaning still unclear: {q}` | `I don't understand this question: {q}` | `이 질문의 뜻을 모르겠음: {q}` |
+| 새 `RecheckAction`(2115) | — | `Re-check now` | `지금 다시 확인하기` |
+| 새 `AgreeNeedsAlignment`(2116) | — | `Agree needs your aligned understanding check at Topic v{n}. Dissent and Hold do not.` | (Design Notes 표) |
+| 새 `AgreeCheckLink`(2117) | — | `Check your understanding at Topic v{n}` | `맥락 v{n}에서 내 이해 확인하기` |
+| 새 `AgreeNeedsKeyQuestion`(2118) | — | `Agree needs an aligned understanding check at Topic v{n}, and this topic has no key question to check against yet.` | (Design Notes 표) |
+
+`MemberUnderstandingLimit`(긴 설명), `ContextChangeStatements`·`ContextChangeRecheck`, `PreviewInvalidContext`("This preview is no longer valid: the topic context changed to Topic v…"), 머리글 `FreshnessNotCurrent`("Not current: …")는 그대로다.
+
+**K2b(E)에게 — 선택자·구조.**
+
+- 결정 영역 `section[data-area="decision"]`의 자식: (공식 보기면 `section[data-component="official-content"]`) → `section#decision[data-component="consensus-panel"]` → `div`(공식 보기면 `hidden`) > `section.context-summary[data-component="context-summary"]` + `details#relied-evidence`. 예전에는 `div` > 요약·근거가 패널 **앞**이었다.
+- 패널 `section#decision > div.stack[data-reflected-cursor]`의 자식 순서: `section.consensus-panel__change[data-component="feedback-message"]`(변경 있을 때, **첫 자식**; `h3` = 새 머리, 이유 목록, 두 문장, `div.action-row` > `button#decision-recheck` + `a#decision-impact-link`) → 재논의 패널 → 무변경 확인 → `section[aria-labelledby="decision-wording"]`(`h2#decision-wording`, 문구 `p.alignment-record__text`, 조건·불확실성, 전제, 작성자, 개정 이유, `Propose a decision wording`) → `section.stack` > `#record-statement-toggle`(`Record your statement`)·`#record-statement-form` → `section.stack` > 구성원 표·`p.consensus-panel__tally` → `section[aria-labelledby="next-steps-heading"]`(h3 `Next steps`, h4 `Officialization`, `#agreement-preview-opener`, `#officialization-status`, `#wording-refinement-status`, 미리보기, 개정 편집기) → `section.stack`(문구 변경 절, `details#earlier-wording-versions`, AI 문구 제안, `#revise-wording-toggle`(`Revise the wording`)) → `details#statement-history`.
+- Agree 안내(표명 폼 안, 내 이해가 현재 버전 `Aligned`가 아닐 때): `p#record-statement-position-hint.input-control__hint`(= `select#record-statement-position`의 `aria-describedby`, 즉 접근 가능한 설명), 바로 아래 `a#record-statement-agree-step.link-control`(href `/topics/{id}/understanding`, 이름 `Check your understanding at Topic v{n}` 또는 `Add a key question`). `Agree`를 고른 동안만 `button#record-statement-submit[aria-disabled="true"]`(포커스 가능, `aria-describedby="record-statement-submit-reason"`) + `p#record-statement-submit-reason.action-reason`(같은 문장), 클릭해도 `submit_agreement` POST 0. `Dissent`·`Hold`·정렬됨은 막힘 없음.
+- 링크·`Re-check now`(이해 단계): 라우터 이동 + 이해 영역의 `#check-understanding-form`(또는 `#add-key-question-form`)이 열리고 첫 입력에 포커스, 결정 화면의 표명 초안·열림은 프레임에 그대로(돌아오면 같은 초안). `Re-check now`(정렬됨): 같은 화면에서 `#record-statement-form`을 열고(열려 있으면 닫지 않음) 첫 입력(`select#record-statement-position`)에 포커스.
+- 옛 성공 문장: `#{base}-outcome`(예: `#record-statement-outcome` "Statement recorded.")과 `#wording-refinement-status`는 사안 버전이 그 기록이 착지한 읽기의 버전을 넘으면 사라진다; 자기 기록이 올린 버전·같은 버전에서는 남는다.
+
+**K2b(E)에게 — 이제 실패할(또는 뜻이 약해진) e2e(확인: `rg`, 실행 안 함).**
+
+- 배너 머리(실패): `invariant-impact.spec.ts:95`, `kf2-demo.spec.ts:256`, `stale.spec.ts:171`, `withdrawal.spec.ts:138`. `stale.spec.ts:211`(`/^Not current —/` 0개)은 통과하지만 뜻이 비었다 → 새 머리 정규식으로.
+- `StateHeld`·`CheckHeld`(실패): `alignment-stance.spec.ts:97·106`, `epic-facilitation-depth.spec.ts:311`, `individualized-questions.spec.ts:310`. 부정 단언(통과하지만 약해짐): `individualized-questions.spec.ts:371`(비밀 목록의 `"Alignment held at Topic"`), `support.ts:1859` `noUnderstanding`(`/^Alignment held at Topic/` 0개) → `Not aligned yet at Topic`으로.
+- `StateLimit`(실패): `alignment-consensus.spec.ts:103`, `consensus.spec.ts:111`, `kf2-demo.spec.ts:234·235`.
+- `MeaningUnclearFor` 이름(실패): `alignment-stance.spec.ts:102·182`, `kf2-demo.spec.ts:179`(체크박스 이름 `I don't understand this question: {q}`).
+- **Agree 서버 거절 경로(실패, B4/B9 판단 필요):** `alignment-consensus.spec.ts:306-317`와 `consensus.spec.ts:86-91`은 정렬되지 않은 구성원이 `Agree`로 `Submit statement`를 눌러 `submit_agreement` 응답(`ok() == false`)과 알림 "Agreeing requires your aligned understanding check at Topic v…"를 기다린다. 이제 제출 버튼이 막혀 요청이 나가지 않으므로 `waitForResponse`가 끝나지 않는다. 같은 강도의 새 단언: 이유 보임(`#record-statement-submit-reason`, 선택 상자 설명), POST 0, 입력(Reason·선택값) 유지. 서버 거절 문장 자체를 UI로 단언하는 뜻이 꼭 필요하면 B9(멈춤) — 서버 판정은 바뀌지 않았다.
+- 순서: `rg -n "next-steps-heading|consensus-panel__tally|decision-wording" e2e`에서 순서를 단언하는 스펙은 찾지 못했다(`wording-refinement.spec.ts:131·429`는 문구 머리의 문장·포커스만). 결정 영역에서 요약·`Evidence on this topic`이 패널 위라는 위치·Tab 수에 기대는 스펙이 있으면 바뀐다(Tab 수 보고는 보고만).
+- 옛 성공 문장: 다른 구성원(또는 CLI)이 사안 버전을 올린 뒤에도 `Statement recorded.`·`New wording version recorded.`·다른 폼의 `… recorded.`가 남아 있다고 단언하는 스펙은 실패한다(`submitForm`처럼 자기 기록 직후 확인은 그대로 통과해야 함). 정적으로 찾지 못함 — narrow 실행으로 확인.
+
+**K2-M(E)에게 — 잴 것과 기대(계산 아님, 구조상 기대).** 1280×900(패널 닫힘·열림)·390×844, 변경 전·후: (1) 변경 후 `section#decision > div.stack`의 첫 요소 = 배너, 배너 위끝 = 패널 위끝, `#decision-recheck`가 첫 화면 안. (2) `h2#decision-wording` 위끝 < 900, 변경 없는 상태에서 `#record-statement-toggle` 아래끝 ≤ 900(계획 목표, 보고만); 항상 `#record-statement-toggle` 아래끝 < `[data-component="context-summary"]` 위끝 < `details#relied-evidence` 위끝. (3) 표명 폼을 열고 내 이해가 정렬이 아니면 `#record-statement-position-hint`와 `#record-statement-agree-step`이 보이고(44px 링크), `Agree` 선택 때만 `#record-statement-submit-reason` 보임. (4) `Re-check now`·Agree 링크 → 이해 영역 URL, `#check-understanding-form` 열림, `document.activeElement`가 그 첫 `textarea`(첫 핵심 질문 답), 돌아와 표명 초안 그대로. (5) 정렬된 구성원의 `Re-check now` → `#record-statement-form` 열림·`select#record-statement-position` 포커스. 390×844는 `.app-content`가 스크롤 상자(K1 후속)라 같은 DOM 순서를 스크롤로 잰다. B3(조각 주소·전제 링크의 근거 펼침·착지 포커스)·B5·B8이면 멈춤.
+
+**끝 상태.** `ls target` → exit 2(없음). 커밋 안 함. tickets.toml·epic Notes·roadmap·EXPERIENCE·e2e 손대지 않음, docker·e2e·전체 게이트 실행 안 함. 새 `#[allow`·`serde_json::Value` 줄 0, golden `.hex` 변경 0.
+
+### K2b e2e 이전 (e2e 작업자 E, 2026-11-23)
+
+**바꾼 파일(e2e만, 제품 코드 변경 없음).** `e2e/support.ts`, `alignment-consensus.spec.ts`, `consensus.spec.ts`, `alignment-stance.spec.ts`, `epic-facilitation-depth.spec.ts`, `individualized-questions.spec.ts`, `invariant-impact.spec.ts`, `kf2-demo.spec.ts`, `stale.spec.ts`, `withdrawal.spec.ts`, `topic-screen.spec.ts`(계획 밖 — 아래 B4(a)). 영어 고정, 고정 대기 없음.
+
+- **새 helper(`support.ts`, `consensusLine` 뒤).** `decisionChangeHeading(v)`·`agreeNeedsAlignment(v)`(문장 상수); `expectDecisionOrder(page, banner|null)` — 배너 머리가 있으면 `section#decision > div.stack[data-reflected-cursor]`의 첫 자식에 그 머리와 `Re-check now`(패널 안 정확히 1개), 없으면 배너 머리 0개; 그다음 `#decision-wording` → `#record-statement-toggle` → 맥락 요약 → `details#relied-evidence`가 DOM 순서이고 위끝이 앞 요소 아래끝 이상(화면 아래로), 요약이 어떤 `details` 안에도 없음; `recheckNow(page)` — 배너의 `Re-check now` 클릭 → 이해 영역 URL·준비, `Check understanding` opener `aria-expanded=true`, 폼 보임, 첫 textbox 포커스; `expectAgreeBlocked(page, form, v, sent)` — `Agree` 선택 상태에서 선택 상자 설명 = 안내 문장, `#record-statement-position-hint` 보임, 링크 `Check your understanding at Topic v{n}` 보임, 제출 버튼 `aria-disabled=true`·설명 = 같은 문장, `#record-statement-submit-reason` 보임 → 제출 클릭(`force` — Playwright는 `aria-disabled`를 비활성으로 봄, 기존 `preview.click({ force: true })` 선례) 뒤 버튼 포커스 유지 → 그 뒤 보낸 `Read again` 읽기가 적용될 때까지 기다림(장벽) → `submit_agreement` POST 수 그대로, 선택값·공개 범위·Reason 그대로; `sendStatementDirectly(page, sent, {position, reason, audience})` — 앱이 실제로 보낸 표명 요청(`RecordDecisionStatement`인지 확인)을 같은 주소·content type·사안·버전으로, 새 `command_id`와 주어진 값으로 그 페이지 세션에서 기존 `replay`(페이지 안 `fetch`, 같은 출처·쿠키)로 보내고 서버 답을 돌려줌. `noUnderstanding`(:1859)의 부정 단언은 `/^Not aligned yet at Topic/`로.
+- **서버 거절 두 곳(같은 강도: UI + 서버 직접).** `alignment-consensus.spec.ts:307-324` — 관찰자(정렬 안 됨)가 Agree·Reason·Holder 입력 → `expectAgreeBlocked`(이유 보임·POST 0·입력 유지) + `observerPosts() === 0`; 그다음 소유자가 바로 앞에서 앱으로 보낸 Agree 요청(:298-300 `waitForRequest`로 잡음)을 관찰자 세션으로 새 명령으로 직접 보냄 → `ok === false`, 본문에 `Agreeing requires your aligned understanding check at Topic v{n}.`(예전 UI 단언은 `…at Topic v` 접두사, 이제 버전까지). `consensus.spec.ts` — :69-79 소유자(정렬 안 됨)의 빈 제출 문제 목록에서 선택 상자 설명이 `"{안내} Choose a position"`(힌트가 문제보다 먼저 — 정렬 안 된 동안 늘 보이는 힌트), :88-92 `expectAgreeBlocked` + POST 수 그대로 + Reason 유지; :100-105 구성원의 실제 Agree 요청을 잡아 소유자 세션으로 직접 보냄 → `ok === false`, 같은 서버 문장(소유자 정렬은 :153 이후라 이 시점 서버는 거절해야 함). 서버 응답이 실패가 아니거나 문장이 다르면 시험이 실패한다 — B9 아님.
+- **문장(S6·S8).** 배너: `invariant-impact:95`·`stale:171`·`withdrawal:139`는 `decisionChangeHeading(...)` exact, `kf2-demo:256`은 `/^Changed at Topic v\d+: re-check before you state$/`(버전을 읽는 기존 흐름 그대로), `stale:212`(비었던 부정 단언)은 새 머리 정규식 0개 + `expectDecisionOrder(member, null)`(같은 로케이터의 양성 대조는 :171). `Not aligned yet at Topic v…`: `alignment-stance:97·106`, `epic-facilitation-depth:311`, `individualized-questions:310`(`CheckHeld` 전체 문장); 비밀 목록의 `"Alignment held at Topic"` → `"Not aligned yet at Topic"`: `individualized-questions:371`, 그리고 같은 이유로 비었던 `alignment-stance:172`, `epic-facilitation-depth:365`(계획 "8곳"). `Not shared with you`: `alignment-consensus:103`, `consensus:118`, `kf2-demo:234·235`. 체크박스 `I don't understand this question: {q}`: `alignment-stance:102·182`, `kf2-demo:179`.
+- **순서·`Re-check now`.** 배너 단언 자리마다 `expectDecisionOrder(page, 머리)`: `invariant-impact:96`(두 페이지), `kf2-demo:261`, `stale:172`, `withdrawal:140`. 배너 뒤 이해 영역으로 손으로 가던 자리를 `recheckNow`로: `invariant-impact:107-109`(두 페이지), `kf2-demo:274`(jimin, 그다음 기존 루프), `withdrawal:144`. `stale`은 열린 미리보기를 지키려고 두 번째 탭에서 정렬하는 설계라 그대로.
+- **B4(a) — 옛 순서를 단언한 스펙(계획 rg로 못 찾음, narrow에서 발견).** `topic-screen.spec.ts:383`(결정 영역 `tops([요약, 근거, 패널])` 위→아래) → `:384` `tops([패널, 요약, 근거])`(같은 함수·같은 강도, S4의 새 순서). 이어지는 `Open premise` → 근거 펼침·창 안(`toBeInViewport`)·해시는 그대로 통과(B3 아님).
+- **README·문서(K4 몫, 수정 안 함).** `README.md:2289-2290`(`Meaning still unclear`, `Alignment held`), `:2294`(`Alignment held at Topic v3`, `Cannot be confirmed with your access`), `docs/demo-presentation.md:53`(`Meaning still unclear`), `:58`(`Not current — the topic context changed to Topic v`). 수치 줄 변경 없음.
+
+**정적(모두 `e2e/`).** `npm run check:helpers` exit 0 `0 violations in 84 spec files`; `check:helpers:self-test` exit 0; `report:self-test` exit 0 `self-test ok`; `tsc --noEmit …`(12.24 설정) 바꾼 11파일 exit 0; dummy env `npx playwright test --list --reporter=list`(`IDEAPOT_QUESTION_LIMIT=10` 등 — 3은 스펙 가드에 걸림) exit 0 `Total: 260 tests in 84 files`, 시험 이름 목록이 K1b `list2.log`와 같음(시험 추가 없음). 로그 `/tmp/ideapot-125-k2b/logs/`.
+
+**narrow(`/tmp/ideapot-e2e-narrow.sh <pg|turso> "<spec>"`, 하나씩, 실행 `/tmp/ideapot-125-k2b/run-narrow.sh`, 요약 `logs/narrow-summary.txt`).** 주의: 인자는 경로 정규식이라 `consensus.spec`은 `alignment-consensus`도, `stale.spec`은 `ai-stale`도, `officialization.spec`은 `epic-officialization`도 잡는다 — 단독 실행은 `/consensus.spec`·`/stale.spec`·`/officialization.spec`로 했다.
+
+- 첫 PG 실행: `consensus`(+`alignment-consensus`) 두 시험 실패 — 원인은 내 helper(`aria-disabled` 버튼에 보통 `click()` → Playwright actionability 대기 15s), 제품 결함 아님 → `force` 클릭으로 고침. `topic-screen` 1 실패 → 위 B4(a). 고친 뒤 모두 통과, 재시도·flaky·15s 일회성 시간 초과 없음.
+- PG 최종: `/consensus` 3 passed, `alignment-consensus` 4, `alignment-stance` 1, `/stale` 3, `withdrawal` 1, `invariant-impact` 1, `kf2-demo` 1, `individualized-questions` 3, `epic-facilitation-depth` 3, `topic-screen` 5, `work-mode` 5, `assistance-panel` 4, `experience-gate` 6, `wording-refinement` 3, `premise-links` 3, `/officialization` 3, `reconsideration` 3 — 모두 `exit=0`.
+- Turso: `/consensus` 3, `alignment-consensus` 4, `alignment-stance` 1, `/stale` 3, `withdrawal` 1, `invariant-impact` 1, `kf2-demo` 1, `individualized-questions` 3, `epic-facilitation-depth` 3, `topic-screen` 5, `wording-refinement` 3, `premise-links` 3, `/officialization` 3, `reconsideration` 3, `work-mode` 5, `experience-gate` 6 — 모두 `exit=0`.
+
+### K2-M 실제 브라우저 측정 (e2e 작업자 E, 2026-11-23)
+
+**방법.** K1-M과 같은 방법(저장소 밖 진단 스펙, PG e2e compose의 playwright 컨테이너, 실제 Chromium, 두 프레임 같은 수치까지 읽기, 키보드 방식 포커스 링 검사). `/tmp/ideapot-125-k2m/diag/k2m.spec.ts`(+ `k2m.config.ts`, `diag-override.yml`, `run-diag.sh`), 결과 `diag/k2m-results.jsonl`(29 기록; 첫 실행 `k2m-results-run1.jsonl`과 위치 수치 동일), 스크린샷 `diag/shots/`(맨 위·폼으로 스크롤 둘 다), 로그 `logs/diag-2.log`·`diag-3.log`. 대상: 시드 사안(목적 1280에서 두 줄), 자료 1 + 주장 3(요약이 실제 길이), 핵심 질문 1, 문구 v1(조건·불확실성), 소유자·관찰자 둘 다 Agree; 그다음 CLI `ReviseMaterial` → 배너(Topic v6); 소유자만 다시 확인 → **소유자 = 정렬됨, 관찰자 = 정렬 안 됨**. y는 스크롤 0의 창 좌표, "화면" = y / 창 높이.
+
+| 상태 | 머리글 h | 배너 | `Re-check now` | `#decision-wording` | 문구 본문 | `Record your statement` | 구성원 표 | 맥락 요약 | `relied-evidence` |
+|---|---|---|---|---|---|---|---|---|---|
+| 변경 전, 영어 1280×900 닫힘(관찰자) | 224.81 | — | — | 302.8 | 350–374.8 | **746.0–791.6** (0.88) | 827.2 | 1679.7 (1.87) | 2665.6 |
+| 변경 후, 영어 1280×900 닫힘(관찰자·소유자 같음) | 224.81 | 302.8–525.2 | 466.6–512.2 | **541.2** | 588.4–613.2 | **981.8–1027.3** (1.09–1.14) | 1060.3 | 2008.7 (2.23) | 2994.6 |
+| 변경 후, 영어 1280×900 열림 | 175.22 | 253.2–500.4 | 441.8–487.4 | 516.4 | 563.6–588.4 | 957.0–1002.6 (1.06–1.11) | 1035.6 | 1983.9 | 2969.8 |
+| 변경 후, 영어 390×844 | 453.63 | 589.2–1110.4 | 995.8–1041.4 (1.18) | 1126.4 (1.33) | 1204.7–1254.3 | 1697.3–1742.9 (2.01–2.07) | 1775.9 | 3601.8 (4.27) | 4908.1 |
+| 변경 후, 한국어 1280×900 닫힘·열림 | 175.22 | 253.2–475.6 | 417.0–462.6 | 491.6 | 538.8–563.6 | 932.2–977.8 (1.04–1.09) | 1010.8 | 1940.3 | 2926.2 |
+| 변경 후, 한국어 390×844 | 404.78 | 540.4–1011.9 | 897.3–942.9 | 1027.9 | 1075.1–1124.7 | 1567.7–1613.3 (1.86–1.91) | 1646.3 | 3382.2 | 4688.5 |
+
+- **순서(S4).** 모든 측정에서 배너가 패널 첫 요소(`bannerFirst`), DOM·y 순서 문구 머리 < 표명 opener < 구성원 표 < 요약 < 근거, 요약은 접히지 않음.
+- **첫 화면(1280×900) 답.** 변경 없는 상태: 문구(머리·본문)와 `Record your statement`가 모두 첫 화면 안(opener 아래끝 791.6 ≤ 900, 계획 목표 충족). 변경 뒤(배너 222px): 문구 머리·본문은 첫 화면 안(541–613), **`Record your statement`는 첫 화면 밖 127px**(981.8–1027.3; 패널 열림 102.6px, 한국어 77.8px), 열린 표명 폼은 1.13–1.70화면. 첫 화면 안의 행동은 배너의 `Re-check now`(466–512)이고, 정렬된 구성원에게는 그것이 표명 폼을 열어 첫 필드를 창 안에 포커스한다(아래). 계획 기대 (2)(문구 머리 < 900, 변경 없는 상태 opener ≤ 900)는 충족 — 변경 뒤 opener 위치는 보고만. 문구 본문과 opener 사이 368px = 조건·불확실성·전제·작성자 줄 + 아래 발견 (1)의 빈 상자.
+- **Agree 안내(S7).** 정렬 안 된 관찰자: 폼을 열면 선택 전에도 힌트(`#record-statement-position-hint`)와 링크(`Check your understanding at Topic v6`, 44px; 390에서 49.6px)가 보이고, `Agree`를 고르면 `#record-statement-submit-reason`이 제출 버튼 옆(390에서는 아래)에 보이며 버튼 `aria-disabled=true`·`aria-describedby=record-statement-submit-reason`; 버튼은 포커스 가능(`focus()` 뒤 activeElement, 클릭 뒤에도 포커스 유지), 클릭 + `Read again` 장벽 뒤 `submit_agreement` POST **0**(영어·한국어 × 1280 닫힘·열림·390 여섯 경우 모두). 정렬된 소유자: 힌트·링크·이유 없음, 막힘 없음.
+- **`Re-check now`·링크(영어·한국어 × 1280·390).** 정렬 안 됨: `Re-check now`와 Agree 링크 모두 → `/topics/{id}/understanding`, `#check-understanding-form` 열림, 포커스 = `textarea#check-understanding-answer-0`(첫 핵심 질문 답), 창 안(1280 y 518.8–594.3, 390 y 396.7–472.3). 브라우저 Back으로 돌아오면 표명 초안(`Agree`, Reason)과 열림 상태 그대로(B8 아님). 정렬됨: 같은 화면에서 `#record-statement-form`이 열리고 `select#record-statement-position` 포커스, 창 안(1280 y 543.9–591.9, 390 y 398.5–446.5).
+- **옛 결과 문장(S6).** 변경 전 관찰자 화면에 `record-statement-outcome: Statement recorded.`(같은 버전 → 남음), 변경 뒤 모든 측정에서 결과 문장 0(B5 아님).
+- **바닥.** 가로 넘침 0(문서·body·`.app-content`·`main.screen`·결정 영역, 모든 측정); 결정 영역의 보이는 컨트롤(14–17개) 모두 44×44 이상; 모든 컨트롤이 포커스되고 `:focus-visible`, 가림 0. 링 잘림: 프로그램 `focus()`가 창 아래 끝에 맞춘 컨트롤 1–4개에서 6.3–7.5px(`select#record-statement-audience`, `#record-statement-submit`, `summary` 표명 이력, `#revise-wording-toggle`, `View claim` 링크 등) — K1-M 발견 (1)과 같은 기존 원인(`scroll-margin` 없음), 12.26 후보에 이미 있음. 스크린샷(1280 맨 위·Agree 폼, 390 한국어 Agree 폼, `Re-check now` 착지 둘)을 읽어 겹침·잘림·깨진 배치 없음을 확인.
+
+**발견(제품 수정 안 함, 보고).**
+
+1. **빈 테두리 상자 34px.** 결정 문구가 있을 때 문구 절의 마지막 자식으로 내용 없는 `div.section.stack`(테두리 1px, 높이 34px)이 그려진다 — `ProposeWordingForm`(`crates/web/src/agreement.rs:476`)의 `FormDisclosureView`(`crates/web/src/form.rs:1605-1623`)가 `offered == false`여도 `div.section.stack > div.action-row`를 그린다. 기준선 `e2167a1c25`에서도 같은 컴포넌트가 문구 절 끝(`agreement.rs:535`)에 있었으므로 K2가 만든 것은 아니나, 이제 문구와 `Record your statement` 사이(1280 y 914.8–948.8, 변경 전 676.4–710.4)라 눈에 띈다. 12.26 후보 제안.
+2. 위 "첫 화면 답"의 변경 뒤 opener 127px(보고만 — 오케스트레이터 판단).
+
+**끝 상태.** compose `e2e`·`turso-e2e` 프로젝트는 실행마다 `down -v`(남은 컨테이너 `ideapot-32-pg186`뿐), `ls target` exit 2, 제품 코드·README 변경 없음, 커밋 없음, tickets.toml·epic Notes 손대지 않음.
+
+### K3 개요 한 목록·순서·요약 (빌더 A, 2026-11-23)
+
+**A8 preflight.** `RUST_LOG=debug`(cargo는 모두 `env -u RUST_LOG`), `RUST_BACKTRACE=1`, `RUSTFLAGS` 빈 값, `CARGO_TARGET_DIR=/mnt/build/cargo-magicpot` 상속, `IDEAPOT_*` 0개, `/mnt/build` 여유 174G(82%), 다른 cargo 프로세스 없음, `target/` 없음. HEAD = `baseline_revision` `e2167a1c25`(그대로). K1·K1b·K1 후속·K2·K2b 미커밋 변경은 건드리지 않았다(되돌림·재포맷 없음 — 작업 트리 `cargo fmt`는 바뀐 바이트 없이 지나감, 최종 `cargo fmt --check` exit 0). 로그 `/tmp/ideapot-125-k3/logs/`, 가드 백업 `/tmp/ideapot-125-k3/backup/`(`fixed.sha256`, K3가 바꾼 13파일).
+
+**바꾼 파일.**
+
+- `crates/application/src/services/attention/items.rs` — `Draft`에 `redo: bool`(문서: 보는 사람 자신의 기록이 현재 버전에서 더는 집계되지 않음, 표시 순서 전용, 와이어에 없음). `TopicRead::draft`가 `false`, `understanding_item`(`UNDERSTANDING_OUTDATED`)·`statement_item`(`STATEMENT_NOT_CURRENT`)만 `true`. 항목의 존재 조건·문장·링크·범주·중요도·키 무변경.
+- `crates/application/src/services/attention/mod.rs` — `read_reflected`의 정렬 키 맨 앞에 `Reverse(redo)`: `(Reverse(redo), Reverse(importance), Reverse(since), key)`. 정렬은 모든 사안의 초안을 모은 뒤 한 번이라 홈(범위 없음)·개요/영향(범위 = 사안)이 같은 규칙. `dedup_by`(같은 키 인접)는 그대로 성립 — 키에 종류 태그가 들어가 같은 키는 같은 `redo`.
+- `crates/application/src/services/workbench.rs` — `summarize`의 고정 세 줄(`Register evidence`·`Record a claim`·`Ask AI privately`) 삭제. 절 이름 여섯과 조건부 가정 검토 항목 그대로.
+- `crates/application/tests/attention.rs` — 새 G6 `attention_puts_your_own_rechecks_first`(R: 정렬·표명 → 소유자 `Dissent`(10s, High) → 불변식 개정(20s: R의 C1·C4) → R의 Only-me 자료 개정(30s, C2 Normal) → 둘째 사안의 반박(40s, D2 High). 홈 순서 = {C1,C4} → D2(둘째 사안) → D3 → C2; 사안 범위 읽기 = 홈의 그 사안 항목 같은 키·같은 순서(4개); 모든 항목 `importance == importance_of(category)`; 반대 사례: R이 다시 확인·표명하면 D2 → D3 → C2(오래된 High가 새 Normal 위)).
+- `crates/application/tests/workbench.rs` — 새 G7 `the_summary_has_no_fixed_actions`(빈 사안: 절 여섯·`Next actions` 비어 있음; Uncertainty 주장: 여전히 비어 있음; 양성 대조: 조건 있는 조건부 가정 → `Review conditional assumption: Pilot scales` 하나와 그 주장 id; 어느 절에도 고정 세 문장 없음).
+- `crates/web/src/attention.rs` — `AttentionPart::NextStep` 삭제(부분은 `Home`·`List`·`Impact`), `next-step-mark-outcome` id 삭제. `AttentionSection`의 `skip_first` 삭제 → `#[props(default)] lead: bool`; `AttentionNoOther` 분기 삭제(목록이 비면 `AttentionNothing`/`ImpactNoActions` 한 번). `AttentionItems`에 `lead`(첫 항목만), `aria-label`은 늘 `Attention items`. `AttentionItem`에 `lead`: `li[data-next-step="true"]`, 첫 자식 `h3#next-step-heading.type-label` `Next step`(`NextStepHeading`), 링크 줄 뒤 마지막 자식 `p.type-meta` `OverviewGuidance`. 한 항목만 그리던 다음 한 걸음의 항목별 결과 줄 장치(`MarkState.keys`, `outcome_for`의 `shown`, `AttentionOutcome.shown`)는 쓰는 곳이 없어 삭제, `AttentionOutcome`은 모듈 안 컴포넌트로. 시험 이전(같은 강도): `the_item_reads_the_same_on_every_part`(다음 한 걸음 = `lead` 렌더: 같은 줄 + 마지막 안내 줄, `li` 머리 바이트 단언), `MarksHarness`(개요 목록 `lead: true` + 영향 부분), `the_outcome_shows_only_in_the_part_that_marked`(다음 한 걸음 대 목록 → 영향 대 목록), `a_mark_answered_after_the_overview_is_gone_settles_the_frame_state`(`List`·`#attention-mark-outcome`), `the_next_step_outcome_belongs_to_the_section_and_to_the_item_it_asked_for` → `the_next_steps_outcome_is_the_lists_whatever_item_is_first_now`(결과 줄은 항목이 아니라 목록의 것: 첫 항목이 바뀌어도 줄·포커스 그대로, 항목이 없어도 줄과 `Nothing needs your attention right now.`), 프레임 하네스 `OverviewScreen`은 `lead: true`.
+- `crates/web/src/overview.rs` — `OverviewView`: `AttentionSection { part: List, lead: true }`(첫 요소) → 공식 보기 내용 → `div[hidden=official]` 요약 → `AreaStatus` → `IncomingExpertRequests`. `NextStep` 컴포넌트 삭제, 모듈 문서 갱신. 시험 하네스가 목록·서버 여섯 절을 받게 하고 새 G8 `the_overview_leads_with_one_ordered_list`(목록이 `data-reflected-cursor` 섹션의 첫 자식, `attention-list` 하나, `next-step` 섹션 없음, 목록 < 요약 < 영역 상태, 세 항목이 서버 순서 그대로(재정렬 없음)·각 한 번, `data-next-step`·`Next step` h3·안내 각 한 번이고 첫 항목 안, `No other actions.`·`No action is needed…` 없음, 요약의 `Next actions` = `What to do now is the list at the top of this page.`; 빈 목록: `Nothing needs your attention right now.` 한 번·표지 없음; 한 항목: 그것이 다음 한 걸음이고 목록 전부).
+- `crates/web/src/context_summary.rs` — 빈 절 문장(D3b): 위치 규칙(`summarize`의 고정 순서, 문서 주석에 명시) 둘째 `Current judgments` → `SummaryJudgmentsEmpty`, 셋째 `Key evidence` → `SummaryEvidenceEmpty`, 그 밖 → `EmptyNone` 그대로; 마지막 `Next actions`가 비면 개요에서는 `EmptyState` `SummaryActionsAbove`, 다른 화면에서는 `p > a#summary-actions-link.link-control[href=/topic/{id}]` `SummaryActionsOnOverview`(사안 id는 기존 예외). `nothing_between` 규칙 그대로. 새 시험 모듈 G9 `empty_judgments_and_evidence_say_what_they_mean`(영어: 두 문장이 제 절 안, 다른 빈 절 `None yet` 한 번(양성 대조), 개요 = 위 목록 문장·링크 없음, 근거 화면 = 링크 바이트·위 목록 문장 없음, 항목 있는 절은 문장 없음; 한국어: 개요·근거 화면 모두 카탈로그 문장, 영어 값 없음 — 아포스트로피는 SSR이 `&#39;`로 씀).
+- `crates/web/src/i18n.rs`·`i18n/en.rs`·`i18n/ko.rs` — **재사용(재번호 없음, 12.24 선례)**: `rg 'Msg::(NextStepNone|AttentionNoOther)'` 사용처 0 확인 뒤 93 `NextStepNone` → `SummaryActionsAbove`(`What to do now is the list at the top of this page.` / `지금 할 일은 이 페이지 맨 위 목록에 있습니다.`), 95 `AttentionNoOther` → `SummaryActionsOnOverview`(`See what to do now on the overview` / `개요에서 지금 할 일 보기`). **새** `// <12.25>` 2119 `SummaryJudgmentsEmpty`(`No claim is used as a judgment yet: a judgment is a claim that others are linked to with Depends on.` / `아직 판단으로 쓰이는 주장이 없습니다. 판단은 다른 주장이 '근거로 삼음'으로 연결한 주장입니다.`), 2120 `SummaryEvidenceEmpty`(`No claim is marked as a verified fact yet.` / `아직 검증된 사실로 표시된 주장이 없습니다.`). 문장은 Design Notes 표 그대로. 기존 영어 문장 변경 없음. **다음 빈 index 2121.**
+- `crates/web/src/topic_screen_tests.rs` — 서버 요약 픽스처를 서버가 실제로 내는 모양으로(`e2_summary`의 `Next actions` = `Review conditional assumption: Claim 2`(주장 2), 빈 사안 픽스처 넷의 `Next actions` = 빈 절), 빈 사안 시험은 `Record a claim` 대신 위 목록 문장을 단언; 개요 시험 이전: `overview_orders_next_step_summary_attention_and_area_status` → `overview_orders_attention_summary_and_area_status`(목록 < 요약 < 영역 상태, `next-step` 없음), `next_step_takes_the_first_item_and_the_list_skips_it` → `the_first_item_of_the_one_list_is_the_next_step_and_is_not_repeated`, `next_step_with_one_item_leaves_no_other_actions` → `one_item_is_the_next_step_and_the_whole_list`, `next_step_with_no_items_says_so` → `no_items_say_so_once_and_mark_no_next_step`; 한국어 개요 시험에 D3b 한국어 문장(+ 영어 문장·`None yet` 부재).
+- **소유 밖(오케스트레이터 승인, 2026-11-23):** `crates/web/src/impact_review.rs` 한 줄 — `AttentionSection`의 죽은 prop `skip_first: false,` 삭제(동작 무변경).
+
+**계획과 다른 점·계획 밖 결정.**
+
+1. **`skip_first`는 `false`로 두지 않고 삭제했다**(Design Notes는 `skip_first: false, lead: true`). 쓰는 곳이 모두 `false`가 되어 죽은 prop이라 지웠고, 그 결과가 위 `impact_review.rs` 한 줄이다. 가드 G8은 그래서 두 가지로 걸었다(아래 G8a·G8b).
+2. **다음 한 걸음 표지 = 첫 `li` 안 `h3`**(새 CSS 없음, 기존 `type-label`). 제목 탐색으로 `Next step`에 닿는 길(예전 h2)을 목록의 h2 `Needs your attention` 아래 h3로 남겼다. `OverviewGuidance`는 예전처럼 항목(링크 포함) 뒤, 같은 `li`의 마지막 자식.
+3. **표지 항목의 `Mark as read` 결과 줄은 목록의 `#attention-mark-outcome`**(예전 `#next-step-mark-outcome` 없음). 항목별 결과 줄 장치를 지웠으므로 라이브 읽기가 첫 항목을 바꿔도 줄은 목록에 남는다(새 시험이 굳힘).
+4. 카탈로그는 재사용 쪽을 택해 새 index가 2119–2120 둘뿐이다(2121·2122 쓰지 않음).
+5. `locale_ssr_tests.rs`는 바꾸지 않았다 — 한국어는 G9(요약 문장 넷)·`the_overview_attention_renders_korean`(`NextStepHeading`·`OverviewGuidance`, 그대로 통과)·한국어 개요 시험(D3b)이 덮는다. 이벤트·ledger·권한·wire·서버 함수·중요도·항목 존재 규칙 변경 없음, AD-8: 새 DOM은 고정 id·해시 키·사안 id 링크뿐.
+
+**명령·종료 코드·시간(모두 `env -u RUST_LOG CARGO_TARGET_DIR=/mnt/build/cargo-magicpot`, 한 번에 cargo 하나, 최종 바이트 = `fixed.sha256`).**
+
+| 명령 | 결과 | 시간 | 로그 |
+|---|---|---|---|
+| `cargo fmt --check` | exit 0(최종) | 2s | `fmt-check-1.log`, `fmt-check-final.log` |
+| `cargo clippy -p ideapot-web --features server --all-targets -- -D warnings` | exit 0, 경고·오류 0 | 35s | `clippy-server-1.log` |
+| `cargo clippy -p ideapot-application --all-targets -- -D warnings` | exit 0, 경고·오류 0 | 19s | `clippy-app-1.log` |
+| `cargo clippy -p ideapot-web --features web --target wasm32-unknown-unknown -- -D warnings` | exit 0, 경고·오류 0 | 17s | `clippy-wasm-1.log` |
+| `cargo xtask experience-check` | exit 0, `0 violations in 2396 scoped items` | 22s | `xp-1.log` |
+| `cargo xtask experience-check --self-test` | exit 0, `19 rules each found at their planted line, negative fixtures clean` | 0s | `xp-self-1.log` |
+| `cargo test -p ideapot-web --features server --lib -- overview attention context_summary topic_screen i18n locale_ssr` | exit 0, `184 passed; 0 failed; 1113 filtered out`; G8·G9·이전한 개요/표지 시험이 `running`·ok | 76s | `test-k3-final.log`(첫 실행 `test-k3-1.log`: G9 한국어 단언의 `&#39;` 1 실패 → 시험 고침) |
+| `cargo test -p ideapot-web --features server --lib`(전체) | exit 0, `1297 passed; 0 failed`(K2 1295 + G8·G9) | 52s | `test-web-full-1.log` |
+| `cargo test -p ideapot-application`(전체) | exit 0, 합계 `1316 passed; 0 failed`(G6·G7 포함) | 43s | `test-app-full.log` |
+| `cargo test -p ideapot-application -- attention workbench`(계획 명령) | exit 0, 합계 11 passed | 22s | `test-app-named.log` |
+| `cargo test -p ideapot-server --test attention_access --test artifact_attention_access --test client_relay_attention_access --test execution_freeze_access` | exit 0, 넷 각 `1 passed` | 59s | `test-server-attention.log` |
+| `DATABASE_URL=postgres://postgres:postgres@127.0.0.1:55434/postgres cargo xtask conformance`(attention 읽기·요약이 conformance에 있음) | exit 0, `conformance: all 3 backends passed; normalized transcripts identical`(1 + 7 + 1 passed) | 449s | `conformance.log` |
+
+**가드(하나씩 바꾸고 실패 관찰 → 백업 복원 → 마지막에 `sha256sum -c fixed.sha256` 13파일 모두 OK, `sha-final.log`).**
+
+- **G6** 정렬 키에서 `Reverse(redo)` 두 줄 제거 → exit 101, `attention_puts_your_own_rechecks_first` 실패(`tests/attention.rs:2046`, 첫 두 항목이 {C1,C4}가 아님), 33 passed. `guard-G6.log`.
+- **G7** 고정 세 줄 복원 → exit 101, `the_summary_has_no_fixed_actions` 실패(`tests/workbench.rs:753`), 59 passed. `guard-G7.log`.
+- **G8a** 개요의 `lead: true` → `false`(표지 없음) → exit 101, 5 실패: `overview::tests::the_overview_leads_with_one_ordered_list`(:549), `topic_screen_tests::{one_item_is_the_next_step_and_the_whole_list(:1684), the_first_item_of_the_one_list_is_the_next_step_and_is_not_repeated(:1654), the_overview_in_korean_uses_catalog_sentences_only(:1745), the_overview_attention_renders_korean(:1624)}`. `guard-G8a.log`.
+- **G8b**(예전 `skip_first: true`에 해당) `lead`일 때 첫 항목을 건너뜀 → exit 101, 7 실패: G8(:542, 첫 항목 키 0개), `attention::tests::{a_mark_answered_after_the_overview_is_gone_settles_the_frame_state, the_next_steps_outcome_is_the_lists_whatever_item_is_first_now}`(:3140, 첫 항목 버튼 없음), `topic_screen_tests::{one_item_is_the_next_step_and_the_whole_list, the_first_item_of_the_one_list_is_the_next_step_and_is_not_repeated, the_overview_links_attention_to_the_area_that_shows_the_record, the_overview_attention_renders_korean}`. `guard-G8b.log`.
+- **G9** `empty_section_text`가 늘 `EmptyNone` → exit 101, `context_summary::tests::empty_judgments_and_evidence_say_what_they_mean`(:316), `topic_screen_tests::the_overview_in_korean_uses_catalog_sentences_only`(:1745). `guard-G9.log`.
+
+최종 sha256(앞 12자): `attention/mod.rs` c0a59ea03848, `attention/items.rs` 687a5524818a, `workbench.rs`(application) b7583a4d4ef6, `tests/attention.rs` 59522ddcebd3, `tests/workbench.rs` 5814aa764bb7, `overview.rs` 7ec6c93ff0d0, `attention.rs`(web) 32fb8a503f7b, `context_summary.rs` 961033e68f81, `topic_screen_tests.rs` 9cfbd4867873, `impact_review.rs` 4fe0787cd370, `i18n.rs` 29b64e2a6bfb, `i18n/en.rs` 8e93d121f935, `i18n/ko.rs` 5defd8014100.
+
+**K4(E·D)에게 — 바뀐 구조·선택자·문장·순서.**
+
+- 개요 `section[data-area="overview"]`의 자식: `section.attention-list[data-component="attention-list"][aria-labelledby="attention-heading"]`(**첫 자식**, h2 `Needs your attention`) → (공식 보기면 `section[data-component="official-content"]`) → `div`(공식 보기면 `hidden`) > `section[data-component="context-summary"]` → `section[data-component="area-status"]` → 받은 전문가 요청. **`section[data-component="next-step"]`·`#next-step-heading`(h2)·`#next-step-mark-outcome` 없음.**
+- 목록 안: 기존과 같이 소개·알림 줄·설정 줄·알림 설정 링크·일일 요약 → `ul.item-list[aria-label="Attention items"]` > `li.attention-item[data-item-key]`가 **모든 항목**(서버 순서). 첫 `li`만 `data-next-step="true"`이고 첫 자식 `h3#next-step-heading.type-label` `Next step`, 마지막 자식 `p.type-meta` `This is guidance, not an order: you can use every area and every action you are allowed without following it.` → `Mark all as read` → 결과 줄 `#attention-mark-outcome`(표지 항목의 `Mark as read` 결과도 여기). 항목 0이면 `Nothing needs your attention right now.` 한 번(표지·안내 없음). **없어진 문장:** `No action is needed from you right now.`, `No other actions.`.
+- 요약 `Next actions` 절: 고정 `Register evidence`·`Record a claim`·`Ask AI privately` 없음. 조건부 가정 검토 항목이 있으면 그것, 없으면 개요 `What to do now is the list at the top of this page.`(`.empty-state__text`), 다른 화면(근거·이해·결정) `a#summary-actions-link.link-control` `See what to do now on the overview`(href `/topic/{id}`). 빈 `Current judgments` = `No claim is used as a judgment yet: a judgment is a claim that others are linked to with Depends on.`, 빈 `Key evidence` = `No claim is marked as a verified fact yet.`(둘 다 `.empty-state__text`; 다른 빈 절은 `None yet` 그대로).
+- **순서 규칙(구현)**: 정렬 키 = (보는 사람 자신의 기록이 현재 버전에서 더는 집계되지 않는 항목 먼저 — 행동 문장 `Check your understanding again at Topic v…`(C1)·`State your position again at Topic v…`(C4)) → 중요도(`Important` 먼저) → `since` 최신 → 키. 홈의 여러 사안 목록에도 같다(다른 사안의 더 새 `Important`보다도 재확인이 위). 개요 = 홈의 그 사안 항목 같은 키·같은 순서, 영향 = 그중 `reaches_impact` 항목의 같은 순서 부분열(같은 사안 범위 읽기를 걸러 그림).
+- 실제 브라우저에서 잴 것(K4 새 스펙 2·보고서): 1280×900 개요 첫 화면에서 `[data-component="attention-list"]` 위끝 = `main.screen` 내용 위끝(머리글 바로 아래), `li[data-next-step="true"]`가 목록의 첫 `li`이고 창 안(찾기 행동 0), `h3#next-step-heading` 위끝 < 그 `li`의 `.attention-item__label` 위끝, `[data-component="context-summary"]` 위끝 > 목록 아래끝. 변경 뒤 첫 항목의 행동 문장이 `Check your understanding again…` 또는 `State your position again…`.
+
+**K4에게 — 이제 실패할(또는 뜻이 바뀐) e2e(확인: `rg`, 실행 안 함).**
+
+- `support.ts:116` `nextStep`(= `section[data-component="next-step"]`)이 아무것도 잡지 않는다(21곳). 직접 쓰는 곳은 실패: `attention-surfaces.spec.ts:286·292·293·316·419·421·422(#next-step-mark-outcome)·430·477·492·547·556·626·627`, `epic-facilitation-depth.spec.ts:589`, `topic-screen.spec.ts:65`(h2 `Next step` → 이제 h3, 첫 `li` 안). `.or(attentionItems(page))`로 묶은 `attention-list.spec.ts:53`(`topicItems`)·`impact-review.spec.ts:632`(`attentionItem`)은 목록 갈래만 남아 통과할 수 있으나 뜻(다음 한 걸음 + 나머지)이 비었다 — 같은 강도로 옮길 것. 새 helper 후보: `li[data-next-step="true"]`(목록의 첫 `li`).
+- `support.ts:710` `topic-overview` 주요 행동 `nextStep(page).getByRole("link")` → 목록 첫 항목의 링크로.
+- `support.ts:959-979` `expectGateAttentionApplied`: 개요는 이제 목록 N(다음 한 걸음 1 + N−1 아님), `No action is needed…`·`No other actions.` 없음, 빈 목록 문장 `Nothing needs your attention right now.` 한 번. `support.ts:2536` `attentionParts`의 `section[data-component="next-step"]` 갈래는 빈 갈래가 된다.
+- `topic-screen.spec.ts:62-73`: "list below shows only the rest"(`attentionItems(...).and(itemByKey(first))` 0개, `toHaveCount(1)`) → 이제 두 항목 다 목록 안; `core = [nextStep, contextSummary, attention, areaStatus]` 순서 → `[attention, contextSummary, areaStatus]`.
+- `attention-surfaces.spec.ts:282-286`("the next step is the server's first item… the list the rest"): 서버 첫 항목 = 다음 한 걸음이라는 뜻은 그대로지만(`overview.items[0]` = 표지 `li`), 그 사안에서 관찰자에게 자기 재확인(C1/C4) 항목이 있으면 이제 그것이 첫 항목이다 — `reconsideration.item_key`가 첫째라는 기대는 S2 순서와 대조 필요(B4). 같은 스펙의 홈 순서 단언도 같은 이유로 확인. 또 `itemByKey(...).locator("p")).toHaveText(lines[key])`(:288)는 표지 항목이면 마지막 `p`(안내)가 하나 더 있다.
+- `epic-facilitation-depth.spec.ts:589-591`: 첫 항목의 첫 `p`는 여전히 범주 줄(`h3`가 `p`가 아님)이지만 `nextStep(page)`가 비어 실패.
+- 요약 고정 행동·`None yet`: e2e에서 `Register evidence`·`Ask AI privately`·`Next actions`·`None yet`을 단언하는 곳은 `rg`로 찾지 못했다(README·CONVENTIONS·docs는 K4 문서 몫: CONVENTIONS :403-433의 개요·`AttentionPart::NextStep`·요약 다음 행동 문장).
+
+**끝 상태.** `ls target` → exit 2(없음). 커밋 안 함. tickets.toml·epic Notes·roadmap·EXPERIENCE·e2e·README·CONVENTIONS 손대지 않음, docker e2e·전체 게이트 실행 안 함(conformance만 계획대로). 새 `#[allow`·`serde_json::Value` 줄 0, golden `.hex` 변경 0, `crates/{domain,wire,server,adapters,kernel}`·`migrations` 변경 0, `crates/application`은 S2의 세 제품 파일과 시험 둘뿐.
+
+### K4 1부 e2e 이전·새 스펙·보고서 (e2e 작업자 E, 2026-11-23, 미완 — K4 체크 안 함)
+
+**바꾼 파일(e2e·README만, 제품 코드 변경 없음).** `e2e/support.ts`, `e2e/overview-decision-usability.spec.ts`(새), `e2e/experience-report.mjs`, `e2e/playwright.config.ts`(`testMatch` 맨 앞), `attention-surfaces.spec.ts`, `attention-list.spec.ts`, `topic-screen.spec.ts`, `impact-review.spec.ts`, `epic-facilitation-depth.spec.ts`, `expert-and-checks.spec.ts`(계획 밖: `attentionParts` 제거의 결과), `private-panel-usability.spec.ts`(1200×800 복귀), `README.md`(수치 줄 :1307 84/260 → 85/265, :1394 `existing` 82 → 84, 새 스펙 설명 한 줄 :1377, private-panel 설명의 "1200×900" → "1200×800" 한 구절; 산문 절은 문서 배치 몫 — `topic-screen` 설명 :1312 "leads with the next step … then what needs attention"도 문서 배치가 고칠 것).
+
+**support.ts.** `nextStep` = `attentionItems(page).and('li:first-child[data-next-step="true"]')`(목록의 첫 항목일 때만 잡힘); 새 `nextStepGuidance`, `expectNextStep(page, key)`(첫 항목 키·목록 안 표지 하나·첫 자식 h3 `Next step`·마지막 자식 안내·안내 하나), `expectOverviewLeadsWithList`, `attentionKeys`, `itemLines`(항목의 `p`에서 안내 줄 제외 — 상태 줄이 마지막), `itemParts`, `redoAction`(`^(Check your understanding|State your position) again at Topic v\d+\.$`), `expectAttentionOrder(items)`(재확인 → Important → 최신 → 키, 계획 B4 확인), 요약 문장 상수 `summaryJudgmentsEmpty`·`summaryEvidenceEmpty`·`summaryActionsAbove`·`summaryActionsLink`, `headerBar`·`expectHeaderBar(page, views)`(막대 자식 순서 freshness → context-views → `#private-facilitator-toggle` → `#work-mode`, `Read again`·`Private questions`가 머리글에 하나씩 막대 안), `decisionBanner`·`wordingHeading`·`statementOpener`, `edgesAtScrollStart`(모든 조상 scrollTop을 더한 첫 화면 좌표), `reportLayout`·`LayoutMeasurement`(`layout-{measure}` attachment, UUID 거부, `[layout]` 콘솔 줄), `expectUnderstandingStep`(`recheckNow`에서 떼어 냄, 동작 같음). `attentionParts` 삭제(빈 갈래) → `itemByKey`·`attentionText`는 `attention(page)`. `expectGateAttentionApplied`: 개요 = 목록 N(다음 한 걸음 1 + N−1 아님), 첫 항목 `expectNextStep`, 빈 목록이면 표지 0 + `Nothing needs your attention right now.`, 옛 두 문장 0. `markRead`는 `itemLines(item).last()`. `support.ts:710` 개요 주요 행동은 새 `nextStep`으로 그대로 성립(무변경).
+
+**스펙 이전(같은 강도).** `topic-screen:64-80` "목록이 나머지만" → `expectNextStep(first)` + 화면 키 순서 = `[first, second]` + 각 1개, `core = [목록, 요약, 영역 상태]` 위→아래; 추가: 요약 `Next actions` = `Review conditional assumption: …` 하나, 빈 `Current judgments`·`Key evidence` 문장(그 절에 `None yet` 없음), 고정 세 문장·`What to do now…` 없음. `attention-list`·`impact-review`의 `.or` 별칭 → `attentionItems`(한 목록 = 전부; 별칭 삭제), 개요 항목 줄은 `itemLines`. `epic-facilitation-depth:588` → 목록 1개·그것이 다음 한 걸음(`expectNextStep`)·첫 줄 범주. `expert-and-checks` `attentionParts` 세 곳 → `attention`(목록 정확히 1개를 스캔). `attention-surfaces`: 홈에 `expectAttentionOrder(homeList)` + 화면 키 = 읽기 키(여러 사안 순서, B4); 개요 = 홈의 그 사안 항목 같은 키·같은 순서, 첫 항목은 관찰자 자신의 재확인(`redoAction`)이고 이해 재확인이 reconsideration·dispute보다 앞, 그것이 다음 한 걸음; 시험 2의 "다음 한 걸음 자기 결과 줄"(K3가 없앤 장치) → 목록의 결과 줄 하나(`#attention-mark-outcome`, 페이지의 alert/status 하나)로, 실패·재전송·잃은 답·미확인 중 다른 항목 거절(`formUnconfirmedEdited`) 순서 그대로 같은 부분 안에서; 새 owner dispute(Important, 최신)는 재확인 바로 뒤이고 다음 한 걸음은 그대로(옛 "새 dissent가 다음 한 걸음" → S2 새 순서, B4(a)); 390 폭 바닥은 다음 한 걸음 + 목록의 reconsideration 항목, `linesInOrder`는 항목 자식 전부(표지·줄·링크·안내)가 위→아래.
+
+**발견(B4(a), 제품 결함 아님).** 관찰자의 두 재확인(이해·표명)은 같은 변경 시각(`since`)이라 순서는 키(해시)가 정한다 — 첫 PG 실행에서 `attention-surfaces` 시험 1이 "첫 항목 = 이해 재확인"을 가정해 실패(`:290`, 받은 키는 표명 재확인), 시험 2·3은 그 픽스처의 키 운으로 통과. 규칙 자체(`expectAttentionOrder`)는 통과. 고침: 첫 항목 = 읽기의 첫 항목이고 `redoAction`, 이해 재확인 < reconsideration·dispute, 바닥 링크 이름은 첫 항목의 첫 링크. `topic-screen` 첫 실행: 내가 더한 "다른 절도 `None yet` 없음"이 틀린 가정(관찰자 요약에 빈 절 하나가 있음) → `None yet` 부재를 D3b 두 절로 한정(기존 단언 약화 아님 — 새 단언의 범위 수정). **두 고침 뒤 narrow 재실행 안 함**(예산 종료).
+
+**새 스펙(시험 다섯, PG 2회 모두 `5 passed`).** 1 머리글 막대·변경 뒤 결정 영역(배너 첫 요소·문구·opener·요약 순서, `Up to date`·같은 `Topic v`·"Not current" 없음, 옛 `Statement recorded.` 사라짐, `#wording-review-status` = review needed(변경 전 양성 대조 `Every related member has stated on decision wording v2.`)·집계 `3 not stated`, 결정 요약의 D3b 두 문장·`#summary-actions-link`); 2 B(consultant)의 개요·홈·영향 같은 키·순서(영향 = `reachesImpact` 부분열 = 두 재확인), 재확인 둘이 맨 위·A의 옛 Important dissent가 셋째, 개요 첫 요소가 목록, 찾기 행동 0; 3 Agree: 선택 전 안내(`toHaveAccessibleDescription`)·링크, `expectAgreeBlocked`(POST 0, 읽기 장벽 — 계획의 `expect.poll` 상한 대신 기존 K2b helper), 링크 → 확인 폼 포커스 → 정렬 → Back → 같은 초안 → `Agree (v1)`; 4 라이브 갱신(CLI `RecordClaim`, 결정 영역 루트 `data-reflected-cursor` 변화 관찰)에서 폼 값 유지, 제출 요청을 `route`로 붙잡은 동안 같은 일(해제는 cursor 변화 뒤) → 기록된 이유 = 입력(요청 본문과 결정 읽기의 내 표명); 5 390×844·320×568 가로 넘침 0·머리글과 배너 바닥·결정 순서, 한국어(내비 `한국어로 보기`) 1280×900 넘침 0·바닥. 주장 기록은 사안 버전을 올리지 않으므로(`evolve_topic_access`) 붙잡힌 표명이 Conflict가 되지 않는다.
+
+**보고 수치(PG, `/tmp/ideapot-125-k4/logs/pg-overview-decision-usability.spec.log`, 보고서 사본 `/tmp/ideapot-125-k4/reports/`).** `header-height` 결정 영역 1280×900 닫힘 **200.02**(▲, 목표 200) / 열림 150.42 / 390×844 460.02(창 높이 대비) / 320×568 544.8 / 한국어 1280×900 150.42; `decision-wording-top` 변경 전 278.02, 변경 뒤 516.39; `statement-opener-bottom` 변경 전 807.56(≤900), 변경 뒤 **1043.34**(▲, K2-M 발견 2와 같은 결); `decision-banner-top` 278.02; `decision-banner-offset`(패널 내용 위끝 기준) 0(첫 실행은 패널 테두리+padding 포함 25로 재서 기준을 고침); `overview-next-step-link-bottom` 722.8(항목 3); `task-find-next` 0(목표 0), `task-agree` 10(목표 10).
+
+**`layout-` 보고서.** `experience-report.mjs`: 접두사 `layout-`, 항목 판별 `"measure" in entry`, 판정 `px > target` → over, 절 "## Layout measurements (report only)"(task 절 뒤, `| measure | px | target | viewport | context |`), JSON `layout`, 머리 문장 "…, task action counts and layout measurements are report only.", summary 줄 무변경. self-test: 빈 보고서 전체 바이트, within/over 네 행, 목표와 같은 값은 within, 이스케이프, budgets·tasks 0, 절 순서, mixed에 layout, UUID 세 곳 거부, reporter가 `layout-` body를 모으고 path-only를 무시.
+
+**1200×800 복귀(DW :671).** `private-panel-usability` 시험 3: 1200×800에서 패널 폭 360·영역 옆·패널 아래끝 ≤ 800, `Ask privately`가 창 안이고 패널 상자 안(상대 위치). 이번 실행에서는 돌리지 못함.
+
+**정적(모두 exit 0).** `npm --prefix e2e run check:helpers` `0 violations in 85 spec files`; `check:helpers:self-test` ok; `report:self-test` `self-test ok`; dummy env `--list --reporter=list` `Total: 265 tests in 85 files`, 새 스펙 이름 다섯(`logs/list1.log`); `tsc --noEmit …`(12.24 설정) 바꾼 9파일 exit 0(최종 바이트).
+
+**narrow(`/tmp/ideapot-e2e-narrow.sh`, 하나씩, `/tmp/ideapot-125-k4/run-narrow.sh`, 요약 `logs/narrow-summary.txt`).** PG: `overview-decision-usability` 5 passed ×2, `attention-list` 3 passed, `attention-surfaces` 1 failed 2 passed(위 B4(a) — 고침, 재실행 안 함), `topic-screen` 1 failed 4 passed(위 — 고침, 재실행 안 함). 예산 종료로 배치를 멈춤: PG 미실행 `impact-review`, `epic-facilitation-depth`, `private-panel-usability`, `expert-and-checks`, `work-mode`, `assistance-panel`, `experience-gate`, `app-shell`, `/stale`, `/consensus`, 그리고 고친 둘의 재실행; Turso 전부 미실행. compose `e2e` 프로젝트 down, 남은 컨테이너 `ideapot-32-pg186`뿐, `ls target` exit 2, 커밋 없음.
+
+### K4 검증 (e2e 작업자 E4, 2026-11-23)
+
+**범위.** K4 1부 뒤 남은 narrow e2e를 PG·Turso에서 스펙 하나씩 돌렸다(`/tmp/ideapot-e2e-narrow.sh <pg|turso> "<spec>"`, 순차 실행기 `/tmp/ideapot-125-k4v/run.sh`, 로그 `/tmp/ideapot-125-k4v/logs/`, 요약 `logs/narrow-summary.txt`). 한 번에 compose 하나, 실행마다 그 프로젝트만 `down -v`. **e2e·제품·README 편집 없음**(모두 통과해 고칠 것이 없었다). K4 1부의 미검증 두 고침(`attention-surfaces` 첫 항목 = 읽기의 첫 재확인, `topic-screen` `None yet` 부재를 D3b 두 절로 한정)은 PG·Turso 모두 통과로 확인.
+
+| 스펙 | PG | Turso |
+|---|---|---|
+| `attention-surfaces` | 3 passed | 1차 1 failed 2 passed → 단독 재실행 3 passed(**flaky**, 아래) |
+| `topic-screen` | 5 passed | 5 passed |
+| `impact-review` | 3 passed | 3 passed |
+| `epic-facilitation-depth` | 3 passed | 3 passed |
+| `private-panel-usability`(1200×800 시험 3 포함) | 5 passed | 5 passed |
+| `expert-and-checks` | 4 passed | 4 passed |
+| `overview-decision-usability` | 5 passed | 5 passed |
+| `attention-list` | 3 passed | 3 passed |
+| `work-mode` | 5 passed | — |
+| `assistance-panel` | 4 passed | — |
+| `experience-gate` | 6 passed | — |
+| `app-shell` | 4 passed | — |
+| `stale.spec`(정규식이 `ai-stale` 4개도 실행) | 7 passed(`ai-stale` 4 + `stale` 3) | — |
+| `consensus.spec`(정규식이 `alignment-consensus` 4개도 실행) | 7 passed(`alignment-consensus` 4 + `consensus` 3) | — |
+| `alignment-stance`·`invariant-impact`·`kf2-demo`·`withdrawal`(K2b 이전분) | — | 각 1 passed |
+
+**Turso `attention-surfaces` 1차 실패(flaky, 12.25와 무관한 단언).** 시험 1 `:228` `await expect.poll(() => announced(observer)).toContain(\`New for you: ${categoryLabels[newest.category]} — ${newest.reason}\`)` — 기대 `New for you: Dissent and conditional premises — Official version 1 is under reconsideration after a recorded change.`, 받은 배열 `[]`, 15s 시간 초과(`logs/turso-attention-surfaces.log`). 같은 단언이 baseline `e2167a1c25`의 `:229`에 그대로 있고(이번 티켓이 바꾸지 않은 줄), 제품 쪽 `announce`·`#attention-announcement` 변경도 없다(diff 확인). 단독 재실행 3 passed(`logs/turso-attention-surfaces-202901.log`), PG 3 passed. [추정] `recordAnnouncements`는 이미 본 `#attention-announcement` 요소의 글이 바뀔 때만 적으므로, 그 요소가 알림 글을 이미 가진 채 새로 그려지면 기록이 빈다 — 기존 helper의 경합 후보, 12.25 범위 밖이라 고치지 않음.
+
+**새 스펙 보고 수치(`[layout]`·`[task]`, PG·Turso 같은 값).** `header-height` 결정 영역 1280×900 닫힘 **200.02**(목표 200, over) / 열림 150.42 / 390×844 460.02(목표 창 높이 844) / 320×568 544.8(목표 568) / 한국어 1280×900 닫힘 150.42; `decision-wording-top` 변경 전 278.02, 변경 뒤 516.39; `statement-opener-bottom` 변경 전 807.56, 변경 뒤 **1043.34**(목표 900, over); `decision-banner-offset` 0(패널 내용 위끝 기준); `decision-banner-top` 278.02; `overview-next-step-link-bottom` 722.8(항목 3); `task-find-next` 0(목표 0); `task-agree` 10(목표 10). 두 over는 K4 1부·K2-M 발견과 같은 값(보고 전용).
+
+**정적(모두 exit 0).** `npm --prefix e2e run check:helpers` `0 violations in 85 spec files`; `check:helpers:self-test` `self-test ok: R1-R8 …`; `report:self-test` `self-test ok`; dummy env `--list` `Total: 265 tests in 85 files`(새 스펙 줄 5); `tsc --noEmit …` 바뀐/새 e2e TS 18파일(`support.ts`, `playwright.config.ts`, 스펙 16) exit 0. README 수치 줄 `:1307`(85 spec files·265 tests) 맞음 — 손대지 않음.
+
+**끝 상태.** compose `e2e`·`turso-e2e` 프로젝트 내려감(`docker compose ls -a` 비어 있음), 실행 중 컨테이너 `ideapot-32-pg186`뿐, `ls target` exit 2, 커밋 없음, tickets.toml·epic Notes 손대지 않음.
+
+### K4 2부 문서·e2e 가드 (작업자 Build125C4, 2026-11-23)
+
+**바꾼 파일(문서·이 계획만; 제품·e2e 최종 바이트 변경 없음 — 가드 변경은 모두 백업으로 복원해 sha256 확인).** 문서 편집을 모두 마친 뒤에 첫 e2e를 돌렸다(README·`docs/`가 이미지 컨텍스트라 한 번만 다시 빌드되게).
+
+- `README.md`(K4 1부의 수치·새 스펙 줄은 그대로, 산문만): :1027-1041 attention 절 — 개요는 맨 위 한 순서 있는 목록, 첫 항목에 `Next step` 표지·안내, 따로 된 다음 한 걸음 칸 없음, 순서 규칙(자기 재확인 `Check your understanding again…`·`State your position again…` → `Important` → 최신 → 키, 개요 = 홈의 그 사안 항목 같은 순서, 영향 = 닿는 항목 같은 순서, 항목 존재·중요도 불변); :1326 `topic-screen.spec.ts` 설명(목록이 먼저, 첫 항목 `Next step`, 요약 `Next actions`·빈 절 문장); :1675-1694 새 문단(S-02 절) — 머리글 구조(메타 한 줄·제목·목적 줄임 없음·줄바꿈되는 도구 막대 하나), 패널이 내비를 접는 720–1391px에서 토글이 첫 줄, 1280×900 200px 목표는 보고만(`header-height`), 720px 미만은 머리글·토글 행이 페이지와 함께 스크롤, 개요 순서(목록 → `Current context` → `Areas`), 요약 `Next actions`가 고정 목록이 아님(`What to do now is the list at the top of this page.` / `See what to do now on the overview`), 빈 `Current judgments`·`Key evidence` 문장; :480-484 경험 보고서 문단에 `task-`·`layout-` 절 한 문장; :2324-2327(S-07) `Meaning still unclear`·`Alignment held` → `I don't understand this question`·`Not aligned yet`(+`CheckHeld` 문장), :2331 표 예시 `Alignment held at Topic v3`·`Cannot be confirmed with your access` → `Not aligned yet at Topic v3`·`Not shared with you`; :2421(S-08) 성공 문장이 버전을 넘으면 사라지고 자기 기록이 올린 버전에서는 남음, :2423-2430 새 문단 결정 영역 순서(S4), :2461-2473 새 문단 `Agree` 안내(설명·링크·`Agree` 선택 때만 막힘·`Dissent`/`Hold` 안 막힘·서버가 권위), :2485-2493 맥락 변경 = 배너 `Changed at Topic vN: re-check before you state` + `Re-check now`(단계 규칙) + `Review the impact`, 머리글 `Up to date`·같은 `Topic vN`, `Not current`는 읽기 실패에만.
+- `CONVENTIONS.md`: :168-175 Experience gate에 `layout-` 첨부·"Layout measurements (report only)" 절·JSON `layout`; :186-190 byte-identical 규칙에 승인된 결정만 예외(12.25 S8 다섯 키, index 유지); :238-239 `#work-mode` = 머리글 도구 막대의 마지막 자식; :411-424 개요 = 한 목록(`AttentionSection` `part: List, lead: true`, 첫 `li[data-next-step]`·`Next step` h3·안내, 건너뛰기 없음), `AttentionPart::List` + `lead`, 결과 줄 `#attention-mark-outcome`; :436-445 새 규칙 attention 순서(`Draft.redo` — `UNDERSTANDING_OUTDATED`·`STATEMENT_NOT_CURRENT`만, 표시 순서 전용 내부 플래그, 와이어 `AttentionItemWire` 불변, 항목 존재·중요도 불변, web은 재정렬 안 함); :455-462 요약 빈 절 위치 규칙(`SummaryJudgmentsEmpty`·`SummaryEvidenceEmpty`·`EmptyNone`)과 `Next actions`(고정 행동 없음, `SummaryActionsAbove`/`#summary-actions-link`); :463-484 새 규칙 결정 영역 순서·배너·`Re-check now`(`recheck_step`)·"Not current"는 머리글 읽기 실패에만; :510-524 새 규칙 머리글 구조·높이 상한 없음(200px는 `layout-header-height` 보고)·720–1391.98 토글 행(grid만)·720px 미만 `.app-content` 스크롤(머리글이 페이지와 함께); :666-677 `Agree` 예고(`AgreeNeeds`, 설명·`UnderstandingStepLink`, `Agree` 선택 때만 `FormShell.blocked_reason`, 숨김·비활성 스타일 금지, 서버가 권위); :760-765 성공 문장이 버전을 넘으면 사라짐(`OnDemand.recorded_at`, `use_outcome_shown`, 자기 기록은 남음).
+- `docs/demo-presentation.md`: :24 확인 문장이 다른 사람의 버전 이동 뒤 사라짐; :33(투어 2) 개요 = 맨 위 `Needs your attention`, 첫 항목 `Next step`; :36(투어 5) `Check your understanding`, `Propose a decision wording`, `Record your statement`(문구 바로 아래); :38(투어 7) 개요가 같은 순서; :48(1단계) 개요 목록; :53(6단계) `Check your understanding`, `I don't understand this question: …`; :54·:55 `Propose a decision wording`·`Record your statement`; :58(11단계, 제목 "show the change") 옛 `Not current — …` → 배너 머리·`Re-check now`·`Review the impact`, 머리글 `Up to date`; :59(12단계) `Re-check now`가 확인 폼을 바로 엶, `Record your statement`.
+- `internal-use-1/session-guide.md`(영어 라벨 + 한국어 짝 규칙 그대로, 라벨은 `en.rs`·`ko.rs`에서 확인): A2 표 :31-32(개요 = 한 목록 첫 항목 `Next step`, 홈 같은 순서), :38(`Check your understanding → Check understanding`, `Record your stance → Record stance`), :39-42(`Propose a decision wording → Propose decision wording`(문구가 있으면 `Revise the wording`), `Record your statement → Your statement → Submit statement`; 새 줄 `Check your understanding at Topic vN`, 배너 머리·`Re-check now`, S8 용어 셋); S1 :65, S4 :75(`I don't understand this question: …`, `Not aligned yet at Topic vN`), S5 :77(열기/제출 라벨, `Agree` 안내·링크), S6 :79(배너·`Re-check now`·개요 재확인 먼저); B2 관찰 S1 :120, S6 :124(옛 `Not current — …` → 배너).
+- `deferred-work.md` :695-718 새 절 「Deferred from: epic-experience-conformance 25 overview and decision usability (2026-11-23)」: 바뀐 것(S1–S9), 적용 경계 확장(`Draft.redo`, 와이어 불변), K2-M 발견, 시연 사안 머리글 224.81px, `layout-` 절, 1200×800 복귀(12.24 절 :670·:671 해소 표시는 새 절에만 적음), 서버 거절 문장 낱말 차이(위험 (6)), **12.26 후보 목록 (a)–(m)**(엔트리 아님).
+
+**e2e 가드(PG, 새 스펙만 `/tmp/ideapot-125-k4b/run.sh pg <이름>` → `/tmp/ideapot-e2e-narrow.sh pg "overview-decision-usability.spec"`, 하나씩, 매번 이미지 다시 빌드 약 550–585초, `wasm-opt … SIGABRT`는 기존대로 출력되고 빌드 계속; 로그 `/tmp/ideapot-125-k4b/logs/guard-<G>.log`, 요약 `logs/summary.txt`).** 백업 `/tmp/ideapot-125-k4b/backup/`(9파일, `fixed.sha256` = 가드 전 sha256 — K1·K2·K3 Notes의 최종 값과 같음). 변경은 edit 도구로, 복원은 백업 `cp -p`, 매번 `sha256sum -c fixed.sha256` 9파일 OK(`logs/sha-after-<G>.log`). G3·G7·G9는 계획의 가드 목록이 단위 시험 가드만 요구해(새 스펙 실패를 요구하지 않음) e2e로 돌리지 않았다(K2·K3가 단위 가드를 관찰함).
+
+| 가드 | 바꾼 것(임시) | 결과(기대한 실패 관찰) |
+|---|---|---|
+| G1 | `context_header.rs` 막대 안 `PanelToggle`을 옛 `div.action-row`로 감쌈 | exit=1, 2 failed: 시험 1 `:167` `expectHeaderBar`(막대 자식 `[freshness, context-views, null, work-mode]`), 시험 5 `:423` 같은 단언 |
+| G1b | `tailwind.css` `.context-header__bar`의 `flex-wrap: wrap;` 삭제 | exit=1, 시험 5 `:425` `noHorizontalOverflow(headerBar)` "area content width" 319 > 316(390×844) |
+| G2 | `topic_areas.rs` `DecisionArea`에서 `TopicAgreement`를 요약·근거 `div` 뒤로(요약 먼저) | exit=1, 2 failed: 시험 1 `:177`·시험 5 `:433` `expectDecisionOrder` "context-summary follows #record-statement-toggle" |
+| G4 | `form.rs` `use_outcome_shown`이 `state.recorded`만 돌려줌(`!moved_on` 제거) | exit=1, 시험 1 `:204` `formOutcome(record-statement)` 기대 0·받음 1(변경 뒤 옛 `Statement recorded.`가 남음) |
+| G5 | `agreement_forms.rs` `StatementForm`의 `agree_needs`를 늘 `None`(`.filter(|_| false)`) | exit=1, 시험 3 `:302` `toHaveAccessibleDescription` 기대 `Agree needs your aligned understanding check at Topic v7. Dissent and Hold do not.`·받음 "" |
+| G6 | `attention/mod.rs` 정렬 키의 `Reverse(redo)` 두 줄 삭제 | exit=1, 시험 2 `:237` `expectAttentionOrder` — 받은 순서가 dissent(high) → 표명 재확인 → 이해 재확인 |
+| G8 | `attention.rs` `AttentionItems`가 `lead`일 때 첫 항목을 건너뜀(`.skip(usize::from(lead))`, 옛 `skip_first: true`에 해당, K3 G8b 모양) | exit=1, 시험 2 `:244` `attentionKeys` 기대 3·받음 2 |
+| G10 | `en.rs` `ContextChangeHeading`을 옛 `Not current — the topic context changed to Topic v{version}` | exit=1, 2 failed: 시험 1 `:188`·시험 5 `:433` 새 배너 머리 `toBeVisible` element(s) not found |
+| G11 | `agreement_forms.rs` `StatementForm`에 시험용 `use_effect` — 라이브 알림이 `ChangeKind::Claim`이면(알림 cursor마다 한 번) `StatementEdit::Reason("")`(12.24 G9 방식) | exit=1, 시험 4 `:371` → `kept` `:362` Reason `toHaveValue` 기대 입력 문장·받음 "" |
+
+모든 가드에서 실패는 기대한 시험만이고 나머지 시험은 통과했다(G1·G2·G10은 같은 단언을 쓰는 시험 5도 함께 실패 — 기대 밖 실패 아님). 기대한 시험을 실패시키지 못한 가드는 없다(발견 없음).
+
+**복원 뒤 최종 실행(같은 트리, 한 번씩).** PG `overview-decision-usability.spec` exit=0 `5 passed (23.3s)`(558초, `logs/final-pg.log`); Turso exit=0 `5 passed (21.5s)`(472초, `logs/final-turso.log`). PG 보고 수치는 K4 검증과 같다: `header-height` 200.02(닫힘)/150.42(열림)/460.02(390×844)/544.8(320×568)/150.42(한국어), `decision-wording-top` 278.02 → 516.39, `statement-opener-bottom` 807.56 → **1043.34**, `decision-banner-offset` 0, `decision-banner-top` 278.02, `overview-next-step-link-bottom` 722.8, `task-find-next` 0, `task-agree` 10. 실행마다 그 compose 프로젝트만 `down -v`(narrow 스크립트), 끝에 `docker compose ls -a` 비어 있음·실행 중 컨테이너 `ideapot-32-pg186`뿐.
+
+**정적(모든 실행 뒤, 로그 `/tmp/ideapot-125-k4b/logs/`).** `npm --prefix e2e run check:helpers` exit 0 `0 violations in 85 spec files`; `check:helpers:self-test` exit 0 `self-test ok: R1-R8 each fire on their planted line; …`; `report:self-test` exit 0 `self-test ok`; `env -u RUST_LOG CARGO_TARGET_DIR=/mnt/build/cargo-magicpot cargo fmt --check` exit 0(출력 0줄), 그 전후 `crates/web/src`·`i18n`·`application` attention·workbench·시험 파일 sha256 동일; 가드 대상 9파일 `sha256sum -c fixed.sha256` 모두 OK; `ls target` exit 2(없음).
+
+**계획과 다른 점·계획 밖 결정.**
+
+1. G1은 막대 `div`를 없애지 않고 `PanelToggle`만 옛 `div.action-row`로 감쌌다(막대 자식 순서 단언이 같은 자리에서 실패 — 시험 1·5).
+2. G8은 `skip_first`가 K3에서 지워져 K3 G8b와 같은 "`lead`이면 첫 항목 건너뜀"으로 걸었다.
+3. 과제 지시의 K2-M 수치("1043px, 첫 화면 밖 127px")는 출처가 둘이다 — 1043.34px는 새 스펙(첫 화면 밖 143px), 127px는 K2-M 진단 사안(1027.3px). deferred-work에는 둘을 출처와 함께 적었다.
+4. 12.24 절의 :670·:671 줄은 고치지 않고 새 절에서 해소를 말했다(기존 절 무변경, 최소 diff).
+5. 전체 게이트·전체 e2e는 실행하지 않았다(이 배치 범위 밖) — K4 받아들임의 "그다음에만 전체 게이트"는 오케스트레이터 몫으로 남는다.
+
+**끝 상태.** 커밋 없음. tickets.toml·epic Notes·roadmap·EXPERIENCE 손대지 않음. 이 배치가 남긴 변경은 위 다섯 문서와 이 계획(K4 체크·이 절)뿐이다.
+
+### Review-fix (작업자 Fix125Review, 2026-11-23)
+
+리뷰(P1 없음)의 고칠 목록 1–9만 적용했다. 오케스트레이터가 승인한 문장 변경 밖의 S1–S9는 그대로다. 새 카탈로그 index 없음(다음 빈 번호 2121 그대로), 새 `#[allow]`·`serde_json::Value` 없음, golden `.hex`·wire 무변경, 커밋 없음.
+
+1. **F1/A1 `SummaryJudgmentsEmpty`(2119).** 코드(`workbench.rs` `summarize`)의 판단은 `Depends on` 관계의 **출발** 주장(`relation.claim_id`, 다른 주장에 기대는 주장)이다. 영어 → `No claim is used as a judgment yet: a judgment is a claim that depends on other claims, linked with Depends on.`(한 문장), 한국어 → `아직 판단으로 쓰이는 주장이 없습니다. 판단은 '의존' 관계로 다른 주장에 기대는 주장입니다.`(화면 라벨 `RelationDependsOn`/`TypeDependsOn` = `의존`; 카탈로그는 다른 키를 끼워 넣는 선례가 없어 낱말을 인용함). 같이 고친 곳: `context_summary.rs`의 문서 주석("a claim others depend on" → 다른 주장에 기대는 주장)·시험 문장·한국어 이스케이프 주석, `e2e/support.ts` `summaryJudgmentsEmpty`, README :1690-1692. 이 계획의 Design Notes 카탈로그 표(:722)는 당시 결정 기록이라 고치지 않았다(이 절이 바뀐 문장).
+2. **A2 배너 제목.** `DecisionChangeBanner`의 제목 `h3` → `h2`(`type-label` 그대로, id 없음). 시험 `screen_tests::a_context_change_leads_the_panel_with_its_reasons`가 이제 `<h2 class="type-label">Changed at Topic v3: re-check before you state</h2>` 전체 태그를 고정. 결정 화면 제목 순서(코드에서 확인): `h1` 사안 제목(머리글) → (변경 있으면) `h2` 배너 → (재논의 열림이면) `h3` `#decision-reconsideration-heading` → `h2` `#decision-wording` → `h3` Conditions·Uncertainty, `h4` Premises → `h3` 구성원 표 캡션 → `h3` `#next-steps-heading` → `h4` Officialization·문구 변경 → `h2` `#context-summary-heading` → `h3` 요약 절. 건너뜀 없음. 관찰(고치지 않음, 목록 밖): 변경 없이 재논의만 열려 있으면 `h1` 다음이 `h3`(재논의)이다 — 기준선부터 있던 것, deferred-work (q)의 제목 순서 사각지대에 해당.
+3. **A3 `AgreeNeedsAlignment` 한국어.** `이견과 보류는 그렇지 않습니다.` → `이견과 보류에는 필요하지 않습니다.`(앞 문장 그대로). `agreement_forms` 시험의 한국어 문장 갱신(다른 문서에는 한국어 문장이 없음).
+4. **A6/R2 죽은 CSS.** `rg`로 `class="next-step"`·`.next-step`을 그리는 곳 0 확인(남은 것은 `data-next-step`·`next-step-heading`·`next-steps-heading`뿐, CSS를 읽는 시험 `controls`·`attention`·`a11y_shell_keyflow`에도 `next-step` 없음) 뒤 `style/tailwind.css`의 `.next-step`·`.next-step p/h2` 규칙과 포커스 선택자 둘(`.next-step a:focus-visible`, `.next-step .feedback-message:focus`)을 지웠다. 대체 강조 없음(S3).
+5. **F3 `topic_id`.** `StatementFormView`의 `#[props(default)] topic_id`를 필수 prop으로(빠지면 컴파일 오류). 제품 호출자 하나(`StatementForm`, `wire.topic_id`)는 그대로, 시험 하네스 `StatementHarness`에 `topic_id: TOPIC` 추가.
+6. **F4/R1 새 시험** `agreement_forms::tests::an_agree_the_server_refuses_is_said_and_keeps_the_draft`: `agree_needs: None`에서 `FormModel<StatementSpec>`이 `Agree`·이유·`RelatedMembers`로 보낸 뒤 서버가 domain `AlignRequired` 문장(`Agreeing requires your aligned understanding check at Topic v3.`)으로 거절 → 상태 `Rejected`·필드 문제 없음·초안 그대로, 그린 폼의 `#record-statement-status`가 `role="alert"`이고 `Not committed: Agreeing requires your aligned understanding check at Topic v3. Your inputs are retained.`, 선택값 둘 `selected`·이유 `value` 유지, 안내 링크 없음·제출 버튼 막힘 없음. **가드**: 백업 `/tmp/ideapot-125-fix/backup/`(`fixed.sha256`: `agreement_forms.rs` 2d7ed779…, `form.rs` 0fe2ca69…), `FormShell`의 `status`를 `status.filter(|_| false)`로 → `cargo test … an_agree_the_server_refuses` exit 101, `:2676` 상태 줄 개수 단언 실패(`logs/guard-f4.log`) → `cp -p` 복원, `sha256sum -c` 둘 OK(`logs/sha-after-f4.log`). 주의: `cp -p`가 옛 mtime을 되살려 cargo가 다시 빌드하지 않아 첫 전체 실행이 가드 바이너리를 돌렸다(1 failed) — `touch` 뒤 다시 빌드해 통과(아래).
+7. **F2/R3 `use_outcome_shown`.** 작은 올바른 고침이 없어 코드는 그대로 두고 deferred-work 12.25 절에 알려진 경계로 적었다: 대부분 영수증은 `Uuid`뿐이라 기록이 만든 버전을 모르고, `Landing`의 버전은 기록이 만들어진 버전(버전을 올리는 자기 기록에 쓰면 B5가 깨짐), 확인 순간의 머리글 버전은 자기 기록의 이동보다 앞선다 — 가르려면 화면이 없는 동안 프레임이 기록을 읽기에서 관찰해야 한다(프레임 단위). 가드 없음(코드 변경 없음).
+8. **R4/R5 e2e 보고.** (a) `task-find-next` 행의 `context`에 `measured: "by construction; guarded by the viewport assertion"`과 주석(지키는 것은 위 두 `toBeInViewport`). (b) 390×844·320×568 머리글 행은 새 measure `header-height-narrow`, 목표 = 1280×900 목표 200px(`headerTarget`, context `target: "the 1280×900 header target"`) — 보고 전용 그대로이고 두 값(460.02·544.8)은 앞으로 `▲ over`로 보인다; `reportHeader`가 measure를 받음. README 새 스펙 설명에 `header-height-narrow`와 `task-find-next`가 구성상 0임을 적음; 보고서 self-test는 measure 이름에 무관해 바꾸지 않음. (c) `attention-surfaces` 시험 2: `first.read ? 0 : 1` 대신 알려진 상태 — 첫 항목이 앞서 영향 영역에서 표시한 이해 재확인이면 읽음, 아니면(표명 재확인, 표시한 적 없음) 읽지 않음: `expect(first.read).toBe(firstMarked)`, `data-read`, 상태 줄 `Read`/`Unread`, `Mark as read` 0/1(더 강함).
+9. **deferred-work** 12.26 후보 (n) A4 결과 줄 포커스·스크롤, (o) A5 `Re-check now` 버튼 → 링크 검토, (p) A7 `·` 구분자, (q) 게이트 사각지대; (r)은 쉬워서 시험으로 구현해 목록에 넣지 않음: `crates/application/tests/attention.rs` `attention_puts_your_own_rechecks_first`에 같은 세계의 B(확인·표명 없음) 목록 — D3 있음, C1·C4 없음, 중요도 → 최신 → 키 순서, 중요도 불변.
+
+**검증(최종 바이트, 모두 `env -u RUST_LOG CARGO_TARGET_DIR=/mnt/build/cargo-magicpot`, cargo 하나씩, 로그 `/tmp/ideapot-125-fix/logs/`).** `cargo fmt --check` exit 0(출력 0줄); `cargo clippy -p ideapot-web --features server --all-targets -- -D warnings` exit 0; `cargo clippy -p ideapot-application --all-targets -- -D warnings` exit 0; `cargo clippy -p ideapot-web --features web --target wasm32-unknown-unknown -- -D warnings` exit 0; `cargo xtask experience-check` `0 violations in 2396 scoped items`; `--self-test` `19 rules each found at their planted line, negative fixtures clean`; `cargo test -p ideapot-web --features server --lib` `1298 passed; 0 failed`; `cargo test -p ideapot-application --test attention` `34 passed`; `npm --prefix e2e run check:helpers` `0 violations in 85 spec files`, `check:helpers:self-test` ok, `report:self-test` `self-test ok`; `tsc --noEmit …`(12.24 설정) `support.ts`·`overview-decision-usability.spec.ts`·`attention-surfaces.spec.ts` exit 0; 더미 환경 `npx playwright test --list` `Total: 265 tests in 85 files`(새 스펙 5줄); `ls target` exit 2. docker·e2e 실행 없음(다음 게이트 몫).
+
+### Gate fix (작업자 Fix125Report, 2026-11-24)
+
+전체 게이트(증거 `/tmp/ideapot-125-gate/`)가 찾은 e2e 결함 둘. 제품 코드·cargo 변경 없음, 커밋 없음. 버리는 재생·측정 스크립트는 저장소 밖(`/tmp/ideapot-125-fix-replay/`, `/tmp/ideapot-125-measure/`)에만 두었다.
+
+1. **보고서 접두사 충돌(실제 결함, 두 백엔드).** 12.25의 보고서 접두사 `layout-`이 `progress-tracer.spec.ts`의 기존 첨부 `layout-{window}`(`{ window, before, during }`, :172·:210)와 `layout-{window}-after`(askLayout 읽기 하나, :185)에도 맞아, 둘이 budget 가지로 떨어져 `entry.measured`가 undefined → `experience-report.mjs:84` TypeError로 `onEnd`가 깨졌다(전체 실행이 모두 통과해도 exit 1). **첨부 이름 목록**(`e2e/*.ts`·`experience-report.mjs`의 모든 `attach(`; `attachments.push`는 없음): `budget-{screen}`(support.ts:816), `same-named-{screen}`(:949), `task-{task}`(:2011), 12.25의 `layout-{measure}`(:2024), progress-tracer의 `layout-{window}`·`layout-{window}-after`, Playwright 자체의 `screenshot`·`trace`·`video`·`error-context`. **고침:** 12.25 접두사를 `screen-measure-`로 바꿨다(어느 첨부 이름도 이것으로 시작하지 않음) — `support.ts` `reportLayout`(콘솔 줄도 `[screen-measure]`, progress-tracer의 `[layout]` 줄과 구별), 스펙 머리 주석, README :481·:1391, CONVENTIONS Experience gate(:171-180)·머리글 규칙(:522), deferred-work 12.25 절, 이 계획 Design Notes(:740·:742)·Code Map plan-only. progress-tracer 첨부는 그대로다. 날짜 있는 기록(:66 frozen 사용자 결정, K4·Plan Change Log 등)은 당시 기록이라 두었고 이 절이 이름을 바꾼다. `experience-report.mjs`는 `KINDS` 하나(접두사, 절, 그 종류만 가진 키, 오류가 말하는 모양, 모양 검사)로 접두사와 판별을 묶었다: `onTestEnd`는 알려진 접두사의 본문이 그 종류의 모양이 아니면(JSON 아님 포함) `Experience report: attachment "<이름>" is not a <접두사>… entry; expected <모양>`을 던지고(Playwright reporter 오류 → 실행 실패), `renderReport`는 어느 모양에도 맞지 않는 항목을 키 목록과 알려진 모양 넷을 말하는 오류로 거부한다(구멍 난 행·TypeError 없음). self-test 추가: 접두사끼리 서로의 접두가 아님; progress-tracer 첨부 셋(`layout-1280x900`, `layout-1280x900-after`, `layout-ko-320x568-wide`)과 옛 `layout-header-height`를 어느 절도 모으지 않음(충돌 회귀); 그 모양들·`{ window, before: {}, during: {} }`·`null`·두 종류 키를 가진 항목을 `renderReport`에 직접 주면 TypeError가 아닌 이름 있는 오류; 알려진 접두사 아래 틀린 본문 여덟(다른 모양, 문자열 `px`, JSON 아님, metric 빠짐, `contexts` 없음, `actions` 없음 등)이 첨부 이름과 기대 모양을 정확히 말하는 오류.
+   - 오프라인 재생(`/tmp/ideapot-125-fix-replay/replay.mjs`): 게이트의 콘솔 줄 60개 전부(`pg-layout-console-lines.txt` 24, `pg-other-report-console-lines.txt` 36)를 본문으로 되살려(새 스펙 줄은 `screen-measure-{measure}`, progress-tracer 줄은 실제 이름 `layout-{window}`·`layout-{window}-after`) 줄마다 `onTestEnd` 한 번 → `onEnd`: 첨부 60(`screen-measure-` 12, `layout-` 12, `budget-` 30, `task-` 6), 모은 항목 48, 예외 없음, JSON `budgets` 30·`tasks` 6·`layout` 12, Markdown "Layout measurements" 12행·"Task action counts" 6행; 옛 재현 `renderReport([{window:"1280x900",before:{},during:{}}])`는 `Experience report: an entry with the keys window, before, during has none of the report's shapes: …`.
+   - 실제 실행(좁은 스크립트, 스펙 하나씩): PG `progress-tracer.spec` 4 passed, exit 0, `[experience-report] 0 screens measured…` 줄, reporter 오류 없음, `e2e/test-results/experience-report.md` 작성(Layout 0행 — progress-tracer 첨부는 모이지 않음); PG `overview-decision-usability.spec` 세 번 연속 각 5 passed(22.9s·22.9s·23.0s), exit 0, reporter 오류 없음, 보고서 Layout 12행(`header-height` 200.02 ▲ over … 한국어 `header-height` 150.42)·Task 2행(`find-next` 0, `agree` 10); Turso `progress-tracer.spec` 4 passed(51.8s), Turso `overview-decision-usability.spec` 5 passed(21.3s), 둘 다 exit 0·reporter 오류 없음·보고서 작성(각각 Layout 0행, Layout 12행·Task 2행).
+2. **`overview-decision-usability.spec.ts:221`의 홈 읽기 60초 초과(PG 전체 실행 한 번) — 시험 쪽 경쟁이 아니라 제품 지연(STOP, 시험 변경 없음).** 시험 쪽 검토: `attentionRead(b, null, …)`는 `openHome`의 `page.goto` 전에 `waitForResponse`를 건다(응답이 등록 전에 올 수 없음); 새 문서 적재라 앞선 읽기나 실시간 갱신이 만족시킬 수 없다(앞 문서의 읽기 응답이 이동 뒤 도착해도 본문을 읽을 수 없어 술어가 거름 — 측정에서 관찰); 고정 지연·한 번만 거는 `route` 없음; 술어(범위 null·ok·`ready`·이 사안 키 모두)는 개요와 같은 `read_topic` 계산이라 맞다. **측정:** (a) 한 PG 스택에서 새 스펙을 `--repeat-each 30`(150 시험 모두 통과)으로 돌린 앱 요청 로그의 `read_attention_reflected` 서버 시간 — 홈 방문마다 두 개(같은 시간)이고 반복마다(tracer_consultant 사안 +5) 늘어 0.24s(약 20) → 1.2s(약 55) → 5.7s(약 100) → 12.65s(150), 사건은 2,621개뿐; 시험 2는 5.1s → 22.2s, 홈 읽기가 없는 시험 1은 4.1s → 약 9s. (b) 가벼운 사안 200개 시드에서 홈 읽기 2.7–2.9s; 방문마다 첫 읽기(`minimum` 없음)를 약 0.35s 뒤 실시간 연결의 첫 알림이 `minimum` 있는 두 번째 읽기로 다시 시작시키고(버려진 첫 읽기도 서버는 끝까지 계산 — (a)의 쌍), 다른 사안이 1.5초마다 바뀌면 그때마다 다시 시작한다. (c) PG `workbench_snapshot` 질의는 `events` 전체를 훑는다(EXPLAIN: `events_pkey` Index Scan + Filter, `ArtifactLinkedToTopic` 부분질의 Seq Scan; 사건 1.6k에서 0.67ms, 10만 개를 더하면 31ms). **원인:** 홈 attention 읽기 `AttentionService::read_reflected`(scope 없음, `crates/application/src/services/attention/mod.rs:268-306`)가 보는 이의 모든 사안을 차례로(:295) 사안마다 전체 스냅숏(:414 `member_snapshot` → PG `crates/adapters/src/pg/topic_store.rs:1863-1879` `workbench_snapshot`)으로 읽어 서버 시간이 사안 수와 데이터에 따라 초선형으로 늘고, 홈을 열 때마다 클라이언트가 그 읽기를 두 번 시킨다(`crates/web/src/attention.rs:994-1011` `use_home_attention`이 `use_minimum(None, ATTENTION_KINDS)`(:997, `crates/web/src/live_updates.rs:52-74`)를 따라 실시간 연결의 첫 알림에 다시 시작). 전체 실행 #199의 tracer_consultant는 앞선 스펙들의 풍부한 사안 다수에 들어 있어 PG에서 이 읽기가 60초 안에 끝나지 않았다(같은 시험이 Turso 전체 11.3s, 단독 5.2s). 홈 목록 단언을 바꾸거나 시간을 늘리는 것은 약화라 하지 않았다. 판단(오케스트레이터): 13.13(e2e 타임아웃 조사)이나 별도 엔트리 후보 — 홈 attention 읽기의 사안별 스냅숏 비용(병렬화·`events` 인덱스·사안별 범위 질의)과 홈 첫 읽기의 중복 시작.
+
+**검증(Gate fix).** `npm --prefix e2e run check:helpers` `0 violations in 85 spec files`; `check:helpers:self-test` `self-test ok: R1-R8 …`; `report:self-test` `self-test ok`; `tsc --noEmit … --strict … support.ts overview-decision-usability.spec.ts` exit 0; 더미 환경 `npx playwright test --list` `Total: 265 tests in 85 files`(그 뒤 root 소유 `e2e/test-results`에 보고서를 쓰지 못한 EACCES는 이 환경의 권한 문제); `ls target` 실패(없음); compose는 매번 그 프로젝트만 `down -v`.
 
 ## Plan Change Log
 
@@ -191,9 +748,9 @@ deferred: []
 
 **카탈로그(`// <12.25>`; 새 index 2115–2122).** 새: 2115 `RecheckAction` `Re-check now`/`지금 다시 확인하기`; 2116 `AgreeNeedsAlignment { version }` `Agree needs your aligned understanding check at Topic v{version}. Dissent and Hold do not.`/`동의하려면 맥락 v{version}에서 내 이해 확인이 정렬되어야 합니다. 이견과 보류는 그렇지 않습니다.`; 2117 `AgreeCheckLink { version }` `Check your understanding at Topic v{version}`/`맥락 v{version}에서 내 이해 확인하기`; 2118 `AgreeNeedsKeyQuestion { version }` `Agree needs an aligned understanding check at Topic v{version}, and this topic has no key question to check against yet.`/`동의하려면 맥락 v{version}에서 이해 확인이 정렬되어야 하는데, 이 사안에는 아직 확인할 핵심 질문이 없습니다.`; 2119 `SummaryJudgmentsEmpty` `No claim is used as a judgment yet: a judgment is a claim that others are linked to with Depends on.`/`아직 판단으로 쓰이는 주장이 없습니다. 판단은 다른 주장이 '근거로 삼음'으로 연결한 주장입니다.`; 2120 `SummaryEvidenceEmpty` `No claim is marked as a verified fact yet.`/`아직 검증된 사실로 표시된 주장이 없습니다.`; 2121 `SummaryActionsAbove` `What to do now is the list at the top of this page.`/`지금 할 일은 이 페이지 맨 위 목록에 있습니다.`; 2122 `SummaryActionsOnOverview` `See what to do now on the overview`/`개요에서 지금 할 일 보기`. 재사용: `NextStepHeading` 92(첫 항목 표지), `AddKeyQuestionOpen`(링크). 쓰이지 않게 되는 `NextStepNone` 93·`AttentionNoOther` 95는 지우지 않는다; 빌더는 `rg 'Msg::(NextStepNone|AttentionNoOther)'`로 사용처 0을 확인한 뒤 2121·2122를 그 두 자리에 다시 써(이름·문장만, 재번호 없음 — 12.24 선례) 새 index를 2115–2120으로 줄여도 된다(택한 쪽을 Notes에). 바뀐 문장: 사용자 결정 S8(483·485·572·`MeaningUnclearFor`·594)과 S6(625). 영어 고정 표·`EXAMPLES`·`example_index`·`examples_cover_every_variant_exactly_once` :9385를 함께.
 
-**새 스펙 `e2e/overview-decision-usability.spec.ts`(시험 다섯, 영어, 1280×900 기본).** 시드: `seedTopicAccounts`로 사안 하나·소유자·구성원 둘(구성원 계정의 홈에는 이 사안뿐), 핵심 질문 하나, 결정 문구 v1, 구성원 A `Dissent`, 구성원 B `Hold`, B의 이해 확인 정렬. 변경: 소유자가 CLI로 자료 새 버전(`stale.spec.ts:165-169` 흐름의 CLI판). 1 `the header is one bar and the decision area leads with the change, the wording and the statement` — 머리글 높이(패널 닫힘·열림), 막대 안 네 묶음, 변경 뒤 결정 영역 첫 요소 = 배너, 배너·문구·표명 opener·요약의 DOM 순서와 y, 머리글 `Up to date`·"Not current" 없음, 옛 `Statement recorded.` 없음, `#wording-review-status`가 "Every related member has stated"가 아님과 집계 "not stated" 공존 없음; `layout-` 보고. 2 `after a change the same list leads the overview, the home and the impact area with the re-check first` — 세 화면 `li[data-item-key]` 순서 대조(S3 해석), 첫 항목 = 재확인, 개요에서 첫 항목 찾기 행동 수 0·창 안; `task-find-next` 보고. 3 `Agree says what it needs before submit and one link leads to the check` — 붙잡지 않는 POST 수 세기(`page.on("request")` 카운터 + `expect.poll` 상한), 이유 보임·`toHaveAccessibleDescription`, 링크 → 폼 열림·포커스, 확인, 돌아와 제출 → `Agree (v1)`; `countedActions`로 `task-agree` 보고(목표 10). 4 `a live update keeps the typed reason, also while the statement is being sent` — 입력 → CLI `RecordClaim` → `data-reflected-cursor` 변화 기다림 → 값 그대로; 제출 요청을 `route`로 붙잡고(해제는 cursor 변화 관찰 뒤 — 고정 지연 없음) 같은 일 → 해제 → 기록된 이유 = 입력. 5 `the header and the decision area hold at 390×844, 320×568 and in Korean` — 가로 넘침 0(`scrollWidth ≤ clientWidth`), 경험 바닥 helper(F1–F5)로 머리글 컨트롤, 한국어 SSR 쿠키로 높이 보고(문장은 단언하지 않음 — 한국어는 SSR 시험 몫). 모든 구조 선택자·이동은 support helper(`headerBar`, `decisionOrder`, `attentionKeys`, `recheckAction`, `agreeNeeds` plan-only).
+**새 스펙 `e2e/overview-decision-usability.spec.ts`(시험 다섯, 영어, 1280×900 기본).** 시드: `seedTopicAccounts`로 사안 하나·소유자·구성원 둘(구성원 계정의 홈에는 이 사안뿐), 핵심 질문 하나, 결정 문구 v1, 구성원 A `Dissent`, 구성원 B `Hold`, B의 이해 확인 정렬. 변경: 소유자가 CLI로 자료 새 버전(`stale.spec.ts:165-169` 흐름의 CLI판). 1 `the header is one bar and the decision area leads with the change, the wording and the statement` — 머리글 높이(패널 닫힘·열림), 막대 안 네 묶음, 변경 뒤 결정 영역 첫 요소 = 배너, 배너·문구·표명 opener·요약의 DOM 순서와 y, 머리글 `Up to date`·"Not current" 없음, 옛 `Statement recorded.` 없음, `#wording-review-status`가 "Every related member has stated"가 아님과 집계 "not stated" 공존 없음; `screen-measure-` 보고. 2 `after a change the same list leads the overview, the home and the impact area with the re-check first` — 세 화면 `li[data-item-key]` 순서 대조(S3 해석), 첫 항목 = 재확인, 개요에서 첫 항목 찾기 행동 수 0·창 안; `task-find-next` 보고. 3 `Agree says what it needs before submit and one link leads to the check` — 붙잡지 않는 POST 수 세기(`page.on("request")` 카운터 + `expect.poll` 상한), 이유 보임·`toHaveAccessibleDescription`, 링크 → 폼 열림·포커스, 확인, 돌아와 제출 → `Agree (v1)`; `countedActions`로 `task-agree` 보고(목표 10). 4 `a live update keeps the typed reason, also while the statement is being sent` — 입력 → CLI `RecordClaim` → `data-reflected-cursor` 변화 기다림 → 값 그대로; 제출 요청을 `route`로 붙잡고(해제는 cursor 변화 관찰 뒤 — 고정 지연 없음) 같은 일 → 해제 → 기록된 이유 = 입력. 5 `the header and the decision area hold at 390×844, 320×568 and in Korean` — 가로 넘침 0(`scrollWidth ≤ clientWidth`), 경험 바닥 helper(F1–F5)로 머리글 컨트롤, 한국어 SSR 쿠키로 높이 보고(문장은 단언하지 않음 — 한국어는 SSR 시험 몫). 모든 구조 선택자·이동은 support helper(`headerBar`, `decisionOrder`, `attentionKeys`, `recheckAction`, `agreeNeeds` plan-only).
 
-**측정(보고만, S9).** 행동 = 페이지에 대한 사용자 입력 한 번(click·fill·check·selectOption·press; 스크롤은 세지 않음), 12.24와 같은 `countedActions`. "지금 할 일 찾기" 시작 = 사안 첫 열기(개요, 기본 로드), 끝 = 첫 항목과 그 링크가 창 안. "Agree 경로" 시작 = 결정 영역, 표명 폼 닫힘, 내 이해 `Held`; 끝 = `Agree` 기록. 위치 = `boundingBox()`의 창 좌표 y(위·아래), 높이 = 머리글 상자 높이. attachment `layout-…` 본문 `{ measure, px, target, viewport, context }`(UUID·제목 없음); `experience-report.mjs`가 접두사 `layout-`을 모아 "## Layout measurements (report only)" 표(measure | px | target | viewport | context, within/over)와 JSON `layout`을 쓰고 self-test에 행·UUID 거부를 더한다. 목표: 머리글 ≤ 200px, 결정 문구 머리 y < 900·`Record your statement` 아래끝 ≤ 900(변경 없는 상태), 배너 위 = 결정 영역 위, 찾기 0, Agree ≤ 10.
+**측정(보고만, S9).** 행동 = 페이지에 대한 사용자 입력 한 번(click·fill·check·selectOption·press; 스크롤은 세지 않음), 12.24와 같은 `countedActions`. "지금 할 일 찾기" 시작 = 사안 첫 열기(개요, 기본 로드), 끝 = 첫 항목과 그 링크가 창 안. "Agree 경로" 시작 = 결정 영역, 표명 폼 닫힘, 내 이해 `Held`; 끝 = `Agree` 기록. 위치 = `boundingBox()`의 창 좌표 y(위·아래), 높이 = 머리글 상자 높이. attachment `screen-measure-…` 본문 `{ measure, px, target, viewport, context }`(UUID·제목 없음); `experience-report.mjs`가 접두사 `screen-measure-`(다른 첨부 이름이 시작하지 않는 접두사 — `progress-tracer.spec.ts`의 `layout-…` 첨부는 보고서 것이 아님)를 모아 "## Layout measurements (report only)" 표(measure | px | target | viewport | context, within/over)와 JSON `layout`을 쓰고 self-test에 행·UUID 거부를 더한다. 목표: 머리글 ≤ 200px, 결정 문구 머리 y < 900·`Record your statement` 아래끝 ≤ 900(변경 없는 상태), 배너 위 = 결정 영역 위, 찾기 0, Agree ≤ 10.
 
 **e2e 이전(같은 강도).** `support.ts`: `expectGateAttentionApplied` :958-979(다음 한 걸음 1 + 목록 N−1 → 목록 N, 첫 항목 표지, 빈 목록 문장은 `AttentionNothing`), `nextStep` :116(지우거나 "첫 항목"을 돌려주는 helper로), `topicLine` :3907-3908(K1b), `notCurrent` :124 그대로. 스펙: `nextStep(` 21곳(attention-list, attention-surfaces(:282 "next step is the server's first item" — S2 순서와 대조), epic-facilitation-depth, impact-review, topic-screen), 배너 머리 4곳(invariant-impact :95, kf2-demo :256, stale :171, withdrawal :138), `Alignment held at` 8곳, `Cannot be confirmed with your access` 4곳, `Meaning still unclear` 3곳(alignment-stance :102·:182, kf2-demo :179), 결정 패널 순서 단언(빌더가 `rg`로). 문장 상수가 helper에 있으면 helper만 고친다.
 
@@ -246,4 +803,4 @@ deferred: []
 - application: `services::workbench::summarize :1290`, `services::attention::{mod.rs 정렬 :309-320, items::{Draft :36, statement_item :617, understanding_item :306, dissent_items :744}}`.
 - 카탈로그: `i18n.rs` `EXAMPLES :3787`, `example_index :7181`(마지막 2114 :9325), `same_in_both :9336`, `examples_cover_every_variant_exactly_once :9385`.
 - e2e: `support.ts` Code Map 목록, `experience-report.mjs`(`renderReport`, `selfTest`, 접두사 :108).
-- plan-only: `.context-header__meta`, `.context-header__bar`, `DecisionChangeBanner`, `#decision-recheck`, `AgreeNeeds`, `OnDemand.recorded_at`, `Draft.redo`, `AttentionSection.lead`, `Msg::{RecheckAction, AgreeNeedsAlignment, AgreeCheckLink, AgreeNeedsKeyQuestion, SummaryJudgmentsEmpty, SummaryEvidenceEmpty, SummaryActionsAbove, SummaryActionsOnOverview}`, `e2e/overview-decision-usability.spec.ts`, support `headerBar`·`decisionOrder`·`attentionKeys`·`recheckAction`·`agreeNeeds`, attachment `layout-…`.
+- plan-only: `.context-header__meta`, `.context-header__bar`, `DecisionChangeBanner`, `#decision-recheck`, `AgreeNeeds`, `OnDemand.recorded_at`, `Draft.redo`, `AttentionSection.lead`, `Msg::{RecheckAction, AgreeNeedsAlignment, AgreeCheckLink, AgreeNeedsKeyQuestion, SummaryJudgmentsEmpty, SummaryEvidenceEmpty, SummaryActionsAbove, SummaryActionsOnOverview}`, `e2e/overview-decision-usability.spec.ts`, support `headerBar`·`decisionOrder`·`attentionKeys`·`recheckAction`·`agreeNeeds`, attachment `screen-measure-…`.

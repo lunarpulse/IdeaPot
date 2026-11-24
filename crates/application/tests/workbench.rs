@@ -727,6 +727,65 @@ async fn deterministic_summary_retains_all_conditions_premise_links_and_unresolv
     }));
 }
 
+/// The summary's next actions are only what the topic itself asks for (a
+/// conditional assumption to review): no fixed actions, whatever the topic.
+/// What to do now is the viewer's attention list (12.25 S2).
+#[tokio::test]
+async fn the_summary_has_no_fixed_actions() {
+    let f = Fixture::new().await;
+    let headings = |summary: &[SummarySectionWire]| {
+        summary
+            .iter()
+            .map(|section| section.heading.clone())
+            .collect::<Vec<_>>()
+    };
+    let six = [
+        "Current purpose",
+        "Current judgments",
+        "Key evidence",
+        "Conditions",
+        "Disagreements and limits",
+        "Next actions",
+    ];
+    // A topic with nothing recorded: the section is there and empty.
+    let view = f.service().read(f.member, f.topic).await.unwrap();
+    assert_eq!(headings(&view.summary), six);
+    assert!(view.summary[5].items.is_empty(), "{:?}", view.summary[5]);
+    // Claims that ask for no review add nothing to it.
+    f.claim("Uncertainty", "Unknown operating cost", Vec::new())
+        .await;
+    let view = f.service().read(f.member, f.topic).await.unwrap();
+    assert!(view.summary[5].items.is_empty(), "{:?}", view.summary[5]);
+    // Positive control: a conditional assumption with its condition is the
+    // one item, with its claim link.
+    let conditional = f
+        .claim("Conditional assumption", "Pilot scales", Vec::new())
+        .await;
+    let view = f.service().read(f.member, f.topic).await.unwrap();
+    assert_eq!(headings(&view.summary), six);
+    let texts: Vec<(&str, &[Uuid])> = view.summary[5]
+        .items
+        .iter()
+        .map(|item| (item.text.as_str(), item.claim_ids.as_slice()))
+        .collect();
+    assert_eq!(
+        texts,
+        vec![(
+            "Review conditional assumption: Pilot scales",
+            &[conditional][..]
+        )]
+    );
+    for fixed in ["Register evidence", "Record a claim", "Ask AI privately"] {
+        assert!(
+            view.summary
+                .iter()
+                .flat_map(|section| &section.items)
+                .all(|item| item.text != fixed),
+            "{fixed}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn purpose_revisions_preserve_content_identity_and_membership_uses_real_stream_head() {
     let f = Fixture::new().await;

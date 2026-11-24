@@ -307,7 +307,7 @@ test("private questions hold alignment until every one is answered and every poi
       { question_id: first, answer: "", marks: ["understood"] },
       { question_id: second, answer: secondAnswer, marks: ["understood", "understood"] },
     ] });
-    const held = `Alignment held at Topic v${v}: 1 key question(s) unanswered or unclear.`;
+    const held = `Not aligned yet at Topic v${v}: 1 key question(s) unanswered or marked as not understood.`;
     await expect(latestCheck(owner)).toContainText(blankReason);
     await expect(latestCheck(owner).locator("p").first()).toHaveText(held);
     await expect(latestCheck(owner).getByText("Private key questions (only you can see these)", { exact: true })).toBeVisible();
@@ -368,7 +368,7 @@ test("private questions hold alignment until every one is answered and every poi
     expect(observerRead.my_key_questions).toBeUndefined();
     const secrets = [
       ownerQuestion, recordQuestion, costPoint, ...recordPoints, sharedAnswer, ownerAnswer, secondAnswer, blankReason, unmarkedReason, alignedReason,
-      "You marked:", disagreementLine, "Private key questions (only you can see these)", "Aligned at Topic", "Alignment held at Topic",
+      "You marked:", disagreementLine, "Private key questions (only you can see these)", "Aligned at Topic", "Not aligned yet at Topic",
     ];
     const observerJson = JSON.stringify(observerRead);
     for (const secret of [...secrets, set.set_id, "personal_answers"]) expect(observerJson).not.toContain(secret);

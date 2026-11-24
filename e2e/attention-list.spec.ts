@@ -6,7 +6,7 @@ import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
 import {
   announced, answerPreview, ask, attention, attentionItems, attentionRead as readAttention, attentionText, composer, dissentRow, expectSelection, form, goToArea,
-  incoming, incomingState, itemByKey, mainSettled, markRead, memberSections, nextStep, noLeaks, notificationForm, notificationsRegion, openHome, openSession, openSettings, openTopic,
+  incoming, incomingState, itemByKey, itemLines, mainSettled, markRead, memberSections, noLeaks, notificationForm, notificationsRegion, openHome, openSession, openSettings, openTopic,
   openUnderstanding, permissionRow, privatePanel, readySettings, recordAnchor, recordAnnouncements, refusedTopicRead, replay, requestPreview, routes, run, saveSettings, sentList,
   settingsForm, signIn, useSettings, workbench,
 } from "./support";
@@ -49,8 +49,6 @@ const settingsLine = (settings: Settings) =>
 
 const announcement = (page: Page) => attention(page).locator("#attention-announcement");
 const itemsOfTopic = (page: Page, title: string) => attentionItems(page).filter({ has: page.getByText(`Topic: ${title}`, { exact: true }) });
-/** The topic overview's attention items: the next step (the first item) and the attention list (the rest). */
-const topicItems = (page: Page) => nextStep(page).getByRole("listitem").or(attentionItems(page));
 const sentItem = (page: Page, question: string) => sentList(page).getByRole("listitem").filter({ hasText: `Question: ${question}` });
 
 test("the related expert's batched request item and everyone's unresolved dissent, with persistent read marks", async ({ browser }) => {
@@ -82,7 +80,7 @@ test("the related expert's batched request item and everyone's unresolved dissen
     for (const secret of secrets) expect(deliveredText).not.toContain(secret);
     const requestLines = ["Normal · Expert requests", `Reason: ${reasons.incoming}`, `Impact: ${handles[0]} is waiting for your answer.`, `Needed action: Answer it or tell ${handles[0]} you cannot answer.`, since, "Unread"];
     const onTopic = itemByKey(observer, request.item_key);
-    await expect(onTopic.locator("p")).toHaveText(requestLines);
+    await expect(itemLines(onTopic)).toHaveText(requestLines);
     await expect(onTopic.getByRole("link", { name: "Open the request", exact: true })).toHaveAttribute("href", `#${recordAnchor("incoming-request", sent.request_id)}`);
     await expect(onTopic.getByRole("button", { name: "Mark as read", exact: true })).toHaveAccessibleDescription(`Reason: ${reasons.incoming}`);
     // Listed live without a reload, but batched: this document never announced anything.
@@ -123,8 +121,8 @@ test("the related expert's batched request item and everyone's unresolved dissen
     const claim = record(fixture, `Pilot evidence is sufficient ${fixture.unique}`, "Uncertainty", null);
     const objectionReason = `The pilot sample is too small ${fixture.unique}`;
     const objection = workbench(fixture.directory, fixture.topic, handles[2], { RaiseObjection: { claim_id: claim, version: 1, cited_evidence: null, reason: objectionReason } }).target_id;
-    const review = topicItems(owner).filter({ has: owner.getByText(`Reason: ${reasons.objection}`, { exact: true }) });
-    await expect(review.locator("p")).toHaveText(["Normal · Changes that affect you", `Reason: ${reasons.objection}`, "Impact: Your claim is under review.", "Needed action: Respond to the objection.", since, "Unread"]);
+    const review = attentionItems(owner).filter({ has: owner.getByText(`Reason: ${reasons.objection}`, { exact: true }) });
+    await expect(itemLines(review)).toHaveText(["Normal · Changes that affect you", `Reason: ${reasons.objection}`, "Impact: Your claim is under review.", "Needed action: Respond to the objection.", since, "Unread"]);
     await expect(review.getByRole("link", { name: "Open the objection", exact: true })).toHaveAttribute("href", `${routes.evidence(fixture.topic)}#${recordAnchor("claim", claim)}`);
     await expect.poll(() => attentionText(owner)).not.toContain(objectionReason);
     const reviewAnnouncement = announcementOf("Changes that affect you", reasons.objection);
@@ -144,7 +142,7 @@ test("the related expert's batched request item and everyone's unresolved dissen
     const dissentAnnouncement = announcementOf("Dissent and conditional premises", reasons.unresolved);
     for (const page of [observer, consultant, owner]) {
       const item = itemByKey(page, unresolved.item_key);
-      await expect(item.locator("p")).toHaveText([dissentHeading, `Reason: ${reasons.unresolved}`, "Impact: Members disagree about this claim.", "Needed action: Read the objection before relying on this claim.", since, "Unread"]);
+      await expect(itemLines(item)).toHaveText([dissentHeading, `Reason: ${reasons.unresolved}`, "Impact: Members disagree about this claim.", "Needed action: Read the objection before relying on this claim.", since, "Unread"]);
       await expect(item.getByRole("link", { name: "Open the objection", exact: true })).toHaveAttribute("href", `${routes.evidence(fixture.topic)}#${recordAnchor("claim", claim)}`);
       await expect.poll(() => announced(page)).toContain(dissentAnnouncement);
       await expect.poll(() => attentionText(page)).not.toContain(objectionReason);
@@ -159,14 +157,14 @@ test("the related expert's batched request item and everyone's unresolved dissen
     await topicAttention(observer, fixture.topic, list => list.items.some(item => item.item_key === unresolved.item_key));
     await topicAttention(consultant, fixture.topic, list => list.items.some(item => item.item_key === unresolved.item_key));
     await markRead(observer, fixture.topic, unresolved.item_key);
-    await expect(itemByKey(observer, request.item_key).locator("p").last()).toHaveText("Unread");
+    await expect(itemLines(itemByKey(observer, request.item_key)).last()).toHaveText("Unread");
     const reopened = await topicAttention(observer, fixture.topic, list => list.items.some(item => item.item_key === unresolved.item_key));
     expect(reopened.list.items.find(item => item.item_key === unresolved.item_key)?.read).toBe(true);
-    await expect(itemByKey(observer, unresolved.item_key).locator("p").last()).toHaveText("Read");
+    await expect(itemLines(itemByKey(observer, unresolved.item_key)).last()).toHaveText("Read");
     await expect(itemByKey(observer, unresolved.item_key).getByRole("button", { name: "Mark as read", exact: true })).toHaveCount(0);
     const other = await topicAttention(consultant, fixture.topic, list => list.items.some(item => item.item_key === unresolved.item_key));
     expect(other.list.items.find(item => item.item_key === unresolved.item_key)?.read).toBe(false);
-    await expect(itemByKey(consultant, unresolved.item_key).locator("p").last()).toHaveText("Unread");
+    await expect(itemLines(itemByKey(consultant, unresolved.item_key)).last()).toHaveText("Unread");
     expect([await memberSections(observer, fixture.topic), await memberSections(consultant, fixture.topic)]).toEqual(sectionsBeforeRead);
     await expect(attention(owner).getByRole("heading", { name: "Needs your attention", exact: true })).toBeVisible();
     // The owner never checked understanding: the owner's S-07 shows no check.
@@ -184,7 +182,7 @@ test("a changed conditional premise reaches every member until the conclusion is
     await openSession(owner);
     await ask<Session>(owner, `Private premise question ${fixture.unique}`);
     const sent = await sendRequest(owner, `Is the May start realistic ${fixture.unique}?`, `The plan depends on it ${fixture.unique}`);
-    const request = topicItems(observer).filter({ has: observer.getByText(`Reason: ${reasons.incoming}`, { exact: true }) });
+    const request = attentionItems(observer).filter({ has: observer.getByText(`Reason: ${reasons.incoming}`, { exact: true }) });
     await expect(request).toHaveCount(1);
 
     // P is a conditional assumption that D depends on; P's review changes only its condition.
@@ -202,7 +200,7 @@ test("a changed conditional premise reaches every member until the conclusion is
     const premiseAnnouncement = announcementOf("Dissent and conditional premises", reasons.premise);
     for (const page of [observer, consultant]) {
       const item = itemByKey(page, premiseItem.item_key);
-      await expect(item.locator("p")).toHaveText([dissentHeading, `Reason: ${reasons.premise}`, "Impact: A conclusion depends on this premise.", "Needed action: Review the conclusion.", `Premise: Conditional assumption · Condition: C2-${fixture.unique}`, since, "Unread"]);
+      await expect(itemLines(item)).toHaveText([dissentHeading, `Reason: ${reasons.premise}`, "Impact: A conclusion depends on this premise.", "Needed action: Review the conclusion.", `Premise: Conditional assumption · Condition: C2-${fixture.unique}`, since, "Unread"]);
       await expect(item.getByRole("link", { name: "Open the conclusion", exact: true })).toHaveAttribute("href", `${routes.evidence(fixture.topic)}#${recordAnchor("claim", conclusion)}`);
       await expect(item.getByRole("link", { name: "Open the premise", exact: true })).toHaveAttribute("href", `${routes.evidence(fixture.topic)}#${recordAnchor("claim", premise)}`);
       await expect.poll(() => announced(page)).toContain(premiseAnnouncement);
@@ -224,23 +222,23 @@ test("a changed conditional premise reaches every member until the conclusion is
     const answerItem = (await answered).list.items.find(item => item.reason === reasons.answered)!;
     expect(answerItem).toMatchObject({ category: "expert_requests", importance: "normal", links: [{ label: "Open your request", anchor: `sent-expert-question-${sent.request_id}` }], read: false, announce: true });
     const ownerAnswer = itemByKey(owner, answerItem.item_key);
-    await expect(ownerAnswer.locator("p")).toHaveText(["Normal · Expert requests", `Reason: ${reasons.answered}`, "Impact: An expert answer is available to you. It is not your understanding check.", "Needed action: Read the answer.", since, "Unread"]);
+    await expect(itemLines(ownerAnswer)).toHaveText(["Normal · Expert requests", `Reason: ${reasons.answered}`, "Impact: An expert answer is available to you. It is not your understanding check.", "Needed action: Read the answer.", since, "Unread"]);
     await expect(ownerAnswer.getByRole("link", { name: "Open your request", exact: true })).toHaveAttribute("href", `#${recordAnchor("sent-request", sent.request_id)}`);
     await expect.poll(() => attentionText(owner)).not.toContain(answer);
     await expect.poll(() => announced(owner)).toContain(announcementOf("Expert requests", reasons.answered));
     await markRead(owner, fixture.topic, answerItem.item_key);
     await topicAttention(owner, fixture.topic, list => list.items.some(item => item.item_key === answerItem.item_key && item.read));
-    await expect(itemByKey(owner, answerItem.item_key).locator("p").last()).toHaveText("Read");
+    await expect(itemLines(itemByKey(owner, answerItem.item_key)).last()).toHaveText("Read");
 
     // A dispute keeps the topic on R's S-01 until R loses access. The consultant records it: every member but the recorder is told.
     const disputing = record(fixture, `A May start is unrealistic ${fixture.unique}`, "Uncertainty", null);
     workbench(fixture.directory, fixture.topic, handles[2], { RelateClaim: { claim_id: disputing, related_claim_id: conclusion, kind: "Disputes" } });
     await homeAttention(observer, list => list.items.some(item => item.topic_id === fixture.topic && item.reason === reasons.dispute));
     await expect(itemsOfTopic(observer, fixture.title).filter({ has: observer.getByText(`Reason: ${reasons.dispute}`, { exact: true }) })).toHaveCount(1);
-    await expect(topicItems(owner).filter({ has: owner.getByText(`Reason: ${reasons.dispute}`, { exact: true }) })).toHaveCount(1);
+    await expect(attentionItems(owner).filter({ has: owner.getByText(`Reason: ${reasons.dispute}`, { exact: true }) })).toHaveCount(1);
     const recorder = await topicAttention(consultant, fixture.topic);
     expect(recorder.list.items.map(item => item.reason)).not.toContain(reasons.dispute);
-    await expect(topicItems(consultant).filter({ has: consultant.getByText(`Reason: ${reasons.dispute}`, { exact: true }) })).toHaveCount(0);
+    await expect(attentionItems(consultant).filter({ has: consultant.getByText(`Reason: ${reasons.dispute}`, { exact: true }) })).toHaveCount(0);
 
     fixture.removeObserver();
     await expect(itemByKey(owner, answerItem.item_key)).toHaveCount(0);

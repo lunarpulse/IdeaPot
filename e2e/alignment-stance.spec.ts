@@ -94,16 +94,16 @@ test("S-07 records versioned private understanding and independent explicitly di
     await check.getByLabel(first, { exact: true }).fill(privateAnswer);
     await check.getByLabel("Reason", { exact: true }).fill(heldReason);
     const held = await submitForm(owner, check, "Check understanding", understandingCommit);
-    await expect(ownerSurface.getByText(/^Alignment held at Topic v\d+: 1 key question/)).toBeVisible();
+    await expect(ownerSurface.getByText(/^Not aligned yet at Topic v\d+: 1 key question/)).toBeVisible();
     await expect(ownerSurface.getByText(/^Aligned at Topic/)).toHaveCount(0);
     check = await form(understanding(owner), "Check understanding");
     await check.getByLabel(first, { exact: true }).fill(privateAnswer);
     await check.getByLabel(second, { exact: true }).fill(`Private second answer ${unique}`);
-    await check.getByLabel(`Meaning still unclear: ${first}`, { exact: true }).check();
+    await check.getByLabel(`I don't understand this question: ${first}`, { exact: true }).check();
     await check.getByLabel("Reason", { exact: true }).fill("Meaning needs clarification");
     await submitForm(owner, check, "Check understanding", understandingCommit);
     // The newest check renders first; the earlier held check stays in the collapsed history.
-    await expect(ownerSurface.getByText(/^Alignment held at Topic v\d+: 1 key question/).first()).toBeVisible();
+    await expect(ownerSurface.getByText(/^Not aligned yet at Topic v\d+: 1 key question/).first()).toBeVisible();
     check = await form(understanding(owner), "Check understanding");
     await check.getByLabel(first, { exact: true }).fill(privateAnswer);
     await check.getByLabel(second, { exact: true }).fill(`Private second answer ${unique}`);
@@ -169,7 +169,7 @@ test("S-07 records versioned private understanding and independent explicitly di
     const dto = await (await reflected).text();
     const surfaces = [await member.content(), await member.locator("body").ariaSnapshot(), await member.title(), dto];
     for (const surface of surfaces) {
-      for (const secret of [privateAnswer, heldReason, alignedReason, privateReason, held.target_id, aligned.target_id, privateStance.target_id, "Alignment held at Topic", "Aligned at Topic"]) expect(surface).not.toContain(secret);
+      for (const secret of [privateAnswer, heldReason, alignedReason, privateReason, held.target_id, aligned.target_id, privateStance.target_id, "Not aligned yet at Topic", "Aligned at Topic"]) expect(surface).not.toContain(secret);
     }
     expect(dto).not.toContain("Undecided");
     // A committed check with a lost response must retain its exact request across
@@ -179,7 +179,7 @@ test("S-07 records versioned private understanding and independent explicitly di
     check = await form(understanding(owner), "Check understanding");
     await check.getByLabel(first, { exact: true }).fill(privateAnswer);
     await check.getByLabel(second, { exact: true }).fill(`Retained answer ${unique}`);
-    const firstUnclear = check.getByLabel(`Meaning still unclear: ${first}`, { exact: true });
+    const firstUnclear = check.getByLabel(`I don't understand this question: ${first}`, { exact: true });
     await firstUnclear.check();
     await check.getByLabel("Reason", { exact: true }).fill(uncertainReason);
     let lostBody: string | null = null;

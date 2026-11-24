@@ -6,8 +6,8 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
 import {
-  decisionCommit, decisionPanel as panel, expectActionAllowed, form, formOpener, goToArea, keyQuestions, openDecision, openUnderstanding, readAgainButton,
-  readAgainReflected, signIn, submitForm, understanding,
+  agreeNeedsAlignment, decisionCommit, decisionPanel as panel, expectActionAllowed, expectAgreeBlocked, form, formOpener, goToArea, keyQuestions, openDecision, openUnderstanding,
+  readAgainButton, readAgainReflected, sendStatementDirectly, shownTopicVersion, signIn, submitForm, understanding,
 } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
@@ -67,11 +67,14 @@ test("S-08 requires explicit versioned agreement, protects reasons, and previews
     // S-12 defaults apply to material registration and stances, not decision reasons.
     await expect(ownerStatement.getByRole("combobox", { name: "Reason visibility", exact: true })).toHaveValue("");
     const postsBeforeStatement = ownerPosts();
+    // The owner has no aligned understanding: the Statement's description starts with what Agree needs, before any problem.
+    const ownerVersion = await shownTopicVersion(panel(owner));
+    const needs = agreeNeedsAlignment(ownerVersion);
     await ownerStatement.getByRole("button", { name: "Submit statement", exact: true }).click();
     // Every problem at once, in field order, with the focus on the first; nothing is sent.
     await expect(ownerStatement.getByRole("alert")).toHaveText("Not submitted: 3 fields need attention.");
     for (const [role, name, description] of [
-      ["combobox", "Statement on this decision", "Choose a position"],
+      ["combobox", "Statement on this decision", `${needs} Choose a position`],
       ["textbox", "Reason", "Reason is required"],
       ["combobox", "Reason visibility", "Choose who can see your reason"],
     ] as const) {
@@ -83,10 +86,9 @@ test("S-08 requires explicit versioned agreement, protects reasons, and previews
     // This invalidated form stays mounted until its errors are cleared below: the owner's other area visits use a second tab.
     await ownerStatement.evaluate(element => { Reflect.set(element, "invalidated", true); });
     await fillStatement(ownerStatement, "Agree", "Holder", "I agree before checking understanding");
-    const rejected = owner.waitForResponse(response => response.url().includes("submit_agreement"));
-    await ownerStatement.getByRole("button", { name: "Submit statement", exact: true }).click();
-    await rejected;
-    await expect(ownerStatement.getByRole("alert")).toContainText("Agreeing requires your aligned understanding check at Topic v");
+    // Agree is blocked in the form before anything is sent (the server's refusal is checked directly below, once an Agree request exists).
+    await expectAgreeBlocked(owner, ownerStatement, ownerVersion, ownerPosts);
+    expect(ownerPosts()).toBe(postsBeforeStatement);
     await expect(ownerStatement.getByLabel("Reason", { exact: true })).toHaveValue("I agree before checking understanding");
 
     const privateAnswer = `Private alignment answer ${unique}`;
@@ -95,7 +97,12 @@ test("S-08 requires explicit versioned agreement, protects reasons, and previews
     const sharedReason = `Shared decision reason ${unique}`;
     const memberStatement = await form(panel(member), "Your statement");
     await fillStatement(memberStatement, "Agree", "RelatedMembers", sharedReason);
+    const memberAgree = member.waitForRequest(request => request.method() === "POST" && request.url().includes("submit_agreement"));
     await submitForm(member, memberStatement, "Submit statement", decisionCommit("agreement"));
+    // The server stays the authority: the app's own Agree request, sent again as a new command in the owner's session, is refused in its words.
+    const direct = await sendStatementDirectly(owner, await memberAgree, { position: "Agree", reason: "I agree before checking understanding", audience: "Holder" });
+    expect(direct.ok, direct.text).toBe(false);
+    expect(direct.text).toContain(`Agreeing requires your aligned understanding check at Topic v${ownerVersion}.`);
     const privateReason = `Private hold reason ${unique}`;
     const consultantStatement = await form(panel(consultant), "Your statement");
     await fillStatement(consultantStatement, "Hold", "Holder", privateReason);
@@ -108,7 +115,7 @@ test("S-08 requires explicit versioned agreement, protects reasons, and previews
     const memberRow = ownerPanel.getByRole("row").filter({ hasText: "tracer_observer" });
     await expect(memberRow).toContainText("Agree (v1)");
     await expect(memberRow).toContainText(sharedReason);
-    await expect(memberRow).toContainText("Cannot be confirmed with your access");
+    await expect(memberRow).toContainText("Not shared with you");
     const consultantRow = ownerPanel.getByRole("row").filter({ hasText: "tracer_consultant" });
     await expect(consultantRow).toContainText("Hold (v1)");
     await expect(consultantRow).toContainText("Reason not shared.");

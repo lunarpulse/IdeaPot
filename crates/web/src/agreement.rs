@@ -1,6 +1,6 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! S-08 records explicit decision statements independently of understanding.
-use crate::agreement_forms::{ProposeWordingForm, ReviseWordingForm, StatementForm};
+use crate::agreement_forms::{AgreeNeeds, ProposeWordingForm, ReviseWordingForm, StatementForm};
 use crate::controls::{
     ActionControl, ActionKind, DetailDisclosure, EmptyState, FeedbackMessage, Tone,
 };
@@ -13,6 +13,7 @@ use crate::member_states::{
 use crate::reconsideration::{closed_line, is_open, not_current_line};
 use crate::reconsideration_records::ReconsiderationPanel;
 use crate::topic_frame::{AgreementSnapshot, TopicFrameState, UnderstandingSnapshot};
+use crate::understanding_forms::UnderstandingStep;
 use crate::wording_refinement::{
     Refinement, RefinementBase, RefinementEditor, WordingChangeSection,
 };
@@ -203,12 +204,16 @@ fn preview_cause(
     }
 }
 
-/// The decision screen's panel (consensus-panel): the decision wording with
-/// its version, conditions, uncertainty and premises, the table of related
-/// members and the consensus line, then what can be done next (a statement,
-/// the officialization), and the statement history. It reads nothing itself:
-/// the frame's agreement and understanding reads are drawn, and the forms,
-/// the officialization and the wording editor keep their states in the frame.
+/// The decision screen's panel (consensus-panel), in the order a member acts
+/// on it (12.25): what changed since the last statements (with the one way to
+/// re-check), an open reconsideration, the decision wording with its version,
+/// conditions, uncertainty and premises, the member's own statement, the
+/// table of related members and the consensus line, the officialization,
+/// then what can change the wording (its changes, earlier versions, AI
+/// suggestions and the revision) and the statement history. It reads nothing
+/// itself: the frame's agreement and understanding reads are drawn, and the
+/// forms, the officialization and the wording editor keep their states in the
+/// frame.
 #[component]
 pub fn TopicAgreement(
     /// The page's private session; the AI wording suggestions are read from
@@ -295,8 +300,10 @@ fn AgreementBody(
     let mut official = forms.officialization;
     let refinement = forms.refinement;
     let mut editor_generation = forms.refinement_generation;
-    // A confirmed refinement lands on the new wording once the read holds it.
+    // A confirmed refinement lands on the new wording once the read holds it;
+    // its sentence goes once the topic moves past that read.
     let _landing = crate::form::use_landing(forms.refinement_landing, reads.clone());
+    let refinement_shown = crate::form::use_outcome_shown(forms.refinement_landing);
     // The screen is here: a request the frame still sends confirms into its
     // state, and the status sentence takes the focus only while it is.
     use_effect(move || {
@@ -408,20 +415,18 @@ fn AgreementBody(
     let official_state = official();
     let officialization_failed = official_state.error.clone();
     let preview_now = preview();
+    let recheck = recheck_step(
+        AgreeNeeds::of(&data, understanding.as_ref().map(|read| &*read.data)),
+        data.viewer_related && data.decision.is_some(),
+    );
     rsx! {
         div { class: "stack", "data-reflected-cursor": "{read.cursor}",
             if let Some(change) = &data.context_change {
-                section { class: "consensus-panel__change", "data-component": "feedback-message",
-                    h3 { class: "type-label", {t.get(Msg::ContextChangeHeading { version: data.topic_version }).into_owned()} }
-                    {context_change_reasons(change, t)}
-                    p { {t.get(Msg::ContextChangeStatements { version: data.topic_version }).into_owned()} }
-                    p { {t.get(Msg::ContextChangeRecheck { version: data.topic_version }).into_owned()} }
-                    crate::topic_links::InAppLink {
-                        id: "decision-impact-link".to_owned(),
-                        class: "link-control".to_owned(),
-                        href: crate::impact::impact_href(data.topic_id),
-                        "{t.get(Msg::ReviewImpact)}"
-                    }
+                DecisionChangeBanner {
+                    change: change.clone(),
+                    topic_id: data.topic_id,
+                    topic_version: data.topic_version,
+                    recheck,
                 }
             }
             if let Some(item) = data.reconsideration.clone().filter(is_open) {
@@ -457,70 +462,6 @@ fn AgreementBody(
                     if let Some(reason) = &decision.revision_reason {
                         p { {t.get(Msg::RevisionReasonLine { reason: reason.clone() }).into_owned()} }
                     }
-                    WordingChangeSection { data: (*data).clone() }
-                    if !decision.earlier_versions.is_empty() {
-                        DetailDisclosure {
-                            id: "earlier-wording-versions",
-                            summary: t.get(Msg::EarlierWordingVersions).into_owned(),
-                            for earlier in decision.earlier_versions.iter() {
-                                article { key: "{earlier.wording_version}", class: "alignment-record__entry",
-                                    h4 { {t.get(Msg::DecisionHeading { wording_version: earlier.wording_version, topic_version: earlier.topic_version }).into_owned()} }
-                                    p { class: "alignment-record__text", "{earlier.wording}" }
-                                    WordingContext { level: WordingContextLevel::EarlierVersion, conditions: earlier.conditions.clone(), uncertainty: earlier.uncertainty.clone() }
-                                    if !earlier.premises.is_empty() {
-                                        p { "{premises_line(&earlier.premises, t)}" }
-                                    }
-                                    p { "{earlier.recorded_by} · {utc(earlier.recorded_at_micros, &t)}" }
-                                    if let Some(reason) = &earlier.revision_reason {
-                                        p { {t.get(Msg::RevisionReasonLine { reason: reason.clone() }).into_owned()} }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    WordingClarifications {
-                        topic_version: data.topic_version,
-                        wording_version: decision.wording_version,
-                        viewer_related: data.viewer_related,
-                        session: private_session,
-                        request: suggestions.request,
-                        confirm: suggestions.confirm,
-                        focus: suggestions.focus,
-                        away: suggestions.away,
-                        adopt_blocked: refinement().as_ref().is_some_and(|state| state.pending || state.unknown),
-                        editor_changed: refinement().as_ref().is_some_and(Refinement::changed),
-                        onrequest: {
-                            let topic_version = data.topic_version;
-                            let wording_version = decision.wording_version;
-                            move |_| {
-                                let Some(session_id) = private_session.as_ref().and_then(|session| {
-                                    session.peek().as_ref().map(|current| current.session_id.clone())
-                                }) else {
-                                    return;
-                                };
-                                let request = next_request(
-                                    suggestions.request.peek().retry.as_ref(),
-                                    &session_id,
-                                    topic_version,
-                                    wording_version,
-                                );
-                                suggestions.request(request);
-                            }
-                        },
-                        onrecover: move |_| suggestions.recover(),
-                        onuse: {
-                            let topic_version = data.topic_version;
-                            let viewer_related = data.viewer_related;
-                            let decision = decision.clone();
-                            move |number: u32| use_suggestion(number, false, topic_version, &decision, viewer_related)
-                        },
-                        onreplace: {
-                            let topic_version = data.topic_version;
-                            let viewer_related = data.viewer_related;
-                            let decision = decision.clone();
-                            move |number: u32| use_suggestion(number, true, topic_version, &decision, viewer_related)
-                        },
-                    }
                 } else {
                     h2 {
                         id: "decision-wording",
@@ -533,7 +474,16 @@ fn AgreementBody(
                     p { class: "type-meta", "{t.get(Msg::OnlyRelatedMembers)}" }
                 }
                 ProposeWordingForm { wire: data.clone(), reads: reads.clone(), reload_generation: reload }
-                ReviseWordingForm { wire: data.clone(), reads: reads.clone(), reload_generation: reload }
+            }
+            if let Some(decision) = &data.decision {
+                section { class: "stack",
+                    StatementForm {
+                        wire: data.clone(),
+                        decision: decision.clone(),
+                        reads: reads.clone(),
+                        reload_generation: reload,
+                    }
+                }
             }
             section { class: "stack",
                 MemberStateTable { rows, decision_area: true }
@@ -546,14 +496,6 @@ fn AgreementBody(
             }
             section { class: "stack", "aria-labelledby": "next-steps-heading",
                 h3 { id: "next-steps-heading", class: "type-label", "{t.get(Msg::NextStepsHeading)}" }
-                if let Some(decision) = &data.decision {
-                    StatementForm {
-                        wire: data.clone(),
-                        decision: decision.clone(),
-                        reads: reads.clone(),
-                        reload_generation: reload,
-                    }
-                }
                 h4 { class: "type-label", "{t.get(Msg::OfficializationHeading)}" }
                 if let Some(status) = data.official.clone() {
                     OfficialStatus { official: status, reconsideration: data.reconsideration.clone() }
@@ -581,7 +523,7 @@ fn AgreementBody(
                         {t.get(Msg::OfficializedStatus { version }).into_owned()}
                     }
                 }
-                if let Some(version) = official_state.refinement_success {
+                if let Some(version) = official_state.refinement_success.filter(|_| refinement_shown) {
                     p { id: "wording-refinement-status", role: "status", tabindex: "-1",
                         {t.get(Msg::RefinementSubmittedStatus { version }).into_owned()}
                     }
@@ -792,6 +734,76 @@ fn AgreementBody(
                     }
                 }
             }
+            // What can change the wording, below what is stated on it.
+            section { class: "stack",
+                if let Some(decision) = &data.decision {
+                    WordingChangeSection { data: (*data).clone() }
+                    if !decision.earlier_versions.is_empty() {
+                        DetailDisclosure {
+                            id: "earlier-wording-versions",
+                            summary: t.get(Msg::EarlierWordingVersions).into_owned(),
+                            for earlier in decision.earlier_versions.iter() {
+                                article { key: "{earlier.wording_version}", class: "alignment-record__entry",
+                                    h4 { {t.get(Msg::DecisionHeading { wording_version: earlier.wording_version, topic_version: earlier.topic_version }).into_owned()} }
+                                    p { class: "alignment-record__text", "{earlier.wording}" }
+                                    WordingContext { level: WordingContextLevel::EarlierVersion, conditions: earlier.conditions.clone(), uncertainty: earlier.uncertainty.clone() }
+                                    if !earlier.premises.is_empty() {
+                                        p { "{premises_line(&earlier.premises, t)}" }
+                                    }
+                                    p { "{earlier.recorded_by} · {utc(earlier.recorded_at_micros, &t)}" }
+                                    if let Some(reason) = &earlier.revision_reason {
+                                        p { {t.get(Msg::RevisionReasonLine { reason: reason.clone() }).into_owned()} }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    WordingClarifications {
+                        topic_version: data.topic_version,
+                        wording_version: decision.wording_version,
+                        viewer_related: data.viewer_related,
+                        session: private_session,
+                        request: suggestions.request,
+                        confirm: suggestions.confirm,
+                        focus: suggestions.focus,
+                        away: suggestions.away,
+                        adopt_blocked: refinement().as_ref().is_some_and(|state| state.pending || state.unknown),
+                        editor_changed: refinement().as_ref().is_some_and(Refinement::changed),
+                        onrequest: {
+                            let topic_version = data.topic_version;
+                            let wording_version = decision.wording_version;
+                            move |_| {
+                                let Some(session_id) = private_session.as_ref().and_then(|session| {
+                                    session.peek().as_ref().map(|current| current.session_id.clone())
+                                }) else {
+                                    return;
+                                };
+                                let request = next_request(
+                                    suggestions.request.peek().retry.as_ref(),
+                                    &session_id,
+                                    topic_version,
+                                    wording_version,
+                                );
+                                suggestions.request(request);
+                            }
+                        },
+                        onrecover: move |_| suggestions.recover(),
+                        onuse: {
+                            let topic_version = data.topic_version;
+                            let viewer_related = data.viewer_related;
+                            let decision = decision.clone();
+                            move |number: u32| use_suggestion(number, false, topic_version, &decision, viewer_related)
+                        },
+                        onreplace: {
+                            let topic_version = data.topic_version;
+                            let viewer_related = data.viewer_related;
+                            let decision = decision.clone();
+                            move |number: u32| use_suggestion(number, true, topic_version, &decision, viewer_related)
+                        },
+                    }
+                }
+                ReviseWordingForm { wire: data.clone(), reads: reads.clone(), reload_generation: reload }
+            }
             DetailDisclosure {
                 id: "statement-history",
                 summary: t.get(Msg::StatementHistory).into_owned(),
@@ -804,6 +816,75 @@ fn AgreementBody(
                         p { "{history_stamp(record, t)}" }
                         p { "{record.reason.clone().unwrap_or_else(|| t.get(Msg::ReasonNotShared).into_owned())}" }
                     }
+                }
+            }
+        }
+    }
+}
+
+/// What `Re-check now` opens (12.25): the understanding step while the
+/// viewer's own understanding is not aligned at the current version (an
+/// `Agree` needs it first), otherwise the viewer's statement on the decision;
+/// nothing when neither is the viewer's to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Recheck {
+    Understanding(UnderstandingStep),
+    Statement,
+}
+
+fn recheck_step(needs: Option<AgreeNeeds>, statement_offered: bool) -> Option<Recheck> {
+    match needs {
+        Some(needs) => Some(Recheck::Understanding(needs.step())),
+        None => statement_offered.then_some(Recheck::Statement),
+    }
+}
+
+/// The decision panel's first element while the topic context changed since
+/// it was last stated on: what changed, that earlier statements do not count,
+/// the one way to re-check (`#decision-recheck`) and the way to the impact.
+/// `Re-check now` opens the step that is due in place: the statement form
+/// here (an open one stays open), or the understanding form on its screen.
+#[component]
+fn DecisionChangeBanner(
+    change: DecisionContextChangeWire,
+    topic_id: Uuid,
+    topic_version: u64,
+    recheck: Option<Recheck>,
+) -> Element {
+    let t = use_text();
+    let frame = use_context::<TopicFrameState>();
+    rsx! {
+        section { class: "consensus-panel__change", "data-component": "feedback-message",
+            // The panel's first heading: an `h2` like the wording's after it.
+            h2 { class: "type-label", {t.get(Msg::ContextChangeHeading { version: topic_version }).into_owned()} }
+            {context_change_reasons(&change, t)}
+            p { {t.get(Msg::ContextChangeStatements { version: topic_version }).into_owned()} }
+            p { {t.get(Msg::ContextChangeRecheck { version: topic_version }).into_owned()} }
+            div { class: "action-row",
+                if let Some(step) = recheck {
+                    ActionControl {
+                        id: "decision-recheck",
+                        label: t.get(Msg::RecheckAction).into_owned(),
+                        kind: ActionKind::Primary,
+                        onclick: move |_| match step {
+                            Recheck::Understanding(step) => {
+                                crate::understanding_forms::go_to_step(frame.understanding_forms, topic_id, step);
+                            }
+                            Recheck::Statement => {
+                                let mut statement = frame.agreement_forms.statement.slot(Uuid::nil()).on_demand;
+                                if !statement.peek().open {
+                                    statement.write().opened();
+                                }
+                                crate::section_scroll::focus_first_field_when_shown("record-statement-form");
+                            }
+                        },
+                    }
+                }
+                crate::topic_links::InAppLink {
+                    id: "decision-impact-link".to_owned(),
+                    class: "link-control".to_owned(),
+                    href: crate::impact::impact_href(topic_id),
+                    "{t.get(Msg::ReviewImpact)}"
                 }
             }
         }
@@ -1791,24 +1872,65 @@ mod screen_tests {
     }
 
     #[test]
-    fn the_consensus_panel_orders_wording_members_next_steps_and_history() {
-        let html = render(shown(UiLocale::En));
+    fn the_decision_area_leads_with_the_change_the_wording_and_the_statement() {
+        let mut changed = shown(UiLocale::En);
+        changed.agreement.context_change = Some(DecisionContextChangeWire {
+            since_topic_version: 2,
+            changes: vec![],
+            other_topic_changes: false,
+            reasons: vec!["Invariant “Keep evidence” was revised to v2".into()],
+        });
+        if let Some(decision) = changed.agreement.decision.as_mut() {
+            decision.conditions = Some("Audit first".into());
+        }
+        let html = render(changed);
         assert!(
             html.contains("data-component=\"consensus-panel\""),
             "{html}"
         );
         assert!(html.contains("data-topic-version=\"3\""), "{html}");
+        // The change is the panel's first element.
+        let body = &html[at(&html, "<div class=\"stack\" data-reflected-cursor=")..];
+        let body = &body[at(body, ">") + 1..];
+        assert!(
+            body.starts_with("<section class=\"consensus-panel__change\""),
+            "{body}"
+        );
+        // Then the wording with its conditions, the member's own statement,
+        // the members and the consensus, the officialization, what can change
+        // the wording and the history.
         let order = [
+            at(&html, "class=\"consensus-panel__change\""),
+            at(&html, "id=\"decision-recheck\""),
             at(&html, "id=\"decision-wording\""),
-            at(&html, "id=\"revise-wording-toggle\""),
+            at(&html, ">Pilot<"),
+            at(&html, "Audit first"),
+            at(&html, "id=\"record-statement-toggle\""),
             at(&html, "class=\"member-states\""),
             at(&html, "class=\"consensus-panel__tally\""),
             at(&html, "id=\"next-steps-heading\""),
-            at(&html, "id=\"record-statement-toggle\""),
             at(&html, "id=\"agreement-preview-opener\""),
+            at(&html, "id=\"revise-wording-toggle\""),
             at(&html, "id=\"statement-history\""),
         ];
         assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{html}");
+        // Without a change the panel leads with the wording.
+        let unchanged = render(shown(UiLocale::En));
+        assert!(
+            !unchanged.contains("consensus-panel__change"),
+            "{unchanged}"
+        );
+        let body = &unchanged[at(&unchanged, "<div class=\"stack\" data-reflected-cursor=")..];
+        let body = &body[at(body, ">") + 1..];
+        assert!(
+            body.starts_with("<section class=\"stack\" aria-labelledby=\"decision-wording\""),
+            "{body}"
+        );
+        assert!(
+            at(&unchanged, "id=\"record-statement-toggle\"")
+                < at(&unchanged, "class=\"member-states\""),
+            "{unchanged}"
+        );
         assert!(html.contains("Decision wording v1 · Topic v3"), "{html}");
         // The members: the viewer agreed at the current version; the other
         // member's alignment is a limit; the consensus line is the server's.
@@ -1818,7 +1940,7 @@ mod screen_tests {
             "{html}"
         );
         assert!(
-            html.contains("data-state=\"limit\">Cannot be confirmed with your access<"),
+            html.contains("data-state=\"limit\">Not shared with you<"),
             "{html}"
         );
         assert!(
@@ -1914,13 +2036,236 @@ mod screen_tests {
         });
         let html = render(changed);
         let order = [
-            at(&html, "Not current — the topic context changed to Topic v3"),
+            // An `h2`, as the panel's first heading (the wording's follows).
+            at(
+                &html,
+                "<h2 class=\"type-label\">Changed at Topic v3: re-check before you state</h2>",
+            ),
             at(&html, "Invariant “Keep evidence” was revised to v2"),
+            at(&html, ">Re-check now</button>"),
             at(&html, "id=\"decision-impact-link\""),
             at(&html, "id=\"decision-wording\""),
         ];
         assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{html}");
         assert!(html.contains("Review the impact"), "{html}");
+        // "Not current" is the header's sentence for a read that failed, never
+        // the change's.
+        assert!(!html.contains("Not current"), "{html}");
+        assert_eq!(html.matches("id=\"decision-recheck\"").count(), 1, "{html}");
+    }
+
+    #[test]
+    fn the_recheck_action_opens_the_step_that_is_due() {
+        use crate::agreement_forms::AgreeNeeds;
+        use crate::understanding_forms::UnderstandingStep;
+        // While the viewer's understanding is not aligned at the current
+        // version, the understanding comes first (a key question when there is
+        // nothing to check against); otherwise the statement; nothing when
+        // neither is the viewer's.
+        for (needs, statement_offered, expected) in [
+            (
+                Some(AgreeNeeds::CheckFirst { version: 3 }),
+                true,
+                Some(Recheck::Understanding(UnderstandingStep::Check)),
+            ),
+            (
+                Some(AgreeNeeds::CheckFirst { version: 3 }),
+                false,
+                Some(Recheck::Understanding(UnderstandingStep::Check)),
+            ),
+            (
+                Some(AgreeNeeds::KeyQuestionFirst { version: 3 }),
+                true,
+                Some(Recheck::Understanding(UnderstandingStep::KeyQuestion)),
+            ),
+            (None, true, Some(Recheck::Statement)),
+            (None, false, None),
+        ] {
+            assert_eq!(
+                recheck_step(needs, statement_offered),
+                expected,
+                "{needs:?} {statement_offered}"
+            );
+        }
+        // In the panel: the viewer aligned at v3 re-checks the statement, here,
+        // and an open statement form stays open with its draft.
+        let aligned = changed_shown(vec![check("Aligned", 3)], vec![question()]);
+        let (dom, frame, html) = click_recheck(aligned, true);
+        assert!(!html.contains("arrived=understanding"), "{html}");
+        let statement = dom.in_runtime(|| frame.agreement_forms.statement.slot(Uuid::nil()));
+        assert!(dom.in_runtime(|| statement.on_demand.peek().open));
+        assert_eq!(
+            dom.in_runtime(|| statement.model.peek().draft.reason.clone()),
+            "Typed reason"
+        );
+        assert!(focus_asked("record-statement-form"));
+        let check_form = dom.in_runtime(|| frame.understanding_forms.check.slot(Uuid::nil()));
+        assert!(!dom.in_runtime(|| check_form.on_demand.peek().open));
+        // Not aligned at v3 (held, or aligned at v2 only): the understanding
+        // screen, with the check open and focused; the statement form and its
+        // draft stay as they were.
+        for checks in [vec![check("Held", 3)], vec![check("Aligned", 2)], vec![]] {
+            let held = changed_shown(checks.clone(), vec![question()]);
+            let (dom, frame, html) = click_recheck(held, true);
+            assert!(html.contains("arrived=understanding"), "{checks:?}: {html}");
+            let check_form = dom.in_runtime(|| frame.understanding_forms.check.slot(Uuid::nil()));
+            assert!(
+                dom.in_runtime(|| check_form.on_demand.peek().open),
+                "{checks:?}"
+            );
+            assert!(focus_asked("check-understanding-form"), "{checks:?}");
+            let statement = dom.in_runtime(|| frame.agreement_forms.statement.slot(Uuid::nil()));
+            assert!(dom.in_runtime(|| statement.on_demand.peek().open));
+            assert_eq!(
+                dom.in_runtime(|| statement.model.peek().draft.reason.clone()),
+                "Typed reason"
+            );
+        }
+        // Nothing to check against: the key question form instead.
+        let empty = changed_shown(vec![], vec![]);
+        let (dom, frame, html) = click_recheck(empty, false);
+        assert!(html.contains("arrived=understanding"), "{html}");
+        let key = dom.in_runtime(|| frame.understanding_forms.key_question.slot(Uuid::nil()));
+        assert!(dom.in_runtime(|| key.on_demand.peek().open));
+        assert!(focus_asked("add-key-question-form"));
+        // A viewer outside the decision who is aligned has nothing to re-check.
+        let mut outside = changed_shown(vec![check("Aligned", 3)], vec![question()]);
+        outside.agreement.viewer_related = false;
+        outside.agreement.related_members[0].is_viewer = false;
+        assert!(!render(outside).contains("decision-recheck"));
+    }
+
+    fn question() -> ideapot_wire::understanding::KeyQuestionWire {
+        ideapot_wire::understanding::KeyQuestionWire {
+            question_id: Uuid::from_u128(40),
+            question: "Who signs?".into(),
+            posed_by: "owner".into(),
+            posed_at_micros: 0,
+        }
+    }
+
+    /// [`shown`] after a change, with the viewer's `checks` (newest first)
+    /// and the topic's key `questions`.
+    fn changed_shown(
+        checks: Vec<ideapot_wire::understanding::AlignmentCheckWire>,
+        questions: Vec<ideapot_wire::understanding::KeyQuestionWire>,
+    ) -> Shown {
+        let mut shown = shown(UiLocale::En);
+        shown.agreement.context_change = Some(DecisionContextChangeWire {
+            since_topic_version: 2,
+            changes: vec![],
+            other_topic_changes: false,
+            reasons: vec!["Invariant “Keep evidence” was revised to v2".into()],
+        });
+        if let Some(mine) = shown.understanding.as_mut() {
+            mine.my_checks = checks;
+            mine.key_questions = questions;
+        }
+        shown
+    }
+
+    #[derive(Routable, Clone, PartialEq)]
+    enum StepRoute {
+        #[route("/")]
+        StepPanel {},
+        #[route("/topics/:topic_id/understanding")]
+        StepArrival { topic_id: String },
+    }
+
+    #[component]
+    fn StepPanel() -> Element {
+        rsx! { TopicAgreement {} }
+    }
+
+    #[component]
+    fn StepArrival(topic_id: String) -> Element {
+        rsx! { p { "arrived=understanding of {topic_id}" } }
+    }
+
+    /// The frame (its reads `shown`) above a router whose first screen is the
+    /// decision panel.
+    #[component]
+    fn StepRoot(shown: Shown) -> Element {
+        use_context_provider(|| shown.locale);
+        let frame = crate::test_support::provide_frame_reads(
+            &fixtures::topic_data(vec![]),
+            shown.understanding.clone(),
+            Some(shown.agreement.clone()),
+        );
+        let mut probe = use_context::<Signal<Option<TopicFrameState>>>();
+        use_hook(move || {
+            probe.set(Some(frame));
+            dioxus::history::provide_history_context(std::rc::Rc::new(
+                dioxus::history::MemoryHistory::with_initial_path("/"),
+            ))
+        });
+        rsx! { Router::<StepRoute> {} }
+    }
+
+    /// Clicks `Re-check now` (its registered listener, as the browser would)
+    /// with the statement form open and a reason typed; the frame and what is
+    /// drawn after. `statement_offered` is whether the panel draws the
+    /// statement form.
+    fn click_recheck(
+        shown: Shown,
+        statement_offered: bool,
+    ) -> (VirtualDom, TopicFrameState, String) {
+        use dioxus::html::{PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData};
+        dioxus::html::set_event_converter(Box::new(SerializedHtmlEventConverter));
+        crate::section_scroll::FOCUS_REQUESTS.with(|asked| asked.borrow_mut().clear());
+        let mut dom = VirtualDom::new_with_props(StepRoot, StepRootProps { shown });
+        crate::test_support::provide_frame_roots(&mut dom);
+        let probe = dom.in_scope(ScopeId::ROOT, || Signal::new(None::<TopicFrameState>));
+        dom.provide_root_context(probe);
+        let mutations = dom.rebuild_to_vec();
+        let element = mutations
+            .edits
+            .iter()
+            .find_map(|edit| match edit {
+                dioxus::dioxus_core::Mutation::SetAttribute {
+                    name: "id",
+                    value: dioxus::dioxus_core::AttributeValue::Text(value),
+                    id: element,
+                    ..
+                } if value == "decision-recheck" => Some(*element),
+                _ => None,
+            })
+            .expect("Re-check now is drawn");
+        let frame = dom.in_runtime(|| probe.peek().clone()).expect("the frame");
+        if statement_offered {
+            dom.in_runtime(|| {
+                let statement = frame.agreement_forms.statement.slot(Uuid::nil());
+                let (mut on_demand, mut model) = (statement.on_demand, statement.model);
+                on_demand.write().opened();
+                model.write().draft.reason = "Typed reason".into();
+            });
+        }
+        for _ in 0..8 {
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        }
+        let data = PlatformEventData::new(Box::new(SerializedMouseData::default()));
+        dom.runtime().handle_event(
+            "click",
+            Event::new(std::rc::Rc::new(data), true).into_any(),
+            element,
+        );
+        for _ in 0..8 {
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        }
+        let html = dioxus_ssr::render(&dom);
+        (dom, frame, html)
+    }
+
+    /// Whether the first field of the element `container` was asked to take
+    /// the focus.
+    fn focus_asked(container: &str) -> bool {
+        crate::section_scroll::FOCUS_REQUESTS.with(|asked| {
+            asked
+                .borrow()
+                .contains(&crate::section_scroll::FocusRequest::FirstField(
+                    container.to_owned(),
+                ))
+        })
     }
 
     #[test]
@@ -1987,7 +2332,7 @@ mod screen_tests {
         for text in [
             "결정 문구 v1 · 맥락 v3",
             "관련 구성원과 표명",
-            "내 권한으로 확인할 수 없음",
+            "나에게 공유되지 않음",
             "상태: 합의 아님",
             "다음 행동",
             "공식화",
@@ -2008,7 +2353,7 @@ mod screen_tests {
             "Record your statement",
             "Statement history",
             "Not consensus",
-            "Cannot be confirmed",
+            "Not shared with you",
         ] {
             assert!(!html.contains(english), "{english}: {html}");
         }

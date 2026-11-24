@@ -6,9 +6,9 @@ import { expect, test } from "@playwright/test";
 import type { Browser } from "@playwright/test";
 import {
   adoptKeyQuestions, aiGeneratedNotice, answerExpertRequest, answerMarker, ask as askPrivately, askButton, attentionItems, attentionReasons, attentionRead, attentionText, checkForm, checkOpener,
-  chooseFacilitationMode, commandId, composeExpertRequest, composer, decisionPanel, disagree, earlierAnswer, events, expectTopicVersion, expertOpener, expertReuse, findExpertAnswers,
+  chooseFacilitationMode, commandId, composeExpertRequest, composer, decisionPanel, disagree, earlierAnswer, events, expectNextStep, expectTopicVersion, expertOpener, expertReuse, findExpertAnswers,
   findReuseCandidates, form, openCheckForm, openFacilitationMode,
-  formOpener, goToArea, incoming, incomingRead,
+  formOpener, goToArea, incoming, incomingRead, itemLines,
   kinds, latestCheck, lookupExpertAnswers, nextStep, noLeaks, noUnderstanding, notShared, openReview, openSession, openTopic, perspectiveReason, privateBlock, privatePanel, privatePanelToggle, probe, proposalsOf,
   qaArticle, questionInput, remaining, requestPreview, reusedExpert, reuseCandidates, run, runBreadthDepthCheck, sendExpertRequest, sentAnswerLabel, sentItem, sentList, sessionStatus, shareQaWith,
   recordAnchor, signIn, submitUnderstanding, topicVersion, understand, understanding, workbench, register,
@@ -308,7 +308,7 @@ test("a breadth and depth check's private questions hold only their owner's alig
     await understandingForm.getByLabel("Reason", { exact: true }).fill(heldReason);
     const held = await submitUnderstanding<AlignmentAction>(owner, understandingForm);
     expect(held.personal!.answers.map(entry => entry.marks)).toEqual([["understood"], ["understood", "unmarked"]]);
-    await expect(latestCheck(owner).locator("p").first()).toHaveText(`Alignment held at Topic v${v}: 1 key question(s) unanswered or unclear.`);
+    await expect(latestCheck(owner).locator("p").first()).toHaveText(`Not aligned yet at Topic v${v}: 1 key question(s) unanswered or marked as not understood.`);
     await expect(latestCheck(owner).getByText("Not marked", { exact: true })).toHaveCount(1);
 
     // Marking every point, one as disagreement, aligns; the bystander's unresolved objection does not matter. (The confirmed check closed the form.)
@@ -362,7 +362,7 @@ test("a breadth and depth check's private questions hold only their owner's alig
       await goToArea(page, "evidence");
       await expect(page.locator(`#${recordAnchor("material", fixture.material)}`)).toContainText("Version 2", { timeout: 30_000 });
     }
-    const ownerSecrets = [question, ownerQuestion, areaQuestion, recordQuestion, costPoint, ...recordPoints, heldReason, alignedReason, ownerAnswer, secondAnswer, "Your private key questions", "Aligned at Topic", "Alignment held at Topic", "You marked:"];
+    const ownerSecrets = [question, ownerQuestion, areaQuestion, recordQuestion, costPoint, ...recordPoints, heldReason, alignedReason, ownerAnswer, secondAnswer, "Your private key questions", "Aligned at Topic", "Not aligned yet at Topic", "You marked:"];
     for (const page of [expert, bystander]) {
       await noLeaks(page, ownerSecrets);
       await noUnderstanding(page);
@@ -585,12 +585,13 @@ async function setup(browser: Browser) {
     for (const [index, page] of pages.entries()) {
       await signIn(page, handles[index], passwords[index]!);
       await openTopic(page, topic);
-      // The one item is the overview's next step; the list below it shows no other.
-      const first = nextStep(page).getByRole("listitem");
+      // The one item is the overview's whole list and its next step, marked so.
+      await expect(attentionItems(page)).toHaveCount(1);
+      const first = nextStep(page);
       await expect(first).toHaveCount(1);
-      await expect(first.first().locator("p").first()).toHaveText(dissentHeading);
-      await expect(first.first().getByText(`Reason: ${dissent}`, { exact: true })).toBeVisible();
-      await expect(attentionItems(page)).toHaveCount(0);
+      await expectNextStep(page, (await first.getAttribute("data-item-key"))!);
+      await expect(itemLines(first).first()).toHaveText(dissentHeading);
+      await expect(first.getByText(`Reason: ${dissent}`, { exact: true })).toBeVisible();
     }
     return {
       directory, unique, title, topic, ownerId, expertId: accountId(handles[1]), consultantId: accountId(handles[2]), material, pages, as,

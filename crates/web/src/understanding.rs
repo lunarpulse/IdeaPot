@@ -965,7 +965,8 @@ mod private_key_question_tests {
         )
     }
 
-    const ONE_HELD: &str = "Alignment held at Topic v3: 1 key question(s) unanswered or unclear.";
+    const ONE_HELD: &str =
+        "Not aligned yet at Topic v3: 1 key question(s) unanswered or marked as not understood.";
 
     #[test]
     fn a_check_without_private_answers_renders_as_before_and_private_answers_only_append() {
@@ -1017,7 +1018,7 @@ mod private_key_question_tests {
             ),
         ]));
         assert!(
-            html.contains("Alignment held at Topic v3: 3 key question(s) unanswered or unclear."),
+            html.contains("Not aligned yet at Topic v3: 3 key question(s) unanswered or marked as not understood."),
             "{html}"
         );
         assert_in_order(
@@ -1153,7 +1154,7 @@ mod private_key_question_tests {
             },
         );
         assert!(form.contains(">Shared question</label>"), "{form}");
-        assert!(form.contains("Meaning still unclear"));
+        assert!(form.contains("I don&#39;t understand this question"));
         let record = render_check(check(Vec::new()));
         for html in [form, record] {
             for phrase in PRIVATE_PHRASES {
@@ -1333,7 +1334,7 @@ mod screen_tests {
             "{html}"
         );
         assert!(
-            html.contains("data-state=\"limit\">Cannot be confirmed with your access<"),
+            html.contains("data-state=\"limit\">Not shared with you<"),
             "{html}"
         );
         assert!(
@@ -1508,7 +1509,7 @@ mod screen_tests {
         for text in [
             "구성원별 이해·입장·표명",
             "이해 정렬",
-            "내 권한으로 확인할 수 없음",
+            "나에게 공유되지 않음",
             "각 열은 따로 기록됩니다.",
             "누가 무엇을 보나",
             "핵심 질문 더하기",
@@ -1521,7 +1522,7 @@ mod screen_tests {
         for english in [
             "Members&#39; understanding",
             "Who can see what",
-            "Cannot be confirmed with your access",
+            "Not shared with you",
             "Each column is its own record",
             "Add a key question",
             "Check your understanding",

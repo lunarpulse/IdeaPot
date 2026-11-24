@@ -85,6 +85,22 @@ fn objections_section(data: &TopicWorkbenchWire, lines: &ObjectionLines) -> Opti
         .position(|section| section.heading == crate::machine_text::SUMMARY_DISAGREEMENTS)
 }
 
+/// What an empty server section says, by its place in the server's fixed
+/// order (`summarize` in `crates/application/src/services/workbench.rs`:
+/// purpose, current judgments, key evidence, conditions, disagreements and
+/// limits, next actions): a judgment is a claim that depends on other claims
+/// and key evidence a verified fact, so their empty sections say that rather
+/// than "none" beside claims of other kinds. The last section (next actions)
+/// is drawn by [`ContextSummary`] itself: what to do now is the attention list.
+fn empty_section_text(t: Text, index: usize) -> String {
+    match index {
+        1 => t.get(Msg::SummaryJudgmentsEmpty),
+        2 => t.get(Msg::SummaryEvidenceEmpty),
+        _ => t.get(Msg::EmptyNone),
+    }
+    .into_owned()
+}
+
 /// `current` is the screen the summary is on, which decides where a claim link
 /// goes. `related_members` adds the related members and the participation and
 /// sharing links (the overview only).
@@ -105,8 +121,9 @@ pub(crate) fn ContextSummary(
     let objections_at = objections_section(&data, &lines);
     // The first section is the purpose and the last the next actions, both
     // always present; when every section between them is empty they are
-    // replaced by one empty state instead of one "none" each. The open
-    // objections make their section not empty.
+    // replaced by one empty state instead of one sentence each. The open
+    // objections make their section not empty. An empty next actions section
+    // says where what to do now is: the list at the top of the overview.
     let last = data.summary.len().saturating_sub(1);
     let nothing_between = data
         .summary
@@ -126,7 +143,20 @@ pub(crate) fn ContextSummary(
                     div { key: "{index}", class: "context-summary__section",
                         h3 { class: "type-heading", "{section.heading}" }
                         if section.items.is_empty() && objections_at != Some(index) {
-                            EmptyState { text: t.get(Msg::EmptyNone).into_owned() }
+                            if index == last && current == Area::Overview {
+                                EmptyState { text: t.get(Msg::SummaryActionsAbove).into_owned() }
+                            } else if index == last {
+                                p {
+                                    crate::topic_links::InAppLink {
+                                        id: "summary-actions-link".to_owned(),
+                                        class: "link-control".to_owned(),
+                                        href: crate::topic_links::area_path(&topic, Area::Overview),
+                                        "{t.get(Msg::SummaryActionsOnOverview)}"
+                                    }
+                                }
+                            } else {
+                                EmptyState { text: empty_section_text(t, index) }
+                            }
                         }
                         for item in &section.items {
                             p { "{item.text}" }
@@ -200,6 +230,145 @@ fn RelatedMembers(data: Rc<TopicWorkbenchWire>) -> Element {
                 class: "link-control".to_owned(),
                 href: format!("/topics/{}/sharing-settings", data.topic_id),
                 "{t.get(Msg::AreaSharingSettings)}"
+            }
+        }
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use super::*;
+    use ideapot_wire::workbench::{SummaryItemWire, SummarySectionWire};
+    use ideapot_wire::UiLocale;
+
+    #[component]
+    fn Harness(data: TopicWorkbenchWire, current: Area, locale: UiLocale) -> Element {
+        use_context_provider(|| locale);
+        rsx! { ContextSummary { data: Rc::new(data), current, related_members: false } }
+    }
+
+    fn render(data: TopicWorkbenchWire, current: Area, locale: UiLocale) -> String {
+        let mut vdom = VirtualDom::new_with_props(
+            Harness,
+            HarnessProps {
+                data,
+                current,
+                locale,
+            },
+        );
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
+
+    /// The server's six sections: an uncertainty and nothing else (no claim
+    /// others depend on, no verified fact, nothing to review).
+    fn data(judgment: bool) -> TopicWorkbenchWire {
+        let mut data = crate::form::tests::fixtures::topic_data(vec![]);
+        let item = |text: &str| SummaryItemWire {
+            text: text.into(),
+            claim_ids: vec![],
+        };
+        data.summary = [
+            ("Current purpose", vec![item("Ship the pilot")]),
+            (
+                "Current judgments",
+                if judgment {
+                    vec![item("Pilot scales — Verified fact")]
+                } else {
+                    vec![]
+                },
+            ),
+            ("Key evidence", vec![]),
+            ("Conditions", vec![]),
+            (
+                "Disagreements and limits",
+                vec![item("Unknown cost — Uncertainty")],
+            ),
+            ("Next actions", vec![]),
+        ]
+        .into_iter()
+        .map(|(heading, items)| SummarySectionWire {
+            heading: heading.into(),
+            items,
+        })
+        .collect();
+        data
+    }
+
+    /// The part of `html` from the section headed `from` to the next one.
+    fn section<'a>(html: &'a str, from: &str) -> &'a str {
+        let start = html
+            .find(&format!(">{from}</h3>"))
+            .unwrap_or_else(|| panic!("{from} missing in {html}"));
+        let rest = &html[start + from.len() + 6..];
+        &rest[..rest.find("</h3>").unwrap_or(rest.len())]
+    }
+
+    /// D3b (12.25): an empty judgments or key evidence section beside other
+    /// claims says what the section holds, not "None yet"; the next actions
+    /// say where what to do now is (the list above on the overview, a link
+    /// to it elsewhere). Other empty sections keep "None yet".
+    #[test]
+    fn empty_judgments_and_evidence_say_what_they_mean() {
+        let judgments = "No claim is used as a judgment yet: a judgment is a claim that depends on other claims, linked with Depends on.";
+        let evidence = "No claim is marked as a verified fact yet.";
+        let above = "What to do now is the list at the top of this page.";
+        let link = "See what to do now on the overview";
+        let html = render(data(false), Area::Overview, UiLocale::En);
+        assert!(
+            section(&html, "Current judgments").contains(&format!(">{judgments}</p>")),
+            "{html}"
+        );
+        assert!(
+            section(&html, "Key evidence").contains(&format!(">{evidence}</p>")),
+            "{html}"
+        );
+        // Positive control: another empty section keeps the general sentence.
+        assert!(
+            section(&html, "Conditions").contains(">None yet</p>"),
+            "{html}"
+        );
+        assert_eq!(html.matches("None yet").count(), 1, "{html}");
+        assert!(
+            section(&html, "Next actions").contains(&format!(">{above}</p>")),
+            "{html}"
+        );
+        assert!(!html.contains(link), "{html}");
+        // Another screen links to the overview's list instead.
+        let elsewhere = render(data(false), Area::Evidence, UiLocale::En);
+        let actions = section(&elsewhere, "Next actions");
+        assert!(
+            actions.contains(&format!(
+                "<a id=\"summary-actions-link\" class=\"link-control\" href=\"/topic/{}\">{link}</a>",
+                ideapot_kernel::Uuid::from_u128(7)
+            )),
+            "{elsewhere}"
+        );
+        assert!(!elsewhere.contains(above), "{elsewhere}");
+        // A section with an item says no empty sentence.
+        let html = render(data(true), Area::Overview, UiLocale::En);
+        assert!(!html.contains(judgments), "{html}");
+        assert!(html.contains(evidence), "{html}");
+        // Korean: the same sentences from the catalog, no English left.
+        for current in [Area::Overview, Area::Evidence] {
+            let korean = render(data(false), current, UiLocale::Ko);
+            for msg in [Msg::SummaryJudgmentsEmpty, Msg::SummaryEvidenceEmpty]
+                .into_iter()
+                .chain(if current == Area::Overview {
+                    Some(Msg::SummaryActionsAbove)
+                } else {
+                    Some(Msg::SummaryActionsOnOverview)
+                })
+            {
+                // The page escapes an apostrophe (`'의존'`).
+                let (ko, en) = (
+                    Text::new(UiLocale::Ko)
+                        .get(msg.clone())
+                        .replace('\'', "&#39;"),
+                    Text::new(UiLocale::En).get(msg.clone()).into_owned(),
+                );
+                assert!(korean.contains(&ko), "{msg:?}: {korean}");
+                assert!(!korean.contains(&en), "{msg:?}: {korean}");
             }
         }
     }

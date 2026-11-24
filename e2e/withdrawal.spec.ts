@@ -6,8 +6,9 @@ import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import {
-  decisionPanel as panel, expectTopicVersion, form, goToArea, latestCheck, materialState, openDecision, openPrivatePanel, openSession, privatePanel, ready, readyDecisionHydrated, sharingPreview,
-  recordAnchor, recordTail, shownTopicVersion, signIn, submitForm, topicCommit, topicVersion as understandingVersion, understanding, workbench, workbenchRoot, limit,
+  decisionChangeHeading, decisionPanel as panel, expectDecisionOrder, expectTopicVersion, form, goToArea, latestCheck, materialState, openDecision, openPrivatePanel, openSession,
+  privatePanel, ready, readyDecisionHydrated, recheckNow, sharingPreview, recordAnchor, recordTail, shownTopicVersion, signIn, submitForm, topicCommit,
+  topicVersion as understandingVersion, understanding, workbench, workbenchRoot, limit,
 } from "./support";
 import type { TopicArea } from "./support";
 
@@ -135,10 +136,12 @@ test("withdrawal and original-location loss flag only this topic; private withdr
     await expect(record).toContainText(reason);
     await expect(materialState(record)).toContainText("Withdrawn");
     await expect(record.getByRole("button", { name: "Register a new version", exact: true })).toHaveCount(0);
-    await expect(panel(member).getByRole("heading", { name: `Not current — the topic context changed to Topic v${before + 1}`, exact: true })).toBeVisible();
+    await expect(panel(member).getByRole("heading", { name: decisionChangeHeading(before + 1), exact: true })).toBeVisible();
+    await expectDecisionOrder(member, decisionChangeHeading(before + 1));
     await expect(panel(member)).toContainText(`“${withdrawnTitle}” was withdrawn`);
     await expect(panel(member).getByRole("alert")).toContainText("This preview is no longer valid: the topic context changed");
-    await goToArea(member, "understanding");
+    // The member's check is from before the withdrawal: `Re-check now` opens the check on the understanding area, its first answer focused.
+    await recheckNow(member);
     await expect(understanding(member)).toContainText(`“${withdrawnTitle}” was withdrawn`);
     await expect(understanding(member)).not.toContainText(`“${withdrawnTitle}” changed from`);
     await goToArea(member, "evidence");

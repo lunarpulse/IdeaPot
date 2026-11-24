@@ -6,9 +6,9 @@ import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 import {
-  aiStaleNotice, decisionPanel, expectAlsoShare, expectTopicVersion, form, goToArea, importArtifact, keyQuestions, moduleCommit, openDecision, openDisclosure, openPrivatePanel, openSession,
-  partialPerspectiveNotice, privatePanel, readAgainButton, recordAnchor, settledTopicText, shareHistoricalBlocked, shareItem, shownTopicVersion, signIn, submitForm,
-  topicVersion as understandingVersion, understanding, versionShown, workbenchRoot,
+  aiStaleNotice, decisionChangeHeading, decisionPanel, expectAlsoShare, expectDecisionOrder, expectTopicVersion, form, goToArea, importArtifact, keyQuestions, moduleCommit, openDecision,
+  openDisclosure, openPrivatePanel, openSession, partialPerspectiveNotice, privatePanel, readAgainButton, recheckNow, recordAnchor, settledTopicText, shareHistoricalBlocked, shareItem,
+  shownTopicVersion, signIn, submitForm, topicVersion as understandingVersion, understanding, versionShown, workbenchRoot,
 } from "./support";
 import type { TopicArea } from "./support";
 
@@ -92,7 +92,8 @@ test("invariant revision preserves history, invalidates current understanding an
     for (const page of [owner, member]) {
       await goToArea(page, "decision");
       await expectTopicVersion(decisionPanel(page), before + 1);
-      await expect(decisionPanel(page).getByRole("heading", { name: `Not current — the topic context changed to Topic v${before + 1}`, exact: true })).toBeVisible();
+      await expect(decisionPanel(page).getByRole("heading", { name: decisionChangeHeading(before + 1), exact: true })).toBeVisible();
+      await expectDecisionOrder(page, decisionChangeHeading(before + 1));
       await expect(decisionPanel(page).getByRole("status").filter({ hasText: /^Not consensus —/ })).toBeVisible();
       await expect(decisionPanel(page).getByRole("button", { name: "Preview official content", exact: true })).toHaveAttribute("aria-disabled", "true");
       for (const handle of handles) {
@@ -104,7 +105,8 @@ test("invariant revision preserves history, invalidates current understanding an
     await decisionPanel(owner).getByText("Statement history", { exact: true }).click();
     for (const handle of handles) await expect(decisionPanel(owner).getByText(`${handle}: Agree (v1)`, { exact: true })).toBeVisible();
     for (const page of [owner, member]) {
-      await goToArea(page, "understanding");
+      // Both checks are from before the revision: `Re-check now` opens the check on the understanding area, its first answer focused.
+      await recheckNow(page);
       await expect(understanding(page).getByText(`Invalidated at Topic v${before + 1}`, { exact: true })).toHaveCount(0);
       await expect(understanding(page).getByText(`Invariant “${versions[2].statement}” was revised to v3`, { exact: true })).toBeVisible();
       await goToArea(page, "evidence");

@@ -113,7 +113,7 @@ fn e2_summary() -> Vec<SummarySectionWire> {
         ),
         section(
             "Next actions",
-            vec![item("Register evidence", &[]), item("Record a claim", &[])],
+            vec![item("Review conditional assumption: Claim 2", &[2])],
         ),
     ]
 }
@@ -288,7 +288,7 @@ fn an_empty_topic_shows_one_empty_state_in_place_of_the_empty_sections() {
             section("Key evidence", vec![]),
             section("Conditions", vec![]),
             section("Disagreements and limits", vec![]),
-            section("Next actions", vec![item("Record a claim", &[])]),
+            section("Next actions", vec![]),
         ],
     );
     let html = render_summary(empty, Area::Overview, false, UiLocale::En);
@@ -298,7 +298,13 @@ fn an_empty_topic_shows_one_empty_state_in_place_of_the_empty_sections() {
         "{html}"
     );
     assert!(!html.contains("None yet"), "{html}");
-    assert!(html.contains("Ship the pilot") && html.contains("Record a claim"));
+    // The purpose and the next actions stay: what to do now is the list at
+    // the top of the overview (12.25: the summary has no fixed actions).
+    assert!(
+        html.contains("Ship the pilot")
+            && html.contains(">What to do now is the list at the top of this page.</p>"),
+        "{html}"
+    );
     // Positive control: one item in a section brings its sections back.
     let mut one = wire(
         vec![claim(1, "Uncertainty", "Claim 1")],
@@ -311,7 +317,7 @@ fn an_empty_topic_shows_one_empty_state_in_place_of_the_empty_sections() {
                 "Disagreements and limits",
                 vec![item("Claim 1 — Uncertainty", &[1])],
             ),
-            section("Next actions", vec![item("Record a claim", &[])]),
+            section("Next actions", vec![]),
         ],
     );
     let html = render_summary(one.clone(), Area::Overview, false, UiLocale::En);
@@ -593,7 +599,7 @@ fn open_objections_keep_the_summary_from_reading_empty() {
             section("Key evidence", vec![]),
             section("Conditions", vec![]),
             section("Disagreements and limits", vec![]),
-            section("Next actions", vec![item("Record a claim", &[])]),
+            section("Next actions", vec![]),
         ]
     };
     let mut data = wire(vec![claim(1, "Uncertainty", "Claim 1")], empty_sections());
@@ -1528,7 +1534,7 @@ fn overview_core(html: &str) -> &str {
 }
 
 #[test]
-fn overview_orders_next_step_summary_attention_and_area_status() {
+fn overview_orders_attention_summary_and_area_status() {
     let html = render_overview(
         Some(vec![
             attention_item("a", "Review a"),
@@ -1536,13 +1542,15 @@ fn overview_orders_next_step_summary_attention_and_area_status() {
         ]),
         UiLocale::En,
     );
+    // 12.25 S3: one list first (its first item the next step), then the
+    // summary and the area states; no separate next step.
     let order = [
-        at(&html, "data-component=\"next-step\""),
-        at(&html, "data-component=\"context-summary\""),
         at(&html, "data-component=\"attention-list\""),
+        at(&html, "data-component=\"context-summary\""),
         at(&html, "data-component=\"area-status\""),
     ];
     assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{html}");
+    assert!(!html.contains("data-component=\"next-step\""), "{html}");
     let core = overview_core(&html);
     for control in ["<form", "<input", "<textarea", "<select"] {
         assert!(
@@ -1627,7 +1635,7 @@ fn the_overview_attention_renders_korean() {
 }
 
 #[test]
-fn next_step_takes_the_first_item_and_the_list_skips_it() {
+fn the_first_item_of_the_one_list_is_the_next_step_and_is_not_repeated() {
     let html = render_overview(
         Some(vec![
             attention_item("a", "Review a"),
@@ -1635,54 +1643,70 @@ fn next_step_takes_the_first_item_and_the_list_skips_it() {
         ]),
         UiLocale::En,
     );
-    let next = &html[at(&html, "data-component=\"next-step\"")..];
-    let next = &next[..at(next, "</section>")];
-    assert!(next.contains("data-item-key=\"a\""), "{next}");
-    assert!(
-        next.contains("reason a") && next.contains("Review a") && next.contains(">Open a</a>"),
-        "{next}"
-    );
-    assert!(next.contains("This is guidance, not an order"), "{next}");
-    assert!(!next.contains("data-item-key=\"b\""), "{next}");
     let list = &html[at(&html, "data-component=\"attention-list\"")..];
     let list = &list[..at(list, "</section>")];
-    assert!(list.contains("data-item-key=\"b\""), "{list}");
-    // The first item is not repeated in the list.
-    assert!(!list.contains("data-item-key=\"a\""), "{list}");
-    assert!(!list.contains("No other actions."), "{list}");
+    // Both items, in the server's order, in the one list.
+    assert!(
+        at(list, "data-item-key=\"a\"") < at(list, "data-item-key=\"b\""),
+        "{list}"
+    );
+    let first = &list[at(list, "data-item-key=\"a\"")..at(list, "data-item-key=\"b\"")];
+    assert!(
+        first.contains("data-next-step=\"true\"")
+            && first.contains(">Next step</h3>")
+            && first.contains("reason a")
+            && first.contains("Review a")
+            && first.contains(">Open a</a>")
+            && first.contains("This is guidance, not an order"),
+        "{first}"
+    );
+    let second = &list[at(list, "data-item-key=\"b\"")..];
+    assert!(
+        !second.contains("data-next-step") && !second.contains("This is guidance"),
+        "{second}"
+    );
+    // Each item once on the page: nothing repeats the next step.
+    for key in ["a", "b"] {
+        assert_eq!(
+            html.matches(&format!("data-item-key=\"{key}\"")).count(),
+            1,
+            "{html}"
+        );
+    }
+    assert!(!html.contains("No other actions."), "{html}");
 }
 
 #[test]
-fn next_step_with_one_item_leaves_no_other_actions() {
+fn one_item_is_the_next_step_and_the_whole_list() {
     let html = render_overview(Some(vec![attention_item("a", "Review a")]), UiLocale::En);
     let list = &html[at(&html, "data-component=\"attention-list\"")..];
     let list = &list[..at(list, "</section>")];
-    assert!(list.contains("No other actions."), "{list}");
-    assert!(!list.contains("data-item-key"), "{list}");
+    assert!(list.contains("data-next-step=\"true\""), "{list}");
     assert_eq!(html.matches("data-item-key=\"a\"").count(), 1, "{html}");
+    assert!(!html.contains("No other actions."), "{html}");
 }
 
 #[test]
-fn next_step_with_no_items_says_so() {
+fn no_items_say_so_once_and_mark_no_next_step() {
     let html = render_overview(Some(vec![]), UiLocale::En);
-    let next = &html[at(&html, "data-component=\"next-step\"")..];
-    let next = &next[..at(next, "</section>")];
-    assert!(
-        next.contains("No action is needed from you right now."),
-        "{next}"
-    );
-    assert!(
-        !next.contains("data-item-key") && !next.contains("This is guidance"),
-        "{next}"
-    );
-    assert!(
-        html.contains("Nothing needs your attention right now."),
+    assert_eq!(
+        html.matches("Nothing needs your attention right now.")
+            .count(),
+        1,
         "{html}"
     );
-    // Positive control: with an item the same sentence is not there.
+    for absent in [
+        "data-item-key",
+        "data-next-step",
+        "This is guidance",
+        "No action is needed from you right now.",
+    ] {
+        assert!(!html.contains(absent), "{absent}: {html}");
+    }
+    // Positive control: with an item the sentence is not there.
     let with_item = render_overview(Some(vec![attention_item("a", "Review a")]), UiLocale::En);
     assert!(
-        !with_item.contains("No action is needed from you right now."),
+        !with_item.contains("Nothing needs your attention right now."),
         "{with_item}"
     );
 }
@@ -1715,6 +1739,8 @@ fn the_overview_in_korean_uses_catalog_sentences_only() {
         "근거와 주장 열기",
         "이해와 입장 열기",
         "결정 열기",
+        // D3b: the empty key evidence section beside other claims.
+        "아직 검증된 사실로 표시된 주장이 없습니다.",
     ] {
         assert!(html.contains(text), "{text}: {html}");
     }
@@ -1727,6 +1753,8 @@ fn the_overview_in_korean_uses_catalog_sentences_only() {
         ">Settings</a>",
         "Open Evidence and claims",
         "guidance, not an order",
+        "No claim is marked as a verified fact yet.",
+        "None yet",
     ] {
         assert!(!core.contains(english), "{english}: {core}");
     }
@@ -1970,8 +1998,9 @@ fn understanding_and_decision_areas_mount_the_existing_panels() {
         !decision.contains("data-component=\"alignment-record\""),
         "{decision}"
     );
-    // The panel stands below the summary and the disclosure.
-    assert!(at(&decision, "id=\"relied-evidence\"") < at(&decision, "id=\"decision\""));
+    // The understanding panel stands below the summary and the disclosure;
+    // the decision panel above them (12.25).
+    assert!(at(&decision, "id=\"decision\"") < at(&decision, "id=\"relied-evidence\""));
     assert!(
         at(&understanding, "id=\"relied-evidence\"") < at(&understanding, "id=\"understanding\"")
     );
@@ -2143,7 +2172,7 @@ fn a_topic_with_materials_but_no_claims_does_not_say_it_has_no_evidence() {
             section("Key evidence", vec![]),
             section("Conditions", vec![]),
             section("Disagreements and limits", vec![]),
-            section("Next actions", vec![item("Register evidence", &[])]),
+            section("Next actions", vec![]),
         ]
     };
     let mut with_material = wire(vec![], empty_summary());
@@ -2236,8 +2265,9 @@ fn the_loaded_header_in_korean_is_catalog_text_only() {
 fn the_decision_screen_in_korean_is_catalog_text_outside_the_panel() {
     let html = render_area(e2_wire(), 3, false, UiLocale::Ko);
     // The summary's server sentences and the decision panel's own content
-    // (entry 7) are not part of this screen's catalog.
-    let screen = &html[..at(&html, "id=\"decision\"")];
+    // (entry 7) are not part of this screen's catalog: the screen's own part
+    // follows the panel (12.25).
+    let screen = &html[at(&html, "data-component=\"context-summary\"")..];
     assert!(screen.contains("현재 맥락"), "{screen}");
     // A decision screen with no decision to rely on says the evidence is the
     // topic's, not what a judgment relies on.

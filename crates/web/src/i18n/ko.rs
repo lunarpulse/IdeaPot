@@ -135,9 +135,9 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::ShellErrorRetry => "다시 시도".into(),
         Msg::ViewRefreshed => "화면을 새로 고쳤습니다.".into(),
         Msg::NextStepHeading => "다음 한 걸음".into(),
-        Msg::NextStepNone => "지금 내게 필요한 행동이 없습니다.".into(),
+        Msg::SummaryActionsAbove => "지금 할 일은 이 페이지 맨 위 목록에 있습니다.".into(),
         Msg::OverviewGuidance => "순서가 아니라 안내입니다. 따르지 않아도 모든 영역과 허용된 행동을 그대로 쓸 수 있습니다.".into(),
-        Msg::AttentionNoOther => "다른 행동 없음".into(),
+        Msg::SummaryActionsOnOverview => "개요에서 지금 할 일 보기".into(),
         Msg::ContextSummaryHeading => "현재 맥락".into(),
         Msg::ContextSummaryNote => {
             "볼 수 있는 내용으로 만든 정해진 요약입니다. AI가 만들지 않았습니다.".into()
@@ -613,9 +613,9 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::YouSuffix { handle } => format!("{handle} (나)").into(),
         Msg::RowYou => "나".into(),
         Msg::StateAligned { version } => format!("맥락 v{version}에서 정렬 확인됨").into(),
-        Msg::StateHeld { version } => format!("맥락 v{version}에서 정렬 보류").into(),
+        Msg::StateHeld { version } => format!("맥락 v{version}에서 아직 정렬되지 않음").into(),
         Msg::StateNoCheck => "아직 이해 확인 없음".into(),
-        Msg::StateLimit => "내 권한으로 확인할 수 없음".into(),
+        Msg::StateLimit => "나에게 공유되지 않음".into(),
         Msg::StateNotCurrentSuffix { current } => format!("; 사안은 지금 v{current}").into(),
         Msg::StanceSupport => "지지".into(),
         Msg::StanceOppose => "반대".into(),
@@ -702,8 +702,8 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::KeyQuestionHelp => "정렬을 확인하려면 모든 핵심 질문에 답해야 합니다.".into(),
         Msg::StancePositionLabel => "입장".into(),
         Msg::VisibilityLabel => "공개 범위".into(),
-        Msg::MeaningUnclear => "뜻이 아직 불분명함".into(),
-        Msg::MeaningUnclearFor { question } => format!("뜻이 아직 불분명함: {question}").into(),
+        Msg::MeaningUnclear => "이 질문의 뜻을 모르겠음".into(),
+        Msg::MeaningUnclearFor { question } => format!("이 질문의 뜻을 모르겠음: {question}").into(),
         Msg::PrivateGroupLegend => "내 비공개 핵심 질문(나만 볼 수 있음)".into(),
         Msg::MarkUnderstand => "이해함".into(),
         Msg::MarkUnderstandFor { point } => format!("이해함: {point}").into(),
@@ -724,7 +724,7 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::CheckAgain { version } => format!("맥락 v{version}에서 이해를 다시 확인하세요. 이 사안의 핵심 질문만 다시 확인하면 됩니다.").into(),
         Msg::RecordedForVersion { recorded, current } => format!("맥락 v{recorded}에 기록되었습니다. 사안은 지금 v{current}입니다.").into(),
         Msg::CheckAligned { version } => format!("맥락 v{version}에서 정렬 확인됨.").into(),
-        Msg::CheckHeld { version, unresolved } => format!("맥락 v{version}에서 정렬 보류: 답이 없거나 불분명한 핵심 질문 {unresolved}개.").into(),
+        Msg::CheckHeld { version, unresolved } => format!("맥락 v{version}에서 아직 정렬되지 않음: 답이 없거나 이해하지 못했다고 표시한 핵심 질문 {unresolved}개.").into(),
         Msg::CheckInvalidated { version } => format!("맥락 v{version}에서 무효화됨").into(),
         Msg::InvalidationWithdrawn { title, version, reason } => format!("더 이상 최신이 아님: “{title}”이(가) 맥락 v{version}에서 철회되었습니다. 이유: {reason}.").into(),
         Msg::InvalidationAccessLost { title, version, reason } => format!("더 이상 최신이 아님: “{title}”의 원본 위치를 맥락 v{version}에서 쓸 수 없게 되었습니다. 이유: {reason}.").into(),
@@ -755,7 +755,7 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::BlockAgreementMissing => "관련 구성원 모두의 명시적 동의를 아직 모으지 못했습니다. 침묵이나 제품 소유자 한 사람의 선언은 합의가 아닙니다.".into(),
         Msg::BlockAllAgreed => "관련 구성원 모두가 명시적으로 동의했습니다. 이 미리보기는 결정을 공식화하지 않습니다.".into(),
         Msg::BlockClosePreview => "무효가 된 미리보기를 닫은 뒤 새 미리보기를 여세요. ".into(),
-        Msg::ContextChangeHeading { version } => format!("최신이 아님 — 사안 맥락이 맥락 v{version}(으)로 바뀌었습니다").into(),
+        Msg::ContextChangeHeading { version } => format!("맥락 v{version}에서 바뀜: 표명하기 전에 다시 확인하세요").into(),
         Msg::ContextChangeStatements { version } => format!("이전 맥락 버전에서 기록된 표명은 그 버전의 기록으로 남으며 맥락 v{version}에서는 인정되지 않습니다.").into(),
         Msg::ContextChangeRecheck { version } => format!("바뀐 것만 다시 확인하세요: 맥락 v{version}에서 내 이해를 확인하고 이 결정에 다시 표명하세요.").into(),
         Msg::ContextChangeWithdrawn { title, version, reason } => format!("{title} 철회됨 · 맥락 v{version}. 이유: {reason}").into(),
@@ -2268,5 +2268,13 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::ProgressAskSaving => "답을 확인하고 저장하는 중".into(),
         Msg::ProgressElapsed { seconds } => format!("{seconds}초").into(),
         // </14.1>
+        // <12.25>
+        Msg::RecheckAction => "지금 다시 확인하기".into(),
+        Msg::AgreeNeedsAlignment { version } => format!("동의하려면 맥락 v{version}에서 내 이해 확인이 정렬되어야 합니다. 이견과 보류에는 필요하지 않습니다.").into(),
+        Msg::AgreeCheckLink { version } => format!("맥락 v{version}에서 내 이해 확인하기").into(),
+        Msg::AgreeNeedsKeyQuestion { version } => format!("동의하려면 맥락 v{version}에서 이해 확인이 정렬되어야 하는데, 이 사안에는 아직 확인할 핵심 질문이 없습니다.").into(),
+        Msg::SummaryJudgmentsEmpty => "아직 판단으로 쓰이는 주장이 없습니다. 판단은 '의존' 관계로 다른 주장에 기대는 주장입니다.".into(),
+        Msg::SummaryEvidenceEmpty => "아직 검증된 사실로 표시된 주장이 없습니다.".into(),
+        // </12.25>
     }
 }

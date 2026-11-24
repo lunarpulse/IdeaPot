@@ -45,6 +45,10 @@ pub(super) struct Draft {
     pub(super) conditions: Option<String>,
     pub(super) links: Vec<AttentionLinkWire>,
     pub(super) since_micros: i64,
+    /// The viewer's own record no longer counts at the current version (an
+    /// outdated understanding check, a statement on an earlier version): the
+    /// list puts these first. Display order only, never on the wire.
+    pub(super) redo: bool,
 }
 
 fn item_key(kind: &str, topic: Uuid, subject: Uuid, revision: Uuid) -> AttentionItemKey {
@@ -152,6 +156,7 @@ impl TopicRead<'_> {
             conditions: None,
             links: Vec::new(),
             since_micros,
+            redo: false,
         }
     }
 
@@ -360,6 +365,7 @@ pub(super) fn understanding_item(read: &TopicRead<'_>) -> Option<Draft> {
         link("Open understanding and stance", "understanding".into()),
         impact_link(read, causes.last().map(|cause| cause.event_id())),
     ];
+    item.redo = true;
     Some(item)
 }
 
@@ -663,6 +669,7 @@ pub(super) fn statement_item(read: &TopicRead<'_>) -> Option<Draft> {
         link("Open decision and consensus", "decision".into()),
         impact_link(read, statement_cause(read, own.topic_version)),
     ];
+    item.redo = true;
     Some(item)
 }
 

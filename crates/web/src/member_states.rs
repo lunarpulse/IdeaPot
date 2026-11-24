@@ -845,10 +845,7 @@ pub(crate) mod tests {
         };
         let rows = member_rows(&agreement(vec![member("owner", true), other]), None);
         assert_eq!(rows[1].understanding, UnderstandingState::Limit);
-        assert_eq!(
-            rows[1].understanding.name(en()),
-            "Cannot be confirmed with your access"
-        );
+        assert_eq!(rows[1].understanding.name(en()), "Not shared with you");
         assert!(!rows[1].understanding.name(en()).contains("Aligned"));
         // The server's `NotVisible` is the same limit; a limit is never a
         // missing understanding.
@@ -876,7 +873,7 @@ pub(crate) mod tests {
         // Held, then an older version: not current, and the sentence says so.
         data.my_checks = vec![check("Held", 3)];
         let row = &member_rows(&agreement(members.clone()), Some(&data))[0];
-        assert_eq!(row.understanding.name(en()), "Alignment held at Topic v3");
+        assert_eq!(row.understanding.name(en()), "Not aligned yet at Topic v3");
         data.my_checks = vec![check("Aligned", 2), check("Aligned", 3)];
         let row = &member_rows(&agreement(members.clone()), Some(&data))[0];
         assert_eq!(row.understanding.token(), "not-current");

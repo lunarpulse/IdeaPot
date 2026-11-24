@@ -6,9 +6,9 @@ import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { BrowserContext, Page } from "@playwright/test";
 import {
-  askSession, contextSummary, decisionPanel as panel, endpointCommit, expectActionAllowed, expectTopicVersion, form, goToArea, keyQuestions, materialBody, memberRow, noLeaks,
-  openSession, partialPerspectiveNotice, permissionRow, privatePanel, readyOverview, recordAnchor, reloadWorkbench, routes, shareItem, sharingPreview, signIn, stateCell, submitForm, topicCommit,
-  topicVersion, understanding, workbenchRoot,
+  askSession, contextSummary, decisionChangeHeading, decisionPanel as panel, endpointCommit, expectActionAllowed, expectDecisionOrder, expectTopicVersion, form, goToArea, keyQuestions,
+  materialBody, memberRow, noLeaks, openSession, partialPerspectiveNotice, permissionRow, privatePanel, readyOverview, recheckNow, recordAnchor, reloadWorkbench, routes, shareItem,
+  sharingPreview, signIn, stateCell, submitForm, topicCommit, topicVersion, understanding, workbenchRoot,
 } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
@@ -176,7 +176,7 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
       await expect(keyQuestions(understanding(page)).getByText(keyQuestion, { exact: true })).toBeVisible();
       const check = await form(understanding(page), "Check understanding");
       await check.getByLabel(keyQuestion, { exact: true }).fill(answers[index]);
-      await expect(check.getByRole("checkbox", { name: `Meaning still unclear: ${keyQuestion}`, exact: true })).not.toBeChecked();
+      await expect(check.getByRole("checkbox", { name: `I don't understand this question: ${keyQuestion}`, exact: true })).not.toBeChecked();
       await check.getByLabel("Reason", { exact: true }).fill(reasons[index]);
       await submitForm(page, check, "Check understanding", topicCommit("understanding"));
       await expect(understanding(page).getByText(`Aligned at Topic v${version}.`, { exact: true })).toBeVisible();
@@ -231,8 +231,8 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     await expect(panel(jimin).getByText("Consensus — all 3 related members agree to wording v1.", { exact: true })).toBeVisible();
     for (const handle of handles) await expect(panel(jimin).getByRole("row").filter({ hasText: handle })).toContainText("Agree (v1)");
     await expect(panel(jimin).getByRole("row").filter({ hasText: "jimin (you)" })).toContainText(`Aligned at Topic v${version}`);
-    await expect(panel(jimin).getByRole("row").filter({ hasText: "junho" })).toContainText("Cannot be confirmed with your access");
-    await expect(panel(jimin).getByRole("row").filter({ hasText: "minseo" })).toContainText("Cannot be confirmed with your access");
+    await expect(panel(jimin).getByRole("row").filter({ hasText: "junho" })).toContainText("Not shared with you");
+    await expect(panel(jimin).getByRole("row").filter({ hasText: "minseo" })).toContainText("Not shared with you");
     await goToArea(junho, "understanding");
     await expect(understanding(junho).getByText("junho: Oppose", { exact: true })).toBeVisible();
     await expect(understanding(junho).getByText(`Aligned at Topic v${version}.`, { exact: true })).toBeVisible();
@@ -253,10 +253,12 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     const changeReason = "Cedar can no longer attend guided setup and requests an asynchronous path.";
     await revision.getByLabel("Reason for new version", { exact: true }).fill(changeReason);
     await submitForm(minseo, revision, "Register new version", topicCommit("workbench"));
-    const staleHeading = panel(jimin).getByRole("heading", { name: /^Not current — the topic context changed to Topic v\d+$/ });
+    const staleHeading = panel(jimin).getByRole("heading", { name: /^Changed at Topic v\d+: re-check before you state$/ });
     await expect(staleHeading).toBeVisible();
     const current = Number((await staleHeading.innerText()).match(/Topic v(\d+)/)![1]);
     expect(current).toBeGreaterThan(version);
+    // The change leads the decision area; the wording and the statement come before the context summary and the evidence.
+    await expectDecisionOrder(jimin, decisionChangeHeading(current));
     await expect(panel(jimin)).toContainText(`“${notesTitle}” changed from v1 to v2`);
     await expect(panel(jimin)).toContainText(changeReason);
     await expect(panel(jimin).getByRole("alert")).toContainText(`This preview is no longer valid: the topic context changed to Topic v${current}`);
@@ -268,6 +270,8 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     await expect(panel(jimin).getByRole("row").filter({ hasText: "jimin (you)" })).toContainText(`Aligned at Topic v${version}; the topic is now at v${current}`);
     await panel(jimin).getByText("Statement history", { exact: true }).click();
     for (const handle of handles) await expect(panel(jimin).getByText(`${handle}: Agree (v1)`, { exact: true })).toBeVisible();
+    // jimin's check is from before the change: `Re-check now` opens the check on the understanding area, its first answer focused.
+    await recheckNow(jimin);
     for (const [index, page] of pages.entries()) {
       await goToArea(page, "understanding");
       await expect(understanding(page)).toContainText(`No longer current: “${notesTitle}” changed from v1 to v2 at Topic v${current}. Reason: ${changeReason}.`);

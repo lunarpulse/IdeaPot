@@ -140,9 +140,9 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::ShellErrorRetry => "Try again".into(),
         Msg::ViewRefreshed => "View refreshed.".into(),
         Msg::NextStepHeading => "Next step".into(),
-        Msg::NextStepNone => "No action is needed from you right now.".into(),
+        Msg::SummaryActionsAbove => "What to do now is the list at the top of this page.".into(),
         Msg::OverviewGuidance => "This is guidance, not an order: you can use every area and every action you are allowed without following it.".into(),
-        Msg::AttentionNoOther => "No other actions.".into(),
+        Msg::SummaryActionsOnOverview => "See what to do now on the overview".into(),
         Msg::ContextSummaryHeading => "Current context".into(),
         Msg::ContextSummaryNote => {
             "Deterministic summary of the content you can access; not AI-generated.".into()
@@ -628,9 +628,9 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::YouSuffix { handle } => format!("{handle} (you)").into(),
         Msg::RowYou => "You".into(),
         Msg::StateAligned { version } => format!("Aligned at Topic v{version}").into(),
-        Msg::StateHeld { version } => format!("Alignment held at Topic v{version}").into(),
+        Msg::StateHeld { version } => format!("Not aligned yet at Topic v{version}").into(),
         Msg::StateNoCheck => "No understanding check yet".into(),
-        Msg::StateLimit => "Cannot be confirmed with your access".into(),
+        Msg::StateLimit => "Not shared with you".into(),
         Msg::StateNotCurrentSuffix { current } => format!("; the topic is now at v{current}").into(),
         Msg::StanceSupport => "Support".into(),
         Msg::StanceOppose => "Oppose".into(),
@@ -717,8 +717,8 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::KeyQuestionHelp => "Every key question must be answered for alignment.".into(),
         Msg::StancePositionLabel => "Position".into(),
         Msg::VisibilityLabel => "Visibility".into(),
-        Msg::MeaningUnclear => "Meaning still unclear".into(),
-        Msg::MeaningUnclearFor { question } => format!("Meaning still unclear: {question}").into(),
+        Msg::MeaningUnclear => "I don't understand this question".into(),
+        Msg::MeaningUnclearFor { question } => format!("I don't understand this question: {question}").into(),
         Msg::PrivateGroupLegend => "Your private key questions (only you can see these)".into(),
         Msg::MarkUnderstand => "I understand".into(),
         Msg::MarkUnderstandFor { point } => format!("I understand: {point}").into(),
@@ -739,7 +739,7 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::CheckAgain { version } => format!("Check your understanding again at Topic v{version}; only this topic's key questions need re-checking.").into(),
         Msg::RecordedForVersion { recorded, current } => format!("Recorded for Topic v{recorded}; the topic is now at v{current}.").into(),
         Msg::CheckAligned { version } => format!("Aligned at Topic v{version}.").into(),
-        Msg::CheckHeld { version, unresolved } => format!("Alignment held at Topic v{version}: {unresolved} key question(s) unanswered or unclear.").into(),
+        Msg::CheckHeld { version, unresolved } => format!("Not aligned yet at Topic v{version}: {unresolved} key question(s) unanswered or marked as not understood.").into(),
         Msg::CheckInvalidated { version } => format!("Invalidated at Topic v{version}").into(),
         Msg::InvalidationWithdrawn { title, version, reason } => format!("No longer current: “{title}” was withdrawn at Topic v{version}. Reason: {reason}.").into(),
         Msg::InvalidationAccessLost { title, version, reason } => format!("No longer current: “{title}” has an unavailable original location at Topic v{version}. Reason: {reason}.").into(),
@@ -770,7 +770,7 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::BlockAgreementMissing => "Explicit agreement from all related members has not been collected. Silence or a product owner's sole declaration is not consensus.".into(),
         Msg::BlockAllAgreed => "All related members have explicitly agreed. This preview does not formalize the decision.".into(),
         Msg::BlockClosePreview => "Close the invalidated preview before opening a new preview. ".into(),
-        Msg::ContextChangeHeading { version } => format!("Not current — the topic context changed to Topic v{version}").into(),
+        Msg::ContextChangeHeading { version } => format!("Changed at Topic v{version}: re-check before you state").into(),
         Msg::ContextChangeStatements { version } => format!("Statements recorded at earlier topic versions remain as records of those versions and do not count at Topic v{version}.").into(),
         Msg::ContextChangeRecheck { version } => format!("Re-check only what changed: confirm your understanding at Topic v{version} and state again on this decision.").into(),
         Msg::ContextChangeWithdrawn { title, version, reason } => format!("{title} withdrawn · Topic v{version}. Reason: {reason}").into(),
@@ -2285,5 +2285,13 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::ProgressAskSaving => "Checking and saving the answer".into(),
         Msg::ProgressElapsed { seconds } => format!("{seconds} s").into(),
         // </14.1>
+        // <12.25>
+        Msg::RecheckAction => "Re-check now".into(),
+        Msg::AgreeNeedsAlignment { version } => format!("Agree needs your aligned understanding check at Topic v{version}. Dissent and Hold do not.").into(),
+        Msg::AgreeCheckLink { version } => format!("Check your understanding at Topic v{version}").into(),
+        Msg::AgreeNeedsKeyQuestion { version } => format!("Agree needs an aligned understanding check at Topic v{version}, and this topic has no key question to check against yet.").into(),
+        Msg::SummaryJudgmentsEmpty => "No claim is used as a judgment yet: a judgment is a claim that depends on other claims, linked with Depends on.".into(),
+        Msg::SummaryEvidenceEmpty => "No claim is marked as a verified fact yet.".into(),
+        // </12.25>
     }
 }

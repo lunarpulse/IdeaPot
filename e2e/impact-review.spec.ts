@@ -6,7 +6,7 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import {
   noSurfaceCodes, agreeOnWording, attentionItems, checkUnderstanding, cliLive, decisionPanel, expectTopicVersion, expectTopicVersionOf, form, goToArea, impactAt, impactChange, impactRead, impactReview, importArtifact,
-  linkArtifact, live, nextStep, noLeaks, officialize, officialTopic, openDecision, openEvidence, openImpactReview, openPreview, openTopic, recordAnchor, registerExecution, replay, routes, seedPremiseClaims,
+  linkArtifact, live, noLeaks, officialize, officialTopic, openDecision, openEvidence, openImpactReview, openPreview, openTopic, recordAnchor, registerExecution, replay, routes, seedPremiseClaims,
   refusedTopicRead, seedTopic, setupDecisionTopic, stateDecision, understanding, uuids, workbench, workspaceNav,
   importedImpactText, consensusOn,
 } from "./support";
@@ -220,10 +220,10 @@ test("a material revision shows its cause, the affected claim and objection, the
     await expect(view.locator("#impact-current").getByRole("link", { name: "Open decision and consensus", exact: true })).toHaveAttribute("href", routes.decision(topic));
     await expect(view.locator("ol#impact-changes > li")).toHaveCount(1);
 
-    // The owner follows the attention item's appended S-09 link to the row (on the overview: the next step or the list). The overview is
+    // The owner follows the attention item's appended S-09 link to the row (in the overview's one list). The overview is
     // loaded afresh so that the link's router move is the impact area's first visit, which starts the frame's impact read.
     await openTopic(owner, topic);
-    const outdated = attentionItem(owner).filter({ hasText: `Reason: The topic changed after your understanding check at Topic v${t0}` });
+    const outdated = attentionItems(owner).filter({ hasText: `Reason: The topic changed after your understanding check at Topic v${t0}` });
     await expect(outdated.getByRole("link")).toHaveText(["Open understanding and stance", impactLink], cliLive);
     const link = outdated.getByRole("link", { name: impactLink, exact: true });
     await expect(link).toHaveAttribute("href", `/topics/${topic}/impact#impact-change-v${t}`);
@@ -580,8 +580,8 @@ test("a premise chain change and an overlapping material revision determine the 
       `tracer_owner — ${ownerRole}; ${relatedRole(t)}; assignee of Execution 1`,
     ]);
 
-    // The observer's decision-premise attention item (on the overview: the next step or the list) ends with the link to this row.
-    const premiseItem = attentionItem(observer).filter({ hasText: "Reason: A premise of the decision changed — review needed." });
+    // The observer's decision-premise attention item (in the overview's one list) ends with the link to this row.
+    const premiseItem = attentionItems(observer).filter({ hasText: "Reason: A premise of the decision changed — review needed." });
     await expect(premiseItem.getByRole("link")).toHaveText(["Open decision and consensus", "Open the premise", impactLink], cliLive);
     await expect(premiseItem.getByRole("link", { name: impactLink, exact: true })).toHaveAttribute("href", `/topics/${topic}/impact#impact-change-v${t}`);
     await noSurfaceCodes(observer);
@@ -627,9 +627,6 @@ test("a premise chain change and an overlapping material revision determine the 
     await fixture.close();
   }
 });
-
-/** The overview's attention item, whether it is the next step (the first item) or in the attention list (the rest). */
-const attentionItem = (page: Page) => nextStep(page).getByRole("listitem").or(attentionItems(page));
 
 /** Opens the preview as `page` (a related member), officializes the agreed wording v1 and waits until every page states official `version`. */
 async function officializeVersion(page: Page, pages: Page[], version: number, topicVersion: number) {

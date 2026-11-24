@@ -168,7 +168,16 @@ titles. `experience-report.mjs` writes JSON/Markdown under `e2e/test-results/`.
 Task measurements are report-only too: a `task-…` attachment (one task's
 scripted minimum actions or the controls visible in the private panel, against
 its target, with its context and viewport) lands in the report's "Task action
-counts" table and never changes a test's result.
+counts" table and never changes a test's result. So does a `screen-measure-…`
+attachment (`support.ts` `reportLayout`: `{ measure, px, target, viewport,
+context }`, a height or a position in px such as the header's height or where
+the decision's statement opener ends, no UUID or title), which lands in the
+last section, "Layout measurements (report only)", and in the JSON's `layout`.
+Each report prefix (`budget-`, `same-named-`, `task-`, `screen-measure-`) is
+one no other attachment name starts with (progress-tracer.spec.ts's own
+`layout-…` attachments are not the report's), and an attachment under one of
+them whose body lacks that kind's shape is a reporter error naming the
+attachment and the shape, which fails the run.
 
 
 ## UI Text Catalog & Locale
@@ -180,7 +189,10 @@ counts" table and never changes a test's result.
   area is a product concept, never a surface code (`S-01`..`S-12`) or a storage
   or transport word. Arguments are typed values and are never translated.
 - English values of sentences that existed before are byte-identical to the old
-  literals; there is no raw-text fallback.
+  literals; there is no raw-text fallback. Only an approved decision that names
+  the sentence changes one (12.25 S8: `StateHeld`, `CheckHeld`, `StateLimit`,
+  `MeaningUnclear`/`MeaningUnclearFor` and `ContextChangeHeading`); its index
+  stays.
 - The locale (`ip_locale` cookie, English default) only selects text, the page
   title and `html lang`. It never appears in a `#[server]` function, a wire
   DTO's content, an authorization decision or a context version
@@ -228,7 +240,8 @@ counts" table and never changes a test's result.
 - The browser's `WorkModeState` lives in `App`, above routing and access epochs.
   `ShellFrame` provides `WorkModeScope` and the frame-owned `HeldInputs`
   registry; it applies only on signed-in screens, never sign-in. Exactly one
-  `#work-mode` is outside `main`: a topic header's last child, or standalone
+  `#work-mode` is outside `main`: the last child of a topic header's tool bar
+  (the bar being the header's last child), or standalone
   before `#main-content` when no topic header is available. Its state is not a
   live region: `#work-mode-announce` speaks only after an explicit switch, never
   after initial rendering or a move between header and standalone placement.
@@ -400,15 +413,19 @@ counts" table and never changes a test's result.
   to the share that opened it; an open preview reads again on every change of
   its topic. Their records (a turn, an insight, a summary, one of your shares)
   carry `record_anchor` ids, never a record's UUID.
-- The overview leads with the next step (the first attention item, shown once;
-  the list skips it), then the context-summary, the rest of what needs
-  attention and the state of each area. Its core (up to the area states) has no
+- The overview leads with the one attention list (`AttentionSection` with
+  `part: List, lead: true`, the area's first child): every item in the
+  server's order, each once; the first `li` (`data-next-step`) is the next step,
+  opening with the `Next step` `h3` and ending with the guidance sentence.
+  There is no separate next-step section and the list skips nothing. Then come
+  the context-summary and the state of each area. Its core (up to the area states) has no
   forms; the area states end with the client relay line
   (`client_relay_area::AreaStatusRelayLine`, from the summary read), and the
   incoming expert requests stand under them (the executions are the impact screen's).
   The attention list is one component (`attention::AttentionSection`,
   `AttentionItems`, `AttentionItem`; the DESIGN `attention-list`) on the home,
-  the overview (`AttentionPart::{NextStep, List}`) and the impact area
+  the overview (`AttentionPart::List` with `lead`; a mark's outcome is the
+  list's `#attention-mark-outcome`) and the impact area
   (`AttentionPart::Impact`, the items one of whose links reaches the area,
   `attention::reaches_impact`): one item layout, one destination per link
   (`attention::link_href` with a `LinkPlace`), and read and importance shown as
@@ -421,6 +438,16 @@ counts" table and never changes a test's result.
   after the screen is left settles the frame's state, and a refusal clears the
   list, the marks and the announcement. The home list is no frame and owns its
   own read and marks.
+- The attention order is the server's, and the web never reorders it: one sort
+  over every listed topic (`services::attention`, `read_reflected`) puts first
+  the items whose `Draft.redo` is set — the viewer's own record no longer
+  counts at the current version: `UNDERSTANDING_OUTDATED` and
+  `STATEMENT_NOT_CURRENT`, and only those — then importance, the newest and
+  the key. The overview is therefore the home's items of that topic in the same
+  order and the impact area its `reaches_impact` subsequence. `redo` is an
+  application-internal display-order flag: it is never on the wire
+  (`AttentionItemWire` is unchanged) and
+  never changes which items exist or their importance.
 - The context-summary shows every section and item of the server's summary in
   its order and words (no filtering) and links each item's claims to the claim's
   record. Under the disagreements section the web adds the read's open
@@ -430,7 +457,36 @@ counts" table and never changes a test's result.
   count and a limit sentence, never a name.
   What must be seen (state, condition, scope, review needs, access limits) stays
   outside a folded history (`DetailDisclosure`); a list says "nothing yet" with
-  the one `EmptyState`.
+  the one `EmptyState`. Sections are told by position (the server's fixed
+  section order): an empty second section (`Current judgments`) says
+  `SummaryJudgmentsEmpty`, an empty third (`Key evidence`)
+  `SummaryEvidenceEmpty`, any other empty section `EmptyNone`. The last section
+  (`Next actions`) has no fixed actions — only what the server derives (a
+  conditional assumption to review); empty, it says `SummaryActionsAbove` on the
+  overview and is the link `SummaryActionsOnOverview` (`#summary-actions-link`,
+  to `/topic/:id`) on every other screen.
+- The decision area (`topic_areas::DecisionArea`) is the official content (in
+  the official view), then the consensus panel, then the panel's relied-on
+  context: the context-summary, never folded, and `Evidence on this topic`
+  (`ReliedEvidence`). The understanding area keeps its summary first. Inside
+  the panel (`agreement::AgreementBody`) the order is the change banner
+  (`DecisionChangeBanner`, the first child while the context changed since
+  the decision was stated on: `ContextChangeHeading` `Changed at Topic v{n}:
+  re-check before you state`, the reasons, `#decision-recheck` `Re-check now`
+  and `Review the impact`), the reconsideration, the no-change confirmation,
+  the wording section (heading, wording, conditions, uncertainty, premises,
+  author, revision reason, the first-proposal form), the statement (`Record
+  your statement`), the member table and tally, `Next steps` with the
+  officialization, then the wording's changes, earlier versions, AI wording
+  suggestions and `Revise the wording`, and the statement history.
+  `Re-check now` opens the step that is due (`recheck_step`): while the
+  viewer's own understanding is not aligned at the current version, the
+  understanding check (or `Add a key question` when there is nothing to check)
+  on its screen with its first field focused; otherwise the statement form here
+  (an open one stays open), focused; it is not drawn when neither is the
+  viewer's. "Not current" belongs only to the header's failed-read sentence:
+  after a successful read the header says `Up to date` with the banner's
+  `Topic v{n}`.
 - A link to a record of a topic goes through `topic_links` (`anchor_href`,
   `anchor_path`, `record_href`, `TopicLink`, `AnchorScope`): claim, objection,
   material, invariant and relation records are on the evidence screen (inside
@@ -456,6 +512,21 @@ counts" table and never changes a test's result.
   (never unmounted) so closing keeps the draft, focus goes to the first field on
   open and back to the button on close (`form::FormToggle` and `FormRegion`;
   "Record a claim", "Review this claim", "Relate two claims", …).
+- The context header is a meta line (the area's name and, in
+  `span.context-header__versions`, `HeaderVersions`), the `h1`, the purpose in
+  full (never truncated) with its change line, then one wrapping tool bar
+  (`div.context-header__bar`, the header's last child) holding, in order, the
+  freshness line with `Read again`, the content views, the private panel's
+  toggle and the work mode (only the work mode while no facts are read). No
+  height cap and no forced single line: the 12.25 target (at most 200px at
+  1280×900, panel closed) is reported (`screen-measure-header-height`), never
+  enforced. From 720px to 1391.98px with the panel open the folded
+  navigation's toggle shares the header's first row through the stylesheet's
+  grid only (DOM and Tab order unchanged). Below 720px
+  (`ds-space-breakpoint-compact`) `.app-content` is the scroll box
+  (`overflow-y: auto`) and `main.screen` is not, so the toggle row and the
+  header scroll with the page; from 720px the header stays above
+  `main.screen`, which scrolls.
 - How current the screens are is one line in the header (`Up to date`,
   `Updating…`, `Not current: …`) and one `Read again`; the frame makes four
   reads (the topic, the workbench, the understanding and the agreement) and,
@@ -597,7 +668,18 @@ counts" table and never changes a test's result.
   `Confirm the earlier request on this record first.` and do not open; other
   records are not held, because their commands and kept requests are separate.
   A form's own blocked reason (a correction by a member who did not record the
-  statement) is drawn the same way.
+  statement) is drawn the same way. The statement form forecasts the server's
+  `Agree` rule so (`agreement_forms::AgreeNeeds`): while the viewer's
+  understanding is not `Aligned` at the current version the position select is
+  described by `AgreeNeedsAlignment` (`AgreeNeedsKeyQuestion` when there is no
+  key question to check against), with one link under it (`AgreeCheckLink`, or
+  `Add a key question`; `understanding_forms::UnderstandingStepLink`) that opens
+  that form on the understanding screen with its first field focused and keeps
+  the statement draft open; only while `Agree` is chosen is the same sentence
+  `FormShell.blocked_reason` (the submit button focusable with
+  `aria-disabled`, the reason adjacent, no request). `Dissent` and `Hold` are
+  never blocked, `Agree` is never hidden or merely styled as disabled, and the
+  server's refusal stays the authority.
 - The form's state (`form::FormModel<S: FormSpec>` — `ClaimFormModel` is the
   record-claim spec's: draft, problems, status line, retained request,
   generation; `OnDemand`) belongs to the topic frame (`ClaimFormState` and
@@ -680,6 +762,11 @@ counts" table and never changes a test's result.
   screen (`form::use_landing`: deferred while the official view hides it,
   `data-focus-deferred`; ended when the screen is left), and opens again empty,
   a revision form from the current value. A finished target (an accepted or
-  rejected objection) no longer draws its button but keeps the sentence.
+  rejected objection) no longer draws its button but keeps the sentence. A
+  success sentence (`#{base}-outcome`, and the wording editor's
+  `#wording-refinement-status`) goes once the topic version passes the one the
+  record landed at (`OnDemand.recorded_at`: the larger of the landing reads'
+  and the header's version; `form::use_outcome_shown`), so another member's
+  change removes it while a record that raised the version itself keeps it.
 - Choices start empty with `FormChooseExplicitly`; their values are the server's
   tokens, never translated; every sentence is a `Msg` in both languages.

@@ -1,8 +1,10 @@
-//! The topic overview (`/topic/:id`): the next step first, then the current
-//! context, the rest of what needs the person's attention, and the state of
-//! each area (the client relay's from the frame's summary read). Its one
-//! place for forms is the requests an expert is asked, which the recipient
-//! answers where they are listed. The executions are the impact area's.
+//! The topic overview (`/topic/:id`): first the one ordered list of what needs
+//! the person's attention (its first item the next step, the same items in
+//! the same order as the home's for this topic), then the current context and
+//! the state of each area (the client relay's from the frame's summary read).
+//! Its one place for forms is the requests an expert is asked, which the
+//! recipient answers where they are listed. The executions are the impact
+//! area's.
 
 use std::rc::Rc;
 
@@ -11,10 +13,7 @@ use ideapot_wire::agreement::{DecisionUnderstandingWire, TopicAgreementWire};
 use ideapot_wire::understanding::TopicUnderstandingWire;
 use ideapot_wire::workbench::TopicWorkbenchWire;
 
-use crate::attention::{
-    AttentionItems, AttentionMarks, AttentionOutcome, AttentionPart, AttentionSection,
-    AttentionView,
-};
+use crate::attention::{AttentionMarks, AttentionPart, AttentionSection, AttentionView};
 use crate::context_header::{ContentView, TopicContext};
 use crate::context_summary::ContextSummary;
 use crate::i18n::{use_text, Msg, Text};
@@ -107,7 +106,13 @@ pub(crate) fn OverviewView(
             "data-area": "overview",
             "data-hydrated": "{hydrated}",
             "data-reflected-cursor": "{cursor}",
-            NextStep { topic_id: id.clone(), attention: attention.clone(), marks }
+            AttentionSection {
+                part: AttentionPart::List,
+                view: attention,
+                marks,
+                onretry,
+                lead: true,
+            }
             if official {
                 crate::official::OfficialContent {
                     key: "official-{id}",
@@ -119,68 +124,8 @@ pub(crate) fn OverviewView(
             div { hidden: official,
                 ContextSummary { data: data.clone(), current: Area::Overview, related_members: true }
             }
-            AttentionSection {
-                part: AttentionPart::List,
-                view: attention,
-                marks,
-                onretry,
-                skip_first: true,
-            }
             AreaStatus { data, understanding, agreement, relay_summary, relay_failed }
             crate::expert_records::IncomingExpertRequests { key: "incoming-expert-requests-{id}", topic_id: id.clone() }
-        }
-    }
-}
-
-/// The first thing that needs the person's attention, as guidance rather than
-/// an order: every area and every allowed action stays available.
-#[component]
-pub(crate) fn NextStep(
-    topic_id: String,
-    attention: AttentionView,
-    marks: AttentionMarks,
-) -> Element {
-    let t = use_text();
-    let first = attention.list.as_deref().and_then(|list| {
-        list.items
-            .first()
-            .map(|item| (list.scope_topic_id, item.clone()))
-    });
-    // The outcome line is the section's, not the keyed item's: a live read
-    // that replaces the first item before the answer comes leaves it standing,
-    // and it shows only the outcome of the item it draws.
-    let first_keys: Option<Vec<String>> = Some(
-        first
-            .iter()
-            .map(|(_, item)| item.item_key.clone())
-            .collect(),
-    );
-    rsx! {
-        section {
-            class: "next-step section stack",
-            "data-component": "next-step",
-            "aria-labelledby": "next-step-heading",
-            h2 { id: "next-step-heading", class: "type-heading", "{t.get(Msg::NextStepHeading)}" }
-            match first {
-                Some((scope, item)) => rsx! {
-                    AttentionItems {
-                        key: "{topic_id}-{item.item_key}",
-                        part: AttentionPart::NextStep,
-                        items: vec![item],
-                        marks,
-                        scope,
-                    }
-                    p { class: "type-meta", "{t.get(Msg::OverviewGuidance)}" }
-                },
-                None if attention.list.is_some() => rsx! {
-                    p { "{t.get(Msg::NextStepNone)}" }
-                },
-                None if attention.failed => rsx! {},
-                None => rsx! {
-                    p { role: "status", "{t.get(Msg::AttentionLoading)}" }
-                },
-            }
-            AttentionOutcome { part: AttentionPart::NextStep, marks, shown: first_keys }
         }
     }
 }
@@ -482,7 +427,7 @@ mod tests {
     }
 
     #[component]
-    fn ViewHarness(official: bool) -> Element {
+    fn ViewHarness(official: bool, items: Option<Vec<ideapot_wire::AttentionItemWire>>) -> Element {
         use_context_provider(|| crate::live_updates::LiveState {
             notification: Signal::new(None),
             epoch: Signal::new(0),
@@ -491,14 +436,48 @@ mod tests {
         let detail_request = use_signal(|| None::<crate::topic_frame::DetailRequest>);
         let marks = crate::attention::use_attention_marks(use_signal(|| 0_u64));
         let attention = crate::attention::AttentionView {
-            list: None,
+            list: items.map(|items| {
+                Rc::new(crate::attention::fixtures::list(
+                    Some(ideapot_kernel::Uuid::from_u128(7)),
+                    crate::attention::fixtures::immediate(),
+                    items,
+                ))
+            }),
             failed: false,
             announcement: String::new(),
         };
+        // The server's six sections of a topic with one uncertainty: nothing
+        // for the summary's next actions.
+        let mut data = fixtures::topic_data(vec![]);
+        data.summary = [
+            ("Current purpose", vec!["Ship the pilot"]),
+            ("Current judgments", vec![]),
+            ("Key evidence", vec![]),
+            ("Conditions", vec![]),
+            (
+                "Disagreements and limits",
+                vec!["Unknown cost — Uncertainty"],
+            ),
+            ("Next actions", vec![]),
+        ]
+        .into_iter()
+        .map(
+            |(heading, items)| ideapot_wire::workbench::SummarySectionWire {
+                heading: heading.into(),
+                items: items
+                    .into_iter()
+                    .map(|text| ideapot_wire::workbench::SummaryItemWire {
+                        text: text.into(),
+                        claim_ids: vec![],
+                    })
+                    .collect(),
+            },
+        )
+        .collect();
         rsx! {
             OverviewView {
                 topic_id: "00000000-0000-0000-0000-000000000007".to_owned(),
-                data: Rc::new(fixtures::topic_data(vec![])),
+                data: Rc::new(data),
                 cursor: "c1".to_owned(),
                 official,
                 hydrated: false,
@@ -510,12 +489,122 @@ mod tests {
         }
     }
 
+    fn render_view(official: bool, items: Option<Vec<ideapot_wire::AttentionItemWire>>) -> String {
+        let mut vdom =
+            VirtualDom::new_with_props(ViewHarness, ViewHarnessProps { official, items });
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
+
+    fn at(html: &str, needle: &str) -> usize {
+        html.find(needle)
+            .unwrap_or_else(|| panic!("{needle:?} missing in {html}"))
+    }
+
+    /// 12.25 S3: the overview's first element is the one ordered list of what
+    /// needs the viewer's attention, every item in the server's order (the
+    /// home's order for this topic), the first marked as the next step; the
+    /// summary and the area states follow, and nothing repeats an item.
+    #[test]
+    fn the_overview_leads_with_one_ordered_list() {
+        use crate::attention::fixtures::item;
+        use ideapot_wire::AttentionCategoryWire;
+        // The server's order: a re-check (normal) before an important dissent
+        // and a newer normal item. The overview keeps it as it came.
+        let items = vec![
+            item("a", AttentionCategoryWire::ChangesAffectingMe, 1),
+            item("b", AttentionCategoryWire::DissentAndPremises, 3),
+            item("c", AttentionCategoryWire::ExpertRequests, 2),
+        ];
+        let html = render_view(false, Some(items));
+        assert!(
+            html.contains(
+                "data-reflected-cursor=\"c1\"><section class=\"attention-list\" aria-labelledby=\"attention-heading\" data-component=\"attention-list\"><h2 id=\"attention-heading\" class=\"type-heading\">Needs your attention</h2>"
+            ),
+            "the list is the screen's first element: {html}"
+        );
+        assert_eq!(
+            html.matches("data-component=\"attention-list\"").count(),
+            1,
+            "{html}"
+        );
+        assert!(!html.contains("data-component=\"next-step\""), "{html}");
+        let order = [
+            at(&html, "data-component=\"attention-list\""),
+            at(&html, "data-component=\"context-summary\""),
+            at(&html, "data-component=\"area-status\""),
+        ];
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{html}");
+        let keys: Vec<usize> = ["a", "b", "c"]
+            .iter()
+            .map(|letter| {
+                let needle = format!("data-item-key=\"{}\"", letter.repeat(64));
+                assert_eq!(html.matches(&needle).count(), 1, "{letter}: {html}");
+                at(&html, &needle)
+            })
+            .collect();
+        assert!(keys.windows(2).all(|pair| pair[0] < pair[1]), "{html}");
+        assert!(keys[2] < order[1], "every item is in the list: {html}");
+        // The first item, and only it, is the next step, with the guidance.
+        assert_eq!(html.matches("data-next-step=\"true\"").count(), 1, "{html}");
+        assert_eq!(
+            html.matches("<h3 id=\"next-step-heading\" class=\"type-label\">Next step</h3>")
+                .count(),
+            1,
+            "{html}"
+        );
+        let mark = at(&html, "data-next-step=\"true\"");
+        let guidance = at(&html, "This is guidance, not an order");
+        assert!(
+            keys[0] < mark && mark < guidance && guidance < keys[1],
+            "{html}"
+        );
+        assert_eq!(html.matches("This is guidance, not an order").count(), 1);
+        for gone in [
+            "No other actions.",
+            "No action is needed from you right now.",
+        ] {
+            assert!(!html.contains(gone), "{gone}: {html}");
+        }
+        // The summary's next actions point up to the list, with no fixed
+        // actions of their own.
+        assert!(
+            html.contains(">What to do now is the list at the top of this page.</p>"),
+            "{html}"
+        );
+        assert!(at(&html, "What to do now is the list") > order[1], "{html}");
+
+        // No item: the list says so once, and nothing is the next step.
+        let empty = render_view(false, Some(vec![]));
+        assert_eq!(
+            empty
+                .matches("Nothing needs your attention right now.")
+                .count(),
+            1,
+            "{empty}"
+        );
+        for absent in [
+            "data-next-step",
+            "Next step",
+            "This is guidance",
+            "data-item-key",
+        ] {
+            assert!(!empty.contains(absent), "{absent}: {empty}");
+        }
+        // One item: it is the next step and the whole list.
+        let one = render_view(
+            false,
+            Some(vec![item("a", AttentionCategoryWire::ExpertRequests, 1)]),
+        );
+        assert_eq!(one.matches("data-item-key=").count(), 1, "{one}");
+        assert_eq!(one.matches("data-next-step=\"true\"").count(), 1, "{one}");
+        assert!(!one.contains("Nothing needs your attention"), "{one}");
+    }
+
     #[test]
     fn the_overview_has_no_executions_in_either_view() {
         for official in [false, true] {
-            let mut vdom = VirtualDom::new_with_props(ViewHarness, ViewHarnessProps { official });
-            vdom.rebuild_in_place();
-            let html = dioxus_ssr::render(&vdom);
+            let html = render_view(official, None);
             // Positive control: the overview is drawn, its area states last.
             assert!(
                 html.contains("data-component=\"area-status\""),

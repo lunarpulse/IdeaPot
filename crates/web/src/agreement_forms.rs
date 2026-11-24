@@ -13,9 +13,10 @@ use std::rc::Rc;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::agreement::{
-    AgreementActionWire, AgreementCommandWire, DecisionWordingWire, OfficializeDecisionWire,
-    PremiseCandidateWire, TopicAgreementWire,
+    AgreementActionWire, AgreementCommandWire, DecisionUnderstandingWire, DecisionWordingWire,
+    OfficializeDecisionWire, PremiseCandidateWire, TopicAgreementWire,
 };
+use ideapot_wire::understanding::TopicUnderstandingWire;
 
 use crate::command::{failure, Command, Failure};
 use crate::controls::{CheckOption, ChoiceGroup, InputControl, SelectControl};
@@ -24,7 +25,9 @@ use crate::form::{
     FormShell, FormSpec, FormStatus, FormStore, Issue, Issues, Landing, LandingReads, OnDemand,
 };
 use crate::i18n::{use_text, Msg};
+use crate::member_states::{own_understanding, UnderstandingState};
 use crate::topic_frame::TopicFrameState;
+use crate::understanding_forms::{check_blocked, UnderstandingStep, UnderstandingStepLink};
 use crate::wording_refinement::{Refinement, RefinementBase, RefinementNote};
 use crate::workbench::server_field_name;
 
@@ -1193,7 +1196,78 @@ pub(crate) fn ReviseWordingForm(
     }
 }
 
-/// The statement form as drawn.
+/// What the viewer's `Agree` needs first (12.25), said in the statement form
+/// before anything is submitted. The server decides (it refuses an `Agree`
+/// without the viewer's aligned understanding check at the topic's current
+/// version); this only says so in advance. `Dissent` and `Hold` need nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AgreeNeeds {
+    /// The viewer's understanding check, aligned at `version`.
+    CheckFirst { version: u64 },
+    /// The same, but there is nothing to check understanding against yet: a
+    /// key question comes first.
+    KeyQuestionFirst { version: u64 },
+}
+
+impl AgreeNeeds {
+    /// What `Agree` needs of the viewer at the agreement read's version:
+    /// nothing while the viewer's own understanding is aligned at it (the
+    /// understanding read's latest check, else the agreement read's own row).
+    pub(crate) fn of(
+        agreement: &TopicAgreementWire,
+        understanding: Option<&TopicUnderstandingWire>,
+    ) -> Option<Self> {
+        let version = agreement.topic_version;
+        let check = understanding.and_then(|data| data.my_checks.first());
+        let own = match agreement
+            .related_members
+            .iter()
+            .find(|member| member.is_viewer)
+        {
+            Some(member) => own_understanding(check, &member.understanding, version),
+            None => own_understanding(check, &DecisionUnderstandingWire::NoneYet, version),
+        };
+        if matches!(own, UnderstandingState::Aligned { .. }) {
+            return None;
+        }
+        Some(if understanding.is_some_and(check_blocked) {
+            Self::KeyQuestionFirst { version }
+        } else {
+            Self::CheckFirst { version }
+        })
+    }
+
+    /// The sentence under `Statement`, and the reason a chosen `Agree` is not
+    /// sent.
+    pub(crate) fn sentence(self) -> Msg {
+        match self {
+            Self::CheckFirst { version } => Msg::AgreeNeedsAlignment { version },
+            Self::KeyQuestionFirst { version } => Msg::AgreeNeedsKeyQuestion { version },
+        }
+    }
+
+    /// The one step's link.
+    pub(crate) fn link(self) -> Msg {
+        match self {
+            Self::CheckFirst { version } => Msg::AgreeCheckLink { version },
+            Self::KeyQuestionFirst { .. } => Msg::AddKeyQuestionOpen,
+        }
+    }
+
+    /// The understanding area's form that step opens.
+    pub(crate) fn step(self) -> UnderstandingStep {
+        match self {
+            Self::CheckFirst { .. } => UnderstandingStep::Check,
+            Self::KeyQuestionFirst { .. } => UnderstandingStep::KeyQuestion,
+        }
+    }
+}
+
+/// The statement form as drawn. With `agree_needs` the sentence of what
+/// `Agree` needs stays under `Statement` (its description) with the link to
+/// that one step, and while `Agree` is chosen the submit button is blocked
+/// with it as the adjacent reason and sends nothing; `Dissent` and `Hold`
+/// are never blocked.
 #[component]
 pub(crate) fn StatementFormView(
     base: String,
@@ -1201,6 +1275,10 @@ pub(crate) fn StatementFormView(
     issues: Issues<StatementField>,
     status: Option<FormStatus>,
     busy: bool,
+    #[props(default)] agree_needs: Option<AgreeNeeds>,
+    /// The topic the step's link leads into (always given: a missing one
+    /// would draw a link into no topic).
+    topic_id: Uuid,
     #[props(default)] onedit: EventHandler<StatementEdit>,
     #[props(default)] onsubmit: EventHandler<()>,
 ) -> Element {
@@ -1210,6 +1288,10 @@ pub(crate) fn StatementFormView(
             .message_of(field)
             .map(|message| t.get(message.clone()).into_owned())
     };
+    let needs = agree_needs.map(|needs| t.get(needs.sentence()).into_owned());
+    let agree_blocked = needs
+        .clone()
+        .filter(|_| draft.position == crate::machine_text::STATEMENT_AGREE);
     {
         let machine_reason_only_me = crate::machine_text::REASON_ONLY_ME;
         let machine_reason_related_members = crate::machine_text::REASON_RELATED_MEMBERS;
@@ -1224,6 +1306,7 @@ pub(crate) fn StatementFormView(
                 working: t.get(Msg::FormSubmitting).into_owned(),
                 busy,
                 status,
+                blocked_reason: agree_blocked,
                 onsubmit,
                 SelectControl {
                     id: StatementSpec::field_id(StatementField::Position, &base),
@@ -1235,8 +1318,17 @@ pub(crate) fn StatementFormView(
                     ],
                     value: draft.position.clone(),
                     placeholder: t.get(Msg::FormChooseExplicitly).into_owned(),
+                    hint: needs,
                     error: error(StatementField::Position),
                     onchange: move |event: FormEvent| onedit.call(StatementEdit::Position(event.value())),
+                }
+                if let Some(step) = agree_needs {
+                    UnderstandingStepLink {
+                        id: "{base}-agree-step",
+                        topic_id,
+                        step: step.step(),
+                        "{t.get(step.link())}"
+                    }
                 }
                 InputControl {
                     id: StatementSpec::field_id(StatementField::Reason, &base),
@@ -1265,7 +1357,8 @@ pub(crate) fn StatementFormView(
 
 /// The "Record your statement" form on the frame's state: offered to a related
 /// member while there is a decision, and while a statement's outcome is
-/// unknown.
+/// unknown. What `Agree` needs is read from the frame's understanding and
+/// agreement reads.
 #[component]
 pub(crate) fn StatementForm(
     wire: Rc<TopicAgreementWire>,
@@ -1291,6 +1384,7 @@ pub(crate) fn StatementForm(
     let offered = crate::form::action_offered(wire.viewer_related, &form.slot.model.read());
     let (editing, submitting) = (form.clone(), form.clone());
     let (edit_ctx, submit_ctx) = (ctx.clone(), ctx);
+    let agree_needs = AgreeNeeds::of(&wire, reads.understanding.as_deref());
     rsx! {
         FormDisclosure {
             base: base.clone(),
@@ -1305,6 +1399,8 @@ pub(crate) fn StatementForm(
                 issues,
                 status,
                 busy,
+                agree_needs,
+                topic_id: wire.topic_id,
                 onedit: move |edit| editing.edit(&edit_ctx, edit),
                 onsubmit: move |_| submitting.submit(&submit_ctx),
             }
@@ -2056,6 +2152,7 @@ pub(crate) mod tests {
                 issues: Issues::new(shown.issues.clone()),
                 status: None,
                 busy: false,
+                topic_id: TOPIC,
             }
         }
     }
@@ -2313,5 +2410,307 @@ pub(crate) mod tests {
         ] {
             assert!(ko.contains(text), "{text}: {ko}");
         }
+    }
+
+    // ── What Agree needs, before submit (12.25) ───────────────────────────
+
+    #[derive(Clone, PartialEq)]
+    struct AgreeShown {
+        position: &'static str,
+        needs: Option<AgreeNeeds>,
+        locale: UiLocale,
+    }
+
+    #[component]
+    fn AgreeHarness(shown: AgreeShown) -> Element {
+        use_context_provider(|| shown.locale);
+        rsx! {
+            StatementFormView {
+                base: "record-statement",
+                draft: StatementDraft {
+                    position: shown.position.into(),
+                    ..StatementDraft::default()
+                },
+                issues: Issues::none(),
+                status: None,
+                busy: false,
+                agree_needs: shown.needs,
+                topic_id: id(1),
+            }
+        }
+    }
+
+    fn agree_html(position: &'static str, needs: Option<AgreeNeeds>, locale: UiLocale) -> String {
+        render(
+            AgreeHarness,
+            AgreeHarnessProps {
+                shown: AgreeShown {
+                    position,
+                    needs,
+                    locale,
+                },
+            },
+        )
+    }
+
+    /// The submit button's own tag.
+    fn submit_tag(html: &str) -> &str {
+        let start = html
+            .find("id=\"record-statement-submit\"")
+            .expect("the submit button");
+        let start = html[..start].rfind('<').expect("its tag");
+        &html[start..start + html[start..].find('>').expect("its end")]
+    }
+
+    #[test]
+    fn agree_says_what_it_needs_before_submit() {
+        use crate::member_states::tests::{check, understanding};
+        use ideapot_wire::agreement::DecisionUnderstandingWire;
+        use ideapot_wire::understanding::KeyQuestionWire;
+        // What the viewer's Agree needs, at the agreement read's v3.
+        let read = agreement(vec![member("owner", true), member("observer", false)]);
+        let question = KeyQuestionWire {
+            question_id: id(40),
+            question: "Who signs?".into(),
+            posed_by: "owner".into(),
+            posed_at_micros: 0,
+        };
+        let mine = |checks: Vec<ideapot_wire::understanding::AlignmentCheckWire>, asked: bool| {
+            let mut data = understanding();
+            data.my_checks = checks;
+            if asked {
+                data.key_questions = vec![question.clone()];
+            }
+            data
+        };
+        let first = Some(AgreeNeeds::CheckFirst { version: 3 });
+        for (data, expected) in [
+            (mine(vec![check("Held", 3)], true), first),
+            (mine(vec![check("Aligned", 2)], true), first),
+            (mine(vec![], true), first),
+            (mine(vec![check("Aligned", 3)], true), None),
+            (mine(vec![check("Aligned", 3)], false), None),
+            (
+                mine(vec![check("Held", 3)], false),
+                Some(AgreeNeeds::KeyQuestionFirst { version: 3 }),
+            ),
+        ] {
+            assert_eq!(AgreeNeeds::of(&read, Some(&data)), expected, "{data:?}");
+        }
+        // Without the understanding read, the agreement read's own row says.
+        let mut own = read.clone();
+        own.related_members[0].understanding = DecisionUnderstandingWire::Own {
+            outcome: "Aligned".into(),
+            topic_version: 3,
+        };
+        assert_eq!(AgreeNeeds::of(&own, None), None);
+        own.related_members[0].understanding = DecisionUnderstandingWire::Own {
+            outcome: "Held".into(),
+            topic_version: 3,
+        };
+        assert_eq!(AgreeNeeds::of(&own, None), first);
+
+        // Drawn: the sentence under Statement describes it, with the one
+        // step's link; nothing is blocked until Agree is chosen.
+        let sentence =
+            "Agree needs your aligned understanding check at Topic v3. Dissent and Hold do not.";
+        let html = agree_html("", first, UiLocale::En);
+        assert!(
+            html.contains(&format!(
+                "<p id=\"record-statement-position-hint\" class=\"input-control__hint\">{sentence}</p>"
+            )),
+            "{html}"
+        );
+        let select = &html[html.find("<select").expect("the select")..];
+        let select = &select[..select.find('>').expect("its end")];
+        assert!(
+            select.contains("aria-describedby=\"record-statement-position-hint\""),
+            "{select}"
+        );
+        assert!(
+            html.contains(&format!(
+                "id=\"record-statement-agree-step\" class=\"link-control\" href=\"/topics/{}/understanding\">Check your understanding at Topic v3</a>",
+                id(1)
+            )),
+            "{html}"
+        );
+        assert!(
+            html.find("record-statement-agree-step").unwrap()
+                < html.find("id=\"record-statement-reason\"").unwrap(),
+            "{html}"
+        );
+        assert!(!submit_tag(&html).contains("aria-disabled"), "{html}");
+        // Agree chosen: the submit button stays focusable, blocked with the
+        // same sentence beside it.
+        let agree = agree_html("Agree", first, UiLocale::En);
+        let submit = submit_tag(&agree);
+        assert!(submit.contains("aria-disabled=\"true\""), "{submit}");
+        assert!(!submit.contains(" disabled"), "{submit}");
+        assert!(
+            submit.contains("aria-describedby=\"record-statement-submit-reason\""),
+            "{submit}"
+        );
+        assert!(
+            agree.contains(&format!(
+                "<p id=\"record-statement-submit-reason\" class=\"action-reason\">{sentence}</p>"
+            )),
+            "{agree}"
+        );
+        // Dissent and Hold are never blocked; the sentence stays.
+        for position in ["Dissent", "Hold"] {
+            let html = agree_html(position, first, UiLocale::En);
+            assert!(
+                !submit_tag(&html).contains("aria-disabled"),
+                "{position}: {html}"
+            );
+            assert!(
+                !html.contains("record-statement-submit-reason"),
+                "{position}"
+            );
+            assert!(html.contains(sentence), "{position}: {html}");
+        }
+        // Aligned at the current version: nothing said, Agree not blocked.
+        let aligned = agree_html("Agree", None, UiLocale::En);
+        assert!(!submit_tag(&aligned).contains("aria-disabled"), "{aligned}");
+        for gone in [
+            "record-statement-position-hint",
+            "record-statement-agree-step",
+            "Agree needs",
+        ] {
+            assert!(!aligned.contains(gone), "{gone}: {aligned}");
+        }
+        // Nothing to check against: it says so and leads to a key question.
+        let none = agree_html(
+            "Agree",
+            Some(AgreeNeeds::KeyQuestionFirst { version: 3 }),
+            UiLocale::En,
+        );
+        assert!(
+            none.contains("Agree needs an aligned understanding check at Topic v3, and this topic has no key question to check against yet."),
+            "{none}"
+        );
+        assert!(none.contains(">Add a key question</a>"), "{none}");
+        assert!(
+            submit_tag(&none).contains("aria-disabled=\"true\""),
+            "{none}"
+        );
+        // Korean: the sentence, the reason and the link, with no English.
+        let ko = agree_html("Agree", first, UiLocale::Ko);
+        let korean =
+            "동의하려면 맥락 v3에서 내 이해 확인이 정렬되어야 합니다. 이견과 보류에는 필요하지 않습니다.";
+        assert_eq!(ko.matches(korean).count(), 2, "{ko}");
+        assert!(ko.contains(">맥락 v3에서 내 이해 확인하기</a>"), "{ko}");
+        for english in [sentence, "Check your understanding at Topic v3"] {
+            assert!(!ko.contains(english), "{english}: {ko}");
+        }
+    }
+
+    // ── The server's refusal when the form foresaw nothing (12.25 F4) ─────
+
+    #[derive(Clone, PartialEq)]
+    struct RefusedShown {
+        draft: StatementDraft,
+        issues: Vec<Issue<StatementField>>,
+        status: Option<FormStatus>,
+    }
+
+    #[component]
+    fn RefusedHarness(shown: RefusedShown) -> Element {
+        use_context_provider(|| UiLocale::En);
+        rsx! {
+            StatementFormView {
+                base: "record-statement",
+                draft: shown.draft.clone(),
+                issues: Issues::new(shown.issues.clone()),
+                status: shown.status.clone(),
+                busy: false,
+                agree_needs: None,
+                topic_id: TOPIC,
+            }
+        }
+    }
+
+    /// When the reads said the viewer's understanding is aligned (no
+    /// `agree_needs`, nothing blocked) and the server still refuses the
+    /// `Agree` (the domain's `AlignRequired` sentence), that refusal is the
+    /// safety net: the status line says it as the form says every refusal,
+    /// and the position, the reason and the audience stay as they were.
+    #[test]
+    fn an_agree_the_server_refuses_is_said_and_keeps_the_draft() {
+        let refusal = "Agreeing requires your aligned understanding check at Topic v3.";
+        let reason = "The pilot is ready";
+        let mut model = FormModel::<StatementSpec>::default();
+        model.pin(&StatementCtx {
+            topic_version: 3,
+            wording_version: 1,
+        });
+        model.edit(StatementEdit::Position(
+            crate::machine_text::STATEMENT_AGREE.into(),
+        ));
+        model.edit(StatementEdit::Reason(reason.into()));
+        model.edit(StatementEdit::Audience(
+            crate::machine_text::REASON_RELATED_MEMBERS.into(),
+        ));
+        let _ = sent(&mut model);
+        let generation = model.generation;
+        let _ = model.settle(generation, Err(ServerFnError::new(refusal)));
+        assert_eq!(model.status, Some(FormStatus::Rejected(refusal.into())));
+        assert!(model.issues.is_empty(), "the refusal names no field");
+        assert_eq!(model.draft.position, crate::machine_text::STATEMENT_AGREE);
+        assert_eq!(model.draft.reason, reason);
+        assert_eq!(
+            model.draft.audience,
+            crate::machine_text::REASON_RELATED_MEMBERS
+        );
+        let html = render(
+            RefusedHarness,
+            RefusedHarnessProps {
+                shown: RefusedShown {
+                    draft: model.draft.clone(),
+                    issues: model.issues.clone().into_vec(),
+                    status: model.status.clone(),
+                },
+            },
+        );
+        // The status line: an alert with the refusal after "Not committed".
+        assert_eq!(
+            html.matches("id=\"record-statement-status\"").count(),
+            1,
+            "{html}"
+        );
+        let status = &html[html.find("id=\"record-statement-status\"").unwrap()..];
+        let status = &status[..status.find("</p>").expect("the status line's end")];
+        assert!(status.contains("role=\"alert\""), "{status}");
+        assert!(
+            status.contains(
+                ">Not committed: Agreeing requires your aligned understanding check at Topic v3. Your inputs are retained.</span>"
+            ),
+            "{status}"
+        );
+        // The inputs are kept: the chosen position, the reason and the
+        // audience.
+        let agree = &html[html.find("<option value=\"Agree\"").expect("Agree")..];
+        assert!(
+            agree[..agree.find("</option>").unwrap()].contains("selected"),
+            "{html}"
+        );
+        let audience = &html[html
+            .find("<option value=\"RelatedMembers\"")
+            .expect("Related members")..];
+        assert!(
+            audience[..audience.find("</option>").unwrap()].contains("selected"),
+            "{html}"
+        );
+        let field = &html[html
+            .find("id=\"record-statement-reason\"")
+            .expect("the reason")..];
+        assert!(
+            field[..field.find('>').unwrap()].contains(&format!("value=\"{reason}\"")),
+            "{html}"
+        );
+        // Nothing was foreseen: no step link and the submit button is not
+        // blocked, so the server's sentence is the one said.
+        assert!(!html.contains("record-statement-agree-step"), "{html}");
+        assert!(!submit_tag(&html).contains("aria-disabled"), "{html}");
     }
 }

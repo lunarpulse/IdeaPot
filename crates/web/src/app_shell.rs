@@ -16,9 +16,10 @@
 //!   into the request (`SignedInWire`); the client never supplies it.
 //! * A screen that fails to render is replaced by a catalog error screen inside
 //!   the frame; the error's own text is never shown.
-//! * The work mode area is the context header's last child; a signed-in screen
-//!   without a header (home, refusal, unknown address) gets it as a standalone
-//!   area before `main`. The signed-out frame has none.
+//! * The work mode area is the last child of the context header's control
+//!   bar; a signed-in screen without a header (home, refusal, unknown
+//!   address) gets it as a standalone area before `main`. The signed-out
+//!   frame has none.
 
 use dioxus::prelude::*;
 use ideapot_wire::SignedInWire;
