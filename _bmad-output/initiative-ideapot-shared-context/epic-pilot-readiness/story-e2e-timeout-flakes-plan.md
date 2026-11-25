@@ -3,7 +3,7 @@ title: 'e2e 15초 타임아웃 플레이크 원인 조사와 수정'
 type: 'bugfix'
 ticket: '13'
 created: '2026-11-24'
-status: in-progress
+status: done
 baseline_revision: 'cd83ccb379'
 route: 'full'
 route_source: 'auto'
@@ -133,10 +133,10 @@ deferred: []
   - 받아들임: `npm --prefix e2e run check:helpers`·`check:helpers:self-test`·`report:self-test` 통과; 바꾼 파일 `tsc --noEmit` 0; G-T(#60: 술어가 받아들인 직후 페이지를 다른 주소로 옮기는 가드 전용 순서 → 수정 전 helper에서 `No resource with given identifier` 실패, 수정 뒤 통과) 관찰·복원 sha256; `client-relay-attention.spec.ts:84 --repeat-each 10` PG 통과(S6: 실패한 백엔드).
 - [x] **C2 제품 수정 — 홈 읽기 single-flight + trailing 1(D1)** (소유: W — `crates/web/src/attention.rs`와 그 시험; 회귀 e2e는 E — `e2e/attention-list.spec.ts`(새 시험 하나)와 필요한 `support.ts` helper) -- Design Notes "P1 = D1". 시험 G-P1. (W 몫 끝 — Implementation Notes "C2"; 회귀 e2e·narrow·`--list`·README는 E·D 몫으로 남음.)
   - 받아들임: Verification "C2 배치" 명령 통과(새 단위 시험 이름이 `running` 목록에); 새 e2e 시험 PG·Turso narrow 통과와 `--repeat-each 10`(PG); G-P1 실패 관찰·복원 sha256; e2e narrow 넓게(위험 (4)) PG·Turso 각각 `exit=0`; `--list` 수와 README 수치 갱신.
-- [ ] **C-M 재측정** (소유: M — 저장소 밖) -- C1·C2 뒤 트리에서 A1b와 같은 계측(`run-instr.sh`, 트레이스 retain-on-failure, `pgq.sh`, `tcpq.sh`)으로 PG 전체 1회: #177·#199·#255(와 #60) 통과 확인, 실패가 있으면 그 트레이스의 페이지당 대기 중 홈 읽기 수(≤1이어야 함)와 대기 요청 목록; 앱 로그의 `read_attention_reflected` 완료 수·≥8 s 수를 A1·A1b와 비교한 표. 세 위치 중 하나라도 실패하면 **DP2** — B11(멈추고 질문).
-- [ ] **D 검증** (소유: V) -- Verification "D": 같은 트리에서 PG·Turso 각각 연속 두 번 전부 통과(S3). 깨지면 같은 규칙으로 분류, B8·B11.
-- [ ] **문서** (소유: D) -- Design Notes "문서".
-- [ ] 각 배치 — Implementation Notes(한국어)에 바꾼 파일, 계획 밖 결정, 가드 결과(sha256), 명령·종료 코드·시간·로그 경로, 호스트 부하 상태를 적는다.
+- [x] **C-M 재측정** (소유: M — 저장소 밖) -- 수정 뒤 계측 PG 전체 1회(`a4-pg`, 결과 `/tmp/ideapot-1313/C-M-results.md`): #177·#199·#255·#60 통과, 홈 읽기 ≥5 s 12→2건, 락 대기자 ≥3 표본 66→40 %. 새 실패 둘(`attention-list:330` 새 시험의 `route.fetch` 정리 경합, `facilitation-mode:251`의 `response.text()`)은 C1b에서 고침.
+- [x] **D 검증** (소유: V) -- 같은 트리에서 PG·Turso 각각 연속 두 번 전부 통과(S3): `final2-summary.tsv` 267 passed ×4(Turso 24.8분 ×2, PG 30.3·34.7분). 첫 시도(`final-*`)에서 Turso 2회가 `attention-surfaces:228` 알림 경합으로 실패해 시험 쪽에서 고치고(Investigate1313Announce) 횟수를 다시 시작했다.
+- [x] **문서** (소유: D) -- README(응답 본문 규칙·홈 읽기 보장), CONVENTIONS("App shell" 두 항목), `deferred-work.md` 13.13 절(후보 i–ix).
+- [x] 각 배치 — Implementation Notes에 기록했다.
 
 **Acceptance Criteria:**
 
