@@ -114,13 +114,25 @@ hitl = false
 risk = "medium"
 
 [[entry]]
+id = 14
+type = "story"
+title = "홈 읽기 서버 비용과 라이브 읽기 훅의 단일 비행 정리"
+description = "13.13이 남긴 후보(`_bmad-output/initiative-ideapot-shared-context/deferred-work.md` 「Deferred from: epic-pilot-readiness 13 e2e timeout flakes (2026-11-25)」)를 다룬다. (i) 서버 쪽 홈 읽기 비용: 사안별 차례 스냅샷(`crates/application/src/services/attention/mod.rs:268-306,~414`), PG `workbench_snapshot`의 `events` 스캔(`crates/adapters/src/pg/topic_store.rs:~1863-1879`), 스냅샷마다 전역 advisory 잠금(`:~1624-1640`), 앱 pool 5개(`crates/server/src/main.rs:~185`) — 수정 뒤에도 사안이 수백 개면 읽기가 약 11초까지 걸린다. 후보 해법: 여러 사안을 한 번에·사안별 범위로 읽는 스냅샷, 읽기용 공유 잠금, pool 크기, `events` 색인(migration 규칙 적용). (ii) 다른 `use_resource` live 읽기 hook의 같은 \"끝나지 않은 요청을 남기고 다시 보냄\" 꼴: `home.rs:~151-161`, `expert_records.rs:~764,~1004`, 사안 프레임 attention 읽기(`topic_frame.rs:~634-669`, `attention.rs:~1287-1290`)를 13.13의 single-flight 방식으로 정리. (iii) F3: 답하지 않는 홈 읽기 하나가 뒤 읽기를 막는 문제의 클라이언트 시간 제한(막힌 연결 위에 요청이 쌓이지 않는 설계). 저장소·adapter를 건드리고 migration·색인·잠금 결정이 있으므로 계획이 사용자 STOP으로 범위와 해법을 정한다. 와이어·golden은 STOP 없이 바꾸지 않는다."
+verify = "conformance가 in-memory·PG·Turso 세 백엔드에서 같은 결과로 통과하고, 와이어·golden은 STOP 승인 없이 바뀌지 않았으며, PG 전체 compose e2e의 홈 읽기(`read_attention_reflected` 완료) 최대 시간과 5초 이상 읽기 개수가 수정 전(최종 실행 9.5–11.1초, 2–5개)과 수정 뒤로 기록돼 개선되고(개선이 없으면 그 이유와 STOP 판정), 수정한 live 읽기 hook마다 끝나지 않은 요청이 쌓이는 경쟁을 되살리면 실패하는 테스트나 반복 실행이 있고, 전체 PG·Turso compose e2e가 통과한다."
+covers = ["P8"]
+after = [13]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+
+[[entry]]
 id = 8
 type = "story"
 title = "hosted CI 실행 증거"
 description = "사용자가 1에서 정한 remote에 저장소를 올리고 CI의 conformance(PG·Turso), 라이선스 gate, 경험 게이트와 compose e2e job을 hosted 환경에서 실행해 통과 기록을 남기며 hosted 환경에서만 드러난 실패를 고친다."
 verify = "hosted CI의 실행 기록에서 conformance, gate, compose e2e job이 통과하고 그 실행의 식별자가 deferred-work의 'hosted-CI evidence pending' 항목과 epic 2 회고의 hosted conformance 항목에 적혀 있다."
 covers = ["P8"]
-after = [1, "12.12", 13]
+after = [1, "12.12", 13, 14]
 hitl = true
 risk = "medium"
 
@@ -142,7 +154,7 @@ title = "Refactor sweep"
 description = "이 epic에서 건드린 배포 프로필·서버 설정·모델 호출 계약·PG adapter·SSE 인가·승인 화면의 plan과 리뷰에 기록된 정리만 시작 시 범위를 정해 수행하며 미구현 기능은 포함하지 않는다."
 verify = "정리 후 fmt·clippy·workspace test·conformance·라이선스 gate·경험 게이트와 PG·Turso compose e2e suite가 통과한다."
 covers = []
-after = [1, 2, 11, 3, 4, 5, 6, 12, 13, 7, 8, 9]
+after = [1, 2, 11, 3, 4, 5, 6, 12, 13, 14, 7, 8, 9]
 hitl = false
 risk = "low"
 references = ["_bmad-output/initiative-ideapot-shared-context/deferred-work.md"]

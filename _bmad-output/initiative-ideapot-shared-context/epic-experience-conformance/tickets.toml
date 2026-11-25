@@ -276,3 +276,15 @@ after = [24]
 hitl = false
 risk = "high"
 plan_checkpoint = true
+
+[[entry]]
+id = 26
+type = "story"
+title = "개요·결정 화면 사용성 2: 이해 확인·접근 가능한 이름·용어·포커스 마감"
+description = "12.25가 남긴 12.26 후보 목록(`_bmad-output/initiative-ideapot-shared-context/deferred-work.md` 「Deferred from: epic-experience-conformance 25 overview and decision usability (2026-11-23)」)을 다룬다. 후보: (a) 이해 확인 폼을 질문 하나씩, 비었거나 `?`인 핵심 질문 처리(정렬 계산은 모든 핵심 질문을 센다); (b) 같은 이름 버튼(`Open material`·`Register a new version`·`Withdraw this material`·`Reason for new version`)의 접근 가능한 이름에 자료 제목 담기(e2e 15파일·46곳); (c) `Topic v{n}`·`Purpose v{n}`·`Decision wording v{n}`·`Version {n}`의 쉬운 말 풀이; (d) 다른 화면의 옛 성공 문장(폼 밖 `Shared.` 등); (e) 이해와 입장 영역 배치; (f) 회고 액션 A7(SM-C2 존재 매트릭스 e2e)·A3(스펙 등록 정적 검사); (g) Tab 경로 포커스 링 잘림(`scroll-margin`/`scroll-padding`, `style/tailwind.css` ~1373-1390, 건너뛰기 링크 ~486-490); (h) 시드 사안 320×568 `#work-mode-announce` 14px 스크롤; (i) `ProposeWordingForm`의 내용 없는 34px 상자; (j) 720px 미만 작업 공간 내비; (l) `\"{seconds} s\"` 풀어 쓰기(14.1 A4); (m) 긴 목적에서 머리글 200px 목표와 고전 스크롤바의 줄바꿈; (n) `Mark as read` 뒤 결과 줄 위치; (o) `Re-check now`를 실제 링크로; (p) `·` 구분자의 보조 기술 경계; (q) 게이트 사각지대(Tab 순서 대 시각 순서, focus-not-obscured, 제목 수준 순서, 라이브 영역 낭독, 한국어 문장 뜻). (k) Turso attention-surfaces 플레이크는 13.13에서 끝났으므로 포함하지 않는다. 후보 목록이 한 엔트리로는 너무 넓다: 계획이 사용자 STOP으로 범위를 정하고 필요하면 여러 엔트리로 쪼갠다. 12.25의 사용자 결정 S1–S9 경계(이벤트·ledger·권한 판정·판정 규칙 불변)를 따르고 읽기 모델 확장이 필요하면 STOP으로 묻는다."
+verify = "계획에서 사용자가 승인한 범위(후보 (a)–(q) 중 포함·제외·분리 결정 기록)의 각 항목에 대해 커밋된 e2e나 단위 테스트가 고친 동작을 지키고(접근 가능한 이름은 이름으로 찾는 e2e, 포커스 링은 Tab 경로 측정, 게이트 사각지대는 새 검사), 제외·분리한 항목은 deferred-work나 새 엔트리에 이유와 함께 남아 있으며, 전체 PG·Turso compose e2e와 경험 게이트가 통과한다."
+covers = ["E1", "E9"]
+after = [25]
+hitl = false
+risk = "medium"
+plan_checkpoint = true
