@@ -987,34 +987,151 @@ pub(crate) struct HomeAttention {
     pub(crate) read_again: Callback<()>,
 }
 
+/// Where the home list's read stands. The home read covers every topic of
+/// the viewer and can take seconds, and a request the page no longer waits
+/// for still holds one of the browser's few connections to the host until
+/// the server answers it; so at most one read is under way at a time (its
+/// pause, then its request until the answer, whatever the answer is). Every
+/// reason to read that comes meanwhile (a live change, a reset, a confirmed
+/// mark, Read again) makes one read after it, with the latest minimum; one
+/// that comes during the pause goes with the read itself. Where the page
+/// has a live connection, the first read waits for its first frame (the
+/// connection's `Resync` cursor, read as the minimum) or a reset, so that
+/// frame never makes a second read; in the browser it waits a few seconds
+/// at most (`spoken`). Cursors are opaque tokens: no read is
+/// skipped by comparing them.
+#[derive(Debug, Default)]
+struct HomeReads {
+    /// The live connection has spoken (its first frame or a reset), the wait
+    /// for its first frame ran out, or the page has none to wait for.
+    live: bool,
+    /// A read is under way and has not settled.
+    busy: bool,
+    /// A reason to read came that no read sent since answers.
+    due: bool,
+    /// The latest minimum asked for.
+    minimum: Option<String>,
+    /// A read has started on this page: every later one pauses first.
+    started: bool,
+}
+
+/// What the home list does next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HomeReadStep {
+    /// Start a read: pause first when `pause`, then send it with the minimum
+    /// of [`HomeReads::send`].
+    Start { pause: bool },
+    /// Nothing to start: a read is under way, none is due, or the first one
+    /// waits for the live connection.
+    Idle,
+}
+
+impl HomeReads {
+    /// A reason to read with `minimum`; `live` says that the live connection
+    /// has spoken or that there is none.
+    fn requested(&mut self, minimum: Option<String>, live: bool) -> HomeReadStep {
+        self.minimum = minimum;
+        self.due = true;
+        self.live |= live;
+        self.next()
+    }
+
+    /// The minimum of the read sent now: the latest asked for.
+    fn send(&mut self) -> Option<String> {
+        self.due = false;
+        self.minimum.clone()
+    }
+
+    /// The first read waited long enough for the live connection's first
+    /// frame: the read due starts without it. Once a read has started, or
+    /// the connection has spoken, this changes nothing.
+    #[cfg(any(feature = "web", test))]
+    fn spoken(&mut self) -> HomeReadStep {
+        self.live = true;
+        self.next()
+    }
+
+    /// The read under way has its answer.
+    fn settled(&mut self) -> HomeReadStep {
+        self.busy = false;
+        self.next()
+    }
+
+    fn next(&mut self) -> HomeReadStep {
+        if self.busy || !self.due || !self.live {
+            return HomeReadStep::Idle;
+        }
+        self.busy = true;
+        HomeReadStep::Start {
+            pause: std::mem::replace(&mut self.started, true),
+        }
+    }
+}
+
+/// One answer of the home list's read: the list and the cursor it reflects.
+type HomeRead = Result<(AttentionListWire, String), ServerFnError>;
+
 /// The home list's read (S-01, every topic). The home is not a topic frame,
 /// so the list's read and `marks` live in the home screen: leaving it drops
 /// the read, and the next home read shows what an answer that came too late
 /// recorded. `revision` is what `marks` counts its answers in.
 pub(crate) fn use_home_attention(revision: Signal<u64>, marks: AttentionMarks) -> HomeAttention {
+    // The shell connects the live updates in the browser, and only for a
+    // signed-in person (`AppLayout`): only then does a first frame come.
+    let signed_in = try_use_context::<Option<ideapot_wire::SignedInWire>>()
+        .flatten()
+        .is_some();
+    use_home_attention_from(
+        revision,
+        marks,
+        cfg!(feature = "web") && signed_in,
+        |minimum| read_attention_reflected(None, minimum),
+    )
+}
+
+/// [`use_home_attention`] with whether the page has a live connection whose
+/// first frame the first read waits for (`connected`) and the reflected
+/// read `fetch` makes (the tests stand in for both). The reads follow
+/// [`HomeReads`].
+fn use_home_attention_from<F, Fut>(
+    revision: Signal<u64>,
+    marks: AttentionMarks,
+    connected: bool,
+    fetch: F,
+) -> HomeAttention
+where
+    F: Fn(Option<String>) -> Fut + Copy + 'static,
+    Fut: Future<Output = Result<ideapot_wire::ReflectedReadWire<AttentionListWire>, ServerFnError>>
+        + 'static,
+{
     let t = use_text();
-    let mut live = use_context::<crate::live_updates::LiveState>();
+    let live = use_context::<crate::live_updates::LiveState>();
     let minimum = crate::live_updates::use_minimum(None, ATTENTION_KINDS);
-    let mut resource = use_resource(move || {
+    let reads = use_hook(|| Rc::new(std::cell::RefCell::new(HomeReads::default())));
+    let response = use_signal(|| None::<HomeRead>);
+    let mut again = use_signal(|| 0_u64);
+    // Whether this home list has started its wait for the first frame.
+    #[cfg(feature = "web")]
+    let waiting = use_hook(|| Rc::new(std::cell::Cell::new(false)));
+    use_effect(move || {
         let _ = revision();
+        let _ = again();
         let minimum = minimum().cursor;
-        async move {
-            // A burst of changes restarts this read; waiting briefly first lets
-            // only the last one of the burst reach the server.
-            #[cfg(feature = "web")]
-            if minimum.is_some() {
-                gloo_timers::future::TimeoutFuture::new(300).await;
-            }
-            let result = crate::live_updates::read_reflected(|| {
-                read_attention_reflected(None, minimum.clone())
-            })
-            .await;
-            if let Ok((_, cursor)) = &result {
-                if minimum.is_some() {
-                    live.applied.set(Some(cursor.clone()));
-                }
-            }
-            result
+        let spoken = !connected || live.notification.peek().is_some() || *live.epoch.peek() > 0;
+        let step = reads.borrow_mut().requested(minimum, spoken);
+        if let HomeReadStep::Start { pause } = step {
+            spawn(read_home_list(reads.clone(), pause, fetch, live, response));
+        }
+        // A stream that never brings a frame (one that cannot open, keeps
+        // reconnecting or stays silent) does not keep the list from loading.
+        #[cfg(feature = "web")]
+        if !spoken && !waiting.replace(true) {
+            spawn(read_home_list_without_first_frame(
+                reads.clone(),
+                fetch,
+                live,
+                response,
+            ));
         }
     });
     let mut snapshot = use_signal(|| None::<Rc<AttentionListWire>>);
@@ -1022,8 +1139,8 @@ pub(crate) fn use_home_attention(revision: Signal<u64>, marks: AttentionMarks) -
     let mut applied = use_signal(|| None::<(AttentionListWire, String)>);
     let mut seen = use_signal(|| None::<BTreeSet<String>>);
     let mut announcement = use_signal(String::new);
-    let read_again = use_callback(move |()| resource.restart());
-    let response = resource.read();
+    let read_again = use_callback(move |()| again += 1);
+    let response = response.read();
     let hidden = matches!(
         &*response,
         Some(Err(ServerFnError::ServerError { message, .. })) if message == crate::machine_text::UNAUTHENTICATED_MESSAGE
@@ -1057,6 +1174,85 @@ pub(crate) fn use_home_attention(revision: Signal<u64>, marks: AttentionMarks) -
         view,
         hidden,
         read_again,
+    }
+}
+
+/// Makes the home list's reads one after another, as long as [`HomeReads`]
+/// has one due when the one under way settles.
+async fn read_home_list<F, Fut>(
+    reads: Rc<std::cell::RefCell<HomeReads>>,
+    mut pause: bool,
+    fetch: F,
+    mut live: crate::live_updates::LiveState,
+    mut response: Signal<Option<HomeRead>>,
+) where
+    F: Fn(Option<String>) -> Fut,
+    Fut: Future<Output = Result<ideapot_wire::ReflectedReadWire<AttentionListWire>, ServerFnError>>,
+{
+    loop {
+        pause_before_read(pause).await;
+        let reset = *live.epoch.peek();
+        let minimum = reads.borrow_mut().send();
+        let result = crate::live_updates::read_reflected(|| fetch(minimum.clone())).await;
+        // A reset while the read was under way (an access recheck, a closed
+        // connection) makes its answer one from before the reset: it is
+        // neither applied nor shown, and the read the reset asked for
+        // follows it.
+        if *live.epoch.peek() == reset {
+            if let Ok((_, cursor)) = &result {
+                if minimum.is_some() {
+                    live.applied.set(Some(cursor.clone()));
+                }
+            }
+            response.set(Some(result));
+        }
+        let step = reads.borrow_mut().settled();
+        match step {
+            HomeReadStep::Start { pause: next } => pause = next,
+            HomeReadStep::Idle => return,
+        }
+    }
+}
+
+/// The pause before every read of the home list but the page's first.
+#[cfg(feature = "web")]
+const HOME_READ_PAUSE_MS: u32 = 300;
+
+/// How long the home list's first read waits at most for the live
+/// connection's first frame. The frame usually comes within a fraction of
+/// a second; a stream that cannot open, keeps reconnecting or stays silent
+/// would otherwise leave the list loading for good.
+#[cfg(feature = "web")]
+const FIRST_FRAME_WAIT_MS: u32 = 3_000;
+
+/// Waiting briefly before a read lets the rest of a burst of changes go with
+/// it; the first read of the page does not wait.
+async fn pause_before_read(pause: bool) {
+    #[cfg(feature = "web")]
+    if pause {
+        gloo_timers::future::TimeoutFuture::new(HOME_READ_PAUSE_MS).await;
+    }
+    #[cfg(not(feature = "web"))]
+    let _ = pause;
+}
+
+/// Starts the home list's first read without the live connection's first
+/// frame once [`FIRST_FRAME_WAIT_MS`] have passed; the minimum is the latest
+/// asked for (none when no frame came).
+#[cfg(feature = "web")]
+async fn read_home_list_without_first_frame<F, Fut>(
+    reads: Rc<std::cell::RefCell<HomeReads>>,
+    fetch: F,
+    live: crate::live_updates::LiveState,
+    response: Signal<Option<HomeRead>>,
+) where
+    F: Fn(Option<String>) -> Fut,
+    Fut: Future<Output = Result<ideapot_wire::ReflectedReadWire<AttentionListWire>, ServerFnError>>,
+{
+    gloo_timers::future::TimeoutFuture::new(FIRST_FRAME_WAIT_MS).await;
+    let step = reads.borrow_mut().spoken();
+    if let HomeReadStep::Start { pause } = step {
+        read_home_list(reads, pause, fetch, live, response).await;
     }
 }
 
@@ -3504,5 +3700,523 @@ mod tests {
             announcement_of(&dioxus_ssr::render(&dom)),
             "New for you: Expert requests — Reason c."
         );
+    }
+
+    // ── The home list's reads: one on the wire at a time ───────────────────
+
+    /// [`HomeReads`] driven as the hook drives it: a read that starts pauses
+    /// when told to and is then sent. `sent` holds the minimum of every read
+    /// sent, `wire` the reads sent and not answered and `most` the most that
+    /// were ever on the wire at once.
+    #[derive(Default)]
+    struct HomeDriver {
+        reads: HomeReads,
+        sent: Vec<Option<String>>,
+        wire: usize,
+        most: usize,
+        pausing: bool,
+    }
+
+    impl HomeDriver {
+        fn follow(&mut self, step: HomeReadStep) {
+            match step {
+                HomeReadStep::Start { pause: true } => self.pausing = true,
+                HomeReadStep::Start { pause: false } => self.send(),
+                HomeReadStep::Idle => {}
+            }
+        }
+
+        fn send(&mut self) {
+            self.pausing = false;
+            self.sent.push(self.reads.send());
+            self.wire += 1;
+            self.most = self.most.max(self.wire);
+        }
+
+        /// A reason to read with `cursor`; `live`: the connection has spoken.
+        fn ask(&mut self, cursor: Option<&str>, live: bool) {
+            let step = self.reads.requested(cursor.map(str::to_owned), live);
+            self.follow(step);
+        }
+
+        /// The pause of the read that started ends: it is sent.
+        fn pause_ends(&mut self) {
+            assert!(self.pausing, "a read pauses");
+            self.send();
+        }
+
+        /// The wait for the first frame runs out.
+        fn fallback(&mut self) {
+            let step = self.reads.spoken();
+            self.follow(step);
+        }
+
+        /// The server answers the read on the wire.
+        fn answer(&mut self) {
+            assert_eq!(self.wire, 1, "a read is on the wire");
+            self.wire -= 1;
+            let step = self.reads.settled();
+            self.follow(step);
+        }
+
+        fn sent(&self) -> Vec<Option<&str>> {
+            self.sent.iter().map(Option::as_deref).collect()
+        }
+    }
+
+    #[test]
+    fn a_change_after_the_read_reads_once_more() {
+        let mut home = HomeDriver::default();
+        // One reason, one read; the first of the page is sent at once.
+        home.ask(Some("c0"), true);
+        assert_eq!(home.sent(), [Some("c0")]);
+        home.answer();
+        assert_eq!(home.sent(), [Some("c0")]);
+        assert!(!home.pausing);
+        // A change after the answer: one more read, after the pause.
+        home.ask(Some("c1"), true);
+        assert!(home.pausing);
+        assert_eq!(home.sent().len(), 1);
+        home.pause_ends();
+        home.answer();
+        assert_eq!(home.sent(), [Some("c0"), Some("c1")]);
+        assert!(!home.pausing);
+        assert_eq!(home.most, 1);
+    }
+
+    #[test]
+    fn the_home_list_has_at_most_one_read_in_flight() {
+        let mut home = HomeDriver::default();
+        home.ask(Some("c0"), true);
+        for cursor in ["c1", "c2", "c3"] {
+            home.ask(Some(cursor), true);
+            assert_eq!(home.sent(), [Some("c0")]);
+            assert!(!home.pausing);
+        }
+        // Once the read is answered: exactly one more, with the latest
+        // minimum, and nothing after it.
+        home.answer();
+        assert!(home.pausing);
+        home.pause_ends();
+        assert_eq!(home.sent(), [Some("c0"), Some("c3")]);
+        home.answer();
+        assert_eq!(home.sent().len(), 2);
+        assert!(!home.pausing);
+        assert_eq!(home.most, 1);
+    }
+
+    #[test]
+    fn the_changes_during_the_pause_go_with_the_read() {
+        let mut home = HomeDriver::default();
+        home.ask(Some("c0"), true);
+        home.answer();
+        home.ask(Some("c1"), true);
+        home.ask(Some("c2"), true);
+        home.pause_ends();
+        home.answer();
+        assert_eq!(home.sent(), [Some("c0"), Some("c2")]);
+        assert!(!home.pausing);
+    }
+
+    #[test]
+    fn the_first_home_read_waits_for_the_connect_resync() {
+        // Mounted before the live connection's first frame, and Read again
+        // pressed then: nothing is read yet.
+        let mut home = HomeDriver::default();
+        home.ask(None, false);
+        home.ask(None, false);
+        assert!(home.sent().is_empty());
+        assert!(!home.pausing);
+        // The first frame (`Resync`) is the minimum of the one read, sent at
+        // once; nothing follows it.
+        home.ask(Some("resync"), true);
+        assert_eq!(home.sent(), [Some("resync")]);
+        home.answer();
+        assert_eq!(home.sent(), [Some("resync")]);
+        assert!(!home.pausing);
+        // A connection that closes before its first frame (a reset without a
+        // cursor): one read without a minimum.
+        let mut closed = HomeDriver::default();
+        closed.ask(None, false);
+        closed.ask(None, true);
+        assert_eq!(closed.sent(), [None::<&str>]);
+        closed.answer();
+        assert_eq!(closed.sent(), [None::<&str>]);
+        // A page with no live connection to wait for reads at once.
+        let mut unconnected = HomeDriver::default();
+        unconnected.ask(None, true);
+        assert_eq!(unconnected.sent(), [None::<&str>]);
+    }
+
+    #[test]
+    fn the_first_home_read_does_not_wait_for_a_frame_that_never_comes() {
+        // No frame by the end of the wait (Read again pressed meanwhile):
+        // exactly one read, without a minimum, and nothing after it.
+        let mut home = HomeDriver::default();
+        home.ask(None, false);
+        home.ask(None, false);
+        home.fallback();
+        assert_eq!(home.sent(), [None::<&str>]);
+        assert!(!home.pausing);
+        home.answer();
+        assert_eq!(home.sent(), [None::<&str>]);
+        assert!(!home.pausing);
+        // The first frame comes while that read is on the wire: it is a
+        // change like any other, one read after the answer.
+        let mut late = HomeDriver::default();
+        late.ask(None, false);
+        late.fallback();
+        late.ask(Some("resync"), true);
+        assert_eq!(late.sent(), [None::<&str>]);
+        late.answer();
+        late.pause_ends();
+        assert_eq!(late.sent(), [None, Some("resync")]);
+        late.answer();
+        assert_eq!(late.sent().len(), 2);
+        assert!(!late.pausing);
+        assert_eq!(late.most, 1);
+    }
+
+    #[test]
+    fn the_wait_for_the_first_frame_ends_without_a_read_once_one_started() {
+        // The frame came first: the end of the wait reads nothing, neither
+        // while that read is on the wire nor after its answer.
+        let mut home = HomeDriver::default();
+        home.ask(None, false);
+        home.ask(Some("resync"), true);
+        home.fallback();
+        assert_eq!(home.sent(), [Some("resync")]);
+        home.answer();
+        home.fallback();
+        assert_eq!(home.sent(), [Some("resync")]);
+        assert!(!home.pausing);
+        // A read started without waiting (a reset first, or no connection
+        // to wait for): the same.
+        let mut started = HomeDriver::default();
+        started.ask(None, true);
+        started.fallback();
+        assert_eq!(started.sent(), [None::<&str>]);
+        started.answer();
+        started.fallback();
+        assert_eq!(started.sent(), [None::<&str>]);
+        assert!(!started.pausing);
+        assert_eq!(started.most, 1);
+    }
+
+    #[test]
+    fn read_again_during_a_read_is_a_trailing_read() {
+        let mut home = HomeDriver::default();
+        home.ask(Some("c0"), true);
+        // Read again (the same minimum) twice while the read is on the wire:
+        // it is not lost, and it is one read after the answer.
+        home.ask(Some("c0"), true);
+        home.ask(Some("c0"), true);
+        assert_eq!(home.sent().len(), 1);
+        home.answer();
+        home.pause_ends();
+        assert_eq!(home.sent(), [Some("c0"), Some("c0")]);
+        home.answer();
+        assert_eq!(home.sent().len(), 2);
+        assert_eq!(home.most, 1);
+    }
+
+    #[test]
+    fn a_reset_during_a_read_reads_once_more_at_the_same_cursor() {
+        let mut home = HomeDriver::default();
+        home.ask(Some("c0"), true);
+        // A reset (the same cursor, a new generation of the minimum) while
+        // the read is on the wire, then another during the next read's
+        // pause: one more read, at that cursor.
+        home.ask(Some("c0"), true);
+        home.answer();
+        home.ask(Some("c0"), true);
+        home.pause_ends();
+        home.answer();
+        assert_eq!(home.sent(), [Some("c0"), Some("c0")]);
+        assert!(!home.pausing);
+        assert_eq!(home.most, 1);
+    }
+
+    #[test]
+    fn no_sequence_puts_two_home_reads_on_the_wire() {
+        for seed in 1..=64_u64 {
+            // A fixed pseudo-random sequence per seed (a linear congruential
+            // generator), so every run tries the same sequences.
+            let mut state = seed;
+            let mut next = move || {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                state >> 33
+            };
+            let mut home = HomeDriver::default();
+            let (mut live, mut asked, mut latest) = (false, 0_usize, None::<String>);
+            let mut waited = false;
+            for step in 0..200 {
+                match next() % 5 {
+                    0 | 1 => {
+                        live |= next() % 3 != 0;
+                        if next() % 2 == 0 {
+                            latest = Some(format!("c{step}"));
+                        }
+                        asked += 1;
+                        home.ask(latest.as_deref(), live);
+                    }
+                    2 if home.pausing => home.pause_ends(),
+                    3 if home.wire == 1 => home.answer(),
+                    // The wait for the first frame runs out, once.
+                    4 if !waited => {
+                        waited = true;
+                        live = true;
+                        home.fallback();
+                    }
+                    _ => {}
+                }
+                assert!(home.wire <= 1, "seed {seed}, step {step}");
+                assert!(
+                    !(home.pausing && home.wire == 1),
+                    "seed {seed}, step {step}"
+                );
+            }
+            // Every pause ends and every read is answered: the last read sent
+            // carries the latest minimum (no change is lost), and no read was
+            // sent without a reason.
+            loop {
+                if home.pausing {
+                    home.pause_ends();
+                } else if home.wire == 1 {
+                    home.answer();
+                } else {
+                    break;
+                }
+            }
+            assert_eq!(home.most, usize::from(live && asked > 0), "seed {seed}");
+            assert!(home.sent.len() <= asked, "seed {seed}");
+            if live && asked > 0 {
+                assert_eq!(home.sent.last(), Some(&latest), "seed {seed}");
+            } else {
+                assert!(home.sent.is_empty(), "seed {seed}");
+            }
+        }
+    }
+
+    /// The home reads a test holds back: the minimum of every request sent,
+    /// how many of them it answered, in order, and who waits for an answer.
+    #[cfg(feature = "server")]
+    #[derive(Default)]
+    struct HeldHomeReads {
+        sent: Vec<Option<String>>,
+        answered: usize,
+        waiting: Vec<std::task::Waker>,
+    }
+
+    #[cfg(feature = "server")]
+    thread_local! {
+        static HELD_HOME_READS: Rc<std::cell::RefCell<HeldHomeReads>> = Rc::default();
+    }
+
+    /// The home read as the tests answer it: request `n` lists the `n`-th
+    /// letter's item and reflects `rn`.
+    #[cfg(feature = "server")]
+    fn held_home_read(
+        minimum: Option<String>,
+    ) -> impl Future<Output = Result<ideapot_wire::ReflectedReadWire<AttentionListWire>, ServerFnError>>
+    {
+        let held = HELD_HOME_READS.with(Rc::clone);
+        let number = {
+            let mut held = held.borrow_mut();
+            held.sent.push(minimum);
+            held.sent.len() - 1
+        };
+        std::future::poll_fn(move |context| {
+            let mut held = held.borrow_mut();
+            if held.answered > number {
+                let letter = ["a", "b", "c"][number.min(2)];
+                std::task::Poll::Ready(Ok(ideapot_wire::ReflectedReadWire::Ready {
+                    value: list(
+                        None,
+                        immediate(),
+                        vec![item(letter, AttentionCategoryWire::ExpertRequests, 1)],
+                    ),
+                    cursor: format!("r{number}"),
+                }))
+            } else {
+                held.waiting.push(context.waker().clone());
+                std::task::Poll::Pending
+            }
+        })
+    }
+
+    #[cfg(feature = "server")]
+    fn answer_home_read(held: &Rc<std::cell::RefCell<HeldHomeReads>>) {
+        let waiting = {
+            let mut held = held.borrow_mut();
+            held.answered += 1;
+            std::mem::take(&mut held.waiting)
+        };
+        for waker in waiting {
+            waker.wake();
+        }
+    }
+
+    #[cfg(feature = "server")]
+    #[derive(Clone, Copy)]
+    struct HomeProbe {
+        revision: Signal<u64>,
+        read_again: Signal<Option<Callback<()>>>,
+    }
+
+    /// The home list on a page with a live connection, its reads held back.
+    #[cfg(feature = "server")]
+    #[component]
+    fn HomeHarness() -> Element {
+        let probe = use_context::<HomeProbe>();
+        let marks = use_attention_marks(probe.revision);
+        let home = use_home_attention_from(probe.revision, marks, true, held_home_read);
+        let read_again = home.read_again;
+        use_hook(move || {
+            let mut handed = probe.read_again;
+            handed.set(Some(read_again));
+        });
+        rsx! {
+            AttentionSection {
+                part: AttentionPart::Home,
+                view: home.view,
+                marks,
+                onretry: move |_: ()| read_again.call(()),
+            }
+        }
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_home_read_waits_for_the_first_frame_and_keeps_one_request_on_the_wire() {
+        let held = HELD_HOME_READS.with(Rc::clone);
+        let (mut dom, probe, live) = home_harness();
+        let notify = |dom: &mut VirtualDom, kind: ChangeKind, cursor: &str| {
+            notify_home(dom, live, kind, cursor);
+        };
+        let sent = |held: &Rc<std::cell::RefCell<HeldHomeReads>>| held.borrow().sent.clone();
+        let on_the_wire = |held: &Rc<std::cell::RefCell<HeldHomeReads>>| {
+            let held = held.borrow();
+            held.sent.len() - held.answered
+        };
+        let c = |cursor: &str| Some(cursor.to_owned());
+        // Mounted before the live connection's first frame: nothing is read.
+        drive(&mut dom).await;
+        assert!(sent(&held).is_empty());
+        // The first frame: one read, with its cursor as the minimum.
+        notify(&mut dom, ChangeKind::Resync, "c0");
+        drive(&mut dom).await;
+        assert_eq!(sent(&held), [c("c0")]);
+        // While it is on the wire, changes, a confirmed mark and Read again
+        // send nothing.
+        for cursor in ["c1", "c2", "c3"] {
+            notify(&mut dom, ChangeKind::Topic, cursor);
+            drive(&mut dom).await;
+            assert_eq!(on_the_wire(&held), 1);
+        }
+        dom.in_runtime(|| {
+            let mut revision = probe.revision;
+            revision += 1;
+            let read_again = *probe.read_again.peek();
+            read_again
+                .expect("the harness hands over Read again")
+                .call(());
+        });
+        drive(&mut dom).await;
+        assert_eq!(sent(&held), [c("c0")]);
+        // The answer is shown and applied; then exactly one more read, with
+        // the latest minimum.
+        answer_home_read(&held);
+        drive(&mut dom).await;
+        assert_eq!(sent(&held), [c("c0"), c("c3")]);
+        assert_eq!(on_the_wire(&held), 1);
+        assert_eq!(dom.in_runtime(|| live.applied.peek().clone()), c("r0"));
+        assert!(dioxus_ssr::render(&dom).contains(&key("a")));
+        answer_home_read(&held);
+        drive(&mut dom).await;
+        assert_eq!(sent(&held).len(), 2);
+        assert_eq!(dom.in_runtime(|| live.applied.peek().clone()), c("r1"));
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains(&key("b")) && !html.contains(&key("a")),
+            "{html}"
+        );
+    }
+
+    /// [`HomeHarness`] mounted with its probe and a live state of its own.
+    #[cfg(feature = "server")]
+    fn home_harness() -> (VirtualDom, HomeProbe, crate::live_updates::LiveState) {
+        let mut dom = VirtualDom::new(HomeHarness);
+        let probe = dom.in_scope(ScopeId::ROOT, || HomeProbe {
+            revision: Signal::new(0),
+            read_again: Signal::new(None),
+        });
+        dom.provide_root_context(probe);
+        let live = dom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
+            notification: Signal::new(None),
+            epoch: Signal::new(0),
+            applied: Signal::new(None),
+        });
+        dom.provide_root_context(live);
+        dom.rebuild_in_place();
+        (dom, probe, live)
+    }
+
+    /// The live connection brings a frame of `kind` at `cursor`.
+    #[cfg(feature = "server")]
+    fn notify_home(
+        dom: &mut VirtualDom,
+        live: crate::live_updates::LiveState,
+        kind: ChangeKind,
+        cursor: &str,
+    ) {
+        dom.in_runtime(|| {
+            let mut notification = live.notification;
+            notification.set(Some(ideapot_wire::ChangeNotificationWire {
+                schema_version: 1,
+                kind,
+                topic_id: Some(Uuid::from_u128(7)),
+                cursor: cursor.to_owned(),
+            }));
+        });
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_home_read_answered_after_a_reset_is_neither_applied_nor_shown() {
+        let held = HELD_HOME_READS.with(Rc::clone);
+        let (mut dom, _, live) = home_harness();
+        let sent = || held.borrow().sent.clone();
+        let c = |cursor: &str| Some(cursor.to_owned());
+        notify_home(&mut dom, live, ChangeKind::Resync, "c0");
+        drive(&mut dom).await;
+        assert_eq!(sent(), [c("c0")]);
+        // An access recheck while the read is on the wire, as the live
+        // connection resets: what was applied is cleared, the epoch moves.
+        dom.in_runtime(|| {
+            let (mut applied, mut epoch) = (live.applied, live.epoch);
+            applied.set(None);
+            epoch += 1;
+        });
+        notify_home(&mut dom, live, ChangeKind::AccessRecheck, "c1");
+        drive(&mut dom).await;
+        assert_eq!(sent(), [c("c0")]);
+        // The answer from before the reset is neither applied nor shown; the
+        // read the reset asked for is sent.
+        answer_home_read(&held);
+        drive(&mut dom).await;
+        assert_eq!(sent(), [c("c0"), c("c1")]);
+        assert_eq!(dom.in_runtime(|| live.applied.peek().clone()), None);
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains(&key("a")), "{html}");
+        // Its answer is.
+        answer_home_read(&held);
+        drive(&mut dom).await;
+        assert_eq!(sent().len(), 2);
+        assert_eq!(dom.in_runtime(|| live.applied.peek().clone()), c("r1"));
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains(&key("b")), "{html}");
     }
 }

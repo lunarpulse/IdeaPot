@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import type { Browser, Page, Request, Response } from "@playwright/test";
-import { answerExpertRequest, answerForm, answerPreview, ask, askButton, commandId, composer, events, expectExperienceFloor, expertOpener as opener, expertReuse, findExpertAnswers, goToArea, incoming, incomingItem, incomingRead as readIncoming, incomingState, kinds, lookupExpertAnswers, noLeaks, notificationKeys, noUnderstanding, openSession, openTopic, privatePanel, privatePanelToggle, probe, questionInput, readyOverview, register, remaining, requestPreview, reusedExpert, run, sendExpertAnswer, sentAnswerLabel, sentList, signIn } from "./support";
+import type { Browser, Page, Request } from "@playwright/test";
+import { answerExpertRequest, answerForm, answerPreview, ask, askButton, commandId, composer, events, expectExperienceFloor, expertOpener as opener, expertReuse, findExpertAnswers, goToArea, incoming, incomingItem, incomingRead as readIncoming, incomingState, kinds, lookupExpertAnswers, noLeaks, notificationKeys, noUnderstanding, openSession, openTopic, privatePanel, privatePanelToggle, probe, questionInput, readyOverview, readyResponse, register, remaining, requestPreview, reusedExpert, run, sendExpertAnswer, sentAnswerLabel, sentList, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -467,16 +467,11 @@ const lookup = (page: Page, accept: (body: FindBody) => boolean, action: () => P
 
 const findExpert = (page: Page, question: string) => findExpertAnswers<AnswerCandidate>(page, question);
 
-/** Waits for a settled sent-request read of `session` whose items satisfy `accept`. */
+/** Waits for a settled sent-request read of `session` whose items satisfy `accept` (its body taken as it arrived). */
 async function sentRead(page: Page, session: string, accept: (items: ExpertRequest[]) => boolean): Promise<{ items: ExpertRequest[]; text: string }> {
-  const response: Response = await page.waitForResponse(async candidate => {
-    if (!candidate.url().includes("read_sent_expert_requests_reflected") || !candidate.ok()) return false;
-    if (candidate.request().postDataJSON()?.session_id !== session) return false;
-    const body = await candidate.json().catch(() => null);
-    return body?.status === "ready" && accept(body.value);
-  });
-  const text = await response.text();
-  return { items: JSON.parse(text).value as ExpertRequest[], text };
+  const { text, body } = await readyResponse<ExpertRequest[]>(page, candidate => candidate.url().includes("read_sent_expert_requests_reflected") && candidate.ok()
+    && candidate.request().postDataJSON()?.session_id === session, accept);
+  return { items: body.value, text };
 }
 
 /** Waits for a settled incoming read of `topic` whose items satisfy `accept`. */

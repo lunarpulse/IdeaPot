@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Locator, Page, Request, Response } from "@playwright/test";
 import {
-  noSurfaceCodes, announced, attention, attentionHrefs, attentionItems, attentionKeys, attentionRead, cliLive, commandId, contextHeader, expectAttentionOrder, expectExperienceFloor,
+  noSurfaceCodes, announced, attention, attentionHrefs, attentionItems, attentionKeys, attentionRead, attentionText, cliLive, commandId, contextHeader, expectAttentionOrder, expectExperienceFloor,
   expectNextStep, failNextRequest, failRequestsUntil, feedbackMessage, formOpener, formUnconfirmedEdited, goToArea, holdNextResponse, impactActions, impactAttention, impactChange,
   impactRead, itemByKey, itemLines, itemParts, loseNextResponse, mainContent, markRead, memberSections, nextStep, noLeaks, officialTopic, openHome, openOfficialView, openSession,
   openTopic, openTopicAttention, pin, questionInput, reachesImpact, readAgainButton, ready, recordAnnouncements, redoAction, refusedTopicRead, primaryActionOf,
@@ -47,7 +47,10 @@ type SurfacesFixture = {
    * claim that cites the changed material; the dispute came before.
    */
   items: { understanding: AttentionItemRead; reconsideration: AttentionItemRead; review: AttentionItemRead; dispute: AttentionItemRead };
-  /** The keys of the observer's last attention read before the change: the items the observer's frame had already seen. */
+  /**
+   * The keys of the observer's attention read that brought the dispute, before the change. The frame may have dropped that answer for a later
+   * read (a live change restarts the read under way); then the dispute is new to the frame with the change, and older than every item of it.
+   */
   seenBefore: Set<string>;
   /** The observer's attention read that brought the change's items onto the impact area. */
   revised: AttentionListRead;
@@ -67,11 +70,10 @@ function itemOf(list: AttentionListRead, matches: (reason: string) => boolean): 
 
 /**
  * Takes a topic to official version 1 (`officialTopic`: owner and observer related and aligned, the consultant a member who is not; every page
- * ends on the impact area, whose first visit started the frame's attention read), then records a public material, the observer's verified claim
- * citing it and the observer's second claim, which the owner relates as disputing it (an item every member but the relation's recorder gets,
- * linked only to the two claims: it does not reach the impact area), and the owner revises the material: one change row at Topic v`t`, which
- * opens reconsideration 1. Every page records its
- * attention announcements.
+ * ends on the impact area, whose first visit started the frame's attention read) and waits until the observer's frame has drawn that read, then
+ * records a public material, the observer's verified claim citing it and the observer's second claim, which the owner relates as disputing it (an
+ * item every member but the relation's recorder gets, linked only to the two claims: it does not reach the impact area), and the owner revises the
+ * material: one change row at Topic v`t`, which opens reconsideration 1. Every page records its attention announcements.
  */
 async function surfacesFixture(browser: Browser, label: string): Promise<SurfacesFixture> {
   const directory = mkdtempSync(join(tmpdir(), `ideapot-${label}-`));
@@ -88,6 +90,10 @@ async function surfacesFixture(browser: Browser, label: string): Promise<Surface
     const tag = unique.slice(0, 8);
     const official = await officialTopic(directory, unique, pages);
     const { topic } = official;
+    // A frame announces only what a read after the first one it applies brings (`announce` in crates/web/src/attention.rs), and every live
+    // change restarts the read under way, dropping an answer already on its way: without this wait a burst of the writes below can leave the
+    // frame with no applied read until one that already holds the change, which then announces nothing.
+    await attentionText(observer);
     const as = (handle: string, action: unknown) => workbench(directory, topic, handle, action).target_id;
     const materialTitle = `Pilot log ${tag}`;
     const material = as(OWNER, { RegisterMaterial: { filename: "pilot-log.md", title: materialTitle, body: `# ${materialTitle}`, audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } });

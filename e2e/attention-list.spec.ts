@@ -3,12 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import type { Browser, Page } from "@playwright/test";
+import type { Browser, Page, Request, Route } from "@playwright/test";
 import {
-  announced, answerPreview, ask, attention, attentionItems, attentionRead as readAttention, attentionText, composer, dissentRow, expectSelection, form, goToArea,
-  incoming, incomingState, itemByKey, itemLines, mainSettled, markRead, memberSections, noLeaks, notificationForm, notificationsRegion, openHome, openSession, openSettings, openTopic,
-  openUnderstanding, permissionRow, privatePanel, readySettings, recordAnchor, recordAnnouncements, refusedTopicRead, replay, requestPreview, routes, run, saveSettings, sentList,
-  settingsForm, signIn, useSettings, workbench,
+  announced, answerPreview, applicationNotifications, ask, attention, attentionItems, attentionRead as readAttention, attentionText, captureSources, composer, dissentRow,
+  expectSelection, form, goToArea, incoming, incomingState, itemByKey, itemLines, mainSettled, markRead, memberSections, noLeaks, notificationForm, notificationsRegion,
+  openHome, openSession, openSettings, openTopic, openUnderstanding, permissionRow, privatePanel, readySettings, recordAnchor, recordAnnouncements, refusedTopicRead, replay,
+  requestPreview, routes, run, saveSettings, sentList, settingsForm, signIn, signOut, useSettings, workbench,
 } from "./support";
 import type { Delivery, Settings } from "./support";
 
@@ -326,6 +326,250 @@ test("S-12 personal notification settings persist, never change the list, and do
     expect(reads[0]).toEqual(reads[1]);
   });
 });
+
+test("the home list keeps one read on the wire: a visit reads once at the live connection's first frame, changes during a held read make one read after it, and the page moves on or signs out meanwhile", async ({ browser }) => {
+  test.setTimeout(240_000);
+  await withFixture(browser, async fixture => {
+    // The observer, a member of the topic, keeps the home open; the owner's records are another member's live changes.
+    const page = fixture.pages[1];
+    const traffic = followRequests(page);
+    await captureSources(page);
+    const change = (body: string) => record(fixture, `${body} ${fixture.unique}`, "Uncertainty", null);
+    const disputeItem = itemsOfTopic(page, fixture.title).filter({ has: page.getByText(`Reason: ${reasons.dispute}`, { exact: true }) });
+
+    // A visit without changes reads once, under the cursor of the live connection's first frame.
+    let { visit, connected } = await visitHome(page, traffic);
+
+    // Another member changes the topic three more times while the read the first change started is held: no other read starts, and the
+    // page has nothing else on the wire but its live connection.
+    let hold = await holdHomeRead(page);
+    try {
+      let claim = "";
+      const held = await heldAfter(page, visit, hold, 1, () => { claim = change("Pilot sites are ready"); });
+      const atHold = (await applicationNotifications(page)).length;
+      const disputing = change("Pilot sites are not ready");
+      workbench(fixture.directory, fixture.topic, handles[0], { RelateClaim: { claim_id: disputing, related_claim_id: claim, kind: "Disputes" } });
+      change("Pilot sites need a backup");
+      await expect.poll(async () => (await applicationNotifications(page)).slice(atHold).filter(frame => frame.topic_id === fixture.topic).length,
+        { message: "the three changes reached the page while its read is held" }).toBeGreaterThanOrEqual(3);
+      await expect.poll(() => visit.live(), { message: "still only the live connection and the held read" }).toEqual(["events", "home read"]);
+      expect(visit.posts.at(-1)?.request, "no home read started while one is held").toBe(held.request);
+      // Every frame but a `share` wakes the home list (attention.rs ATTENTION_KINDS and the resets).
+      const newest = (await applicationNotifications(page)).filter(frame => frame.kind !== "share").at(-1)?.cursor;
+      // Answered (a `pending` answer is sent again under the same cursor), the held read is followed by exactly one read, under the newest
+      // cursor of the changes; the list then shows the dispute.
+      await hold.release();
+      await expect.poll(() => visit.posts.some(post => post.minimum === newest && post.status === "ready"), { message: "a ready home read under the newest cursor" }).toBe(true);
+      await expect(disputeItem).toHaveCount(1);
+      await answered(visit);
+      expect(homeReadsOf(visit.posts).map(read => read.minimum)).toEqual([connected, held.minimum, newest]);
+      expect(visit.most, "home reads on the wire at once").toBe(1);
+    } finally { await hold.release(); }
+
+    // The page moves on while a read is held (the next change's): the next document loads within the page's usual timeout.
+    hold = await holdHomeRead(page);
+    try {
+      await heldAfter(page, visit, hold, 3, () => change("Pilot sites change owners"));
+      traffic.next();
+      await openTopic(page, fixture.topic);
+    } finally { await hold.release(); }
+    expect(visit.most, "home reads on the wire at once").toBe(1);
+
+    // A later visit reads once again, and signing out while its next read is held is not held up either.
+    ({ visit } = await visitHome(page, traffic));
+    hold = await holdHomeRead(page);
+    try {
+      await heldAfter(page, visit, hold, 1, () => change("Pilot sites report weekly"));
+      traffic.next();
+      await signOut(page);
+    } finally { await hold.release(); }
+    expect(visit.most, "home reads on the wire at once").toBe(1);
+    await signIn(page, handles[1], passwords[1]!);
+  });
+});
+
+test("without the live connection's first frame the home list still reads once, about three seconds after the visit starts and without a minimum, and the frame that comes later makes exactly one read after it", async ({ browser }) => {
+  test.setTimeout(180_000);
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await captureSources(page);
+    // The home the sign-in lands on (its live connection not held) has read its list before the visit below is followed.
+    const signedIn = attentionRead(page, null, () => true);
+    await signIn(page, handles[1], passwords[1]!);
+    await signedIn;
+    const traffic = followRequests(page);
+    // The visit's notification stream is held open without a frame, as a stream that stays silent, cannot open or keeps reconnecting.
+    const streams: Route[] = [];
+    await page.route("**/api/events", route => { streams.push(route); });
+    const releaseStreams = async () => {
+      await page.unroute("**/api/events");
+      for (const route of streams.splice(0)) await route.continue().catch(() => {});
+    };
+    try {
+      const visit = traffic.next();
+      const read = attentionRead(page, null, () => true);
+      // Awaited below; this only keeps a failure before then from surfacing as an unhandled rejection.
+      read.catch(() => undefined);
+      const started = performance.now();
+      await openHome(page);
+      // The list does not stay loading: once the wait for a first frame is over, one read, without a minimum, shows it.
+      await expect(attention(page)).toBeVisible();
+      await expect(attention(page), "the home list does not stay loading").not.toContainText("Loading attention items…", { timeout: 60_000 });
+      const { list } = await read;
+      await expect(attention(page).getByText(settingsLine(list.settings), { exact: true })).toBeVisible();
+      expect(streams.length, "the visit's notification stream is held").toBeGreaterThan(0);
+      expect(await applicationNotifications(page), "no frame reached the page").toEqual([]);
+      await answered(visit);
+      expect(homeReadsOf(visit.posts).map(entry => entry.minimum), "the visit's home reads").toEqual([null]);
+      const waited = visit.posts[0].at - started;
+      console.log(`[home-read] first home read ${Math.round(waited)} ms after the visit started, without a first frame`);
+      // The product waits 3 s from its first render; 2 s from the visit's start leaves room for timer and scheduling jitter.
+      expect(waited, "the read waited for a first frame before going without it").toBeGreaterThanOrEqual(2_000);
+      expect(visit.most, "home reads on the wire at once").toBe(1);
+
+      // The stream comes through: its first frame (a `resync`) makes exactly one more read, under the frame's cursor.
+      await releaseStreams();
+      await expect.poll(async () => (await applicationNotifications(page))[0]?.kind, { message: "the stream's first frame" }).toBe("resync");
+      const [frame] = await applicationNotifications(page);
+      await expect.poll(() => visit.posts.some(post => post.minimum === frame.cursor && post.status === "ready"), { message: "a ready home read under the frame's cursor" }).toBe(true);
+      await answered(visit);
+      expect(homeReadsOf(visit.posts).map(entry => entry.minimum), "the visit's home reads").toEqual([null, frame.cursor]);
+      expect(visit.most, "home reads on the wire at once").toBe(1);
+    } finally { await releaseStreams(); }
+  } finally { await context.close(); }
+});
+
+/** A home list read (`read_attention_reflected` of every topic) a document sent: its minimum, when it was sent (`performance.now()` of the test) and, once answered, the answer's status. */
+type HomePost = { request: Request; minimum: string | null; at: number; status?: string };
+/** One document of a page: its home list reads, the most of them on the wire at once, and its requests on the wire now. */
+type Visit = { posts: HomePost[]; most: number; live: () => string[] };
+type Traffic = { next: () => Visit };
+
+const isHomeRead = (request: Request) =>
+  request.method() === "POST" && request.url().includes("read_attention_reflected") && (request.postDataJSON()?.topic_id ?? null) === null;
+
+/** Follows `page`'s requests by document: `next()` starts following a new one, before the visit that loads it. */
+function followRequests(page: Page): Traffic {
+  type Followed = { visit: Visit; open: Set<Request>; reading: number };
+  let current: Followed | undefined;
+  const followed = new Map<Request, Followed>();
+  page.on("request", request => {
+    if (!current) return;
+    followed.set(request, current);
+    current.open.add(request);
+    if (!isHomeRead(request)) return;
+    current.visit.posts.push({ request, minimum: request.postDataJSON()?.minimum ?? null, at: performance.now() });
+    current.visit.most = Math.max(current.visit.most, ++current.reading);
+  });
+  // The answer is read as it arrives: read later, it can be gone with its document.
+  page.on("response", async response => {
+    const post = followed.get(response.request())?.visit.posts.find(entry => entry.request === response.request());
+    if (!post) return;
+    try { post.status = String(JSON.parse(await response.text())?.status); } catch { post.status = "unreadable"; }
+  });
+  const ended = (request: Request) => {
+    const owner = followed.get(request);
+    if (owner?.open.delete(request) && isHomeRead(request)) owner.reading--;
+  };
+  page.on("requestfinished", ended);
+  page.on("requestfailed", ended);
+  return {
+    next: () => {
+      const open = new Set<Request>();
+      const visit: Visit = {
+        posts: [], most: 0,
+        live: () => [...open].map(request => request.url().includes("/api/events") ? "events" : isHomeRead(request) ? "home read" : `${request.method()} ${new URL(request.url()).pathname}`).sort(),
+      };
+      current = { visit, open, reading: 0 };
+      return visit;
+    },
+  };
+}
+
+/** Waits until every home read `visit` sent has its answer. */
+async function answered(visit: Visit) {
+  await expect.poll(() => visit.posts.every(post => post.status !== undefined), { message: "every home read the page sent has its answer" }).toBe(true);
+}
+
+/** The home reads among answered `posts`: each a run of posts under one minimum, sent again while answered `pending`, that ends `ready`. */
+function homeReadsOf(posts: HomePost[]): { minimum: string | null; request: Request }[] {
+  const reads: { minimum: string | null; request: Request }[] = [];
+  let run: HomePost[] = [];
+  for (const post of posts) {
+    run.push(post);
+    if (post.status !== "ready") continue;
+    expect(run.map(entry => [entry.minimum, entry.status]), "a pending read is sent again under its minimum").toEqual(run.map((_, index) => [post.minimum, index === run.length - 1 ? "ready" : "pending"]));
+    reads.push({ minimum: post.minimum, request: post.request });
+    run = [];
+  }
+  expect(run.map(entry => entry.status), "every home read ends with a ready answer").toEqual([]);
+  return reads;
+}
+
+/** Loads S-01 as a new document; its list shows its one read, sent once the live connection's first frame (a `resync`) came, under its cursor. */
+async function visitHome(page: Page, traffic: Traffic): Promise<{ visit: Visit; connected: string }> {
+  const visit = traffic.next();
+  const read = attentionRead(page, null, () => true);
+  await openHome(page);
+  const { list } = await read;
+  await expect(attention(page).getByText(settingsLine(list.settings), { exact: true })).toBeVisible();
+  const [first] = await applicationNotifications(page);
+  expect(first?.kind, "the live connection's first frame").toBe("resync");
+  await answered(visit);
+  expect(homeReadsOf(visit.posts).map(entry => entry.minimum)).toEqual([first.cursor]);
+  expect(visit.most, "home reads on the wire at once").toBe(1);
+  return { visit, connected: first.cursor };
+}
+
+type Hold = { held: Promise<Request>; release: () => Promise<void> };
+
+/**
+ * Holds the page's next home read until `release`: the server answers it meanwhile, the page does not get the answer. Other attention reads
+ * pass. `release` lets the answer through (when the page still waits for it) and stops holding; calling it again does nothing.
+ */
+async function holdHomeRead(page: Page): Promise<Hold> {
+  const gate = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<Request>();
+  let claimed = false;
+  const pattern = "**/*read_attention_reflected*";
+  const handler = async (route: Route) => {
+    if (claimed || !isHomeRead(route.request())) return route.fallback();
+    claimed = true;
+    held.resolve(route.request());
+    // A page that left the document meanwhile, or closed, has dropped the request: nothing waits for the answer, and the server's answer
+    // itself may not arrive (the request context goes with a closed page). Every call on the route is guarded alike.
+    const response = await route.fetch().catch(() => undefined);
+    await gate.promise;
+    if (response) await route.fulfill({ response }).catch(() => {});
+    else await route.abort().catch(() => {});
+  };
+  await page.route(pattern, handler);
+  let releasing: Promise<void> | undefined;
+  return {
+    held: held.promise,
+    release: () => releasing ??= (async () => {
+      gate.resolve();
+      await page.unroute(pattern, handler);
+    })(),
+  };
+}
+
+/**
+ * Runs `change` (another member's record) and returns the home read it started, held by `hold`: the visit's next read after its `reads`
+ * answered ones, under the cursor of a frame the change brought, with nothing else of the page on the wire but its live connection.
+ */
+async function heldAfter(page: Page, visit: Visit, hold: Hold, reads: number, change: () => void): Promise<{ request: Request; minimum: string | null }> {
+  const frames = (await applicationNotifications(page)).length;
+  change();
+  const request = await hold.held;
+  await expect.poll(() => visit.posts.at(-1)?.request === request, { message: "the held read is the visit's latest home read" }).toBe(true);
+  expect(homeReadsOf(visit.posts.slice(0, -1)), "no home read between the visit's earlier ones and the held one").toHaveLength(reads);
+  const minimum = visit.posts.at(-1)!.minimum;
+  expect((await applicationNotifications(page)).slice(frames).map(frame => frame.cursor), "the held read is under a cursor the change brought").toContain(minimum);
+  await expect.poll(() => visit.live(), { message: "only the live connection and the held read are on the wire" }).toEqual(["events", "home read"]);
+  return { request, minimum };
+}
 
 /** Runs `body`, then always restores every fixture account to `Immediately` before closing. */
 async function withFixture(browser: Browser, body: (fixture: Fixture) => Promise<void>) {

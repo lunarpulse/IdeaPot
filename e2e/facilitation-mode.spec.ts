@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { aiGeneratedNotice, askButton, askForm, askRefusal, askSession, chooseFacilitationMode, commit, disclosure, facilitationMode as mode, form, formUnconfirmedEdited, formUnknown, goToArea, isOpen, openEvidence, openFacilitationMode, openPrivatePanel, openPrivateTools, openSession, permissionPanel, privatePanel, questionInput, ready, remaining, sessionStatus, shareItem, sharingPreview, signIn } from "./support";
+import { aiGeneratedNotice, askButton, askForm, askRefusal, askSession, chooseFacilitationMode, commit, disclosure, facilitationMode as mode, form, formUnconfirmedEdited, formUnknown, goToArea, isOpen, openEvidence, openFacilitationMode, openPrivatePanel, openPrivateTools, openSession, permissionPanel, privatePanel, questionInput, ready, remaining, responseText, sessionStatus, shareItem, sharingPreview, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -285,10 +285,11 @@ test("another member cannot read a private turn and a shared recipient sees no p
     await share.click();
     await expect(owner.getByRole("status").filter({ hasText: /^Shared\.$/ })).toBeVisible();
     await expect(preview).toHaveCount(0);
-    const receivedResponse = member.waitForResponse(response => response.ok() && response.url().includes("read_received_shares_reflected"));
+    // The body is taken as it arrives: a received-shares read of the page the reload leaves has lost its body to the reload and is not taken.
+    const receivedRead = responseText(member, response => response.ok() && response.url().includes("read_received_shares_reflected"));
     await member.reload();
     await ready(member);
-    const receivedWire = await (await receivedResponse).text();
+    const receivedWire = (await receivedRead).text;
     expect(receivedWire).toContain(question);
     expect(receivedWire).not.toContain('"facilitation_mode"');
     const received = member.getByRole("region", { name: "Shared with you", exact: true });

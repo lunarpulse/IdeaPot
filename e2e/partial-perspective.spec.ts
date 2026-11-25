@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { commit, contextHeader, form, openEvidence, openPrivatePanel, openSession, partialPerspectiveNotice, partialPerspectiveSymbol, ready, recordAnchor, recordTail, relationAnchor, routes, signIn, workbenchRoot } from "./support";
+import { commit, contextHeader, form, openEvidence, openPrivatePanel, openSession, partialPerspectiveNotice, partialPerspectiveSymbol, ready, readyResponse, recordAnchor, recordTail, relationAnchor, routes, signIn, workbenchRoot } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const memberPassword = process.env.TRACER_OBSERVER_PASSWORD;
@@ -161,12 +161,10 @@ test("S-03 identifies omitted perspectives, preserves their detail links, and ex
       await owner.getByRole("button", { name: "Official view", exact: true }).click();
       await expect(owner.getByRole("button", { name: "Official view", exact: true })).toHaveAttribute("aria-pressed", "true");
       await expect(owner.locator(`#${anchor}`)).not.toBeVisible();
-      const detailRead = owner.waitForResponse(async response =>
-        response.ok() && response.url().includes("read_topic_workbench")
-        && (await response.json()).status === "ready");
+      const detailRead = readyResponse(owner, response => response.ok() && response.url().includes("read_topic_workbench"), () => true);
       await restoredPartial.getByRole("link", { name, exact: true }).click();
       // Native fragment scrolling can precede the refreshed navigation's scroll effect.
-      const { cursor } = await (await detailRead).json();
+      const { cursor } = (await detailRead).body;
       await expect(workbenchRoot(owner)).toHaveAttribute("data-reflected-cursor", cursor);
       await owner.evaluate(() => {
         const { promise, resolve } = Promise.withResolvers<void>();

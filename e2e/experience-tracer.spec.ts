@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { expectContrast, expectExperienceFloor, expectFocusRing, expectMinTarget, expectPrimaryAction, feedbackMessage, openHome, openLogin, openTopic, openTopicForm, openTopicFromHome, primaryActionOf, reportDefaultViewBudget, routes, signIn } from "./support";
+import { expectContrast, expectExperienceFloor, expectFocusRing, expectMinTarget, expectPrimaryAction, feedbackMessage, openHome, openLogin, openTopic, openTopicForm, openTopicFromHome, primaryActionOf, readyResponse, reportDefaultViewBudget, responseText, routes, signIn } from "./support";
 
 const accounts = [
   { handle: "tracer_owner", password: process.env.TRACER_OWNER_PASSWORD },
@@ -163,17 +163,18 @@ test("switching the language changes only the language", async ({ browser }) => 
     const title = `Experience observer topic ${Date.now()}`;
     const own = await openTopicFromHome(page, title, "Visible to the observer");
 
-    // What the observer's screens read, with cursors and versions as the server sent them (nothing moves between the reads).
+    // What the observer's screens read, with cursors and versions as the server sent them (nothing moves between the reads); each body is
+    // taken as it arrives, before anything else can navigate.
     const listBody = async () => {
       // Leave the home first, so no read of the page we came from can be taken for this one.
       await page.goto(routes.login());
-      const read = page.waitForResponse(response => response.url().includes("list_topics_reflected") && response.ok()).then(response => response.text());
+      const read = responseText(page, response => response.url().includes("list_topics_reflected") && response.ok()).then(read => read.text);
       await openHome(page);
       await expect(page.getByRole("link", { name: title, exact: true })).toBeVisible();
       return read;
     };
     const ownTopicBody = async () => {
-      const read = page.waitForResponse(response => response.url().includes("load_topic_ai_reflected") && response.ok()).then(response => response.text());
+      const read = responseText(page, response => response.url().includes("load_topic_ai_reflected") && response.ok()).then(read => read.text);
       await openTopic(page, own);
       return read;
     };
@@ -186,7 +187,10 @@ test("switching the language changes only the language", async ({ browser }) => 
 
     await openHome(page);
     await expect(page.getByRole("link", { name: title, exact: true })).toBeVisible();
-    const koreanList = page.waitForResponse(response => response.url().includes("list_topics_reflected") && response.ok()).then(response => response.text());
+    // The Korean page's own list read, its body taken as it arrives: a list read of the English page still on its way when the switch reloads
+    // the page (the list reads again once the live connection's first frame comes) is not it, and its body is gone with that page.
+    const koreanList = readyResponse(page, async response => response.url().includes("list_topics_reflected") && response.ok()
+      && /(?:^|;\s*)ip_locale=ko(?:;|$)/.test(await response.request().headerValue("cookie") ?? ""), () => true).then(read => read.text);
     await page.getByRole("button", { name: "한국어로 보기", exact: true }).click();
     await expect(page.locator("html")).toHaveAttribute("lang", "ko");
     expect(withoutCursorBytes(await koreanList)).toBe(withoutCursorBytes(listEnglish));

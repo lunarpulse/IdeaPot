@@ -267,6 +267,30 @@ attachment and the shape, which fails the run.
   what they showed and say so (or name nothing), whether the failure is
   classified or not. Nothing is remounted: a remount would lose
   every draft and every request with an unknown outcome at each network drop.
+- A screen's live read puts at most one request of the same read on the wire at
+  a time (single flight): a change, a `Read again`, a mark confirmation or a
+  reset that arrives during the read folds into one trailing read after it,
+  with the newest minimum, and it must not leave an answered-late or superseded
+  request behind — the browser allows six connections per host and the event
+  stream takes one, so a page with several unanswered reads cannot send its next
+  navigation or form request. Such a read also never waits indefinitely for the
+  live connection's first frame: it waits for it (one read at that cursor, not
+  a read without a minimum followed by one with it) and falls back to one read
+  without a minimum after a bounded time. An answer that was sent before a
+  reset is not applied. `attention::use_home_attention` (`HomeReads`,
+  `FIRST_FRAME_WAIT_MS`) is the reference. The other `use_resource` hooks that
+  restart on every live change (the home topic list, `expert_records`, the topic
+  frame's panel and attention reads) are exceptions until the candidate in
+  `deferred-work.md` ("epic-pilot-readiness 13 e2e timeout flakes") is taken.
+  A read that has no way to give up (`HomeReads` never abandons one) delays the
+  later reads of the page for as long as it is unanswered; a client timeout
+  would be the fix.
+- e2e: never read a response body outside the `waitForResponse` predicate
+  (`readyResponse`/`responseText` in `e2e/support.ts` read it once there; a
+  navigation discards the bodies of the old document and Playwright caches
+  none). A test that expects a `New for you` announcement first waits for the
+  frame's first applied read (`attentionText` or the spec's `topicAttention`),
+  because the first applied list announces nothing.
 - Record ids never reach the DOM (AD-8). A claim, objection, invariant,
   material, relation or any other record of a topic is named on the page by
   `form::record_anchor(kind, id)` — the kind and the last 12 hex digits of its

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
-import { askButton, askSession, breadthDepthChecks, checkForm, checkHeading, checkOpener as opener, events, kinds, missingMemberPerspectives, noLeaks, noUnderstanding, openEvidence, openPrivatePanel, openPrivateTools, openSession, privatePanel, probe, questionInput, ready, readyOverview, recordAnchor, registerMaterial, remaining, replay, routes, run, sessionStatus, signIn } from "./support";
+import { askButton, askSession, breadthDepthChecks, checkForm, checkHeading, checkOpener as opener, events, kinds, missingMemberPerspectives, noLeaks, noUnderstanding, openEvidence, openPrivatePanel, openPrivateTools, openSession, privatePanel, probe, questionInput, ready, readyOverview, recordAnchor, registerMaterial, remaining, replay, responseText, routes, run, sessionStatus, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -169,9 +169,10 @@ test("a private breadth and depth check shows requested and missing areas and mi
     await expect(observer.getByRole("heading", { name: fenceTitle, exact: true })).toBeVisible();
     const secrets = [pilot, rollout, "Operating cost", "No accessible record covers", "Synthetic depth note", "Breadth and depth check 1", "Check breadth and depth"];
     await noLeaks(observer, secrets);
-    const observerLoad = observer.waitForResponse(candidate => candidate.url().includes("load_topic_ai_reflected") && candidate.ok());
+    // The body is taken as it arrives: a read of the page the reload leaves has lost its body to the reload and is not taken.
+    const observerLoad = responseText(observer, candidate => candidate.url().includes("load_topic_ai_reflected") && candidate.ok());
     await observer.reload(); await ready(observer);
-    const observerBody = await (await observerLoad).text();
+    const observerBody = (await observerLoad).text;
     expect(observerBody).toContain(fixture.topic);
     for (const secret of [...secrets, "breadth_depth_checks"]) expect(observerBody).not.toContain(secret);
     await noLeaks(observer, secrets);

@@ -2210,15 +2210,45 @@ export async function askLayout(page: Page, panel: Locator = privatePanel(page))
   });
 }
 
-export async function incomingRead<T>(page: Page, topic: string, accept: (items: T[]) => boolean): Promise<{ items: T[]; text: string }> {
-  const response: Response = await page.waitForResponse(async candidate => {
-    if (!candidate.url().includes("read_incoming_expert_requests_reflected") || !candidate.ok()) return false;
-    if (candidate.request().postDataJSON()?.topic_id !== topic) return false;
-    const body = await candidate.json().catch(() => null);
+/**
+ * Waits for the next response that `matches` takes whose body `accept` takes, and returns it with that body's text. The body is read once,
+ * inside the predicate, as the response arrives: read again later it can be gone (a navigation drops the bodies of the document it leaves), so
+ * the text returned is the one the predicate accepted. A response whose body cannot be read (one of a document already left) is not taken.
+ */
+export async function responseText(
+  page: Page, matches: (candidate: Response) => boolean | Promise<boolean>, accept: (text: string) => boolean = () => true, timeout?: number,
+): Promise<{ response: Response; text: string }> {
+  const texts = new Map<Response, string>();
+  const response = await page.waitForResponse(async candidate => {
+    if (!(await matches(candidate))) return false;
+    const text = await candidate.text().catch(() => null);
+    if (text === null || !accept(text)) return false;
+    texts.set(candidate, text);
+    return true;
+  }, { timeout });
+  return { response, text: texts.get(response)! };
+}
+
+/**
+ * Waits for the next response that `matches` takes whose body is a settled reflected read (`status: "ready"`) whose value `accept` takes, and
+ * returns it with its body, read once as it arrived (`responseText`).
+ */
+export async function readyResponse<T>(
+  page: Page, matches: (candidate: Response) => boolean | Promise<boolean>, accept: (value: T) => boolean, timeout?: number,
+): Promise<{ response: Response; text: string; body: { status: "ready"; value: T; cursor: string } }> {
+  const settled = (text: string) => {
+    let body;
+    try { body = JSON.parse(text); } catch { return false; }
     return body?.status === "ready" && accept(body.value);
-  });
-  const text = await response.text();
-  return { items: JSON.parse(text).value as T[], text };
+  };
+  const { response, text } = await responseText(page, matches, settled, timeout);
+  return { response, text, body: JSON.parse(text) };
+}
+
+export async function incomingRead<T>(page: Page, topic: string, accept: (items: T[]) => boolean): Promise<{ items: T[]; text: string }> {
+  const { text, body } = await readyResponse<T[]>(page, candidate => candidate.url().includes("read_incoming_expert_requests_reflected") && candidate.ok()
+    && candidate.request().postDataJSON()?.topic_id === topic, accept);
+  return { items: body.value, text };
 }
 
 /** Load a reflected read through its reload button and return the snapshot the surface applied: every ready read is remembered by cursor, and the surface's `data-reflected-cursor` picks which one was applied. */
@@ -2625,16 +2655,11 @@ export async function attentionText(page: Page): Promise<string> {
   return (await list.allInnerTexts()).join("\n");
 }
 
-/** Waits for a settled attention read of `scope` (null = S-01) whose list satisfies `accept`. */
+/** Waits for a settled attention read of `scope` (null = S-01) whose list satisfies `accept`; its body is the one taken as it arrived (`readyResponse`). */
 export async function attentionRead<L>(page: Page, scope: string | null, accept: (list: L) => boolean, timeout = 60_000): Promise<{ list: L; text: string; request: Request }> {
-  const response: Response = await page.waitForResponse(async candidate => {
-    if (!candidate.url().includes("read_attention_reflected") || !candidate.ok()) return false;
-    if ((candidate.request().postDataJSON()?.topic_id ?? null) !== scope) return false;
-    const body = await candidate.json().catch(() => null);
-    return body?.status === "ready" && accept(body.value);
-  }, { timeout });
-  const text = await response.text();
-  return { list: JSON.parse(text).value as L, text, request: response.request() };
+  const { response, text, body } = await readyResponse<L>(page, candidate => candidate.url().includes("read_attention_reflected") && candidate.ok()
+    && (candidate.request().postDataJSON()?.topic_id ?? null) === scope, accept, timeout);
+  return { list: body.value, text, request: response.request() };
 }
 
 /**
@@ -3134,16 +3159,11 @@ export async function stateJudgment<P>(page: Page, number: number, input: StateJ
   return impactSubmit<P, ExecutionResult>(page, judgment, "State judgment", executionCommit("state_execution_judgment"));
 }
 
-/** Waits for a settled executions read of `topic` whose value satisfies `accept`; start it before the action that causes the read. */
+/** Waits for a settled executions read of `topic` whose value satisfies `accept` (its body taken as it arrived); start it before the action that causes the read. */
 export async function executionsRead<E>(page: Page, topic: string, accept: (value: E) => boolean, timeout = 60_000): Promise<{ value: E; text: string; request: Request }> {
-  const response: Response = await page.waitForResponse(async candidate => {
-    if (!candidate.url().includes("read_executions_reflected") || !candidate.ok()) return false;
-    if (candidate.request().postDataJSON()?.topic_id !== topic) return false;
-    const body = await candidate.json().catch(() => null);
-    return body?.status === "ready" && accept(body.value);
-  }, { timeout });
-  const text = await response.text();
-  return { value: JSON.parse(text).value as E, text, request: response.request() };
+  const { response, text, body } = await readyResponse<E>(page, candidate => candidate.url().includes("read_executions_reflected") && candidate.ok()
+    && candidate.request().postDataJSON()?.topic_id === topic, accept, timeout);
+  return { value: body.value, text, request: response.request() };
 }
 
 /** States a decision position through S-08 and waits for the refreshed decision read. */
@@ -3590,15 +3610,10 @@ async function openAppliedRead<T>(
   }
 }
 
-/** Waits for the next settled `endpoint` read whose value satisfies `accept`; start it before the action that causes the read. */
+/** Waits for the next settled `endpoint` read whose value satisfies `accept` (its body taken as it arrived); start it before the action that causes the read. */
 async function settledRead<T>(page: Page, endpoint: string, accept: (value: T) => boolean, timeout: number): Promise<AppliedRead<T>> {
-  const response: Response = await page.waitForResponse(async candidate => {
-    if (!candidate.url().includes(endpoint) || !candidate.ok()) return false;
-    const body = await candidate.json().catch(() => null);
-    return body?.status === "ready" && accept(body.value);
-  }, { timeout });
-  const dto = await response.json();
-  return { value: dto.value as T, text: JSON.stringify(dto), cursor: dto.cursor };
+  const { body } = await readyResponse<T>(page, candidate => candidate.url().includes(endpoint) && candidate.ok(), accept, timeout);
+  return { value: body.value, text: JSON.stringify(body), cursor: body.cursor };
 }
 
 // Reconsideration (5.8).
@@ -5228,13 +5243,8 @@ export async function handoffRead<T>(page: Page, accept: (value: T) => boolean, 
  * minimum and reflected cursor to reach the rendered snapshot. A command-settlement refresh under an earlier minimum cannot satisfy this.
  */
 export async function handoffNotificationRead<T>(page: Page, minimum: Promise<string>, accept: (value: T) => boolean): Promise<AppliedRead<T>> {
-  const response = await page.waitForResponse(async candidate => {
-    if (!candidate.ok() || candidate.request().method() !== "POST" || !candidate.url().includes("read_handoff_candidates_reflected")) return false;
-    if (candidate.request().postDataJSON()?.minimum !== await minimum) return false;
-    const dto = await candidate.json().catch(() => null);
-    return dto?.status === "ready" && accept(dto.value);
-  });
-  const dto = await response.json();
+  const { body: dto } = await readyResponse<T>(page, async candidate => candidate.ok() && candidate.request().method() === "POST" && candidate.url().includes("read_handoff_candidates_reflected")
+    && candidate.request().postDataJSON()?.minimum === await minimum, accept);
   const applied = handoffPanel(page).locator("[data-reflected-cursor]");
   await expect(applied).toHaveAttribute("data-notification-minimum", await minimum);
   await expect(applied).toHaveAttribute("data-reflected-cursor", dto.cursor);

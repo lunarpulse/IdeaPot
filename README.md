@@ -1318,7 +1318,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 85 spec files and 265 tests per backend stack (265 tests in 85 spec files), including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 85 spec files and 267 tests per backend stack (267 tests in 85 spec files), including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `experience-tracer.spec.ts` (the experience contract end to end on sign-in, the home and a refused topic: catalog English with the display language fixed to English, 44px targets, visible focus and measured contrast on every action and input, the on-demand topic form, an identical coded refusal for an inaccessible, a missing and a malformed topic, and a language switch that changes only `html lang`; it prints a `[budget]` line per screen and does not fail on the default view budget),
 `experience-gate.spec.ts` (six whole-surface tests: all fourteen screens at desktop and phone widths, default and expanded content, private assistance and sharing preview, primary actions, keyboard-measured contract budgets, same-named-action reporting and planted floor/primary-action failures),
@@ -1345,7 +1345,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `expert-response.spec.ts` (answer preview and edit with browser-side validation, requester-only live delivery with attribution and an unchanged question limit and understanding, other-member isolation behind a public-material fence, normalized S-03 and composer reuse limited to the two parties with a read-only Use and a visible context-change reason, request withdrawal, decline with a note, answer withdrawal with a fresh Use read, and responder removal hiding the answer; requires `IDEAPOT_QUESTION_LIMIT` ≥ 6),
 `breadth-depth.spec.ts` (a private check with requested and AI-designated areas, the requester's High/Normal choices, the computed missing related-member perspective with its S-02 link, no leaks to other members, SSE or the Q&A list, no alignment records, live changed-members display and a fresh check, and the last question pausing the session; requires `IDEAPOT_QUESTION_LIMIT` ≥ 3),
 `individualized-questions.spec.ts` (two members' different reviewed and edited private key-question sets added from their own checks without spending a question, no set, count, text or `ai_session` notification for the other member behind a public-material fence and the same `not found` for a foreign adoption, alignment held by a blank private answer or an unmarked point but not by a marked disagreement, an earlier Aligned check kept with a re-check prompt, supersession by a new topic version with a free re-adoption, and a withdrawn source removing every question text including earlier checks; requires `IDEAPOT_QUESTION_LIMIT` ≥ 3),
-`attention-list.spec.ts` (the related expert's live S-02 and S-01 request item with a batched setting and no announcement, unrelated-member and S-01 isolation behind a public-material fence, the contributor's announced objection item, an unresolved objection and a changed conditional premise listed and announced to every member regardless of settings, read marks that persist without removing an item or changing another member's, unchanged S-07/S-08 sections, items that end when answered, reviewed or access is lost, and S-12 personal settings that persist without changing the listed items and do not exist for a nonmember topic; restores all three fixture accounts to `Immediately`; requires `IDEAPOT_QUESTION_LIMIT` ≥ 2),
+`attention-list.spec.ts` (the related expert's live S-02 and S-01 request item with a batched setting and no announcement, unrelated-member and S-01 isolation behind a public-material fence, the contributor's announced objection item, an unresolved objection and a changed conditional premise listed and announced to every member regardless of settings, read marks that persist without removing an item or changing another member's, unchanged S-07/S-08 sections, items that end when answered, reviewed or access is lost, S-12 personal settings that persist without changing the listed items and do not exist for a nonmember topic, and the home list's one read on the wire: a visit reads once under the live connection's first frame, another member's changes during a held read make exactly one read after it under the newest cursor, and moving to another page or signing out is not held up meanwhile; a visit whose live connection brings no frame still reads once, without a minimum, about three seconds after it starts, and the frame that comes later makes exactly one read after it; restores all three fixture accounts to `Immediately`; requires `IDEAPOT_QUESTION_LIMIT` ≥ 2),
 `epic-facilitation-depth.spec.ts` (the epic's three-member integration: an explicit clarification question, an own re-ask and a shared answer offered to the related expert but not the bystander, a previewed expert request answered with attribution and answer reuse limited to the two parties, each member's own attention items with the unresolved dissent shown to all, a breadth and depth check whose adopted private questions hold only their owner's alignment until a marked disagreement aligns it, a cited-evidence revision and withdrawal making the answer, check and private questions stale and then revoked, an exhausted session that still adopts questions and receives an expert answer while a limit-blocked request stays unresolved until a limit raise, resume and explicit send debit the originating session, and the expert's removal hiding the request, answer and attention items live and in `Last-Event-ID` replay; nothing records anyone's understanding, stance or agreement; requires `IDEAPOT_QUESTION_LIMIT` ≥ 4),
 `invariant-impact.spec.ts` (invariant change history, alignment and consensus re-review, AI staleness and regeneration, explicit CLI artifact links and impact facts, and unrelated-topic/artifact isolation),
 `s07-reasons.spec.ts` (server-backed S-07 reason text after material revision, accepted public-evidence claim correction and invariant revision),
@@ -1437,6 +1437,41 @@ screen rework changes `e2e/support.ts` and nothing else. The static check
 Playwright in both Compose profiles; `npm --prefix e2e run check:helpers:self-test`
 proves each rule fires, including multiline and concatenated spelling controls.
 To check only some specs, pass them: `node e2e/check-helpers.mjs e2e/<name>.spec.ts ...`.
+
+Rules for specs that wait for an app read (`e2e/support.ts` is the only place that
+implements them):
+
+- **Read a response body only inside the `waitForResponse` predicate.** Use
+  `readyResponse` (a reflected read with `status: "ready"`) or `responseText`;
+  both read the body once in the predicate and return that text for the response
+  `waitForResponse` accepted. Playwright does not cache a body: every
+  `response.text()`/`json()` asks the browser again, and a navigation (`goto`,
+  `reload`, sign-in or sign-out, a language switch, a form POST) discards the
+  bodies of the old document, so a late read fails with `No resource with given
+  identifier found … navigated away from`. Register the wait before the action
+  that causes the response, as before.
+- **The home list's live read** (`use_home_attention`) puts at most one
+  `read_attention_reflected` (scope `null`) request of a page on the wire. The
+  first read of a visit waits for the live connection's first frame and uses its
+  cursor as the minimum, or, if no frame comes within three seconds
+  (`FIRST_FRAME_WAIT_MS`), reads once without a minimum; changes, mark
+  confirmations, `Read again` and resets that arrive during a read fold into one
+  trailing read after it, and an answer that arrives after a reset is not
+  applied. A test that counts home reads must therefore count by minimum or by
+  `status: "ready"` answers (a `pending` answer is sent again with the same
+  minimum). `attention-list.spec.ts` guards this: one read per visit, changes
+  during a held read, and the fallback without a frame.
+- **A test that expects a `New for you` announcement** first waits until the
+  frame has applied its first read (`attentionText`, `topicAttention`): the first
+  applied list announces nothing, so an item created before it is never
+  announced.
+
+To diagnose a timeout in a full run, pass `--trace retain-on-failure` to
+Playwright (outputs outside the repository): the trace keeps the network
+of the failures only. Count the requests of the failing page that are still
+open (the live event stream plus unanswered reads; Chromium's limit is six
+HTTP/1.1 connections per host) and compare them with the app's
+`request served … duration_s` log lines.
 
 A **fresh, dedicated test database is still recommended** for a clean baseline
 and to exercise the genuinely unset-policy case. `docker compose run --rm`
