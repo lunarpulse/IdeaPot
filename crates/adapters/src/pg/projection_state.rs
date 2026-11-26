@@ -8,7 +8,7 @@ use ideapot_application::ports::{
     PortError, ProjectionSnapshot, ProjectionStorePort, ProjectionVersion, ProjectionWrite,
 };
 use ideapot_kernel::LedgerPosition;
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{postgres::PgRow, PgPool, Postgres, Row, Transaction};
 
 #[derive(Clone)]
 pub struct PgProjectionStateStore {
@@ -59,14 +59,34 @@ pub(super) async fn read_projection_version(
     tx: &mut Transaction<'_, Postgres>,
     name: &str,
 ) -> Result<ProjectionVersion, PortError> {
-    let row = sqlx::query(
-        "SELECT generation::text AS generation, checkpoint FROM projection_state_versions \
-         WHERE projection_name = $1",
-    )
-    .bind(name)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(storage_error)?;
+    let row = sqlx::query(PROJECTION_VERSION_QUERY)
+        .bind(name)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(storage_error)?;
+    projection_version_from_row(&row)
+}
+
+/// Read the published version of `name` without writing; `None` when the
+/// row does not exist yet.
+pub(super) async fn find_projection_version(
+    tx: &mut Transaction<'_, Postgres>,
+    name: &str,
+) -> Result<Option<ProjectionVersion>, PortError> {
+    sqlx::query(PROJECTION_VERSION_QUERY)
+        .bind(name)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(storage_error)?
+        .as_ref()
+        .map(projection_version_from_row)
+        .transpose()
+}
+
+const PROJECTION_VERSION_QUERY: &str = "SELECT generation::text AS generation, checkpoint \
+     FROM projection_state_versions WHERE projection_name = $1";
+
+fn projection_version_from_row(row: &PgRow) -> Result<ProjectionVersion, PortError> {
     let generation: String = row.try_get("generation").map_err(storage_error)?;
     let checkpoint: i64 = row.try_get("checkpoint").map_err(storage_error)?;
     Ok(ProjectionVersion {

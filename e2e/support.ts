@@ -2710,6 +2710,107 @@ export async function attentionRead<L>(page: Page, scope: string | null, accept:
   return { list: body.value, text, request: response.request() };
 }
 
+const isAttentionRead = (request: Request, scope: string | null) =>
+  request.method() === "POST" && request.url().includes("read_attention_reflected") && (request.postDataJSON()?.topic_id ?? null) === scope;
+
+/** A scoped attention POST: its minimum, when it was sent, and the status read from its answer. */
+type AttentionPost = { request: Request; minimum: string | null; at: number; status?: string };
+/** One document's scoped reads, peak concurrency, and all its still-open requests. */
+export type AttentionVisit = { posts: AttentionPost[]; most: number; live: () => string[] };
+export type AttentionTraffic = { next: () => AttentionVisit };
+
+/** Follows `page`'s requests by document: `next()` starts following a new one, before the visit that loads it. */
+export function followAttentionRequests(page: Page, scope: string | null): AttentionTraffic {
+  type Followed = { visit: AttentionVisit; open: Set<Request>; reading: number };
+  let current: Followed | undefined;
+  const followed = new Map<Request, Followed>();
+  const isRead = (request: Request) => isAttentionRead(request, scope);
+  page.on("request", request => {
+    if (!current) return;
+    followed.set(request, current);
+    current.open.add(request);
+    if (!isRead(request)) return;
+    current.visit.posts.push({ request, minimum: request.postDataJSON()?.minimum ?? null, at: performance.now() });
+    current.visit.most = Math.max(current.visit.most, ++current.reading);
+  });
+  // Read the answer as it arrives: read later, it can be gone with its document.
+  page.on("response", async response => {
+    const post = followed.get(response.request())?.visit.posts.find(entry => entry.request === response.request());
+    if (!post) return;
+    try { post.status = String(JSON.parse(await response.text())?.status); } catch { post.status = "unreadable"; }
+  });
+  const ended = (request: Request) => {
+    const owner = followed.get(request);
+    if (owner?.open.delete(request) && isRead(request)) owner.reading--;
+  };
+  page.on("requestfinished", ended);
+  page.on("requestfailed", ended);
+  return {
+    next: (): AttentionVisit => {
+      const open = new Set<Request>();
+      const visit: AttentionVisit = {
+        posts: [], most: 0,
+        live: () => [...open].map(request => request.url().includes("/api/events") ? "events"
+          : isRead(request) ? scope === null ? "home read" : "topic read" : `${request.method()} ${new URL(request.url()).pathname}`).sort(),
+      };
+      current = { visit, open, reading: 0 };
+      return visit;
+    },
+  };
+}
+
+/** Waits until every scoped attention POST the visit sent has its answer. */
+export async function answeredAttentionRequests(visit: AttentionVisit) {
+  await expect.poll(() => visit.posts.every(post => post.status !== undefined), { message: "every scoped attention read the page sent has its answer" }).toBe(true);
+}
+
+/** The reads among answered `posts`: each run repeats under one minimum while `pending` and ends `ready`. */
+export function attentionReadsOf(posts: AttentionPost[]): { minimum: string | null; request: Request }[] {
+  const reads: { minimum: string | null; request: Request }[] = [];
+  let run: AttentionPost[] = [];
+  for (const post of posts) {
+    run.push(post);
+    if (post.status !== "ready") continue;
+    expect(run.map(entry => [entry.minimum, entry.status]), "a pending read is sent again under its minimum").toEqual(run.map((_, index) => [post.minimum, index === run.length - 1 ? "ready" : "pending"]));
+    reads.push({ minimum: post.minimum, request: post.request });
+    run = [];
+  }
+  expect(run.map(entry => entry.status), "every attention read ends with a ready answer").toEqual([]);
+  return reads;
+}
+
+export type HeldAttentionRead = { held: Promise<Request>; release: () => Promise<void> };
+
+/**
+ * Holds the next attention read of `scope` until `release`: the server answers it meanwhile, but the page does not get the answer.
+ * Other reads pass. `release` lets the answer through if the page is still waiting for it, and calling it again does nothing.
+ */
+export async function holdAttentionRead(page: Page, scope: string | null): Promise<HeldAttentionRead> {
+  const gate = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<Request>();
+  let claimed = false;
+  const pattern = "**/*read_attention_reflected*";
+  const handler = async (route: Route) => {
+    if (claimed || !isAttentionRead(route.request(), scope)) return route.fallback();
+    claimed = true;
+    held.resolve(route.request());
+    // A page that left the document or closed has dropped the request. Its route can disappear at any stage.
+    const response = await route.fetch().catch(() => undefined);
+    await gate.promise;
+    if (response) await route.fulfill({ response }).catch(() => {});
+    else await route.abort().catch(() => {});
+  };
+  await page.route(pattern, handler);
+  let releasing: Promise<void> | undefined;
+  return {
+    held: held.promise,
+    release: () => releasing ??= (async () => {
+      gate.resolve();
+      await page.unroute(pattern, handler);
+    })(),
+  };
+}
+
 /**
  * Presses `Mark as read` on the item `key` of `scope`'s list: the button is described by the item's reason, the browser posts exactly that key,
  * and the outcome line of the part that holds the item (the list, the next step's included, or the impact area's part) says `Marked as read.` and

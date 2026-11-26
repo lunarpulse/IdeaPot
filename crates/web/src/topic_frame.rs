@@ -161,6 +161,9 @@ pub(crate) struct FrameLatch {
     /// How many refusals have latched the frame: the refusal in force is the
     /// latest of them.
     refusals: u64,
+    /// A superseded wire attempt reported a refusal. Keep the report until
+    /// the frame consumes it, even if the trailing request answers first.
+    reported: Option<Refusal>,
     /// The latest `Topic` change (its cursor) that the refusal in force is
     /// older than: a read's refused run started before it, so access may
     /// have come back since and every started read runs once again for it
@@ -608,7 +611,9 @@ pub(crate) fn use_recovery_runs<T: 'static>(
 
 /// [`use_panel_read`] for a read that may start only once `active` is set
 /// (its screen opened) and then follows the same triggers. Before that no
-/// request is made and no run counts in the latch.
+/// request is made and no run counts in the latch. Its requests follow a
+/// [`crate::live_updates::ReadFlight`]: one on the wire at a time, and the
+/// runs that restart it meanwhile make one request after it.
 pub(crate) fn use_panel_read_while<W, F, Fut>(
     read: FrameRead,
     kinds: &'static [ideapot_wire::ChangeKind],
@@ -624,50 +629,212 @@ where
 {
     let ReadTriggers {
         revision,
-        reload,
+        reload: reload_signal,
         active,
     } = triggers;
     let mut live = use_context::<crate::live_updates::LiveState>();
+    let mut recovering_attempt = use_signal(|| None::<(u64, crate::live_updates::Minimum)>);
     let minimum = crate::live_updates::use_minimum(Some(topic_id.clone()), kinds);
+    let runnable_minimum = use_memo(move || {
+        let newest = minimum();
+        recovering_attempt
+            .read()
+            .as_ref()
+            .filter(|(_, active)| active.reset == newest.reset)
+            .map_or(newest, |(_, active)| active.clone())
+    });
     let recovery = use_recovery(&topic_id);
     let recovered = use_hook(|| Rc::new(std::cell::Cell::new(0_u64)));
+    // One request of the read on the wire at a time: a run that restarts
+    // the read while one is under way sends after its answer.
+    let flight = crate::live_updates::use_read_flight();
+    let mut state = use_signal(ReadState::default);
+    let mut current_resource =
+        use_hook(|| CopyValue::new(None::<Resource<ReadResult<PanelSnapshot<W>>>>));
+    let mut target = use_hook(|| CopyValue::new((topic_id.clone(), 0_u64)));
+    if target.peek().0 != topic_id {
+        let generation = target.peek().1 + 1;
+        target.set((topic_id.clone(), generation));
+        recovering_attempt.set(None);
+        state.set(ReadState::default());
+        if let Some(mut previous) = *current_resource.peek() {
+            previous.clear();
+        }
+    }
+    let availability = use_hook(|| CopyValue::new((false, 0_u64)));
     let resource = use_resource(use_reactive!(|topic_id| {
         let started = active.is_none_or(|active| active());
-        let _revision = revision();
-        let reload = reload();
-        let minimum = minimum().cursor;
+        let mut availability = availability;
+        if availability.peek().0 != started {
+            let generation = availability.peek().1 + 1;
+            availability.set((started, generation));
+            if !started && recovering_attempt.peek().is_some() {
+                recovering_attempt.set(None);
+            }
+        }
+        let activation = availability.peek().1;
+        let target_generation = target.peek().1;
+        let requested_revision = revision();
+        let reload = reload_signal();
+        let own = runnable_minimum();
+        let own = if recovering_attempt.peek().is_some() {
+            minimum.peek().clone()
+        } else {
+            own
+        };
+        let reset = own.reset;
+        let recovery_generation = *recovery.runs.peek();
         // A recovery run reflects the change after which access may have
         // come back.
-        let minimum = recovery.minimum(minimum, &recovered);
+        let asked = recovery.minimum(own.cursor.clone(), &recovered);
         let run = started.then(|| {
             recovery.run_started();
             latch.write().start(read)
         });
+        // The attention list waits briefly after a change it has not read, so
+        // the rest of a burst goes with the same request.
+        let pause = if read == FrameRead::Attention && asked.is_some() {
+            crate::attention::TOPIC_ATTENTION_PAUSE_MS
+        } else {
+            0
+        };
+        let flight = flight.clone();
         async move {
             // Not started: no request, and no answer until the screen opens
             // (the next run replaces this one).
             let Some(run) = run else {
                 return std::future::pending().await;
             };
-            let result =
-                crate::live_updates::read_reflected(|| fetch(topic_id.clone(), minimum.clone()))
-                    .await
-                    .map(|(data, cursor)| {
-                        if minimum.is_some() {
-                            live.applied.set(Some(cursor.clone()));
+            let same_scope = move || {
+                *live.epoch.peek() == reset
+                    && target.peek().1 == target_generation
+                    && availability.peek().1 == activation
+                    && active.is_none_or(|active| *active.peek())
+            };
+            let same_run = move || {
+                same_scope()
+                    && *revision.peek() == requested_revision
+                    && *reload_signal.peek() == reload
+                    && *recovery.runs.peek() == recovery_generation
+            };
+            let recovering = {
+                let latch = latch.peek();
+                latch.in_force().is_some() && run > latch.runs[read as usize].need
+            };
+            let finish_attempt = move || {
+                let mut recovering_attempt = recovering_attempt;
+                let is_current = recovering_attempt
+                    .peek()
+                    .as_ref()
+                    .is_some_and(|(id, _)| *id == run);
+                if is_current {
+                    recovering_attempt.set(None);
+                }
+            };
+            let result = flight
+                .read(pause, move || {
+                    let request = fetch(topic_id.clone(), asked.clone());
+                    let asked = asked.clone();
+                    // Live changes queue behind a recovery attempt that can
+                    // satisfy the latch. Reset and explicit triggers can
+                    // still replace it, and a Pending reply releases it.
+                    if recovering && same_run() {
+                        recovering_attempt.set(Some((run, own.clone())));
+                    }
+                    let own_cursor = own.cursor.clone();
+                    let superseded = move || {
+                        !same_run()
+                            || runnable_minimum.peek().cursor != own_cursor
+                            || latch.peek().runs[read as usize].started != run
+                    };
+                    async move {
+                        let answer = request.await;
+                        let superseded = superseded();
+                        if superseded
+                            || matches!(&answer, Ok(ideapot_wire::ReflectedReadWire::Pending))
+                        {
+                            finish_attempt();
                         }
-                        Rc::new(PanelSnapshot {
-                            data: Rc::new(data),
-                            cursor,
-                            minimum,
-                            reload,
-                        })
-                    });
+                        match answer {
+                            Err(error) => {
+                                if let Some(refusal) = panel_read_refused(&error)
+                                    .filter(|_| same_scope() && superseded)
+                                {
+                                    let mut state = state;
+                                    state.write().purge(refusal);
+                                    if let Some(mut resource) = *current_resource.peek() {
+                                        resource.set(Some(Err(error.clone())));
+                                    }
+                                    let mut latch = latch;
+                                    latch.write().reported = Some(refusal);
+                                }
+                                Err(error)
+                            }
+                            Ok(ideapot_wire::ReflectedReadWire::Pending) => {
+                                Ok(ideapot_wire::ReflectedReadWire::Pending)
+                            }
+                            Ok(ideapot_wire::ReflectedReadWire::Ready { value, cursor }) => {
+                                let snapshot = Rc::new(PanelSnapshot {
+                                    data: Rc::new(value),
+                                    cursor: cursor.clone(),
+                                    minimum: asked,
+                                    reload,
+                                });
+                                // A live change can replace the waiting resource during every
+                                // roundtrip. A healthy same-scope response may still update the
+                                // display, but never completes the newer run or lifts a refusal.
+                                if same_run()
+                                    && superseded
+                                    && latch.peek().in_force().is_none()
+                                    && state.peek().refusal.is_none()
+                                {
+                                    if let Some(mut resource) = *current_resource.peek() {
+                                        let previous = resource.peek();
+                                        let replace = match &*previous {
+                                            Some(Err(error)) => panel_read_refused(error).is_none(),
+                                            _ => true,
+                                        };
+                                        let had_previous = previous.is_some();
+                                        drop(previous);
+                                        if replace {
+                                            if had_previous {
+                                                resource.clear();
+                                            }
+                                            let mut state = state;
+                                            state.write().last = Some(snapshot.clone());
+                                            if snapshot.minimum.is_some() {
+                                                let mut applied = live.applied;
+                                                applied.set(Some(cursor.clone()));
+                                            }
+                                        }
+                                    }
+                                }
+                                Ok(ideapot_wire::ReflectedReadWire::Ready {
+                                    value: snapshot,
+                                    cursor,
+                                })
+                            }
+                        }
+                    }
+                })
+                .await;
+            finish_attempt();
+            if !same_run() {
+                return std::future::pending().await;
+            }
+            let result = result.map(|(snapshot, cursor)| {
+                if snapshot.minimum.is_some() {
+                    live.applied.set(Some(cursor));
+                }
+                snapshot
+            });
             latch.write().done(read, run, result.is_ok());
             result
         }
     }));
-    let mut state = use_signal(ReadState::default);
+    if current_resource.peek().is_none() {
+        current_resource.set(Some(resource));
+    }
     use_effect(move || {
         let response = resource.read();
         let Some(result) = &*response else {
@@ -1397,6 +1564,7 @@ pub(crate) fn use_frame_refusal(
         open,
         attention,
     } = panels;
+    let reported = use_memo(move || latch.read().reported);
     let fresh = earlier
         .or(understanding.latest_refusal())
         .or(agreement.latest_refusal())
@@ -1409,7 +1577,8 @@ pub(crate) fn use_frame_refusal(
         .or(client_relay.latest_refusal())
         .or(client_relay_summary.latest_refusal())
         .or(sharing_policy.latest_refusal());
-    let in_force = fresh
+    let in_force = reported()
+        .or(fresh)
         .or(held)
         .or(understanding.refusal())
         .or(agreement.refusal())
@@ -1424,6 +1593,13 @@ pub(crate) fn use_frame_refusal(
         .or(sharing_policy.refusal());
     let mut latch = latch;
     use_effect(use_reactive!(|fresh| {
+        // A new report can carry the same refusal already displayed by a
+        // panel. Follow the report independently so it is still consumed.
+        let fresh = if reported().is_some() {
+            latch.write().reported.take().or(fresh)
+        } else {
+            fresh
+        };
         if let Some(refusal) = fresh {
             if latch.peek().in_force().is_none() {
                 latch.write().refuse(refusal);
@@ -2365,11 +2541,18 @@ mod tests {
             reload: probe.reload,
             active: Some(probe.impact_active),
         };
+        let held_impact = try_use_context::<HeldImpact>();
         let impact = use_impact_read_from(
             topic.clone(),
             impact_triggers,
             probe.latch,
-            move |_topic: String, _minimum: Option<String>| async move {
+            move |_topic: String, minimum: Option<String>| async move {
+                if let Some(HeldImpact(name)) = held_impact {
+                    return crate::live_updates::held_reads::read(name, minimum, |_| {
+                        crate::form::tests::impact_read()
+                    })
+                    .await;
+                }
                 if *refusing.peek() == 4 {
                     Err(coded())
                 } else {
@@ -2989,6 +3172,17 @@ mod tests {
 
     /// The refusal harness with the impact screen opened or not.
     fn refusal_dom(impact_active: bool) -> (VirtualDom, Refuse) {
+        let (dom, probe, _) = refusal_harness(impact_active, None);
+        (dom, probe)
+    }
+
+    #[derive(Clone, Copy)]
+    struct HeldImpact(&'static str);
+
+    fn refusal_harness(
+        impact_active: bool,
+        held: Option<HeldImpact>,
+    ) -> (VirtualDom, Refuse, crate::live_updates::LiveState) {
         let mut dom = VirtualDom::new(RefusalHarness);
         let probe = dom.in_scope(ScopeId::ROOT, || Refuse {
             reload: Signal::new(0),
@@ -3000,10 +3194,13 @@ mod tests {
             artifacts_active: Signal::new(false),
         });
         dom.provide_root_context(probe);
+        if let Some(held) = held {
+            dom.provide_root_context(held);
+        }
         let live = dom.in_scope(ScopeId::ROOT, live_state);
         dom.provide_root_context(live);
         dom.rebuild_in_place();
-        (dom, probe)
+        (dom, probe, live)
     }
 
     fn refuse_with(dom: &mut VirtualDom, probe: Refuse, refusing: u8) {
@@ -3012,6 +3209,173 @@ mod tests {
             refusing_signal.set(refusing);
             reload += 1;
         });
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_superseded_panel_refusal_purges_the_frame_before_a_transient_failure() {
+        use crate::live_updates::held_reads;
+        let name = "superseded impact refusal";
+        let (mut dom, probe, live) = refusal_harness(true, Some(HeldImpact(name)));
+        let notify = |dom: &mut VirtualDom, cursor: &str| {
+            held_reads::notify(
+                dom,
+                live,
+                ideapot_wire::ChangeKind::Claim,
+                concepts_topic(),
+                cursor,
+            );
+        };
+        held_reads::drive(&mut dom).await;
+        held_reads::answer(name);
+        let original = settled(&mut dom).await;
+        assert!(original.contains("refusal=None understanding=true"));
+        assert!(original.contains("question=What matters?") && original.contains("impact=true"));
+        notify(&mut dom, "c1");
+        held_reads::drive(&mut dom).await;
+        notify(&mut dom, "c2");
+        held_reads::drive(&mut dom).await;
+        assert_eq!(held_reads::sent(name), [None, Some("c1".into())]);
+        held_reads::fail(name, crate::machine_text::NOT_FOUND);
+        let refused = settled(&mut dom).await;
+        assert!(refused.contains("refusal=Some(TopicUnavailable) understanding=false"));
+        assert!(refused.contains("question= session=false") && refused.contains("impact=false"));
+        assert_eq!(
+            held_reads::sent(name),
+            [None, Some("c1".into()), Some("c2".into())]
+        );
+        held_reads::fail(name, "unavailable");
+        let unavailable = settled(&mut dom).await;
+        assert!(unavailable.contains("refusal=Some(TopicUnavailable) understanding=false"));
+        assert!(
+            unavailable.contains("question= session=false") && unavailable.contains("impact=false")
+        );
+        assert!(dom.in_runtime(|| probe.latch.peek().in_force().is_some()));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn repeated_identical_panel_refusals_are_consumed_before_access_returns() {
+        use crate::live_updates::held_reads;
+        let name = "repeated impact refusal reports";
+        let (mut dom, probe, live) = refusal_harness(true, Some(HeldImpact(name)));
+        held_reads::drive(&mut dom).await;
+        held_reads::answer(name);
+        assert!(settled(&mut dom).await.contains("refusal=None"));
+        held_reads::notify(
+            &mut dom,
+            live,
+            ideapot_wire::ChangeKind::Claim,
+            concepts_topic(),
+            "c1",
+        );
+        held_reads::drive(&mut dom).await;
+
+        for sent in 2..=3 {
+            // An explicit reload supersedes even a held recovery attempt.
+            assert_eq!(held_reads::sent(name).len(), sent);
+            refuse_with(&mut dom, probe, 0);
+            held_reads::drive(&mut dom).await;
+            held_reads::fail(name, crate::machine_text::NOT_FOUND);
+            let refused = settled(&mut dom).await;
+            assert!(
+                refused.contains("refusal=Some(TopicUnavailable)"),
+                "{refused}"
+            );
+            assert!(dom.in_runtime(|| probe.latch.peek().reported.is_none()));
+            assert_eq!(held_reads::on_the_wire(name), 1);
+        }
+        held_reads::answer(name);
+        let restored = settled(&mut dom).await;
+        assert!(
+            restored.contains("refusal=None understanding=true")
+                && restored.contains("impact=true"),
+            "{restored}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_panel_refusal_from_before_the_reset_does_not_purge_the_frame() {
+        use crate::live_updates::held_reads;
+        let name = "impact refusal from previous epoch";
+        let (mut dom, probe, live) = refusal_harness(true, Some(HeldImpact(name)));
+        held_reads::drive(&mut dom).await;
+        held_reads::answer(name);
+        assert!(settled(&mut dom).await.contains("impact=true"));
+        held_reads::notify(
+            &mut dom,
+            live,
+            ideapot_wire::ChangeKind::Claim,
+            concepts_topic(),
+            "old",
+        );
+        held_reads::drive(&mut dom).await;
+        held_reads::reset(&mut dom, live);
+        held_reads::drive(&mut dom).await;
+        held_reads::fail(name, crate::machine_text::NOT_FOUND);
+        let healthy = settled(&mut dom).await;
+        assert!(healthy.contains("refusal=None") && healthy.contains("question=What matters?"));
+        assert_eq!(held_reads::on_the_wire(name), 1);
+        held_reads::answer(name);
+        assert!(settled(&mut dom).await.contains("impact=true"));
+        assert!(dom.in_runtime(|| probe.latch.peek().in_force().is_none()));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn post_refusal_panel_recovery_finishes_while_notifications_continue() {
+        use crate::live_updates::held_reads;
+        let name = "impact recovery under live changes";
+        let (mut dom, probe, live) = refusal_harness(true, Some(HeldImpact(name)));
+        held_reads::drive(&mut dom).await;
+        // The impact read is still on the wire when understanding refuses.
+        refuse_with(&mut dom, probe, 1);
+        assert!(settled(&mut dom)
+            .await
+            .contains("refusal=Some(TopicUnavailable)"));
+        held_reads::answer(name);
+        assert!(settled(&mut dom)
+            .await
+            .contains("refusal=Some(TopicUnavailable)"));
+        // The read already queued by the refusal can fail without recovery.
+        assert_eq!(held_reads::on_the_wire(name), 1);
+        held_reads::fail(name, "unavailable");
+        held_reads::drive(&mut dom).await;
+        dom.in_runtime(|| {
+            let mut refusing = probe.refusing;
+            refusing.set(0);
+        });
+        // Access returns. Subsequent topic notifications must not continually
+        // cancel the eligible recovery attempt.
+        let notify = |dom: &mut VirtualDom, cursor: &str| {
+            held_reads::notify(
+                dom,
+                live,
+                ideapot_wire::ChangeKind::Topic,
+                concepts_topic(),
+                cursor,
+            );
+        };
+        for cursor in ["rejoin", "c2", "c3"] {
+            notify(&mut dom, cursor);
+            let refused = settled(&mut dom).await;
+            assert!(
+                refused.contains("refusal=Some(TopicUnavailable)"),
+                "{refused}"
+            );
+            assert_eq!(held_reads::on_the_wire(name), 1);
+        }
+        assert_eq!(held_reads::sent(name), [None, None, Some("rejoin".into())]);
+        held_reads::answer(name);
+        let recovered = settled(&mut dom).await;
+        assert!(
+            recovered.contains("refusal=None") && recovered.contains("impact=true"),
+            "{recovered}"
+        );
+        assert_eq!(
+            held_reads::sent(name),
+            [None, None, Some("rejoin".into()), Some("c3".into())]
+        );
+        held_reads::answer(name);
+        held_reads::drive(&mut dom).await;
+        assert!(dom.in_runtime(|| probe.latch.peek().in_force().is_none()));
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -5650,5 +6014,279 @@ mod tests {
             first.contains("failed=true settings=None freshness=NotCurrent"),
             "{first}"
         );
+    }
+
+    // ── The panel reads: one request on the wire ─────────────────────────
+
+    #[derive(Clone, Copy)]
+    struct FlightProbe {
+        topic: Signal<Uuid>,
+        active: Signal<bool>,
+        revision: Signal<u64>,
+        reload: Signal<u64>,
+        latch: Signal<FrameLatch>,
+        attention: Signal<Option<PanelRead<crate::attention::AttentionSnapshot>>>,
+        impact: Signal<Option<PanelRead<ImpactSnapshot>>>,
+    }
+
+    /// The frame's attention and impact reads, their requests held back.
+    #[component]
+    fn PanelFlightHarness() -> Element {
+        let probe = use_context::<FlightProbe>();
+        let triggers = ReadTriggers {
+            revision: probe.revision,
+            reload: probe.reload,
+            active: Some(probe.active),
+        };
+        let topic = (probe.topic)().to_string();
+        let attention = crate::attention::use_attention_read_from(
+            topic.clone(),
+            triggers,
+            probe.latch,
+            |_topic: String, minimum| {
+                crate::live_updates::held_reads::read("attention", minimum, |_| {
+                    crate::attention::fixtures::list(
+                        None,
+                        crate::attention::fixtures::immediate(),
+                        Vec::new(),
+                    )
+                })
+            },
+        );
+        let impact =
+            use_impact_read_from(topic, triggers, probe.latch, |_topic: String, minimum| {
+                crate::live_updates::held_reads::read("impact", minimum, |_| {
+                    crate::form::tests::impact_read()
+                })
+            });
+        use_hook(|| {
+            let (mut handed_attention, mut handed_impact) = (probe.attention, probe.impact);
+            handed_attention.set(Some(attention));
+            handed_impact.set(Some(impact));
+        });
+        rsx! {}
+    }
+
+    fn panel_flight_harness() -> (VirtualDom, FlightProbe, crate::live_updates::LiveState) {
+        let mut dom = VirtualDom::new(PanelFlightHarness);
+        let probe = dom.in_scope(ScopeId::ROOT, || FlightProbe {
+            topic: Signal::new(concepts_topic()),
+            active: Signal::new(true),
+            revision: Signal::new(0),
+            reload: Signal::new(0),
+            latch: Signal::new(FrameLatch::default()),
+            attention: Signal::new(None),
+            impact: Signal::new(None),
+        });
+        dom.provide_root_context(probe);
+        let live = dom.in_scope(ScopeId::ROOT, live_state);
+        dom.provide_root_context(live);
+        dom.rebuild_in_place();
+        (dom, probe, live)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_panel_shows_completed_reads_while_changes_keep_arriving() {
+        use crate::live_updates::held_reads;
+        let (mut dom, probe, live) = panel_flight_harness();
+        let names = ["attention", "impact"];
+        let shown = |dom: &VirtualDom, expected: &str, asked: Option<&str>| {
+            dom.in_runtime(|| {
+                let attention = probe.attention.peek().unwrap().snapshot().unwrap();
+                let impact = probe.impact.peek().unwrap().snapshot().unwrap();
+                assert_eq!(attention.cursor, expected);
+                assert_eq!(impact.cursor, expected);
+                assert_eq!(attention.minimum.as_deref(), asked);
+                assert_eq!(impact.minimum.as_deref(), asked);
+            });
+        };
+        held_reads::drive(&mut dom).await;
+        for (change, reflected, asked) in [("c1", "r0", None), ("c2", "r1", Some("c1"))] {
+            held_reads::notify(
+                &mut dom,
+                live,
+                ideapot_wire::ChangeKind::Topic,
+                concepts_topic(),
+                change,
+            );
+            held_reads::drive(&mut dom).await;
+            for name in names {
+                assert_eq!(held_reads::on_the_wire(name), 1);
+                held_reads::answer(name);
+            }
+            held_reads::drive(&mut dom).await;
+            shown(&dom, reflected, asked);
+            dom.in_runtime(|| {
+                let latch = probe.latch.peek();
+                for read in [FrameRead::Attention, FrameRead::Impact] {
+                    assert_eq!(latch.runs[read as usize].ok, 0);
+                }
+            });
+        }
+        for name in names {
+            assert_eq!(
+                held_reads::sent(name),
+                [None, Some("c1".into()), Some("c2".into())]
+            );
+            assert_eq!(held_reads::on_the_wire(name), 1);
+            held_reads::answer(name);
+        }
+        held_reads::drive(&mut dom).await;
+        shown(&dom, "r2", Some("c2"));
+        dom.in_runtime(|| {
+            let latch = probe.latch.peek();
+            for read in [FrameRead::Attention, FrameRead::Impact] {
+                assert_eq!(
+                    latch.runs[read as usize].ok,
+                    latch.runs[read as usize].started
+                );
+            }
+        });
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_panel_does_not_show_answers_from_a_previous_activation_or_topic() {
+        use crate::live_updates::held_reads;
+        let (mut dom, probe, live) = panel_flight_harness();
+        let names = ["attention", "impact"];
+        let shown = |dom: &VirtualDom| {
+            dom.in_runtime(|| {
+                (
+                    probe
+                        .attention
+                        .peek()
+                        .unwrap()
+                        .snapshot()
+                        .map(|read| read.cursor.clone()),
+                    probe
+                        .impact
+                        .peek()
+                        .unwrap()
+                        .snapshot()
+                        .map(|read| read.cursor.clone()),
+                )
+            })
+        };
+        held_reads::drive(&mut dom).await;
+        let mut active = probe.active;
+        dom.in_runtime(|| active.set(false));
+        held_reads::drive(&mut dom).await;
+        dom.in_runtime(|| active.set(true));
+        held_reads::notify(
+            &mut dom,
+            live,
+            ideapot_wire::ChangeKind::Topic,
+            concepts_topic(),
+            "c1",
+        );
+        held_reads::drive(&mut dom).await;
+        for name in names {
+            assert_eq!(held_reads::sent(name).len(), 1);
+            held_reads::answer(name);
+        }
+        held_reads::drive(&mut dom).await;
+        assert_eq!(shown(&dom), (None, None));
+        for name in names {
+            assert_eq!(held_reads::sent(name), [None, Some("c1".into())]);
+        }
+
+        let next = Uuid::from_u128(100);
+        let mut topic = probe.topic;
+        dom.in_runtime(|| topic.set(next));
+        held_reads::notify(&mut dom, live, ideapot_wire::ChangeKind::Topic, next, "c2");
+        held_reads::drive(&mut dom).await;
+        for name in names {
+            held_reads::answer(name);
+        }
+        held_reads::drive(&mut dom).await;
+        assert_eq!(shown(&dom), (None, None));
+        for name in names {
+            assert_eq!(
+                held_reads::sent(name),
+                [None, Some("c1".into()), Some("c2".into())]
+            );
+            held_reads::answer(name);
+        }
+        held_reads::drive(&mut dom).await;
+        assert_eq!(shown(&dom), (Some("r2".into()), Some("r2".into())));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_panel_read_keeps_one_request_on_the_wire_and_reads_once_after_it() {
+        use crate::live_updates::held_reads;
+        let (mut dom, probe, live) = panel_flight_harness();
+        let c = |cursor: &str| Some(cursor.to_owned());
+        let shown = |dom: &VirtualDom| {
+            dom.in_runtime(|| {
+                let attention = (*probe.attention.peek()).expect("the attention read");
+                let impact = (*probe.impact.peek()).expect("the impact read");
+                (
+                    attention.snapshot().map(|read| read.cursor.clone()),
+                    impact.snapshot().map(|read| read.cursor.clone()),
+                )
+            })
+        };
+        let runs = |dom: &VirtualDom, read: FrameRead| {
+            dom.in_runtime(|| {
+                let runs = probe.latch.peek().runs[read as usize];
+                (runs.started, runs.ok)
+            })
+        };
+        held_reads::drive(&mut dom).await;
+        for name in ["attention", "impact"] {
+            assert_eq!(held_reads::sent(name), [None], "{name}");
+        }
+        // While each request is on the wire, live changes both reads follow,
+        // a reset, a confirmed command and Read again restart the reads and
+        // send nothing.
+        for cursor in ["c1", "c2", "c3"] {
+            held_reads::notify(
+                &mut dom,
+                live,
+                ideapot_wire::ChangeKind::Topic,
+                concepts_topic(),
+                cursor,
+            );
+            held_reads::drive(&mut dom).await;
+        }
+        held_reads::reset(&mut dom, live);
+        dom.in_runtime(|| {
+            let (mut revision, mut reload) = (probe.revision, probe.reload);
+            revision += 1;
+            reload += 1;
+        });
+        held_reads::drive(&mut dom).await;
+        for name in ["attention", "impact"] {
+            assert_eq!(held_reads::on_the_wire(name), 1, "{name}");
+            assert_eq!(held_reads::sent(name).len(), 1, "{name}");
+        }
+        // The answers of the superseded runs are not applied, and those runs
+        // count no success in the latch; exactly one more request of each
+        // read follows, with the newest minimum.
+        for name in ["attention", "impact"] {
+            held_reads::answer(name);
+        }
+        held_reads::drive(&mut dom).await;
+        for name in ["attention", "impact"] {
+            assert_eq!(held_reads::sent(name), [None, c("c3")], "{name}");
+        }
+        assert_eq!(shown(&dom), (None, None));
+        let (attention_started, attention_ok) = runs(&dom, FrameRead::Attention);
+        let (impact_started, impact_ok) = runs(&dom, FrameRead::Impact);
+        assert!(attention_started > 2 && impact_started > 2);
+        assert_eq!((attention_ok, impact_ok), (0, 0));
+        for name in ["attention", "impact"] {
+            held_reads::answer(name);
+        }
+        held_reads::drive(&mut dom).await;
+        for name in ["attention", "impact"] {
+            assert_eq!(held_reads::sent(name).len(), 2, "{name}");
+        }
+        assert_eq!(shown(&dom), (c("r1"), c("r1")));
+        // The latest run is the one that succeeded.
+        for read in [FrameRead::Attention, FrameRead::Impact] {
+            let (started, ok) = runs(&dom, read);
+            assert_eq!(ok, started, "{read:?}");
+        }
     }
 }

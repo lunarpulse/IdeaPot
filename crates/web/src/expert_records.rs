@@ -14,6 +14,7 @@
 //! its identifier.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::rc::Rc;
 
 use dioxus::prelude::*;
@@ -751,6 +752,173 @@ fn SentResponseLines(anchor: String, expert: String, response: ExpertResponseWir
     }
 }
 
+// ── The live lists ────────────────────────────────────────────────────────
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ExpertListScope {
+    target: u64,
+    reset: u64,
+    access: u64,
+}
+
+struct ExpertListSnapshot<T> {
+    scope: ExpertListScope,
+    rows: Option<Rc<T>>,
+    failed: bool,
+}
+
+struct ExpertListView<T> {
+    rows: Option<Rc<T>>,
+    failed: bool,
+    retry: Callback<()>,
+}
+
+/// Keeps one wire attempt at a time and queues the latest minimum. An
+/// intervening live notification doesn't invalidate an authorized answer:
+/// otherwise a withdrawal could stay visible throughout a busy connection.
+/// A different target, access generation, or explicit refresh still
+/// supersedes the old answer.
+fn use_expert_list_read<T, F, Fut>(
+    topic_id: String,
+    key: String,
+    revision: Signal<u64>,
+    access: Signal<u64>,
+    mut cache: Signal<Option<Rc<T>>>,
+    fetch: F,
+) -> ExpertListView<T>
+where
+    T: 'static,
+    F: Fn(String, Option<String>) -> Fut + Copy + 'static,
+    Fut: Future<Output = Result<ideapot_wire::ReflectedReadWire<T>, ServerFnError>> + 'static,
+{
+    let live = use_context::<crate::live_updates::LiveState>();
+    let identity = try_use_context::<Option<ideapot_wire::SignedInWire>>().flatten();
+    let mut target = use_signal(|| (topic_id.clone(), key.clone(), identity.clone(), 0_u64));
+    let target_changed = {
+        let target = target.peek();
+        target.0 != topic_id || target.1 != key || target.2 != identity
+    };
+    if target_changed {
+        let generation = target.peek().3 + 1;
+        target.set((topic_id.clone(), key.clone(), identity, generation));
+    }
+    let mut retry = use_signal(|| 0_u64);
+    let snapshot = use_signal(|| None::<ExpertListSnapshot<T>>);
+    let minimum = crate::live_updates::use_minimum(
+        Some(topic_id),
+        &[ChangeKind::ExpertRequest, ChangeKind::Topic],
+    );
+    let flight = crate::live_updates::use_read_flight();
+    use_resource(use_reactive!(|key| {
+        let minimum = minimum();
+        let scope = ExpertListScope {
+            target: target.read().3,
+            reset: minimum.reset,
+            access: access(),
+        };
+        let requested_revision = revision();
+        let requested_retry = retry();
+        let flight = flight.clone();
+        let reflects_notification = minimum.cursor.is_some();
+        // Explicit refreshes supersede ordinary results, not a same-scope
+        // denial of access: a trailing transient error cannot undo a refusal.
+        let publish = move |answer: Result<(T, &str), &ServerFnError>| {
+            let refused = answer
+                .as_ref()
+                .err()
+                .is_some_and(|error| emptied_by_refusal(error));
+            if target.peek().3 != scope.target
+                || *live.epoch.peek() != scope.reset
+                || *access.peek() != scope.access
+                || (!refused
+                    && (*revision.peek() != requested_revision || *retry.peek() != requested_retry))
+            {
+                return;
+            }
+            let mut snapshot = snapshot;
+            let mut shown = snapshot.write();
+            let mut next = shown
+                .take()
+                .filter(|previous| previous.scope == scope)
+                .unwrap_or(ExpertListSnapshot {
+                    scope,
+                    rows: None,
+                    failed: false,
+                });
+            match answer {
+                Ok((rows, cursor)) => {
+                    next.rows = Some(Rc::new(rows));
+                    next.failed = false;
+                    if reflects_notification {
+                        let mut applied = live.applied;
+                        applied.set(Some(cursor.to_owned()));
+                    }
+                }
+                Err(_) if refused => {
+                    next.rows = None;
+                    next.failed = false;
+                }
+                Err(_) => next.failed = true,
+            }
+            *shown = Some(next);
+        };
+        async move {
+            let asked = minimum.cursor;
+            let result = flight
+                .read(0, move || {
+                    let request = fetch(key.clone(), asked.clone());
+                    async move {
+                        match request.await {
+                            Ok(ideapot_wire::ReflectedReadWire::Ready { value, cursor }) => {
+                                publish(Ok((value, &cursor)));
+                                Ok(ideapot_wire::ReflectedReadWire::Ready { value: (), cursor })
+                            }
+                            Ok(ideapot_wire::ReflectedReadWire::Pending) => {
+                                Ok(ideapot_wire::ReflectedReadWire::Pending)
+                            }
+                            Err(error) => {
+                                if emptied_by_refusal(&error) {
+                                    publish(Err(&error));
+                                }
+                                Err(error)
+                            }
+                        }
+                    }
+                })
+                .await;
+            if let Err(error) = &result {
+                if !emptied_by_refusal(error) {
+                    publish(Err(error));
+                }
+            }
+        }
+    }));
+
+    let scope = ExpertListScope {
+        target: target.read().3,
+        reset: (live.epoch)(),
+        access: access(),
+    };
+    let snapshot = snapshot.read();
+    let (rows, failed) = snapshot
+        .as_ref()
+        .filter(|view| view.scope == scope)
+        .map_or((None, false), |view| (view.rows.clone(), view.failed));
+    let same_cache = match (&*cache.peek(), &rows) {
+        (None, None) => true,
+        (Some(cached), Some(rows)) => Rc::ptr_eq(cached, rows),
+        _ => false,
+    };
+    if !same_cache {
+        cache.set(rows.clone());
+    }
+    ExpertListView {
+        rows,
+        failed,
+        retry: use_callback(move |()| retry += 1),
+    }
+}
+
 // ── The owner's list ──────────────────────────────────────────────────────
 
 /// The owner's own requests in this session, with each one's delivery state
@@ -760,49 +928,18 @@ fn SentResponseLines(anchor: String, expert: String, response: ExpertResponseWir
 pub(crate) fn SentExpertRequests(session: ideapot_wire::AiSessionWire) -> Element {
     let frame = use_context::<TopicFrameState>();
     let expert = frame.expert;
-    let mut live = use_context::<crate::live_updates::LiveState>();
-    let minimum = crate::live_updates::use_minimum(
-        Some(session.topic_id.clone()),
-        &[ChangeKind::ExpertRequest, ChangeKind::Topic],
+    let view = use_expert_list_read(
+        session.topic_id.clone(),
+        session.session_id.clone(),
+        expert.revision,
+        expert.generation,
+        expert.sent,
+        crate::expert_request::read_sent_expert_requests_reflected,
     );
-    let session_id = session.session_id.clone();
-    let revision = (expert.revision)();
-    let resource = use_resource(use_reactive!(|session_id, revision| {
-        let _ = revision;
-        let minimum = minimum().cursor;
-        async move {
-            let result = crate::live_updates::read_reflected(|| {
-                crate::expert_request::read_sent_expert_requests_reflected(
-                    session_id.clone(),
-                    minimum.clone(),
-                )
-            })
-            .await;
-            if let Ok((_, cursor)) = &result {
-                if minimum.is_some() {
-                    live.applied.set(Some(cursor.clone()));
-                }
-            }
-            result.map(|(requests, _)| requests)
-        }
-    }));
-    let mut requests = use_signal(Vec::<ExpertRequestWire>::new);
-    // Only a new read replaces the list, so a change is never overwritten by
-    // the read it superseded.
-    let mut applied = use_signal(|| None::<Vec<ExpertRequestWire>>);
-    if let Some(Ok(current)) = &*resource.read() {
-        if applied.peek().as_ref() != Some(current) {
-            applied.set(Some(current.clone()));
-            requests.set(current.clone());
-            let mut sent = expert.sent;
-            sent.set(Some(Rc::new(current.clone())));
-        }
-    }
-    let current = requests();
-    if current.is_empty() {
+    let Some(current) = view.rows.filter(|rows| !rows.is_empty()) else {
         return rsx! {};
-    }
-    rsx! { SentRequestsSection { session_id: session.session_id.clone(), requests: current } }
+    };
+    rsx! { SentRequestsSection { session_id: session.session_id.clone(), requests: current.as_ref().clone() } }
 }
 
 /// The owner's section as drawn, from the list as read.
@@ -1001,65 +1138,24 @@ fn SentExpertRequestItem(session_id: String, request: ExpertRequestWire) -> Elem
 pub(crate) fn IncomingExpertRequests(topic_id: String) -> Element {
     let frame = use_context::<TopicFrameState>();
     let expert = frame.expert;
-    let mut live = use_context::<crate::live_updates::LiveState>();
-    let minimum = crate::live_updates::use_minimum(
-        Some(topic_id.clone()),
-        &[ChangeKind::ExpertRequest, ChangeKind::Topic],
+    let view = use_expert_list_read(
+        topic_id.clone(),
+        topic_id.clone(),
+        expert.revision,
+        expert.generation,
+        expert.incoming,
+        crate::expert_request::read_incoming_expert_requests_reflected,
     );
-    let lookup = topic_id.clone();
-    let revision = (expert.revision)();
-    let mut resource = use_resource(use_reactive!(|lookup, revision| {
-        let _ = revision;
-        let minimum = minimum().cursor;
-        async move {
-            let result = crate::live_updates::read_reflected(|| {
-                crate::expert_request::read_incoming_expert_requests_reflected(
-                    lookup.clone(),
-                    minimum.clone(),
-                )
-            })
-            .await;
-            if let Ok((_, cursor)) = &result {
-                if minimum.is_some() {
-                    live.applied.set(Some(cursor.clone()));
-                }
-            }
-            result
-        }
-    }));
-    let mut snapshot = use_signal(Vec::<IncomingExpertRequestWire>::new);
-    // Only a new read replaces the list, so a change is never overwritten by
-    // the read it superseded.
-    let mut applied = use_signal(|| None::<Vec<IncomingExpertRequestWire>>);
-    let response = resource.read();
-    let refused = matches!(&*response, Some(Err(error)) if emptied_by_refusal(error));
-    let mut read = expert.incoming;
-    match &*response {
-        Some(Ok((requests, _))) => {
-            if applied.peek().as_ref() != Some(requests) {
-                applied.set(Some(requests.clone()));
-                snapshot.set(requests.clone());
-                read.set(Some(Rc::new(requests.clone())));
-            }
-        }
-        _ if refused && !snapshot.peek().is_empty() => {
-            applied.set(None);
-            snapshot.set(Vec::new());
-            read.set(None);
-        }
-        _ => {}
-    }
-    let failed = matches!(&*response, Some(Err(error)) if !emptied_by_refusal(error));
-    let current = snapshot();
-    if !current.iter().any(listed) && !failed {
+    let current = view.rows.as_deref().map(Vec::as_slice).unwrap_or_default();
+    if !current.iter().any(listed) && !view.failed {
         return rsx! {};
     }
     rsx! {
         IncomingExpertRequestSection {
             topic_id,
-            requests: current,
-            failed,
-            onretry: move |_| resource.restart(),
+            requests: current.to_vec(),
+            failed: view.failed,
+            onretry: view.retry,
         }
     }
 }
@@ -2792,5 +2888,306 @@ mod tests {
         let mut map = BTreeMap::new();
         map.insert(id(3), retry);
         map
+    }
+
+    // ── The live lists: one read on the wire ──────────────────────────────
+
+    #[cfg(feature = "server")]
+    use crate::live_updates::held_reads;
+
+    #[cfg(feature = "server")]
+    #[derive(Clone, Copy)]
+    struct SentProbe {
+        name: &'static str,
+        session: Signal<u64>,
+        revision: Signal<u64>,
+        access: Signal<u64>,
+        rows: Signal<Option<Rc<Vec<ExpertRequestWire>>>>,
+        retry: Signal<Option<Callback<()>>>,
+    }
+
+    #[cfg(feature = "server")]
+    #[derive(Clone, Copy)]
+    struct IncomingProbe {
+        revision: Signal<u64>,
+        access: Signal<u64>,
+        rows: Signal<Option<Rc<Vec<IncomingExpertRequestWire>>>>,
+        retry: Signal<Option<Callback<()>>>,
+    }
+
+    /// The owner's list read as [`SentExpertRequests`] reads it (session
+    /// 900 of topic 901), its requests held back.
+    #[cfg(feature = "server")]
+    #[component]
+    fn SentListHarness() -> Element {
+        let probe = use_context::<SentProbe>();
+        let view = use_expert_list_read(
+            id(901).to_string(),
+            id(u128::from((probe.session)())).to_string(),
+            probe.revision,
+            probe.access,
+            probe.rows,
+            move |_session: String, minimum| {
+                held_reads::read(probe.name, minimum, |number| {
+                    let response = if number == 0 {
+                        response(
+                            ExpertResponseStateWire::Answered,
+                            Some("Protected field notes"),
+                            None,
+                            true,
+                        )
+                    } else {
+                        response(ExpertResponseStateWire::AnswerWithdrawn, None, None, false)
+                    };
+                    vec![answered(u128::try_from(number).unwrap(), response)]
+                })
+            },
+        );
+        use_hook(|| {
+            let mut handed = probe.retry;
+            handed.set(Some(view.retry));
+        });
+        rsx! {
+            if let Some(answer) = view.rows.as_ref().and_then(|rows| rows[0].response.clone()) {
+                SentResponseLines { anchor: "expert-answer", expert: "jimin", response: answer }
+            }
+        }
+    }
+
+    /// The recipient's list read as [`IncomingExpertRequests`] reads it
+    /// (topic 901), its requests held back.
+    #[cfg(feature = "server")]
+    #[component]
+    fn IncomingListHarness() -> Element {
+        let probe = use_context::<IncomingProbe>();
+        let view = use_expert_list_read(
+            id(901).to_string(),
+            id(901).to_string(),
+            probe.revision,
+            probe.access,
+            probe.rows,
+            |_topic: String, minimum| {
+                held_reads::read("incoming", minimum, |number| {
+                    vec![incoming(u128::try_from(number).unwrap(), None)]
+                })
+            },
+        );
+        use_hook(|| {
+            let mut handed = probe.retry;
+            handed.set(Some(view.retry));
+        });
+        rsx! {}
+    }
+
+    /// A page of one expert list (`name`): while its request is on the wire,
+    /// live changes, a confirmed change (`revision`) and Read again
+    /// (`restart`) send nothing; its answer is superseded and not applied
+    /// (`shown` reads the row the list shows); exactly one request
+    /// follows, with the newest minimum, and its answer is applied.
+    #[cfg(feature = "server")]
+    async fn an_expert_list_keeps_one_read_on_the_wire(
+        dom: &mut VirtualDom,
+        live: crate::live_updates::LiveState,
+        name: &'static str,
+        revision: Signal<u64>,
+        restart: Signal<Option<Callback<()>>>,
+        shown: impl Fn() -> Option<String>,
+    ) {
+        let c = |cursor: &str| Some(cursor.to_owned());
+        held_reads::drive(dom).await;
+        assert_eq!(held_reads::sent(name), [None]);
+        held_reads::notify(dom, live, ChangeKind::ExpertRequest, id(901), "c1");
+        held_reads::drive(dom).await;
+        held_reads::notify(dom, live, ChangeKind::Topic, id(901), "c2");
+        held_reads::drive(dom).await;
+        dom.in_runtime(|| {
+            let mut revision = revision;
+            revision += 1;
+        });
+        held_reads::drive(dom).await;
+        dom.in_runtime(|| {
+            restart
+                .peek()
+                .expect("the harness hands over Read again")
+                .call(())
+        });
+        held_reads::drive(dom).await;
+        assert_eq!(held_reads::sent(name).len(), 1);
+        held_reads::answer(name);
+        held_reads::drive(dom).await;
+        assert_eq!(held_reads::sent(name), [None, c("c2")]);
+        assert_eq!(dom.in_runtime(&shown), None);
+        held_reads::answer(name);
+        held_reads::drive(dom).await;
+        assert_eq!(held_reads::sent(name).len(), 2);
+        assert_eq!(dom.in_runtime(shown), c(&id(1).to_string()));
+        assert_eq!(dom.in_runtime(|| live.applied.peek().clone()), c("r1"));
+    }
+
+    #[cfg(feature = "server")]
+    fn sent_list_harness(
+        name: &'static str,
+    ) -> (VirtualDom, SentProbe, crate::live_updates::LiveState) {
+        let mut dom = VirtualDom::new(SentListHarness);
+        dom.provide_root_context(ideapot_wire::UiLocale::En);
+        let probe = dom.in_scope(ScopeId::ROOT, || SentProbe {
+            name,
+            session: Signal::new(900),
+            revision: Signal::new(0),
+            access: Signal::new(0),
+            rows: Signal::new(None),
+            retry: Signal::new(None),
+        });
+        dom.provide_root_context(probe);
+        let live = dom.in_scope(ScopeId::ROOT, held_reads::live_state);
+        dom.provide_root_context(live);
+        dom.rebuild_in_place();
+        (dom, probe, live)
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn sent_requests_keep_one_read_on_the_wire() {
+        let (mut dom, probe, live) = sent_list_harness("sent");
+        an_expert_list_keeps_one_read_on_the_wire(
+            &mut dom,
+            live,
+            "sent",
+            probe.revision,
+            probe.retry,
+            || {
+                probe
+                    .rows
+                    .peek()
+                    .as_ref()
+                    .map(|rows| rows[0].request_id.clone())
+            },
+        )
+        .await;
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn incoming_requests_keep_one_read_on_the_wire() {
+        let mut dom = VirtualDom::new(IncomingListHarness);
+        let probe = dom.in_scope(ScopeId::ROOT, || IncomingProbe {
+            revision: Signal::new(0),
+            access: Signal::new(0),
+            rows: Signal::new(None),
+            retry: Signal::new(None),
+        });
+        dom.provide_root_context(probe);
+        let live = dom.in_scope(ScopeId::ROOT, held_reads::live_state);
+        dom.provide_root_context(live);
+        dom.rebuild_in_place();
+        an_expert_list_keeps_one_read_on_the_wire(
+            &mut dom,
+            live,
+            "incoming",
+            probe.revision,
+            probe.retry,
+            || {
+                probe
+                    .rows
+                    .peek()
+                    .as_ref()
+                    .map(|rows| rows[0].request_id.clone())
+            },
+        )
+        .await;
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_withdrawn_answer_disappears_while_expert_notifications_continue() {
+        let name = "expert answer withdrawal";
+        let (mut dom, probe, live) = sent_list_harness(name);
+        let notify = |dom: &mut VirtualDom, cursor: &str| {
+            held_reads::notify(dom, live, ChangeKind::ExpertRequest, id(901), cursor);
+        };
+        held_reads::drive(&mut dom).await;
+        held_reads::answer(name);
+        held_reads::drive(&mut dom).await;
+        assert!(dioxus_ssr::render(&dom).contains("Protected field notes"));
+
+        notify(&mut dom, "c1");
+        held_reads::drive(&mut dom).await;
+        notify(&mut dom, "c2");
+        held_reads::drive(&mut dom).await;
+        assert_eq!(held_reads::on_the_wire(name), 1);
+        held_reads::answer(name);
+        held_reads::drive(&mut dom).await;
+        for cursor in ["c3", "c4"] {
+            notify(&mut dom, cursor);
+            held_reads::drive(&mut dom).await;
+            let html = dioxus_ssr::render(&dom);
+            assert!(!html.contains("Protected field notes"), "{html}");
+            assert!(html.contains("Answer withdrawn by jimin."), "{html}");
+            assert_eq!(held_reads::on_the_wire(name), 1);
+            held_reads::answer(name);
+            held_reads::drive(&mut dom).await;
+        }
+        assert_eq!(
+            held_reads::sent(name),
+            [
+                None,
+                Some("c1".into()),
+                Some("c2".into()),
+                Some("c3".into()),
+                Some("c4".into())
+            ]
+        );
+
+        // An answer queued before a reset must not reappear. A session
+        // change also invalidates a held answer even within one live epoch.
+        held_reads::reset(&mut dom, live);
+        held_reads::drive(&mut dom).await;
+        assert!(!dioxus_ssr::render(&dom).contains("Answer withdrawn"));
+        held_reads::answer(name);
+        held_reads::drive(&mut dom).await;
+        assert!(dom.in_runtime(|| probe.rows.peek().is_none()));
+        dom.in_runtime(|| {
+            let mut session = probe.session;
+            session.set(905);
+        });
+        held_reads::drive(&mut dom).await;
+        held_reads::answer(name);
+        held_reads::drive(&mut dom).await;
+        assert!(dom.in_runtime(|| probe.rows.peek().is_none()));
+        assert_eq!(held_reads::on_the_wire(name), 1);
+        held_reads::answer(name);
+        held_reads::drive(&mut dom).await;
+        assert!(dioxus_ssr::render(&dom).contains("Answer withdrawn by jimin."));
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_same_scope_expert_refusal_survives_retries_and_a_transient_failure() {
+        let name = "expert refusal while retrying";
+        let (mut dom, probe, live) = sent_list_harness(name);
+        held_reads::drive(&mut dom).await;
+        held_reads::answer(name);
+        held_reads::drive(&mut dom).await;
+        assert!(dioxus_ssr::render(&dom).contains("Protected field notes"));
+
+        held_reads::notify(&mut dom, live, ChangeKind::ExpertRequest, id(901), "c1");
+        held_reads::drive(&mut dom).await;
+        for _ in 0..4 {
+            dom.in_runtime(|| probe.retry.peek().expect("Read again").call(()));
+            held_reads::drive(&mut dom).await;
+            assert_eq!(held_reads::sent(name).len(), 2);
+        }
+        held_reads::fail(name, crate::machine_text::NOT_FOUND);
+        held_reads::drive(&mut dom).await;
+        assert_eq!(
+            held_reads::sent(name),
+            [None, Some("c1".into()), Some("c1".into())]
+        );
+        assert!(dom.in_runtime(|| probe.rows.peek().is_none()));
+        assert!(!dioxus_ssr::render(&dom).contains("Protected field notes"));
+        held_reads::fail(name, "unavailable");
+        held_reads::drive(&mut dom).await;
+        assert!(dom.in_runtime(|| probe.rows.peek().is_none()));
+        assert!(!dioxus_ssr::render(&dom).contains("Protected field notes"));
     }
 }

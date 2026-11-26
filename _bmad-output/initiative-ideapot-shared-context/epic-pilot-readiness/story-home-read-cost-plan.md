@@ -3,8 +3,8 @@ title: '홈 읽기 서버 비용과 라이브 읽기 훅의 단일 비행 정리
 type: 'bugfix'
 ticket: '14'
 created: '2026-11-26'
-status: ready-for-dev
-baseline_revision: ''
+status: in-progress
+baseline_revision: 'ca9f5ba5bc'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
@@ -153,22 +153,22 @@ S1–S8 권장 기본값 기준이다. "빠른 길" = K1의 공유 barrier 읽�
 
 **Execution:** (소유 = 그 배치의 파일만; 한 checkout에 cargo·compose 하나; 다른 배치의 파일·시험을 고치지 않음 — 고칠 것이 보이면 멈추고 오케스트레이터에. 역할: 측정 M, 빌더 A(server/adapter/application), 빌더 B(web·문서), e2e 작업자 E, 리뷰 R, 검증 V(메인). 빌더 A·B와 E는 구현 모델(coder/opus 계열)이고 차례로 돈다; R은 구현자와 **다른** 모델 — 실제 배정은 오케스트레이터.)
 
-- [ ] **M0 — 기준선 측정과 비용 분해** (소유: M, 저장소 밖 `/tmp/ideapot-1314/`만) Design Notes "측정 harness". (1) 표적 harness: `measure.spec.ts`를 본떠 N ∈ {50, 200, 350} 사안 × 동시 홈 방문 {1, 3} × 3회, 조용한 경우와 1.5초마다 쓰기 경우; 클라이언트 시간·앱 로그 수치·`pg_stat_database.xact_commit` 증가(단독 홈 읽기 하나당 트랜잭션 수). (2) 귀속 실험: 같은 harness N=200·350을 PG override `-c synchronous_commit=off`로 한 번 더(읽기마다의 WAL flush 몫). (3) 기준선 트리 PG 전체 1회(`final2-run.sh` 방식, 앱 로그·PG 로그 보관, `cm-compare.mjs` 표). 결과 표를 Notes "M0"에.
+- [x] **M0 — 기준선 측정과 비용 분해** (소유: M, 저장소 밖 `/tmp/ideapot-1314/`만) Design Notes "측정 harness". (1) 표적 harness: `measure.spec.ts`를 본떠 N ∈ {50, 200, 350} 사안 × 동시 홈 방문 {1, 3} × 3회, 조용한 경우와 1.5초마다 쓰기 경우; 클라이언트 시간·앱 로그 수치·`pg_stat_database.xact_commit` 증가(단독 홈 읽기 하나당 트랜잭션 수). (2) 귀속 실험: 같은 harness N=200·350을 PG override `-c synchronous_commit=off`로 한 번 더(읽기마다의 WAL flush 몫). (3) 기준선 트리 PG 전체 1회(`final2-run.sh` 방식, 앱 로그·PG 로그 보관, `cm-compare.mjs` 표). 결과 표를 Notes "M0"에.
   - 받아들임: 표(N × 동시 × 조용/쓰기: 최대·중앙값), 단독 읽기 트랜잭션 수 ≈ 1 + 2N 이상(아니면 Code Map 재검토), 귀속 실험 비율, 기준선 전체 실행 표(S7 정의). 같은 조건 3회의 중앙값 편차 ±30 % 안(아니면 B4). 기준선 전체 실행의 최대가 5초 미만이면 B4(개선을 보일 수 없음).
-- [ ] **K1 — PG 읽기 빠른 길** (소유: 빌더 A — `crates/adapters/src/pg/topic_store.rs`(`begin_topic_projection_read`를 빠른 길 + 지금 경로로; 8개 호출자는 이름 그대로), `crates/adapters/src/pg/projection_state.rs`(읽기 전용 버전 조회가 필요하면 그 함수만), `crates/adapters/tests/pg_workbench.rs`(새 구조 시험 다섯)) Design Notes "K1". application·web·Turso·memory·conformance 무변경.
+- [x] **K1 — PG 읽기 빠른 길** (소유: 빌더 A — `crates/adapters/src/pg/topic_store.rs`(`begin_topic_projection_read`를 빠른 길 + 지금 경로로; 8개 호출자는 이름 그대로), `crates/adapters/src/pg/projection_state.rs`(읽기 전용 버전 조회가 필요하면 그 함수만), `crates/adapters/tests/pg_workbench.rs`(새 구조 시험 다섯)) Design Notes "K1". application·web·Turso·memory·conformance 무변경.
   - 받아들임: `cargo fmt --check`; `cargo clippy -p ideapot-adapters --features pg --all-targets -- -D warnings`; `cargo clippy --workspace --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso -- -D warnings`; `DATABASE_URL=postgres://postgres:postgres@127.0.0.1:55434/postgres cargo test -p ideapot-adapters --features pg --test pg_workbench --test pg_ledger --test pg_context_change --test pg_sharing --test pg_access_upgrade --test pg_command_guard --test pg_projection -- --ignored`(새 시험 이름이 `running` 목록에); `DATABASE_URL=… cargo xtask conformance`(세 transcript가 memory와 같음) + Verification "conformance 바이트 비교"(기준선 memory transcript와 diff 0); `cargo test -p ideapot-application --test attention`. 가드 G1–G4 관찰.
-- [ ] **M1 — 수정 뒤 표적 측정과 DP-perf** (소유: M) M0 (1)·(2)를 K1 트리에서 같은 조건으로. **DP-perf(S1 (A)):** N=350·동시 3의 최대 중앙값이 `min(0.5 × M0 값, 2.5초)`보다 크면 K1b를 한다; 아니면 K1b를 건너뛴다(Plan Change Log에 수치와 함께). 쓰기 경우에 PG `deadlock detected`·1초 넘는 잠금 대기 로그가 하나라도 있으면 B3.
+- [x] **M1 — 수정 뒤 표적 측정과 DP-perf** (소유: M) M0 (1)·(2)를 K1 트리에서 같은 조건으로. **DP-perf(S1 (A)):** N=350·동시 3의 최대 중앙값이 `min(0.5 × M0 값, 2.5초)`보다 크면 K1b를 한다; 아니면 K1b를 건너뛴다(Plan Change Log에 수치와 함께). 쓰기 경우에 PG `deadlock detected`·1초 넘는 잠금 대기 로그가 하나라도 있으면 B3.
 - [ ] **K1b — 여러 사안 한 번 읽기(조건부, DP-perf)** (소유: 빌더 A — `crates/application/src/ports/workbench.rs`(기본 구현 있는 메서드 하나), `crates/application/src/services/attention/mod.rs`(범위 없는 읽기만), `crates/adapters/src/pg/topic_store.rs`·`crates/adapters/src/turso/topic_store.rs`(덮어쓴 구현), `crates/application/src/testkit/conformance/persistence.rs`와 새 시나리오 파일 하나, `crates/application/tests/attention.rs`(새 시험만 — 기존 단언 무변경)) Design Notes "K1b".
   - 받아들임: K1 명령 전부 + `cargo test -p ideapot-application`(전체); `cargo xtask conformance` — 새 시나리오 줄 하나만 늘고 세 backend 같음; 기존 홈 읽기 시험(:2722-2918) 무변경 통과; 가드 G8·G9; M1 harness 재측정 표.
-- [ ] **K2 — 홈 읽기 서버 시한(S4 (A))** (소유: 빌더 B — `crates/web/src/attention.rs`의 `read_attention_reflected`(server cfg)와 그 근처 상수, `crates/server/tests/attention_access.rs`(새 시험 하나)) Design Notes "F3".
+- [x] **K2 — 홈 읽기 서버 시한(S4 (A))** (소유: 빌더 B — `crates/web/src/attention.rs`의 `read_attention_reflected`(server cfg)와 그 근처 상수, `crates/server/tests/attention_access.rs`(새 시험 하나)) Design Notes "F3".
   - 받아들임: `cargo fmt --check`; `cargo clippy -p ideapot-web --features server --all-targets -- -D warnings`; wasm32 clippy; `cargo test -p ideapot-server --test attention_access`; `cargo test -p ideapot-web --features server --lib attention`; `cargo xtask experience-check`·`--self-test`. 가드 G7.
-- [ ] **K3 — web single-flight helper와 hook 적용(S5 (A))** (소유: 빌더 B — `crates/web/src/live_updates.rs`(helper와 단위 시험), `crates/web/src/home.rs`, `crates/web/src/expert_records.rs`, `crates/web/src/topic_frame.rs`(`use_panel_read_while`만), `crates/web/src/attention.rs`(`read_topic_attention`의 300 ms만), 각 파일의 `#[cfg(test)]`, 필요하면 `crates/web/src/test_support.rs`) Design Notes "web single-flight".
+- [x] **K3 — web single-flight helper와 hook 적용(S5 (A))** (소유: 빌더 B — `crates/web/src/live_updates.rs`(helper와 단위 시험), `crates/web/src/home.rs`, `crates/web/src/expert_records.rs`, `crates/web/src/topic_frame.rs`(`use_panel_read_while`만), `crates/web/src/attention.rs`(`read_topic_attention`의 300 ms만), 각 파일의 `#[cfg(test)]`, 필요하면 `crates/web/src/test_support.rs`) Design Notes "web single-flight".
   - 받아들임: `cargo fmt --check`; 두 clippy; `cargo test -p ideapot-web --features server --lib -- live_updates attention home expert_records topic_frame relation_list`, 그다음 `--lib` 전체(수치 Notes); `cargo xtask experience-check`·`--self-test`; 찾기: S5 (A)의 hook 안에서 `crate::live_updates::read_reflected(` 직접 호출 0(helper 경유). 가드 G5·G6.
-- [ ] **K3e — e2e 회귀와 narrow** (소유: E — `e2e/attention-surfaces.spec.ts`(새 시험 하나), `e2e/attention-list.spec.ts`(`followRequests`·`holdHomeRead`를 일반화해 `support.ts`로 옮길 때만), `e2e/support.ts`, `README.md`(수치 줄만)) Design Notes "e2e". 그다음 Verification "narrow" 목록을 PG·Turso 둘 다.
+- [x] **K3e — e2e 회귀와 narrow** (소유: E — `e2e/attention-surfaces.spec.ts`(새 시험 하나), `e2e/attention-list.spec.ts`(`followRequests`·`holdHomeRead`를 일반화해 `support.ts`로 옮길 때만), `e2e/support.ts`, `README.md`(수치 줄만)) Design Notes "e2e". 그다음 Verification "narrow" 목록을 PG·Turso 둘 다.
   - 받아들임: `npm --prefix e2e run check:helpers`·`check:helpers:self-test`·`report:self-test`; 바꾼 TS `tsc --noEmit`(12.25 설정); dummy env `--list` = `Total: 275 tests in 86 files`(새 시험 수로 다시 셈)와 README 같은 값; narrow 전부 `exit=0`; 새 시험 `--repeat-each 10` PG 통과; e2e 쪽 G5(helper의 single-flight 제거 → 새 시험 실패) 관찰.
-- [ ] **K4 — 문서** (소유: 빌더 B — `README.md`(PG 운영 단락 :173-188 근처 한 단락, 수치 줄은 E), `CONVENTIONS.md`(:270-286), `_bmad-output/initiative-ideapot-shared-context/deferred-work.md`(새 절)) Design Notes "문서".
-- [ ] **R — 리뷰(구현자와 다른 모델, 렌즈: intent·성능/동시성·security/privacy(AD-8))** (소유: 오케스트레이터 배정) Design Notes "리뷰 초점". 수정은 해당 배치 소유자가, 가드와 함께. 결과는 Review Triage Log.
-- [ ] **K5 — 전체 게이트와 최종 측정** (소유: V) Verification "전체 게이트"·"최종 측정"·"가드". -- 완료 판정.
+- [x] **K4 — 문서** (소유: 오케스트레이터 — `README.md` PG 운영 단락, `CONVENTIONS.md`, `deferred-work.md` 새 절) Design Notes "문서". 최종 전체 실행 수치는 K5 뒤 기록한다.
+- [x] **R — 리뷰(구현자와 다른 모델, 렌즈: intent·성능/동시성·security/privacy(AD-8))** (소유: 오케스트레이터 배정) Design Notes "리뷰 초점". 수정은 해당 배치 소유자가, 가드와 함께. 결과는 Review Triage Log.
+- [x] **K5 — 전체 게이트와 최종 측정** (소유: V) Verification "전체 게이트"·"최종 측정"·"가드". -- 완료 판정.
 - [ ] 각 배치 — Implementation Notes(한국어)에 A8 preflight, 바꾼 파일, HEAD 이름과 다른 점, 계획 밖 결정, 가드 결과(백업 sha256), 명령·종료 코드·시간·로그 경로(`/tmp/ideapot-1314/<batch>/`)를 적는다.
 
 **Acceptance Criteria:**
@@ -186,12 +186,322 @@ S1–S8 권장 기본값 기준이다. "빠른 길" = K1의 공유 barrier 읽�
 
 (빌드 중 배치마다 기록한다. M0의 표가 첫 절이다.)
 
+### M0 — 기준선 측정과 비용 분해 (측정 M `Measure1314M0`, 2026-11-26, 트리 `ca9f5ba5bc` = baseline, 제품 트리는 14.2 `bd173b9` 뒤 무변경)
+
+저장소 파일 변경 0(이 Notes 절만). 원자료·도구는 모두 `/tmp/ideapot-1314/`(지워질 수 있음 — 수치는 여기에 복사). 관찰한 사실이 기본이고 추론은 [INFERENCE]로 표시했다.
+
+**A8 preflight** (`/tmp/ideapot-1314/preflight/m0-preflight.txt`, 2026-11-26T10:26:17Z): HEAD `ca9f5ba5bcac6f55af0abe3de9e541242b0952ee`; 셸 `RUST_LOG=debug`(모든 실행은 `env -u RUST_LOG`, 스크립트 안에서도 `unset RUST_LOG`), `RUST_BACKTRACE=1`, `RUSTFLAGS` 없음, `CARGO_TARGET_DIR=/mnt/build/cargo-magicpot` 상속; `IDEAPOT_*` 0개; `df -h /mnt/build` 396G 여유(40G 이상 → prune 안 함, 실행마다 다시 봄: 421G·413G·403G); `pgrep -a 'cargo|rustc'` 0; `docker ps`에는 `ideapot-32-pg186 Up 4 days`만, `docker compose ls -a` 0개; `test ! -e target` 참; `git status`: 이 계획 파일과 `docs/devcontainer-host-browser.md`(이 엔트리 것 아님, 건드리지 않음)만 수정 상태. 측정 중 이 컨테이너에서 cargo·다른 compose는 없었다(각 실행 스크립트가 시작 때 `pgrep`·`docker compose ls`를 확인). 호스트 전체 부하는 이 컨테이너 밖에서 왔다: 11:10Z 스택이 내려가 있을 때 `load 12.5/15.8/14.8`(32 CPU), `/proc/pressure/io` some avg10 = 20.0 %, full 17.7 %.
+
+**harness 정의**(S6 (A), 저장소 밖; `/tmp/ideapot-1314/README.md`에 같은 설명):
+- `harness/run.sh <label> [base|syncoff]`: compose e2e 스택 하나(`COMPOSE_FILE=docker-compose.yml:/tmp/e2e-gate-override.yml:/tmp/e2e-override.yml:harness/pg-<variant>.yml`) → `docker compose --profile e2e build` → 호스트 sampler → `playwright` 서비스에서 `harness/measure.spec.ts`(`measure.config.ts`, `/measure` 읽기 전용 마운트, `NODE_PATH=/e2e/node_modules`) → app·PG 로그 → `down -v` → `harness/analyze.mjs` 표(`runs/<label>/summary.md`). cargo/rustc나 compose 프로젝트가 있으면 시작하지 않는다.
+- spec(12.25 `measure.spec.ts`를 본뜸): CLI 시드로 N개 사안(owner `tracer_owner`, 구성원 `tracer_observer`·`tracer_consultant`, 사안마다 자료 1·주장 1) → `VACUUM (ANALYZE)` → **단독 홈 읽기 트랜잭션 수**: 같은 세션의 `POST /api/read_attention_reflected…`(`{topic_id:null, minimum:null}`, `Origin` 헤더) 1회를 12 s 유휴 구간(앞·뒤)과 비교, `pg_stat_database.xact_commit`과 `pg_stat_user_tables('projection_state_versions').n_tup_upd`의 증가, 그동안 sampler 정지·autovacuum 끔(셈 뒤 되돌림), 2회 → 측정하지 않는 warm-up 방문 1회(run 2부터) → 경우 {quiet, writing(tracer_owner가 CLI `admin workbench` RecordClaim을 1.5 s 간격으로 기록)} × 동시 c ∈ {1, 3} × 3회: 로그인해 둔 c개 브라우저 context가 같은 순간 `goto("/")`, **클라이언트 시간 = 방문 → 그 페이지의 첫 `status: "ready"` 홈 읽기 응답**(본문은 `waitForResponse` 술어 안에서 한 번 읽음, 고정 대기 없음), 반복의 "rep max" = c 페이지 중 최대; 끝나면 `about:blank`로, 다음 반복은 PG에서 실행 중인 클라이언트 문장이 1 s 동안 없을 때. `/api/events`는 건드리지 않음.
+- `harness/pg-base.yml`(PG `log_lock_waits=on`, `deadlock_timeout=200ms`, `log_min_duration_statement=250` — 13.13 `pg-measure.yml`와 같음), `harness/pg-syncoff.yml`(+ `synchronous_commit=off`, compose의 일회용 PG만; `ideapot-32-pg186`은 건드리지 않음), `harness/sampler.mjs`(250 ms마다 barrier advisory `7658/1/2` 대기·보유, active, `Lock:advisory`, WAL 대기, 가장 오래 열린 트랜잭션; syncoff 실행부터 호스트 load1·PSI io), `harness/analyze.mjs`, `harness/combine.mjs`(여러 실행의 반복을 칸마다 모음).
+- 앱 로그 수준은 기본 `info`(`otel.rs` `EnvFilter` 기본값)로 `request served … duration_s`가 보인다 — `RUST_LOG` override 없음.
+
+**결과 1 — 클라이언트 시간(방문 → ready), 기준선 두 실행을 칸마다 모음**(`runs/m0-base` = run 1, warm-up 없음; `runs/m0-base2` = run 2; 칸마다 run 1의 3회 + run 2의 3회; `combine.mjs`, 단위 초):
+
+| N | 경우 | c | rep max 6개(run 1 → run 2) | **중앙값** | 최소 | 최대 | run 1 / run 2 중앙값 |
+|---|---|---|---|---|---|---|---|
+| 50 | quiet | 1 | 0.75, 0.57, 0.48, 0.45, 0.55, 0.79 | **0.56** | 0.45 | 0.79 | 0.57 / 0.55 |
+| 50 | quiet | 3 | 1.21, 1.25, 1.25, 1.20, 1.53, 1.63 | **1.25** | 1.20 | 1.63 | 1.25 / 1.53 |
+| 50 | writing | 1 | 0.57, 0.48, 0.54, 1.19, 0.48, 0.51 | **0.52** | 0.48 | 1.19 | 0.54 / 0.51 |
+| 50 | writing | 3 | 1.33, 1.42, 1.67, 1.14, 1.21, 1.18 | **1.27** | 1.14 | 1.67 | 1.42 / 1.18 |
+| 200 | quiet | 1 | 2.41, 1.93, 1.81, 1.87, 1.95, 1.72 | **1.90** | 1.72 | 2.41 | 1.93 / 1.87 |
+| 200 | quiet | 3 | 4.65, 5.10, 5.63, 4.83, 5.23, 4.35 | **4.96** | 4.35 | 5.63 | 5.10 / 4.83 |
+| 200 | writing | 1 | 2.24, 2.01, 2.61, 1.60, 1.79, 1.69 | **1.90** | 1.60 | 2.61 | 2.24 / 1.69 |
+| 200 | writing | 3 | 6.41, 5.94, 5.50, 4.37, 4.47, 4.77 | **5.13** | 4.37 | 6.41 | 5.94 / 4.47 |
+| 350 | quiet | 1 | 5.07, 5.24, 6.31, 4.54, 4.08, 4.23 | **4.80** | 4.08 | 6.31 | 5.24 / 4.23 |
+| **350** | **quiet** | **3** | 17.24, 17.73, 18.36, 24.96, 18.52, 16.86 | **18.04** | **16.86** | **24.96** | 17.73 / 18.52 |
+| 350 | writing | 1 | 7.83, 8.50, 8.20, 6.83, 6.48, 6.00 | **7.33** | 6.00 | 8.50 | 8.20 / 6.48 |
+| **350** | **writing** | **3** | 21.23, 18.10, 20.13, 17.57, 13.86, 10.99 | **17.84** | **10.99** | **21.23** | 20.13 / 13.86 |
+
+**결과 2 — 같은 반복의 서버·잠금 쪽**(반복 창 안; `runs/m0-base*/summary.md`): 페이지마다 홈 읽기 POST는 언제나 1개(single-flight 확인), 첫 POST는 방문 뒤 0.04–0.45 s(칸별 중앙값; 첫 프레임 대기는 비용의 작은 몫). 앱 로그 `read_attention_reflected` 완료 시간은 클라이언트 시간과 거의 같다(예: run 2 350×3 quiet 서버 p50 17.77 s·최대 22.34 s, 350×1 quiet 4.12 s·4.31 s). barrier(advisory 7658/1/2) 대기자: c=1에서 표본의 0–10 %, c=3에서 **표본의 44–93 %가 대기자 ≥1, 최대 3–4명**; WAL 대기(`WalSync`/`WalWrite`/`WALWrite`) 중인 backend가 있는 표본 19–75 %(N과 c가 클수록 큼). PG 로그 advisory 잠금 대기 ≥200 ms: run 1 6건(최대 369 ms), run 2 2건(최대 280 ms), **>1 s 0건, `deadlock detected` 0**; ≥250 ms 문장은 `VACUUM (ANALYZE)`(harness 자신), 대기 중이던 `pg_advisory_xact_lock`, 그리고 barrier를 쥔 `COMMIT` 하나 270 ms(run 2 11:09:14Z). sampler가 본 가장 오래 열린 트랜잭션 0.32–0.60 s. 앱 pool 신호(S2): sqlx slow acquire·`PoolTimedOut` 로그 0건(두 실행·귀속 실행).
+
+**결과 3 — 단독 홈 읽기 하나의 PG 트랜잭션**(유휴 구간 증가 4–10 / 12 s를 빼서; 측정 12개가 N마다 거의 같은 값):
+
+| N | 클라이언트 시간(4회, run 1·2) | xact_commit 순증가 / 읽기 | 사안당 | `projection_state_versions` UPDATE / 읽기 |
+|---|---|---|---|---|
+| 50 | 0.43, 0.45, 0.95, 0.67 | 504–509 | 10.07–10.17 | **101** = 2N + 1 |
+| 200 | 2.49, 2.13, 1.74, 1.68 | 2007–2011 | 10.04–10.06 | **401** = 2N + 1 |
+| 350 | 6.53, 5.60, 3.67, 4.11 | 3523–3532 | 10.07–10.09 | **701** = 2N + 1 |
+
+받아들임 "단독 읽기 트랜잭션 수 ≈ 1 + 2N 이상" 충족: barrier 쓰기 트랜잭션(버전 행 UPDATE)이 정확히 **1 + 2N**(목록 1 + 사안마다 첫 스냅샷·끝 재확인 2, 이 시드에는 AI 세션 없음 — Code Map과 같음), commit 전체는 **≈ 10.07 N**(나머지 ≈ 8N은 barrier 없는 autocommit 읽기 [INFERENCE: `session_facts_for_topic`·`ContentStorePort::get` 등; 읽기 전용 autocommit은 xid가 없어 WAL flush가 없다]). Code Map 재검토 필요 없음.
+
+**결과 4 — 귀속 실험(`synchronous_commit=off`, `runs/m0-syncoff`, N ∈ {200, 350}, 두 경우 × c ∈ {1, 3} × 3회, 같은 harness·warm-up)**:
+
+| N | 경우 | c | 기준선 중앙값(6회) | syncoff 중앙값(3회: rep max) | 줄어든 몫 |
+|---|---|---|---|---|---|
+| 200 | quiet | 1 | 1.90 | 0.53 (0.53, 0.68, 0.48) | −72 % |
+| 200 | quiet | 3 | 4.96 | 0.92 (1.13, 0.92, 0.92) | −81 % |
+| 200 | writing | 1 | 1.90 | 0.46 (0.46, 0.48, 0.45) | −76 % |
+| 200 | writing | 3 | 5.13 | 0.91 (0.91, 1.38, 0.88) | −82 % |
+| 350 | quiet | 1 | 4.80 | 1.65 (1.22, 2.12, 1.65) | −66 % |
+| 350 | quiet | 3 | 18.04 | 1.77 (2.47, 1.77, 1.75) | −90 % |
+| 350 | writing | 1 | 7.33 | 0.97 (0.90, 1.25, 0.97) | −87 % |
+| 350 | writing | 3 | 17.84 | 1.93 (1.93, 1.93, 1.97) | −89 % |
+| 단독 읽기 200 | — | — | 1.94(4회 중앙값) | 0.65 (0.60, 0.69) | −67 % |
+| 단독 읽기 350 | — | — | 4.86(4회 중앙값) | 1.31 (1.56, 1.05) | −73 % |
+
+syncoff에서도 트랜잭션 수는 같다(350: 3508–3513 / 읽기, UPDATE 701). WAL 대기 표본 0–6 %, ≥200 ms 잠금 대기 0건. 그 실행 동안 호스트 load1 16.9–19.9, PSI io some 5.8–13.8 %(N=350 반복 창 평균). **flush 몫 추정**: 홀로 도는 홈 읽기 비용의 **약 2/3–3/4이 읽기마다의 WAL flush**(조용한 c=1·단독 −66 %…−73 %; N=350 단독: (4.86 − 1.31) s / 701 flush ≈ **5 ms/flush**), 쓰기가 섞이면 c=1에서도 −76 %…−87 %, 동시 3이면 **약 9/10**(−81 %…−90 %) — 배타 barrier가 flush를 줄 세우므로 group commit이 모이지 않고 셋이 같은 줄에 선다 [INFERENCE: 기전은 Code Map·잠금 표본과 일관]. 남는 몫(N=350 c=1 ≈ 1.0–1.7 s, c=3 ≈ 1.8–1.9 s)이 flush 없는 비용(왕복·잠금 넘김·스냅샷)이다 — K1(공유·쓰기 0)이 노리는 것이 바로 flush와 직렬화이므로 K1 뒤 N=350·c=3이 2.5 s 아래로 내려갈 여지가 있다 [INFERENCE, M1이 확인]. 이 비율은 syncoff 한 실행(3회)과 기준선 두 실행(6회)의 비교이고, 기준선 실행에는 PSI 표본이 없다.
+
+**잠금 대기 표본(350 × 3 실행 포함, sampler 전 구간)**: 위 결과 2. 기준선 350×3에서 표본의 86–93 %가 barrier 대기자 ≥1, 최대 4; syncoff 350×3에서 67–68 %, 최대 3.
+
+**결과 5 — 기준선 트리 PG 전체 1회**(`full/full-run.sh m0-pg`: `STAGES=e2e_pg /tmp/ideapot-32-gates.sh`, `COMPOSE_FILE=docker-compose.yml:/tmp/e2e-gate-override.yml:/tmp/e2e-full-pg-override.yml:/tmp/ideapot-1314/harness/pg-base.yml`, 시각 붙인 목록 로그·barrier sampler·app/PG 로그 보관, 끝에 `down -v`; 11:16:07Z–12:03:01Z): 게이트 `e2e_pg 0 2800s`, **`274 passed (46.1m)`**, 시험이 나온 spec 파일 86개(README :1363의 274 tests / 86 files와 같음; `--list`는 따로 돌리지 않음; 실패·flaky 0 → 단독 재실행 없음). 13.13 최종(30.3·34.7분)보다 길다 — 같은 시간대 호스트 PSI io some 평균 11.8 %, full 10.1 %, load1 평균 13.0(sampler 10 963 표본) [INFERENCE: 호스트 I/O + PG 로그 설정]. `full-summary.mjs`(`cm-compare.mjs`와 같은 정규식·통계):
+
+| 실행 | n | 최대 s | p50 | p95 | p99 | ≥1 s | ≥5 s | 비200 | 서버 쪽 최대 겹침 |
+|---|---|---|---|---|---|---|---|---|---|
+| **M0 기준선(`ca9f5ba5bc`)** | 1720 | **12.45** | 0.063 | 0.419 | 1.875 | **33** | **5** | 13 | 6 |
+| 13.13 C-M(계측, 수정 뒤) | 1792 | 13.84 | 0.046 | 0.312 | 0.856 | 12 | 2 | 12 | 5 |
+| 13.13 최종 PG 1·2(DW :731) | — | 9.5 · 11.1 | — | — | — | — | 2 · 5 | — | — |
+| 13.13 A1 r1/r2/A3(수정 전) | 1733/1727/1806 | 13.09/13.82/13.39 | 0.107/0.117/0.079 | 0.77/0.78/0.75 | 2.86/3.09/2.05 | 44/46/52 | 16/12/13 | 12/14/13 | 6/6/7 |
+
+S7 (A)를 이 기준선은 넘지 못한다(최대 12.45 ≥ 5.0, ≥5 s 5개 > 0, ≥1 s 33개 > 12) — B4의 "기준선 최대 < 5 s(개선을 보일 수 없음)"에 걸리지 않는다. ≥5 s 읽기 5개: 12.45 s `overview-decision-usability.spec.ts:221`(11:50:59Z; C-M의 13.84 s와 같은 시험), 6.70 s `concept-meanings.spec.ts:430`, 6.14 s `concept-relations.spec.ts:584`, 6.14 s `concept-relations.spec.ts:442`, 5.73 s `concept-meanings.spec.ts:102`. PG 로그: advisory 잠금 대기 ≥200 ms 29건(최대 917 ms, **>1 s 0**), ≥250 ms 문장 23건(최대 917 ms), `deadlock detected` 0. barrier sampler: 표본의 55.4 %가 대기자 ≥1, 38.7 %가 ≥3, 최대 4; WAL 대기 표본 49.9 %; 가장 오래 열린 트랜잭션 0.869 s. 앱 pool 신호 0. 끝의 persona 사안 수 owner/observer/consultant 364/280/190, 사건 5 173. 원자료 `full/m0-pg/`(`e2e_pg.log`, `list.log`, `tests.tsv`, `table-1313.md`, `app.log`, `postgres.log`, `locks.tsv`, `summary.md`). `df -h /mnt/build` 전 395G·후 339G 여유.
+
+**B4(재현성) — 기록하고 진행(오케스트레이터 결정 2026-11-26)**: 같은 조건 3회의 중앙값 편차 ±30 % 기준을 넘은 칸: run 1 — 50/quiet/1 r1 +33 %; run 2(warm-up을 넣어 조건을 고정한 뒤) — 50/quiet/1 +42 %, 50/writing/1 +135 %, **350/quiet/3 r1 +35 %**(24.96 vs 18.52); syncoff — 200/writing/3 +52 %, 350/quiet/3 +39 %. 두 실행의 350×3 중앙값은 quiet 17.73 / 18.52 s(4 % 차), writing 20.13 / 13.86 s(31 % 차). 트랜잭션 수는 모든 측정에서 같았다. 원인 [INFERENCE]: 이 컨테이너 밖의 호스트 I/O(PSI io some avg10 ≈ 6–20 %, load 12–20) — 비용의 대부분이 fsync라 호스트 I/O에 따라 흔들린다. run 1·2에는 PSI 표본이 없다(sampler에 PSI를 넣은 것은 syncoff 실행부터; 11:10Z 스냅숏만 위 preflight에). 오케스트레이터 결정: 세 번째 실행 없이 B4를 기록하고, M0 값 = 두 실행 6회의 칸별 중앙값(최소·최대와 함께), 아래 M1 계약의 두 규칙을 더함.
+
+**M1 비교 계약(M1과 K5의 harness 비교가 이것을 따른다)**:
+- 명령(같은 조건): `env -u RUST_LOG /tmp/ideapot-1314/harness/run.sh <label> base`(기본값 그대로: `MEASURE_STEPS=50,200,350`, `MEASURE_CONCURRENCY=1,3`, `MEASURE_CASES=quiet,writing`, `MEASURE_REPS=3`, `MEASURE_XACT_READS=2`) — 끝에 `runs/<label>/summary.md` 표를 찍는다. 같은 칸끼리 모으기: `node /tmp/ideapot-1314/harness/combine.mjs /tmp/ideapot-1314/runs/<a> /tmp/ideapot-1314/runs/<b> …`. 시작 전 A8 preflight·`df -h /mnt/build`, 한 번에 하나, 끝에 `docker compose ls -a` 0.
+- **지표(K1b 판정·S7 harness)**: N=350·c=3에서 경우(quiet, writing)마다 "반복 3회의 rep max(동시 3 페이지 중 방문 → 첫 `ready` 응답의 최대)의 중앙값". M0 값 = 두 실행 6회의 중앙값과 띠: **quiet 18.04 s [16.86, 24.96], writing 17.84 s [10.99, 21.23]**.
+- **DP-perf(S1)**: 어느 한 경우라도 M1 중앙값 > `min(0.5 × M0 중앙값, 2.5 s)` = **min(9.02, 2.5) = 2.5 s(quiet), min(8.92, 2.5) = 2.5 s(writing)**이면 K1b를 한다; 둘 다 그 이하이면 건너뛴다(Plan Change Log에 수치와 함께).
+- **S7 harness(≤ M0의 50 %)**: 경우마다 M1 중앙값 ≤ 0.5 × M0 중앙값(quiet ≤ 9.02 s, writing ≤ 8.92 s) **그리고** M1 띠의 최대 ≤ 0.5 × M0 띠의 최소(quiet ≤ 8.43 s, writing ≤ 5.50 s) — 둘 다여야 "통과".
+- **규칙 (1) 짝 비교**: M1과 K5의 harness 비교는 짝으로 한다 — 고친 트리에서 harness를 돌리고, 기준선 harness를 같은 호스트 상태에서 시간상 가능한 한 가깝게 다시 돈다(`MEASURE_REPO=<기준선 ca9f5ba5bc의 worktree> …/run.sh <label> base`; worktree에는 `.env` 복사본과 `e2e/node_modules`가 필요). 그때 기준선 트리를 쓸 수 없으면 M0 중앙값과 비교하되 두 실행의 PSI io some avg10과 load를 함께 적어(`summary.md` "Host noise" 표) 시끄러운 호스트가 보이게 한다. 50 % 규칙은 M0 중앙값과 그 최소·최대 띠 둘 다에 대해 성립할 때만 "통과"다(짝 기준선이 있으면 그것에 대해서도).
+- **규칙 (2) 결정적 지표가 1차 증거**: 고침이 맞는지의 1차 증거는 결정적 지표다 — 단독 홈 읽기 하나의 `projection_state_versions` UPDATE 수(M0: 정확히 2N + 1 = 101/401/701; K1의 빠른 길은 따라잡힌 상태에서 0이어야 함 — 계획 G3)와 xact_commit / 사안(M0: 10.07; 읽기 전용 트랜잭션도 commit으로 세므로 K1 뒤에도 비슷할 수 있음 — 차이는 UPDATE 수와 WAL 대기 표본에서 본다). 시간은 2차다(비용이 fsync에 묶여 있고 호스트 I/O가 흔들림).
+- **전체 실행(K5 최종 측정)**: `env -u RUST_LOG /tmp/ideapot-1314/full/full-run.sh <label>`(위 결과 5와 같은 compose 파일·PG 로그 설정·sampler) — `full/<label>/summary.md`에 S7 (A) 판정 줄(최대 < 5.0 s, ≥5 s 0, ≥1 s ≤ 12)과 같은 시간대 호스트 load1·PSI io 평균이 나온다. M0 기준 수치는 결과 5의 첫 줄.
+
+**이상·발견**: (a) volta의 `node` shim은 `kill $!`로 자식 node가 죽지 않는다 — 초기 smoke/probe에서 sampler 6개가 남아 PG에 초당 24개의 트랜잭션을 더했다(PG `log_statement=all` 15 s로 확인; 발견 뒤 모두 종료; `run.sh`·`full-run.sh`는 실제 node 바이너리 + `trap`; 그 실행들의 수치는 쓰지 않음). 기준선 수치는 모두 그 뒤의 실행이다(각 실행 끝에 `pgrep -af sampler.mjs` 0 확인). (b) 홈 읽기의 서버 함수는 `Origin` 헤더 없는 POST를 403으로 거절한다(`server/src/auth.rs` `authenticate_request`) — 단독 읽기는 `Origin`을 붙여 보냄. (c) 나간 페이지의 SSE는 서버가 곧바로 끊는다(`sse disconnected`가 같은 순간) — 남는 SSE 루프 없음. (d) 셈 동안 autovacuum을 끈 것은 예방이다(autovacuum의 트랜잭션도 xact_commit에 들어감; 그 크기는 재지 않음). (e) 컨테이너가 쓴 `runs/*/results.jsonl`·`test-results/`는 root 소유(지우려면 컨테이너 안에서).
+
+**남길 파일**(`/tmp/ideapot-1314/`): `README.md`, `preflight/`, `harness/`(`run.sh`, `measure.spec.ts`, `measure.config.ts`, `pg-base.yml`, `pg-syncoff.yml`, `sampler.mjs`, `analyze.mjs`, `combine.mjs`, `package.json`, `node_modules/`), `runs/m0-base/`, `runs/m0-base2/`, `runs/m0-syncoff/`, `m0-pooled.md`, `full/`(`full-run.sh`, `full-summary.mjs`, `m0-pg/`). 개발용(지워도 됨): `runs/smoke1–4`, `runs/probe1–3`, `smoke*.out`, `probe*.out`.
+
+### K1 — PG 읽기 빠른 길 (빌더 A `Build1314A1`, 2026-11-26, 트리 `ca9f5ba5bc` + 이 배치의 작업 트리 변경, 커밋 없음)
+
+**A8 preflight**: HEAD `ca9f5ba5bcac6f55af0abe3de9e541242b0952ee`(= `baseline_revision`); 모든 cargo는 `env -u RUST_LOG CARGO_TARGET_DIR=/mnt/build/cargo-magicpot`, 한 번에 하나; `pgrep -a 'cargo|rustc'` 0; `ideapot-32-pg186 Up 4 days`; `df -h /mnt/build` 337G 여유; `test ! -e target` 참(시작·끝). `git status`의 다른 수정은 이 계획 파일(M0 Notes·frontmatter)과 `docs/devcontainer-host-browser.md`(이 엔트리 것 아님, 건드리지 않음)뿐.
+
+**바꾼 파일**: `crates/adapters/src/pg/topic_store.rs`, `crates/adapters/src/pg/projection_state.rs`, `crates/adapters/tests/pg_workbench.rs`, 이 계획(K1 체크·이 절). application·web·Turso·memory·conformance·commit·`PgLedgerWriter`·`load_events_after_global`·명령 guard 무변경(`git diff --quiet ca9f5ba5bc -- crates/application crates/domain crates/kernel crates/wire Cargo.lock` 종료 0).
+
+**만든 모양**(Design Notes "K1" 그대로):
+- `begin_topic_projection_read`(`pg/topic_store.rs:1630`, 이름·서명·8개 호출자 무변경)는 빠른 길을 먼저 열고, `None`이면 지금 경로를 새 트랜잭션으로 연다.
+- 빠른 길 `begin_caught_up_topic_projection_read`(`:1645-1674`): `BEGIN` → `SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY` → `pg_advisory_xact_lock_shared(0x1DEA, 1)` → 버전 행 조회(`find_projection_version`, 쓰기 없음, 행 없으면 `None`) → `COALESCE(MAX(sequence_number), 0)` → `checkpoint >= head`(행이 있을 때만)이면 그 트랜잭션을 돌려줌; 아니면 `ROLLBACK` 후 `None`.
+- 지금 경로 `begin_topic_projection_catch_up`(`:1676-`): HEAD 함수 본문 그대로(배타 `pg_advisory_xact_lock` + `ensure` + 창 읽기·해시 앵커·적용 + 무조건 `advance`). 한 트랜잭션은 한 모드만(승격 없음); 두 트랜잭션은 차례로 열리므로 한 읽기가 pool 연결을 둘 동시에 잡지 않는다.
+- `projection_state.rs`: `find_projection_version`(`:72`, `fetch_optional`)을 더하고, 같은 질의·행 해석을 `read_projection_version`과 나누려고 `PROJECTION_VERSION_QUERY`·`projection_version_from_row`(`:86-99`)로 뽑음 — `read_projection_version`의 동작(문장·오류)은 같다.
+- 8개 호출자 재확인: 모두 barrier 트랜잭션 안에서 SELECT만 하고(`READ ONLY`에서 새 시험이 8개 모두를 부름), 다른 barrier 트랜잭션을 열지 않는다(`self.` 호출은 `cursor_token`뿐). topic projection 표에 쓰는 곳은 `commit`(`:714`, 배타) 과 따라잡기(배타)뿐이고 barrier를 잡는 다른 곳은 `PgLedgerWriter::append`·`load_events_after_global`·`migrate_durable_identity`(모두 배타) — 공유 보유 중 어떤 쓰기도 sequence를 할당·commit하지 못한다.
+
+**시험**(`pg_workbench.rs`, 모두 `#[ignore = "requires DATABASE_URL when run explicitly"]`, 공용 `BarrierFixture`: 새 DB·계정 셋·사안 하나·첫 읽기로 checkpoint = head 확인; 잠금 관찰은 `pg_locks`의 이 DB advisory `(7658, 1, 2)` 대기자 수, "끝나지 않음" 200 ms·"끝남" 5초 한도, 고정 대기 없음):
+- `pg_caught_up_topic_reads_share_the_ledger_barrier` — 시험 연결이 공유를 쥔 동안 `workbench_snapshot`·`list_topics`·`topic_access_snapshots`가 동시에 끝남; 배타를 쥐면 읽기가 대기자로 보이고 200 ms 안에 끝나지 않으며 풀면 끝남.
+- `pg_a_caught_up_topic_read_writes_nothing` — 8개 읽기(`list_topics`, `topic_access_snapshot(s)`, `workbench_snapshot`, `notification_policy_snapshot`, `session_content`, `topic_content`, `expert_exchanges_for`) 전후 버전 행의 `xmin`·`ctid`와 checkpoint가 같음.
+- `pg_a_topic_read_behind_the_ledger_catches_up_first` — `PgLedgerWriter::append`로 `TopicMemberAdmitted`를 넣어 checkpoint < head를 만든 뒤 `topic_access_snapshot`이 그 구성원과 version + 1을 보고, checkpoint = head, 새 구성원의 `list_topics`에 그 사안.
+- `pg_a_topic_read_during_a_held_writer_sees_the_commit_whole` — 배타 보유 중 append(사건 둘)가 먼저 줄 서고(대기자 1) 읽기가 그 뒤에 줄 섬(대기자 2), 읽기는 끝나지 않음; 풀면 append commit 뒤 읽기가 두 구성원과 version + 2를 봄.
+- `pg_an_abandoned_topic_read_releases_the_barrier` — `max_connections(1)` pool의 store로 배타 보유자 뒤에서 기다리는 읽기 미래를 `tokio::time::timeout`으로 버림 → 보유자를 풀면 5초 안에 다른 연결이 배타를 잡고, 그 pool이 연결을 다시 내주며, 대기자 0, 다음 읽기가 끝남.
+
+**가드**(edit 도구로 바꾸고 이름 붙인 시험만 실행 → 백업 `/tmp/ideapot-1314/k1/backup/topic_store.rs`로 복원, `sha256sum -c` `topic_store.rs: OK` 매번; sha256 `74ec3e5c2c55f457a7b31096dde7f262d121d261e57019f832533e4e1b6362c6`; 로그 `/tmp/ideapot-1314/k1/g*.log`):
+- **G1** 빠른 길 잠금을 `pg_advisory_xact_lock`(배타)로 → `pg_caught_up_topic_reads_share_the_ledger_barrier` 실패(종료 101): `caught-up reads do not wait for a reader holding the barrier shared: Elapsed(())`.
+- **G2** 빠른 길의 잠금 문장 삭제 → `pg_a_topic_read_during_a_held_writer_sees_the_commit_whole` 실패(101): `a read finished while a writer held the barrier: Ok(Ok(Some(… members: {owner}, version: 1 …)))` — commit 전 상태를 돌려줌.
+- **G3** 빠른 길에 `advance_projection_version` 되살림 → `pg_a_caught_up_topic_read_writes_nothing` 실패(101): `cannot execute UPDATE in a read-only transaction`. 덧붙여 `READ ONLY`까지 지운 변형(G3b)도 실패: `a caught-up read must not update the projection version row` (`xmin`/`ctid` `("1694354","(0,10)")` ≠ `("1694346","(0,2)")`).
+- **G4** 비교 `current.checkpoint >= head`를 늘 참(`|| true`, 행이 있을 때) → `pg_a_topic_read_behind_the_ledger_catches_up_first` 실패(101): `the read folds the appended admission before answering`. (행 없음까지 참으로 한 더 넓은 변형은 fixture의 첫 읽기에서 버전 행이 생기지 않아 `UnexpectedNullError`로 실패 — 기록만.)
+- 가드 실패로 남은 시험 DB 8개(`ideapot_barrier_*`)는 `DROP DATABASE … WITH (FORCE)`로 지움(남은 것 0).
+
+**게이트**(`/tmp/ideapot-1314/k1/gates.sh`, 로그 `/tmp/ideapot-1314/k1/gates/`, `summary.tsv` 종료 코드·시간): `cargo fmt --check` 0 (3 s); `cargo clippy -p ideapot-adapters --features pg --all-targets -- -D warnings` 0 (19 s); `cargo clippy --workspace --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso -- -D warnings` 0 (20 s); `DATABASE_URL=… cargo test -p ideapot-adapters --features pg --test pg_workbench --test pg_ledger --test pg_context_change --test pg_sharing --test pg_access_upgrade --test pg_command_guard --test pg_projection -- --ignored` 0 (37 s; pg_workbench 7 — 새 다섯이 `running` 목록에 —, pg_ledger 22, pg_command_guard 5, pg_access_upgrade 4, pg_projection 2, pg_context_change 1, pg_sharing 1, 실패 0); `IDEAPOT_CONFORMANCE_REPORT=/tmp/ideapot-1314/conformance-after/memory.txt cargo test -p ideapot-application --test persistence_conformance -- --nocapture` 0 (sha256 `8ac201ab…5dc3b5`); `DATABASE_URL=… cargo xtask conformance` 0 (354 s, `all 3 backends passed; normalized transcripts identical`); `cargo test -p ideapot-application --test attention` 0 (34 passed); `cargo test -p ideapot-adapters --features pg,turso` 0 (165 s, 91 passed, 0 failed, 53 ignored). 추가 줄 `serde_json::Value`·`#[allow`·`std::time::Instant` 0. 끝에 `target` 없음.
+- conformance 바이트 비교: 기준선 트리의 memory transcript는 따로 만들지 않았다 — memory transcript를 만드는 소스(`crates/application`·`domain`·`kernel`·`wire`·`Cargo.lock`)가 기준선과 바이트 같으므로(위 `git diff --quiet` 0) 같은 transcript이고, PG·Turso는 `xtask conformance`가 memory와 바이트 비교했다. K5가 기준선 worktree로 `conformance-base`를 만들면 그때 직접 diff.
+
+**계획 밖 결정·HEAD와 다른 점**: (1) `projection_state.rs`의 질의·행 해석을 두 함수가 나누도록 뽑음(중복 방지; 동작 같음). (2) G4 변형을 "비교만 늘 참"으로 잡음(이유 위). (3) G3에 `READ ONLY` 없이도 `xmin`/`ctid` 단언이 잡는지 보는 G3b를 더함. B-항목 없음: `deadlock detected`·끝나지 않는 시험 0, conformance 같음.
+
+**리뷰(동시성)에 넘길 점**: (a) commit은 checkpoint를 올리지 않으므로 commit 뒤 첫 읽기들은 빠른 길에서 뒤처짐을 보고 배타 경로로 간다 — commit 직후 동시에 온 읽기는 모두 배타로 가서 차례로 줄 서고(첫 하나만 창이 있고 나머지는 빈 창에도 `advance` UPDATE), 그 읽기마다 빠른 길 트랜잭션 하나(쓰기 없음, `ROLLBACK`)가 더 든다; 쓰기가 잦은 경우의 비용은 M1의 writing 칸이 보여 준다 [INFERENCE]. (b) 정확성은 "barrier에 쓰는 모든 경로가 배타를 먼저 잡는다"에 기댄다(위 재확인). (c) 기다리는 배타 요청 뒤에 온 공유 요청은 그 배타 뒤에 줄 선다 — `pg_a_topic_read_during_a_held_writer_sees_the_commit_whole`에서 append(대기자 1) 뒤에 줄 선 읽기(대기자 2)가 append의 commit 전체를 본 것이 그 관찰이다; 그래서 공유 읽기가 이어져도 쓰기가 굶지 않는다 [INFERENCE: 이어지는 공유 읽기 부하에서의 굶김 없음은 시험하지 않음, M1 writing 칸]. (d) `READ ONLY` 트랜잭션은 xid가 없어 commit에 WAL flush가 없다 [INFERENCE: PG 동작; 수치는 M1의 UPDATE 수 0·WAL 대기 표본].
+
+### M1 — K1 트리 표적 측정과 DP-perf (측정 M `Measure1314M0`, 2026-11-26, 트리 `ca9f5ba5bc` + K1 작업 트리 변경, 커밋 없음)
+
+저장소 파일 변경 0(이 Notes 절과 M1 체크만). 원자료·도구 `/tmp/ideapot-1314/`(지워질 수 있음). 관찰이 기본, 추론은 [INFERENCE].
+
+**A8 preflight**(2026-11-26T12:25:58Z): HEAD `ca9f5ba5bcac6f55af0abe3de9e541242b0952ee`; 측정한 트리 = HEAD + K1 작업 트리 변경 — `git diff --stat`: `crates/adapters/src/pg/projection_state.rs` 38 ±, `crates/adapters/src/pg/topic_store.rs` +52, `crates/adapters/tests/pg_workbench.rs` 487 ±(그 밖의 수정은 이 계획과 `docs/devcontainer-host-browser.md`); sha256 `topic_store.rs` `74ec3e5c2c55f457a7b31096dde7f262d121d261e57019f832533e4e1b6362c6`(K1 Notes의 백업 값과 같음), `projection_state.rs` `1d2730f65eac4c042c5b61e89277173b77580e9347f1c84597c09ff6a091a2dd`, `pg_workbench.rs` `65388d6481e06d2525a77cebe6e5287b13ec8553e3cd3bb693ef3e465c718426` — 측정 끝에 다시 재어 같음. 셸 `RUST_LOG=debug` → 모든 실행 `env -u RUST_LOG`; `CARGO_TARGET_DIR=/mnt/build/cargo-magicpot` 상속; `IDEAPOT_*` 0; `df -h /mnt/build` 332G 여유(끝 241G); `pgrep -a 'cargo|rustc'` 0; `docker ps`에 `ideapot-32-pg186 Up 4 days`만, compose 프로젝트 0; `test ! -e target` 참(시작·끝); `git worktree list`는 시작·끝 모두 이 checkout 하나.
+
+**harness(M0와 같음 + 뒤에 붙인 두 단계)**: `run.sh`·spec의 방문·단독 읽기 셈은 M0 그대로(같은 기본값: N ∈ {50, 200, 350} × c ∈ {1, 3} × 3회 × quiet/writing, warm-up 1회). M1에서 더한 것(모두 각 N의 방문 **뒤**라 방문 수치에 영향 없음): (a) `xact-after-write` — owner CLI commit 1건 뒤 첫 단독 읽기와 그다음 읽기의 시간·xact·버전 행 UPDATE(셈 조건 같음, 2회); (b) `MEASURE_STARVE=4` — 마지막 N에서 owner commit 10건의 CLI 벽시간을 혼자일 때와 단독 홈 읽기 4개가 쉬지 않고 도는 동안 비교. `analyze.mjs`에 두 표를, `harness/m1-compare.mjs`(계약 판정), `MEASURE_REPO`(짝 기준선)를 더했다. `MEASURE_REPO`는 처음 쓰였고 고칠 것 없이 동작했다(`build_exit=0`, compose 프로젝트 `wt-ideapot-m1-base`).
+
+**실행**(모두 `env -u RUST_LOG MEASURE_STARVE=4 …/run.sh <label> base`, 한 번에 하나, 각각 끝에 `compose_left=0`·sampler 0): `runs/m1-smoke`(N 5·20, 검증용) → **`runs/m1-k1-a`**(12:46Z) → **`runs/m1-base-p`**(12:56Z, 짝 기준선: `git worktree add --detach /mnt/build/wt-ideapot-m1-base ca9f5ba5bc` + `.env`·`e2e/node_modules`·이 checkout의 `docs/devcontainer-host-browser.md` 복사(빌드 맥락만 맞춤 — 제품 소스는 `git diff --stat ca9f5ba5bc -- crates` 빈 출력), `MEASURE_REPO=/mnt/build/wt-ideapot-m1-base`; 끝나고 `git worktree remove --force` + `prune`, 목록 깨끗) → **`runs/m1-k1-b`**(13:23Z). 짝 기준선은 두 K1 실행 사이에 돌았다.
+
+**결과 1 — 클라이언트 시간(방문 → 첫 `ready`), 칸별 rep max의 중앙값 [최소, 최대], 초**(K1 = `m1-k1-a`+`m1-k1-b` 6회, `combine.mjs` → `m1-pooled.md`; 짝 = `m1-base-p` 3회; M0 = 두 실행 6회):
+
+| N | 경우 | c | **K1 (6회)** | 짝 기준선 (3회) | M0 (6회) |
+|---|---|---|---|---|---|
+| 50 | quiet | 1 | **0.13** [0.11, 0.35] | 0.86 [0.86, 1.11] | 0.56 [0.45, 0.79] |
+| 50 | quiet | 3 | **0.19** [0.15, 0.26] | 2.44 [2.25, 2.44] | 1.25 [1.20, 1.63] |
+| 50 | writing | 1 | **0.16** [0.12, 0.42] | 0.90 [0.89, 0.91] | 0.52 [0.48, 1.19] |
+| 50 | writing | 3 | **0.18** [0.15, 1.08] | 2.42 [2.39, 2.62] | 1.27 [1.14, 1.67] |
+| 200 | quiet | 1 | **0.53** [0.40, 0.69] | 2.18 [1.92, 2.24] | 1.90 [1.72, 2.41] |
+| 200 | quiet | 3 | **0.47** [0.41, 0.58] | 5.83 [5.76, 9.54] | 4.96 [4.35, 5.63] |
+| 200 | writing | 1 | **0.43** [0.37, 1.02] | 4.22 [3.92, 4.94] | 1.90 [1.60, 2.61] |
+| 200 | writing | 3 | **0.51** [0.46, 0.74] | 10.82 [10.31, 12.24] | 5.13 [4.37, 6.41] |
+| 350 | quiet | 1 | **0.67** [0.58, 1.27] | 3.29 [2.97, 3.49] | 4.80 [4.08, 6.31] |
+| **350** | **quiet** | **3** | **0.78 [0.70, 1.40]** | 8.11 [8.06, 8.45] | 18.04 [16.86, 24.96] |
+| 350 | writing | 1 | **0.83** [0.64, 0.99] | 2.99 [2.95, 3.17] | 7.33 [6.00, 8.50] |
+| **350** | **writing** | **3** | **0.81 [0.70, 0.88]** | 8.43 [8.05, 9.00] | 17.84 [10.99, 21.23] |
+
+K1에서는 동시 3이 동시 1과 거의 같다(N=350: 0.78 vs 0.67, 0.81 vs 0.83) — 읽기끼리 서로를 기다리지 않는다. 기준선에서는 동시 3이 약 2.5–3배.
+
+**결과 2 — 서버·잠금·호스트**(반복 창 안; `runs/m1-*/summary.md`): 페이지마다 홈 읽기 POST 1개. 앱 로그 `read_attention_reflected` N=350·c=3 서버 p50: K1 0.70 s·0.66 s(최대 1.28·0.69) vs 짝 기준선 7.99 s(quiet)·8.34 s(writing). barrier 대기자 ≥1 표본: K1 0–17 %(N=350·c=3 0 %·5 %, 최대 1–2), 짝 기준선 c=3 72–91 %(최대 3–4); **공유 보유자 최대 4**(K1 두 실행; 기준선 0). WAL 대기 표본: K1 0–17 %(N=350은 0 %), 짝 기준선 33–77 %. PG 로그 잠금 대기 ≥200 ms: K1 a 1건(542 ms, 배타 — 643 ms 걸린 `COMMIT` 뒤), K1 b 2건(416 ms 공유·294 ms 배타 — 398 ms `COMMIT` 뒤), 짝 기준선 7건(최대 447 ms); **>1 s 0, `deadlock detected` 0**(B3 아님). ≥250 ms 문장: `VACUUM (ANALYZE)`(harness), 호스트 I/O 아래 느린 `COMMIT`(최대 791 ms), K1 b의 사건 읽기 몇 개(최대 1197 ms, 13:31–13:32 — 호스트 PSI io some 25–34 % 구간). 앱 pool 신호 0(세 실행). 호스트(N=350 반복 창 평균): **K1 a load1 6.6–7.4, PSI io some 0.9–2.7 %; 짝 기준선 8.8–12.9, 1.9–6.9 %; K1 b 20.5–22.4, 15.0–34.0 %**(M0 실행 때의 6–20 %보다 시끄러움) — K1 b는 가장 시끄러운 호스트에서도 a와 같은 값을 냈다(fsync를 읽기에서 뺐으므로 [INFERENCE]).
+
+**결과 3 — 단독 홈 읽기 하나의 PG 트랜잭션(결정적 지표, 계약 규칙 (2))**:
+
+| N | 트리 | xact / 사안 | 버전 행 UPDATE: 첫 읽기(시드 뒤) · 둘째 읽기 | 클라이언트 s(1st, 2nd) |
+|---|---|---|---|---|
+| 50 | K1 a / b | 10.08–10.14 | **0 · 0**(이 N에서는 로그인 홈 읽기가 이미 따라잡음) | 0.15, 0.06 / 0.07, 0.07 |
+| 200 | K1 a / b | 10.04–10.05 | **1 · 0** | 1.59, 0.34 / 0.73, 0.62 |
+| 350 | K1 a / b | 10.05–10.06 | **1 · 0** | 0.91, 0.59 / 1.39, 0.92 |
+| 50 / 200 / 350 | 짝 기준선 | 10.07–10.15 | **101 / 401 / 701**(= 2N + 1, 매번) | 350: 8.94, 6.27 |
+
+따라잡힌 읽기는 버전 행을 **0번** 쓴다(기대 그대로, 계획 G3); 원장이 앞선 첫 읽기는 배타 경로 한 번(UPDATE 1)뿐이다. xact_commit / 사안은 K1에서도 ≈ 10.05로 같다 — 읽기 전용 트랜잭션도 commit으로 세기 때문이고, 바뀐 것은 쓰기(UPDATE·WAL flush)다.
+
+**결과 4 — commit 바로 뒤 읽기(K1 위험 메모 (a))** — owner commit 1건 → 2 s → 단독 읽기 둘:
+
+| N | 트리 | 1st 읽기 s | 1st xact | 1st UPDATE | 2nd 읽기 s | 2nd xact | 2nd UPDATE |
+|---|---|---|---|---|---|---|---|
+| 350 | K1 a | 0.55, 0.58 | 3606, 3532 | **1, 1** | 0.51, 0.55 | 3534, 3536 | **0, 0** |
+| 350 | K1 b | 2.96, 0.55 | 3604, 3534 | **1, 1** | 0.61, 0.54 | 3534, 3532 | **0, 0** |
+| 200 | K1 a / b | 0.32, 1.33 / 1.16, 0.42 | 2024–2145 | **1** | 0.27, 0.66 / 0.54, 0.38 | 2023–2024 | **0** |
+| 350 | 짝 기준선 | 3.14, 3.16 | 3584–3627 | 701 | 2.86, 3.37 | 3582–3584 | 701 |
+
+commit 뒤 첫 읽기의 추가 비용은 배타 따라잡기 1회 + 버려진 빠른 길 트랜잭션 1개(xact +1–2; 각 N의 첫 commit 뒤 +70–140은 짝 기준선에도 있는 같은 꼴이라 K1 몫이 아님 [INFERENCE: 그 commit 전후 다른 backend의 늦은 통계 반영]). 시간 차이는 단독에서 0–0.1 s 수준이고, 튄 값(2.96 s, 1.33 s)은 PSI io가 높던 구간이다. 방문 harness의 writing 칸(1.5 s마다 commit)도 quiet와 같은 수준이다(위 결과 1). "commit 직후 동시에 온 읽기가 모두 배타로 줄 섬"은 c=3 writing 수치(0.81 s)에서 비용으로 드러나지 않았다.
+
+**결과 5 — writer 굶김 probe(N=350, `MEASURE_STARVE=4`)**: owner commit의 CLI 벽시간 — K1 a: 혼자 p50 0.05 / 최대 0.05 s, 읽기 4개가 도는 동안 p50 0.05 / 최대 0.05 s(그동안 홈 읽기 53개 완료, p50 0.66 s); K1 b: 0.05/0.06 → 0.05/0.05(읽기 52개, p50 0.69 s); 짝 기준선: 0.06/0.14 → 0.09/0.20(읽기 4개 완료, 각 12.78 s). 그 창의 PG 잠금 대기 ≥200 ms 0건(세 실행). **공유 읽기가 계속 들어와도 writer는 굶지 않는다**(PG 잠금 대기열에서 기다리는 배타 뒤로 새 공유가 줄 섬 — K1 Notes (c)와 일관).
+
+**DP-perf(S1) 판정 — `m1-compare.mjs --m0 m0-base,m0-base2 --fixed m1-k1-a,m1-k1-b --paired m1-base-p`(→ `m1-decision.md`)**:
+- quiet(N=350, c=3): K1 중앙값 **0.78 s** ≤ min(0.5 × 18.04, 2.5) = **2.5 s**.
+- writing(N=350, c=3): K1 중앙값 **0.81 s** ≤ min(0.5 × 17.84, 2.5) = **2.5 s**.
+- **K1b: 건너뜀(SKIPPED)** — 두 경우 모두 트리거 아래. 설계·수치는 K4가 deferred-work에 남긴다(S1).
+
+**S7 harness(≤ M0의 50 %, 짝 규칙 (1))**:
+
+| 경우 | K1 중앙값 ≤ 0.5 × 기준 중앙값 | K1 최대 ≤ 0.5 × 기준 최소 | 판정 |
+|---|---|---|---|
+| quiet vs M0 | 0.78 ≤ 9.02 | 1.40 ≤ 8.43 | **PASS** |
+| quiet vs 짝 기준선 | 0.78 ≤ 4.05 | 1.40 ≤ 4.03 | **PASS** |
+| writing vs M0 | 0.81 ≤ 8.92 | 0.88 ≤ 5.49 | **PASS** |
+| writing vs 짝 기준선 | 0.81 ≤ 4.21 | 0.88 ≤ 4.03 | **PASS** |
+
+짝 의미의 통과: 네 줄 모두 통과 — M0 중앙값·띠와 같은 시간대 짝 기준선 둘 다에 대해 성립하고, K1 b는 M0보다 시끄러운 호스트(PSI io some 15–34 %)에서 쟀다. B3 해당 없음(>1 s 잠금 대기·교착 0). 칸별 ±30 %를 넘는 반복은 K1에도 여러 칸에 있다(예: 50/writing/3 1.08 vs 중앙값 0.18, 350/quiet/1 1.27 vs 0.67, 350/quiet/3 1.40 vs 0.78 — 절대값 0.2–0.9 s의 튐); M0 B4 결정대로 기록만 하고, 판정은 띠의 최대까지 넣은 위 표로 한다.
+
+**이상·발견**: (a) 짝 기준선은 M0보다 N=350에서 빨랐고(8.11 vs 18.04 s) N=50·200의 c=3·writing에서는 느렸다(예: 200 writing c=3 10.82 vs 5.13 s) — 호스트 I/O 상태가 다른 시간대의 같은 트리 수치를 두 배까지 바꾼다는 M0 B4 기록과 일관; 결정적 지표(UPDATE 2N + 1, xact 10.1/사안)는 M0와 같았다. (b) 짝 기준선 worktree는 빌드 캐시가 맞지 않아 이미지 전체를 다시 빌드했다(약 15분, 12:56Z–13:11Z); 이미지 `wt-ideapot-m1-base-*`는 docker에 남겨 두었다(K5 짝 비교에서 같은 경로·프로젝트 이름이면 다시 씀). (c) 시드 뒤 첫 읽기(N=200·350)는 시드 사건 전체를 배타로 따라잡느라 0.7–1.6 s.
+
+**남길 파일**(`/tmp/ideapot-1314/`, M0 것은 그대로): `runs/m1-k1-a/`, `runs/m1-k1-b/`, `runs/m1-base-p/`, `runs/m1-smoke/`(검증), `m1-pooled.md`, `m1-paired-base.md`, `m1-decision.md`, `m1-notes.md`, `harness/m1-compare.mjs`(+ 갱신된 `measure.spec.ts`·`analyze.mjs`·`run.sh`·`sampler.mjs`), `m1-*.out`.
+
+### K2 — 홈 읽기 서버 시한 (빌더 B `Build1314B1`, 2026-11-26, 트리 `ca9f5ba5bc` + K1 작업 트리 변경 + 이 배치, 커밋 없음)
+
+**A8 preflight**(`/tmp/ideapot-1314/k2/preflight.txt`, 2026-11-26T13:41:59Z — 첫 cargo 전, 코드 편집 뒤): HEAD `ca9f5ba5bcac6f55af0abe3de9e541242b0952ee`; 셸 `RUST_LOG=debug`(모든 cargo `env -u RUST_LOG`), `RUST_BACKTRACE=1`, `RUSTFLAGS` 없음, `CARGO_TARGET_DIR=/mnt/build/cargo-magicpot`; `IDEAPOT_*` 0; `df -h /mnt/build` 238G 여유; `pgrep -a 'cargo|rustc'` 0; `ideapot-32-pg186 Up 4 days`; `test ! -e target` 참(시작·끝). K1 파일(`pg/*`, `pg_workbench.rs`)과 `docs/devcontainer-host-browser.md`는 건드리지 않음.
+
+**바꾼 파일**: `crates/web/src/attention.rs`, `crates/server/tests/attention_access.rs`, 이 계획(K2 체크·이 절), 그리고 **범위 밖 예외 둘(오케스트레이터 승인 2026-11-26)**: `crates/server/Cargo.toml` `[dev-dependencies]`에 `tokio = { workspace = true, features = ["test-util"] }`(F3의 `tokio::time::pause` — `test-util`은 `ideapot-application`의 dev-dep에만 있어 `cargo test -p ideapot-server`에서는 쓸 수 없음, `cargo tree`로 확인; dev-dep만이라 서버 바이너리 무관), `crates/web/Cargo.toml` server 전용 `tokio` features `["rt"]` → `["rt", "time"]`(`tokio::time::timeout`; 지금까지는 `hyper-util`·`tower-http`를 거쳐 통합으로만 켜져 있었음 — 명시). `git diff --stat Cargo.lock` 빈 출력, wasm32 clippy 0, `STAGES=license /tmp/ideapot-32-gates.sh` 0(NOTICE 같음).
+
+**만든 모양**(Design Notes "F3" 그대로):
+- `HOME_READ_DEADLINE`(`web/src/attention.rs:111-119`, `pub const`, server cfg, 20초, 문서 주석): 설정 손잡이 없음. 시험이 값을 따라가도록 `pub`.
+- `read_attention_reflected`(`:121-149`): `topic_id`가 없을 때만 `service.read_reflected(…)` 미래 전체(목록 + 사안마다의 읽기 + 선호 읽기)를 `tokio::time::timeout(HOME_READ_DEADLINE, …)`으로 감싸고, 시간이 넘으면 `unwrap_or(Err(AttentionError::Storage))` → 기존 `attention_failure` → `"unavailable"`(다른 저장소 실패와 같은 `ServerFnError` 바이트). 미래는 그 자리에서 버려진다(spawn 없음). 사안 범위 읽기는 `read.await` 그대로. 새 문장·카탈로그 키·`#[allow]`·`serde_json::Value`·`std::time::Instant`·로그 필드 없음. `mark_attention_read` 무변경.
+
+**시험**(`server/tests/attention_access.rs`): 서버 상태는 `OnceLock` 전역이라 한 바이너리의 두 시험이 같은 상태를 써야 한다 — `ask_progress_access.rs`의 꼴대로 `static WORLD: LazyLock<World>`(`:237-281`, 저장소·시계·`PacedReads`와 `init_app_state`)와 `static SERIAL: tokio::sync::Mutex<()>`(`:236`)로 바꾸고, 기존 시험은 그 `WORLD`의 저장소·시계를 쓴다(단언 무변경). `PacedReads`(`:185-227`): 상태의 `workbench_read` wrapper — 시험이 사안마다 다음 스냅샷 한 번을 `Slow(d)`(paused 시계로 `sleep`)·`Held`(1-permit `Semaphore` "연결"을 잡고 끝나지 않음)·`Fail`(`PortError::Unavailable`)로 정함(한 번 쓰면 지워짐). 새 시험 `a_home_read_past_its_deadline_answers_unavailable`(`:782-862`, `tokio::time::pause`, 실제 대기 0 — 0.01 s): 혼자인 사안 1개 사람·3개 사람(이 시험의 id·`FakeId(500_000, 5_000_000)`)으로 (1) `Fail` → 기존 `"unavailable"` 문자열 = 기준; (2) `HOME_READ_DEADLINE − 1 s` 늦은 읽기는 `ready`; (3) `Held`는 사안 1개·3개 모두 정확히 시한(≥ 20 s, < 21 s)에 기준과 **같은 문자열**로 답하고, 그 붙잡힌 스냅샷이 실제로 불렸으며(pace 소비) 연결 permit이 돌아옴(버려진 읽기가 아무것도 쥐지 않음) — 바깥 `timeout(2 × 시한)`이 시한 없는 변형을 멈춤 대신 실패로 만든다; (4) 사안 셋 각 8 s(각각은 시한 안, 합 24 s) → 20 s에 기준과 같은 답(시한은 읽기 전체에); (5) 사안 범위 읽기는 시한 + 8 s 늦어도 `ready`(범위 읽기에는 시한 없음).
+
+**가드 G7**(edit 도구로 바꾸고 새 시험만 실행 → 백업 `/tmp/ideapot-1314/k2/backup/attention.rs`로 복원, 매번 `sha256sum -c` `attention.rs: OK`; sha256 `3fa453884434b287d1435c3aeb8e985fee2258a5c93f51115278e9550dbcae2c`; 로그 `/tmp/ideapot-1314/k2/g7*.log`):
+- **G7a** 감싸기 삭제(`read.await` 하나) → 실패(101) `attention_access.rs:821` `the deadline ends a held read: Elapsed(())`.
+- **G7b** 잘못된 범위(시한을 사안 범위 읽기에, 홈 읽기는 그대로) → 실패(101) 같은 줄 `Elapsed(())`.
+- **G7c** 모든 읽기에 시한 → 실패(101) `:858` `one topic's read is not bounded: ServerError { message: "unavailable", … }`.
+- **G7d**(계획 밖 덧붙임) 읽기를 `tokio::spawn`하고 `JoinHandle`에 시한(답은 같지만 읽기는 계속 돎) → 실패(101) `:834` `the dropped read holds no connection` left 0 right 1.
+
+**게이트**(`/tmp/ideapot-1314/k2/gates.sh`, 로그 `/tmp/ideapot-1314/k2/gates/`, `summary.tsv`; 한 번에 cargo 하나): `cargo fmt --check` 0 (2 s); `cargo clippy -p ideapot-web --features server --all-targets -- -D warnings` 0 (28 s); `cargo clippy -p ideapot-server --features test-kit --all-targets -- -D warnings` 0 (30 s); `cargo clippy --workspace --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso -- -D warnings` 0 (28 s); `cargo clippy -p ideapot-web --features web --target wasm32-unknown-unknown -- -D warnings` 0 (17 s); `cargo test -p ideapot-server --test attention_access` 0 (2 passed); `cargo test -p ideapot-server --features test-kit --test attention_access --test artifact_attention_access --test client_relay_attention_access --test execution_freeze_access` 0 (2 + 1 + 1 + 1 passed); `cargo test -p ideapot-web --features server --lib attention` 0 (62 passed); `cargo xtask experience-check` 0 (`0 violations in 2421 scoped items`); `--self-test` 0 (`19 rules each found at their planted line, negative fixtures clean`); `LOG_DIR=/tmp/ideapot-1314/k2/license STAGES=license /tmp/ideapot-32-gates.sh` 0 (8 s); `git diff --stat Cargo.lock` 빈 출력; 새 `+` 줄에 `serde_json::Value|#[allow|std::time::Instant` 0; `test ! -e target` 참.
+
+**B3(시한 뒤 DB 쪽)**: K1의 `pg_an_abandoned_topic_read_releases_the_barrier`를 이 트리에서 다시 돌림(`DATABASE_URL=…55434… cargo test -p ideapot-adapters --features pg --test pg_workbench -- --ignored pg_an_abandoned_topic_read_releases_the_barrier`) 0, 1 passed, 시험 전체(새 DB fixture 포함) 1.80 s — 버려진 읽기 뒤 배타 barrier·pool 연결·대기자 0 확인. 그 시험의 한도는 5 s(`FINISHES`)라 "1 s 넘게 남는 백엔드 없음"을 직접 재지는 않았다; 시험 전체 1.80 s가 상한이다. B-항목 없음.
+
+**계획 밖 결정·다른 점**: (1) 두 manifest 줄(위, 승인됨). (2) `HOME_READ_DEADLINE`을 `pub`으로(시험이 값을 따라감). (3) 기존 시험의 상태 초기화를 공유 `WORLD`로 옮김(한 바이너리 두 시험 — 저장소 공유, 다른 id·`FakeId` 범위, `SERIAL`로 차례). (4) G7c·G7d를 더함. (5) "사안 집합만 달리해도 같은 응답"은 사안 1개·3개 사람의 붙잡힌 읽기 문자열 = `Fail` 문자열로 봄(사안 0개는 사안 읽기가 없어 붙잡을 곳이 없음).
+
+**리뷰에 넘길 점**: (a) 시한은 `read_reflected` 미래 전체를 버린다 — 사안 하나의 읽기 도중이면 그 트랜잭션은 drop으로 `ROLLBACK`이 쌓이고 연결은 진행 중 문장 하나 뒤 반납(F3 sqlx 분석, K1 PG 시험). (b) 시험의 "연결"은 memory wrapper의 permit이다 — PG 연결 자체는 K1 PG 시험이 본다. (c) 공유 `WORLD`는 기존 시험의 "새 저장소" 가정을 바꿨다: 그 시험의 `event_count` 단언은 `SERIAL` 아래에서만 성립한다(앞으로 이 파일에 시험을 더하면 `SERIAL`을 잡아야 함).
+
+### K3 — 웹 single-flight (빌더 B `Build1314B1`, 이어서 오케스트레이터, 2026-11-26)
+
+- `live_updates.rs`의 `Flight`·`ReadFlight`가 회선에 읽기 하나만 두고, 그동안의 변경은 최신 최소 cursor로 뒤따르는 읽기 하나에 묶는다. 첫 프레임 또는 3초 대체를 기다리고, reset 전에 보낸 답은 적용하지 않는다. 홈 사안 목록, 전문가 요청 두 목록, 프레임의 `use_panel_read_while`에 적용했다. 프레임 attention의 300 ms는 처음 처리하지 않은 이유부터 센다. 기존 홈 attention `HomeReads`는 그대로다.
+- 빌더의 전체 웹 lib 시험 1336 passed(`k3/lib-first.log`), wasm32 clippy 통과. G5(동시 요청 제한 제거)에서 6개 시험, G6(대기를 매번 다시 시작)에서 2개 시험이 실패했다(`k3/g5.log`, `k3/g6.log`). G6 변경 중 모델 할당량 오류로 중단되어 오케스트레이터가 한 줄을 복원하고 `cmp`로 백업과 바이트 동일함을 확인했다.
+- 복원 뒤 오케스트레이터가 `cargo fmt --check`, web server all-targets clippy, 대상 lib 시험 179 passed, `experience-check` 2436항목 위반 0 및 `--self-test` 19규칙을 실행했다(`k3/gates/`). `target`은 없다. 전체 lib와 wasm32 clippy는 복원 전의 정상 코드에서 빌더가 실행한 결과다.
+- `topic_frame`의 새 시험은 마지막 실행의 latch 성공 번호가 시작 번호와 같은지 각 읽기마다 확인한다. K3e에서 실제 브라우저의 첫 표시·회복과 회선 수를 확인한다.
+
+### K3e — 브라우저의 사안 attention 단일 비행
+
+- 같은 요청 추적기와 응답 보류 장치를 홈·사안 범위가 함께 쓴다. 새 브라우저 시험은 첫 사안 attention 응답을 보류해도 개요가 열리고, 소유자의 변경 세 건이 도착해도 요청이 하나만 진행되며, 풀면 최신 cursor로 정확히 한 번 더 읽어 세 항목을 모두 그리는지 확인한다. 보류 없이 다음 세 건도 새로고침 없이 나타나야 한다. 모아 읽는 시한은 브라우저의 가상 시계로 넘기고, 변경 도착과 목록 표시는 실제 SSE·DOM으로 기다린다.
+- 정적(`/tmp/ideapot-1314/k3e/static.tsv`): `check:helpers` 0건 / 86파일, `check:helpers:self-test`·`report:self-test` 통과, 변경 TS 세 파일 `tsc --noEmit`(12.25 설정) 통과, 더미 `--list` 275 tests in 86 files(README와 일치). 모두 종료 0.
+- 시작 전(`/tmp/ideapot-1314/k3e/preflight.log`): `/mnt/build` 여유 228 GiB, `CARGO_TARGET_DIR=/mnt/build/cargo-magicpot`, `RUST_LOG=debug`는 실행에서 제거, `RUST_BACKTRACE=1`, `RUSTFLAGS`·`IDEAPOT_*` 없음. 실행 중인 cargo와 다른 compose 프로젝트 없음, `target` 없음, `ideapot-32-pg186` Up.
+- PG `attention-surfaces.spec.ts`: 종료 0, 4 passed(브라우저 27.7 s, 전체 609 s). 새 시험 1.6 s. 기존 같은 변경의 세 화면·접근 불가 구성원 비노출, 읽음과 합의의 분리, `Read again`과 접근성 검사가 그대로 통과했다. `--repeat-each 10`: 종료 0, 10/10(개별 1.6–1.7 s, 브라우저 22.8 s, 전체 50 s). 초기 이미지 빌드에 DX/Dioxus 버전 불일치와 `wasm-opt` SIGABRT 진단이 있었지만 빌드는 완료했고 브라우저 시험은 통과했다(`pg-attention-surfaces.log`, `pg-repeat.log`).
+- G5(PG): `Flight::step`의 진행 중 대기를 제거했을 때 새 시험이 `scoped attention reads on the wire at once`에서 기대 1 / 실제 2로 실패했다(Playwright 종료 1, 시험 1.3 s, 전체 628 s, `pg-g5.log`). 같은 줄을 되돌리고 `sha256sum -c`와 `cmp`로 보관한 원본과 바이트 동일함을 확인했다(`restore.log`). G5·G6의 Rust 시험 증거는 위 K3 Notes에 있다.
+- Narrow: `/tmp/ideapot-e2e-narrow.sh <pg|turso> "<스펙 한 개>"`로 PG 22회(합계 1,579 s) 뒤 Turso 22회(1,479 s), 모두 실제 compose/Playwright 종료 0. 시간 초과·재실행 없음. Playwright 파일 필터가 정규식이므로 `consensus.spec.ts` 호출에는 `alignment-consensus.spec.ts` 네 시험도 포함됐다(백엔드별 실행 82건, 중복 제외 78건). Turso `attention-surfaces.spec.ts` 4/4(브라우저 30.6 s, 전체 538 s), 새 시험은 2.2 s. 두 백엔드의 접근성·비노출·회복 회귀도 통과했다. 명령별 종료·경과는 `narrow.tsv`, 브라우저 시간은 개별 로그 참조.
+- 끝(`teardown.log`): 전용 compose 프로젝트 `down -v` 종료 0; 남은 compose 프로젝트 없음, `ideapot-32-pg186` Up, `target` 없음, `/mnt/build` 여유 175 GiB.
+
+### K4 — 문서 (오케스트레이터, 2026-11-26)
+
+- README에 공유 barrier의 읽기 빠른 길과 배타 catch-up·쓰기, pool 크기 유지를 기록했다. CONVENTIONS는 `ReadFlight` 적용 범위·남은 범위 밖 읽기와 서버 홈 읽기 시한 및 DB 연결 반환 제한을 반영했다.
+- deferred-work에 M0·M1 수치, pool·인덱스 판단, 생략한 K1b, 범위 밖 hook, replay의 배타 barrier, DB 시한 검증 한계를 기록했다. 최종 전체 실행 수치는 K5에서 추가한다.
+
 ## Plan Change Log
 
 - 2026-11-26 (계획 작성, 상태 `draft`): `tickets.py find 13.14`의 경로 대신 epic 폴더의 이름 규칙(`story-e2e-timeout-flakes-plan.md`, `story-advisory-lock-bounding-plan.md`)을 따라 `story-home-read-cost-plan.md`로 썼고 frontmatter `ticket: '14'`로 엔트리 14와 잇는다. 계획 STOP S1–S8 열림(파일 위쪽). 계획 중 발견: (1) PG의 모든 projection 읽기가 따라잡을 것이 없어도 버전 행을 UPDATE한다(`projection_state.rs:83-110`이 `:1744`에서 무조건 불림) — 읽기가 쓰기 commit(WAL flush)이 되어 전역 배타 잠금 아래 줄을 서는 것이 "짧은 트랜잭션이 끝없이 줄 섬"(C-M §4, A3 `COMMIT`/`IO:WalSync`)의 코드 쪽 설명이다 [크기는 INFERENCE → M0 귀속 실험]. (2) Turso는 이미 "따라잡혔으면 잠금 없이" 빠른 길이 있다(`turso/topic_store.rs:59-70`) — K1은 PG를 그 계약에 맞추는 일이다. (3) Dioxus 0.7.9 클라이언트는 요청에 abort signal을 걸지 않는다(`client.rs:153-175`) — F3를 클라이언트 취소로 풀 수 없어 S4의 기본이 서버 시한이다. (4) 범위 없는 홈 읽기는 conformance에 없다(K1b가 생기면 시나리오를 더함). (5) `pg_ignored` 단계와 CI가 정해진 시험 파일만 돌려 새 PG 시험은 `pg_workbench.rs`에 둔다. (6) 최종 실행(final2)의 앱 로그가 `/tmp`에서 지워져 기준선을 다시 잰다(S8).
 - 2026-11-26 (사용자 결정): 계획 STOP S1–S8을 모두 권장 기본값으로 확정했다 — S1 빠른 길 먼저·DP-perf 미달이면 K1b를 묻지 않고, S2 pool 5 유지·기록만, S3 색인·migration 없음, S4 홈 읽기 서버 시한 20초(`"unavailable"`), S5 공용 helper를 홈 사안 목록·전문가 요청 두 목록·프레임 panel 읽기 hook과 프레임 attention 대기에, S6 harness 저장소 밖·구조 시험은 `pg_workbench.rs`, S7 최종 PG 두 실행 최대 < 5초·≥5초 0·≥1초 ≤ 12와 harness ≤ M0의 50 %, S8 M0(harness + 귀속 + 기준선 PG 1회)·최종 PG 2회 + Turso 1회. 결정을 frozen 블록 "사용자 결정"에 적고 파일 위쪽의 열린 STOP 절을 지웠으며 상태를 `ready-for-dev`로 바꿨다. 같은 날 코드 읽기로 계획 단계 불확실성 둘을 닫았다: sqlx 0.9가 시한으로 버린 트랜잭션을 다루는 방식(Design Notes "F3")과 K1b 기본 구현의 사안별 호출 순서(Design Notes "K1b") — 남은 것은 빌드 중 결정 지점(STOP 항목). K1 시험에 시한 버림의 PG 정리 시험 하나를 더했다(구조 시험 다섯).
 
 ## Review Triage Log
+
+- 2026-11-26: intent·동시성(GPT-6.1-Terra High)과 security/privacy(GPT-6.2-Astra Medium) 리뷰. Pending 재시도에 막힌 최신 읽기, 취소된 대기자 누적, 권한 reset 뒤 낡은 홈 표시·읽음 요청, 연속 변경 중 전문가·패널 결과 굶김, 대체된 패널 거절과 반복 거절의 복구를 수정하고 아래에 시험·가드를 기록했다. 독립 재리뷰에서 수정된 패널·보안 범위의 남은 지적은 없었다. S5 밖의 사안·workbench 읽기가 연속 알림 중 전체 프레임 복구를 지연할 가능성은 `deferred-work.md` 13.14 절에 [INFERENCE]로 남겼다.
+
+### K3·K3e 리뷰 수정 — Pending, 취소 대기자, 권한 epoch, 연속 변경
+
+- `ReadFlight`의 진행 중 자리는 논리적 읽기 전체가 아니라 HTTP 시도 하나가 점유한다. 화면의 run이 취소되어도 진행 중 HTTP 시도는 답까지 자리를 지키고, 그 run이 이미 교체됐다면 `Pending`을 다시 보내지 않는다. 현행 run의 `Pending`은 기존 250 ms 뒤 같은 최소로 재시도한다. 대기자 등록은 미래가 끝나거나 취소될 때 제거한다. `PanelRead` 타입·latch·recovery와 `HomeReads`의 요청 순서는 그대로다.
+- 홈의 사안 목록과 attention 목록·알림은 읽은 권한 epoch가 달라지면 즉시 가린다. reset 뒤 새 읽기가 실패해도 지난 목록은 복원되지 않고, 같은 epoch에서의 실패 취급은 유지한다. 전문가 목록은 같은 대상과 권한 epoch의 답이면 연속 live 변경 중에도 적용한다. 새 최소는 뒤따르는 읽기에 쓰며, 권한 reset·대상 변경·확인된 변경·명시적 재시도에 대체된 답은 적용하지 않는다.
+- 브라우저 시험은 마지막 세 변경을 가상 시계 0/200/400 ms에 실제 SSE로 받고, 세 번째 변경 전에 300 ms 시점에서 두 번째 cursor를 포함한 요청이 나갔는지 별도로 단언한다. 기존 첫 프레임, 진행 중 요청 하나, 최신 cursor, 새로고침 없이 목록 갱신 단언도 유지한다.
+- A8 시작 전: `/mnt/build` 여유 175 GiB, `CARGO_TARGET_DIR=/mnt/build/cargo-magicpot`, `RUST_LOG=debug`는 실행에서 제거, `RUST_BACKTRACE=1`, `RUSTFLAGS`·`IDEAPOT_*` 없음, 다른 cargo/compose 없음, `ideapot-32-pg186` Up, 루트 `target` 없음(`review-fix/preflight.log`).
+- Rust: 대상 web lib 185 passed(전체 58 s, 시험 0.25 s), fmt(2 s), server all-targets clippy(27 s), wasm32 clippy(16 s), experience-check(8 s, 2443항목 위반 0), self-test(19규칙) 각각 종료 0. 정적 Playwright helper 검사·두 self-test·tsc·`--list` 각각 종료 0, 275 tests / 86 files. 명령·종료·경과와 로그는 `/tmp/ideapot-1314/review-fix/`의 `*.command`, `status.tsv`, `static.tsv`, 개별 `*.log`에 있다.
+- Pending 가드: `Pending` 답을 받아도 회선 자리를 놓지 않게 했을 때 `a_superseded_pending_attempt_releases_the_slot_for_the_newest_minimum`이 `[c0, c3]` 대신 `[c0]`으로 실패했다(종료 101, 51 s, `review-fix/pending-guard.log`). 복원 파일과 백업은 `sha256sum -c` 및 `cmp`로 바이트 일치를 확인했다(SHA-256 `b74c89d1862953a03594a95287faa7e26f22e723dab4afdf06c6e7d5b8cb7654`).
+- PG `attention-surfaces.spec.ts`: `env -u RUST_LOG COMPOSE_PROJECT_NAME=ideapot-1314-review-fix /tmp/ideapot-e2e-narrow.sh pg attention-surfaces.spec.ts`, compose 종료 0(전체 574 s), 4 passed(브라우저 28.3 s, 연속 변경 시험 2.4 s). 로그 `review-fix/pg.log`.
+- Turso 같은 스펙: 같은 명령의 `turso` 실행, compose 종료 0(전체 482 s), 4 passed(브라우저 31.4 s, 연속 변경 시험 2.9 s). 로그 `review-fix/turso.log`. 두 실행의 보고 전용 home budget은 tab stop 18/15를 냈다(시험 실패는 아님). 종료 뒤 compose 프로젝트 없음, `ideapot-32-pg186` Up, 175 GiB 여유, 루트 `target` 없음(`review-fix/teardown.log`).
+
+### K3 재리뷰 수정 — 패널 중간 표시와 거절·마크 무효화
+
+- 패널 HTTP 응답마다 새 live 변경이 오면 resource의 run이 전부 교체되어 첫 표시가 끝없이 밀릴 수 있었다. 같은 사안·권한 epoch·활성 세대·수동 트리거·recovery 세대의 성공만 진행 중 목록의 표시로 받아들이고, 이전 run을 latch 성공으로 세거나 거절을 풀지는 않는다. 새 최소로 따라오는 요청, reset과 사안 교체 시의 검증, `PanelRead` 타입과 recovery 규칙은 그대로다. 두 패널의 첫 답과 다음 답이 계속된 변경 중 표시되고, 마지막 최소로 요청이 끝나야 latch 성공이 세어짐을 시험한다.
+- 전문가 목록의 현재 범위에 온 확정 거절은 Read again·확인된 변경으로 대체되어도 목록을 비운다. 이전 범위의 성공은 계속 무시한다. 재시도 네 번 뒤 온 거절과 다음 `unavailable`에도 이전 답이 재표시되지 않음을 시험한다.
+- 홈 attention의 권한 epoch가 바뀌거나 인증 거절이 오면 마크의 진행·재전송·결과도 초기화한다. 홈 마크 답은 epoch를 직접 검사하므로 화면이 다시 그려지기 전에 reset이 와도 이전 명령의 결과를 적용하지 않는다. 실제 홈 hook에서 마크를 보류하고 reset·인증 거절 후 응답 유실을 모사하여 재전송과 실패 줄이 되살아나지 않음을 확인한다.
+- Rust 최종: fmt(2 s), 대상 web lib 189 passed(전체 55 s, 시험 0.25 s), server `attention_access` 2 passed(전체 44 s, 시험 0.01 s), server all-targets clippy(29 s), wasm32 clippy(17 s), experience-check(8 s, 2443항목 위반 0), self-test(19규칙) 각각 종료 0. `/tmp/ideapot-1314/review-fix-panel/`의 명령·경과·로그 참조. 시작 전 여유 175 GiB, 이전 배치와 같은 A8 설정으로 cargo·compose 독점 확인.
+- PG `attention-surfaces.spec.ts`: `env -u RUST_LOG COMPOSE_PROJECT_NAME=ideapot-1314-review-fix /tmp/ideapot-e2e-narrow.sh pg attention-surfaces.spec.ts`, compose 종료 0(전체 611 s), 4 passed(브라우저 28.3 s, 연속 변경 시험 2.4 s). `review-fix-panel/pg.log`.
+- Turso 같은 스펙: 같은 명령의 `turso` 실행, compose 종료 0(전체 523 s), 4 passed(브라우저 31.2 s, 연속 변경 시험 2.9 s). `review-fix-panel/turso.log`. 두 실행의 보고 전용 home budget은 tab stop 18/15(시험 실패 아님). 정리 뒤 compose 프로젝트 없음, `ideapot-32-pg186` Up, 177 GiB 여유, 루트 `target` 없음.
+
+### K3 재리뷰 수정 — 패널의 확정 거절과 복구 진행
+
+- 같은 사안·권한 epoch·활성 세대의 확정 거절은 live 변경이나 새 run으로 대체되어도 프레임의 기존 거절·정리 경로에 전달한다. 보고를 프레임이 소비할 때까지 보관하므로 다음 응답이 먼저 도착해도 없어지지 않는다. 확정 거절 뒤 `unavailable`에도 패널·다른 읽기·draft가 돌아오지 않으며, 이전 epoch의 거절은 현재 프레임을 비우지 않는다.
+- latch를 풀 자격이 있는 읽기는 HTTP 시도 중 일반 live 변경으로 교체하지 않고 가장 새 최소를 남겨둔다. 회선 응답이 현재 run의 정상 성공이면 기존 `done`을 호출한 뒤 새 최소로 따라간다. `Pending`은 기다리는 변경에 시도를 양보한다. reset·활성·사안 교체·명시 트리거·recovery 세대 보호는 남고, 거절 전에 시작한 run은 latch를 풀 수 없다. 새 held-read 시험에서 거절 전 성공은 숨겨지고, 복구 후 여러 변경 중 유효한 응답은 latch를 풀며, 마지막 최소로 따라 읽는다.
+- 회귀 이름: `a_superseded_panel_refusal_purges_the_frame_before_a_transient_failure`, `a_panel_refusal_from_before_the_reset_does_not_purge_the_frame`, `post_refusal_panel_recovery_finishes_while_notifications_continue`. 첫 둘은 실제 `use_frame_refusal` hook의 다른 패널·draft와 latch까지 검사한다.
+- Rust: 대상 web lib 192 passed(전체 62 s, 시험 0.27 s), 최종 fmt(2 s), server `attention_access` 2 passed(전체 48 s), server all-targets clippy(30 s), wasm32 clippy(17 s), experience-check(8 s)와 self-test(1 s) 종료 0. 명령·경과·로그는 `/tmp/ideapot-1314/review-fix-refusal/`. 시작 전 177 GiB 여유, `ideapot-32-pg186` Up, 다른 cargo/compose 및 루트 `target` 없음.
+- PG `attention-surfaces.spec.ts`: `env -u RUST_LOG COMPOSE_PROJECT_NAME=ideapot-1314-review-fix /tmp/ideapot-e2e-narrow.sh pg attention-surfaces.spec.ts`, compose 종료 0(전체 618 s), 4 passed(브라우저 28.1 s, 연속 변경 시험 2.4 s). `review-fix-refusal/pg.log`.
+- Turso 같은 스펙: 같은 명령의 `turso` 실행, compose 종료 0(전체 522 s), 4 passed(브라우저 31.7 s). `review-fix-refusal/turso.log`. 정리 뒤 compose 프로젝트 없음, `ideapot-32-pg186` Up, 179 GiB 여유, 루트 `target` 없음.
+- 재리뷰: 같은 `TopicUnavailable`이 이미 표시 중이면 합쳐진 거절 값은 그대로여서 새 보고를 소비하는 효과가 다시 돌지 않을 수 있었다. 효과는 보고 자체를 별도로 구독하고 보고를 화면 표시의 계산과 분리한다. `repeated_identical_panel_refusals_are_consumed_before_access_returns`는 같은 범위에서 두 번 거절이 와도 보고가 각각 소비되고, 새 성공으로 재마운트 없이 화면이 돌아옴을 확인한다. 이전 구독으로 되돌린 가드는 두 번째 보고가 남아 종료 101(`review-fix-report/guard.log`); 원본은 SHA-256과 `cmp`로 복원 확인했다.
+- 동일 거절 수정 뒤 대상 web lib 193 passed(전체 62 s, 시험 0.28 s), fmt(2 s), server all-targets clippy(31 s), wasm32 clippy(18 s) 각각 종료 0. 명령과 로그: `/tmp/ideapot-1314/review-fix-report/`.
+- 동일 거절 수정 뒤 PG `attention-surfaces.spec.ts` compose 종료 0(전체 612 s), 4 passed(브라우저 28.5 s). `review-fix-report/pg.log`.
+- 동일 거절 수정 뒤 Turso 같은 스펙도 compose 종료 0(전체 511 s), 4 passed(브라우저 33.3 s). `review-fix-report/turso.log`.
+
+### K5 — 전체 게이트 중 B7 정지 (2026-11-26)
+
+- A8: `RUST_LOG=debug`는 모든 실행에서 제거, `CARGO_TARGET_DIR=/mnt/build/cargo-magicpot`, `RUST_BACKTRACE=1`; 시작 전 cargo·compose 없음, `ideapot-32-pg186` Up, 루트 `target` 없음, `/mnt/build` 여유 177 GiB(`k5/preflight.log`). cargo·compose는 순차 실행했다.
+- `LOG_DIR=/tmp/ideapot-1314/k5/<stage> STAGES=<stage> env -u RUST_LOG CARGO_TARGET_DIR=/mnt/build/cargo-magicpot /tmp/ideapot-32-gates.sh`를 단계별로 실행: fmt 0(3 s), clippy 0(28 s), workspace_test 0(1546 s; 232 suites, 3948 passed, 63 ignored), pg_ignored 0(14 s; 35 passed), conformance 0(362 s; memory·PG·Turso normalized transcript 동일), xtask_verify 0(65 s), wasm_build 0(36 s), wasm_clippy 0(0 s), license 0(9 s). 명령의 단계 로그·종료 코드는 `/tmp/ideapot-1314/k5/`와 `status.tsv`.
+- 추가 cargo 명령과 정확한 인자는 `k5/*.command`, 로그·종료·경과는 `k5/extra-status.tsv`: PG+Turso workspace clippy 0, web server clippy 0, `cargo xtask experience-check` 0(2443 scoped items, 0 violations), self-test 0(19 rules), PG `pg_command_guard`·`pg_projection` ignored 0(7 passed). 기준선 격리 checkout `/mnt/build/wt-ideapot-m1-base`와 현재 트리에서 각각 `IDEAPOT_CONFORMANCE_REPORT=… cargo test -p ideapot-application --test persistence_conformance -- --nocapture` 0; 두 memory transcript의 `diff -u` 0. 모든 cargo에 위 환경을 적용했다.
+- PG 첫 전체 실행: 시작 여유 166 GiB; `env -u RUST_LOG CARGO_TARGET_DIR=/mnt/build/cargo-magicpot COMPOSE_PROJECT_NAME=ideapot-1314-k5 /tmp/ideapot-1314/full/full-run.sh k5-pg1`, 내부 `e2e_pg` **종료 1**(1433 s), **272 passed, 1 failed, 2 did not run**. wrapper는 종료 0을 반환하므로 내부 `summary.tsv`를 판정에 사용했다. `full/k5-pg1/summary.md`: 홈 읽기 n=1377, max 0.861 s, p50 0.004, p95 0.170, p99 0.465, ≥1 s 0, ≥5 s 0, 비200 11, 최대 겹침 6; pool 신호 0, load1 3.2, PSI io some 0.1 %. 이 불완전 실행의 수치는 최종 S7 통과 증거가 아니다.
+- 실패는 `tracer.spec.ts:14`의 `an older initial topic list cannot overwrite the post-submit refresh`: 첫 목록 응답을 붙잡은 상태에서 새 사안 제목이 보이기를 기다리는 `:46`이 15초 뒤 실패했다. 같은 PG에서 정확히 한 번 `env -u RUST_LOG CARGO_TARGET_DIR=/mnt/build/cargo-magicpot COMPOSE_PROJECT_NAME=ideapot-1314-k5-rerun /tmp/ideapot-e2e-narrow.sh pg tracer.spec.ts` 실행(시작 여유 165 GiB): 내부 **exit=1**, 같은 `:46` 실패, 11 passed / 1 failed(`k5/pg1-tracer-rerun.log`; wrapper 자체는 0). **재현 → B7 정지**, 제품·시험 변경 없음. 두 번째 PG 전체·Turso 전체·최종 harness는 실행하지 않았고 K5는 미완료다.
+- 종료 시 compose 프로젝트 없음, `ideapot-32-pg186` Up, 루트 `target` 없음, 여유 165 GiB(`k5/teardown.log`); 원자료 보존. 기준선 격리 checkout은 `/mnt/build/wt-ideapot-m1-base`에 남아 있다.
+
+#### K5 B7 — 추적 시험의 단일 비행 계약 수정
+
+- 위 실패와 단독 재현에서 시험은 첫 `list_topics` 응답을 보류한 채 두 번째 응답의 사안이 먼저 그려지기를 요구했다. 홈 사안 목록은 승인된 S5 단일 비행에 따라 첫 응답이 회선을 떠날 때까지 뒤 요청을 보내지 않으며, 홈에서는 셸의 사안 목록 읽기도 실행되지 않는다. 제품 변경 없이 `e2e/tracer.spec.ts`의 기존 시험만 수정했다.
+- 새 시험은 보류 중 OpenTopic 성공과 폼 초기화, 해당 사안의 실제 SSE를 관찰한 뒤 목록 POST가 하나임을 확인한다. 첫 답을 풀고 뒤 답을 보류해 오래된 답의 cursor가 화면에 적용되지 않았음을 확인한다. 뒤 요청은 최신 SSE 최소를 쓰고 새 사안을 담아야 하며, 답을 풀면 같은 문서에서 새 사안과 뒤 답의 cursor가 표시되고 요청은 정확히 두 건이다. 고정 대기 없이 요청·SSE·DOM으로 동기화하며 `finally`에서 양쪽 보류와 route를 정리한다.
+- `npm --prefix e2e run check:helpers`(86파일 위반 0)·`check:helpers:self-test`·`report:self-test` 및 변경 스펙 strict `tsc --noEmit` 종료 0. PG 표적: `env -u RUST_LOG COMPOSE_PROJECT_NAME=ideapot-1314-k5-tracer-fix /tmp/ideapot-e2e-narrow.sh pg '/tracer.spec.ts$'`, 내부 compose 종료 0, 4 passed(브라우저 5.1 s, 수정 시험 439 ms, 전체 556 s). 정확한 명령·로그는 `/tmp/ideapot-1314/k5-tracer-fix/`.
+- Turso 표적: 같은 명령의 `turso` 실행, 내부 compose 종료 0, 4 passed(브라우저 5.6 s, 수정 시험 842 ms, 전체 468 s). 전체 K5 판정과 성능 측정은 이 표적 검증에 포함되지 않는다.
+
+#### K5 재개 — 최종 전체 실행과 표적 측정
+
+- 제품 코드는 바뀌지 않아 위 cargo 게이트를 재실행하지 않았다. 첫 재개 PG `full/k5-restart-pg1`은 275 passed(23.6분), max 0.897초, ≥1초 0, ≥5초 0. 두 번째 `full/k5-restart-pg2`는 272 passed / 1 failed / 2 did not run(23.7분): `individualized-questions.spec.ts:379`이 `read_topic_understanding_reflected`의 pending 아닌 응답을 기다리다 실패. 같은 PG에서 정확히 한 번 `env -u RUST_LOG CARGO_TARGET_DIR=/mnt/build/cargo-magicpot COMPOSE_PROJECT_NAME=ideapot-1314-k5-rerun /tmp/ideapot-e2e-narrow.sh pg individualized-questions.spec.ts` 실행하여 3 passed, 내부 exit 0(`k5/restart-pg2-rerun.log`) — 단독 비재현. 이를 기록하고 연속 전체 두 번을 처음부터 다시 시작했다.
+- 같은 트리에서 순차 실행: `env -u RUST_LOG CARGO_TARGET_DIR=/mnt/build/cargo-magicpot COMPOSE_PROJECT_NAME=ideapot-1314-k5 /tmp/ideapot-1314/full/full-run.sh k5-renew-pg1` 및 같은 명령의 `k5-renew-pg2`, 각각 내부 종료 0, **275 passed / 86 files**, 23.5분·23.6분. `full/full-summary.mjs` 산출(`full/k5-renew-pg{1,2}/summary.md`):
+
+| 실행 | n | max s | p50 | p95 | p99 | ≥1 s | ≥5 s | 비200 | 최대 겹침 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| M0 PG | 1720 | 12.450 | 0.063 | 0.419 | 1.875 | 33 | 5 | 13 | 6 |
+| 최종 PG 1 | 1372 | 0.912 | 0.004 | 0.173 | 0.449 | 0 | 0 | 11 | 6 |
+| 최종 PG 2 | 1372 | 1.076 | 0.004 | 0.172 | 0.456 | 1 | 0 | 10 | 6 |
+
+- 두 PG 모두 S7 최대 <5초·≥5초 0·≥1초 ≤12 충족, pool slow acquire·timeout 0, 교착·1초 초과 잠금 대기 0. load1 2.9/3.1, PSI io some 평균 각각 0.0 %. 이어 Turso는 `env -u RUST_LOG CARGO_TARGET_DIR=/mnt/build/cargo-magicpot COMPOSE_PROJECT_NAME=ideapot-1314-k5-turso LOG_DIR=/tmp/ideapot-1314/k5/turso-final COMPOSE_FILE=docker-compose.yml:/tmp/e2e-gate-override.yml:/tmp/e2e-turso-override.yml STAGES=e2e_turso /tmp/ideapot-32-gates.sh`, 내부 종료 0(1667초), **275 passed / 86 files**(27.6분). compose 로그·정리 기록은 `k5/turso-final/`.
+- 표적 harness: `env -u RUST_LOG CARGO_TARGET_DIR=/mnt/build/cargo-magicpot COMPOSE_PROJECT_NAME=ideapot-1314-k5-harness /tmp/ideapot-1314/harness/run.sh k5-final-fixed base` 종료 0, 이어 짝 기준선은 `MEASURE_REPO=/mnt/build/wt-ideapot-m1-base COMPOSE_PROJECT_NAME=wt-ideapot-m1-base`로 같은 환경·명령의 `k5-final-baseline-retry base` 종료 0. 첫 기준선 시도 `k5-final-baseline`은 checkout의 `node_modules` 심볼릭 링크가 컨테이너 밖을 가리켜 `@playwright/test`를 찾지 못해 종료 1(측정 없음); 이 checkout에 의존성 복사 후 재실행했다. 설정은 N={50,200,350}, c={1,3}, quiet/writing, 각 3회.
+- N=350·c=3 방문→ready rep max의 중앙값 [최소, 최대], 초: 최종 quiet **0.673 [0.669, 0.684]**, writing **0.686 [0.684, 0.687]**; 짝 기준선 quiet **8.317 [8.144, 9.141]**, writing **8.236 [8.202, 8.794]**; M0 quiet 18.04 [16.86,24.96], writing 17.84 [10.99,21.23], M1 0.78/0.81. 중앙값과 최대 띠 모두 M0 및 짝 기준선 각각의 50% 이하(`k5/harness-decision.md`) → **S7 harness PASS**. 최종 측정의 350 단독 catch-up 뒤 version UPDATE 0(기준선 701), commit 직후 1 → 다음 0. 최종 load1 1.2–1.4·PSI io some 0%; 짝 기준선 load1 6.2–8.6·PSI io some 3.8–8.9%. 두 harness pool 경고·교착·1초 초과 잠금 대기 0.
+- 각 전체·harness 시작 전 `df -h /mnt/build`: 165 GiB, 기준선 재시도 190 GiB; 끝 189 GiB. prune 없이 순차 실행; compose 프로젝트 없음, `ideapot-32-pg186` Up, 루트 `target` 없음(`k5/final-teardown.log`). 모든 원 로그는 `/tmp/ideapot-1314/`에 유지했고 기준선 checkout `/mnt/build/wt-ideapot-m1-base`도 남겼다.
 
 ## Design Notes
 

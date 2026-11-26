@@ -1,6 +1,5 @@
 import { expect, test } from "@playwright/test";
-import type { Request } from "@playwright/test";
-import { openHome, openTopicForm, routes, signIn } from "./support";
+import { applicationNotifications, captureSources, openHome, openTopicForm, openTopicFromHome, ownCursor, pin, routes, signIn } from "./support";
 
 const accounts = [
   { handle: "tracer_owner", password: process.env.TRACER_OWNER_PASSWORD },
@@ -13,44 +12,69 @@ if (accounts.some(({ password }) => !password)) {
 
 test("an older initial topic list cannot overwrite the post-submit refresh", async ({ page }) => {
   const [ownerAccount] = accounts;
-  let releaseInitialResponse!: () => void;
-  let markInitialResponseReady!: () => void;
-  const initialResponseReady = new Promise<void>((resolve) => {
-    markInitialResponseReady = resolve;
-  });
-  const releaseResponse = new Promise<void>((resolve) => {
-    releaseInitialResponse = resolve;
-  });
+  const topicTitle = `List generation topic ${Date.now()}`;
+  const holds = Array.from({ length: 2 }, () => ({
+    // Record preparation errors as results so cleanup never leaves a
+    // rejected promise for a route the test did not get as far as awaiting.
+    ready: Promise.withResolvers<{ minimum: string | null; body: { status: string; cursor: string; value: { topic_id: string }[] } } | Error>(),
+    release: Promise.withResolvers<void>(),
+  }));
   let listRequests = 0;
-  let initialRequest: Request | undefined;
-  await page.route("**/api/list_topics*", async (route) => {
-    listRequests += 1;
-    if (listRequests === 1) {
-      initialRequest = route.request();
+  await captureSources(page);
+  const endpoint = "**/api/list_topics*";
+  await page.route(endpoint, async route => {
+    const request = route.request();
+    if (request.method() !== "POST") return route.fallback();
+    const hold = holds[listRequests++];
+    if (!hold) return route.fallback();
+    try {
       const response = await route.fetch();
-      markInitialResponseReady();
-      await releaseResponse;
+      hold.ready.resolve({ minimum: request.postDataJSON().minimum, body: await response.json() });
+      await hold.release.promise;
       await route.fulfill({ response });
-    } else {
-      await route.continue();
+    } catch (error) {
+      hold.ready.resolve(error instanceof Error ? error : new Error(String(error)));
+      await route.abort().catch(() => {});
     }
   });
 
-  await signIn(page, ownerAccount.handle, ownerAccount.password!, { defaultTimeout: null });
-  await initialResponseReady;
-  const topicTitle = `List generation topic ${Date.now()}`;
-  await openTopicForm(page);
-  await page.getByRole("textbox", { name: "Title" }).fill(topicTitle);
-  await page.getByRole("textbox", { name: "Purpose" }).fill("The post-command refresh must win");
-  await page.getByRole("button", { name: "Open topic" }).click();
-  await expect(page.getByRole("heading", { name: topicTitle })).toBeVisible();
-  expect(listRequests).toBeGreaterThanOrEqual(2);
-  releaseInitialResponse();
-  const releasedResponse = await initialRequest!.response();
-  expect(releasedResponse).not.toBeNull();
-  await releasedResponse!.finished();
-  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
-  await expect(page.getByRole("heading", { name: topicTitle })).toBeVisible();
+  try {
+    await signIn(page, ownerAccount.handle, ownerAccount.password!, { defaultTimeout: null });
+    const stayed = await pin(page);
+    const initial = await holds[0].ready.promise;
+    if (initial instanceof Error) throw initial;
+    expect(initial.body.status).toBe("ready");
+    const topic = await openTopicFromHome(page, topicTitle, "The post-command refresh must win");
+    expect(initial.body.value.some(row => row.topic_id === topic), "the held initial answer is stale").toBe(false);
+    await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue("");
+    const changes = async () => (await applicationNotifications(page)).filter(frame => frame.kind === "topic" && frame.topic_id === topic);
+    await expect.poll(async () => (await changes()).length, { message: "the opened topic reaches the home through SSE" }).toBeGreaterThan(0);
+    const newest = (await changes()).at(-1)!.cursor;
+    const heading = page.getByRole("heading", { name: topicTitle, exact: true });
+    expect(listRequests, "the confirmed submit and its live change queue behind the held read").toBe(1);
+    await expect(heading).toHaveCount(0);
+
+    holds[0].release.resolve();
+    const trailing = await holds[1].ready.promise;
+    if (trailing instanceof Error) throw trailing;
+    expect(trailing.minimum, "the one trailing request reflects the newest live change").toBe(newest);
+    expect(trailing.body.status).toBe("ready");
+    expect(trailing.body.value.some(row => row.topic_id === topic)).toBe(true);
+    // The next request has reached the server, proving the stale response
+    // reached the client. Until the new response arrives, no list was applied.
+    const home = page.getByRole("main");
+    expect(await ownCursor(home)).toBe("");
+    await expect(heading).toHaveCount(0);
+
+    holds[1].release.resolve();
+    await expect(heading).toBeVisible();
+    await expect.poll(() => ownCursor(home)).toBe(trailing.body.cursor);
+    expect(listRequests, "exactly one trailing refresh").toBe(2);
+    await stayed();
+  } finally {
+    for (const hold of holds) hold.release.resolve();
+    await page.unroute(endpoint);
+  }
 });
 test("topic submission retries preserve the request and pending fields", async ({ page }) => {
   const [ownerAccount] = accounts;

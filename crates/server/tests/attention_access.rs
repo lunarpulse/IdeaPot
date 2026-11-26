@@ -1,7 +1,8 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Server-function boundary for the attention list and personal notification
 //! settings: authenticated, viewer-scoped, existence-hiding, and read marks
-//! and settings never change what the list contains.
+//! and settings never change what the list contains; a home read that
+//! outlasts its deadline is "unavailable" and gives back what it held.
 #![cfg(feature = "server")]
 mod support {
     pub mod job;
@@ -28,7 +29,7 @@ use ideapot_web::{
     app_state::{init_app_state, AppState},
     attention::{
         mark_attention_read, read_attention_reflected, read_notification_settings,
-        set_notification_settings,
+        set_notification_settings, HOME_READ_DEADLINE,
     },
     routes::{ask_topic_ai, open_topic_ai_session, request_expert_clarification},
 };
@@ -38,7 +39,15 @@ use ideapot_wire::{
     NotificationSettingsWire, ReflectedReadWire, SetNotificationSettingsWire, WorkbenchActionWire,
     WorkbenchCommandWire,
 };
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
+use tokio::{
+    sync::{Mutex, Semaphore},
+    time::Instant,
+};
 
 use dioxus::prelude::ServerFnError;
 
@@ -173,18 +182,118 @@ fn create(session: &str, turn: &str, recipient: Uuid, question: &str) -> ExpertR
     }
 }
 
+/// How the next snapshot of one topic is read.
+#[derive(Clone, Copy)]
+enum Pace {
+    /// Answers after this long.
+    Slow(Duration),
+    /// Takes the one connection and never answers.
+    Held,
+    /// Fails as an unreachable store does.
+    Fail,
+}
+
+/// The store's workbench reads, the next one of a topic paced as a test asks.
+/// A held read keeps `connection` until the read is dropped.
+struct PacedReads {
+    store: Arc<MemoryCommitPort>,
+    paces: std::sync::Mutex<BTreeMap<Uuid, Pace>>,
+    connection: Semaphore,
+}
+#[async_trait]
+impl WorkbenchReadPort for PacedReads {
+    async fn workbench_snapshot(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<WorkbenchSnapshot>, PortError> {
+        let pace = self.paces.lock().expect("paces").remove(&topic_id);
+        match pace {
+            None => {}
+            Some(Pace::Slow(by)) => tokio::time::sleep(by).await,
+            Some(Pace::Held) => {
+                let _connection = self.connection.acquire().await.expect("connection");
+                std::future::pending::<()>().await;
+            }
+            Some(Pace::Fail) => return Err(PortError::Unavailable("paced".into())),
+        }
+        self.store.workbench_snapshot(topic_id).await
+    }
+}
+
+impl PacedReads {
+    fn pace(&self, paces: impl IntoIterator<Item = (Uuid, Pace)>) {
+        self.paces.lock().expect("paces").extend(paces);
+    }
+}
+
+/// One server state for every test of this binary; the tests take turns.
+struct World {
+    store: Arc<MemoryCommitPort>,
+    clock: Arc<FakeClock>,
+    reads: Arc<PacedReads>,
+}
+
+static SERIAL: Mutex<()> = Mutex::const_new(());
+static WORLD: LazyLock<World> = LazyLock::new(|| {
+    let store = Arc::new(MemoryCommitPort::default());
+    let clock = Arc::new(FakeClock::new(1_700_000_000_000));
+    let reads = Arc::new(PacedReads {
+        store: store.clone(),
+        paces: Default::default(),
+        connection: Semaphore::new(1),
+    });
+    let (writer, ledger) = make_in_memory_ledger();
+    drop(ledger);
+    init_app_state(AppState {
+        ledger_writer: Box::new(writer),
+        ledger_reader: Box::new(StoreLedger(store.clone())),
+        renderer: Box::new(StubContentRenderPort::new()),
+        acquisition: Box::new(AcquisitionStub::with_error(
+            ideapot_application::ports::acquisition::AcquisitionError::InvalidFormat(
+                "unused".into(),
+            ),
+        )),
+        id_port: Box::new(FakeId::new(10_000, 100_000)),
+        clock_port: clock.clone(),
+        identity: Box::new(RequestIdentity),
+        cursor: Arc::new(ideapot_adapters::cursor::ChaChaCursorToken::new([1; 32])),
+        topic_commit: Some(store.clone()),
+        topic_content: Some(store.clone()),
+        blob_store: Some(Arc::new(MemoryBlobStore::new())),
+        topic_access: Some(store.clone()),
+        topic_list: Some(Arc::new(Topics(store.clone()))),
+        workbench_read: Some(reads.clone()),
+        ai_session_read: Some(store.clone()),
+        ai_model: Some(Arc::new(Model)),
+        ai_model_id: Some("test-model".into()),
+        ai_question_limit: Some(2),
+        ai_context_input_budget: Some(1500),
+        ai_stage_hook: None,
+        durable_doorbell: Arc::new(|_| {}),
+        extraction: Some(Arc::new(StubExtractionPort::new())),
+        connector: None,
+    });
+    World {
+        store,
+        clock,
+        reads,
+    }
+});
+
 #[tokio::test]
 async fn attention_functions_are_viewer_scoped_and_settings_and_reads_never_change_the_list() {
+    let _serial = SERIAL.lock().await;
+    let world = &*WORLD;
     let owner = Uuid::from_u128(1);
     let expert = Uuid::from_u128(2);
     let member = Uuid::from_u128(3);
     let outsider = Uuid::from_u128(9);
-    let store = Arc::new(MemoryCommitPort::default());
+    let store = world.store.clone();
     for (id, handle) in [(owner, "junho"), (expert, "jimin"), (member, "minseo")] {
         store.set_handle(id, handle);
     }
     let ids = FakeId::new(100, 1000);
-    let clock = Arc::new(FakeClock::new(1_700_000_000_000));
+    let clock = world.clock.clone();
     let topic = handle_open_topic(
         store.as_ref(),
         &ids,
@@ -243,37 +352,6 @@ async fn attention_functions_are_viewer_scoped_and_settings_and_reads_never_chan
     )
     .await
     .expect("approval");
-    let (writer, ledger) = make_in_memory_ledger();
-    drop(ledger);
-    init_app_state(AppState {
-        ledger_writer: Box::new(writer),
-        ledger_reader: Box::new(StoreLedger(store.clone())),
-        renderer: Box::new(StubContentRenderPort::new()),
-        acquisition: Box::new(AcquisitionStub::with_error(
-            ideapot_application::ports::acquisition::AcquisitionError::InvalidFormat(
-                "unused".into(),
-            ),
-        )),
-        id_port: Box::new(FakeId::new(10_000, 100_000)),
-        clock_port: clock.clone(),
-        identity: Box::new(RequestIdentity),
-        cursor: Arc::new(ideapot_adapters::cursor::ChaChaCursorToken::new([1; 32])),
-        topic_commit: Some(store.clone()),
-        topic_content: Some(store.clone()),
-        blob_store: Some(Arc::new(MemoryBlobStore::new())),
-        topic_access: Some(store.clone()),
-        topic_list: Some(Arc::new(Topics(store.clone()))),
-        workbench_read: Some(store.clone()),
-        ai_session_read: Some(store.clone()),
-        ai_model: Some(Arc::new(Model)),
-        ai_model_id: Some("test-model".into()),
-        ai_question_limit: Some(2),
-        ai_context_input_budget: Some(1500),
-        ai_stage_hook: None,
-        durable_doorbell: Arc::new(|_| {}),
-        extraction: Some(Arc::new(StubExtractionPort::new())),
-        connector: None,
-    });
 
     // Authentication comes first for every function.
     for error in [
@@ -677,6 +755,110 @@ async fn attention_functions_are_viewer_scoped_and_settings_and_reads_never_chan
     assert!(
         item_with(&list(owner, None).await.expect("owner"), dissent).is_some_and(|item| !item.read)
     );
+}
+
+/// `count` topics opened by `who`, alone in each.
+async fn own_topics(ids: &FakeId, who: Uuid, count: usize) -> Vec<Uuid> {
+    let mut topics = Vec::new();
+    for _ in 0..count {
+        let opened = handle_open_topic(
+            WORLD.store.as_ref(),
+            ids,
+            WORLD.clock.as_ref(),
+            &actor(who),
+            OpenTopicRequest {
+                command_id: Uuid::now_v7(),
+                title: "Deadline".into(),
+                purpose: "Purpose".into(),
+            },
+        )
+        .await
+        .expect("topic");
+        topics.push(opened.topic_id);
+    }
+    topics
+}
+
+/// A home read that outlasts its deadline answers exactly what a failed store
+/// answers, whatever the viewer's topics, and its dropped read gives back the
+/// connection it held. The deadline bounds the whole read, not one topic's
+/// part of it; a read that ends in time and one topic's read are untouched.
+#[tokio::test]
+async fn a_home_read_past_its_deadline_answers_unavailable() {
+    let _serial = SERIAL.lock().await;
+    let reads = &WORLD.reads;
+    let ids = FakeId::new(500_000, 5_000_000);
+    let (alone, busy) = (Uuid::from_u128(0x31), Uuid::from_u128(0x32));
+    WORLD.store.set_handle(alone, "seoyeon");
+    WORLD.store.set_handle(busy, "dohyun");
+    let alone_topic = own_topics(&ids, alone, 1).await[0];
+    let busy_topics = own_topics(&ids, busy, 3).await;
+    tokio::time::pause();
+    let second = Duration::from_secs(1);
+
+    reads.pace([(alone_topic, Pace::Fail)]);
+    let failed = list(alone, None)
+        .await
+        .expect_err("a failed store")
+        .to_string();
+    assert!(failed.contains("unavailable"), "{failed}");
+
+    // Ends just in time: ready.
+    reads.pace([(alone_topic, Pace::Slow(HOME_READ_DEADLINE - second))]);
+    let start = Instant::now();
+    let listed = list(alone, None).await.expect("a read within its deadline");
+    assert_eq!(listed.scope_topic_id, None);
+    assert!(start.elapsed() >= HOME_READ_DEADLINE - second);
+
+    // Never ends: the deadline answers, the same for one topic and three, and
+    // the dropped read has given its connection back.
+    for (viewer, held) in [(alone, alone_topic), (busy, busy_topics[2])] {
+        reads.pace([(held, Pace::Held)]);
+        let start = Instant::now();
+        // Without a deadline the held read would never end; fail instead.
+        let late = tokio::time::timeout(HOME_READ_DEADLINE * 2, list(viewer, None))
+            .await
+            .expect("the deadline ends a held read")
+            .expect_err("a read past its deadline")
+            .to_string();
+        let waited = start.elapsed();
+        assert!(
+            waited >= HOME_READ_DEADLINE && waited < HOME_READ_DEADLINE + second,
+            "{waited:?}"
+        );
+        assert_eq!(late, failed, "the same answer as a failed store");
+        assert!(
+            reads.paces.lock().expect("paces").is_empty(),
+            "the held read ran"
+        );
+        assert_eq!(
+            reads.connection.available_permits(),
+            1,
+            "the dropped read holds no connection"
+        );
+    }
+
+    // Every topic in time, the whole read late: the deadline bounds the whole.
+    let part = Duration::from_secs(8);
+    reads.pace(busy_topics.iter().map(|topic| (*topic, Pace::Slow(part))));
+    let start = Instant::now();
+    let late = list(busy, None)
+        .await
+        .expect_err("a whole read past its deadline")
+        .to_string();
+    assert!(start.elapsed() < HOME_READ_DEADLINE + second);
+    assert_eq!(late, failed);
+    reads.paces.lock().expect("paces").clear();
+
+    // One topic's read has no deadline.
+    reads.pace([(alone_topic, Pace::Slow(HOME_READ_DEADLINE + part))]);
+    let start = Instant::now();
+    let scoped = list(alone, Some(alone_topic))
+        .await
+        .expect("one topic's read is not bounded");
+    assert_eq!(scoped.scope_topic_id, Some(alone_topic));
+    assert!(start.elapsed() >= HOME_READ_DEADLINE + part);
+    tokio::time::resume();
 }
 
 /// The commit store read through the ledger port the server state holds.

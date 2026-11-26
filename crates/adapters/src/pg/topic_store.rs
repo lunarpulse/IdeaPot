@@ -1620,8 +1620,60 @@ async fn apply_topic_projection(
 }
 
 impl PgTopicStore {
+    /// Open the transaction a topic·access·AI projection read runs its
+    /// queries in. A caught-up projection is read under the ledger barrier in
+    /// shared mode inside a `READ ONLY` transaction, so such reads neither
+    /// write nor wait on each other; otherwise that transaction is rolled back
+    /// and a new one catches the projection up under the exclusive barrier.
+    /// One transaction holds the barrier in one mode only (no upgrade).
     #[tracing::instrument(skip(self))]
     async fn begin_topic_projection_read(
+        &self,
+    ) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, PortError> {
+        if let Some(tx) = self.begin_caught_up_topic_projection_read().await? {
+            return Ok(tx);
+        }
+        self.begin_topic_projection_catch_up().await
+    }
+
+    /// The shared barrier keeps every writer out — all of them take it
+    /// exclusively before allocating a sequence — so the checkpoint and
+    /// `MAX(sequence_number)` read here, and the caller's queries after them,
+    /// see one committed ledger state (the watermark invariant documented at
+    /// `PG_ADVISORY_LEDGER_NS`). `None` when the projection lags the ledger
+    /// or has no version row yet; this transaction is then rolled back.
+    async fn begin_caught_up_topic_projection_read(
+        &self,
+    ) -> Result<Option<sqlx::Transaction<'_, sqlx::Postgres>>, PortError> {
+        let mut tx = self.pool.begin().await.map_err(database_error)?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY")
+            .execute(&mut *tx)
+            .await
+            .map_err(database_error)?;
+        sqlx::query("SELECT pg_advisory_xact_lock_shared($1, $2)")
+            .bind(PG_ADVISORY_LEDGER_NS)
+            .bind(PG_ADVISORY_LEDGER_BARRIER)
+            .execute(&mut *tx)
+            .await
+            .map_err(database_error)?;
+        let current = super::projection_state::find_projection_version(
+            &mut tx,
+            ideapot_application::TOPIC_PROJECTION_NAME,
+        )
+        .await?;
+        let head: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(sequence_number), 0) FROM events")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(database_error)?;
+        let head = LedgerPosition::try_from(head).map_err(storage_error)?;
+        if current.is_some_and(|current| current.checkpoint >= head) {
+            return Ok(Some(tx));
+        }
+        tx.rollback().await.map_err(database_error)?;
+        Ok(None)
+    }
+
+    async fn begin_topic_projection_catch_up(
         &self,
     ) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, PortError> {
         let mut tx = self.pool.begin().await.map_err(database_error)?;

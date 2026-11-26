@@ -11,6 +11,8 @@ use crate::routes::{open_topic, Route};
 
 #[cfg(feature = "web")]
 use crate::routes::list_topics_reflected;
+#[cfg(any(feature = "web", test))]
+use std::future::Future;
 
 /// Route component for `Home {}` — renders the topic-list home page (the app
 /// entry surface). The `Routable` macro resolves the `Home` variant to this
@@ -117,13 +119,78 @@ fn held_by_home(unconfirmed: bool, typed: bool) -> crate::work_mode::Held {
     }
 }
 
+/// The topic list as read: none before the first answer, the list, or the
+/// failure's text.
+type TopicsRead = Option<Result<Vec<ideapot_wire::TopicListItemWire>, String>>;
+
+/// The home's topic list, read live: again with every live change of a topic
+/// (and every reset) and with `revision` (a topic opened here). One request
+/// is on the wire at a time and the reasons that come meanwhile make one
+/// request after it ([`crate::live_updates::ReadFlight`]); a newer reason
+/// replaces the read waiting for its turn, and a request it supersedes is
+/// not applied. A list and its cursor are visible only in the access epoch
+/// in which they were read. `fetch` is the reflected read.
+#[cfg(any(feature = "web", test))]
+fn use_topic_list_from<F, Fut>(revision: Signal<u64>, fetch: F) -> (TopicsRead, String)
+where
+    F: Fn(Option<String>) -> Fut + Copy + 'static,
+    Fut: Future<
+            Output = Result<
+                ideapot_wire::ReflectedReadWire<Vec<ideapot_wire::TopicListItemWire>>,
+                ServerFnError,
+            >,
+        > + 'static,
+{
+    let mut live = use_context::<crate::live_updates::LiveState>();
+    let mut snapshot = use_signal(|| (0_u64, TopicsRead::None, String::new()));
+    let minimum = crate::live_updates::use_minimum(None, &[ideapot_wire::ChangeKind::Topic]);
+    let flight = crate::live_updates::use_read_flight();
+    let running =
+        use_hook(|| std::rc::Rc::new(std::cell::Cell::new(None::<dioxus::dioxus_core::Task>)));
+    use_effect(move || {
+        let _ = revision();
+        let minimum = minimum();
+        let reset = minimum.reset;
+        let minimum = minimum.cursor;
+        if let Some(superseded) = running.take() {
+            superseded.cancel();
+        }
+        let flight = flight.clone();
+        running.set(Some(spawn(async move {
+            let asked = minimum.clone();
+            let result = flight.read(0, move || fetch(asked.clone())).await;
+            if *live.epoch.peek() != reset {
+                return;
+            }
+            match result {
+                Ok((items, reflected)) => {
+                    if minimum.is_some() {
+                        live.applied.set(Some(reflected.clone()));
+                    }
+                    snapshot.set((reset, Some(Ok(items)), reflected));
+                }
+                Err(error) => {
+                    let mut snapshot = snapshot.write();
+                    if snapshot.0 != reset {
+                        snapshot.0 = reset;
+                        snapshot.2.clear();
+                    }
+                    snapshot.1 = Some(Err(error.to_string()));
+                }
+            }
+        })));
+    });
+    let snapshot = snapshot.read();
+    if snapshot.0 == (live.epoch)() {
+        (snapshot.1.clone(), snapshot.2.clone())
+    } else {
+        (None, String::new())
+    }
+}
+
 #[component]
 fn TopicHome() -> Element {
     let t = use_text();
-    #[cfg(feature = "web")]
-    let mut topics = use_signal(|| None::<Result<Vec<ideapot_wire::TopicListItemWire>, String>>);
-    #[cfg(not(feature = "web"))]
-    let topics = use_signal(|| None::<Result<Vec<ideapot_wire::TopicListItemWire>, String>>);
     let mut title = use_signal(String::new);
     let mut purpose = use_signal(String::new);
     let mut outcome = use_signal(|| None::<OpenOutcome>);
@@ -140,42 +207,15 @@ fn TopicHome() -> Element {
     let mut title_field = use_signal(|| None::<std::rc::Rc<MountedData>>);
     let mut toggle = use_signal(|| None::<std::rc::Rc<MountedData>>);
     #[cfg(feature = "web")]
-    let mut list_generation = use_signal(|| 0u64);
+    let mut list_revision = use_signal(|| 0_u64);
     #[cfg(feature = "web")]
     let mut hydrated = use_signal(|| false);
     #[cfg(not(feature = "web"))]
     let hydrated = use_signal(|| false);
-    let reflected_cursor = use_signal(String::new);
     #[cfg(feature = "web")]
-    {
-        let mut live = use_context::<crate::live_updates::LiveState>();
-        let mut reflected_cursor = reflected_cursor;
-        let minimum_cursor =
-            crate::live_updates::use_minimum(None, &[ideapot_wire::ChangeKind::Topic]);
-        use_effect(move || {
-            let minimum = minimum_cursor().cursor;
-            let generation = list_generation.peek().wrapping_add(1);
-            list_generation.set(generation);
-            spawn(async move {
-                let result =
-                    crate::live_updates::read_reflected(|| list_topics_reflected(minimum.clone()))
-                        .await;
-                if *list_generation.peek() != generation {
-                    return;
-                }
-                match result {
-                    Ok((items, cursor)) => {
-                        if minimum.is_some() {
-                            live.applied.set(Some(cursor.clone()));
-                        }
-                        reflected_cursor.set(cursor);
-                        topics.set(Some(Ok(items)));
-                    }
-                    Err(error) => topics.set(Some(Err(error.to_string()))),
-                }
-            });
-        });
-    }
+    let (topics, reflected_cursor) = use_topic_list_from(list_revision, list_topics_reflected);
+    #[cfg(not(feature = "web"))]
+    let (topics, reflected_cursor) = (TopicsRead::None, String::new());
     // Focus moves after the render that shows or hides the form: a hidden
     // field cannot take focus.
     use_effect(move || {
@@ -211,7 +251,7 @@ fn TopicHome() -> Element {
                     h2 { id: "your-topics-heading", class: "type-heading",
                         "{t.get(Msg::YourTopicsHeading)}"
                     }
-                    TopicsList { topics: topics() }
+                    TopicsList { topics }
                 }
                 div { class: "action-row",
                     ActionControl {
@@ -295,16 +335,10 @@ fn TopicHome() -> Element {
                                                 pending_request.set(None);
                                                 title.set(String::new());
                                                 purpose.set(String::new());
+                                                // The list reads again, in its turn.
                                                 #[cfg(feature = "web")]
                                                 {
-                                                    let generation = list_generation() + 1;
-                                                    list_generation.set(generation);
-                                                    let result = crate::live_updates::read_reflected(|| list_topics_reflected(None))
-                                                        .await.map(|(items, _)| items)
-                                                        .map_err(|problem| problem.to_string());
-                                                    if list_generation() == generation {
-                                                        topics.set(Some(result));
-                                                    }
+                                                    list_revision += 1;
                                                 }
                                             }
                                             // The server answered: show its sentence. Anything
@@ -424,5 +458,141 @@ mod topic_card_tests {
                 t.get(Msg::AtTopicVersion { version: 11 })
             );
         }
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use super::*;
+    use crate::live_updates::held_reads;
+    use ideapot_wire::{ChangeKind, TopicListItemWire};
+
+    #[derive(Clone, Copy)]
+    struct Probe {
+        name: &'static str,
+        revision: Signal<u64>,
+        view: Signal<(TopicsRead, String)>,
+    }
+
+    /// Answer `n` of the held list: one topic, the `n`-th.
+    fn listed(number: usize) -> Vec<TopicListItemWire> {
+        vec![TopicListItemWire {
+            topic_id: Uuid::from_u128(u128::try_from(number).unwrap() + 1),
+            title: format!("Topic {number}"),
+            version: 1,
+            cursor: String::new(),
+        }]
+    }
+
+    /// The home's topic list, its reads held back.
+    #[component]
+    fn TopicListHarness() -> Element {
+        let probe = use_context::<Probe>();
+        let (topics, cursor) = use_topic_list_from(probe.revision, move |minimum| {
+            held_reads::read(probe.name, minimum, listed)
+        });
+        let mut view = probe.view;
+        if *view.peek() != (topics.clone(), cursor.clone()) {
+            view.set((topics.clone(), cursor));
+        }
+        rsx! {
+            if let Some(Ok(items)) = topics {
+                for item in items {
+                    p { "{item.title}" }
+                }
+            }
+        }
+    }
+
+    fn topics_harness(name: &'static str) -> (VirtualDom, Probe, crate::live_updates::LiveState) {
+        let mut dom = VirtualDom::new(TopicListHarness);
+        let probe = dom.in_scope(ScopeId::ROOT, || Probe {
+            name,
+            revision: Signal::new(0),
+            view: Signal::new((None, String::new())),
+        });
+        dom.provide_root_context(probe);
+        let live = dom.in_scope(ScopeId::ROOT, held_reads::live_state);
+        dom.provide_root_context(live);
+        dom.rebuild_in_place();
+        (dom, probe, live)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_topic_list_keeps_one_read_on_the_wire() {
+        let (mut dom, probe, live) = topics_harness("topics");
+        let c = |cursor: &str| Some(cursor.to_owned());
+        held_reads::drive(&mut dom).await;
+        assert_eq!(held_reads::sent("topics"), [None]);
+        // While it is on the wire, changes, a reset and a topic opened here
+        // send nothing.
+        for cursor in ["c1", "c2", "c3"] {
+            held_reads::notify(
+                &mut dom,
+                live,
+                ChangeKind::Topic,
+                Uuid::from_u128(7),
+                cursor,
+            );
+            held_reads::drive(&mut dom).await;
+            assert_eq!(held_reads::on_the_wire("topics"), 1);
+        }
+        held_reads::reset(&mut dom, live);
+        dom.in_runtime(|| {
+            let mut revision = probe.revision;
+            revision += 1;
+        });
+        held_reads::drive(&mut dom).await;
+        assert_eq!(held_reads::sent("topics").len(), 1);
+        // Its answer was superseded and is not applied; exactly one more
+        // request follows, with the newest minimum.
+        held_reads::answer("topics");
+        held_reads::drive(&mut dom).await;
+        assert_eq!(held_reads::sent("topics"), [None, c("c3")]);
+        assert!(dom.in_runtime(|| probe.view.peek().0.is_none()));
+        held_reads::answer("topics");
+        held_reads::drive(&mut dom).await;
+        assert_eq!(held_reads::sent("topics").len(), 2);
+        assert!(dom.in_runtime(|| probe.view.peek().0 == Some(Ok(listed(1)))));
+        assert_eq!(dom.in_runtime(|| probe.view.peek().1.clone()), "r1");
+        assert_eq!(dom.in_runtime(|| live.applied.peek().clone()), c("r1"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_reset_hides_the_home_topic_list_even_if_the_fresh_read_fails() {
+        let name = "home topic access reset";
+        let (mut dom, probe, live) = topics_harness(name);
+        held_reads::drive(&mut dom).await;
+        held_reads::answer(name);
+        held_reads::drive(&mut dom).await;
+        assert!(dioxus_ssr::render(&dom).contains("Topic 0"));
+
+        held_reads::notify(&mut dom, live, ChangeKind::Topic, Uuid::from_u128(7), "c1");
+        held_reads::drive(&mut dom).await;
+        assert!(dioxus_ssr::render(&dom).contains("Topic 0"));
+        held_reads::reset(&mut dom, live);
+        held_reads::drive(&mut dom).await;
+        assert_eq!(held_reads::on_the_wire(name), 1);
+        assert!(!dioxus_ssr::render(&dom).contains("Topic 0"));
+        assert!(dom.in_runtime(|| {
+            let view = probe.view.peek();
+            view.0.is_none() && view.1.is_empty()
+        }));
+
+        held_reads::answer(name);
+        held_reads::drive(&mut dom).await;
+        assert_eq!(held_reads::sent(name).len(), 3);
+        assert!(!dioxus_ssr::render(&dom).contains("Topic 1"));
+        held_reads::fail(name, "unavailable");
+        held_reads::drive(&mut dom).await;
+        assert!(
+            dom.in_runtime(|| matches!(&*probe.view.peek(), (Some(Err(error)), cursor)
+            if error.contains("unavailable") && cursor.is_empty()))
+        );
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            !html.contains("Topic 0") && !html.contains("Topic 1"),
+            "{html}"
+        );
     }
 }

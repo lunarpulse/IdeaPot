@@ -5,11 +5,11 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Locator, Page, Request, Response } from "@playwright/test";
 import {
-  noSurfaceCodes, announced, attention, attentionHrefs, attentionItems, attentionKeys, attentionRead, attentionText, cliLive, commandId, contextHeader, expectAttentionOrder, expectExperienceFloor,
-  expectNextStep, failNextRequest, failRequestsUntil, feedbackMessage, formOpener, formUnconfirmedEdited, goToArea, holdNextResponse, impactActions, impactAttention, impactChange,
+  noSurfaceCodes, announced, answeredAttentionRequests, applicationNotifications, attention, attentionHrefs, attentionItems, attentionKeys, attentionRead, attentionReadsOf, attentionText, captureSources, cliLive, commandId, contextHeader, expectAttentionOrder, expectExperienceFloor,
+  expectNextStep, failNextRequest, failRequestsUntil, feedbackMessage, followAttentionRequests, formOpener, formUnconfirmedEdited, goToArea, holdAttentionRead, holdNextResponse, impactActions, impactAttention, impactChange,
   impactRead, itemByKey, itemLines, itemParts, loseNextResponse, mainContent, markRead, memberSections, nextStep, noLeaks, officialTopic, openHome, openOfficialView, openSession,
   openTopic, openTopicAttention, pin, questionInput, reachesImpact, readAgainButton, ready, recordAnnouncements, redoAction, refusedTopicRead, primaryActionOf,
-  reportDefaultViewBudget, plantedSurfaces, recordAnchor, routes, run, scanPolicy, surfacesOf, urlLine, uuid, uuids, workbench, workbenchRoot, reconsiderationReason,
+  reportDefaultViewBudget, plantedSurfaces, recordAnchor, routes, run, scanPolicy, seedTopic, signIn, surfacesOf, urlLine, uuid, uuids, workbench, workbenchRoot, reconsiderationReason,
 } from "./support";
 import type { AttentionItemRead, AttentionListRead, Settings, Surfaces } from "./support";
 
@@ -705,4 +705,88 @@ test("the frame keeps the attention read and marks across areas, and the attenti
   } finally {
     await fixture.close();
   }
+});
+
+test("the topic's attention list keeps one read on the wire and is not starved by a burst of changes", async ({ page }) => {
+  const directory = mkdtempSync(join(tmpdir(), "ideapot-attention-flight-"));
+  try {
+    const unique = randomUUID();
+    const topic = seedTopic(directory, `attention-flight-${unique}`, {
+      owner: OWNER, title: `Pilot scope ${unique}`, purpose: "Review what the pilot covers", members: [OBSERVER], related: [],
+    });
+    const claims = Array.from({ length: 7 }, (_, index) => workbench(directory, topic, OWNER, {
+      RecordClaim: { body: `Pilot scope ${unique} proposal ${index}`, form: "Claim", state: "Uncertainty", evidence: [], condition: null, scope: null, review_result: null },
+    }).target_id);
+    await captureSources(page);
+    await signIn(page, OBSERVER, process.env.TRACER_OBSERVER_PASSWORD!);
+    await page.clock.install();
+    const burstTime = (await page.evaluate(() => Date.now())) + 120_000;
+    const visit = followAttentionRequests(page, topic).next();
+    const disputes = attentionItems(page).filter({ has: page.getByText(`Reason: ${ownerDisputeReason}`, { exact: true }) });
+    const recordDisputes = (claimIds: string[]) => {
+      for (const claim of claimIds) workbench(directory, topic, OWNER, {
+        RelateClaim: { claim_id: claim, related_claim_id: claims[0], kind: "Disputes" },
+      });
+    };
+
+    // Install the hold before navigation. The overview loads independently of the held first attention read.
+    const hold = await holdAttentionRead(page, topic);
+    let newest: string;
+    try {
+      await openTopic(page, topic);
+      const held = await hold.held;
+      await expect(attention(page)).toContainText("Loading attention items…");
+      const [first] = await applicationNotifications(page);
+      expect(first?.kind).toBe("resync");
+      expect(held.postDataJSON().minimum, "the first scoped read uses the first live frame").toBe(first.cursor);
+
+      const before = (await applicationNotifications(page)).length;
+      recordDisputes(claims.slice(1, 4));
+      const changes = async () => (await applicationNotifications(page)).slice(before).filter(frame => frame.topic_id === topic && frame.kind === "claim");
+      await expect.poll(async () => new Set((await changes()).map(frame => frame.cursor)).size,
+        { message: "all three owner changes reach the observer while the response is held" }).toBe(3);
+      newest = (await changes()).at(-1)!.cursor;
+      // Advance the page's debounce timer, not wall time: without single-flight, a newer read can now get onto the wire.
+      await page.clock.runFor(350);
+      expect(visit.posts.map(post => post.request), "only the held scoped read was sent").toEqual([held]);
+      expect(visit.most, "scoped attention reads on the wire at once").toBe(1);
+      await expect(disputes).toHaveCount(0);
+    } finally { await hold.release(); }
+
+    await expect(disputes).toHaveCount(3);
+    await expect(attention(page)).not.toContainText("Loading attention items…");
+    await answeredAttentionRequests(visit);
+    expect(attentionReadsOf(visit.posts).map(read => read.minimum), "one trailing read uses the latest change's cursor")
+      .toEqual([(await applicationNotifications(page))[0].cursor, newest]);
+    expect(visit.most, "scoped attention reads on the wire at once").toBe(1);
+
+    const stayed = await pin(page);
+    await page.clock.pauseAt(burstTime);
+    const postsBeforeBurst = visit.posts.length;
+    const seenBeforeBurst = (await applicationNotifications(page)).length;
+    const burstFrames = async () => (await applicationNotifications(page)).slice(seenBeforeBurst)
+      .filter(frame => frame.topic_id === topic && frame.kind === "claim");
+    const ownerChange = async (index: number) => {
+      recordDisputes([claims[index + 3]]);
+      await expect.poll(async () => (await burstFrames()).length,
+        { message: `owner change ${index} reached the observer` }).toBe(index);
+    };
+
+    // Deliver changes at 0, 200 and 400 ms on a paused browser clock. The
+    // request must start at 300 ms, while the second change is still less
+    // than 300 ms old and before the third change stops the burst.
+    await ownerChange(1);
+    await page.clock.runFor(200);
+    await ownerChange(2);
+    await page.clock.runFor(100);
+    const secondCursor = (await burstFrames())[1].cursor;
+    await expect.poll(() => visit.posts[postsBeforeBurst]?.minimum,
+      { message: "the burst sends a read at the original deadline, before the stream goes quiet" }).toBe(secondCursor);
+    await page.clock.runFor(100);
+    await ownerChange(3);
+    await page.clock.resume();
+    await expect(disputes, "a further burst reaches the same list without a reload").toHaveCount(6);
+    await stayed();
+    expect(visit.most, "the unheld burst also sends at most one read at a time").toBe(1);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
 });

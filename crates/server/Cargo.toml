@@ -85,3 +85,5 @@ web = ["dioxus/web", "ideapot-web/web"]
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
+# `tokio::time::pause` for the home read's deadline (attention_access).
+tokio = { workspace = true, features = ["test-util"] }

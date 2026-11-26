@@ -761,3 +761,15 @@
 - (o) 보안 리뷰 F2(R142, 수락): 14.1 F8의 비용 증폭·가드 점유는 이제 네 작업 모두의 사실이다. 각 작업은 모델 호출 동안(최대 어댑터 시간 제한 60초) `acquire_command_guard` 슬롯을 쥐고, PG는 가드 풀 기본이 주 풀 × 4 = 20(`adapters/src/pg/topic_store.rs:45-56`, `:336-370`)이라, 명령 id가 다른 작업 POST를 20개쯤 보내고 바로 끊는 스크립트 구성원은 spawn된 작업이 끝날 때까지(약 60초) 모든 사용자의 가드가 필요한 명령을 저장소 오류로 거절시킬 수 있다. 스트리밍이 더한 것은 클라이언트가 연결을 열어 두지 않아도 된다는 점이다. 구성원별·세션별 동시 작업 상한은 14.5(차감 규칙)·운영 envelope 엔트리가 정한다 — 14.2는 코드를 바꾸지 않았다.
 - (p) 수락한 시험 공백(R142, UX NIT 1): 새 경과 초 틱(문구 프레임의 `use_resource` 틱, 두 새 폼의 `use_waited`)이 올라가는지(`N s` → `N+1 s`)는 e2e가 보지 않는다(형식 `^\d+ s$`만 단언; 느린 단계가 1.2초라 틱을 안정적으로 볼 수 없음 — 더 긴 표지가 필요). 틱 코드가 멈춰도 시험이 통과할 수 있다. 같은 이유로 `privateSession`(`support.ts`)은 `performance.getEntriesByType("resource")`에서 `load_topic_ai_reflected` 주소를 찾는다(Intent NIT 4 [INFERENCE]: Chromium은 앞쪽 250개를 남기므로 첫 읽기는 남는다 — 어긋나면 페이지당 첫 요청 주소를 한 번 저장하는 방식으로 바꾼다).
 - (q) 검증하지 못한 환경(R142 UX): Playwright 프로젝트는 Chromium뿐이다. `steady` 버튼의 `content: attr(...) / ""` 대체 경로(Safari 17.4 미만·Firefox 128 미만은 첫 `content` 선언 + `visibility:hidden`)가 WebKit·VoiceOver에서 숨은 라벨을 접근성 이름에서 빼는지, 강제 색상·200/400% 확대는 시험하지 않았다(320×568 측정이 reflow를 덮음). 사람의 보조기술 확인(14.1의 Chrome 스크린 리더 확인 항목과 함께)이 남아 있다.
+
+## Deferred from: epic-pilot-readiness 14 home read cost (2026-11-26)
+
+- 변경: PG projection 읽기는 따라잡혔으면 `READ ONLY` 트랜잭션의 공유 ledger barrier 아래에서 버전 행을 쓰지 않는다. 뒤처졌으면 공유 트랜잭션을 닫고 배타 barrier에서 따라잡는다. commit·원장 쓰기·`load_events_after_global` replay는 배타 그대로다. 전체 홈 attention 읽기에 서버 20초 시한과 기존 `unavailable` 거절을 두었고, 홈 사안 목록·전문가 요청 두 목록·사안 프레임 패널 읽기는 `live_updates::ReadFlight` single-flight를 쓴다. 홈 attention의 `HomeReads`는 유지한다.
+- 측정(350개 사안·동시 방문 3명, 초): M0 중앙값 조용함 18.04 / 쓰기 중 17.84, M1 0.78 / 0.81, 최종 0.673 / 0.686; 최종 짝 기준선 8.317 / 8.236이다. 중앙값과 최대 띠 모두 M0와 짝 기준선 각각의 50% 이하(S7). M0 전체 PG 홈 읽기 최대 12.45초, 5초 이상 5개; 최종 PG 두 실행의 최대 0.912 / 1.076초, 5초 이상 0 / 0개, 1초 이상 0 / 1개였다. 두 PG와 Turso 전체가 각각 275 passed. 원자료와 재실행 도구는 저장소 밖 `/tmp/ideapot-1314/`에 있어 삭제될 수 있다.
+- S2: 주 pool은 5를 유지한다. M0·M1 표적 실행과 기준 전체 실행에서 pool timeout·slow acquire 신호는 관찰되지 않았다. 운영 envelope 엔트리 11이 실제 부하와 pool 설정을 다시 판단한다.
+- S3: 인덱스와 마이그레이션은 추가하지 않았다. 12.25 EXPLAIN에서 현재 크기의 `events` 질의는 0.67 ms였고, M0에서 `synchronous_commit=off`는 350개 사안의 단독 읽기를 4.86초에서 1.31초로 줄였다. 쿼리 규모가 달라지면 색인 필요성을 다시 측정한다.
+- K1b는 S1의 측정 기준에 따라 생략했다(M1 0.78 / 0.81초 < 2.5초). 사안별 스냅샷을 묶고 PG·Turso에서 여러 사안을 한 번에 읽는 설계는 계획 Design Notes 「K1b」에 남아 있다.
+- S5 범위 밖: 내비게이션 사안 목록과 프레임의 사안·workbench 읽기는 새 공용 helper로 옮기지 않았다. 다른 읽기까지 같은 보장이 필요하면 각 hook의 재시작·복구 의미를 먼저 확인한다.
+  - 리뷰 관찰 [INFERENCE]: 사안 읽기(`topic_frame.rs` `use_topic_read_from`)와 workbench 읽기(`workbench.rs` `use_resource`)가 알림마다 재시작되고, 거절 복구의 프레임 래치는 둘의 성공도 기다린다. 관련 알림이 각 응답보다 빠르게 계속 오면 패널 읽기는 복구돼도 프레임 전체가 알림이 멈출 때까지 가려질 수 있다. 13.14 S5에서 이 두 hook은 범위 밖으로 정했다. 수정할 때는 거절 이후의 올바른 복구 요청만 래치를 풀게 하면서 연속 알림 중 성공을 적용하는 회귀 시험이 필요하다.
+- F3 제한: HTTP 시한이 되면 읽기 future는 버려지지만, 이미 실행 중인 PostgreSQL 문장은 끝난 뒤 rollback과 pool 반환이 진행된다. K2의 인메모리 permit 시험과 K1 PG 시험은 정리를 확인했지만 시한 뒤 1초 이내의 실제 DB 정리를 직접 증명하지는 않았다.
+- 13.13 절 (i)·(ii)·(iii)의 후보는 각각 13.14의 PG 빠른 읽기, 지정된 hook의 single-flight, 서버 홈 읽기 시한으로 다뤘다. 기존 기록은 당시 관측값으로 유지한다.

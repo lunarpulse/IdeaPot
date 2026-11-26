@@ -108,9 +108,20 @@ fn command_ports(
     })
 }
 
+/// How long the server lets a read of every topic (the home list, no
+/// `topic_id`) run before it answers with the same "unavailable" as any other
+/// storage failure (ticket 13.14, S4). The browser never cancels a request,
+/// so without it an unanswered home read would keep its request and its
+/// database connection; when the deadline passes the read is dropped, which
+/// rolls its transaction back and returns the connection. Four times the 5 s
+/// a home read may take; one topic's read has no deadline.
+#[cfg(feature = "server")]
+pub const HOME_READ_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// The viewer's attention list for every topic (`topic_id` absent, S-01) or
 /// one topic (S-02), reflecting at least `minimum`. A non-member topic and an
-/// unknown or unparseable one are the same "not found".
+/// unknown or unparseable one are the same "not found". A read of every topic
+/// that outlasts [`HOME_READ_DEADLINE`] is "unavailable".
 #[server]
 pub async fn read_attention_reflected(
     topic_id: Option<String>,
@@ -126,10 +137,14 @@ pub async fn read_attention_reflected(
     let service = ideapot_application::AttentionService {
         ports: read_ports(state)?,
     };
-    let (list, position) = service
-        .read_reflected(&principal, scope)
-        .await
-        .map_err(attention_failure)?;
+    let read = service.read_reflected(&principal, scope);
+    let (list, position) = match scope {
+        Some(_) => read.await,
+        None => tokio::time::timeout(HOME_READ_DEADLINE, read)
+            .await
+            .unwrap_or(Err(ideapot_application::AttentionError::Storage)),
+    }
+    .map_err(attention_failure)?;
     crate::live_updates::reflected(list, position, minimum)
 }
 
@@ -496,10 +511,18 @@ pub(crate) fn use_attention_marks(revision: Signal<u64>) -> AttentionMarks {
         edited: use_signal(|| false),
         revision,
     };
+    let live = try_use_context::<crate::live_updates::LiveState>();
     let send = use_callback(
         move |(sent_at, part, request): (u64, AttentionPart, MarkAttentionReadWire)| {
+            let epoch = live
+                .filter(|_| part == AttentionPart::Home)
+                .map(|live| live.epoch);
+            let sent_in = epoch.map(|epoch| *epoch.peek());
             spawn(async move {
                 let result = send_mark(request).await;
+                if epoch.map(|epoch| *epoch.peek()) != sent_in {
+                    return;
+                }
                 state.settle(sent_at, part, result);
             });
         },
@@ -1068,8 +1091,9 @@ impl HomeReads {
     }
 }
 
-/// One answer of the home list's read: the list and the cursor it reflects.
-type HomeRead = Result<(AttentionListWire, String), ServerFnError>;
+/// One answer of the home list's read, with the access epoch in which it
+/// was sent so data and feedback from older epochs cannot be shown.
+type HomeRead = (u64, Result<(AttentionListWire, String), ServerFnError>);
 
 /// The home list's read (S-01, every topic). The home is not a topic frame,
 /// so the list's read and `marks` live in the home screen: leaving it drops
@@ -1139,36 +1163,43 @@ where
     let mut applied = use_signal(|| None::<(AttentionListWire, String)>);
     let mut seen = use_signal(|| None::<BTreeSet<String>>);
     let mut announcement = use_signal(String::new);
+    let mut shown_access = use_signal(|| (0_u64, false));
     let read_again = use_callback(move |()| again += 1);
     let response = response.read();
+    let epoch = (live.epoch)();
+    let response = response
+        .as_ref()
+        .filter(|(reset, _)| *reset == epoch)
+        .map(|(_, result)| result);
     let hidden = matches!(
-        &*response,
+        response,
         Some(Err(ServerFnError::ServerError { message, .. })) if message == crate::machine_text::UNAUTHENTICATED_MESSAGE
     );
-    match &*response {
-        Some(Ok(value)) => {
-            if applied.peek().as_ref() != Some(value) {
-                applied.set(Some(value.clone()));
-                let (text, next) = announce(t, seen.peek().as_ref(), &value.0);
-                seen.set(Some(next));
-                announcement.set(text);
-                snapshot.set(Some(Rc::new(value.0.clone())));
-            }
+    let (previous_epoch, was_hidden) = *shown_access.peek();
+    if (previous_epoch, was_hidden) != (epoch, hidden) {
+        shown_access.set((epoch, hidden));
+    }
+    if previous_epoch != epoch || (hidden && !was_hidden) {
+        marks.reset();
+        applied.set(None);
+        seen.set(None);
+        announcement.set(String::new());
+        snapshot.set(None);
+    }
+    if let Some(value) = response.and_then(|result| result.as_ref().ok()) {
+        if applied.peek().as_ref() != Some(value) {
+            applied.set(Some(value.clone()));
+            let (text, next) = announce(t, seen.peek().as_ref(), &value.0);
+            seen.set(Some(next));
+            announcement.set(text);
+            snapshot.set(Some(Rc::new(value.0.clone())));
         }
-        _ if hidden && snapshot.peek().is_some() => {
-            applied.set(None);
-            seen.set(None);
-            announcement.set(String::new());
-            snapshot.set(None);
-        }
-        _ => {}
     }
     let view = AttentionView {
         list: snapshot(),
-        failed: matches!(&*response, Some(Err(_))),
+        failed: matches!(response, Some(Err(_))),
         announcement: announcement(),
     };
-    drop(response);
     use_marks_observing(marks, view.list.clone());
     HomeAttention {
         view,
@@ -1204,7 +1235,7 @@ async fn read_home_list<F, Fut>(
                     live.applied.set(Some(cursor.clone()));
                 }
             }
-            response.set(Some(result));
+            response.set(Some((reset, result)));
         }
         let step = reads.borrow_mut().settled();
         match step {
@@ -1218,13 +1249,6 @@ async fn read_home_list<F, Fut>(
 #[cfg(feature = "web")]
 const HOME_READ_PAUSE_MS: u32 = 300;
 
-/// How long the home list's first read waits at most for the live
-/// connection's first frame. The frame usually comes within a fraction of
-/// a second; a stream that cannot open, keeps reconnecting or stays silent
-/// would otherwise leave the list loading for good.
-#[cfg(feature = "web")]
-const FIRST_FRAME_WAIT_MS: u32 = 3_000;
-
 /// Waiting briefly before a read lets the rest of a burst of changes go with
 /// it; the first read of the page does not wait.
 async fn pause_before_read(pause: bool) {
@@ -1237,8 +1261,8 @@ async fn pause_before_read(pause: bool) {
 }
 
 /// Starts the home list's first read without the live connection's first
-/// frame once [`FIRST_FRAME_WAIT_MS`] have passed; the minimum is the latest
-/// asked for (none when no frame came).
+/// frame once [`crate::live_updates::FIRST_FRAME_WAIT_MS`] have passed; the
+/// minimum is the latest asked for (none when no frame came).
 #[cfg(feature = "web")]
 async fn read_home_list_without_first_frame<F, Fut>(
     reads: Rc<std::cell::RefCell<HomeReads>>,
@@ -1249,7 +1273,7 @@ async fn read_home_list_without_first_frame<F, Fut>(
     F: Fn(Option<String>) -> Fut,
     Fut: Future<Output = Result<ideapot_wire::ReflectedReadWire<AttentionListWire>, ServerFnError>>,
 {
-    gloo_timers::future::TimeoutFuture::new(FIRST_FRAME_WAIT_MS).await;
+    gloo_timers::future::TimeoutFuture::new(crate::live_updates::FIRST_FRAME_WAIT_MS).await;
     let step = reads.borrow_mut().spoken();
     if let HomeReadStep::Start { pause } = step {
         read_home_list(reads, pause, fetch, live, response).await;
@@ -1277,17 +1301,17 @@ pub fn AttentionList() -> Element {
 /// One applied read of a topic's attention list.
 pub(crate) type AttentionSnapshot = PanelSnapshot<AttentionListWire>;
 
-/// The reflected read the frame makes of its topic's list. A burst of changes
-/// restarts the read; waiting briefly first lets only the last one of the
-/// burst reach the server.
+/// How long the frame's attention read waits, after the first live change
+/// it has not read yet, before it asks: the rest of a burst of changes goes
+/// with that request (the read's [`crate::live_updates::Flight`] measures
+/// it, so changes that keep coming do not put the request off).
+pub(crate) const TOPIC_ATTENTION_PAUSE_MS: u32 = 300;
+
+/// The reflected read the frame makes of its topic's list.
 async fn read_topic_attention(
     topic_id: String,
     minimum: Option<String>,
 ) -> Result<ideapot_wire::ReflectedReadWire<AttentionListWire>, ServerFnError> {
-    #[cfg(feature = "web")]
-    if minimum.is_some() {
-        gloo_timers::future::TimeoutFuture::new(300).await;
-    }
     read_attention_reflected(Some(topic_id), minimum).await
 }
 
@@ -4007,6 +4031,7 @@ mod tests {
     struct HeldHomeReads {
         sent: Vec<Option<String>>,
         answered: usize,
+        errors: std::collections::BTreeMap<usize, &'static str>,
         waiting: Vec<std::task::Waker>,
     }
 
@@ -4031,6 +4056,9 @@ mod tests {
         std::future::poll_fn(move |context| {
             let mut held = held.borrow_mut();
             if held.answered > number {
+                if let Some(message) = held.errors.get(&number) {
+                    return std::task::Poll::Ready(Err(ServerFnError::new(*message)));
+                }
                 let letter = ["a", "b", "c"][number.min(2)];
                 std::task::Poll::Ready(Ok(ideapot_wire::ReflectedReadWire::Ready {
                     value: list(
@@ -4064,6 +4092,7 @@ mod tests {
     struct HomeProbe {
         revision: Signal<u64>,
         read_again: Signal<Option<Callback<()>>>,
+        marks: Signal<Option<AttentionMarks>>,
     }
 
     /// The home list on a page with a live connection, its reads held back.
@@ -4077,6 +4106,8 @@ mod tests {
         use_hook(move || {
             let mut handed = probe.read_again;
             handed.set(Some(read_again));
+            let mut handed = probe.marks;
+            handed.set(Some(marks));
         });
         rsx! {
             AttentionSection {
@@ -4152,6 +4183,7 @@ mod tests {
         let probe = dom.in_scope(ScopeId::ROOT, || HomeProbe {
             revision: Signal::new(0),
             read_again: Signal::new(None),
+            marks: Signal::new(None),
         });
         dom.provide_root_context(probe);
         let live = dom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
@@ -4218,5 +4250,184 @@ mod tests {
         assert_eq!(dom.in_runtime(|| live.applied.peek().clone()), c("r1"));
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains(&key("b")), "{html}");
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_reset_clears_home_attention_and_its_announcement_even_on_failure() {
+        let held = HELD_HOME_READS.with(Rc::clone);
+        let (mut dom, _, live) = home_harness();
+        for (kind, cursor) in [(ChangeKind::Resync, "c0"), (ChangeKind::Topic, "c1")] {
+            notify_home(&mut dom, live, kind, cursor);
+            drive(&mut dom).await;
+            answer_home_read(&held);
+            drive(&mut dom).await;
+        }
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains(&key("b")), "{html}");
+        let announcement = announcement_of(&html);
+        assert!(!announcement.is_empty(), "{html}");
+
+        // A same-epoch unavailable response leaves the last read visible.
+        notify_home(&mut dom, live, ChangeKind::Topic, "c2");
+        drive(&mut dom).await;
+        held.borrow_mut().errors.insert(2, "unavailable");
+        answer_home_read(&held);
+        drive(&mut dom).await;
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains("attention-load-failed") && html.contains(&key("b")),
+            "{html}"
+        );
+        assert_eq!(announcement_of(&html), announcement);
+
+        // Hold a read sent before the reset as well as the fresh read it
+        // blocks. Neither the old content nor its announcement can show.
+        notify_home(&mut dom, live, ChangeKind::Topic, "c3");
+        drive(&mut dom).await;
+        crate::live_updates::held_reads::reset(&mut dom, live);
+        notify_home(&mut dom, live, ChangeKind::AccessRecheck, "c4");
+        drive(&mut dom).await;
+        assert_eq!(held.borrow().sent.len(), 4);
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            !html.contains(&key("b")) && announcement_of(&html).is_empty(),
+            "{html}"
+        );
+
+        answer_home_read(&held);
+        drive(&mut dom).await;
+        assert_eq!(held.borrow().sent.len(), 5);
+        assert!(!dioxus_ssr::render(&dom).contains(&key("c")));
+        held.borrow_mut().errors.insert(4, "unavailable");
+        answer_home_read(&held);
+        drive(&mut dom).await;
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("attention-load-failed"), "{html}");
+        assert!(
+            !html.contains(&key("b")) && !html.contains(&key("c")),
+            "{html}"
+        );
+        assert!(announcement_of(&html).is_empty(), "{html}");
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn home_access_invalidation_drops_marks_and_ignores_unknown_answers() {
+        let reads = HELD_HOME_READS.with(Rc::clone);
+        let sent = hold_marks();
+        let (mut dom, probe, live) = home_harness();
+        let marks = dom.in_runtime(|| probe.marks.peek().expect("the home marks"));
+        notify_home(&mut dom, live, ChangeKind::Resync, "c0");
+        drive(&mut dom).await;
+        answer_home_read(&reads);
+        drive(&mut dom).await;
+
+        for (number, letter) in [(0, "a"), (1, "b")] {
+            assert!(dioxus_ssr::render(&dom).contains(&key(letter)));
+            assert!(dom.in_runtime(|| marks.mark(AttentionPart::Home, None, vec![key(letter)])));
+            drive(&mut dom).await;
+            assert_eq!(sent.borrow().sent.len(), number + 1);
+            assert!(dom.in_runtime(|| marks.pending()));
+            if number == 0 {
+                crate::live_updates::held_reads::reset(&mut dom, live);
+            } else {
+                notify_home(&mut dom, live, ChangeKind::Topic, "c2");
+                drive(&mut dom).await;
+                reads
+                    .borrow_mut()
+                    .errors
+                    .insert(2, crate::machine_text::UNAUTHENTICATED_MESSAGE);
+                answer_home_read(&reads);
+            }
+            drive(&mut dom).await;
+            assert!(!dioxus_ssr::render(&dom).contains(&key(letter)));
+            assert!(!dom.in_runtime(|| marks.pending() || marks.can_resend()));
+            answer_mark(&sent, number, false);
+            drive(&mut dom).await;
+            assert!(!dom.in_runtime(|| marks.pending() || marks.can_resend()));
+            assert_eq!(
+                dom.in_runtime(|| marks.outcome_for(AttentionPart::Home)),
+                None
+            );
+            assert_eq!(dom.in_runtime(|| *probe.revision.peek()), 0);
+            if number == 0 {
+                answer_home_read(&reads);
+                drive(&mut dom).await;
+            }
+        }
+    }
+
+    // ── The frame's attention read: not starved by a burst ────────────────
+
+    /// The frame's attention read of topic 7, its requests held back.
+    #[cfg(feature = "server")]
+    #[component]
+    fn TopicAttentionHarness() -> Element {
+        let latch = use_signal(crate::topic_frame::FrameLatch::default);
+        let revision = use_signal(|| 0_u64);
+        let reload = use_signal(|| 0_u64);
+        use_attention_read_from(
+            Uuid::from_u128(7).to_string(),
+            ReadTriggers {
+                revision,
+                reload,
+                active: None,
+            },
+            latch,
+            |_topic: String, minimum| {
+                crate::live_updates::held_reads::read("topic-attention", minimum, |_| {
+                    list(Some(Uuid::from_u128(7)), immediate(), Vec::new())
+                })
+            },
+        );
+        rsx! {}
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_topic_attention_read_is_not_starved_by_a_burst() {
+        use crate::live_updates::{held_reads, test_clock};
+        test_clock::install();
+        let mut dom = VirtualDom::new(TopicAttentionHarness);
+        let live = dom.in_scope(ScopeId::ROOT, held_reads::live_state);
+        dom.provide_root_context(live);
+        dom.rebuild_in_place();
+        let name = "topic-attention";
+        let c = |cursor: &str| Some(cursor.to_owned());
+        let change = |dom: &mut VirtualDom, cursor: &str| {
+            held_reads::notify(dom, live, ChangeKind::Claim, Uuid::from_u128(7), cursor);
+        };
+        held_reads::drive(&mut dom).await;
+        assert_eq!(held_reads::sent(name), [None]);
+        held_reads::answer(name);
+        held_reads::drive(&mut dom).await;
+        // A change, and another 200 ms later, each restarting the read: the
+        // request goes out 300 ms after the first, with the newest minimum.
+        change(&mut dom, "c0");
+        held_reads::drive(&mut dom).await;
+        test_clock::advance(200.0);
+        change(&mut dom, "c1");
+        held_reads::drive(&mut dom).await;
+        assert_eq!(held_reads::sent(name).len(), 1);
+        test_clock::advance(100.0);
+        held_reads::drive(&mut dom).await;
+        assert_eq!(held_reads::sent(name), [None, c("c1")]);
+        // The burst goes on while it is on the wire: nothing more is sent
+        // until its answer, and then one request, 300 ms after the first
+        // change it has not read.
+        test_clock::advance(100.0);
+        change(&mut dom, "c2");
+        held_reads::drive(&mut dom).await;
+        test_clock::advance(200.0);
+        change(&mut dom, "c3");
+        held_reads::drive(&mut dom).await;
+        assert_eq!(held_reads::on_the_wire(name), 1);
+        held_reads::answer(name);
+        held_reads::drive(&mut dom).await;
+        assert_eq!(held_reads::sent(name).len(), 2);
+        test_clock::advance(100.0);
+        held_reads::drive(&mut dom).await;
+        assert_eq!(held_reads::sent(name), [None, c("c1"), c("c3")]);
     }
 }

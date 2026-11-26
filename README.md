@@ -187,6 +187,13 @@ all running server, daemon and CLI processes must fit within PostgreSQL's
 `max_connections`. Guard sessions are named `ideapot-command-guard` in
 `pg_stat_activity`.
 
+PostgreSQL projection reads hold the ledger barrier in shared mode when the
+projection is caught up: readers can proceed together and do not update the
+projection version. If the ledger is ahead, the read releases the shared
+transaction and catches up under the exclusive barrier before reading.
+Commits and ledger writes still take the exclusive barrier; the server's main
+pool remains at five connections.
+
 From a LAN machine with a checkout and Node.js, run the browser-only smoke
 against the production server (no CLI or database access is needed):
 
@@ -1360,7 +1367,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 86 spec files and 274 tests per backend stack (274 tests in 86 spec files), including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 86 spec files and 275 tests per backend stack (275 tests in 86 spec files), including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `experience-tracer.spec.ts` (the experience contract end to end on sign-in, the home and a refused topic: catalog English with the display language fixed to English, 44px targets, visible focus and measured contrast on every action and input, the on-demand topic form, an identical coded refusal for an inaccessible, a missing and a malformed topic, and a language switch that changes only `html lang`; it prints a `[budget]` line per screen and does not fail on the default view budget),
 `experience-gate.spec.ts` (six whole-surface tests: all fourteen screens at desktop and phone widths, default and expanded content, private assistance and sharing preview, primary actions, keyboard-measured contract budgets, same-named-action reporting and planted floor/primary-action failures),

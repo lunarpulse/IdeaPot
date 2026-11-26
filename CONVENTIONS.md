@@ -277,14 +277,14 @@ attachment and the shape, which fails the run.
   live connection's first frame: it waits for it (one read at that cursor, not
   a read without a minimum followed by one with it) and falls back to one read
   without a minimum after a bounded time. An answer that was sent before a
-  reset is not applied. `attention::use_home_attention` (`HomeReads`,
-  `FIRST_FRAME_WAIT_MS`) is the reference. The other `use_resource` hooks that
-  restart on every live change (the home topic list, `expert_records`, the topic
-  frame's panel and attention reads) are exceptions until the candidate in
-  `deferred-work.md` ("epic-pilot-readiness 13 e2e timeout flakes") is taken.
-  A read that has no way to give up (`HomeReads` never abandons one) delays the
-  later reads of the page for as long as it is unanswered; a client timeout
-  would be the fix.
+  reset is not applied. `live_updates::ReadFlight` provides this behavior for
+  the home topic list, expert request lists and topic-frame panel reads;
+  `attention::HomeReads` remains the home attention implementation. The
+  navigation topic list and the frame's topic and workbench reads are outside
+  that shared helper. The full home attention read returns or fails with the
+  existing `unavailable` error within 20 seconds on the server; the browser does
+  not abort its request. A database statement already executing may finish
+  before its connection is returned to the pool.
 - e2e: never read a response body outside the `waitForResponse` predicate
   (`readyResponse`/`responseText` in `e2e/support.ts` read it once there; a
   navigation discards the bodies of the old document and Playwright caches

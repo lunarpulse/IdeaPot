@@ -16,8 +16,9 @@ uuid = { workspace = true, features = ["v5"] }
 
 # Server-only
 ideapot-application = { workspace = true, optional = true }
-# The private question's task on the server runtime and its frame channel.
-tokio = { workspace = true, features = ["rt"], optional = true }
+# The private question's task on the server runtime and its frame channel;
+# the home read's deadline.
+tokio = { workspace = true, features = ["rt", "time"], optional = true }
 futures-channel = { version = "0.3", optional = true }
 
 # Web-only (WASM client)

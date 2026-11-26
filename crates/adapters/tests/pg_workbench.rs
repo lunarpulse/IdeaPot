@@ -1,25 +1,30 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Workbench persistence, replay and privacy regression coverage.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use ideapot_adapters::pg::ledger::make_pg_ledger;
+use ideapot_adapters::pg::ledger::{
+    make_pg_ledger, PG_ADVISORY_LEDGER_BARRIER, PG_ADVISORY_LEDGER_NS,
+};
 use ideapot_adapters::pg::{accounts::PgAccounts, topic_store::PgTopicStore};
-use ideapot_application::ports::LedgerReaderPort;
+use ideapot_application::ports::{LedgerReaderPort, LedgerWriterPort};
 use ideapot_application::{
-    approve_data_processing, ask_question, handle_membership, handle_open_topic, open_ai_session,
+    approve_data_processing, ask_question, canonicalize, handle_membership, handle_open_topic,
+    open_ai_session,
     ports::{
         ai_session::{MissingPerspective, PartialPerspective, PerspectiveKind, PerspectiveTarget},
         AccessReadPort, AiSessionReadPort, ClockPort, ModelError, ModelPort, ModelRequest,
-        PortError, TopicAccessSnapshot, WorkbenchReadPort,
+        NotificationPolicyReadPort, PortError, TopicAccessSnapshot, TopicListPort,
+        WorkbenchReadPort,
     },
     services::workbench::{handle_workbench, TopicWorkbenchService, WorkbenchError},
-    Actor, ActorKind, ApproveDataProcessing, MembershipAction, MembershipRequest, ModelAnswer,
-    OpenTopicRequest, Principal, Uuid,
+    Actor, ActorKind, ApproveDataProcessing, DomainEvent, EventHeader, MembershipAction,
+    MembershipRequest, ModelAnswer, OpenTopicRequest, Principal, RecordedDomainEvent,
+    TopicMemberAdmitted, Uuid,
 };
 use ideapot_kernel::{canonical::Hash, hashchain::event_hash};
 use ideapot_wire::{MaterialCitationWire, WorkbenchActionWire, WorkbenchCommandWire};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use sqlx::Row;
-use std::{str::FromStr, sync::Arc};
+use sqlx::{PgPool, Row};
+use std::{str::FromStr, sync::Arc, time::Duration};
 
 struct Ids(std::sync::atomic::AtomicU64);
 impl ideapot_application::IdPort for Ids {
@@ -1257,4 +1262,470 @@ async fn pg_workbench_rebuild_rejects_tampered_ledger_rows() {
         .await
         .unwrap();
     admin.close().await;
+}
+
+// ── Projection read barrier (13.14 K1) ───────────────────────────────────────
+
+/// How long a read that must finish may take; generous, never a fixed wait.
+const FINISHES: Duration = Duration::from_secs(5);
+/// How long a read that must stay blocked is watched.
+const STAYS_BLOCKED: Duration = Duration::from_millis(200);
+const SHARED_BARRIER: &str = "SELECT pg_advisory_xact_lock_shared($1, $2)";
+const EXCLUSIVE_BARRIER: &str = "SELECT pg_advisory_xact_lock($1, $2)";
+
+/// A fresh database with an owner, two other accounts and one topic the owner
+/// opened, whose topic projection a first read has caught up to the ledger.
+struct BarrierFixture {
+    admin: PgPool,
+    database: String,
+    options: PgConnectOptions,
+    pool: PgPool,
+    /// The test's own connections: barrier holders and `pg_locks` probes.
+    side: PgPool,
+    store: Arc<PgTopicStore>,
+    owner: Uuid,
+    others: [Uuid; 2],
+    topic: Uuid,
+}
+
+impl BarrierFixture {
+    async fn new() -> Self {
+        let url = std::env::var("DATABASE_URL").expect("DATABASE_URL required");
+        let options = PgConnectOptions::from_str(&url).unwrap();
+        let admin = PgPoolOptions::new()
+            .max_connections(2)
+            .connect_with(options.clone().database("postgres"))
+            .await
+            .unwrap();
+        let database = format!("ideapot_barrier_{}", Uuid::new_v4().simple());
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE DATABASE \"{database}\""
+        )))
+        .execute(&admin)
+        .await
+        .unwrap();
+        let options = options.database(&database);
+        let pool = PgPoolOptions::new()
+            .max_connections(5)
+            .connect_with(options.clone())
+            .await
+            .unwrap();
+        sqlx::migrate!("../../migrations").run(&pool).await.unwrap();
+        let side = PgPoolOptions::new()
+            .max_connections(3)
+            .connect_with(options.clone())
+            .await
+            .unwrap();
+        let accounts = PgAccounts::new(pool.clone());
+        let mut created = Vec::new();
+        for handle in ["owner", "alice", "bob"] {
+            created.push(
+                accounts
+                    .create(handle, &format!("{handle}-test-password"))
+                    .await
+                    .unwrap()
+                    .account_id,
+            );
+        }
+        let store = Arc::new(PgTopicStore::new(pool.clone(), [7; 32]));
+        let topic = handle_open_topic(
+            store.as_ref(),
+            &Ids(std::sync::atomic::AtomicU64::new(1)),
+            &Clock,
+            &Principal {
+                actor: Actor {
+                    kind: ActorKind::Human,
+                    id: created[0].to_string(),
+                },
+            },
+            OpenTopicRequest {
+                command_id: Uuid::new_v4(),
+                title: "Barrier".into(),
+                purpose: "Read barrier".into(),
+            },
+        )
+        .await
+        .unwrap()
+        .topic_id;
+        store.topic_access_snapshot(topic).await.unwrap().unwrap();
+        let fixture = Self {
+            admin,
+            database,
+            options,
+            pool,
+            side,
+            store,
+            owner: created[0],
+            others: [created[1], created[2]],
+            topic,
+        };
+        let (checkpoint, head) = fixture.checkpoint_and_head().await;
+        assert_eq!(checkpoint, head, "the first read catches the projection up");
+        fixture
+    }
+
+    async fn checkpoint_and_head(&self) -> (i64, i64) {
+        sqlx::query_as::<_, (i64, i64)>(
+            "SELECT (SELECT checkpoint FROM projection_state_versions \
+                     WHERE projection_name = 'topic_projection'), \
+                    (SELECT COALESCE(MAX(sequence_number), 0) FROM events)",
+        )
+        .fetch_one(&self.side)
+        .await
+        .unwrap()
+    }
+
+    async fn topic_version(&self) -> u64 {
+        let version: i64 =
+            sqlx::query_scalar("SELECT MAX(stream_version) FROM events WHERE stream_id = $1")
+                .bind(self.topic.to_string())
+                .fetch_one(&self.side)
+                .await
+                .unwrap();
+        u64::try_from(version).unwrap()
+    }
+
+    /// The tuple identity of the topic projection's version row; any UPDATE
+    /// gives it a new `xmin` and `ctid`.
+    async fn version_row(&self) -> (String, String) {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT xmin::text, ctid::text FROM projection_state_versions \
+             WHERE projection_name = 'topic_projection'",
+        )
+        .fetch_one(&self.side)
+        .await
+        .unwrap()
+    }
+
+    async fn drop_database(self) {
+        self.side.close().await;
+        self.pool.close().await;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE \"{}\"",
+            self.database
+        )))
+        .execute(&self.admin)
+        .await
+        .unwrap();
+        self.admin.close().await;
+    }
+}
+
+/// Open a transaction holding the ledger barrier with `lock`.
+async fn hold_barrier(
+    pool: &PgPool,
+    lock: &'static str,
+) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query(lock)
+        .bind(PG_ADVISORY_LEDGER_NS)
+        .bind(PG_ADVISORY_LEDGER_BARRIER)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx
+}
+
+/// Backends of this database waiting for the ledger barrier.
+async fn barrier_waiters(pool: &PgPool) -> i64 {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' \
+         AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+         AND classid::bigint = $1 AND objid::bigint = $2 AND objsubid = 2 AND NOT granted",
+    )
+    .bind(i64::from(PG_ADVISORY_LEDGER_NS))
+    .bind(i64::from(PG_ADVISORY_LEDGER_BARRIER))
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Resolve once exactly `count` backends wait for the ledger barrier.
+async fn barrier_waiters_reach(pool: &PgPool, count: i64) {
+    tokio::time::timeout(FINISHES, async {
+        while barrier_waiters(pool).await != count {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{count} barrier waiter(s) never appeared"));
+}
+
+/// Fail if `read` finishes before `count` backends wait for the barrier, then
+/// check that it stays blocked.
+async fn assert_read_waits<T: std::fmt::Debug>(
+    pool: &PgPool,
+    count: i64,
+    read: &mut tokio::task::JoinHandle<T>,
+) {
+    tokio::select! {
+        result = &mut *read => panic!("a read finished while a writer held the barrier: {result:?}"),
+        () = barrier_waiters_reach(pool, count) => {}
+    }
+    assert!(
+        tokio::time::timeout(STAYS_BLOCKED, &mut *read)
+            .await
+            .is_err(),
+        "a read must wait while a writer holds the barrier"
+    );
+}
+
+/// A `TopicMemberAdmitted` row for the ledger writer, which appends it without
+/// touching any projection.
+fn member_admitted(topic: Uuid, member: Uuid, actor: Uuid, command: Uuid) -> RecordedDomainEvent {
+    let event = DomainEvent::TopicMemberAdmitted(TopicMemberAdmitted {
+        schema_version: 1,
+        topic_id: topic,
+        member_id: member,
+    });
+    RecordedDomainEvent {
+        header: EventHeader {
+            schema_version: 1,
+            event_id: Uuid::new_v4(),
+            causation_id: command,
+            correlation_id: command,
+            actor: Actor {
+                kind: ActorKind::Human,
+                id: actor.to_string(),
+            },
+            recorded_at: 1_700_000_000_000,
+            stream_id: topic,
+            payload: canonicalize(&event),
+        },
+        event,
+    }
+}
+
+/// A caught-up read takes the barrier in shared mode: it finishes while
+/// another reader holds the barrier shared, and waits while a writer holds it
+/// exclusively.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL when run explicitly"]
+async fn pg_caught_up_topic_reads_share_the_ledger_barrier() {
+    let fixture = BarrierFixture::new().await;
+    let store = &fixture.store;
+    let reader = hold_barrier(&fixture.side, SHARED_BARRIER).await;
+    let (workbench, list, access) = tokio::time::timeout(FINISHES, async {
+        tokio::join!(
+            store.workbench_snapshot(fixture.topic),
+            store.list_topics(fixture.owner),
+            store.topic_access_snapshots(fixture.owner),
+        )
+    })
+    .await
+    .expect("caught-up reads do not wait for a reader holding the barrier shared");
+    assert!(workbench.unwrap().is_some());
+    assert_eq!(list.unwrap().0.len(), 1);
+    assert_eq!(access.unwrap().len(), 1);
+    reader.commit().await.unwrap();
+
+    let writer = hold_barrier(&fixture.side, EXCLUSIVE_BARRIER).await;
+    let mut read = tokio::spawn({
+        let store = fixture.store.clone();
+        let topic = fixture.topic;
+        async move { store.workbench_snapshot(topic).await }
+    });
+    assert_read_waits(&fixture.side, 1, &mut read).await;
+    writer.commit().await.unwrap();
+    let snapshot = tokio::time::timeout(FINISHES, read)
+        .await
+        .expect("the read finishes once the writer ends")
+        .unwrap()
+        .unwrap();
+    assert!(snapshot.is_some());
+    fixture.drop_database().await;
+}
+
+/// Every barrier read of a caught-up projection leaves its version row
+/// untouched (no UPDATE), and none of them writes inside its `READ ONLY`
+/// transaction.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL when run explicitly"]
+async fn pg_a_caught_up_topic_read_writes_nothing() {
+    let fixture = BarrierFixture::new().await;
+    let store = &fixture.store;
+    let before = fixture.version_row().await;
+    let (checkpoint_before, _) = fixture.checkpoint_and_head().await;
+    assert_eq!(store.list_topics(fixture.owner).await.unwrap().0.len(), 1);
+    assert!(store
+        .topic_access_snapshot(fixture.topic)
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(
+        store
+            .topic_access_snapshots(fixture.owner)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(store
+        .workbench_snapshot(fixture.topic)
+        .await
+        .unwrap()
+        .is_some());
+    assert!(store
+        .notification_policy_snapshot(fixture.topic)
+        .await
+        .unwrap()
+        .is_some());
+    assert!(store
+        .session_content(Uuid::new_v4())
+        .await
+        .unwrap()
+        .is_none());
+    assert!(store.topic_content(fixture.topic).await.unwrap().is_some());
+    store
+        .expert_exchanges_for(fixture.topic, fixture.owner)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.version_row().await,
+        before,
+        "a caught-up read must not update the projection version row"
+    );
+    assert_eq!(fixture.checkpoint_and_head().await.0, checkpoint_before);
+    fixture.drop_database().await;
+}
+
+/// Events appended past the checkpoint without their projection (the ledger
+/// writer's path) are folded by the next read before it answers, and the
+/// checkpoint reaches the head.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL when run explicitly"]
+async fn pg_a_topic_read_behind_the_ledger_catches_up_first() {
+    let fixture = BarrierFixture::new().await;
+    let store = &fixture.store;
+    let member = fixture.others[0];
+    let version = fixture.topic_version().await;
+    let (writer, _) = make_pg_ledger(fixture.pool.clone());
+    let command = Uuid::new_v4();
+    writer
+        .append(
+            fixture.topic,
+            command,
+            version,
+            vec![member_admitted(fixture.topic, member, fixture.owner, command).into()],
+        )
+        .await
+        .unwrap();
+    let (checkpoint, head) = fixture.checkpoint_and_head().await;
+    assert!(
+        checkpoint < head,
+        "the append leaves the projection behind the ledger"
+    );
+    let snapshot = store
+        .topic_access_snapshot(fixture.topic)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        snapshot.facts.members.contains(&member),
+        "the read folds the appended admission before answering"
+    );
+    assert_eq!(snapshot.facts.version, version + 1);
+    let (checkpoint, head) = fixture.checkpoint_and_head().await;
+    assert_eq!(checkpoint, head, "the catch-up advances the checkpoint");
+    let (list, _) = store.list_topics(member).await.unwrap();
+    assert_eq!(
+        list.iter()
+            .map(|(item, _)| item.topic_id)
+            .collect::<Vec<_>>(),
+        [fixture.topic]
+    );
+    fixture.drop_database().await;
+}
+
+/// A read that arrives while a writer holds the barrier waits for that
+/// writer's commit and then sees all of it, never a part.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL when run explicitly"]
+async fn pg_a_topic_read_during_a_held_writer_sees_the_commit_whole() {
+    let fixture = BarrierFixture::new().await;
+    let version = fixture.topic_version().await;
+    let holder = hold_barrier(&fixture.side, EXCLUSIVE_BARRIER).await;
+    let command = Uuid::new_v4();
+    let append = tokio::spawn({
+        let (writer, _) = make_pg_ledger(fixture.pool.clone());
+        let events = fixture
+            .others
+            .iter()
+            .map(|member| member_admitted(fixture.topic, *member, fixture.owner, command).into())
+            .collect();
+        let topic = fixture.topic;
+        async move { writer.append(topic, command, version, events).await }
+    });
+    // The writer queues first, then the read queues behind it.
+    barrier_waiters_reach(&fixture.side, 1).await;
+    let mut read = tokio::spawn({
+        let store = fixture.store.clone();
+        let topic = fixture.topic;
+        async move { store.topic_access_snapshot(topic).await }
+    });
+    assert_read_waits(&fixture.side, 2, &mut read).await;
+    holder.commit().await.unwrap();
+    tokio::time::timeout(FINISHES, append)
+        .await
+        .expect("the queued writer commits once the holder ends")
+        .unwrap()
+        .unwrap();
+    let snapshot = tokio::time::timeout(FINISHES, read)
+        .await
+        .expect("the read finishes after the writer")
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    for member in fixture.others {
+        assert!(
+            snapshot.facts.members.contains(&member),
+            "the read sees the whole commit"
+        );
+    }
+    assert_eq!(snapshot.facts.version, version + 2);
+    fixture.drop_database().await;
+}
+
+/// A read abandoned while it waits for the barrier (as the home read deadline
+/// drops its future) releases its lock and returns its connection once the
+/// writer ahead of it ends.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL when run explicitly"]
+async fn pg_an_abandoned_topic_read_releases_the_barrier() {
+    let fixture = BarrierFixture::new().await;
+    let narrow = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(fixture.options.clone())
+        .await
+        .unwrap();
+    let narrow_store = PgTopicStore::new(narrow.clone(), [7; 32]);
+    let holder = hold_barrier(&fixture.side, EXCLUSIVE_BARRIER).await;
+    {
+        let read = narrow_store.workbench_snapshot(fixture.topic);
+        tokio::pin!(read);
+        tokio::select! {
+            result = &mut read => panic!("a read finished under a held writer: {result:?}"),
+            () = barrier_waiters_reach(&fixture.side, 1) => {}
+        }
+        let abandoned = tokio::time::timeout(STAYS_BLOCKED, &mut read).await;
+        assert!(abandoned.is_err(), "the read still waits for the barrier");
+    }
+    holder.commit().await.unwrap();
+    let writer = tokio::time::timeout(FINISHES, hold_barrier(&fixture.side, EXCLUSIVE_BARRIER))
+        .await
+        .expect("another connection takes the barrier after the abandoned read");
+    writer.commit().await.unwrap();
+    let connection = tokio::time::timeout(FINISHES, narrow.acquire())
+        .await
+        .expect("the abandoned read's connection returns to its pool")
+        .unwrap();
+    drop(connection);
+    assert_eq!(barrier_waiters(&fixture.side).await, 0);
+    let snapshot = tokio::time::timeout(FINISHES, narrow_store.workbench_snapshot(fixture.topic))
+        .await
+        .expect("the pool serves the next read")
+        .unwrap();
+    assert!(snapshot.is_some());
+    narrow.close().await;
+    fixture.drop_database().await;
 }
