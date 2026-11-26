@@ -22,6 +22,7 @@ use ideapot_application::{
     resume_ai_session,
     services::{ai_impact::AiImpact, context_assembler::PRIVATE_QUESTION_ASSEMBLY_VERSION},
     split_wording_clarifications, suggest_wording_clarification,
+    suggest_wording_clarification_with_progress,
     testkit::{
         blob_memory::MemoryBlobStore,
         commit_memory::MemoryCommitPort,
@@ -33,12 +34,12 @@ use ideapot_application::{
     AiSessionModelPorts, AiSessionReadPort, AiSessionResult, AiSessionState, AiSessionView,
     ApproveDataProcessing, ClarifiedField, CommandExecutionGuard, CommitBatch, CommitPort,
     CommitReceipt, ContentRef, CoverageFinding, CoverageLevel, DataProcessingApproved, DomainEvent,
-    ExpectedStreamVersion, IdempotencyKey, LedgerPosition, MeaningChangePoint, MembershipAction,
-    MembershipRequest, ModelAnswer, ModelError, ModelPort, ModelRequest, OpenTopicRequest,
-    PartialPerspective, ParticipantExpertExchanges, PortError, Principal, ProposedKeyQuestion,
-    RecordedDomainEvent, ReuseCandidates, SessionProvenance, SessionTurn, SharingError,
-    SharingService, SuggestWordingClarificationRequest, TopicAccessSnapshot, TopicAgreementService,
-    TopicAiContext, TopicUnderstandingService, UnderstandingReads, Uuid,
+    ExpectedStreamVersion, IdempotencyKey, JobProgress, LedgerPosition, MeaningChangePoint,
+    MembershipAction, MembershipRequest, ModelAnswer, ModelError, ModelPort, ModelRequest,
+    OpenTopicRequest, PartialPerspective, ParticipantExpertExchanges, PortError, Principal,
+    ProposedKeyQuestion, RecordedDomainEvent, ReuseCandidates, SessionProvenance, SessionTurn,
+    SharingError, SharingService, SuggestWordingClarificationRequest, TopicAccessSnapshot,
+    TopicAgreementService, TopicAiContext, TopicUnderstandingService, UnderstandingReads, Uuid,
     WordingClarificationOutput, WordingClarificationProposal, WordingClarificationRequest,
     WordingClarificationView, WorkbenchReadPort, WorkbenchSnapshot, BREADTH_DEPTH_CHECK_PURPOSE,
     WORDING_CLARIFICATION_ASSEMBLY_VERSION, WORDING_CLARIFICATION_INSTRUCTIONS,
@@ -47,12 +48,13 @@ use ideapot_application::{
 use ideapot_wire::{
     agreement::{AgreementActionWire, AgreementCommandWire, TopicAgreementWire},
     sharing::{ShareSelectionWire, SharingPreviewRequestWire},
+    stages_of,
     understanding::{
         KeyQuestionAnswerInputWire, TopicUnderstandingWire, UnderstandingActionWire,
         UnderstandingCommandWire,
     },
     workbench::{MaterialCitationWire, WorkbenchActionWire, WorkbenchCommandWire},
-    AiStaleReasonWire,
+    AiStaleReasonWire, JobKindWire, ProgressStageWire,
 };
 use parking_lot::Mutex;
 
@@ -979,6 +981,33 @@ impl World {
                 model_id: MODEL,
                 input_budget: attempt.budget,
             },
+        )
+        .await
+    }
+
+    /// [`World::run`] with `model` in place of the recorder, reporting its
+    /// stages to `progress`.
+    async fn run_with(
+        &self,
+        attempt: Attempt<'_>,
+        model: &dyn ModelPort,
+        progress: &dyn JobProgress,
+    ) -> Result<AiSessionResult, Error> {
+        suggest_wording_clarification_with_progress(
+            &AiSessionModelPorts {
+                model,
+                ..self.ports(attempt.reader, attempt.workbench)
+            },
+            &attempt.principal,
+            SuggestWordingClarificationRequest {
+                session_id: attempt.session,
+                command_id: attempt.command,
+                topic_version: attempt.topic_version,
+                wording_version: attempt.wording_version,
+                model_id: MODEL,
+                input_budget: attempt.budget,
+            },
+            progress,
         )
         .await
     }
@@ -2528,4 +2557,387 @@ fn an_answer_without_a_clarification_keeps_its_bytes() {
         serde_json::to_string(&ClarifiedField::Conditions).unwrap(),
         r#""conditions""#
     );
+}
+
+// ── 단계(14.2) ──────────────────────────────────────────────────────────────
+
+const ALL_STAGES: [ProgressStageWire; 3] = [
+    ProgressStageWire::ContextAssembly,
+    ProgressStageWire::ModelWait,
+    ProgressStageWire::Recording,
+];
+
+/// Records each stage a job enters, in order.
+#[derive(Default)]
+struct StageLog {
+    entered: Mutex<Vec<(JobKindWire, ProgressStageWire)>>,
+}
+
+#[async_trait]
+impl JobProgress for StageLog {
+    async fn entered(&self, job: JobKindWire, stage: ProgressStageWire) {
+        self.entered.lock().push((job, stage));
+    }
+}
+
+impl StageLog {
+    /// The stages entered, each of them by the wording suggestion.
+    fn stages(&self) -> Vec<ProgressStageWire> {
+        self.entered
+            .lock()
+            .iter()
+            .map(|(job, stage)| {
+                assert_eq!(*job, JobKindWire::WordingClarification);
+                *stage
+            })
+            .collect()
+    }
+}
+
+/// A provider that is down.
+struct Down {
+    calls: AtomicUsize,
+}
+
+#[async_trait]
+impl ModelPort for Down {
+    async fn answer(&self, _request: ModelRequest) -> Result<ModelAnswer, ModelError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Err(ModelError::Unavailable)
+    }
+}
+
+#[tokio::test]
+async fn wording_passes_three_stages_in_order() {
+    let w = World::new(3).await;
+    let log = StageLog::default();
+    let result = w
+        .run_with(w.attempt().await, &w.model, &log)
+        .await
+        .expect("suggestion");
+    assert_eq!(result.remaining, 2);
+    assert_eq!(log.stages(), ALL_STAGES);
+    assert_eq!(log.stages(), stages_of(JobKindWire::WordingClarification));
+    assert_eq!(w.model.calls(), 1);
+}
+
+/// Runs `attempt`, which must be refused with `refusal` before any stage.
+async fn refused_without_a_stage(w: &World, case: &str, attempt: Attempt<'_>, refusal: Error) {
+    let log = StageLog::default();
+    assert_eq!(
+        w.run_with(attempt, &w.model, &log).await,
+        Err(refusal),
+        "{case}"
+    );
+    assert!(log.entered.lock().is_empty(), "{case}");
+}
+
+#[tokio::test]
+async fn wording_refusals_before_authorization_enter_no_stage() {
+    let w = World::new(3).await;
+    let consultant = w.open_session(CONSULTANT, 3).await;
+    let before = w.store.event_count();
+    let current = w.attempt().await;
+    let (topic_version, wording_version) = (current.topic_version, current.wording_version);
+    let cases = [
+        (
+            "not a person",
+            Attempt {
+                principal: Principal {
+                    actor: Actor {
+                        kind: ActorKind::Agent,
+                        id: id(REQUESTER).to_string(),
+                    },
+                },
+                ..w.attempt().await
+            },
+            Error::Invalid(NOT_A_PERSON.into()),
+        ),
+        (
+            "no wording version",
+            Attempt {
+                wording_version: 0,
+                ..w.attempt().await
+            },
+            Error::Invalid(NO_WORDING.into()),
+        ),
+        (
+            "another member's session",
+            Attempt {
+                principal: human(OWNER),
+                ..w.attempt().await
+            },
+            Error::NotFound,
+        ),
+        (
+            "unknown session",
+            Attempt {
+                session: id(0xBAD5),
+                ..w.attempt().await
+            },
+            Error::NotFound,
+        ),
+        (
+            "unrelated session owner",
+            Attempt {
+                principal: human(CONSULTANT),
+                session: consultant,
+                ..w.attempt().await
+            },
+            Error::Invalid(NOT_RELATED.into()),
+        ),
+        (
+            "no input budget",
+            Attempt {
+                budget: None,
+                ..w.attempt().await
+            },
+            Error::Denied,
+        ),
+        (
+            "another topic version",
+            Attempt {
+                topic_version: topic_version + 1,
+                ..w.attempt().await
+            },
+            Error::Conflict,
+        ),
+        (
+            "another wording version",
+            Attempt {
+                wording_version: wording_version + 1,
+                ..w.attempt().await
+            },
+            Error::Conflict,
+        ),
+    ];
+    for (case, attempt, refusal) in cases {
+        refused_without_a_stage(&w, case, attempt, refusal).await;
+    }
+    assert_eq!(w.model.calls(), 0);
+    assert_eq!(w.store.event_count(), before);
+
+    let undecided = World::build(3, true).await;
+    refused_without_a_stage(
+        &undecided,
+        "no decision",
+        Attempt {
+            wording_version: 1,
+            ..undecided.attempt().await
+        },
+        Error::Invalid(NO_WORDING.into()),
+    )
+    .await;
+    assert_eq!(undecided.model.calls(), 0);
+
+    let unapproved = World::build(3, false).await;
+    unapproved
+        .propose(WORDING, CONDITIONS, UNCERTAINTY, vec![unapproved.p])
+        .await;
+    refused_without_a_stage(
+        &unapproved,
+        "no approval",
+        unapproved.attempt().await,
+        Error::Denied,
+    )
+    .await;
+    assert_eq!(unapproved.model.calls(), 0);
+
+    let spent = World::new(1).await;
+    spent.ask(EARLIER_QUESTION).await.expect("answer");
+    refused_without_a_stage(
+        &spent,
+        "limit spent",
+        spent.attempt().await,
+        Error::BudgetExhausted,
+    )
+    .await;
+    raise_question_limit(
+        &ideapot_application::AiSessionCommandPorts {
+            commit: spent.store.as_ref(),
+            reader: spent.store.as_ref(),
+            ids: &spent.ids,
+            clock: spent.clock.as_ref(),
+        },
+        &human(REQUESTER),
+        ideapot_application::RaiseQuestionLimitRequest {
+            session_id: spent.session,
+            new_limit: 3,
+            command_id: spent.command(),
+        },
+    )
+    .await
+    .expect("raised");
+    refused_without_a_stage(
+        &spent,
+        "paused session",
+        spent.attempt().await,
+        Error::BudgetExhausted,
+    )
+    .await;
+    assert_eq!(spent.model.calls(), 1, "only the question");
+
+    // The same log sees the stages of a suggestion that is not refused.
+    let log = StageLog::default();
+    w.run_with(w.attempt().await, &w.model, &log)
+        .await
+        .expect("suggestion");
+    assert_eq!(log.stages(), ALL_STAGES);
+}
+
+#[tokio::test]
+async fn wording_replayed_command_enters_no_stage() {
+    let w = World::new(3).await;
+    let command = w.command();
+    let first_log = StageLog::default();
+    let first = w
+        .run_with(
+            Attempt {
+                command,
+                ..w.attempt().await
+            },
+            &w.model,
+            &first_log,
+        )
+        .await
+        .expect("suggestion");
+    assert_eq!(first_log.stages(), ALL_STAGES);
+    let events = w.store.event_count();
+    let replay_log = StageLog::default();
+    let replay = w
+        .run_with(
+            Attempt {
+                command,
+                ..w.attempt().await
+            },
+            &w.model,
+            &replay_log,
+        )
+        .await
+        .expect("replay");
+    assert_eq!(replay, first);
+    assert!(replay_log.entered.lock().is_empty());
+    assert_eq!(w.model.calls(), 1);
+    assert_eq!(w.store.event_count(), events);
+}
+
+#[tokio::test]
+async fn wording_model_failure_stops_after_model_wait() {
+    let w = World::new(3).await;
+    let before = w.store.event_count();
+    let down = Down {
+        calls: AtomicUsize::new(0),
+    };
+    let log = StageLog::default();
+    assert_eq!(
+        w.run_with(w.attempt().await, &down, &log).await,
+        Err(Error::ModelUnavailable)
+    );
+    assert_eq!(
+        log.stages(),
+        [
+            ProgressStageWire::ContextAssembly,
+            ProgressStageWire::ModelWait
+        ]
+    );
+    assert_eq!(down.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(w.store.event_count(), before, "nothing recorded or charged");
+}
+
+/// Records the stages, and withdraws every topic from the processing
+/// approval while the model wait is being reported.
+struct RevokingProgress<'a> {
+    log: StageLog,
+    world: &'a World,
+}
+
+#[async_trait]
+impl JobProgress for RevokingProgress<'_> {
+    async fn entered(&self, job: JobKindWire, stage: ProgressStageWire) {
+        self.log.entered(job, stage).await;
+        if stage == ProgressStageWire::ModelWait {
+            self.world.approve(Vec::new(), MODEL).await;
+        }
+    }
+}
+
+/// Reporting a stage may await I/O of its own, so no report sits between
+/// the last checks and the model call: an approval withdrawn while the
+/// model wait is reported is still caught before anything reaches the model.
+#[tokio::test]
+async fn wording_last_checks_before_the_model_call_follow_the_model_wait_report() {
+    let w = World::new(3).await;
+    let progress = RevokingProgress {
+        log: StageLog::default(),
+        world: &w,
+    };
+    let session_events = w.session_events().len();
+    assert_eq!(
+        w.run_with(w.attempt().await, &w.model, &progress).await,
+        Err(Error::Denied)
+    );
+    assert_eq!(
+        progress.log.stages(),
+        [
+            ProgressStageWire::ContextAssembly,
+            ProgressStageWire::ModelWait
+        ]
+    );
+    assert_eq!(w.model.calls(), 0, "nothing reached the model");
+    assert_eq!(w.session_events().len(), session_events);
+}
+
+#[tokio::test]
+async fn wording_progress_adds_no_ledger_event() {
+    let plain = World::new(3).await;
+    let plain_result = plain.suggest().await.expect("suggestion");
+    let traced = World::new(3).await;
+    let log = StageLog::default();
+    let traced_result = traced
+        .run_with(traced.attempt().await, &traced.model, &log)
+        .await
+        .expect("suggestion");
+    assert_eq!(log.stages(), ALL_STAGES);
+    assert_eq!(traced_result, plain_result);
+    assert_eq!(traced.store.event_count(), plain.store.event_count());
+    assert_eq!(traced.store.events(), plain.store.events());
+}
+
+/// Answers only while the suggestion's last reported stage is the model wait.
+struct Watched<'a> {
+    log: &'a StageLog,
+    inner: &'a Recorder,
+}
+
+#[async_trait]
+impl ModelPort for Watched<'_> {
+    async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
+        assert_eq!(
+            self.log.entered.lock().last().copied(),
+            Some((
+                JobKindWire::WordingClarification,
+                ProgressStageWire::ModelWait
+            )),
+            "the wording suggestion calls the model only under its model wait"
+        );
+        self.inner.answer(request).await
+    }
+}
+
+/// The wording suggestion calls the model only while its model wait is the
+/// stage last reported (the question, the summary and the breadth and depth
+/// check have the same test in their own suites).
+#[tokio::test]
+async fn every_model_call_runs_under_model_wait() {
+    let w = World::new(3).await;
+    let log = StageLog::default();
+    let model = Watched {
+        log: &log,
+        inner: &w.model,
+    };
+    w.run_with(w.attempt().await, &model, &log)
+        .await
+        .expect("suggestion");
+    assert_eq!(w.model.calls(), 1);
+    assert_eq!(log.stages(), ALL_STAGES);
 }

@@ -7,11 +7,20 @@
 //! This module is the single owner of job kinds and their stages. A stage is
 //! a closed code; the UI chooses the sentence for it from its catalog.
 //!
-//! | Stage | Meaning for a private question |
+//! | Stage | Meaning for every job |
 //! |---|---|
 //! | `ContextAssembly` | Authorization passed; the context the requester may see is gathered and assembled |
 //! | `ModelWait` | Access, context and approval are checked a last time, then the model's answer is awaited |
-//! | `Recording` | The answer is validated and recorded together with the question charge |
+//! | `Recording` | The model's answer is validated and recorded together with the question charge |
+//!
+//! Every job passes these three stages; what it records is its own:
+//!
+//! | Job | Recorded result |
+//! |---|---|
+//! | `PrivateQuestion` | The answer to the requester's question |
+//! | `ShareSummary` | The summary of the selected Q&A and materials |
+//! | `BreadthDepthCheck` | The breadth and depth check with its key-question proposals |
+//! | `WordingClarification` | The suggested clearer wording of the current decision wording |
 //!
 //! # Elapsed time
 //!
@@ -23,8 +32,9 @@
 //! # Extension rule
 //!
 //! A new job adds its kind to [`JobKindWire`], any new stages to
-//! [`ProgressStageWire`] and its ordered stage list to [`stages_of`], here
-//! and only here. It adds no other numeric meaning and no clock of its own.
+//! [`ProgressStageWire`], its ordered stage list to [`stages_of`] and any
+//! refusal its screens tell apart to [`JobFailureWire`], here and only here.
+//! It adds no other numeric meaning and no clock of its own.
 //!
 //! # Framing
 //!
@@ -59,6 +69,12 @@ pub const MAX_UNFRAMED_BYTES: usize = 64 * 1024;
 pub enum JobKindWire {
     /// One private AI question.
     PrivateQuestion,
+    /// One share summary of selected Q&A and materials.
+    ShareSummary,
+    /// One breadth and depth check with its key-question proposals.
+    BreadthDepthCheck,
+    /// One suggestion of clearer decision wording.
+    WordingClarification,
 }
 
 /// A closed stage code; the stage a job has entered.
@@ -75,7 +91,10 @@ pub enum ProgressStageWire {
 /// The stages `job` passes through, in order.
 pub fn stages_of(job: JobKindWire) -> &'static [ProgressStageWire] {
     match job {
-        JobKindWire::PrivateQuestion => &[
+        JobKindWire::PrivateQuestion
+        | JobKindWire::ShareSummary
+        | JobKindWire::BreadthDepthCheck
+        | JobKindWire::WordingClarification => &[
             ProgressStageWire::ContextAssembly,
             ProgressStageWire::ModelWait,
             ProgressStageWire::Recording,
@@ -95,6 +114,12 @@ pub enum JobFailureWire {
     AiUnavailable,
     InvalidRequest,
     Unavailable,
+    /// The selected Q&A rests on evidence that changed since it was answered.
+    EvidenceChanged,
+    /// Only a related member may request the job.
+    NotRelated,
+    /// There is no decision wording to work on.
+    NoWording,
     /// A code this build does not know.
     #[serde(other)]
     Unknown,
@@ -103,7 +128,7 @@ pub enum JobFailureWire {
 /// How a job ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JobOutcomeWire {
-    /// The question was answered; the session as the requester may see it.
+    /// The job's result was recorded; the session as the requester may see it.
     Answered {
         session: AiSessionWire,
     },
@@ -293,7 +318,12 @@ mod tests {
 
     /// Every job kind; `every_job_lists_its_stages_in_order` makes a new kind
     /// classify its stages.
-    const JOBS: &[JobKindWire] = &[JobKindWire::PrivateQuestion];
+    const JOBS: &[JobKindWire] = &[
+        JobKindWire::PrivateQuestion,
+        JobKindWire::ShareSummary,
+        JobKindWire::BreadthDepthCheck,
+        JobKindWire::WordingClarification,
+    ];
 
     fn keys(json: &str) -> Vec<String> {
         serde_json::from_str::<BTreeMap<String, IgnoredAny>>(json)
@@ -339,6 +369,45 @@ mod tests {
             (
                 completed(JobOutcomeWire::Answered { session: session() }),
                 r#"{"frame":"Completed","schema_version":1,"outcome":{"Answered":{"session":{"session_id":"s","topic_id":"t","question_limit":5,"questions_used":1,"remaining":4,"exhausted":false,"resumed":false,"turns":[],"insights":[],"summaries":[]}}}}"#,
+            ),
+            (
+                ProgressFrameWire::Progress {
+                    schema_version: WIRE_SCHEMA_VERSION,
+                    job: JobKindWire::ShareSummary,
+                    stage: ProgressStageWire::ContextAssembly,
+                    elapsed_s: 0,
+                },
+                r#"{"frame":"Progress","schema_version":1,"job":"ShareSummary","stage":"ContextAssembly","elapsed_s":0}"#,
+            ),
+            (
+                ProgressFrameWire::Progress {
+                    schema_version: WIRE_SCHEMA_VERSION,
+                    job: JobKindWire::BreadthDepthCheck,
+                    stage: ProgressStageWire::ModelWait,
+                    elapsed_s: 7,
+                },
+                r#"{"frame":"Progress","schema_version":1,"job":"BreadthDepthCheck","stage":"ModelWait","elapsed_s":7}"#,
+            ),
+            (
+                ProgressFrameWire::Progress {
+                    schema_version: WIRE_SCHEMA_VERSION,
+                    job: JobKindWire::WordingClarification,
+                    stage: ProgressStageWire::Recording,
+                    elapsed_s: 61,
+                },
+                r#"{"frame":"Progress","schema_version":1,"job":"WordingClarification","stage":"Recording","elapsed_s":61}"#,
+            ),
+            (
+                completed(JobOutcomeWire::Refused(JobFailureWire::EvidenceChanged)),
+                r#"{"frame":"Completed","schema_version":1,"outcome":{"Refused":"EvidenceChanged"}}"#,
+            ),
+            (
+                completed(JobOutcomeWire::Refused(JobFailureWire::NotRelated)),
+                r#"{"frame":"Completed","schema_version":1,"outcome":{"Refused":"NotRelated"}}"#,
+            ),
+            (
+                completed(JobOutcomeWire::Refused(JobFailureWire::NoWording)),
+                r#"{"frame":"Completed","schema_version":1,"outcome":{"Refused":"NoWording"}}"#,
             ),
         ];
         for (frame, json) in cases {
@@ -543,7 +612,10 @@ mod tests {
     fn every_job_lists_its_stages_in_order() {
         for &job in JOBS {
             let expected: &[ProgressStageWire] = match job {
-                JobKindWire::PrivateQuestion => &[
+                JobKindWire::PrivateQuestion
+                | JobKindWire::ShareSummary
+                | JobKindWire::BreadthDepthCheck
+                | JobKindWire::WordingClarification => &[
                     ProgressStageWire::ContextAssembly,
                     ProgressStageWire::ModelWait,
                     ProgressStageWire::Recording,

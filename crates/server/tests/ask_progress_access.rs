@@ -11,7 +11,7 @@
 //! world, run one at a time, and each opens its own topics.
 #![cfg(feature = "server")]
 mod support {
-    pub mod ask;
+    pub mod job;
 }
 use async_trait::async_trait;
 use ideapot_application::{
@@ -156,7 +156,7 @@ impl Hook {
 
 #[async_trait]
 impl StageHook for Hook {
-    async fn after_stage(&self, stage: ProgressStageWire, question: &str) {
+    async fn after_stage(&self, _job: JobKindWire, stage: ProgressStageWire, question: &str) {
         let pace = self.paces.lock().expect("paces").get(question).cloned();
         match pace {
             Some(Pace::Advance(millis)) => self.clock.set_time(self.clock.now_millis() + millis),
@@ -344,7 +344,7 @@ async fn ask(who: Uuid, request: AskTopicAiRequestWire) -> Vec<u8> {
     let stream = with_request_principal(Some(actor(who)), ask_topic_ai(request))
         .await
         .expect("a stream, refusals included");
-    support::ask::body(stream).await
+    support::job::body(stream).await
 }
 
 /// The stages and elapsed seconds of the `Progress` frames, in order.
@@ -433,7 +433,7 @@ async fn stages_reach_only_the_requester_in_order() {
         request(&session.session_id, Uuid::now_v7(), question),
     )
     .await;
-    let frames = support::ask::frames(&body);
+    let frames = support::job::frames(&body);
     assert_eq!(
         stages(&frames),
         [
@@ -534,7 +534,7 @@ async fn budget_and_approval_refusals_send_no_progress() {
         )
         .await
         .expect("a stream");
-        support::ask::answered(stream).await;
+        support::job::answered(stream).await;
     }
     // The current approval no longer covers the second topic.
     approve(w, vec![spent]).await;
@@ -577,7 +577,7 @@ async fn access_lost_mid_run_stops_further_stages() {
         request(&session.session_id, Uuid::now_v7(), question),
     )
     .await;
-    let frames = support::ask::frames(&body);
+    let frames = support::job::frames(&body);
     assert_eq!(stages(&frames), [(ProgressStageWire::ContextAssembly, 0)]);
     assert_eq!(
         outcome(&frames),
@@ -640,7 +640,7 @@ async fn dropping_the_stream_does_not_cancel_the_commit() {
 
     // The same command again replays the result without any stage.
     let body = ask(OWNER, request(&opened.session_id, command_id, question)).await;
-    let frames = support::ask::frames(&body);
+    let frames = support::job::frames(&body);
     assert!(stages(&frames).is_empty(), "{frames:?}");
     let JobOutcomeWire::Answered { session: replayed } = outcome(&frames) else {
         panic!("answered: {frames:?}");
@@ -686,7 +686,7 @@ async fn unknown_then_replayed(
     assert_eq!(reopened.remaining, opened.remaining - 1);
 
     let body = ask(OWNER, request(&opened.session_id, command_id, question)).await;
-    let frames = support::ask::frames(&body);
+    let frames = support::job::frames(&body);
     assert!(stages(&frames).is_empty(), "{frames:?}");
     let JobOutcomeWire::Answered { session: replayed } = outcome(&frames) else {
         panic!("answered: {frames:?}");
@@ -765,7 +765,7 @@ async fn a_model_failure_completes_as_ai_unavailable_with_nothing_recorded() {
     let events = w.store.event_count();
 
     let body = ask(OWNER, request(&opened.session_id, Uuid::now_v7(), FAILING)).await;
-    let frames = support::ask::frames(&body);
+    let frames = support::job::frames(&body);
     assert_eq!(
         stages(&frames),
         [
@@ -836,7 +836,7 @@ async fn progress_adds_no_ledger_event_and_rings_no_doorbell() {
         ),
     )
     .await;
-    let frames = support::ask::frames(&body);
+    let frames = support::job::frames(&body);
     assert_eq!(stages(&frames).len(), 3);
     assert!(matches!(outcome(&frames), JobOutcomeWire::Answered { .. }));
     assert_eq!(w.store.event_count() - before, without_progress);
@@ -907,7 +907,7 @@ async fn hidden_materials_do_not_change_the_progress_frames() {
         w.hook.pace(question, Pace::Advance(1_200));
         let opened = session(OWNER, topic).await;
         let body = ask(OWNER, request(&opened.session_id, Uuid::now_v7(), question)).await;
-        let frames = support::ask::frames(&body);
+        let frames = support::job::frames(&body);
         assert!(matches!(outcome(&frames), JobOutcomeWire::Answered { .. }));
         progress.push(
             frames

@@ -1973,6 +1973,145 @@ fn the_question_under_way_renders_korean() {
     assert!(!open.contains("form-progress__elapsed"), "{open}");
 }
 
+/// 14.2: the check, the summary and the wording suggestion under way, each
+/// with its stage on its own row right below its busy control (`처리 중…`),
+/// the stage in the status element and the seconds outside it.
+#[component]
+fn JobsUnderWay() -> Element {
+    use crate::assistant_forms::{SummaryDraft, SummaryFormView};
+    use crate::breadth_depth::{BreadthDraft, BreadthFormView};
+    use crate::form::tests::session_read;
+    use crate::form::{Issues, ProgressShown};
+    use crate::wording_suggestions::{ClarificationRequestState, WordingClarifications};
+    use ideapot_wire::{JobKindWire, ProgressStageWire};
+    let shown = |job, stage, elapsed_s| {
+        Some(ProgressShown {
+            job,
+            stage,
+            elapsed_s,
+        })
+    };
+    let session = use_signal(|| Some(session_read()));
+    let request = use_signal(move || ClarificationRequestState {
+        pending: true,
+        progress: shown(
+            JobKindWire::WordingClarification,
+            ProgressStageWire::ContextAssembly,
+            0,
+        ),
+        waited: 2,
+        ..ClarificationRequestState::default()
+    });
+    let confirm = use_signal(|| None::<u32>);
+    let focus = use_signal(|| None::<String>);
+    let away = use_signal(|| false);
+    rsx! {
+        BreadthFormView {
+            base: "breadth-depth".to_owned(),
+            draft: BreadthDraft::default(),
+            issues: Issues::none(),
+            status: None,
+            busy: true,
+            blocked_reason: None,
+            progress: shown(JobKindWire::BreadthDepthCheck, ProgressStageWire::Recording, 11),
+            waited: 1,
+        }
+        SummaryFormView {
+            base: "sharing-summary".to_owned(),
+            session: session_read(),
+            materials: vec![],
+            draft: SummaryDraft::default(),
+            issues: Issues::none(),
+            status: None,
+            busy: true,
+            blocked_reason: None,
+            progress: shown(JobKindWire::ShareSummary, ProgressStageWire::Recording, 5),
+            waited: 0,
+        }
+        WordingClarifications {
+            topic_version: 7,
+            wording_version: 1,
+            viewer_related: true,
+            session: Some(session),
+            request,
+            confirm,
+            focus,
+            away,
+            adopt_blocked: false,
+            editor_changed: false,
+            onrequest: |_| {},
+            onrecover: |_| {},
+            onuse: |_| {},
+            onreplace: |_| {},
+        }
+    }
+}
+
+#[component]
+fn JobsUnderWayIn(locale: UiLocale) -> Element {
+    use_context_provider(|| locale);
+    rsx! { JobsUnderWay {} }
+}
+
+fn render_jobs_under_way(locale: UiLocale) -> String {
+    let mut vdom = VirtualDom::new_with_props(JobsUnderWayIn, JobsUnderWayInProps { locale });
+    vdom.rebuild_in_place();
+    dioxus_ssr::render(&vdom)
+}
+
+/// 14.2: every job under way renders Korean: each stage sentence at its
+/// control, the seconds in Korean, `처리 중…` on each busy control, and no
+/// English value of the entry left. The same render in English is the
+/// positive control.
+#[test]
+fn every_job_under_way_renders_korean() {
+    let korean = render_jobs_under_way(UiLocale::Ko);
+    for line in [
+        "<span id=\"breadth-depth-progress\" role=\"status\">점검 결과를 확인하고 저장하는 중</span><span class=\"form-progress__elapsed\">12초</span>",
+        "<span id=\"sharing-summary-progress\" role=\"status\">요약을 확인하고 저장하는 중</span><span class=\"form-progress__elapsed\">5초</span>",
+        "<span id=\"wording-clarification-progress\" role=\"status\">사안 맥락을 모으는 중</span><span class=\"form-progress__elapsed\">2초</span>",
+    ] {
+        assert!(korean.contains(line), "{line}: {korean}");
+    }
+    assert_eq!(
+        korean
+            .matches("<span class=\"action-control__text\">처리 중…</span></button>")
+            .count(),
+        3,
+        "{korean}"
+    );
+    // Each busy control keeps its idle label's box: both labels ride along.
+    for idle in ["점검 실행", "요약 만들기"] {
+        assert!(
+            korean.contains(&format!(
+                "data-idle-label=\"{idle}\" data-busy-label=\"처리 중…\""
+            )),
+            "{idle}: {korean}"
+        );
+    }
+    assert_eq!(
+        english_values_missing_from(&korean),
+        Vec::<String>::new(),
+        "{korean}"
+    );
+    let english = render_jobs_under_way(UiLocale::En);
+    for line in [
+        "role=\"status\">Checking and saving the check</span><span class=\"form-progress__elapsed\">12 s</span>",
+        "role=\"status\">Checking and saving the summary</span><span class=\"form-progress__elapsed\">5 s</span>",
+        "role=\"status\">Gathering the topic context</span><span class=\"form-progress__elapsed\">2 s</span>",
+    ] {
+        assert!(english.contains(line), "{line}: {english}");
+    }
+    assert_eq!(
+        english
+            .matches("<span class=\"action-control__text\">Working…</span></button>")
+            .count(),
+        3,
+        "{english}"
+    );
+    assert!(!english.contains("처리 중…"), "{english}");
+}
+
 #[test]
 fn the_sharing_group_and_the_preview_render_korean() {
     let group = render(UiLocale::Ko, Screen::SharingGroup);
@@ -2387,6 +2526,8 @@ fn ExpertSurfacesScreen() -> Element {
         unknown: true,
         error: Some(Msg::WordingUnknown),
         ready: Some(1),
+        progress: None,
+        waited: 0,
     });
     let confirm = use_signal(|| Some(2));
     let focus = use_signal(|| None::<String>);
@@ -2552,7 +2693,7 @@ fn the_expert_and_check_surfaces_render_korean() {
         "영역 1의 이름을 쓰거나 빼세요.",
         "영역 이름은 서로 달라야 합니다.",
         ">영역 더하기</button>",
-        ">점검 실행</button>",
+        ">점검 실행</span></button>",
         "질문 예산을 모두 썼습니다. 미해결 질문이 남아 있습니다.",
         ">폭과 깊이 점검 1</h3>",
         "다룸: 내가 볼 수 있는 기록에 없음",
@@ -2572,7 +2713,7 @@ fn the_expert_and_check_surfaces_render_korean() {
         ">AI 문구 제안(비공개)</h3>",
         "내 비공개 세션에 남은 질문: 4",
         "제안 요청의 결과를 알 수 없습니다.",
-        ">확인하려고 다시 요청</button>",
+        ">확인하려고 다시 요청</span></button>",
         "AI 제안 1 준비 완료. 나만 볼 수 있습니다.",
         "맥락 v7의 결정 문구 v1에 대한 AI 제안 1",
         "AI가 만듦(동의 아님)",

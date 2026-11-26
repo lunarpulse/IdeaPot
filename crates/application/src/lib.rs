@@ -195,9 +195,10 @@ pub use services::access::{
 };
 pub use services::ai_session::{
     approve_data_processing, ask_question, ask_question_with_progress, compose_summary,
-    open_ai_session, raise_question_limit, record_insight, resume_ai_session,
-    AiSessionCommandError, AiSessionCommandPorts, AiSessionModelPorts, AiSessionResult,
-    AskQuestionRequest, ComposeSummaryRequest, RaiseQuestionLimitRequest, RecordInsightRequest,
+    compose_summary_with_progress, open_ai_session, raise_question_limit, record_insight,
+    resume_ai_session, AiSessionCommandError, AiSessionCommandPorts, AiSessionModelPorts,
+    AiSessionResult, AskQuestionRequest, ComposeSummaryRequest, RaiseQuestionLimitRequest,
+    RecordInsightRequest,
 };
 pub use services::artifact_generated::{
     generate_artifact, mark_artifact_official, update_artifact, ArtifactPorts, ArtifactService,
@@ -209,8 +210,8 @@ pub use services::attention::{
     AttentionCommandPorts, AttentionError, AttentionReadPorts, AttentionService,
 };
 pub use services::breadth_depth::{
-    check_breadth_depth, present_breadth_depth_checks, BreadthDepthAreaView, BreadthDepthCheckView,
-    CheckBreadthDepthRequest, MissingMemberView,
+    check_breadth_depth, check_breadth_depth_with_progress, present_breadth_depth_checks,
+    BreadthDepthAreaView, BreadthDepthCheckView, CheckBreadthDepthRequest, MissingMemberView,
 };
 pub use services::client_relay::{
     correct_client_statement, fold_client_relay, pose_client_question, record_client_answer,
@@ -367,7 +368,8 @@ pub use services::understanding::{
 };
 pub use services::wording_clarification::{
     present_wording_clarifications, suggest_wording_clarification,
-    SuggestWordingClarificationRequest, WordingClarificationView,
+    suggest_wording_clarification_with_progress, SuggestWordingClarificationRequest,
+    WordingClarificationView,
 };
 pub use services::workbench::{
     handle_workbench, TopicWorkbenchService, WorkbenchCommandPorts, WorkbenchError,

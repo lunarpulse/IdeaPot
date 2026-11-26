@@ -1149,7 +1149,6 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::AddArea => "영역 더하기".into(),
         Msg::AreasNote => "표시하지 않은 영역은 보통입니다. AI는 중요도를 매기지 않습니다.".into(),
         Msg::RunCheck => "점검 실행".into(),
-        Msg::CheckingBreadth => "폭과 깊이 점검 중…".into(),
         Msg::CheckNotRun => "점검을 실행하지 못했습니다. 영역은 그대로 있으니 다시 시도하세요.".into(),
         Msg::AreaNameRequired { i } => format!("영역 {i}의 이름을 쓰거나 빼세요.").into(),
         Msg::AreaTooLong => "영역 이름은 80자 이하로 쓰세요.".into(),
@@ -1210,12 +1209,10 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::WordingNotRelated => "관련 구성원만 AI 문구 제안을 요청할 수 있습니다.".into(),
         Msg::QuestionsLeft { n } => format!("내 비공개 세션에 남은 질문: {n}").into(),
         Msg::WordingRequest { version } => format!("결정 문구 v{version}에 더 분명한 문구 제안 받기").into(),
-        Msg::WordingRequesting => "AI 제안을 요청하는 중…".into(),
         Msg::WordingNoQuestions => "내 비공개 세션에 남은 질문이 없어 제안을 요청할 수 없습니다.".into(),
         Msg::WordingOpenSession => "제안을 요청하려면 개인 질문 · AI 퍼실리테이터에서 비공개 세션을 여세요.".into(),
         Msg::WordingRecoverReason => "이전 제안 요청의 결과를 확인하세요. 그 요청을 그대로 다시 쓰며 질문을 하나 더 쓰지 않습니다.".into(),
         Msg::WordingRecover => "확인하려고 다시 요청".into(),
-        Msg::WordingRecovering => "제안 요청을 확인하는 중…".into(),
         Msg::WordingReady { n } => format!("AI 제안 {n} 준비 완료. 나만 볼 수 있습니다.").into(),
         Msg::WordingItemHeading { n, w, t } => format!("맥락 v{t}의 결정 문구 v{w}에 대한 AI 제안 {n}").into(),
         Msg::AiGeneratedNotAgreement => "AI가 만듦(동의 아님)".into(),
@@ -2263,8 +2260,8 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::ModeHelp => "선택 사항입니다. 일반(목적 지정 없음)은 보통의 답을 주고, 명료화·상충 확인·관점 수집·통찰 생성·소크라테스 질문을 고르면 AI가 그 방식으로 답합니다.".into(),
         // </12.24>
         // <14.1>
-        Msg::ProgressAskContext => "사안 맥락을 모으는 중".into(),
-        Msg::ProgressAskModel => "AI 모델의 답을 기다리는 중".into(),
+        Msg::ProgressContext => "사안 맥락을 모으는 중".into(),
+        Msg::ProgressModel => "AI 모델의 답을 기다리는 중".into(),
         Msg::ProgressAskSaving => "답을 확인하고 저장하는 중".into(),
         Msg::ProgressElapsed { seconds } => format!("{seconds}초").into(),
         // </14.1>
@@ -2276,5 +2273,10 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::SummaryJudgmentsEmpty => "아직 판단으로 쓰이는 주장이 없습니다. 판단은 '의존' 관계로 다른 주장에 기대는 주장입니다.".into(),
         Msg::SummaryEvidenceEmpty => "아직 검증된 사실로 표시된 주장이 없습니다.".into(),
         // </12.25>
+        // <14.2>
+        Msg::ProgressSummarySaving => "요약을 확인하고 저장하는 중".into(),
+        Msg::ProgressCheckSaving => "점검 결과를 확인하고 저장하는 중".into(),
+        Msg::ProgressWordingSaving => "제안을 확인하고 저장하는 중".into(),
+        // </14.2>
     }
 }

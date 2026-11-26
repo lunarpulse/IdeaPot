@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
 import {
-  agreeOnWording, ask, decisionPanel, expectTopicVersionOf, goToArea, kinds, live, noLeaks, openSession,
-  privatePanel, probe, readAgainReflected, refinementRegion, register, remaining, replay, shownTopicVersion,
-  setupDecisionTopic, submitRefinement, suggestWording, uuids as uuid, wordingChange, wordingClarification, workbench,
+  agreeOnWording, answeredSession, ask, decisionPanel, expectTopicVersionOf, goToArea, jobDirectly, jobRefusal, kinds, live, noLeaks, openSession,
+  privatePanel, probe, readAgainReflected, refinementRegion, register, remaining, shownTopicVersion,
+  setupDecisionTopic, submitRefinement, suggestWording, uuids as uuid, wordingChange, wordingClarification, wordingSession, workbench,
 } from "./support";
 import type { WordingClarificationPayload } from "./support";
 
@@ -76,12 +76,15 @@ test("private wording suggestions debit once despite a lost response and fill th
       owner.waitForResponse(response => response.request().method() === "POST" && response.url().includes("suggest_wording_clarification")),
       owner.locator("#wording-clarification-recover").click(),
     ]);
-    expect(confirmation.ok(), await confirmation.text()).toBe(true);
+    await wordingSession(owner, confirmation);
     const payload = confirmation.request().postDataJSON() as WordingClarificationPayload;
     expect(payload).toEqual(lost!.postDataJSON());
     expect(Object.keys(payload.request).sort()).toEqual(["command_id", "session_id", "topic_version", "wording_version"]);
     expect(payload.request).toMatchObject({ topic_version: flow.topicVersion, wording_version: 1 });
-    const body = await confirmation.json();
+    // The confirmed session, read whole: the same command sent again directly replays it (no stage, so no second question).
+    const replayed = await jobDirectly(owner, confirmation.request(), payload);
+    expect(replayed.filter(frame => frame.frame === "Progress"), JSON.stringify(replayed)).toHaveLength(0);
+    const body = answeredSession<{ session_id: string; wording_clarifications: Record<string, unknown>[] }>(replayed);
     expect(body.wording_clarifications).toHaveLength(1);
     const suggestion = body.wording_clarifications[0];
     expect(Object.keys(suggestion).sort()).toEqual(["change_points", "conditions", "number", "premises_omitted", "premises_used", "topic_version", "uncertainty", "unchanged", "wording", "wording_version"]);
@@ -162,7 +165,7 @@ test("changed cited evidence stales a suggestion, rejects an old input version f
   try {
     const [owner] = fixture.pages;
     const first = await suggestWording(owner);
-    expect(first.response.ok(), await first.response.text()).toBe(true);
+    await wordingSession(owner, first.response);
     const afterFirst = await questions(owner);
     workbench(fixture.directory, fixture.topic, "tracer_owner", { ReviseMaterial: { material_id: fixture.material, version: 1, filename: "pilot-log.md", body: `# Pilot log revised ${fixture.unique}`, reason: `Correct pilot log ${fixture.unique}` } });
     await expect.poll(() => shownTopicVersion(decisionPanel(owner)), live).not.toBe(fixture.flow.topicVersion);
@@ -172,14 +175,14 @@ test("changed cited evidence stales a suggestion, rejects an old input version f
     await expect(item(owner, 1).getByText(`Stale: the topic context is now Topic v${now}. This suggestion was made at Topic v${fixture.flow.topicVersion}.`, { exact: true })).toBeVisible();
     await expect(item(owner, 1).getByText("Stale: Evidence changed — regenerate before use", { exact: true })).toBeVisible(live);
     await expect(item(owner, 1).getByRole("button")).toHaveCount(0);
-    const rejected = await replay(owner, first.request, { request: { ...first.payload.request, command_id: randomUUID() } });
-    expect(rejected.ok).toBe(false);
-    expect(rejected.text).toContain("request conflicts with current state");
+    // An old input version is refused as a conflict before any stage, for free.
+    const rejected = await jobDirectly(owner, first.request, { request: { ...first.payload.request, command_id: randomUUID() } });
+    expect(rejected).toEqual([{ frame: "Completed", schema_version: 1, outcome: { Refused: "Conflict" } }]);
     await readAgreement(owner);
     await expect(remaining(owner)).toHaveText(`Remaining questions: ${afterFirst}`);
     for (let count = afterFirst; count > 1; count--) await ask(owner, `Clarification budget question ${count} ${fixture.unique}`);
     const last = await suggestWording(owner);
-    expect(last.response.ok(), await last.response.text()).toBe(true);
+    await wordingSession(owner, last.response);
     expect(last.payload.request.topic_version).toBe(now);
     await expect(remaining(owner)).toHaveText("Remaining questions: 0");
     await expect(wordingClarification(owner).getByText("Questions left in your private session: 0", { exact: true })).toBeVisible();
@@ -198,9 +201,10 @@ test("processing approval, related membership and private-session ownership are 
     const [owner] = denied.pages;
     const before = await questions(owner);
     const failed = await suggestWording(owner);
-    expect(failed.response.ok()).toBe(false);
-    expect(await failed.response.text()).toContain("request denied");
+    // A refusal is the stream's outcome (a 200); the region says it, and the same request sent again directly reads its code.
+    expect(failed.response.ok()).toBe(true);
     await expect(owner.locator("#wording-clarification-error")).toHaveText("The suggestion was not made: AI processing is not approved for this topic. No question was used.");
+    expect(await jobRefusal(owner, failed.request, failed.payload)).toBe("Denied");
     await expect(remaining(owner)).toHaveText(`Remaining questions: ${before}`);
     await expect(wordingClarification(owner).locator("#wording-clarifications > li")).toHaveCount(0);
   } finally { await denied.close(); }
@@ -208,7 +212,7 @@ test("processing approval, related membership and private-session ownership are 
   try {
     const [owner, , consultant] = fixture.pages;
     const success = await suggestWording(owner);
-    expect(success.response.ok(), await success.response.text()).toBe(true);
+    await wordingSession(owner, success.response);
     const ownerRemaining = await questions(owner);
     const opening = consultant.waitForResponse(response => response.url().includes("open_topic_ai_session") && response.ok());
     await openSession(consultant);
@@ -216,12 +220,12 @@ test("processing approval, related membership and private-session ownership are 
     const consultantRemaining = await questions(consultant);
     await expect(wordingClarification(consultant).getByText(onlyRelated, { exact: true })).toBeVisible();
     await expect(wordingClarification(consultant).locator("#wording-clarification-request")).toHaveCount(0);
-    const own = await replay(consultant, success.request, { request: { ...success.payload.request, session_id: loaded.session_id, command_id: randomUUID() } });
-    expect(own.ok).toBe(false); expect(own.text).toContain(onlyRelated);
-    const foreign = await replay(consultant, success.request, { request: { ...success.payload.request, command_id: randomUUID() } });
-    const absent = await replay(consultant, success.request, { request: { ...success.payload.request, session_id: randomUUID(), command_id: randomUUID() } });
-    expect(foreign.ok).toBe(false); expect(absent.ok).toBe(false);
-    expect(foreign.text).toBe(absent.text); expect(foreign.text).toContain("not found");
+    const own = await jobDirectly(consultant, success.request, { request: { ...success.payload.request, session_id: loaded.session_id, command_id: randomUUID() } });
+    expect(own).toEqual([{ frame: "Completed", schema_version: 1, outcome: { Refused: "NotRelated" } }]);
+    const foreign = await jobDirectly(consultant, success.request, { request: { ...success.payload.request, command_id: randomUUID() } });
+    const absent = await jobDirectly(consultant, success.request, { request: { ...success.payload.request, session_id: randomUUID(), command_id: randomUUID() } });
+    expect(foreign).toEqual([{ frame: "Completed", schema_version: 1, outcome: { Refused: "NotFound" } }]);
+    expect(foreign).toEqual(absent);
     await expect(remaining(consultant)).toHaveText(`Remaining questions: ${consultantRemaining}`);
     await expect(remaining(owner)).toHaveText(`Remaining questions: ${ownerRemaining}`);
   } finally { await fixture.close(); }

@@ -414,15 +414,35 @@ attachment and the shape, which fails the run.
   its status line, the closed `Advanced: facilitation mode` disclosure and the
   session's budget line, all below `Ask privately`; while the budget stops
   asking, its stop and `Resume session` come right after `Ask privately`,
-  inside the form. While a question is under way its progress line stands
+  inside the form. While an AI job is under way its progress line
+  (`job_progress::ProgressLine`) stands next to the control that started it:
   beside `Ask privately` in that button's row (`FormShell`'s `beside_submit`,
   the private question's only; the row keeps one line, so the button never
-  moves, and the focus never goes to the line), only its stage sentence is the
-  `role="status"`, the seconds count outside that status, a form without the
-  slot renders byte-identically, the progress frames carry closed codes and
-  whole seconds (`crates/wire/src/progress.rs`) and never sentences, questions
-  or identifiers, and the question's response is one stream whose refusals are
-  its `Completed` frame. The breadth and depth results stand with the panel's
+  moves), and on its own row right below the control's row, as wide as the
+  form, for every other job's control: the check's `Run check` and the
+  summary's `Generate summary` (`FormShell`'s `below_submit`) and the wording
+  suggestion's request or confirmation (the region's block of that row and
+  its line), because those rows are too narrow for a line beside the button.
+  The line's status element is always mounted (a live region exists before
+  its text), empty and of no height while nothing is under way; only its
+  stage sentence is the `role="status"`, the seconds count outside that
+  status, and the focus never goes to the line. Every control that starts a
+  job reads `Working…` while busy; a control whose idle label can wrap takes
+  `ActionControl`'s `steady` (`FormShell`'s `steady_submit`), so its box is
+  the same for both labels and neither it nor what is below it moves. A form
+  without these slots renders byte-identically. Every AI job answers with one
+  stream (`job_progress::job_stream`, one `JobWork` per job, framing and
+  decoder in `crates/wire/src/progress.rs`): its progress frames carry closed
+  codes and whole seconds and never sentences, inputs or identifiers, its
+  refusals are its `Completed` frame (a refusal a screen tells apart by
+  sentence gets its own `JobFailureWire` code, turned back into that sentence
+  by the client), a stream that ends without `Completed` is an unknown
+  outcome the same command confirms (AD-13), and the job is charged only
+  after it succeeds (AD-10). A new job adds its kind and stages to the
+  registry in `progress.rs`, its sentences to `stage_text` and its
+  `JobProgress::entered` calls to its service; the test-kit hook is
+  `StageHook::after_stage(job, stage, probe)`. The breadth and depth results
+  stand with the panel's
   records; the rarer tools (`Open private session`, the way to make a check,
   the insight and summary forms) wait in the closed `More private tools`.
   Sharing has one path per item: each Q&A, insight and summary has one
@@ -664,7 +684,12 @@ attachment and the shape, which fails the run.
   the send (`FormModel::review`: nothing is sent and the retained request is not
   touched; the send compares with an unconfirmed request first), and a form
   that is one action with no input (the AI wording suggestion, `wording_suggestions.rs`)
-  keeps only its request state in the frame (`SuggestionState`).
+  keeps only its request state in the frame (`SuggestionState`); on the
+  decision screen that state also holds the request's last stage and the
+  seconds since (`ClarificationRequestState`'s `progress` and `waited`, ticked
+  by the frame), so leaving the screen and coming back shows the progress
+  line below the request as it stands, and an answer or a refusal of the
+  topic clears it.
 - Submitting checks every rule the client can know, with the server's sentences,
   in screen order (`Issues`, ordered by the field enum's declaration order), sends
   nothing while there is a problem, shows one `alert` with the count

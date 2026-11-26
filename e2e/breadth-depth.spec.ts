@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
-import { askButton, askSession, breadthDepthChecks, checkForm, checkHeading, checkOpener as opener, events, kinds, missingMemberPerspectives, noLeaks, noUnderstanding, openEvidence, openPrivatePanel, openPrivateTools, openSession, privatePanel, probe, questionInput, ready, readyOverview, recordAnchor, registerMaterial, remaining, replay, responseText, routes, run, sessionStatus, signIn } from "./support";
+import { askButton, askSession, breadthDepthChecks, checkForm, checkHeading, checkOpener as opener, events, jobDirectly, jobSession, kinds, missingMemberPerspectives, noLeaks, noUnderstanding, openEvidence, openPrivatePanel, openPrivateTools, openSession, privatePanel, probe, questionInput, ready, readyOverview, recordAnchor, registerMaterial, remaining, responseText, routes, run, sessionStatus, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -177,12 +177,12 @@ test("a private breadth and depth check shows requested and missing areas and mi
     for (const secret of [...secrets, "breadth_depth_checks"]) expect(observerBody).not.toContain(secret);
     await noLeaks(observer, secrets);
 
-    // Someone else's call with the owner's session id answers exactly like an unknown session and writes nothing.
-    const foreign = await replay(observer, request, { request: { session_id: first.session_id, command_id: randomUUID(), areas: [] } });
-    const unknown = await replay(observer, request, { request: { session_id: randomUUID(), command_id: randomUUID(), areas: [] } });
-    expect(foreign.text).toContain("not found");
+    // Someone else's call with the owner's session id is refused exactly like an unknown session, before any stage, and writes nothing.
+    const foreign = await jobDirectly(observer, request, { request: { session_id: first.session_id, command_id: randomUUID(), areas: [] } });
+    const unknown = await jobDirectly(observer, request, { request: { session_id: randomUUID(), command_id: randomUUID(), areas: [] } });
+    expect(foreign).toEqual([{ frame: "Completed", schema_version: 1, outcome: { Refused: "NotFound" } }]);
     expect(foreign).toEqual(unknown);
-    for (const secret of [...secrets, first.session_id]) expect(foreign.text).not.toContain(secret);
+    for (const secret of [...secrets, first.session_id]) expect(JSON.stringify(foreign)).not.toContain(secret);
     await owner.reload(); await readyOverview(owner);
     await openPrivatePanel(owner);
     await expect(breadthDepthChecks(owner)).toHaveCount(1);
@@ -329,14 +329,14 @@ async function ask(page: Page, question: string): Promise<Session> {
   return session;
 }
 
-/** Submits the open form and returns the browser's request body, the server response and the request. */
+/** Submits the open form and returns the browser's request body, the session once the check has landed (the form closes) and the request. */
 async function runCheck(page: Page): Promise<{ payload: CheckPayload; response: Session; request: Request }> {
   const [response] = await Promise.all([
     page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("check_topic_breadth_depth")),
     checkForm(page).getByRole("button", { name: "Run check", exact: true }).click(),
   ]);
-  expect(response.ok()).toBe(true);
-  return { payload: response.request().postDataJSON() as CheckPayload, response: await response.json() as Session, request: response.request() };
+  const session = await jobSession<Session>(page, response, () => expect(checkForm(page)).toHaveCount(0));
+  return { payload: response.request().postDataJSON() as CheckPayload, response: session, request: response.request() };
 }
 
 /** Counts check submissions made while the form refuses them. */

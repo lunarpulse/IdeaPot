@@ -799,43 +799,85 @@ no usable answer; an exhausted budget keeps its own sentence and anything else t
 general "could not be generated" one. Questions are still charged only after a
 successful answer.
 
-While a question is under way, the member who asked it sees what the server is
-doing as text beside **Ask privately**, in the same row: **Gathering the topic
-context** (after the question was authorized, the context the member can see is
-assembled), **Waiting for the AI model** (access, context and approval are
-checked a last time, then the model answers), then **Checking and
-saving the answer** (Korean: 사안 맥락을 모으는 중, AI 모델의 답을 기다리는 중,
-답을 확인하고 저장하는 중), each only once the server has really reached it. The
-button reads **Working…** and keeps its place, the line wraps to at most two
-lines beside it, and the focus never moves to it. Only the stage is the polite
-status (`#ask-ai-progress`, `role="status"`); the seconds since the server took
-the request (`N s`, Korean `N초`) count up once a second beside it, outside the
-live region, so they are not read aloud on every tick. An unknown stage reads
-**Working…**. When the answer lands the line empties and the focus goes to the
-new turn as before; a refusal empties it and shows the same alert as before
-(a model that fails or times out says the AI model did not return a usable
-answer, and the question stays in the box). While the budget stops asking there
-is no progress line. The question's server function `ask_topic_ai` answers with
-one stream rather than a JSON body: the four bytes `IPF1`, then frames of a
-big-endian `u32` length and JSON (`crates/wire/src/progress.rs`): a `Progress`
-frame per stage carrying only `schema_version`, `job` (`PrivateQuestion`),
-`stage` (`ContextAssembly`, `ModelWait`, `Recording`) and `elapsed_s`, never the
-question, a sentence or an identifier, and exactly one `Completed` last, the
-answered session or a refusal code. A refusal is that `Completed` frame of a
-200 response, never an HTTP error, and a missing or foreign session gets the
-same `Completed` with no `Progress` before it. Access is checked again before
-every frame. Progress goes to the requester's response only: other members see
-nothing of it, and it reaches no ledger event, live update or log. The question
-runs on the server apart from the response: if the member leaves or reloads,
-the question still finishes and is charged, and reopening the panel shows its
-turn; a stream that ends without its `Completed` shows the outcome unknown and
-sending again reuses the same request. Two test-kit markers in a question's text
-hold its stages (`[ip-test:slow-stages]`, 1.2 s after each stage) or fail the
-model call as unavailable after 3 s (`[ip-test:model-timeout]`); they take
-effect only with the test-kit fake model (a `--features test-kit` server with
+While an AI job is under way, the member who started it sees what the server is
+doing, as text next to the control that started it. There are four such jobs,
+the four calls of the AI model: a private question (**Ask privately**, also the
+question about a chosen objection), a summary to share (**Generate summary**), a
+breadth and depth check with its proposed key questions (**Run check**) and an AI
+wording suggestion (**Suggest clearer wording for decision wording v{n}**, or
+**Request again to confirm** while an earlier request's outcome is unknown).
+Each says **Gathering the topic context** (after the job was authorized, the
+context the member can see is assembled), **Waiting for the AI model** (access,
+context and approval are checked a last time, then the model answers), then its
+own saving sentence: **Checking and saving the answer**, **Checking and saving
+the summary**, **Checking and saving the check** or **Checking and saving the
+suggestion** (Korean: 사안 맥락을 모으는 중, AI 모델의 답을 기다리는 중, 답을 /
+요약을 / 점검 결과를 / 제안을 확인하고 저장하는 중), each only once the server
+has really reached it. The question's line stands beside **Ask privately** in
+its row; every other job's line stands on its own row right below its control's
+row, as wide as the form (the wording suggestion's below the request, or below
+**Request again to confirm** while that is shown). Idle, the line is an empty
+status element with no height; under way it wraps to at most two lines, and the
+content below it moves down by those lines only. Every one of these controls
+reads **Working…** (처리 중…) while its job runs and keeps its place: the
+summary, check and wording buttons keep one box for both labels (their idle and
+busy labels share one grid cell, unseen and unnamed), so a long label that
+wraps on a narrow screen does not shrink to **Working…**. The focus never moves
+to the line. Only the stage is the polite status (`#ask-ai-progress`,
+`#sharing-summary-progress`, `#breadth-depth-progress`,
+`#wording-clarification-progress`, each `role="status"`); the seconds since the
+server took the request (`N s`, Korean `N초`) count up once a second beside it,
+outside the live region, so they are not read aloud on every tick. An unknown
+stage reads **Working…**. When the result lands the line empties and the focus
+goes where it went before (the new turn, the summary, the check's heading, the
+new suggestion); a refusal empties it and shows that job's own sentence as
+before (a model that fails or times out says the AI model did not return a
+usable answer, and the input stays). While the session's budget stops a job its
+control has no progress line. The wording suggestion's stage is kept by the
+topic frame: leaving the decision screen and coming back shows the current
+stage and seconds.
+
+The four server functions — `ask_topic_ai`, `generate_sharing_summary`,
+`check_topic_breadth_depth` and `suggest_wording_clarification`, with their
+names and arguments unchanged — answer with one stream rather than a JSON body:
+the four bytes `IPF1`, then frames of a big-endian `u32` length and JSON
+(`crates/wire/src/progress.rs`): a `Progress` frame per stage carrying only
+`schema_version`, `job` (`PrivateQuestion`, `ShareSummary`, `BreadthDepthCheck`,
+`WordingClarification`), `stage` (`ContextAssembly`, `ModelWait`, `Recording`)
+and `elapsed_s`, never the input, a sentence or an identifier, and exactly one
+`Completed` last, the session holding the recorded result or a refusal code. A
+refusal is that `Completed` frame of a 200 response, never an HTTP error, and a
+missing or foreign session gets the same `Completed` with no `Progress` before
+it; the refusals a screen tells apart by sentence have codes of their own
+(`EvidenceChanged` for a summary of changed evidence, `NotRelated` and
+`NoWording` for a wording suggestion), which the client turns back into the
+sentence it used to receive, so every form classifies them as before. Access is
+checked again before every frame. Progress goes to the requester's response
+only: other members see nothing of it, and it reaches no ledger event, live
+update or log. The job runs on the server apart from the response: if the member
+leaves or reloads, it still finishes and is charged (a question, a summary, a
+check and a suggestion are each charged only after they succeed), and
+reopening shows its result; a stream that ends without its `Completed` shows
+the outcome unknown and sending again reuses the same request. The stream, its
+checks and its reader are shared by the four jobs (`crates/web/src/job_progress.rs`,
+14.1's `ask_progress.rs` generalized); each server function keeps only its own
+checks before the job.
+
+Two test-kit markers hold a job's stages (`[ip-test:slow-stages]`, 1.2 s after
+each stage) or fail its model call as unavailable after 3 s
+(`[ip-test:model-timeout]`). The slow marker is read from the job's own input:
+the question, the requested area names of a check, the questions of the Q&As a
+summary uses, and, for a wording suggestion, which has no input, the topic's
+title. The timeout marker is looked for only in the requester's own part of the
+model request: the question, the requested area names, the chosen Q&As'
+questions, and for a wording suggestion the decision wording itself (written by
+the member who proposed it — fixtures only). They take effect only with the
+test-kit fake model (a `--features test-kit` server with
 `AI_TEST_SCENARIO=fixed-answer`, as in the e2e profiles). A production server
-has no stage hook (`ai_stage_hook: None`) and the OpenAI adapter does not know
-the markers.
+has no stage hook (`ai_stage_hook: None`), reads no topic title for it, and the
+OpenAI adapter does not know the markers. `e2e/progress-all-jobs.spec.ts`
+checks the three later jobs as `progress-tracer.spec.ts` checks the question;
+its layout readings are attachments named `jobs-layout-…`.
 
 Each processing-approval command records a new decision, even when its arguments
 match an older decision. Repeating an identical seed fixture remains idempotent;
@@ -1318,7 +1360,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 85 spec files and 267 tests per backend stack (267 tests in 85 spec files), including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 86 spec files and 274 tests per backend stack (274 tests in 86 spec files), including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `experience-tracer.spec.ts` (the experience contract end to end on sign-in, the home and a refused topic: catalog English with the display language fixed to English, 44px targets, visible focus and measured contrast on every action and input, the on-demand topic form, an identical coded refusal for an inaccessible, a missing and a malformed topic, and a language switch that changes only `html lang`; it prints a `[budget]` line per screen and does not fail on the default view budget),
 `experience-gate.spec.ts` (six whole-surface tests: all fourteen screens at desktop and phone widths, default and expanded content, private assistance and sharing preview, primary actions, keyboard-measured contract budgets, same-named-action reporting and planted floor/primary-action failures),
@@ -1389,6 +1431,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `private-panel-usability.spec.ts` (five tests with the fake model and `tracer_owner`, `tracer_observer` and `tracer_consultant`, at 1280×900 unless said: a member without a session opening **Private questions** (the navigation folds behind its toggle and the panel stands beside the area inside the visible screen), typing a question described by the OpenAI provider sentence and asking it with one **Ask privately** that opens the session and sends the question, then sharing a saved insight with **Share insight 1**, one recipient and **Share** from the preview opened right there in the panel, with no selection boxes and no **Review sharing**, **Shared.** said in view right below that insight's share, the recipient receiving only that insight and the other member seeing none of the question, the answer, the unshared insight or the asker's Only-me material; another member's unrelated write keeping the open panel and the typed question, and an open preview reading again by itself, holding **Share** with **The topic changed; this preview is being updated before you can share.** while it does (a press meanwhile sends nothing), so that the first **Share** afterwards goes through with one request; at 1200×800 the navigation folded and the panel beside the area with **Ask privately** inside the panel's box and the window, at 1100×800 and 390×844 the panel stacked after the area with no scroll box of its own, and a share from it at 390×844 saying **Shared.** in view below its item; a share still on its way when the panel closes saying that it could not be confirmed at the head of the main column, then below its item once the panel opens again, and sharing again confirming it once; and, in Korean, **비공개로 질문하기** inside the opened panel and in view for a new member and after a question; it attaches `task-ask`, `task-share`, `task-controls-new` and `task-controls-returning` measurements that the experience report lists under **Task action counts (scripted minimum path, report only)** without changing the result),
 `progress-tracer.spec.ts` (four tests with the fake model, `tracer_owner` and `tracer_observer`: a private question carrying the test-kit marker `[ip-test:slow-stages]` showing **Gathering the topic context**, **Waiting for the AI model** and **Checking and saving the answer** beside **Ask privately** at 1280×900 and again at 390×844, and the three Korean sentences at 1280×900, 390×844 and 320×568 after the navigation's `한국어로 보기`, with the button reading **Working…** (처리 중…) and keeping its top and bottom to 1px, the progress line beside it in the unwrapped row in at most two lines within the button's height, both inside the panel's box and the window, the seconds `N s` (`N초`) outside the status, the focus never in the line, and the line empty once the answer is shown, and at 320×568 in both languages a question carrying both markers whose model wait, with the page's clock (Playwright's, installed before the first load) run two minutes on, shows the seconds at three digits in that same row before the AI-unavailable alert, attaching the measured boxes; the requester's status saying the three stages once each in order and then nothing, while another member with the panel open sees none of the question, the stage sentences or the stage codes in the page source, the accessibility tree or the title, records no status change and sends no question, and a question sent directly with the requester's cookies reading back as exactly three `Progress` frames with only `schema_version`, `frame`, `job`, `stage` and `elapsed_s` (whole, non-decreasing seconds, no question or identifier) and one `Completed` last carrying the session; a question carrying `[ip-test:model-timeout]` showing **Waiting for the AI model**, then an empty line and the AI-unavailable alert in a 200 response, the question kept, **Ask privately** usable and no question used, the same question without the marker then answered from that form; and a reload while the model is awaited leaving the question to finish on the server, its one turn and one question used shown when the panel opens again, with no question sent again),
 `overview-decision-usability.spec.ts` (five tests with `tracer_owner`, `tracer_observer` and `tracer_consultant`, all three related to the decision, at 1280×900 unless said: the context header's controls in one tool bar, and after the owner's CLI revision of a cited material the decision area leading with **Changed at Topic v{n}: re-check before you state** and **Re-check now**, then the wording's heading and **Record your statement** above the unfolded current context, the header saying **Up to date** and the same **Topic v{n}** with no "Not current", the earlier **Statement recorded.** gone, **Every related member has stated on decision wording v2.** replaced by the review sentence while the tally counts **3 not stated**, and the summary's empty judgments, key evidence and next actions in their own sentences; the overview, the home and the impact area showing the same items in the same order for the same member, the member's own **Check your understanding again** and **State your position again** first (before an older Important dissent), the overview's first item marked **Next step** and in view with no action; **Agree** saying what it needs in the statement form before anything is sent, a press sending nothing, and **Check your understanding at Topic v{n}** opening the check form so that, once aligned, the same draft records **Agree** in ten actions; a typed reason kept through another member's live update, also while the statement's request is held, and recorded as typed; and at 390×844, 320×568 and in Korean the header bar and the decision area without sideways overflow and on the experience floor; it attaches `screen-measure-…` measurements (header height, at 390×844 and 320×568 as `header-height-narrow` against the same 200px target, wording and statement opener positions, banner offset, the next step's position) under **Layout measurements (report only)** and `task-find-next` (0 by construction: the next step being in view without an action is what the test asserts) and `task-agree` under **Task action counts** without changing the result),
+`progress-all-jobs.spec.ts` (seven tests with the fake model, `tracer_owner` and `tracer_observer` (the decision-screen tests also with `tracer_consultant`); the first three with each job's probe carrying the test-kit marker `[ip-test:slow-stages]` — a check's area name, a summarized Q&A's question, the topic title for a wording suggestion: **Run check**, **Generate summary** and **Suggest clearer wording for decision wording v1** (and, after a request whose answer never arrived at 320×568, **Request again to confirm**) each show **Gathering the topic context**, **Waiting for the AI model** and the job's own **Checking and saving the check** / **the summary** / **the suggestion** in the line right below the control's row at 1280×900, 390×844 and 320×568 and again in Korean after the navigation's `한국어로 보기`, with the control (brought to the middle of the window) reading **Working…** (처리 중…) and keeping its top, bottom and width to 1px in a row no taller than it, the line starting at the row's bottom across the row's width in at most two lines without overflow, so the content below moves by at most two lines (37.7px, to 1px) and is back in place, the line again without height, once the job has landed, the control and line inside the window and, for the panel's check and summary forms, inside the panel's box, the status polite and holding only the stage sentence with the seconds outside it, no other id in the line and no focus moved; each job then lands as before with one question used and its line empty; the numbers are attached as `jobs-layout-{job}-{window}` and `jobs-layout-{job}-{window}-after`, which no report section reads; another related member with the same decision screen, private session and forms open seeing none of the requester's three jobs (no stage sentence, stage code, area name or question in the page source, the accessibility tree or the title, no status change, none of the three POSTs) while the requester's lines say each job's three stages once in order and then nothing, and each job's request sent directly as a new command reading back as exactly three `Progress` frames with only `schema_version`, `frame`, `job`, `stage` and `elapsed_s` (the job's kind, whole non-decreasing seconds, no text or identifier) and one `Completed` last carrying the session with one more question used, a summary with nothing chosen refused as `Denied` before any stage; a check whose area carries `[ip-test:model-timeout]` and a wording suggestion whose decision wording carries it showing **Waiting for the AI model**, then an empty line and the job's own alert (**The check could not be run. Your areas are kept; try again.**, **The suggestion could not be made. No question was used; try again.**) in a 200 response, the area kept and no question used, then the area without the marker checked and the wording revised to v2 suggested, each using one (a summary cannot carry the timeout marker: it is looked for in the chosen Q&A's question, and a question carrying it is never answered — the server tests cover it); a reload while a check's model is awaited leaving the check to finish on the server, its one check and one question used shown when the panel opens again with no check sent again; and a question about a selected objection showing the question's three stages beside **Ask privately** with **Selected objection: objection 1 on “…”** unchanged meanwhile and the objection in the answer),
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember access to Settings with no change control for a nonadministrator, owner/nonadministrator denial and unchanged private material/stance/AI content, and an administrator changing a default from Settings with every problem at once, a landing on the sharing panel and a lost save confirmed with the same command). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the

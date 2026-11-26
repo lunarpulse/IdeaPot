@@ -16,7 +16,7 @@ use super::context_assembler::{
 use crate::{
     ports::{
         AccessReadPort, CommitBatch, ContentWrite, ExpectedStreamVersion, IdempotencyKey,
-        IdempotencyRecord, ModelRequest,
+        IdempotencyRecord, JobProgress, ModelRequest, NoProgress,
     },
     ActorKind, AiSessionView, AskQuestion, ContentRef, DataProcessingApproved, DomainEvent,
     EventId, EvidenceCandidate, MeaningChangePoint, ModelAnswer, PartialPerspective, Principal,
@@ -26,7 +26,7 @@ use crate::{
 use ideapot_domain::agreement::{self, decision_stream_id, DecisionState, DecisionVersion};
 use ideapot_domain::ai_session::{budget_block, BudgetBlock};
 use ideapot_kernel::sha2::{Digest, Sha256};
-use ideapot_wire::AiStaleReasonWire;
+use ideapot_wire::{AiStaleReasonWire, JobKindWire, ProgressStageWire};
 
 const NOT_A_PERSON: &str = "Only a person can request an AI wording suggestion.";
 const NO_WORDING: &str = "There is no decision wording to clarify.";
@@ -189,6 +189,22 @@ pub async fn suggest_wording_clarification(
     principal: &Principal,
     request: SuggestWordingClarificationRequest<'_>,
 ) -> Result<AiSessionResult, AiSessionCommandError> {
+    suggest_wording_clarification_with_progress(ports, principal, request, &NoProgress).await
+}
+
+/// [`suggest_wording_clarification`] reporting each stage it enters to
+/// `progress`: context assembly once the person, wording, authorization,
+/// related membership, limit, approval and the requested versions have
+/// passed; model wait once the context is assembled, before the last checks
+/// of access, membership, context and approval that precede the model call;
+/// recording once the model has answered. A refusal before authorization, a
+/// replayed command and a failure end the stages where they occur.
+pub async fn suggest_wording_clarification_with_progress(
+    ports: &AiSessionModelPorts<'_>,
+    principal: &Principal,
+    request: SuggestWordingClarificationRequest<'_>,
+    progress: &dyn JobProgress,
+) -> Result<AiSessionResult, AiSessionCommandError> {
     let AiSessionModelPorts {
         commit,
         reader,
@@ -296,6 +312,12 @@ pub async fn suggest_wording_clarification(
     if decision.wording_version != wording_version {
         return Err(AiSessionCommandError::Conflict);
     }
+    progress
+        .entered(
+            JobKindWire::WordingClarification,
+            ProgressStageWire::ContextAssembly,
+        )
+        .await;
 
     // Inputs from s1 only, as the requester may read them (AD-8): the stored
     // wording version and the claims a person linked to it as premises.
@@ -415,6 +437,14 @@ pub async fn suggest_wording_clarification(
     })?;
     let context = assembled.context;
 
+    // Report the model wait before the last checks, never between them and
+    // the provider call (see `ask_question_with_progress`).
+    progress
+        .entered(
+            JobKindWire::WordingClarification,
+            ProgressStageWire::ModelWait,
+        )
+        .await;
     // Re-check (AD-8, AD-11) right before the provider call.
     let refreshed_snapshot = reader
         .topic_access_snapshot(topic_id)
@@ -459,6 +489,12 @@ pub async fn suggest_wording_clarification(
         })
         .await
         .map_err(super::breadth_depth::model_error)?;
+    progress
+        .entered(
+            JobKindWire::WordingClarification,
+            ProgressStageWire::Recording,
+        )
+        .await;
 
     // The suggestion stored is the one both snapshots agree on.
     let s2 = workbench

@@ -5,10 +5,9 @@
 //! member's S-03 or S-08 read, the S-04 sharing preview or answer reuse.
 #![cfg(feature = "server")]
 mod support {
-    pub mod ask;
+    pub mod job;
 }
 use async_trait::async_trait;
-use dioxus::prelude::ServerFnError;
 use ideapot_application::{
     ports::identity::{with_request_principal, RequestIdentity},
     testkit::{
@@ -37,8 +36,9 @@ use ideapot_web::{
 use ideapot_wire::{
     agreement::{AgreementActionWire, AgreementCommandWire, TopicAgreementWire},
     workbench::{WorkbenchActionWire, WorkbenchCommandWire},
-    AiSessionWire, ClarifiedFieldWire, MeaningChangePointWire, ReflectedReadWire,
-    ShareSelectionWire, SharingPreviewRequestWire, WordingClarificationRequestWire,
+    AiSessionWire, ClarifiedFieldWire, JobFailureWire, MeaningChangePointWire, ProgressStageWire,
+    ReflectedReadWire, ShareSelectionWire, SharingPreviewRequestWire,
+    WordingClarificationRequestWire,
 };
 use std::{
     collections::BTreeSet,
@@ -52,8 +52,6 @@ const CONDITIONS: &str = "Only reversible operations";
 const UNCERTAINTY: &str = "Pilot duration under review";
 const PREMISE: &str = "Most decisions are written down";
 const PREMISE_CONDITION: &str = "Confirm with the audit";
-const NOT_RELATED: &str = "Only related members can request an AI wording suggestion.";
-const NO_WORDING: &str = "There is no decision wording to clarify.";
 const CLARIFIED_WORDING: &str = "Clarified wording sentinel";
 const CLARIFIED_CONDITIONS: &str = "Clarified conditions sentinel";
 const CLARIFIED_UNCERTAINTY: &str = "Clarified uncertainty sentinel";
@@ -77,10 +75,6 @@ fn actor(id: Uuid) -> Principal {
             id: id.to_string(),
         },
     }
-}
-
-fn message(text: &str) -> String {
-    ServerFnError::new(text).to_string()
 }
 
 /// Every hyphenated UUID in `text`, whatever its version.
@@ -217,11 +211,21 @@ async fn panel(who: Uuid, topic: Uuid) -> AiPanel {
     .expect("AI panel")
 }
 
-async fn suggest(
-    who: Option<Uuid>,
-    request: WordingClarificationRequestWire,
-) -> Result<AiSessionWire, ServerFnError> {
-    with_request_principal(who.map(actor), suggest_wording_clarification(request)).await
+/// The whole response of `who` (`None`: anonymous) requesting `request`.
+async fn suggest(who: Option<Uuid>, request: WordingClarificationRequestWire) -> Vec<u8> {
+    support::job::body(
+        with_request_principal(who.map(actor), suggest_wording_clarification(request))
+            .await
+            .expect("a stream, refusals included"),
+    )
+    .await
+}
+
+/// A refusal before any stage.
+fn refused(
+    code: JobFailureWire,
+) -> Result<AiSessionWire, (Vec<ProgressStageWire>, JobFailureWire)> {
+    Err((Vec::new(), code))
 }
 
 fn request(
@@ -423,7 +427,7 @@ async fn wording_clarification_is_owner_only_and_stays_in_the_owners_session() {
     let consultant_session = open(consultant).await.expect("consultant session");
     assert_ne!(observer_session.session_id, session.session_id);
     assert_ne!(consultant_session.session_id, session.session_id);
-    let asked = support::ask::answered(
+    let asked = support::job::answered(
         with_request_principal(
             Some(actor(owner)),
             ask_topic_ai(ideapot_wire::AskTopicAiRequestWire {
@@ -451,33 +455,34 @@ async fn wording_clarification_is_owner_only_and_stays_in_the_owners_session() {
     let events = store.event_count();
     let calls = model.requests().len();
 
-    // Anonymous callers are refused before anything else.
+    // Anonymous callers are refused before anything else, before any stage.
     let anonymous = suggest(
         None,
         request(&session.session_id, topic_version, wording_version),
     )
-    .await
-    .expect_err("anonymous suggestion")
-    .to_string();
-    assert!(anonymous.contains("unauthenticated"), "{anonymous}");
+    .await;
+    assert_eq!(
+        support::job::settled(&anonymous),
+        refused(JobFailureWire::Unauthenticated)
+    );
     // Another member (related or not), a non-member and an unknown session id
-    // are indistinguishable from a random session id: the same "not found".
+    // are indistinguishable from a random session id: the same "not found",
+    // byte for byte.
     let unknown = suggest(
         Some(owner),
         request(&Uuid::now_v7().to_string(), topic_version, wording_version),
     )
-    .await
-    .expect_err("unknown session")
-    .to_string();
-    assert_eq!(unknown, message("not found"));
+    .await;
+    assert_eq!(
+        support::job::settled(&unknown),
+        refused(JobFailureWire::NotFound)
+    );
     for who in [observer, consultant, outsider] {
         let denied = suggest(
             Some(who),
             request(&session.session_id, topic_version, wording_version),
         )
-        .await
-        .expect_err("non-owner suggestion")
-        .to_string();
+        .await;
         assert_eq!(denied, unknown, "{who}");
     }
     // The non-related owner of a session is refused on their own session.
@@ -489,16 +494,17 @@ async fn wording_clarification_is_owner_only_and_stays_in_the_owners_session() {
             wording_version,
         ),
     )
-    .await
-    .expect_err("non-related suggestion")
-    .to_string();
-    assert_eq!(not_related, message(NOT_RELATED));
+    .await;
+    assert_eq!(
+        support::job::settled(&not_related),
+        refused(JobFailureWire::NotRelated)
+    );
     // No wording version and a version the owner did not see are refused.
-    let no_wording = suggest(Some(owner), request(&session.session_id, topic_version, 0))
-        .await
-        .expect_err("no wording version")
-        .to_string();
-    assert_eq!(no_wording, message(NO_WORDING));
+    let no_wording = suggest(Some(owner), request(&session.session_id, topic_version, 0)).await;
+    assert_eq!(
+        support::job::settled(&no_wording),
+        refused(JobFailureWire::NoWording)
+    );
     for (seen_topic, seen_wording) in [
         (topic_version + 1, wording_version),
         (topic_version, wording_version + 1),
@@ -507,10 +513,11 @@ async fn wording_clarification_is_owner_only_and_stays_in_the_owners_session() {
             Some(owner),
             request(&session.session_id, seen_topic, seen_wording),
         )
-        .await
-        .expect_err("unseen version")
-        .to_string();
-        assert_eq!(stale, message("request conflicts with current state"));
+        .await;
+        assert_eq!(
+            support::job::settled(&stale),
+            refused(JobFailureWire::Conflict)
+        );
     }
     assert_eq!(
         store.event_count(),
@@ -530,8 +537,7 @@ async fn wording_clarification_is_owner_only_and_stays_in_the_owners_session() {
 
     // The owner's request: one model call and one atomic batch of three events.
     let owner_request = request(&session.session_id, topic_version, wording_version);
-    let suggested = suggest(Some(owner), owner_request.clone())
-        .await
+    let suggested = support::job::settled(&suggest(Some(owner), owner_request.clone()).await)
         .expect("owner suggestion");
     assert_eq!(store.event_count(), events + 3, "answer, evidence, debit");
     let requests = model.requests();
@@ -666,8 +672,7 @@ async fn wording_clarification_is_owner_only_and_stays_in_the_owners_session() {
     let output_id = output.expect("the suggestion records its evidence use");
 
     // A retry of the same command returns the first result: no model call, no debit.
-    let replayed = suggest(Some(owner), owner_request)
-        .await
+    let replayed = support::job::settled(&suggest(Some(owner), owner_request).await)
         .expect("replayed suggestion");
     assert_eq!(replayed, suggested);
     assert_eq!(store.event_count(), events + 3);

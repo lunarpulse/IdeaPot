@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
-import { answeredSession, askDirectly, askSession, commit, decisionPanel, evidenceChoice, form, openDecision, openEvidence, openPrivatePanel, openPrivateTools, openSession, privatePanel, recordAnchor, recordTail, registerMaterial, remaining, shownTopicVersion, signIn, workbench } from "./support";
+import { answeredSession, askSession, commit, decisionPanel, evidenceChoice, form, jobDirectly, openDecision, openEvidence, openPrivatePanel, openPrivateTools, openSession, privatePanel, recordAnchor, recordTail, registerMaterial, remaining, shownTopicVersion, signIn, workbench } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -136,7 +136,7 @@ test("second viewer receives the objection reason but no hidden citation identit
     await expect(result).toContainText("Status: Reviewing");
     await expect(result).toContainText("Topic-visible objection reason");
     // The ask response's own session: the same command sent again replays it (no stage, so no second question) and is read whole.
-    const replayed = await askDirectly(member, response.request(), response.request().postDataJSON());
+    const replayed = await jobDirectly(member, response.request(), response.request().postDataJSON());
     expect(replayed.filter(frame => frame.frame === "Progress"), JSON.stringify(replayed)).toHaveLength(0);
     for (const surface of [JSON.stringify(answeredSession(replayed)), JSON.stringify(await askSession(member, response)), await result.innerText(), await member.content()]) {
       for (const secret of [material, title, "SECRET ORIGINAL CONTENT"]) expect(surface).not.toContain(secret);

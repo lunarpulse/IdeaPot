@@ -10,10 +10,10 @@ use std::sync::{
 
 use async_trait::async_trait;
 use ideapot_application::{
-    approve_data_processing, ask_question, check_breadth_depth, compose_summary, handle_membership,
-    handle_open_topic, handle_share_items, handle_workbench, open_ai_session,
-    present_breadth_depth_checks, raise_question_limit, request_expert_clarification,
-    resume_ai_session,
+    approve_data_processing, ask_question, check_breadth_depth, check_breadth_depth_with_progress,
+    compose_summary, handle_membership, handle_open_topic, handle_share_items, handle_workbench,
+    open_ai_session, present_breadth_depth_checks, raise_question_limit,
+    request_expert_clarification, resume_ai_session,
     services::{
         ai_impact::AiImpact,
         context_assembler::{BREADTH_DEPTH_INSTRUCTIONS, PRIVATE_QUESTION_ASSEMBLY_VERSION},
@@ -30,20 +30,22 @@ use ideapot_application::{
     AiSessionReadPort, AiSessionResult, AiSessionState, AiSessionView, ApproveDataProcessing,
     AreaImportance, BreadthDepthAreaView, BreadthDepthCheckOutput, BreadthDepthCheckRequest,
     BreadthDepthCheckView, CheckArea, ContentRef, CoverageFinding, CoverageLevel,
-    DataProcessingApproved, DomainEvent, LedgerPosition, MembershipAction, MembershipRequest,
-    MissingMemberView, ModelAnswer, ModelError, ModelPort, ModelRequest, OpenTopicRequest,
-    PartialPerspective, ParticipantExpertExchanges, PerspectiveKind, PerspectiveTarget, PortError,
-    Principal, RecordedDomainEvent, RecordsUsed, ReuseCandidates, SessionProvenance, SessionTurn,
-    SharingError, SharingService, TopicAccessSnapshot, TopicAgreementService, TopicAiContext,
-    TopicUnderstandingService, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
-    BREADTH_DEPTH_ASSEMBLY_VERSION, BREADTH_DEPTH_CHECK_PURPOSE, BREADTH_DEPTH_PROMPT_PREFIX,
+    DataProcessingApproved, DomainEvent, JobProgress, LedgerPosition, MembershipAction,
+    MembershipRequest, MissingMemberView, ModelAnswer, ModelError, ModelPort, ModelRequest,
+    OpenTopicRequest, PartialPerspective, ParticipantExpertExchanges, PerspectiveKind,
+    PerspectiveTarget, PortError, Principal, RecordedDomainEvent, RecordsUsed, ReuseCandidates,
+    SessionProvenance, SessionTurn, SharingError, SharingService, TopicAccessSnapshot,
+    TopicAgreementService, TopicAiContext, TopicUnderstandingService, Uuid, WorkbenchReadPort,
+    WorkbenchSnapshot, BREADTH_DEPTH_ASSEMBLY_VERSION, BREADTH_DEPTH_CHECK_PURPOSE,
+    BREADTH_DEPTH_PROMPT_PREFIX,
 };
 use ideapot_wire::{
     agreement::TopicAgreementWire,
     sharing::{ShareItemsWire, ShareSelectionWire, SharingPreviewRequestWire},
+    stages_of,
     understanding::TopicUnderstandingWire,
     workbench::{MaterialCitationWire, WorkbenchActionWire, WorkbenchCommandWire},
-    AiStaleReasonWire,
+    AiStaleReasonWire, JobKindWire, ProgressStageWire,
 };
 use parking_lot::Mutex;
 
@@ -619,6 +621,38 @@ impl World {
                 model_id: MODEL,
                 input_budget: attempt.budget,
             },
+        )
+        .await
+    }
+
+    /// [`World::run`] with `model` in place of the recorder, reporting its
+    /// stages to `progress`.
+    async fn run_with(
+        &self,
+        attempt: Attempt<'_>,
+        areas: Vec<CheckArea>,
+        model: &dyn ModelPort,
+        progress: &dyn JobProgress,
+    ) -> Result<AiSessionResult, Error> {
+        check_breadth_depth_with_progress(
+            &ideapot_application::AiSessionModelPorts {
+                commit: self.store.as_ref(),
+                reader: attempt.reader,
+                workbench: attempt.workbench,
+                content: self.store.as_ref(),
+                model,
+                ids: &self.ids,
+                clock: self.clock.as_ref(),
+            },
+            &attempt.principal,
+            ideapot_application::CheckBreadthDepthRequest {
+                session_id: attempt.session,
+                command_id: attempt.command,
+                areas,
+                model_id: MODEL,
+                input_budget: attempt.budget,
+            },
+            progress,
         )
         .await
     }
@@ -2351,4 +2385,356 @@ async fn online_material_never_joins_the_check_prompt_even_the_requesters_own() 
             assert!(!prompt.contains(absent), "failed={failed}: {absent}");
         }
     }
+}
+
+// ── Stages (14.2) ───────────────────────────────────────────────────────────
+
+const ALL_STAGES: [ProgressStageWire; 3] = [
+    ProgressStageWire::ContextAssembly,
+    ProgressStageWire::ModelWait,
+    ProgressStageWire::Recording,
+];
+
+/// Records each stage a job enters, in order.
+#[derive(Default)]
+struct StageLog {
+    entered: Mutex<Vec<(JobKindWire, ProgressStageWire)>>,
+}
+
+#[async_trait]
+impl JobProgress for StageLog {
+    async fn entered(&self, job: JobKindWire, stage: ProgressStageWire) {
+        self.entered.lock().push((job, stage));
+    }
+}
+
+impl StageLog {
+    /// The stages entered, each of them by the check.
+    fn stages(&self) -> Vec<ProgressStageWire> {
+        self.entered
+            .lock()
+            .iter()
+            .map(|(job, stage)| {
+                assert_eq!(*job, JobKindWire::BreadthDepthCheck);
+                *stage
+            })
+            .collect()
+    }
+}
+
+/// A provider that is down.
+struct Down {
+    calls: AtomicUsize,
+}
+
+#[async_trait]
+impl ModelPort for Down {
+    async fn answer(&self, _request: ModelRequest) -> Result<ModelAnswer, ModelError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Err(ModelError::Unavailable)
+    }
+}
+
+#[tokio::test]
+async fn check_passes_three_stages_in_order() {
+    let w = populated(3).await;
+    let log = StageLog::default();
+    let result = w
+        .run_with(w.attempt(), two_areas(), &w.model, &log)
+        .await
+        .expect("check");
+    assert_eq!(result.remaining, 2);
+    assert_eq!(log.stages(), ALL_STAGES);
+    assert_eq!(log.stages(), stages_of(JobKindWire::BreadthDepthCheck));
+    assert_eq!(w.model.calls(), 1);
+}
+
+/// Runs `attempt`, which must be refused with `refusal` before any stage.
+async fn refused_without_a_stage(
+    w: &World,
+    case: &str,
+    attempt: Attempt<'_>,
+    areas: Vec<CheckArea>,
+    refusal: Error,
+) {
+    let log = StageLog::default();
+    assert_eq!(
+        w.run_with(attempt, areas, &w.model, &log).await,
+        Err(refusal),
+        "{case}"
+    );
+    assert!(log.entered.lock().is_empty(), "{case}");
+}
+
+#[tokio::test]
+async fn check_refusals_before_authorization_enter_no_stage() {
+    let w = World::new(3).await;
+    let before = w.store.event_count();
+    let six = (0..6)
+        .map(|index| area(&format!("Area {index}"), AreaImportance::Normal))
+        .collect::<Vec<_>>();
+    refused_without_a_stage(
+        &w,
+        "invalid areas",
+        w.attempt(),
+        six,
+        Error::Invalid("Use at most 5 areas".into()),
+    )
+    .await;
+    for (case, attempt) in [
+        (
+            "another member's session",
+            Attempt {
+                principal: human(OBSERVER),
+                ..w.attempt()
+            },
+        ),
+        (
+            "non-member",
+            Attempt {
+                principal: human(OUTSIDER),
+                ..w.attempt()
+            },
+        ),
+        (
+            "unknown session",
+            Attempt {
+                session: id(0xBAD5),
+                ..w.attempt()
+            },
+        ),
+    ] {
+        refused_without_a_stage(&w, case, attempt, two_areas(), Error::NotFound).await;
+    }
+    for budget in [None, Some(0)] {
+        let attempt = Attempt {
+            budget,
+            ..w.attempt()
+        };
+        refused_without_a_stage(&w, "no input budget", attempt, two_areas(), Error::Denied).await;
+    }
+    assert_eq!(w.model.calls(), 0);
+    assert_eq!(w.store.event_count(), before);
+
+    let unapproved = World::build(3, false).await;
+    refused_without_a_stage(
+        &unapproved,
+        "no approval",
+        unapproved.attempt(),
+        two_areas(),
+        Error::Denied,
+    )
+    .await;
+    unapproved
+        .approve(vec![unapproved.topic], "other-model")
+        .await;
+    refused_without_a_stage(
+        &unapproved,
+        "approval of another model",
+        unapproved.attempt(),
+        two_areas(),
+        Error::Denied,
+    )
+    .await;
+    assert_eq!(unapproved.model.calls(), 0);
+
+    let spent = World::new(1).await;
+    spent.ask("only question").await.expect("answer");
+    refused_without_a_stage(
+        &spent,
+        "limit spent",
+        spent.attempt(),
+        two_areas(),
+        Error::BudgetExhausted,
+    )
+    .await;
+    raise_question_limit(
+        &ideapot_application::AiSessionCommandPorts {
+            commit: spent.store.as_ref(),
+            reader: spent.store.as_ref(),
+            ids: &spent.ids,
+            clock: spent.clock.as_ref(),
+        },
+        &human(OWNER),
+        ideapot_application::RaiseQuestionLimitRequest {
+            session_id: spent.session,
+            new_limit: 3,
+            command_id: spent.command(),
+        },
+    )
+    .await
+    .expect("raised");
+    refused_without_a_stage(
+        &spent,
+        "paused session",
+        spent.attempt(),
+        two_areas(),
+        Error::BudgetExhausted,
+    )
+    .await;
+    assert_eq!(spent.model.calls(), 1, "only the question");
+
+    // The same log sees the stages of a check that is not refused.
+    let log = StageLog::default();
+    w.run_with(w.attempt(), two_areas(), &w.model, &log)
+        .await
+        .expect("check");
+    assert_eq!(log.stages(), ALL_STAGES);
+}
+
+#[tokio::test]
+async fn check_replayed_command_enters_no_stage() {
+    let w = World::new(3).await;
+    let command = w.command();
+    let first_log = StageLog::default();
+    let first = w
+        .run_with(
+            Attempt {
+                command,
+                ..w.attempt()
+            },
+            two_areas(),
+            &w.model,
+            &first_log,
+        )
+        .await
+        .expect("check");
+    assert_eq!(first_log.stages(), ALL_STAGES);
+    let events = w.store.event_count();
+    let replay_log = StageLog::default();
+    let replay = w
+        .run_with(
+            Attempt {
+                command,
+                ..w.attempt()
+            },
+            two_areas(),
+            &w.model,
+            &replay_log,
+        )
+        .await
+        .expect("replay");
+    assert_eq!(replay, first);
+    assert!(replay_log.entered.lock().is_empty());
+    assert_eq!(w.model.calls(), 1);
+    assert_eq!(w.store.event_count(), events);
+}
+
+#[tokio::test]
+async fn check_model_failure_stops_after_model_wait() {
+    let w = World::new(3).await;
+    let before = w.store.event_count();
+    let down = Down {
+        calls: AtomicUsize::new(0),
+    };
+    let log = StageLog::default();
+    assert_eq!(
+        w.run_with(w.attempt(), two_areas(), &down, &log).await,
+        Err(Error::ModelUnavailable)
+    );
+    assert_eq!(
+        log.stages(),
+        [
+            ProgressStageWire::ContextAssembly,
+            ProgressStageWire::ModelWait
+        ]
+    );
+    assert_eq!(down.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(w.store.event_count(), before, "nothing recorded or charged");
+}
+
+/// Records the stages, and withdraws every topic from the processing
+/// approval while the model wait is being reported.
+struct RevokingProgress<'a> {
+    log: StageLog,
+    world: &'a World,
+}
+
+#[async_trait]
+impl JobProgress for RevokingProgress<'_> {
+    async fn entered(&self, job: JobKindWire, stage: ProgressStageWire) {
+        self.log.entered(job, stage).await;
+        if stage == ProgressStageWire::ModelWait {
+            self.world.approve(Vec::new(), MODEL).await;
+        }
+    }
+}
+
+/// Reporting a stage may await I/O of its own, so no report sits between
+/// the last checks and the model call: an approval withdrawn while the
+/// model wait is reported is still caught before anything reaches the model.
+#[tokio::test]
+async fn check_last_checks_before_the_model_call_follow_the_model_wait_report() {
+    let w = World::new(3).await;
+    let progress = RevokingProgress {
+        log: StageLog::default(),
+        world: &w,
+    };
+    let session_events = w.session_events().len();
+    assert_eq!(
+        w.run_with(w.attempt(), two_areas(), &w.model, &progress)
+            .await,
+        Err(Error::Denied)
+    );
+    assert_eq!(
+        progress.log.stages(),
+        [
+            ProgressStageWire::ContextAssembly,
+            ProgressStageWire::ModelWait
+        ]
+    );
+    assert_eq!(w.model.calls(), 0, "nothing reached the model");
+    assert_eq!(w.session_events().len(), session_events);
+}
+
+#[tokio::test]
+async fn check_progress_adds_no_ledger_event() {
+    let plain = populated(3).await;
+    let plain_result = plain.check(two_areas()).await.expect("check");
+    let traced = populated(3).await;
+    let log = StageLog::default();
+    let traced_result = traced
+        .run_with(traced.attempt(), two_areas(), &traced.model, &log)
+        .await
+        .expect("check");
+    assert_eq!(log.stages(), ALL_STAGES);
+    assert_eq!(traced_result, plain_result);
+    assert_eq!(traced.store.event_count(), plain.store.event_count());
+    assert_eq!(traced.store.events(), plain.store.events());
+}
+
+/// Answers only while the check's last reported stage is the model wait.
+struct Watched<'a> {
+    log: &'a StageLog,
+    inner: &'a Recorder,
+}
+
+#[async_trait]
+impl ModelPort for Watched<'_> {
+    async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
+        assert_eq!(
+            self.log.entered.lock().last().copied(),
+            Some((JobKindWire::BreadthDepthCheck, ProgressStageWire::ModelWait)),
+            "the check calls the model only under its model wait"
+        );
+        self.inner.answer(request).await
+    }
+}
+
+/// The check calls the model only while its model wait is the stage last
+/// reported (the question, the summary and the wording suggestion have the
+/// same test in their own suites).
+#[tokio::test]
+async fn every_model_call_runs_under_model_wait() {
+    let w = populated(3).await;
+    let log = StageLog::default();
+    let model = Watched {
+        log: &log,
+        inner: &w.model,
+    };
+    w.run_with(w.attempt(), two_areas(), &model, &log)
+        .await
+        .expect("check");
+    assert_eq!(w.model.calls(), 1);
+    assert_eq!(log.stages(), ALL_STAGES);
 }

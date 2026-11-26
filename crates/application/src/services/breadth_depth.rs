@@ -13,7 +13,7 @@ use super::LineProblem;
 use crate::{
     ports::{
         AccessReadPort, CommitBatch, ContentWrite, ExpectedStreamVersion, IdempotencyKey,
-        IdempotencyRecord, ModelRequest,
+        IdempotencyRecord, JobProgress, ModelRequest, NoProgress,
     },
     AiSessionView, AreaImportance, AskQuestion, BreadthDepthCheckOutput, BreadthDepthCheckRequest,
     CheckArea, CoverageLevel, DataProcessingApproved, DomainEvent, EventId, EvidenceCandidate,
@@ -21,6 +21,7 @@ use crate::{
 };
 use ideapot_domain::ai_session::expert_recipient_eligible;
 use ideapot_kernel::sha2::{Digest, Sha256};
+use ideapot_wire::{JobKindWire, ProgressStageWire};
 
 const MAX_AREAS: usize = 5;
 const MAX_AREA_CHARS: usize = 80;
@@ -188,6 +189,21 @@ pub async fn check_breadth_depth(
     principal: &Principal,
     request: CheckBreadthDepthRequest<'_>,
 ) -> Result<AiSessionResult, AiSessionCommandError> {
+    check_breadth_depth_with_progress(ports, principal, request, &NoProgress).await
+}
+
+/// [`check_breadth_depth`] reporting each stage it enters to `progress`:
+/// context assembly once the areas, authorization, limit and approval have
+/// passed; model wait once the context is assembled, before the last checks
+/// of access, context and approval that precede the model call; recording
+/// once the model has answered. A refusal before authorization, a replayed
+/// command and a failure end the stages where they occur.
+pub async fn check_breadth_depth_with_progress(
+    ports: &AiSessionModelPorts<'_>,
+    principal: &Principal,
+    request: CheckBreadthDepthRequest<'_>,
+    progress: &dyn JobProgress,
+) -> Result<AiSessionResult, AiSessionCommandError> {
     let AiSessionModelPorts {
         commit,
         reader,
@@ -289,6 +305,12 @@ pub async fn check_breadth_depth(
     if view.state.exhausted && !view.state.resumed {
         return Err(AiSessionCommandError::BudgetExhausted);
     }
+    progress
+        .entered(
+            JobKindWire::BreadthDepthCheck,
+            ProgressStageWire::ContextAssembly,
+        )
+        .await;
     let request_ref = crate::ContentRef {
         content_id: ids.next_uuid(),
         version: 1,
@@ -515,6 +537,11 @@ pub async fn check_breadth_depth(
             },
         )?;
 
+    // Report the model wait before the last checks, never between them and
+    // the provider call (see `ask_question_with_progress`).
+    progress
+        .entered(JobKindWire::BreadthDepthCheck, ProgressStageWire::ModelWait)
+        .await;
     // Re-check (AD-8, AD-11) right before the provider call.
     let refreshed_snapshot = reader
         .topic_access_snapshot(view.state.topic_id)
@@ -562,6 +589,9 @@ pub async fn check_breadth_depth(
         })
         .await
         .map_err(model_error)?;
+    progress
+        .entered(JobKindWire::BreadthDepthCheck, ProgressStageWire::Recording)
+        .await;
 
     // The member result stored is the one both snapshots agree on.
     let s2 = workbench

@@ -20,7 +20,9 @@ use ideapot_wire::{
 };
 
 use crate::controls::{ActionControl, ActionKind, FeedbackMessage, Tone};
+use crate::form::ProgressShown;
 use crate::i18n::{use_text, Msg, Text};
+use crate::job_progress::ProgressLine;
 use crate::wording_clarification::suggest_wording_clarification;
 use crate::wording_refinement::{Refinement, RefinementBase, RefinementFields};
 
@@ -76,7 +78,7 @@ pub(crate) fn next_request(
 
 /// The request controller's state. It lives in the topic frame so live
 /// updates, "Reload decision" and a move between screens never drop a
-/// retained request.
+/// retained request, nor the stage of a request under way.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ClarificationRequestState {
     pub retry: Option<WordingClarificationRequestWire>,
@@ -85,6 +87,12 @@ pub(crate) struct ClarificationRequestState {
     pub error: Option<Msg>,
     /// The number of the suggestion the last request produced.
     pub ready: Option<u32>,
+    /// The last stage the request under way reported; none once it settled.
+    pub progress: Option<ProgressShown>,
+    /// Whole seconds since that stage arrived, counted by the frame (see
+    /// [`use_suggestion_state`]), so they go on while the decision screen is
+    /// left and never go back when it is shown again.
+    pub waited: u32,
 }
 
 /// What the simple view would hide of the suggestion request: one without a
@@ -129,6 +137,11 @@ fn settle(
         return;
     }
     let mut request = request;
+    // Whatever the answer, the request is no longer under way.
+    request.with_mut(|state| {
+        state.progress = None;
+        state.waited = 0;
+    });
     match result {
         Ok(updated) => {
             request.with_mut(|state| {
@@ -171,6 +184,27 @@ fn settle(
     }
 }
 
+/// A stage the request sent in `started`'s generation reported: shown, its
+/// seconds counted again from it. A report for a request a refusal of the
+/// topic ended, or for one that settled, shows nothing.
+fn reported(
+    request: Signal<ClarificationRequestState>,
+    generation: Signal<u64>,
+    started: u64,
+    shown: ProgressShown,
+) {
+    if *generation.peek() != started {
+        return;
+    }
+    let mut request = request;
+    request.with_mut(|state| {
+        if state.pending {
+            state.progress = Some(shown);
+            state.waited = 0;
+        }
+    });
+}
+
 /// The state of the suggestion request, created once per topic by the topic
 /// frame.
 pub(crate) fn use_suggestion_state(session: Signal<Option<AiSessionWire>>) -> SuggestionState {
@@ -192,10 +226,41 @@ pub(crate) fn use_suggestion_state(session: Signal<Option<AiSessionWire>>) -> Su
             state.ready = None;
         });
         spawn(async move {
-            let result = suggest_wording_clarification(sent).await;
+            // The answer is the suggestion's progress stream: each stage is
+            // shown as it arrives, then the outcome settles the request.
+            let result = match suggest_wording_clarification(sent).await {
+                Ok(stream) => {
+                    crate::job_progress::read_job_reporting(stream, |shown| {
+                        reported(request, generation, started, shown)
+                    })
+                    .await
+                }
+                Err(error) => Err(error),
+            };
             settle(request, session, focus, away, generation, started, result);
         });
     });
+    // The seconds of the stage on screen tick here, in the frame, not in the
+    // decision screen: a one-second tick in the browser that every new stage
+    // starts again (no clock is read). Nothing ticks in the server render.
+    #[cfg(feature = "web")]
+    {
+        let shown = use_memo(move || request.read().progress);
+        let _ticking = use_resource(move || async move {
+            let progress = shown();
+            if progress.is_some() {
+                loop {
+                    gloo_timers::future::TimeoutFuture::new(1000).await;
+                    let mut request = request;
+                    request.with_mut(|state| {
+                        if state.progress == progress {
+                            state.waited += 1;
+                        }
+                    });
+                }
+            }
+        });
+    }
     // A suggestion request without a confirmed result — on its way or
     // unknown — is a step the simple view would hide; the refinement editor
     // reports its own input.
@@ -365,6 +430,11 @@ pub(crate) fn heading_id(number: u32) -> String {
 
 /// The decision screen's region. Every member of a topic with a decision sees
 /// the heading and help; everything else is the viewer's own session data.
+/// The progress line of a request under way (see [`ProgressLine`]) stands on
+/// its own row right below the control that sends it, the row and the line
+/// one block of the region: below the confirmation while it is shown (the
+/// request waits for it then), otherwise below the request, unless the
+/// session stops requesting. Both controls keep one box for both labels.
 #[component]
 pub(crate) fn WordingClarifications(
     topic_version: u64,
@@ -424,6 +494,9 @@ pub(crate) fn WordingClarifications(
     let stopped = current.as_ref().is_some_and(|current| {
         crate::private_facilitator::private_question_input_disabled(Some(current), false)
     });
+    let recovering = state.unknown && state.retry.is_some();
+    let line_at_request = !recovering && !stopped;
+    let (progress, waited) = (state.progress, state.waited);
     rsx! {
         section {
             "data-component": "wording-clarification",
@@ -435,17 +508,23 @@ pub(crate) fn WordingClarifications(
                 p { "{t.get(Msg::WordingNotRelated)}" }
             } else if let Some(current) = &current {
                 p { {t.get(Msg::QuestionsLeft { n: current.remaining }).into_owned()} }
-                div { class: "action-row",
-                    ActionControl {
-                        id: "wording-clarification-request",
-                        label: t.get(Msg::WordingRequest { version: w }).into_owned(),
-                        kind: ActionKind::Secondary,
-                        busy: state.pending,
-                        busy_label: t.get(Msg::WordingRequesting).into_owned(),
-                        blocked: state.unknown,
-                        blocked_reason: stopped.then(|| t.get(Msg::WordingNoQuestions).into_owned()),
-                        described_by: Some(if state.unknown { RECOVER_REASON_ID.to_owned() } else { HELP_ID.to_owned() }),
-                        onclick: move |_| onrequest.call(()),
+                div {
+                    div { class: "action-row",
+                        ActionControl {
+                            id: "wording-clarification-request",
+                            label: t.get(Msg::WordingRequest { version: w }).into_owned(),
+                            kind: ActionKind::Secondary,
+                            busy: state.pending,
+                            busy_label: t.get(Msg::AskWorking).into_owned(),
+                            blocked: state.unknown,
+                            blocked_reason: stopped.then(|| t.get(Msg::WordingNoQuestions).into_owned()),
+                            described_by: Some(if state.unknown { RECOVER_REASON_ID.to_owned() } else { HELP_ID.to_owned() }),
+                            steady: true,
+                            onclick: move |_| onrequest.call(()),
+                        }
+                    }
+                    if line_at_request {
+                        ProgressLine { base: "wording-clarification", progress, waited }
                     }
                 }
             } else {
@@ -459,18 +538,22 @@ pub(crate) fn WordingClarifications(
                 }
             }
             // Outside every volatile form: resubmits the exact retained request.
-            if state.unknown && state.retry.is_some() {
+            if recovering {
                 p { id: RECOVER_REASON_ID, class: "type-meta", "{t.get(Msg::WordingRecoverReason)}" }
-                div { class: "action-row",
-                    ActionControl {
-                        id: "wording-clarification-recover",
-                        label: t.get(Msg::WordingRecover).into_owned(),
-                        kind: ActionKind::Secondary,
-                        busy: state.pending,
-                        busy_label: t.get(Msg::WordingRecovering).into_owned(),
-                        described_by: Some(RECOVER_REASON_ID.to_owned()),
-                        onclick: move |_| onrecover.call(()),
+                div {
+                    div { class: "action-row",
+                        ActionControl {
+                            id: "wording-clarification-recover",
+                            label: t.get(Msg::WordingRecover).into_owned(),
+                            kind: ActionKind::Secondary,
+                            busy: state.pending,
+                            busy_label: t.get(Msg::AskWorking).into_owned(),
+                            described_by: Some(RECOVER_REASON_ID.to_owned()),
+                            steady: true,
+                            onclick: move |_| onrecover.call(()),
+                        }
                     }
+                    ProgressLine { base: "wording-clarification", progress, waited }
                 }
             }
             if let Some(number) = state.ready {
@@ -621,7 +704,10 @@ mod tests {
     use super::*;
     use crate::form::tests::fixtures;
     use ideapot_wire::agreement::DecisionPremiseWire;
-    use ideapot_wire::{AiStaleReasonWire, MeaningChangePointWire};
+    use ideapot_wire::{
+        AiStaleReasonWire, JobKindWire, JobOutcomeWire, MeaningChangePointWire, ProgressFrameWire,
+        ProgressStageWire,
+    };
 
     fn decision() -> DecisionWordingWire {
         DecisionWordingWire {
@@ -712,10 +798,20 @@ mod tests {
         adopt_blocked: bool,
         #[props(default)]
         editor_changed: bool,
+        #[props(default)]
+        korean: bool,
     }
 
     #[component]
     fn RegionHarness(props: RegionProps) -> Element {
+        let korean = props.korean;
+        use_context_provider(move || {
+            if korean {
+                ideapot_wire::UiLocale::Ko
+            } else {
+                ideapot_wire::UiLocale::En
+            }
+        });
         let session = use_signal(|| props.session.clone());
         let request = use_signal(|| props.request.clone());
         let confirm = use_signal(|| props.confirm);
@@ -757,6 +853,7 @@ mod tests {
             confirm: None,
             adopt_blocked: false,
             editor_changed: false,
+            korean: false,
         }
     }
 
@@ -808,11 +905,184 @@ mod tests {
         assert!(!open.contains("disabled"));
         assert!(!open.contains(EXHAUSTED));
         assert!(!open.contains("<ol"));
-        for html in [&unrelated, &no_session, &open] {
+        for html in [&unrelated, &no_session] {
             assert!(!html.contains("role=\"status\""));
+            assert!(!html.contains("wording-clarification-progress"));
+        }
+        // The request's empty progress line is the open region's only live
+        // region: nothing is under way.
+        assert_eq!(open.matches("role=\"status\"").count(), 1, "{open}");
+        assert!(open.contains(IDLE_LINE), "{open}");
+        for html in [&unrelated, &no_session, &open] {
             assert!(!html.contains("role=\"alert\""));
             assert!(!html.contains("<article"));
             assert!(!html.contains("wording-clarification-recover"));
+        }
+    }
+
+    /// The empty progress line of a request that is not under way.
+    const IDLE_LINE: &str = "<p id=\"wording-clarification-progress-line\" class=\"form-progress\"><span id=\"wording-clarification-progress\" role=\"status\"></span></p>";
+
+    fn shown(stage: ProgressStageWire, elapsed_s: u32) -> Option<ProgressShown> {
+        Some(ProgressShown {
+            job: JobKindWire::WordingClarification,
+            stage,
+            elapsed_s,
+        })
+    }
+
+    /// The region while a request is under way, `recovering` it from an
+    /// unknown outcome or not.
+    fn under_way(recovering: bool) -> RegionProps {
+        let mut value = props(Some(session(vec![], 2)), true);
+        value.request.pending = true;
+        value.request.retry = Some(retained());
+        value.request.unknown = recovering;
+        value.request.progress = shown(ProgressStageWire::ModelWait, 2);
+        value.request.waited = 1;
+        value
+    }
+
+    /// The row (`div.action-row`) that holds the control `id`, from its
+    /// opening tag to its end.
+    fn row_of<'a>(html: &'a str, id: &str) -> &'a str {
+        let at = html
+            .find(&format!("id=\"{id}\""))
+            .unwrap_or_else(|| panic!("{id}\n{html}"));
+        let start = html[..at].rfind("<div class=\"action-row").unwrap();
+        let end = at + html[at..].find("</div>").unwrap();
+        &html[start..end]
+    }
+
+    /// S5 (below): the progress line stands on its own row right below the
+    /// row of the control that sends the request, the two one block of the
+    /// region: below the request, or below the confirmation while it is shown
+    /// (then the request's block has no line). Both rows are the plain ones
+    /// and hold their button only. The stage alone is announced, the seconds
+    /// outside it. There is one line at most, none while the session stops
+    /// requesting or there is no request to send.
+    #[test]
+    fn wording_progress_line_sits_below_its_request() {
+        const LINE: &str = "<p id=\"wording-clarification-progress-line\" class=\"form-progress\"><span id=\"wording-clarification-progress\" role=\"status\">Waiting for the AI model</span><span class=\"form-progress__elapsed\">3 s</span></p>";
+        // The block of the control `id`: its plain row, then what follows the
+        // row up to the block's end.
+        let block = |html: &str, id: &str| {
+            let row = row_of(html, id);
+            assert!(row.starts_with("<div class=\"action-row\">"), "{html}");
+            assert_eq!(row.matches("<button").count(), 1, "{row}");
+            assert!(!row.contains("form-progress"), "{row}");
+            let start = html.find(row).expect("the row");
+            assert!(html[..start].ends_with("<div>"), "{html}");
+            let after = &html[start + row.len()..];
+            let after = after.strip_prefix("</div>").expect("the row ends");
+            after[..after.find("</div>").expect("the block ends")].to_owned()
+        };
+        let html = render(under_way(false));
+        assert!(!html.contains("action-row--beside"), "{html}");
+        assert_eq!(block(&html, "wording-clarification-request"), LINE);
+        assert_eq!(
+            html.matches("wording-clarification-progress-line").count(),
+            1
+        );
+        assert_eq!(html.matches("role=\"status\"").count(), 1, "{html}");
+
+        // Confirming an unknown outcome: the line is below the confirmation.
+        let html = render(under_way(true));
+        assert!(!html.contains("action-row--beside"), "{html}");
+        assert_eq!(block(&html, "wording-clarification-recover"), LINE);
+        assert_eq!(block(&html, "wording-clarification-request"), "");
+        assert_eq!(
+            html.matches("wording-clarification-progress-line").count(),
+            1
+        );
+
+        // Idle: the request's empty status element in the same place.
+        let idle = render(props(Some(session(vec![], 2)), true));
+        assert_eq!(block(&idle, "wording-clarification-request"), IDLE_LINE);
+
+        // No line while the session stops requesting, nor without a request.
+        let spent = render(props(Some(session(vec![], 0)), true));
+        assert!(!spent.contains("wording-clarification-progress"), "{spent}");
+        assert!(!spent.contains("action-row--beside"), "{spent}");
+        for html in [
+            render(props(None, true)),
+            render(props(Some(session(vec![], 2)), false)),
+        ] {
+            assert!(!html.contains("wording-clarification-progress"), "{html}");
+        }
+    }
+
+    /// The labels of the steady control `id` in `html`: the idle and the busy
+    /// label it keeps its box for, and the one label it shows (its only text).
+    fn steady_labels(html: &str, id: &str) -> (String, String, String) {
+        let open = tag(html, id);
+        let attr = |name: &str| {
+            let key = format!("{name}=\"");
+            let at = open.find(&key).unwrap_or_else(|| panic!("{name}: {open}")) + key.len();
+            open[at..at + open[at..].find('"').expect("closing quote")].to_owned()
+        };
+        let rest = &html[html.find(open).expect("the control") + open.len()..];
+        let shown = rest
+            .strip_prefix("><span class=\"action-control__text\">")
+            .unwrap_or_else(|| panic!("one shown label: {rest}"));
+        let shown = &shown[..shown.find("</span></button>").expect("one label")];
+        (
+            attr("data-idle-label"),
+            attr("data-busy-label"),
+            shown.to_owned(),
+        )
+    }
+
+    /// S5: the request and the confirmation say `Working…` while a request
+    /// runs, and are busy; each keeps one box for both labels: idle and busy
+    /// it carries the same two labels and shows the one of its state.
+    #[test]
+    fn the_busy_label_is_working() {
+        for (korean, working, stage_text) in [
+            (false, "Working…", "Waiting for the AI model"),
+            (true, "처리 중…", "AI 모델의 답을 기다리는 중"),
+        ] {
+            let t = Text::new(if korean {
+                ideapot_wire::UiLocale::Ko
+            } else {
+                ideapot_wire::UiLocale::En
+            });
+            for (recovering, control, own) in [
+                (
+                    false,
+                    "wording-clarification-request",
+                    t.get(Msg::WordingRequest { version: 1 }).into_owned(),
+                ),
+                (
+                    true,
+                    "wording-clarification-recover",
+                    t.get(Msg::WordingRecover).into_owned(),
+                ),
+            ] {
+                let mut value = under_way(recovering);
+                value.korean = korean;
+                let html = render(value.clone());
+                let button = tag(&html, control);
+                assert!(button.contains("aria-busy=\"true\""), "{html}");
+                assert_eq!(
+                    steady_labels(&html, control),
+                    (own.clone(), working.to_owned(), working.to_owned())
+                );
+                assert!(
+                    html.contains(&format!("role=\"status\">{stage_text}</span>")),
+                    "{html}"
+                );
+                // Idle (the same request no longer under way): the same two
+                // labels, its own one shown.
+                value.request.pending = false;
+                value.request.progress = None;
+                let idle = render(value);
+                assert!(!tag(&idle, control).contains("aria-busy"), "{idle}");
+                assert_eq!(
+                    steady_labels(&idle, control),
+                    (own.clone(), working.to_owned(), own)
+                );
+            }
         }
     }
 
@@ -848,12 +1118,15 @@ mod tests {
         assert!(!resumed.contains("disabled"), "{resumed}");
         assert!(!resumed.contains(EXHAUSTED), "{resumed}");
 
-        // A request under way: busy, with its own sentence, and no reason.
+        // A request under way: busy, saying `Working…`, and no reason.
         let mut pending = props(Some(session(vec![], 2)), true);
         pending.request.pending = true;
         let html = render(pending);
         assert!(tag(&html, "wording-clarification-request").contains("disabled"));
-        assert!(html.contains("Requesting an AI suggestion…"));
+        assert!(
+            html.contains("<span class=\"action-control__text\">Working…</span></button>"),
+            "{html}"
+        );
         assert!(!html.contains(EXHAUSTED));
 
         // An unknown outcome: blocked, and described by the recovery's reason.
@@ -887,6 +1160,8 @@ mod tests {
             unknown: true,
             error: Some(Msg::WordingUnknown),
             ready: None,
+            progress: None,
+            waited: 0,
         };
         for (session, related) in [
             (None, true),
@@ -906,7 +1181,9 @@ mod tests {
         state.pending = true;
         let mut value = props(None, true);
         value.request = state.clone();
-        assert!(render(value).contains("Confirming your suggestion request…"));
+        assert!(
+            render(value).contains("<span class=\"action-control__text\">Working…</span></button>")
+        );
         state.unknown = false;
         let mut value = props(None, true);
         value.request = state;
@@ -1586,5 +1863,205 @@ mod tests {
             }),
             Held::default()
         );
+    }
+
+    #[derive(Clone, Copy)]
+    struct StateProbe {
+        /// The frame's suggestion state and the private session it reads
+        /// answers into.
+        held: Signal<Option<(SuggestionState, Signal<Option<AiSessionWire>>)>>,
+    }
+
+    /// The frame's suggestion state, created as the topic frame creates it.
+    #[component]
+    fn StateHarness() -> Element {
+        let probe = use_context::<StateProbe>();
+        let session = use_signal(|| Some(session(vec![], 2)));
+        let state = use_suggestion_state(session);
+        use_hook(|| {
+            let mut held = probe.held;
+            held.set(Some((state, session)));
+        });
+        rsx! {}
+    }
+
+    fn state_dom() -> (VirtualDom, StateProbe) {
+        let mut dom = VirtualDom::new(StateHarness);
+        let probe = dom.in_scope(ScopeId::ROOT, || StateProbe {
+            held: Signal::new(None),
+        });
+        dom.provide_root_context(probe);
+        dom.rebuild_in_place();
+        (dom, probe)
+    }
+
+    /// The frame sent `retained()`: under way, nothing shown yet.
+    fn sent(state: SuggestionState) {
+        let mut request = state.request;
+        request.with_mut(|current| {
+            current.pending = true;
+            current.retry = Some(retained());
+            current.error = None;
+        });
+    }
+
+    /// G8: a stage shows only while its request is under way: settling,
+    /// whatever the answer, and a refusal of the topic clear it, and a
+    /// report that arrives after them (or for the generation before a
+    /// refusal) shows nothing.
+    #[test]
+    fn wording_progress_is_cleared_on_settle_and_reset() {
+        let (dom, probe) = state_dom();
+        dom.in_runtime(|| {
+            let (state, slot) = (probe.held)().expect("the harness set the state");
+            let progress = || state.request.peek().progress;
+            let model_wait = shown(ProgressStageWire::ModelWait, 1).unwrap();
+            let recording = shown(ProgressStageWire::Recording, 4).unwrap();
+            for result in [
+                Err(ServerFnError::StreamError("lost".into())),
+                Err(ServerFnError::new(crate::machine_text::REQUEST_CONFLICT)),
+                Ok(session(vec![clarification(1)], 1)),
+            ] {
+                sent(state);
+                let started = *state.generation.peek();
+                reported(state.request, state.generation, started, model_wait);
+                assert_eq!(progress(), Some(model_wait));
+                let mut request = state.request;
+                request.write().waited = 3;
+                reported(state.request, state.generation, started, recording);
+                assert_eq!(progress(), Some(recording));
+                assert_eq!(state.request.peek().waited, 0, "a new stage counts again");
+                let answer = format!("{result:?}");
+                settle(
+                    state.request,
+                    slot,
+                    state.focus,
+                    state.away,
+                    state.generation,
+                    started,
+                    result,
+                );
+                assert_eq!(progress(), None, "{answer}");
+                assert_eq!(state.request.peek().waited, 0, "{answer}");
+                // A report after the answer shows nothing.
+                reported(state.request, state.generation, started, model_wait);
+                assert_eq!(progress(), None, "{answer}");
+            }
+            // A refusal of the topic clears the stage of the request under way,
+            // and what that request still reports shows nothing.
+            sent(state);
+            let before = *state.generation.peek();
+            reported(state.request, state.generation, before, model_wait);
+            assert_eq!(progress(), Some(model_wait));
+            state.reset();
+            assert_eq!(progress(), None);
+            sent(state);
+            reported(state.request, state.generation, before, recording);
+            assert_eq!(progress(), None);
+            // Positive control: the request of the current generation shows.
+            let now = *state.generation.peek();
+            assert_ne!(now, before);
+            reported(state.request, state.generation, now, recording);
+            assert_eq!(progress(), Some(recording));
+        });
+    }
+
+    /// `frames` as the response stream of a suggestion request, in chunks of
+    /// three bytes, ending after them.
+    fn stream_of(frames: &[ProgressFrameWire]) -> dioxus::fullstack::ByteStream {
+        let mut body = ideapot_wire::PROGRESS_MAGIC.to_vec();
+        for frame in frames {
+            body.extend(ideapot_wire::encode_frame(frame).expect("a frame"));
+        }
+        let (sender, receiver) = futures_channel::mpsc::unbounded();
+        for chunk in body.chunks(3) {
+            sender
+                .unbounded_send(dioxus::fullstack::body::Bytes::copy_from_slice(chunk))
+                .expect("an open channel");
+        }
+        dioxus::fullstack::ByteStream::new(receiver)
+    }
+
+    /// G10: a suggestion whose stream ends without its outcome (whatever
+    /// stages it reported) is an unknown outcome: the region says so, keeps
+    /// the same request to confirm it with, and its stage is gone; with its
+    /// outcome the suggestion is ready.
+    #[tokio::test]
+    async fn a_stream_without_completed_is_an_unknown_outcome() {
+        let progress = |stage, elapsed_s| ProgressFrameWire::Progress {
+            schema_version: ideapot_wire::WIRE_SCHEMA_VERSION,
+            job: JobKindWire::WordingClarification,
+            stage,
+            elapsed_s,
+        };
+        let mut seen = Vec::new();
+        let lost = crate::job_progress::read_job_reporting(
+            stream_of(&[
+                progress(ProgressStageWire::ContextAssembly, 0),
+                progress(ProgressStageWire::ModelWait, 1),
+            ]),
+            |shown| seen.push(shown),
+        )
+        .await;
+        assert_eq!(
+            seen,
+            [
+                shown(ProgressStageWire::ContextAssembly, 0).unwrap(),
+                shown(ProgressStageWire::ModelWait, 1).unwrap(),
+            ]
+        );
+        let answered = crate::job_progress::read_job_reporting(
+            stream_of(&[
+                progress(ProgressStageWire::Recording, 2),
+                ProgressFrameWire::Completed {
+                    schema_version: ideapot_wire::WIRE_SCHEMA_VERSION,
+                    outcome: JobOutcomeWire::Answered {
+                        session: session(vec![clarification(1)], 1),
+                    },
+                },
+            ]),
+            |_| {},
+        )
+        .await;
+        let (dom, probe) = state_dom();
+        dom.in_runtime(|| {
+            let (state, slot) = (probe.held)().expect("the harness set the state");
+            sent(state);
+            let started = *state.generation.peek();
+            for stage in &seen {
+                reported(state.request, state.generation, started, *stage);
+            }
+            assert_eq!(state.request.peek().progress, seen.last().copied());
+            settle(
+                state.request,
+                slot,
+                state.focus,
+                state.away,
+                state.generation,
+                started,
+                lost,
+            );
+            let left = state.request.peek().clone();
+            assert!(left.unknown, "{left:?}");
+            assert_eq!(left.error, Some(Msg::WordingUnknown));
+            assert_eq!(left.retry, Some(retained()));
+            assert_eq!(left.progress, None);
+            assert!(!left.pending);
+            // The same request confirms it: with its outcome, the suggestion.
+            sent(state);
+            settle(
+                state.request,
+                slot,
+                state.focus,
+                state.away,
+                state.generation,
+                started,
+                answered,
+            );
+            let left = state.request.peek().clone();
+            assert!(!left.unknown, "{left:?}");
+            assert_eq!(left.ready, Some(1));
+            assert_eq!(left.retry, None);
+        });
     }
 }

@@ -2,7 +2,7 @@
 //! Request-scoped delivery checks: selected-only DTOs, command replay and revocation races.
 #![cfg(feature = "server")]
 mod support {
-    pub mod ask;
+    pub mod job;
 }
 use async_trait::async_trait;
 use ideapot_application::{
@@ -495,7 +495,7 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
             .await
             .expect("session");
     let session_id = Uuid::parse_str(&session.session_id).expect("session id");
-    let turn = support::ask::answered(
+    let turn = support::job::answered(
         with_request_principal(
             Some(actor(owner)),
             ask_topic_ai(ideapot_wire::AskTopicAiRequestWire {
@@ -510,7 +510,7 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
         .expect("question"),
     )
     .await;
-    let mut session = support::ask::answered(
+    let mut session = support::job::answered(
         with_request_principal(
             Some(actor(owner)),
             ask_topic_ai(ideapot_wire::AskTopicAiRequestWire {
@@ -549,17 +549,20 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
         .await
         .expect("insight");
     }
-    session = with_request_principal(
-        Some(actor(owner)),
-        generate_sharing_summary(
-            session.session_id.clone(),
-            Uuid::now_v7().to_string(),
-            vec![session.turns[0].turn_id.clone()],
-            vec![material],
-        ),
+    session = support::job::answered(
+        with_request_principal(
+            Some(actor(owner)),
+            generate_sharing_summary(
+                session.session_id.clone(),
+                Uuid::now_v7().to_string(),
+                vec![session.turns[0].turn_id.clone()],
+                vec![material],
+            ),
+        )
+        .await
+        .expect("summary"),
     )
-    .await
-    .expect("summary");
+    .await;
     let selected = ShareSelectionWire::Insight {
         session_id,
         insight_id: session.insights[0].insight_id.parse().expect("insight id"),

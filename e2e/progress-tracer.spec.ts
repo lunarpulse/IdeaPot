@@ -5,10 +5,10 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContext, Locator, Page, Request, Response, TestInfo } from "@playwright/test";
 import {
-  answeredSession, askButton, askDirectly, askForm, askLayout, askSession, countPosts, openEvidence, openPrivatePanel, openSession, privatePanel,
-  privateSession, progressElapsed, progressLine, progressLog, progressStatus, qaArticle, questionInput, ready, remaining, seedTopic, signIn, workspaceNav,
+  answeredSession, askButton, askForm, askSession, countPosts, jobDirectly, openEvidence, openPrivatePanel, openSession, privatePanel, privateSession,
+  progressElapsed, progressLayout, progressLine, progressLog, progressStatus, qaArticle, questionInput, ready, remaining, seedTopic, signIn, workspaceNav,
 } from "./support";
-import type { AskFrame, AskLayout } from "./support";
+import type { JobFrame, ProgressLayout } from "./support";
 
 const OWNER = "tracer_owner";
 const OBSERVER = "tracer_observer";
@@ -33,7 +33,7 @@ const uuid = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
 /** The part of the private session these tests read. */
 type Session = { session_id: string; remaining: number; turns: { turn_id: string; question: string }[] };
-type Progress = Extract<AskFrame, { frame: "Progress" }>;
+type Progress = Extract<JobFrame, { frame: "Progress" }>;
 const isAskRequest = (request: Request) => request.method() === "POST" && request.url().includes("ask_topic_ai");
 const isAsk = (response: Response) => isAskRequest(response.request());
 
@@ -116,7 +116,7 @@ type Box = { x: number; y: number; width: number; height: number };
  * and the focus is not in the line; `Ask privately` (busy) keeps its top and bottom to 1px, and it and the progress line beside it (at most two
  * lines within the button's height, the row unwrapped) are inside the panel's box and the window.
  */
-function rowHolds(reading: AskLayout, before: AskLayout, speech: Speech, stage: string, viewportBox: Box, what: string) {
+function rowHolds(reading: ProgressLayout, before: ProgressLayout, speech: Speech, stage: string, viewportBox: Box, what: string) {
   expect(reading.status, what).toBe(stage);
   expect(reading.elapsed, what).toMatch(speech.seconds);
   expect(reading.elapsedInStatus, what).toBe(false);
@@ -134,20 +134,20 @@ function rowHolds(reading: AskLayout, before: AskLayout, speech: Speech, stage: 
   expect(reading.line.y + reading.line.height, `${what}: line bottom`).toBeLessThanOrEqual(reading.button.y + reading.button.height + 0.5);
   // Both inside the panel's box and the window.
   for (const [name, box] of [["Ask privately", reading.button], ["progress line", reading.line]] as const) {
-    inside(box, reading.panel, `${what}: ${name} in the panel`);
+    inside(box, reading.scope, `${what}: ${name} in the panel`);
     inside(box, viewportBox, `${what}: ${name} in the window`);
   }
 }
 
 /** Fills `question` in, brings the ask into view and reads the row before asking: nothing under way, the ask inside the panel. */
-async function fillAndMeasure(page: Page, speech: Speech, question: string, window: string): Promise<AskLayout> {
+async function fillAndMeasure(page: Page, speech: Speech, question: string, window: string): Promise<ProgressLayout> {
   await speech.question(page).fill(question);
   await speech.ask(page).scrollIntoViewIfNeeded();
   await expect(speech.ask(page)).toBeInViewport();
   await expect(progressStatus(page, speech.form(page))).toHaveText("");
   await expect(progressElapsed(page, speech.form(page))).toHaveCount(0);
-  const before = await askLayout(page, speech.panel(page));
-  inside(before.button, before.panel, `${window} before: Ask privately in the panel`);
+  const before = await progressLayout(speech.panel(page), "ask-ai");
+  inside(before.button, before.scope, `${window} before: Ask privately in the panel`);
   return before;
 }
 
@@ -162,9 +162,9 @@ async function askAndMeasure(page: Page, speech: Speech, question: string, left:
   const answered = page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("ask_topic_ai"));
   await speech.ask(page).click();
   // Every stage as it is shown, each read in one frame; polled often enough to see each 1.2 s stage.
-  const during = new Map<string, AskLayout>();
+  const during = new Map<string, ProgressLayout>();
   await expect.poll(async () => {
-    const reading = await askLayout(page, speech.panel(page));
+    const reading = await progressLayout(speech.panel(page), "ask-ai");
     if (reading.status && !during.has(reading.status)) during.set(reading.status, reading);
     return [...during.keys()];
   }, { intervals: [50] }).toEqual(speech.stages);
@@ -180,7 +180,7 @@ async function askAndMeasure(page: Page, speech: Speech, question: string, left:
   // The question settled: the status is empty and the seconds are gone.
   await expect(progressStatus(page, speech.form(page))).toHaveText("");
   await expect(progressElapsed(page, speech.form(page))).toHaveCount(0);
-  const after = await askLayout(page, speech.panel(page));
+  const after = await progressLayout(speech.panel(page), "ask-ai");
   console.log(`[layout] ${window} after ${JSON.stringify(after)}`);
   await testInfo.attach(`layout-${window}-after`, { body: JSON.stringify(after, null, 2), contentType: "application/json" });
 }
@@ -201,9 +201,9 @@ async function askWideAndMeasure(page: Page, speech: Speech, question: string, l
   await expect(progressStatus(page, speech.form(page))).toHaveText(waiting);
   // Two minutes of the page's timers in a moment: every pending one fires in order, the progress tick each second.
   await page.clock.runFor(120_000);
-  let wide: AskLayout | undefined;
+  let wide: ProgressLayout | undefined;
   await expect.poll(async () => {
-    wide = await askLayout(page, speech.panel(page));
+    wide = await progressLayout(speech.panel(page), "ask-ai");
     return [wide.status, wide.elapsed];
   }, { intervals: [50] }).toEqual([waiting, expect.stringMatching(speech.wideSeconds)]);
   const measured = { window, before, during: { [waiting]: wide } };
@@ -308,7 +308,7 @@ test("the requester sees the stages in order and another member gets nothing", a
     const body = sent.postDataJSON();
     const wired = `Which stages does the wire carry ${SLOW_STAGES} ${fixture.unique}?`;
     const command = randomUUID();
-    const frames = await askDirectly(owner, sent, { request: { ...body.request, command_id: command, question: wired } });
+    const frames = await jobDirectly(owner, sent, { request: { ...body.request, command_id: command, question: wired } });
     expect(frames, JSON.stringify(frames)).toHaveLength(4);
     const progress = frames.slice(0, 3).filter((frame): frame is Progress => frame.frame === "Progress");
     expect(progress.map(frame => frame.stage)).toEqual(["ContextAssembly", "ModelWait", "Recording"]);
@@ -400,7 +400,7 @@ test("leaving during progress does not cancel the question", async ({ browser })
     await questionInput(page).fill(question);
     const sent = page.waitForRequest(isAskRequest);
     await askButton(page).click();
-    const request = await sent;
+    await sent;
     // Leaving while the model is awaited: the outcome has not reached the page (the stage is still shown, no turn has landed).
     await expect(progressStatus(page)).toHaveText(stages[1]);
     await expect(qaArticle(page, question)).toHaveCount(0);
@@ -412,8 +412,8 @@ test("leaving during progress does not cancel the question", async ({ browser })
     await expect(questionInput(page)).toHaveValue("");
     await expect(privatePanel(page).getByRole("alert")).toHaveCount(0);
     // The server finishes the question anyway: its one turn appears in the member's session (read without using a question).
-    await expect.poll(async () => (await privateSession<Session>(page, request))?.turns.filter(turn => turn.question === question).length ?? 0).toBe(1);
-    expect((await privateSession<Session>(page, request))?.remaining).toBe(questionLimit - 1);
+    await expect.poll(async () => (await privateSession<Session>(page))?.turns.filter(turn => turn.question === question).length ?? 0).toBe(1);
+    expect((await privateSession<Session>(page))?.remaining).toBe(questionLimit - 1);
     // Reopened, the panel shows that turn once and one question used, and nothing sent the question again.
     await page.reload();
     await ready(page);

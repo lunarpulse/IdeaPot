@@ -10,13 +10,14 @@ use ideapot_application::testkit::{
     determinism_fakes::{FakeClock, FakeId},
 };
 use ideapot_application::{
-    ask_question, ask_question_with_progress, handle_membership, open_ai_session,
-    raise_question_limit, resume_ai_session, AccessReadPort, AiSessionCommandError, AiSessionEvent,
-    AiSessionReadPort, AiSessionState, AiSessionView, CommitBatch, CommitPort, ContentRef,
-    ContentStorePort, DataProcessingApproved, DomainEvent, ExpectedStreamVersion, IdPort,
-    IdempotencyKey, IdempotencyRecord, JobProgress, MembershipAction, MembershipError,
-    MembershipRequest, ModelAnswer, ModelError, ModelPort, ModelRequest, PortError, Principal,
-    RecordedDomainEvent, SessionTurn, TopicAiContext, TopicMemberRemoved,
+    ask_question, ask_question_with_progress, compose_summary_with_progress, handle_membership,
+    open_ai_session, raise_question_limit, resume_ai_session, AccessReadPort,
+    AiSessionCommandError, AiSessionEvent, AiSessionReadPort, AiSessionState, AiSessionView,
+    CommitBatch, CommitPort, ContentRef, ContentStorePort, DataProcessingApproved, DomainEvent,
+    ExpectedStreamVersion, IdPort, IdempotencyKey, IdempotencyRecord, JobProgress,
+    MembershipAction, MembershipError, MembershipRequest, ModelAnswer, ModelError, ModelPort,
+    ModelRequest, PortError, Principal, RecordedDomainEvent, SessionTurn, TopicAiContext,
+    TopicMemberRemoved,
 };
 use ideapot_kernel::{
     hashchain::{Actor, ActorKind, EventHeader},
@@ -3447,7 +3448,7 @@ async fn regenerated_marked_answer_composes_without_reattaching_changed_public_m
     }
 }
 
-/// Records each stage a question enters, in order.
+/// Records each stage a job enters, in order.
 #[derive(Default)]
 struct StageLog {
     entered: Mutex<Vec<(JobKindWire, ProgressStageWire)>>,
@@ -3459,12 +3460,18 @@ impl JobProgress for StageLog {
     }
 }
 impl StageLog {
+    /// The stages a question entered.
     fn stages(&self) -> Vec<ProgressStageWire> {
+        self.stages_by(JobKindWire::PrivateQuestion)
+    }
+
+    /// The stages entered, each of them by `job`.
+    fn stages_by(&self, job: JobKindWire) -> Vec<ProgressStageWire> {
         self.entered
             .lock()
             .iter()
-            .map(|(job, stage)| {
-                assert_eq!(*job, JobKindWire::PrivateQuestion);
+            .map(|(entered_by, stage)| {
+                assert_eq!(*entered_by, job);
                 *stage
             })
             .collect()
@@ -4235,4 +4242,845 @@ async fn a_topic_change_during_the_model_call_stops_after_recording() {
             .all(|record| !matches!(record.event, DomainEvent::AiSession(_))),
         "the question is neither recorded nor charged"
     );
+}
+
+// ── The share summary's stages (14.2) ───────────────────────────────────────
+
+/// The owner's session with one answered turn a summary can select (its
+/// answer is `content_ref(61)`).
+fn summarisable(owner: Uuid, topic: Uuid) -> ReadFixture {
+    let mut session = state(owner, topic, 0, 2, false);
+    session.turns.push(SessionTurn {
+        question: "Selected question".into(),
+        answer: "Selected answer".into(),
+        question_ref: content_ref(60),
+        answer_ref: content_ref(61),
+        event_id: Uuid::from_u128(60),
+        provenance: None,
+    });
+    ReadFixture {
+        session: Some(session),
+        ..answerable(owner, topic)
+    }
+}
+
+fn progress_summary(command_id: u128) -> ideapot_application::ComposeSummaryRequest<'static> {
+    ideapot_application::ComposeSummaryRequest {
+        session_id: Uuid::from_u128(10),
+        command_id: Uuid::from_u128(command_id),
+        turn_ids: vec![Uuid::from_u128(61)],
+        material_ids: vec![],
+        model_id: "gpt-6-luna",
+        input_budget: Some(12000),
+    }
+}
+
+/// Records `action` as the material registrant of the summary fixture.
+async fn as_registrant(
+    store: &Arc<MemoryCommitPort>,
+    ids: &FakeId,
+    topic: Uuid,
+    action: ideapot_wire::workbench::WorkbenchActionWire,
+) {
+    ideapot_application::handle_workbench(
+        ideapot_application::WorkbenchCommandPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            access: store.clone(),
+            blobs: &ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+            content_store: store.as_ref(),
+            extraction: &ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
+            ids,
+            clock: &FakeClock::new(1),
+        },
+        &principal(Uuid::from_u128(31)),
+        ideapot_wire::workbench::WorkbenchCommandWire {
+            command_id: ids.next_uuid(),
+            topic_id: topic,
+            action,
+        },
+    )
+    .await
+    .expect("registrant's record");
+}
+
+#[tokio::test]
+async fn summary_passes_three_stages_in_order() {
+    let owner = Uuid::from_u128(30);
+    let topic = Uuid::from_u128(20);
+    let reader = summarisable(owner, topic);
+    let commit = MemoryCommitPort::default();
+    let model = Model {
+        calls: AtomicUsize::new(0),
+        fail: false,
+    };
+    let log = StageLog::default();
+    let result = compose_summary_with_progress(
+        &progress_ports(
+            &commit,
+            &reader,
+            &model,
+            &FakeId::new(100, 200),
+            &FakeClock::new(1),
+        ),
+        &principal(owner),
+        progress_summary(90),
+        &log,
+    )
+    .await
+    .expect("summarised");
+    assert_eq!(result.remaining, 1);
+    assert_eq!(log.stages_by(JobKindWire::ShareSummary), ALL_STAGES);
+    assert_eq!(
+        log.stages_by(JobKindWire::ShareSummary),
+        stages_of(JobKindWire::ShareSummary)
+    );
+    assert_eq!(model.calls.load(Ordering::SeqCst), 1);
+    assert!(commit.event_count() > 0);
+}
+
+/// Runs a summary of `request` that must be refused with `refusal` before
+/// any stage, model call or record.
+async fn summary_refused_without_a_stage(
+    case: &str,
+    ports: &ideapot_application::AiSessionModelPorts<'_>,
+    asker: Uuid,
+    request: ideapot_application::ComposeSummaryRequest<'_>,
+    refusal: AiSessionCommandError,
+) {
+    let log = StageLog::default();
+    let result = compose_summary_with_progress(ports, &principal(asker), request, &log).await;
+    assert_eq!(result, Err(refusal), "{case}");
+    assert!(log.entered.lock().is_empty(), "{case}");
+}
+
+#[tokio::test]
+async fn summary_refusals_before_authorization_enter_no_stage() {
+    let owner = Uuid::from_u128(30);
+    let topic = Uuid::from_u128(20);
+    let fixture_cases = [
+        (
+            "missing session",
+            ReadFixture {
+                session: None,
+                ..summarisable(owner, topic)
+            },
+            owner,
+            progress_summary(91),
+            AiSessionCommandError::NotFound,
+        ),
+        (
+            "foreign session",
+            summarisable(owner, topic),
+            Uuid::from_u128(31),
+            progress_summary(91),
+            AiSessionCommandError::NotFound,
+        ),
+        (
+            "nothing selected",
+            summarisable(owner, topic),
+            owner,
+            ideapot_application::ComposeSummaryRequest {
+                turn_ids: Vec::new(),
+                ..progress_summary(91)
+            },
+            AiSessionCommandError::Denied,
+        ),
+        (
+            "no input budget",
+            summarisable(owner, topic),
+            owner,
+            ideapot_application::ComposeSummaryRequest {
+                input_budget: None,
+                ..progress_summary(91)
+            },
+            AiSessionCommandError::Denied,
+        ),
+        (
+            "limit spent",
+            ReadFixture {
+                session: Some(state(owner, topic, 2, 2, false)),
+                ..summarisable(owner, topic)
+            },
+            owner,
+            progress_summary(91),
+            AiSessionCommandError::BudgetExhausted,
+        ),
+        (
+            "session exhausted",
+            ReadFixture {
+                session: Some(state(owner, topic, 0, 2, true)),
+                ..summarisable(owner, topic)
+            },
+            owner,
+            progress_summary(91),
+            AiSessionCommandError::BudgetExhausted,
+        ),
+        (
+            "no approval",
+            ReadFixture {
+                approval: None,
+                ..summarisable(owner, topic)
+            },
+            owner,
+            progress_summary(91),
+            AiSessionCommandError::Denied,
+        ),
+        (
+            "approval for another topic",
+            ReadFixture {
+                approval: Some((
+                    approval(Uuid::from_u128(21)),
+                    ideapot_application::LedgerPosition(50),
+                )),
+                ..summarisable(owner, topic)
+            },
+            owner,
+            progress_summary(91),
+            AiSessionCommandError::Denied,
+        ),
+        (
+            "unknown material",
+            summarisable(owner, topic),
+            owner,
+            ideapot_application::ComposeSummaryRequest {
+                material_ids: vec![Uuid::from_u128(90)],
+                ..progress_summary(91)
+            },
+            AiSessionCommandError::NotFound,
+        ),
+    ];
+    for (case, reader, asker, request, refusal) in fixture_cases {
+        let commit = MemoryCommitPort::default();
+        let model = Model {
+            calls: AtomicUsize::new(0),
+            fail: false,
+        };
+        summary_refused_without_a_stage(
+            case,
+            &progress_ports(
+                &commit,
+                &reader,
+                &model,
+                &FakeId::new(100, 200),
+                &FakeClock::new(1),
+            ),
+            asker,
+            request,
+            refusal,
+        )
+        .await;
+        assert_eq!(model.calls.load(Ordering::SeqCst), 0, "{case}");
+        assert_eq!(commit.event_count(), 0, "{case}");
+    }
+
+    // A material the requester may not see, and one excluded from the model.
+    for (case, audience, withdrawn, refusal) in [
+        (
+            "another member's private material",
+            ideapot_application::MaterialAudience::Registrant,
+            false,
+            AiSessionCommandError::NotFound,
+        ),
+        (
+            "withdrawn material",
+            ideapot_application::MaterialAudience::TopicMembers,
+            true,
+            AiSessionCommandError::Denied,
+        ),
+    ] {
+        let (store, reader, ids) = summary_material_fixture(audience).await;
+        if withdrawn {
+            as_registrant(
+                &store,
+                &ids,
+                reader.topic,
+                ideapot_wire::workbench::WorkbenchActionWire::WithdrawMaterial {
+                    material_id: Uuid::from_u128(90),
+                    reason: "The original is withdrawn".into(),
+                },
+            )
+            .await;
+        }
+        let baseline = store.events();
+        let model = Model {
+            calls: AtomicUsize::new(0),
+            fail: false,
+        };
+        summary_refused_without_a_stage(
+            case,
+            &ideapot_application::AiSessionModelPorts {
+                commit: store.as_ref(),
+                reader: &reader,
+                workbench: store.as_ref(),
+                content: store.as_ref(),
+                model: &model,
+                ids: &ids,
+                clock: &FakeClock::new(1),
+            },
+            reader.owner,
+            ideapot_application::ComposeSummaryRequest {
+                material_ids: vec![Uuid::from_u128(90)],
+                ..progress_summary(92)
+            },
+            refusal,
+        )
+        .await;
+        assert_eq!(model.calls.load(Ordering::SeqCst), 0, "{case}");
+        assert_eq!(store.events(), baseline, "{case}");
+    }
+
+    // A Q&A whose cited evidence changed after it was answered.
+    let (store, reader, ids, session) = approved_store_session().await;
+    as_registrant(
+        &store,
+        &ids,
+        reader.topic,
+        ideapot_wire::workbench::WorkbenchActionWire::RecordClaim {
+            body: "The source supports this judgment".into(),
+            form: "Claim".into(),
+            state: "Uncertainty".into(),
+            evidence: vec![ideapot_wire::workbench::MaterialCitationWire {
+                material_id: Uuid::from_u128(90),
+                version: 1,
+            }],
+            condition: None,
+            scope: None,
+            review_result: None,
+            interprets: Vec::new(),
+        },
+    )
+    .await;
+    let model = Model {
+        calls: AtomicUsize::new(0),
+        fail: false,
+    };
+    ask_question(
+        &store_ports(store.as_ref(), &model, &ids, &FakeClock::new(1)),
+        &principal(reader.owner),
+        ideapot_application::AskQuestionRequest {
+            session_id: session,
+            ..progress_question(93, "Selected question on the source")
+        },
+    )
+    .await
+    .expect("answered");
+    let turn = store
+        .session_content(session)
+        .await
+        .expect("session read")
+        .expect("session")
+        .turns[0]
+        .answer_ref
+        .content_id;
+    as_registrant(
+        &store,
+        &ids,
+        reader.topic,
+        ideapot_wire::workbench::WorkbenchActionWire::ReviseMaterial {
+            material_id: Uuid::from_u128(90),
+            version: 1,
+            filename: "selected.md".into(),
+            body: "Revised source".into(),
+            reason: "Updated evidence".into(),
+            attachment: None,
+            interpretation: None,
+            position: None,
+        },
+    )
+    .await;
+    let baseline = store.events();
+    summary_refused_without_a_stage(
+        "stale Q&A",
+        &store_ports(store.as_ref(), &model, &ids, &FakeClock::new(1)),
+        reader.owner,
+        ideapot_application::ComposeSummaryRequest {
+            session_id: session,
+            turn_ids: vec![turn],
+            ..progress_summary(94)
+        },
+        AiSessionCommandError::Invalid("Evidence changed — regenerate before use".into()),
+    )
+    .await;
+    assert_eq!(model.calls.load(Ordering::SeqCst), 1, "only the question");
+    assert_eq!(store.events(), baseline);
+}
+
+#[tokio::test]
+async fn summary_replayed_command_enters_no_stage() {
+    let owner = Uuid::from_u128(30);
+    let topic = Uuid::from_u128(20);
+    let reader = summarisable(owner, topic);
+    let commit = MemoryCommitPort::default();
+    let model = Model {
+        calls: AtomicUsize::new(0),
+        fail: false,
+    };
+    let ids = FakeId::new(100, 200);
+    let clock = FakeClock::new(1);
+    let first_log = StageLog::default();
+    let first = compose_summary_with_progress(
+        &progress_ports(&commit, &reader, &model, &ids, &clock),
+        &principal(owner),
+        progress_summary(95),
+        &first_log,
+    )
+    .await
+    .expect("summarised");
+    assert_eq!(first_log.stages_by(JobKindWire::ShareSummary), ALL_STAGES);
+    let events = commit.event_count();
+    let replay_log = StageLog::default();
+    let replay = compose_summary_with_progress(
+        &progress_ports(&commit, &reader, &model, &ids, &clock),
+        &principal(owner),
+        progress_summary(95),
+        &replay_log,
+    )
+    .await
+    .expect("replayed");
+    assert_eq!(replay, first);
+    assert!(replay_log.entered.lock().is_empty());
+    assert_eq!(model.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(commit.event_count(), events);
+}
+
+#[tokio::test]
+async fn summary_model_failure_stops_after_model_wait() {
+    let owner = Uuid::from_u128(30);
+    let topic = Uuid::from_u128(20);
+    let reader = summarisable(owner, topic);
+    let commit = MemoryCommitPort::default();
+    let model = Model {
+        calls: AtomicUsize::new(0),
+        fail: true,
+    };
+    let log = StageLog::default();
+    let result = compose_summary_with_progress(
+        &progress_ports(
+            &commit,
+            &reader,
+            &model,
+            &FakeId::new(100, 200),
+            &FakeClock::new(1),
+        ),
+        &principal(owner),
+        progress_summary(96),
+        &log,
+    )
+    .await;
+    assert_eq!(result, Err(AiSessionCommandError::ModelUnavailable));
+    assert_eq!(
+        log.stages_by(JobKindWire::ShareSummary),
+        [
+            ProgressStageWire::ContextAssembly,
+            ProgressStageWire::ModelWait
+        ]
+    );
+    assert_eq!(model.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(commit.event_count(), 0, "nothing recorded, nothing charged");
+}
+
+/// An approval withdrawn while the summary's model wait is reported is
+/// still caught before anything reaches the model.
+#[tokio::test]
+async fn summary_last_checks_before_the_model_call_follow_the_model_wait_report() {
+    let (store, reader, ids, session) = approved_store_session().await;
+    let model = Model {
+        calls: AtomicUsize::new(0),
+        fail: false,
+    };
+    ask_question(
+        &store_ports(store.as_ref(), &model, &ids, &FakeClock::new(1)),
+        &principal(reader.owner),
+        ideapot_application::AskQuestionRequest {
+            session_id: session,
+            ..progress_question(97, "Selected question for the summary")
+        },
+    )
+    .await
+    .expect("answered");
+    let turn = store
+        .session_content(session)
+        .await
+        .expect("session read")
+        .expect("session")
+        .turns[0]
+        .answer_ref
+        .content_id;
+    let progress = RevokingProgress {
+        log: StageLog::default(),
+        store: Arc::clone(&store),
+        ids: FakeId::new(9_000, 90_000),
+        owner: reader.owner,
+    };
+    let before = store.event_count();
+    let result = compose_summary_with_progress(
+        &store_ports(store.as_ref(), &model, &ids, &FakeClock::new(1)),
+        &principal(reader.owner),
+        ideapot_application::ComposeSummaryRequest {
+            session_id: session,
+            turn_ids: vec![turn],
+            ..progress_summary(98)
+        },
+        &progress,
+    )
+    .await;
+    assert_eq!(result, Err(AiSessionCommandError::Denied));
+    assert_eq!(
+        progress.log.stages_by(JobKindWire::ShareSummary),
+        [
+            ProgressStageWire::ContextAssembly,
+            ProgressStageWire::ModelWait
+        ]
+    );
+    assert_eq!(
+        model.calls.load(Ordering::SeqCst),
+        1,
+        "only the question reached the model"
+    );
+    assert_eq!(
+        store.event_count(),
+        before + 1,
+        "only the withdrawal is recorded"
+    );
+}
+
+#[tokio::test]
+async fn summary_progress_adds_no_ledger_event() {
+    let owner = Uuid::from_u128(30);
+    let topic = Uuid::from_u128(20);
+    let reader = summarisable(owner, topic);
+    let model = Model {
+        calls: AtomicUsize::new(0),
+        fail: false,
+    };
+    let plain_store = MemoryCommitPort::default();
+    let plain = ideapot_application::compose_summary(
+        &progress_ports(
+            &plain_store,
+            &reader,
+            &model,
+            &FakeId::new(100, 200),
+            &FakeClock::new(1),
+        ),
+        &principal(owner),
+        progress_summary(99),
+    )
+    .await
+    .expect("summarised");
+    let traced_store = MemoryCommitPort::default();
+    let log = StageLog::default();
+    let traced = compose_summary_with_progress(
+        &progress_ports(
+            &traced_store,
+            &reader,
+            &model,
+            &FakeId::new(100, 200),
+            &FakeClock::new(1),
+        ),
+        &principal(owner),
+        progress_summary(99),
+        &log,
+    )
+    .await
+    .expect("summarised");
+    assert_eq!(log.stages_by(JobKindWire::ShareSummary), ALL_STAGES);
+    assert_eq!(traced, plain);
+    assert_eq!(traced_store.event_count(), plain_store.event_count());
+    assert_eq!(traced_store.events(), plain_store.events());
+}
+
+/// Answers only while the last stage its job reported is the model wait.
+struct WatchedModel {
+    log: Arc<StageLog>,
+    inner: Model,
+}
+#[async_trait]
+impl ModelPort for WatchedModel {
+    async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
+        let job = match request.purpose.as_str() {
+            "private-question" => JobKindWire::PrivateQuestion,
+            "share-summary" => JobKindWire::ShareSummary,
+            other => panic!("unexpected model call {other}"),
+        };
+        assert_eq!(
+            self.log.entered.lock().last().copied(),
+            Some((job, ProgressStageWire::ModelWait)),
+            "{job:?} calls the model only under its model wait"
+        );
+        self.inner.answer(request).await
+    }
+}
+
+/// The question and the summary call the model only while their model wait
+/// is the stage last reported (the breadth and depth check and the wording
+/// suggestion have the same test in their own suites).
+#[tokio::test]
+async fn every_model_call_runs_under_model_wait() {
+    let owner = Uuid::from_u128(30);
+    let topic = Uuid::from_u128(20);
+    // Each job on a fixture and a ledger of its own: the session never moves.
+    let question_reader = answerable(owner, topic);
+    let summary_reader = summarisable(owner, topic);
+    let question_store = MemoryCommitPort::default();
+    let summary_store = MemoryCommitPort::default();
+    let log = Arc::new(StageLog::default());
+    let model = WatchedModel {
+        log: Arc::clone(&log),
+        inner: Model {
+            calls: AtomicUsize::new(0),
+            fail: false,
+        },
+    };
+    let ids = FakeId::new(100, 200);
+    let clock = FakeClock::new(1);
+    ask_question_with_progress(
+        &progress_ports(&question_store, &question_reader, &model, &ids, &clock),
+        &principal(owner),
+        progress_question(100, "asked under the model wait"),
+        log.as_ref(),
+    )
+    .await
+    .expect("answered");
+    compose_summary_with_progress(
+        &progress_ports(&summary_store, &summary_reader, &model, &ids, &clock),
+        &principal(owner),
+        progress_summary(101),
+        log.as_ref(),
+    )
+    .await
+    .expect("summarised");
+    assert_eq!(model.inner.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        *log.entered.lock(),
+        [JobKindWire::PrivateQuestion, JobKindWire::ShareSummary]
+            .into_iter()
+            .flat_map(|job| ALL_STAGES.map(|stage| (job, stage)))
+            .collect::<Vec<_>>()
+    );
+}
+
+/// Records the stages, and the topic owner removes `member` from the topic
+/// while the model wait is being reported.
+struct RemovingProgress {
+    log: StageLog,
+    store: Arc<MemoryCommitPort>,
+    ids: FakeId,
+    topic: Uuid,
+    owner: Uuid,
+    member: Uuid,
+}
+#[async_trait]
+impl JobProgress for RemovingProgress {
+    async fn entered(&self, job: JobKindWire, stage: ProgressStageWire) {
+        self.log.entered(job, stage).await;
+        if stage == ProgressStageWire::ModelWait {
+            handle_membership(
+                self.store.as_ref(),
+                self.store.clone(),
+                &self.ids,
+                &FakeClock::new(1),
+                &principal(self.owner),
+                MembershipRequest {
+                    command_id: self.ids.next_uuid(),
+                    topic_id: self.topic,
+                    member_id: self.member,
+                    action: MembershipAction::Remove,
+                },
+            )
+            .await
+            .expect("removal");
+        }
+    }
+}
+
+/// A member's session on the material fixture, approved for its topic, with
+/// one answered question: the store, the fixture, its ids, the session and
+/// the answered turn.
+async fn member_summary_session(
+    member: Uuid,
+) -> (Arc<MemoryCommitPort>, ReadFixture, FakeId, Uuid, Uuid) {
+    let (store, reader, ids) =
+        summary_material_fixture(ideapot_application::MaterialAudience::TopicMembers).await;
+    approve_topics(store.as_ref(), &ids, reader.owner, vec![reader.topic]).await;
+    let session = open_ai_session(
+        store.as_ref(),
+        store.as_ref(),
+        &ids,
+        &FakeClock::new(1),
+        &principal(member),
+        reader.topic,
+        Some(10),
+    )
+    .await
+    .expect("session")
+    .session_id;
+    let model = Model {
+        calls: AtomicUsize::new(0),
+        fail: false,
+    };
+    ask_question(
+        &store_ports(store.as_ref(), &model, &ids, &FakeClock::new(1)),
+        &principal(member),
+        ideapot_application::AskQuestionRequest {
+            session_id: session,
+            ..progress_question(102, "Selected question by the member")
+        },
+    )
+    .await
+    .expect("answered");
+    let turn = store
+        .session_content(session)
+        .await
+        .expect("session read")
+        .expect("session")
+        .turns[0]
+        .answer_ref
+        .content_id;
+    (store, reader, ids, session, turn)
+}
+
+/// The matrix row "access lost mid-run": a requester removed from the topic
+/// while the summary's model wait is reported is refused before anything
+/// reaches the model, and nothing is recorded or charged; the same summary
+/// by a member who stays calls the model exactly once.
+#[tokio::test]
+async fn summary_access_lost_at_the_model_wait_stops_before_the_model_call() {
+    let member = Uuid::from_u128(31);
+    for removed in [true, false] {
+        let (store, reader, ids, session, turn) = member_summary_session(member).await;
+        let model = Model {
+            calls: AtomicUsize::new(0),
+            fail: false,
+        };
+        let progress = RemovingProgress {
+            log: StageLog::default(),
+            store: Arc::clone(&store),
+            ids: FakeId::new(9_000, 90_000),
+            topic: reader.topic,
+            owner: reader.owner,
+            member,
+        };
+        let log = StageLog::default();
+        let before = store.event_count();
+        let sink: &dyn JobProgress = if removed { &progress } else { &log };
+        let result = compose_summary_with_progress(
+            &store_ports(store.as_ref(), &model, &ids, &FakeClock::new(1)),
+            &principal(member),
+            ideapot_application::ComposeSummaryRequest {
+                session_id: session,
+                turn_ids: vec![turn],
+                ..progress_summary(103)
+            },
+            sink,
+        )
+        .await;
+        if removed {
+            assert_eq!(result, Err(AiSessionCommandError::Conflict));
+            assert_eq!(
+                progress.log.stages_by(JobKindWire::ShareSummary),
+                [
+                    ProgressStageWire::ContextAssembly,
+                    ProgressStageWire::ModelWait
+                ]
+            );
+            assert_eq!(
+                model.calls.load(Ordering::SeqCst),
+                0,
+                "nothing reached the model"
+            );
+            assert_eq!(
+                store.event_count(),
+                before + 1,
+                "only the removal is recorded"
+            );
+        } else {
+            result.expect("summarised");
+            assert_eq!(log.stages_by(JobKindWire::ShareSummary), ALL_STAGES);
+            assert_eq!(model.calls.load(Ordering::SeqCst), 1);
+        }
+    }
+}
+
+/// The store's workbench snapshots, with `member` left out of the topic's
+/// members from the `hide_from`-th read on while the access version stays:
+/// only the session access decision itself can see the change.
+struct HidingMember {
+    store: Arc<MemoryCommitPort>,
+    member: Uuid,
+    hide_from: usize,
+    reads: AtomicUsize,
+}
+#[async_trait]
+impl ideapot_application::WorkbenchReadPort for HidingMember {
+    async fn workbench_snapshot(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<ideapot_application::WorkbenchSnapshot>, PortError> {
+        let read = self.reads.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut snapshot = ideapot_application::WorkbenchReadPort::workbench_snapshot(
+            self.store.as_ref(),
+            topic_id,
+        )
+        .await?;
+        if read >= self.hide_from {
+            if let Some(snapshot) = snapshot.as_mut() {
+                snapshot.access.facts.members.remove(&self.member);
+            }
+        }
+        Ok(snapshot)
+    }
+}
+
+/// The summary decides the requester's access to the session on the
+/// snapshot it re-reads right before the model call, not only on the
+/// snapshot's version: a requester the re-read no longer admits is refused
+/// before anything reaches the model, as for a question.
+#[tokio::test]
+async fn summary_decides_session_access_again_right_before_the_model_call() {
+    let member = Uuid::from_u128(31);
+    let (store, _reader, ids, session, turn) = member_summary_session(member).await;
+    let model = Model {
+        calls: AtomicUsize::new(0),
+        fail: false,
+    };
+    // Read 1 is the summary's first snapshot, read 2 the re-read before the
+    // model call.
+    let workbench = HidingMember {
+        store: Arc::clone(&store),
+        member,
+        hide_from: 2,
+        reads: AtomicUsize::new(0),
+    };
+    let log = StageLog::default();
+    let before = store.event_count();
+    let result = compose_summary_with_progress(
+        &ideapot_application::AiSessionModelPorts {
+            workbench: &workbench,
+            ..store_ports(store.as_ref(), &model, &ids, &FakeClock::new(1))
+        },
+        &principal(member),
+        ideapot_application::ComposeSummaryRequest {
+            session_id: session,
+            turn_ids: vec![turn],
+            ..progress_summary(104)
+        },
+        &log,
+    )
+    .await;
+    assert_eq!(result, Err(AiSessionCommandError::Conflict));
+    assert_eq!(workbench.reads.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        log.stages_by(JobKindWire::ShareSummary),
+        [
+            ProgressStageWire::ContextAssembly,
+            ProgressStageWire::ModelWait
+        ]
+    );
+    assert_eq!(
+        model.calls.load(Ordering::SeqCst),
+        0,
+        "nothing reached the model"
+    );
+    assert_eq!(store.event_count(), before, "nothing recorded or charged");
 }

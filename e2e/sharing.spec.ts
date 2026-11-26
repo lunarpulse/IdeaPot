@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { alsoShare, askSession, commit, endpointCommit, form, formOutcome, noLeaks, openEvidence, openPrivatePanel, openSession, partialPerspectiveNotice, permissionPanel, permissionRow, privatePanel, ready, recordAnchor, recordTail, reloadWorkbench, shareItem, sharedMaterialMetadata, sharingOutcome, sharingPreview, signIn, submitForm } from "./support";
+import { alsoShare, askSession, commit, form, formOutcome, jobCommit, noLeaks, openEvidence, openPrivatePanel, openSession, partialPerspectiveNotice, permissionPanel, permissionRow, privatePanel, ready, recordAnchor, recordTail, reloadWorkbench, shareItem, sharedMaterialMetadata, sharingOutcome, sharingPreview, signIn, submitForm } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const passwords = {
@@ -144,7 +144,7 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     const summary = await form(owner, "Generate summary");
     await summary.getByRole("checkbox", { name: "Include Q&A 1", exact: true }).check();
     await summary.getByRole("checkbox", { name: `Attach material: ${memoTitle}`, exact: true }).check();
-    await submitForm(owner, summary, "Generate summary", endpointCommit("generate_sharing_summary"));
+    await submitForm(owner, summary, "Generate summary", jobCommit("generate_sharing_summary"));
     await expect(owner.getByRole("heading", { name: "AI summary 1", exact: true })).toBeVisible();
     await expect(partialPerspectiveNotice(privatePanel(owner).getByRole("listitem").filter({ has: owner.getByRole("heading", { name: "AI summary 1", exact: true }) }))).toContainText("Some perspectives are missing.");
     // Insight 1's own share opens its preview in the panel; the member's other items are only offered there (`Also share`), unchecked.

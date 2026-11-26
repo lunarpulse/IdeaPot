@@ -25,9 +25,11 @@ impl JobProgress for NoProgress {
     async fn entered(&self, _job: JobKindWire, _stage: ProgressStageWire) {}
 }
 
-/// Runs after a stage is reported, with the question being asked. The
-/// production assembly has none; test kits use it to pace stages.
+/// Runs after a stage of `job` is reported, with `probe`: the requester's own
+/// text of that job (the question, the requested areas, the selected Q&A's
+/// questions), or the topic title for a wording suggestion, which has none.
+/// The production assembly has none; test kits use it to pace stages.
 #[async_trait]
 pub trait StageHook: Send + Sync {
-    async fn after_stage(&self, stage: ProgressStageWire, question: &str);
+    async fn after_stage(&self, job: JobKindWire, stage: ProgressStageWire, probe: &str);
 }

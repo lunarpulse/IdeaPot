@@ -664,29 +664,30 @@ pub async fn open_topic_ai_session(topic_id: String) -> Result<AiSessionWire, Se
 }
 
 /// Asks the session's model a private question. The response is the
-/// question's progress stream (`crate::ask_progress`): its stages, then
+/// question's progress stream (`crate::job_progress`): its stages, then
 /// exactly one outcome, a refusal included; the client reads it with
-/// `ask_progress::read_ask_stream`.
+/// `job_progress::read_job_stream`.
 #[server]
 pub async fn ask_topic_ai(
     request: ideapot_wire::AskTopicAiRequestWire,
 ) -> Result<dioxus::fullstack::ByteStream, ServerFnError> {
-    Ok(crate::ask_progress::ask_stream(request).await)
+    Ok(crate::job_progress::job_stream(question_job(request)).await)
 }
 
-/// Runs the owner's breadth and depth check; a non-owner or unknown session
-/// gets the same "not found" as a missing one.
-#[server]
-pub async fn check_topic_breadth_depth(
-    request: ideapot_wire::BreadthDepthCheckRequestWire,
-) -> Result<AiSessionWire, ServerFnError> {
-    use ideapot_wire::AreaImportanceWire;
-    let ideapot_wire::BreadthDepthCheckRequestWire {
+/// The checks `ask_topic_ai` makes before the question runs, in order: the
+/// requester's session, the model, the limits, then the ids.
+#[cfg(feature = "server")]
+async fn question_job(
+    request: ideapot_wire::AskTopicAiRequestWire,
+) -> Result<crate::job_progress::Job, ServerFnError> {
+    let ideapot_wire::AskTopicAiRequestWire {
         session_id,
         command_id,
-        areas,
+        question,
+        objection_id,
+        facilitation_mode,
     } = request;
-    let (state, _) = owned_ai_session(&session_id).await?;
+    let (state, view) = owned_ai_session(&session_id).await?;
     let principal = request_principal(state.identity.as_ref())
         .await
         .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
@@ -694,7 +695,8 @@ pub async fn check_topic_breadth_depth(
         .ai_model_id
         .as_deref()
         .filter(|model| !model.trim().is_empty())
-        .ok_or_else(|| ServerFnError::new("AI response unavailable"))?;
+        .ok_or_else(|| ServerFnError::new("AI response unavailable"))?
+        .to_owned();
     if state.ai_question_limit.is_none()
         || state
             .ai_context_input_budget
@@ -705,6 +707,83 @@ pub async fn check_topic_breadth_depth(
     let session_id = Uuid::parse_str(&session_id).map_err(|_| ServerFnError::new("not found"))?;
     let command_id =
         Uuid::parse_str(&command_id).map_err(|_| ServerFnError::new("invalid request"))?;
+    let objection_id = objection_id
+        .map(|id| Uuid::parse_str(&id).map_err(|_| ServerFnError::new("not found")))
+        .transpose()?;
+    let probe = if state.ai_stage_hook.is_some() {
+        question.clone()
+    } else {
+        String::new()
+    };
+    crate::job_progress::Job::accepted(
+        state,
+        &view,
+        principal,
+        crate::job_progress::JobRequest {
+            session_id,
+            command_id,
+            model_id,
+            probe,
+            work: crate::job_progress::JobWork::Question {
+                question,
+                objection_id,
+                facilitation_mode,
+            },
+        },
+    )
+}
+
+/// Runs the owner's breadth and depth check as its progress stream
+/// (`crate::job_progress`); a non-owner or unknown session gets the same
+/// "not found" refusal as a missing one.
+#[server]
+pub async fn check_topic_breadth_depth(
+    request: ideapot_wire::BreadthDepthCheckRequestWire,
+) -> Result<dioxus::fullstack::ByteStream, ServerFnError> {
+    Ok(crate::job_progress::job_stream(check_job(request)).await)
+}
+
+/// The checks `check_topic_breadth_depth` makes before the check runs, in
+/// order: the requester's session, the model, the limits, then the ids.
+#[cfg(feature = "server")]
+async fn check_job(
+    request: ideapot_wire::BreadthDepthCheckRequestWire,
+) -> Result<crate::job_progress::Job, ServerFnError> {
+    use ideapot_wire::AreaImportanceWire;
+    let ideapot_wire::BreadthDepthCheckRequestWire {
+        session_id,
+        command_id,
+        areas,
+    } = request;
+    let (state, view) = owned_ai_session(&session_id).await?;
+    let principal = request_principal(state.identity.as_ref())
+        .await
+        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+    let model_id = state
+        .ai_model_id
+        .as_deref()
+        .filter(|model| !model.trim().is_empty())
+        .ok_or_else(|| ServerFnError::new("AI response unavailable"))?
+        .to_owned();
+    if state.ai_question_limit.is_none()
+        || state
+            .ai_context_input_budget
+            .is_none_or(|budget| budget == 0)
+    {
+        return Err(ServerFnError::new("request denied"));
+    }
+    let session_id = Uuid::parse_str(&session_id).map_err(|_| ServerFnError::new("not found"))?;
+    let command_id =
+        Uuid::parse_str(&command_id).map_err(|_| ServerFnError::new("invalid request"))?;
+    let probe = if state.ai_stage_hook.is_some() {
+        areas
+            .iter()
+            .map(|area| area.label.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        String::new()
+    };
     let areas = areas
         .into_iter()
         .map(|area| ideapot_application::CheckArea {
@@ -715,44 +794,18 @@ pub async fn check_topic_breadth_depth(
             },
         })
         .collect();
-    ideapot_application::check_breadth_depth(
-        &ideapot_application::AiSessionModelPorts {
-            commit: state
-                .topic_commit
-                .as_deref()
-                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
-            reader: state
-                .ai_session_read
-                .as_deref()
-                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
-            workbench: state
-                .workbench_read
-                .as_deref()
-                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
-            content: state
-                .topic_content
-                .as_deref()
-                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
-            model: state
-                .ai_model
-                .as_deref()
-                .ok_or_else(|| ServerFnError::new("AI response unavailable"))?,
-            ids: state.id_port.as_ref(),
-            clock: state.clock_port.as_ref(),
-        },
-        &principal,
-        ideapot_application::CheckBreadthDepthRequest {
+    crate::job_progress::Job::accepted(
+        state,
+        &view,
+        principal,
+        crate::job_progress::JobRequest {
             session_id,
             command_id,
-            areas,
             model_id,
-            input_budget: state.ai_context_input_budget,
+            probe,
+            work: crate::job_progress::JobWork::Check { areas },
         },
     )
-    .await
-    .map_err(ai_session_failure)?;
-    let (_, view) = owned_ai_session(&session_id.to_string()).await?;
-    session_payload(view).await
 }
 
 /// Adopts the owner's reviewed selection of one check's proposals as their

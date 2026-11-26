@@ -310,7 +310,7 @@ function selfTest() {
   // No report prefix starts another one, so an attachment belongs to one kind at most.
   for (const kind of KINDS) for (const other of KINDS) if (other !== kind) assert.ok(!other.prefix.startsWith(kind.prefix), `${other.prefix} starts with ${kind.prefix}`);
   // progress-tracer.spec.ts's own attachments under their real names, `layout-{window}` ({ window, before, during }) and `layout-{window}-after`
-  // (one askLayout reading), and the prefix 12.25 first used are no report attachment: no section picks them up.
+  // (one progressLayout reading), and the prefix 12.25 first used are no report attachment: no section picks them up.
   const reading = {
     viewport: { width: 1280, height: 900 }, panel: { x: 896, y: 186.42, width: 360, height: 689.58 }, button: { x: 921, y: 576.64, width: 110.63, height: 45.59 },
     status: "", elapsed: null, buttonLabel: "Ask privately", lines: 0, rowWrap: "nowrap",

@@ -122,57 +122,15 @@ impl FormRequest for AskTopicAiRequestWire {
 
 /// The turn the question of `stream` recorded, each stage it entered told to
 /// `report` on the way. A stream that ends without its outcome is an unknown
-/// one (see [`crate::ask_progress::read_ask_stream`]): the form keeps the
+/// one (see [`crate::job_progress::read_job_stream`]): the form keeps the
 /// same request to confirm it.
 pub(crate) async fn asked_turn(
     stream: ByteStream,
     question: &str,
-    mut report: impl FnMut(ProgressShown),
+    report: impl FnMut(ProgressShown),
 ) -> Result<Uuid, ServerFnError> {
-    let session = crate::ask_progress::read_ask_stream(stream, |job, stage, elapsed_s| {
-        report(ProgressShown {
-            job,
-            stage,
-            elapsed_s,
-        })
-    })
-    .await?;
+    let session = crate::job_progress::read_job_reporting(stream, report).await?;
     Ok(recorded_turn(&session, question))
-}
-
-/// Whole seconds since the stage on screen arrived: a one-second tick in the
-/// browser that every new stage starts again (the elapsed time shown is the
-/// stage's own seconds plus these; no clock is read and the server sends no
-/// heartbeat). Nothing ticks in the server render.
-fn use_waited(progress: Option<ProgressShown>) -> u32 {
-    let ticks = use_signal(|| (progress, 0u32));
-    #[cfg(feature = "web")]
-    {
-        let mut ticks = ticks;
-        let _ticking = use_resource(use_reactive!(|progress| async move {
-            ticks.set((progress, 0));
-            if progress.is_some() {
-                loop {
-                    gloo_timers::future::TimeoutFuture::new(1000).await;
-                    ticks.with_mut(|(_, seconds)| *seconds += 1);
-                }
-            }
-        }));
-    }
-    let counted = *ticks.read();
-    waited_since(progress, counted)
-}
-
-/// The seconds `ticks` counted, when they count from the stage on screen; a
-/// stage that just arrived has waited none yet.
-pub(crate) fn waited_since(
-    progress: Option<ProgressShown>,
-    ticks: (Option<ProgressShown>, u32),
-) -> u32 {
-    match ticks {
-        (counted, seconds) if counted == progress => seconds,
-        _ => 0,
-    }
 }
 
 /// The fields of the question form; the declaration order is the screen order.
@@ -377,30 +335,11 @@ pub(crate) fn AskFormView(
         })
         .into_owned()
     });
-    // The status element is there before any stage (a live region is read
-    // only when it changes), empty while nothing is under way; it holds the
-    // stage only. While the budget stops asking nothing can be under way,
-    // and the row is as before.
+    // While the budget stops asking nothing can be under way, and the row is
+    // as before.
     let beside_submit = blocked_reason.is_none().then(|| {
-        let stage = progress
-            .map(|shown| {
-                t.get(crate::ask_progress::stage_text(shown.job, shown.stage))
-                    .into_owned()
-            })
-            .unwrap_or_default();
-        let elapsed = progress.map(|shown| {
-            t.get(Msg::ProgressElapsed {
-                seconds: shown.elapsed_s.saturating_add(waited),
-            })
-            .into_owned()
-        });
         rsx! {
-            p { id: "{base}-progress-line", class: "form-progress",
-                span { id: "{base}-progress", role: "status", "{stage}" }
-                if let Some(elapsed) = elapsed {
-                    span { class: "form-progress__elapsed", "{elapsed}" }
-                }
-            }
+            crate::job_progress::ProgressLine { base: base.clone(), progress, waited }
         }
     });
     // What the panel puts right after the ask, then the facilitation mode:
@@ -501,7 +440,7 @@ pub(crate) fn AskForm(topic_id: String, #[props(default)] after_ask: Option<Elem
     let form = use_form(assistant.forms.ask, Uuid::nil(), topic, base.clone(), 0);
     let (draft, issues, status, busy) = form.shown(&ctx);
     let progress = form.progress();
-    let waited = use_waited(progress);
+    let waited = crate::job_progress::use_waited(progress);
     let _deferred = use_landing(
         form.slot.on_demand,
         LandingReads {
@@ -825,19 +764,39 @@ impl FormRequest for SummaryRequest {
     type Receipt = Uuid;
 
     async fn send(self) -> Result<Uuid, ServerFnError> {
-        let session = crate::sharing::generate_sharing_summary(
+        self.send_reporting(|_| {}).await
+    }
+
+    /// The answer is the summary's progress stream: each stage the summary
+    /// enters is reported as it arrives.
+    async fn send_reporting(
+        self,
+        report: impl FnMut(ProgressShown) + 'static,
+    ) -> Result<Uuid, ServerFnError> {
+        let stream = crate::sharing::generate_sharing_summary(
             self.session_id,
             self.command_id.to_string(),
             self.turn_ids,
             self.material_ids,
         )
         .await?;
-        Ok(recorded_summary(&session))
+        summary_made(stream, report).await
     }
 
     fn landing(&self, recorded: &Uuid) -> Option<Landing> {
         (!recorded.is_nil()).then_some(Landing::Summary { id: *recorded })
     }
+}
+
+/// The summary the stream of a summary request recorded, each stage it
+/// entered told to `report` on the way. A stream that ends without its
+/// outcome is an unknown one: the form keeps the same request to confirm it.
+pub(crate) async fn summary_made(
+    stream: ByteStream,
+    report: impl FnMut(ProgressShown),
+) -> Result<Uuid, ServerFnError> {
+    let session = crate::job_progress::read_job_reporting(stream, report).await?;
+    Ok(recorded_summary(&session))
 }
 
 /// The materials a summary may attach among those the workbench read holds:
@@ -999,7 +958,11 @@ impl FormSpec for SummarySpec {
 
 /// The summary form as drawn: the questions to summarize (history cannot be
 /// chosen), the materials that can be attached and, above the submit button
-/// it describes, what generating sends to the external model provider.
+/// it describes, what generating sends to the external model provider;
+/// right below the submit button's row, the progress line of a summary under
+/// way (see [`crate::job_progress::ProgressLine`]; `waited` is the seconds
+/// since the stage arrived), the button keeping one box for both its labels.
+/// While the session stops generating there is no line.
 #[component]
 pub(crate) fn SummaryFormView(
     base: String,
@@ -1010,6 +973,8 @@ pub(crate) fn SummaryFormView(
     status: Option<FormStatus>,
     busy: bool,
     blocked_reason: Option<Msg>,
+    #[props(default)] progress: Option<ProgressShown>,
+    #[props(default)] waited: u32,
     #[props(default)] onedit: EventHandler<SummaryEdit>,
     #[props(default)] onsubmit: EventHandler<()>,
 ) -> Element {
@@ -1018,18 +983,25 @@ pub(crate) fn SummaryFormView(
         .iter()
         .filter(|material| crate::workbench::ai_selectable(material))
         .collect();
+    let below_submit = blocked_reason.is_none().then(|| {
+        rsx! {
+            crate::job_progress::ProgressLine { base: base.clone(), progress, waited }
+        }
+    });
     rsx! {
         FormShell {
             base: base.clone(),
             name: t.get(Msg::GenerateSummary).into_owned(),
             submit: t.get(Msg::GenerateSummary).into_owned(),
-            working: t.get(Msg::FormSubmitting).into_owned(),
+            working: t.get(Msg::AskWorking).into_owned(),
             busy,
             status,
             blocked_reason: blocked_reason.map(|reason| t.get(reason).into_owned()),
             // What generating sends to the external model provider.
             submit_note: t.get(Msg::SummaryProviderNotice).into_owned(),
             onsubmit,
+            below_submit,
+            steady_submit: true,
             ChoiceGroup {
                 id: SummarySpec::field_id(SummaryField::Turns, &base),
                 legend: t.get(Msg::SummaryTurnsLegend).into_owned(),
@@ -1107,6 +1079,8 @@ pub(crate) fn SummaryForm(topic_id: String) -> Element {
     };
     let form = use_form(assistant.forms.summary, Uuid::nil(), topic, base.clone(), 0);
     let (draft, issues, status, busy) = form.shown(&ctx);
+    let progress = form.progress();
+    let waited = crate::job_progress::use_waited(progress);
     let on_demand = form.slot.on_demand;
     let (editing, submitting) = (form.clone(), form.clone());
     let (edit_ctx, submit_ctx) = (ctx.clone(), ctx);
@@ -1148,6 +1122,8 @@ pub(crate) fn SummaryForm(topic_id: String) -> Element {
                 status,
                 busy,
                 blocked_reason: stopped,
+                progress,
+                waited,
                 onedit: move |edit| editing.edit(&edit_ctx, edit),
                 onsubmit: move |_| {
                     if sendable {
@@ -1789,13 +1765,13 @@ mod tests {
         let table = [
             (
                 ProgressStageWire::ContextAssembly,
-                Msg::ProgressAskContext,
+                Msg::ProgressContext,
                 "Gathering the topic context",
                 "사안 맥락을 모으는 중",
             ),
             (
                 ProgressStageWire::ModelWait,
-                Msg::ProgressAskModel,
+                Msg::ProgressModel,
                 "Waiting for the AI model",
                 "AI 모델의 답을 기다리는 중",
             ),
@@ -1814,7 +1790,7 @@ mod tests {
         ];
         for (code, msg, english, korean) in table {
             assert_eq!(
-                crate::ask_progress::stage_text(JobKindWire::PrivateQuestion, code),
+                crate::job_progress::stage_text(JobKindWire::PrivateQuestion, code),
                 msg,
                 "{code:?}"
             );
@@ -1836,16 +1812,257 @@ mod tests {
         }
     }
 
-    /// The seconds a tick counted belong to the stage on screen only: a new
-    /// stage has waited none until the tick starts again for it.
+    /// The question's line before it was the shared `ProgressLine` (14.1),
+    /// drawn by hand.
+    #[component]
+    fn Legacy(progress: Option<ProgressShown>, waited: u32, korean: bool) -> Element {
+        use_context_provider(move || {
+            if korean {
+                ideapot_wire::UiLocale::Ko
+            } else {
+                ideapot_wire::UiLocale::En
+            }
+        });
+        let t = use_text();
+        let base = "ask-ai";
+        let stage = progress
+            .map(|shown| match shown.stage {
+                ProgressStageWire::ContextAssembly => Msg::ProgressContext,
+                ProgressStageWire::ModelWait => Msg::ProgressModel,
+                ProgressStageWire::Recording => Msg::ProgressAskSaving,
+                ProgressStageWire::Unknown => Msg::AskWorking,
+            })
+            .map(|msg| t.get(msg).into_owned())
+            .unwrap_or_default();
+        let elapsed = progress.map(|shown| {
+            t.get(Msg::ProgressElapsed {
+                seconds: shown.elapsed_s.saturating_add(waited),
+            })
+            .into_owned()
+        });
+        rsx! {
+            p { id: "{base}-progress-line", class: "form-progress",
+                span { id: "{base}-progress", role: "status", "{stage}" }
+                if let Some(elapsed) = elapsed {
+                    span { class: "form-progress__elapsed", "{elapsed}" }
+                }
+            }
+        }
+    }
+
+    /// The question's progress line is byte for byte what 14.1 drew, now
+    /// that the shared line draws it, in every stage, idle and in Korean.
     #[test]
-    fn the_seconds_waited_count_from_the_stage_on_screen() {
-        let model_wait = stage(ProgressStageWire::ModelWait, 3);
-        let recording = stage(ProgressStageWire::Recording, 5);
-        assert_eq!(waited_since(model_wait, (model_wait, 4)), 4);
-        assert_eq!(waited_since(recording, (model_wait, 4)), 0);
-        assert_eq!(waited_since(None, (model_wait, 4)), 0);
-        assert_eq!(waited_since(recording, (recording, 0)), 0);
+    fn the_question_line_renders_as_before() {
+        let shown = [
+            None,
+            stage(ProgressStageWire::ContextAssembly, 0),
+            stage(ProgressStageWire::ModelWait, 3),
+            stage(ProgressStageWire::Recording, 61),
+            stage(ProgressStageWire::Unknown, 2),
+        ];
+        for progress in shown {
+            for korean in [false, true] {
+                let mut legacy = VirtualDom::new_with_props(
+                    Legacy,
+                    LegacyProps {
+                        progress,
+                        waited: 4,
+                        korean,
+                    },
+                );
+                legacy.rebuild_in_place();
+                let before = unescaped(&dioxus_ssr::render(&legacy));
+                let html = render_progress(progress, 4, korean, false);
+                assert!(html.contains(&before), "{progress:?}\n{before}\n{html}");
+                assert_eq!(html.matches("ask-ai-progress-line").count(), 1, "{html}");
+            }
+        }
+    }
+
+    /// The labels of the steady control `id` in `html`: the idle and the busy
+    /// label it keeps its box for, and the one label it shows (its only text).
+    fn steady_labels(html: &str, id: &str) -> (String, String, String) {
+        let open = tag(html, id);
+        let attr = |name: &str| {
+            let key = format!("{name}=\"");
+            let at = open.find(&key).unwrap_or_else(|| panic!("{name}: {open}")) + key.len();
+            open[at..at + open[at..].find('"').expect("closing quote")].to_owned()
+        };
+        let rest = &html[html.find(open).expect("the control") + open.len()..];
+        let shown = rest
+            .strip_prefix("><span class=\"action-control__text\">")
+            .unwrap_or_else(|| panic!("one shown label: {rest}"));
+        let shown = &shown[..shown.find("</span></button>").expect("one label")];
+        (
+            attr("data-idle-label"),
+            attr("data-busy-label"),
+            shown.to_owned(),
+        )
+    }
+
+    /// S5: every control that reports a job's progress says `Working…` while
+    /// it runs, and is busy; here the question and the summary. The summary's
+    /// button keeps one box for both labels (S5 below): idle and busy, it
+    /// carries the same two labels and shows the one of its state.
+    #[test]
+    fn the_busy_label_is_working() {
+        let progress = stage(ProgressStageWire::ModelWait, 1);
+        for (korean, working) in [(false, "Working…"), (true, "처리 중…")] {
+            let ask = render_progress(progress, 0, korean, false);
+            let submit = tag(&ask, "ask-ai-submit");
+            assert!(submit.contains("aria-busy=\"true\""), "{ask}");
+            assert!(
+                ask.contains(&format!("{submit}>{working}</button>")),
+                "{ask}"
+            );
+            let generate = crate::i18n::Text::new(if korean {
+                ideapot_wire::UiLocale::Ko
+            } else {
+                ideapot_wire::UiLocale::En
+            })
+            .get(Msg::GenerateSummary)
+            .into_owned();
+            let summary = render_summary_progress(
+                summary_stage(ProgressStageWire::ModelWait, 1),
+                0,
+                korean,
+                false,
+            );
+            let submit = tag(&summary, "sharing-summary-submit");
+            assert!(submit.contains("aria-busy=\"true\""), "{summary}");
+            assert_eq!(
+                steady_labels(&summary, "sharing-summary-submit"),
+                (generate.clone(), working.to_owned(), working.to_owned())
+            );
+            // Idle: the same two labels, its own one shown.
+            let idle = render_summary_progress(None, 0, korean, false);
+            assert_eq!(
+                steady_labels(&idle, "sharing-summary-submit"),
+                (generate.clone(), working.to_owned(), generate)
+            );
+            assert!(!tag(&idle, "sharing-summary-submit").contains("aria-busy"));
+        }
+        // The question's button is as 14.1 drew it: its label is its text.
+        let ask = render_progress(None, 0, false, false);
+        assert!(!tag(&ask, "ask-ai-submit").contains("data-idle-label"));
+        assert!(ask.contains(">Ask privately</button>"), "{ask}");
+    }
+
+    #[component]
+    fn SummaryProgressView(
+        #[props(default)] korean: bool,
+        #[props(default)] progress: Option<ProgressShown>,
+        #[props(default)] waited: u32,
+        #[props(default)] blocked: bool,
+    ) -> Element {
+        use_context_provider(move || {
+            if korean {
+                ideapot_wire::UiLocale::Ko
+            } else {
+                ideapot_wire::UiLocale::En
+            }
+        });
+        rsx! {
+            SummaryFormView {
+                base: "sharing-summary".to_owned(),
+                session: session_read(),
+                materials: vec![],
+                draft: SummaryDraft::default(),
+                issues: Issues::none(),
+                status: None,
+                busy: progress.is_some(),
+                blocked_reason: blocked.then_some(Msg::BudgetExhausted),
+                progress,
+                waited,
+            }
+        }
+    }
+
+    /// The summary form while its summary is under way.
+    fn render_summary_progress(
+        progress: Option<ProgressShown>,
+        waited: u32,
+        korean: bool,
+        blocked: bool,
+    ) -> String {
+        let mut vdom = VirtualDom::new_with_props(
+            SummaryProgressView,
+            SummaryProgressViewProps {
+                korean,
+                progress,
+                waited,
+                blocked,
+            },
+        );
+        vdom.rebuild_in_place();
+        unescaped(&dioxus_ssr::render(&vdom))
+    }
+
+    fn summary_stage(stage: ProgressStageWire, elapsed_s: u32) -> Option<ProgressShown> {
+        Some(ProgressShown {
+            job: JobKindWire::ShareSummary,
+            stage,
+            elapsed_s,
+        })
+    }
+
+    /// S5 (below): the summary's progress line stands on its own row right
+    /// below the row of `Generate summary`, in the form, as wide as the form:
+    /// the button's row holds the button only and is the plain one, the
+    /// provider sentence still right above it; the stage alone is announced,
+    /// the seconds outside it. Idle the line is the empty status element in
+    /// the same place (no height); while the session stops generating there
+    /// is no line.
+    #[test]
+    fn summary_progress_line_sits_below_generate_summary() {
+        let html = render_summary_progress(
+            summary_stage(ProgressStageWire::Recording, 3),
+            2,
+            false,
+            false,
+        );
+        assert!(!html.contains("action-row--beside"), "{html}");
+        let submit = html
+            .find("id=\"sharing-summary-submit\"")
+            .expect("the submit");
+        let row = html[..submit]
+            .rfind("<div class=\"action-row\">")
+            .expect("the submit's row");
+        let row_end = submit + html[submit..].find("</div>").expect("the row ends") + 6;
+        let inside = &html[row..row_end];
+        assert_eq!(inside.matches("<div").count(), 1, "{inside}");
+        assert_eq!(inside.matches("<button").count(), 1, "{inside}");
+        assert!(!inside.contains("form-progress"), "{inside}");
+        assert!(
+            html[row_end..].starts_with(
+                "<p id=\"sharing-summary-progress-line\" class=\"form-progress\"><span id=\"sharing-summary-progress\" role=\"status\">Checking and saving the summary</span><span class=\"form-progress__elapsed\">5 s</span></p>"
+            ),
+            "{html}"
+        );
+        let form = html
+            .find("id=\"sharing-summary-form-element\"")
+            .expect("the form");
+        let form_end = html.find("</form>").expect("the form ends");
+        assert!(form < row && row_end < form_end, "{html}");
+        let note = html.find("id=\"sharing-summary-note\"").expect("the note");
+        assert!(note < row, "{html}");
+        assert_eq!(html.matches("role=\"status\"").count(), 1, "{html}");
+        // Idle: the empty status element in the same place, no seconds.
+        let idle = render_summary_progress(None, 0, false, false);
+        let submit = idle.find("id=\"sharing-summary-submit\"").expect("submit");
+        let row_end = submit + idle[submit..].find("</div>").expect("row ends") + 6;
+        assert!(
+            idle[row_end..].starts_with(
+                "<p id=\"sharing-summary-progress-line\" class=\"form-progress\"><span id=\"sharing-summary-progress\" role=\"status\"></span></p>"
+            ),
+            "{idle}"
+        );
+        // Positive control: the session stops generating, nothing is below it.
+        let blocked = render_summary_progress(None, 0, false, true);
+        assert!(!blocked.contains("sharing-summary-progress"), "{blocked}");
+        assert!(!blocked.contains("action-row--beside"), "{blocked}");
+        assert!(blocked.contains("<div class=\"action-row\">"), "{blocked}");
     }
 
     /// The magic, then `frames`, as a progress response body.
@@ -1992,6 +2209,60 @@ mod tests {
             assert_eq!(model.progress, None, "{code:?}");
             assert_eq!(model.draft.question, "What matters?", "{code:?}");
         }
+
+        // The summary reads its stream alike: a stream that ends without its
+        // outcome is an unknown one; the chosen question stays, the progress
+        // is gone and the same command confirms it.
+        let summary_frame = |stage, elapsed_s| ProgressFrameWire::Progress {
+            schema_version: ideapot_wire::WIRE_SCHEMA_VERSION,
+            job: JobKindWire::ShareSummary,
+            stage,
+            elapsed_s,
+        };
+        let turn = id(4);
+        let mut summary = FormModel::<SummarySpec>::default();
+        summary.pin(&summary_ctx(&[turn]));
+        summary.edit(SummaryEdit::Turn(turn.to_string(), true));
+        let Submission::Send(first) = summary.submit(id(7)) else {
+            panic!("the summary is sent");
+        };
+        let generation = summary.generation;
+        let result = summary_made(
+            byte_stream(&progress_body(&[
+                summary_frame(ProgressStageWire::ContextAssembly, 0),
+                summary_frame(ProgressStageWire::ModelWait, 1),
+            ])),
+            |shown| summary.progressed(generation, shown),
+        )
+        .await;
+        assert_eq!(
+            summary.progress,
+            summary_stage(ProgressStageWire::ModelWait, 1)
+        );
+        let settled = summary
+            .settle(generation, result)
+            .expect("the current request");
+        assert_eq!(settled.0, Err(FormStatus::Unknown));
+        assert!(summary.retry.unknown);
+        assert_eq!(summary.progress, None);
+        assert_eq!(summary.draft.turns, vec![turn.to_string()]);
+        let Submission::Send(again) = summary.submit(id(7)) else {
+            panic!("the same summary is sent again");
+        };
+        assert_eq!(again.command_id, first.command_id);
+        // Positive control: with its outcome, the summary it recorded.
+        let session = session_read();
+        let expected = recorded_summary(&session);
+        assert!(!expected.is_nil());
+        let made = summary_made(
+            byte_stream(&progress_body(&[
+                summary_frame(ProgressStageWire::Recording, 2),
+                completed(JobOutcomeWire::Answered { session }),
+            ])),
+            |_| {},
+        )
+        .await;
+        assert_eq!(made.expect("answered"), expected);
     }
 
     // ── An insight and a summary ──

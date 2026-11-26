@@ -4,7 +4,7 @@
 //! exhausted sessions keep requests unresolved.
 #![cfg(feature = "server")]
 mod support {
-    pub mod ask;
+    pub mod job;
 }
 use async_trait::async_trait;
 use ideapot_application::{
@@ -235,7 +235,7 @@ async fn expert_request_functions_are_owner_only_and_exhaustion_leaves_requests_
         with_request_principal(Some(actor(owner)), open_topic_ai_session(topic.to_string()))
             .await
             .expect("session");
-    let answered = support::ask::answered(
+    let answered = support::job::answered(
         with_request_principal(
             Some(actor(owner)),
             ask_topic_ai(ideapot_wire::AskTopicAiRequestWire {

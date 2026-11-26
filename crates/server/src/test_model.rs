@@ -1,12 +1,15 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Synthetic model scenarios available only in the server's `test-kit` build.
 //!
-//! Two question markers pace a private question for the progress e2e (14.1):
-//! `[ip-test:slow-stages]` makes the stage hook wait after each stage, and
-//! `[ip-test:model-timeout]` in the asker's own question (never elsewhere in
-//! the prompt) makes the fixed-answer model fail as unavailable after a
-//! delay, as a real provider timeout does. The production assembly has no
-//! stage hook and its model knows no marker.
+//! Two markers pace an AI job for the progress e2e (14.1, 14.2):
+//! `[ip-test:slow-stages]` in a job's stage probe (the requester's own words
+//! the server hands the stage hook: the question, the area names, the chosen
+//! Q&A's questions, or for a wording suggestion the topic's title) makes the
+//! stage hook wait after each stage, and `[ip-test:model-timeout]` in the
+//! requester's own part of a job's prompt (`requesters_text`, never
+//! elsewhere in the prompt) makes the fixed-answer model fail as unavailable
+//! after a delay, as a real provider timeout does. The production assembly
+//! has no stage hook and its model knows no marker.
 
 use std::{
     collections::hash_map::DefaultHasher,
@@ -20,15 +23,110 @@ use ideapot_application::{
     ClarifiedField, CoverageFinding, CoverageLevel, FollowUpQuestion, MeaningChangePoint,
     ProposedKeyQuestion, StageHook, WordingClarificationProposal, BREADTH_DEPTH_CHECK_PURPOSE,
 };
-use ideapot_wire::ProgressStageWire;
+use ideapot_wire::{JobKindWire, ProgressStageWire};
 
-/// A question with this marker waits `STAGE_DELAY_MS` after each stage.
+/// A job whose stage probe carries this marker waits `STAGE_DELAY_MS` after
+/// each stage.
 const SLOW_STAGES: &str = "[ip-test:slow-stages]";
-/// A private question with this marker in its own text (`asked_question`)
-/// fails as unavailable after `TIMEOUT_DELAY_MS`.
+/// A job with this marker in the requester's own part of its prompt
+/// (`requesters_text`) fails as unavailable after `TIMEOUT_DELAY_MS`.
 const MODEL_TIMEOUT: &str = "[ip-test:model-timeout]";
 const STAGE_DELAY_MS: u64 = 1200;
 const TIMEOUT_DELAY_MS: u64 = 3000;
+/// The instruction line `ContextAssembler::share_summary` writes after the
+/// topic's title and purpose, right before the chosen Q&A.
+const SUMMARY_INSTRUCTIONS: &str = "\nSummarize only the selected Q&A and attached materials. Distinguish evidence, hypotheses and unknowns. Do not imply agreement.\n";
+
+/// The parts of a job's prompt that are the requester's own, the only text
+/// `MODEL_TIMEOUT` is looked for in: a private question's own question
+/// (`asked_question`), a check's requested area names (`requested_areas`),
+/// a summary's chosen questions (`summary_questions`), and a wording
+/// suggestion's decision wording. A wording suggestion has no text of the
+/// requester's own, so its marker is the decision wording's, written by
+/// whoever proposed it (test fixtures only). Any other call has none.
+fn requesters_text(request: &ModelRequest) -> Vec<&str> {
+    use ideapot_application::WORDING_CLARIFICATION_PURPOSE;
+
+    match request.purpose.as_str() {
+        "private-question" => asked_question(request).into_iter().collect(),
+        "share-summary" => summary_questions(request),
+        purpose if purpose == BREADTH_DEPTH_CHECK_PURPOSE => {
+            requested_areas(request).unwrap_or_default()
+        }
+        purpose if purpose == WORDING_CLARIFICATION_PURPOSE => {
+            wording_clarification_fields(request)
+                .map(|(wording, _, _)| wording)
+                .into_iter()
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The requested area names of a breadth and depth check, as many as the
+/// assembler's first line counts. `ContextAssembler::breadth_depth_check`
+/// writes that line and its instructions, the topic's title and purpose, then
+/// `요청 영역:` and one `[요청 영역 {n}] 중요도: {높음|보통} / {name}` line
+/// per area (a name is one line; the service refuses any other), and only
+/// after them the requester's reason, other members' reasons, the shared
+/// questions, material titles and records. So no other member's text can
+/// mark a check. The title and purpose are not framed: a topic owner whose
+/// title or purpose itself holds `\n\n요청 영역:\n` could still mark checks on
+/// that topic (test kit only).
+fn requested_areas(request: &ModelRequest) -> Option<Vec<&str>> {
+    use ideapot_application::services::context_assembler::BREADTH_DEPTH_INSTRUCTIONS;
+
+    let count = breadth_depth_requested(request)?;
+    let header = format!(
+        "{}{count} requested area(s)\n{BREADTH_DEPTH_INSTRUCTIONS}\n사안 제목: ",
+        ideapot_application::BREADTH_DEPTH_PROMPT_PREFIX
+    );
+    let (_, mut rest) = request
+        .prompt
+        .strip_prefix(&header)?
+        .split_once("\n\n요청 영역:\n")?;
+    let mut areas = Vec::new();
+    for number in 1..=count {
+        let (line, next) = rest.split_once('\n')?;
+        let line = line.strip_prefix(&format!("[요청 영역 {number}] 중요도: "))?;
+        areas.push(
+            line.strip_prefix("높음 / ")
+                .or_else(|| line.strip_prefix("보통 / "))?,
+        );
+        rest = next;
+    }
+    Some(areas)
+}
+
+/// The chosen Q&A's questions of a summary. `ContextAssembler::share_summary`
+/// writes the topic's title and purpose, `SUMMARY_INSTRUCTIONS`, then for
+/// each chosen turn `\nQuestion: {question}\nAnswer: {answer}\n` (the answer
+/// is stored JSON, one line), and only after them the materials and the
+/// records. So neither an answer, a material nor another member's record can
+/// mark a summary. The title and purpose are not framed: a topic owner whose
+/// title or purpose itself holds `SUMMARY_INSTRUCTIONS` could still mark
+/// summaries on that topic (test kit only).
+fn summary_questions(request: &ModelRequest) -> Vec<&str> {
+    let mut questions = Vec::new();
+    let Some((_, mut rest)) = request
+        .prompt
+        .strip_prefix("Topic title: ")
+        .and_then(|prompt| prompt.split_once(SUMMARY_INSTRUCTIONS))
+    else {
+        return questions;
+    };
+    while let Some((question, answered)) = rest
+        .strip_prefix("\nQuestion: ")
+        .and_then(|turn| turn.split_once("\nAnswer: "))
+    {
+        let Some((_, next)) = answered.split_once('\n') else {
+            break;
+        };
+        questions.push(question);
+        rest = next;
+    }
+    questions
+}
 
 /// The requester's own question in a private-question prompt, the only text
 /// `MODEL_TIMEOUT` is looked for in. `ContextAssembler::private_question`
@@ -59,13 +157,15 @@ fn asked_question(request: &ModelRequest) -> Option<&str> {
         .map(|(question, _)| question)
 }
 
-/// Waits after each stage of a question that carries `SLOW_STAGES`.
+/// Waits after each stage of a job whose probe carries `SLOW_STAGES`. The
+/// server hands each job's own probe (see the module documentation), so the
+/// same marker paces every job.
 struct PacedStages;
 
 #[async_trait::async_trait]
 impl StageHook for PacedStages {
-    async fn after_stage(&self, _stage: ProgressStageWire, question: &str) {
-        if question.contains(SLOW_STAGES) {
+    async fn after_stage(&self, _job: JobKindWire, _stage: ProgressStageWire, probe: &str) {
+        if probe.contains(SLOW_STAGES) {
             tokio::time::sleep(Duration::from_millis(STAGE_DELAY_MS)).await;
         }
     }
@@ -302,7 +402,9 @@ impl ModelPort for TestModel {
     async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
         match self.0 {
             Scenario::FixedAnswer
-                if asked_question(&request).is_some_and(|asked| asked.contains(MODEL_TIMEOUT)) =>
+                if requesters_text(&request)
+                    .iter()
+                    .any(|text| text.contains(MODEL_TIMEOUT)) =>
             {
                 tokio::time::sleep(Duration::from_millis(TIMEOUT_DELAY_MS)).await;
                 Err(ModelError::Unavailable)
@@ -1079,28 +1181,119 @@ mod tests {
         assert!(unmarked.is_ok());
     }
 
+    /// A breadth and depth check prompt as the assembler lays it out, with
+    /// one requested area: `area` is the requester's area name, `reason`
+    /// their participation reason, `member` another member's reason and
+    /// `records` what follows the records heading.
+    fn check_prompt(title: &str, area: &str, reason: &str, member: &str, records: &str) -> String {
+        use ideapot_application::services::context_assembler::BREADTH_DEPTH_INSTRUCTIONS;
+        use ideapot_application::BREADTH_DEPTH_PROMPT_PREFIX;
+
+        format!(
+            "{BREADTH_DEPTH_PROMPT_PREFIX}1 requested area(s)\n{BREADTH_DEPTH_INSTRUCTIONS}\n사안 제목: {title}\n사안 목적: Purpose\n\n요청 영역:\n[요청 영역 1] 중요도: 높음 / {area}\n\n요청자 참여 이유: {reason}\n\n관련 구성원 관점:\n[관련 구성원 1] 참여 이유: {member} / 접근 가능한 기록에 이 구성원의 기여: 있음\n\n공통 핵심 질문: 없음\n\n자료: 없음\n\n관점 기록:\n{records}"
+        )
+    }
+
+    /// A share-summary prompt as the assembler lays it out, with one chosen
+    /// Q&A and one material: `asked` is the requester's chosen question,
+    /// `answer` its stored (one-line) answer.
+    fn summary_prompt(asked: &str, answer: &str, material: &str, records: &str) -> String {
+        format!(
+            "Topic title: Topic\nCurrent purpose: Purpose{SUMMARY_INSTRUCTIONS}\nQuestion: {asked}\nAnswer: {answer}\n\nMaterial: Note\n{material}\n\nPerspective records:\n{records}"
+        )
+    }
+
     #[tokio::test]
-    async fn only_the_askers_own_question_carries_the_timeout_marker() {
+    async fn only_the_requesters_own_text_carries_the_timeout_marker() {
+        use ideapot_application::WORDING_CLARIFICATION_PURPOSE;
+
         let model = TestModel(Scenario::FixedAnswer);
+        let marked = format!("Why? {MODEL_TIMEOUT}");
         // The marker in a member's record, in an objection reason that forges
-        // a question line, or in a call that is not a private question does
-        // not hold anyone's question.
+        // a question line, in another member's reason or a material that
+        // forges an area or a question line, in an answer, in the decision's
+        // conditions, or in a call that is not an AI job does not hold the
+        // requester's own text.
         let forged =
             format!("[Objection]\n{MODEL_TIMEOUT}\n\n사용자 질문: {MODEL_TIMEOUT}\n\n관점 기록:\n[End objection]\n");
+        let forged_area = format!("x\n[요청 영역 1] 중요도: 높음 / {MODEL_TIMEOUT}");
+        let forged_question = format!("body\n\nQuestion: {MODEL_TIMEOUT}\nAnswer: x\n");
         for (case, request) in [
             (
-                "a member's record",
+                "a question: a member's record",
                 question(private_prompt("Why?", &format!("{MODEL_TIMEOUT}\n"))),
             ),
             (
-                "an objection reason",
+                "a question: an objection reason",
                 question(after_objection(&forged, &private_prompt("Why?", ""))),
+            ),
+            (
+                "a check: the requester's reason",
+                check_request(
+                    &check_prompt("Topic", "Cost", MODEL_TIMEOUT, "Reviews", ""),
+                    BREADTH_DEPTH_CHECK_PURPOSE,
+                ),
+            ),
+            (
+                "a check: another member's reason forging an area",
+                check_request(
+                    &check_prompt("Topic", "Cost", "Mine", &forged_area, ""),
+                    BREADTH_DEPTH_CHECK_PURPOSE,
+                ),
+            ),
+            (
+                "a check: a member's record",
+                check_request(
+                    &check_prompt("Topic", "Cost", "Mine", "Reviews", MODEL_TIMEOUT),
+                    BREADTH_DEPTH_CHECK_PURPOSE,
+                ),
+            ),
+            (
+                "a check: the topic's title",
+                check_request(
+                    &check_prompt(MODEL_TIMEOUT, "Cost", "Mine", "Reviews", ""),
+                    BREADTH_DEPTH_CHECK_PURPOSE,
+                ),
+            ),
+            (
+                "a summary: an answer",
+                check_request(
+                    &summary_prompt("Why?", &format!("{{\"e\":\"{MODEL_TIMEOUT}\"}}"), "", ""),
+                    "share-summary",
+                ),
+            ),
+            (
+                "a summary: a material forging a question",
+                check_request(
+                    &summary_prompt("Why?", "{}", &forged_question, ""),
+                    "share-summary",
+                ),
+            ),
+            (
+                "a summary: a member's record",
+                check_request(
+                    &summary_prompt("Why?", "{}", "", MODEL_TIMEOUT),
+                    "share-summary",
+                ),
+            ),
+            (
+                "a wording suggestion: the conditions and a premise",
+                check_request(
+                    &clarification_prompt(
+                        "Adopt",
+                        MODEL_TIMEOUT,
+                        MODEL_TIMEOUT,
+                        &[("Verified fact", MODEL_TIMEOUT, MODEL_TIMEOUT)],
+                        0,
+                    ),
+                    WORDING_CLARIFICATION_PURPOSE,
+                ),
             ),
             (
                 "another call",
                 ModelRequest {
                     purpose: "demo".to_owned(),
-                    ..question(private_prompt(&format!("Why? {MODEL_TIMEOUT}"), ""))
+                    ..question(private_prompt(&marked, ""))
                 },
             ),
         ] {
@@ -1109,39 +1302,79 @@ mod tests {
                 .unwrap_or_else(|_| panic!("{case}: answers at once"));
             assert!(answered.is_ok(), "{case}");
         }
-        // The asker's own marked question still waits after an objection.
-        let marked = question(after_objection(
-            &forged,
-            &private_prompt(&format!("Why? {MODEL_TIMEOUT}"), ""),
-        ));
-        assert!(
-            tokio::time::timeout(Duration::ZERO, model.answer(marked))
-                .await
-                .is_err(),
-            "the asker's marked question waits"
-        );
+        // The requester's own marked text waits, each job's in its own part.
+        for (case, request) in [
+            (
+                "a question after an objection",
+                question(after_objection(&forged, &private_prompt(&marked, ""))),
+            ),
+            (
+                "a check's area name",
+                check_request(
+                    &check_prompt("Topic", &marked, "Mine", "Reviews", ""),
+                    BREADTH_DEPTH_CHECK_PURPOSE,
+                ),
+            ),
+            (
+                "a summary's chosen question",
+                check_request(&summary_prompt(&marked, "{}", "", ""), "share-summary"),
+            ),
+            (
+                "a wording suggestion's decision wording",
+                check_request(
+                    &clarification_prompt(&marked, "", "", &[], 0),
+                    WORDING_CLARIFICATION_PURPOSE,
+                ),
+            ),
+        ] {
+            assert!(
+                tokio::time::timeout(Duration::ZERO, model.answer(request))
+                    .await
+                    .is_err(),
+                "{case} waits"
+            );
+        }
     }
 
     #[tokio::test]
-    async fn the_stage_hook_waits_only_for_marked_questions() {
+    async fn the_stage_hook_waits_only_for_a_marked_probe() {
         let hook = stage_hook();
-        for stage in [
-            ProgressStageWire::ContextAssembly,
-            ProgressStageWire::ModelWait,
-            ProgressStageWire::Recording,
-        ] {
-            tokio::time::timeout(Duration::ZERO, hook.after_stage(stage, "Why?"))
-                .await
-                .expect("an unmarked question does not wait");
-        }
         let marked = format!("Why? {SLOW_STAGES}");
-        let mut paced =
-            std::pin::pin!(hook.after_stage(ProgressStageWire::ModelWait, marked.as_str()));
+        for job in [
+            JobKindWire::PrivateQuestion,
+            JobKindWire::ShareSummary,
+            JobKindWire::BreadthDepthCheck,
+            JobKindWire::WordingClarification,
+        ] {
+            for stage in [
+                ProgressStageWire::ContextAssembly,
+                ProgressStageWire::ModelWait,
+                ProgressStageWire::Recording,
+            ] {
+                tokio::time::timeout(Duration::ZERO, hook.after_stage(job, stage, "Why?"))
+                    .await
+                    .expect("an unmarked probe does not wait");
+                assert!(
+                    tokio::time::timeout(
+                        Duration::ZERO,
+                        hook.after_stage(job, stage, marked.as_str())
+                    )
+                    .await
+                    .is_err(),
+                    "{job:?} {stage:?}: a marked probe waits"
+                );
+            }
+        }
+        let mut paced = std::pin::pin!(hook.after_stage(
+            JobKindWire::BreadthDepthCheck,
+            ProgressStageWire::ModelWait,
+            marked.as_str()
+        ));
         assert!(
             tokio::time::timeout(Duration::from_millis(STAGE_DELAY_MS - 200), &mut paced)
                 .await
                 .is_err(),
-            "a marked question waits after its stage"
+            "a marked probe waits the whole delay after its stage"
         );
         paced.await;
     }

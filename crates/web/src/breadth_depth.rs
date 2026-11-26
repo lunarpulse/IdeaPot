@@ -22,7 +22,7 @@ use crate::controls::{
 };
 use crate::form::{
     record_anchor, use_form, use_form_store, FormDisclosure, FormRequest, FormShell, FormSpec,
-    FormStatus, FormStore, Issue, Issues, Landing, LandingReads,
+    FormStatus, FormStore, Issue, Issues, Landing, LandingReads, ProgressShown,
 };
 use crate::i18n::{use_text, Msg};
 use crate::key_questions::{KeyQuestionProposals, KeyQuestionReviewSpec};
@@ -65,13 +65,33 @@ impl FormRequest for BreadthDepthCheckRequestWire {
     type Receipt = Uuid;
 
     async fn send(self) -> Result<Uuid, ServerFnError> {
-        let session = crate::routes::check_topic_breadth_depth(self).await?;
-        Ok(recorded_check(&session))
+        self.send_reporting(|_| {}).await
+    }
+
+    /// The answer is the check's progress stream: each stage the check
+    /// enters is reported as it arrives.
+    async fn send_reporting(
+        self,
+        report: impl FnMut(ProgressShown) + 'static,
+    ) -> Result<Uuid, ServerFnError> {
+        let stream = crate::routes::check_topic_breadth_depth(self).await?;
+        check_made(stream, report).await
     }
 
     fn landing(&self, recorded: &Uuid) -> Option<Landing> {
         (!recorded.is_nil()).then_some(Landing::BreadthCheck { id: *recorded })
     }
+}
+
+/// The check the stream of a check request recorded, each stage it entered
+/// told to `report` on the way. A stream that ends without its outcome is an
+/// unknown one: the form keeps the same request to confirm it.
+pub(crate) async fn check_made(
+    stream: dioxus::fullstack::ByteStream,
+    report: impl FnMut(ProgressShown),
+) -> Result<Uuid, ServerFnError> {
+    let session = crate::job_progress::read_job_reporting(stream, report).await?;
+    Ok(recorded_check(&session))
 }
 
 // ── The form ──────────────────────────────────────────────────────────────
@@ -303,8 +323,12 @@ fn importance_text(area: &CheckAreaWire) -> Msg {
 }
 
 /// The form as drawn: the explanation, the area rows with their own problems
-/// and the way to add one. A refused check says its own sentence; an unknown
-/// outcome and the rest say the shared ones.
+/// and the way to add one; right below the row of `Run check`, the progress
+/// line of a check under way (see [`crate::job_progress::ProgressLine`];
+/// `waited` is the seconds since the stage arrived), none while the session
+/// stops checking, `Run check` keeping one box for both its labels. A
+/// refused check says its own sentence; an unknown outcome and the rest say
+/// the shared ones.
 #[component]
 pub(crate) fn BreadthFormView(
     base: String,
@@ -313,21 +337,30 @@ pub(crate) fn BreadthFormView(
     status: Option<FormStatus>,
     busy: bool,
     blocked_reason: Option<Msg>,
+    #[props(default)] progress: Option<ProgressShown>,
+    #[props(default)] waited: u32,
     #[props(default)] onedit: EventHandler<BreadthEdit>,
     #[props(default)] onsubmit: EventHandler<()>,
 ) -> Element {
     let t = use_text();
     let refused = matches!(status, Some(FormStatus::Rejected(_)));
+    let below_submit = blocked_reason.is_none().then(|| {
+        rsx! {
+            crate::job_progress::ProgressLine { base: base.clone(), progress, waited }
+        }
+    });
     rsx! {
         FormShell {
             base: base.clone(),
             name: t.get(Msg::BreadthFormName).into_owned(),
             submit: t.get(Msg::RunCheck).into_owned(),
-            working: t.get(Msg::CheckingBreadth).into_owned(),
+            working: t.get(Msg::AskWorking).into_owned(),
             busy,
             status: if refused { None } else { status },
             blocked_reason: blocked_reason.map(|reason| t.get(reason).into_owned()),
             onsubmit,
+            below_submit,
+            steady_submit: true,
             p { class: "type-meta", "{t.get(Msg::BreadthHelp)}" }
             ChoiceGroup { id: "{base}-areas", legend: t.get(Msg::AreasLegend).into_owned(),
                 for (index, area) in draft.areas.iter().enumerate() {
@@ -440,6 +473,8 @@ pub(crate) fn BreadthDepthChecks(topic_id: String) -> Element {
         0,
     );
     let (draft, issues, status, busy) = form.shown(&ctx);
+    let progress = form.progress();
+    let waited = crate::job_progress::use_waited(progress);
     let on_demand = form.slot.on_demand;
     let (editing, submitting) = (form.clone(), form.clone());
     let (edit_ctx, submit_ctx) = (ctx.clone(), ctx);
@@ -480,6 +515,8 @@ pub(crate) fn BreadthDepthChecks(topic_id: String) -> Element {
                 status,
                 busy,
                 blocked_reason: stop,
+                progress,
+                waited,
                 onedit: move |edit| editing.edit(&edit_ctx, edit),
                 onsubmit: move |_| {
                     if sendable {
@@ -616,7 +653,8 @@ mod tests {
     use crate::form::tests::{fixtures, session_read};
     use crate::form::{FormModel, Submission};
     use ideapot_wire::{
-        AiAnswerWire, MissingMemberPerspectiveWire, PartialPerspectiveWire, RecordsUsedWire,
+        AiAnswerWire, JobKindWire, MissingMemberPerspectiveWire, PartialPerspectiveWire,
+        ProgressStageWire, RecordsUsedWire,
     };
 
     fn render<P: Clone + 'static>(root: fn(P) -> Element, props: P) -> String {
@@ -911,7 +949,9 @@ mod tests {
         );
         let first = html.split("Importance of area 2").next().unwrap();
         assert!(first.contains("id=\"breadth-depth-importance-normal-1\""));
-        assert!(!html.contains("role="), "{html}");
+        // The only live region is the progress line's, empty: nothing is under way.
+        assert_eq!(html.matches("role=").count(), 1, "{html}");
+        assert!(html.contains(IDLE_LINE), "{html}");
     }
 
     fn typed(labels: &[&str]) -> FormModel<BreadthCheckSpec> {
@@ -1107,6 +1147,241 @@ mod tests {
         assert!(!none.contains("role=\"alert\""), "{none}");
     }
 
+    /// The empty progress line of a check that is not under way.
+    const IDLE_LINE: &str = "<p id=\"breadth-depth-progress-line\" class=\"form-progress\"><span id=\"breadth-depth-progress\" role=\"status\"></span></p>";
+
+    #[derive(Clone, PartialEq, Props)]
+    struct ProgressProps {
+        progress: Option<ProgressShown>,
+        waited: u32,
+        korean: bool,
+        blocked: bool,
+    }
+
+    /// The form while its check is under way, in English or Korean.
+    #[component]
+    fn ProgressHarness(props: ProgressProps) -> Element {
+        let korean = props.korean;
+        use_context_provider(move || {
+            if korean {
+                ideapot_wire::UiLocale::Ko
+            } else {
+                ideapot_wire::UiLocale::En
+            }
+        });
+        rsx! {
+            BreadthFormView {
+                base: BASE.to_owned(),
+                draft: drafts(&["Cost"]),
+                issues: Issues::none(),
+                status: None,
+                busy: props.progress.is_some(),
+                blocked_reason: props.blocked.then_some(Msg::BudgetExhausted),
+                progress: props.progress,
+                waited: props.waited,
+            }
+        }
+    }
+
+    fn render_progress(
+        progress: Option<ProgressShown>,
+        waited: u32,
+        korean: bool,
+        blocked: bool,
+    ) -> String {
+        render(
+            ProgressHarness,
+            ProgressProps {
+                progress,
+                waited,
+                korean,
+                blocked,
+            },
+        )
+    }
+
+    fn stage(stage: ProgressStageWire, elapsed_s: u32) -> Option<ProgressShown> {
+        Some(ProgressShown {
+            job: JobKindWire::BreadthDepthCheck,
+            stage,
+            elapsed_s,
+        })
+    }
+
+    /// S5 (below), G6: the check's progress line stands on its own row right
+    /// below the row of `Run check`, in the form, after the areas: the row
+    /// holds the button only and is the plain one; the stage alone is
+    /// announced, the seconds outside it. Idle the line is the empty status
+    /// element in the same place; while the session stops checking there is
+    /// no line.
+    #[test]
+    fn breadth_progress_line_sits_below_run_check() {
+        let html = render_progress(
+            stage(ProgressStageWire::ContextAssembly, 0),
+            3,
+            false,
+            false,
+        );
+        assert!(!html.contains("action-row--beside"), "{html}");
+        let submit = html.find("id=\"breadth-depth-submit\"").expect("Run check");
+        let row = html[..submit]
+            .rfind("<div class=\"action-row\">")
+            .expect("the row of Run check");
+        let row_end = submit + html[submit..].find("</div>").expect("the row ends") + 6;
+        let inside = &html[row..row_end];
+        assert_eq!(inside.matches("<div").count(), 1, "{inside}");
+        assert_eq!(inside.matches("<button").count(), 1, "{inside}");
+        assert!(!inside.contains("form-progress"), "{inside}");
+        assert!(
+            html[row_end..].starts_with(
+                "<p id=\"breadth-depth-progress-line\" class=\"form-progress\"><span id=\"breadth-depth-progress\" role=\"status\">Gathering the topic context</span><span class=\"form-progress__elapsed\">3 s</span></p>"
+            ),
+            "{html}"
+        );
+        let areas = html.find("id=\"breadth-depth-areas\"").expect("the areas");
+        let form_end = html.find("</form>").expect("the form ends");
+        assert!(areas < row && row_end < form_end, "{html}");
+        assert_eq!(html.matches("role=\"status\"").count(), 1, "{html}");
+        // Idle: the empty status element in the same place.
+        let idle = render_progress(None, 0, false, false);
+        let submit = idle.find("id=\"breadth-depth-submit\"").expect("Run check");
+        let row_end = submit + idle[submit..].find("</div>").expect("row ends") + 6;
+        assert!(idle[row_end..].starts_with(IDLE_LINE), "{idle}");
+        // Positive control: the session stops checking, nothing is below it.
+        let blocked = render_progress(None, 0, false, true);
+        assert!(!blocked.contains("breadth-depth-progress"), "{blocked}");
+        assert!(!blocked.contains("action-row--beside"), "{blocked}");
+    }
+
+    /// The labels of the steady control `id` in `html`: the idle and the busy
+    /// label it keeps its box for, and the one label it shows (its only text).
+    fn steady_labels(html: &str, id: &str) -> (String, String, String) {
+        let open = tag(html, id);
+        let attr = |name: &str| {
+            let key = format!("{name}=\"");
+            let at = open.find(&key).unwrap_or_else(|| panic!("{name}: {open}")) + key.len();
+            open[at..at + open[at..].find('"').expect("closing quote")].to_owned()
+        };
+        let rest = &html[html.find(open).expect("the control") + open.len()..];
+        let shown = rest
+            .strip_prefix("><span class=\"action-control__text\">")
+            .unwrap_or_else(|| panic!("one shown label: {rest}"));
+        let shown = &shown[..shown.find("</span></button>").expect("one label")];
+        (
+            attr("data-idle-label"),
+            attr("data-busy-label"),
+            shown.to_owned(),
+        )
+    }
+
+    /// S5: `Run check` says `Working…` while its check runs, and is busy; it
+    /// keeps one box for both labels: idle and busy it carries the same two
+    /// labels and shows the one of its state.
+    #[test]
+    fn the_busy_label_is_working() {
+        for (korean, run, working, stage_text) in [
+            (
+                false,
+                "Run check",
+                "Working…",
+                "Checking and saving the check",
+            ),
+            (
+                true,
+                "점검 실행",
+                "처리 중…",
+                "점검 결과를 확인하고 저장하는 중",
+            ),
+        ] {
+            let html = render_progress(stage(ProgressStageWire::Recording, 4), 1, korean, false);
+            let submit = tag(&html, "breadth-depth-submit");
+            assert!(submit.contains("aria-busy=\"true\""), "{html}");
+            assert_eq!(
+                steady_labels(&html, "breadth-depth-submit"),
+                (run.to_owned(), working.to_owned(), working.to_owned())
+            );
+            assert!(
+                html.contains(&format!("role=\"status\">{stage_text}</span>")),
+                "{html}"
+            );
+            // Idle: the same two labels, its own one shown.
+            let idle = render_progress(None, 0, korean, false);
+            assert_eq!(
+                steady_labels(&idle, "breadth-depth-submit"),
+                (run.to_owned(), working.to_owned(), run.to_owned())
+            );
+            assert!(!tag(&idle, "breadth-depth-submit").contains("aria-busy"));
+        }
+    }
+
+    /// G10: a check whose stream ends without its outcome (whatever stages
+    /// it reported) is an unknown outcome: the areas stay, the progress is
+    /// gone and the same command confirms it; with its outcome the check is
+    /// the receipt.
+    #[tokio::test]
+    async fn a_stream_without_completed_is_an_unknown_outcome() {
+        use ideapot_wire::{JobOutcomeWire, ProgressFrameWire};
+        let progress = |stage, elapsed_s| ProgressFrameWire::Progress {
+            schema_version: ideapot_wire::WIRE_SCHEMA_VERSION,
+            job: JobKindWire::BreadthDepthCheck,
+            stage,
+            elapsed_s,
+        };
+        let body = |frames: &[ProgressFrameWire]| {
+            let mut body = ideapot_wire::PROGRESS_MAGIC.to_vec();
+            for frame in frames {
+                body.extend(ideapot_wire::encode_frame(frame).expect("a frame"));
+            }
+            let (sender, receiver) = futures_channel::mpsc::unbounded();
+            for chunk in body.chunks(3) {
+                sender
+                    .unbounded_send(dioxus::fullstack::body::Bytes::copy_from_slice(chunk))
+                    .expect("an open channel");
+            }
+            dioxus::fullstack::ByteStream::new(receiver)
+        };
+        let mut model = typed(&["Cost"]);
+        let Submission::Send(first) = model.submit(id(7)) else {
+            panic!("sent");
+        };
+        let generation = model.generation;
+        let result = check_made(
+            body(&[
+                progress(ProgressStageWire::ContextAssembly, 0),
+                progress(ProgressStageWire::ModelWait, 2),
+            ]),
+            |shown| model.progressed(generation, shown),
+        )
+        .await;
+        assert_eq!(model.progress, stage(ProgressStageWire::ModelWait, 2));
+        let settled = model
+            .settle(generation, result)
+            .expect("the current request");
+        assert_eq!(settled.0, Err(FormStatus::Unknown));
+        assert!(model.retry.unknown);
+        assert_eq!(model.progress, None);
+        assert_eq!(model.draft.areas[0].label, "Cost");
+        let Submission::Send(again) = model.submit(id(7)) else {
+            panic!("sent again");
+        };
+        assert_eq!(again.command_id, first.command_id);
+        // Positive control: with its outcome, the check it recorded.
+        let mut session = session_read();
+        session.breadth_depth_checks = vec![check(vec![], false, 1)];
+        let made = check_made(
+            body(&[
+                progress(ProgressStageWire::Recording, 3),
+                ProgressFrameWire::Completed {
+                    schema_version: ideapot_wire::WIRE_SCHEMA_VERSION,
+                    outcome: JobOutcomeWire::Answered { session },
+                },
+            ]),
+            |_| {},
+        )
+        .await;
+        assert_eq!(made.expect("answered"), id(20));
+    }
+
     #[derive(Clone, PartialEq, Props)]
     struct PanelProps {
         session: AiSessionWire,
@@ -1170,7 +1445,9 @@ mod tests {
             tag(&html, "breadth-depth-form").contains("hidden=true"),
             "{html}"
         );
-        assert!(!html.contains("role="), "{html}");
+        // The only live region is the hidden form's empty progress line.
+        assert_eq!(html.matches("role=").count(), 1, "{html}");
+        assert!(html.contains(IDLE_LINE), "{html}");
         assert!(!html.contains("<article"));
         assert!(!opener.contains("aria-disabled"), "{html}");
     }

@@ -8,7 +8,7 @@ import type { Page, Request } from "@playwright/test";
 import { expectSharingSelection, getPolicy as readPolicy } from "./sharing-policy";
 import type { Policy } from "./sharing-policy";
 import {
-  areaRoot, atBothWidths, canEditDefaults, countPosts, endpointCommit, expectExperienceFloor, expectFieldProblems, expectFormStatus, form, formOpener, formRegion, formUnknown, goToArea,
+  areaRoot, atBothWidths, canEditDefaults, countPosts, endpointCommit, expectExperienceFloor, expectFieldProblems, expectFormStatus, form, formOpener, formRegion, formUnknown, goToArea, jobCommit,
   impactSubmit,
   loseNextResponse, notSubmitted, onDemandUnit, onlyAdminsCanEdit, openEvidence, openSession, openTopic, openUnderstanding, permissionRow, readySettings, readyWithUnderstanding,
   refusedTopicRead, replay, routes, run, seedTopicAccounts, settingsCommit, sharingDefaultForm, sharingPanel, signIn, submitForm,
@@ -432,7 +432,7 @@ async function privateAi(page: Page, question: string, insight: string) {
   await expect((await form(page, "Save insight")).getByRole("textbox", { name: "Insight", exact: true })).toHaveValue("");
   const summary = await form(page, "Generate summary");
   await summary.getByRole("checkbox", { name: "Include Q&A 1", exact: true }).check();
-  await submitForm(page, summary, "Generate summary", endpointCommit("generate_sharing_summary"));
+  await submitForm(page, summary, "Generate summary", jobCommit("generate_sharing_summary"));
   await expect(page.getByRole("heading", { name: "AI summary 1", exact: true })).toBeVisible();
 }
 async function snapshots(page: Page, topic: string, navigate = true) {

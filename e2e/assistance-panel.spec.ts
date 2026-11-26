@@ -5,8 +5,8 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 import {
-  alsoShare, answeredSession, ask, askButton, askForm, askSession, chooseFacilitationMode, contextHeader, contextSummary, decodeAskFrames, endpointCommit,
-  expectExperienceFloor, form, formOpener, formOutcome,
+  alsoShare, answeredSession, ask, askButton, askForm, askSession, chooseFacilitationMode, contextHeader, contextSummary, decodeJobFrames, endpointCommit,
+  expectExperienceFloor, form, formOpener, formOutcome, jobCommit,
   formUnconfirmedEdited, formUnknown, goToArea, loseNextResponse, mainColumn, onlyIds, openEvidence, openOfficialView, openPrivatePanel, openPrivateTools, openSession,
   partialPerspectiveNotice, permissionPanel, permissionRow, privatePanel, privatePanelToggle, questionInput, recordAnchor, reloadWorkbench, remaining, seedTopic, shareItem,
   sharingOutcome, sharingPreview, signIn, submitForm, workbench, workbenchRoot, workspaceNav,
@@ -465,7 +465,7 @@ test("insight and summary forms follow the conventions and a lost question is co
     await expectExperienceFloor(onDemandUnit(page, "sharing-summary"), { present: [summaryForm.getByRole("button", { name: "Generate summary", exact: true }), formOpener(page, "Generate summary")] });
     await turns.getByRole("checkbox", { name: "Include Q&A 1", exact: true }).check();
     await summaryForm.getByRole("checkbox", { name: `Attach material: ${notesTitle}`, exact: true }).check();
-    const generated = await submitForm<Session>(page, summaryForm, "Generate summary", endpointCommit("generate_sharing_summary"));
+    const generated = await submitForm<Session>(page, summaryForm, "Generate summary", jobCommit("generate_sharing_summary"));
     expect(summaries()).toBe(1);
     await expect(formOutcome(page, "sharing-summary")).toHaveText("Summary generated.");
     const summaryAnchor = recordAnchor("summary", generated.summaries.at(-1)!.summary_id);
@@ -501,7 +501,7 @@ test("insight and summary forms follow the conventions and a lost question is co
     await expect(askForm(page).getByRole("alert")).toHaveText(formUnknown);
     await expect(questionInput(page)).toHaveValue(lostQuestion);
     const lostRequest: AskBody = JSON.parse(lost().body);
-    const lostSession = answeredSession<Session>(decodeAskFrames(lost().bytes));
+    const lostSession = answeredSession<Session>(decodeJobFrames(lost().bytes));
     expect(lostRequest.request.question).toBe(lostQuestion);
     expect(asks()).toBe(1);
     await goToArea(page, "overview");

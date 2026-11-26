@@ -1675,6 +1675,16 @@ pub(crate) fn FormShell(
     /// as every other form's.
     #[props(default)]
     beside_submit: Option<Element>,
+    /// What stands on its own row right below the submit button's row, before
+    /// the status line (the progress line of every other AI job the form
+    /// starts): as wide as the form, it never narrows the button's row.
+    #[props(default)]
+    below_submit: Option<Element>,
+    /// The submit button keeps one box for its label and its busy label (see
+    /// `ActionControl`'s `steady`), so a busy label never moves it or what is
+    /// below it.
+    #[props(default)]
+    steady_submit: bool,
     children: Element,
 ) -> Element {
     let described = match (described_by, status.is_some()) {
@@ -1730,11 +1740,15 @@ pub(crate) fn FormShell(
                         blocked: submit_blocked,
                         blocked_reason,
                         described_by: submit_described,
+                        steady: steady_submit,
                     }
                 }
                 if let Some(beside) = beside_submit {
                     {beside}
                 }
+            }
+            if let Some(below) = below_submit {
+                {below}
             }
             FormStatusLine { id: format!("{base}-status"), status: status.clone() }
             if let Some(after) = after_submit {

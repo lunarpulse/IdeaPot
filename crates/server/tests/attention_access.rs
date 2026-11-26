@@ -4,7 +4,7 @@
 //! and settings never change what the list contains.
 #![cfg(feature = "server")]
 mod support {
-    pub mod ask;
+    pub mod job;
 }
 use async_trait::async_trait;
 use ideapot_application::{
@@ -316,7 +316,7 @@ async fn attention_functions_are_viewer_scoped_and_settings_and_reads_never_chan
         with_request_principal(Some(actor(owner)), open_topic_ai_session(topic.to_string()))
             .await
             .expect("session");
-    let answered = support::ask::answered(
+    let answered = support::job::answered(
         with_request_principal(
             Some(actor(owner)),
             ask_topic_ai(ideapot_wire::AskTopicAiRequestWire {

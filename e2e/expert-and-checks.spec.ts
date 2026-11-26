@@ -5,12 +5,13 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 import {
-  adoptKeyQuestions, agreeOnWording, answerForm, answerPreview, answerRegion, ask, attention, checkForm, checkHeading, checkOpener, checkRegion, composeExpertRequest, composer, declineRegion, editExpertRequest,
-  expectExperienceFloor, expertDeclineForm, expertOpener, expertRequestForm, formUnconfirmedEdited, formUnknown, goToArea, incoming, incomingRecord, incomingState, loseNextResponse,
+  adoptKeyQuestions, agreeOnWording, answerForm, answeredSession, answerPreview, answerRegion, ask, attention, checkForm, checkHeading, checkOpener, checkRegion, composeExpertRequest, composer,
+  decodeJobFrames, declineRegion, editExpertRequest,
+  expectExperienceFloor, expertDeclineForm, expertOpener, expertRequestForm, formUnconfirmedEdited, formUnknown, goToArea, incoming, incomingRecord, incomingState, jobDirectly, loseNextResponse,
   notShared, onlyIds, openCheckForm, openExpertAnswer, openExpertComposer, openExpertDecline, openReview, openSession, openTopic, pressAdoptKeyQuestions, pressRunCheck,
   pressSendAnswer, pressSendRequest, pressSuggestWording, previewExpertAnswer, previewExpertRequest, privatePanel, privatePanelToggle, proposalsOf, recordAnchor,
   recoverWordingSuggestion, remaining, requestPreview, reviewForm, reviewRegion, runBreadthDepthCheck, seedTopic, sendExpertAnswer, sendExpertRequest,
-  sentAnswerLabel, sentItem, sentList, sentRecord, setupDecisionTopic, signIn, wordingClarification, wordingError, wordingRecover, wordingRequest,
+  sentAnswerLabel, sentItem, sentList, sentRecord, setupDecisionTopic, signIn, wordingClarification, wordingError, wordingRecover, wordingRequest, wordingSession,
 } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
@@ -422,7 +423,7 @@ test("breadth and depth and key question review report every problem and land on
     await expect(form.getByRole("alert")).toHaveText(formUnknown);
     expect(checks()).toBe(1);
     const lostBody = JSON.parse(lost().body) as CheckPayload;
-    const lostSession = JSON.parse(lost().text) as CheckSession;
+    const lostSession = answeredSession<CheckSession>(decodeJobFrames(lost().bytes));
     await expectExperienceFloor(privatePanel(owner), { present: [opener, checkRegion(owner), area1, area2] });
     await goToArea(owner, "decision");
     await goToArea(owner, "overview");
@@ -540,7 +541,7 @@ test("a wording suggestion's unknown outcome survives an area move and is confir
     await expect(wordingRecover(owner)).toHaveAccessibleDescription(wordingRecoverReason);
     expect(suggestions()).toBe(1);
     const lostBody = JSON.parse(lost().body);
-    const lostSession = JSON.parse(lost().text) as { remaining: number };
+    const lostSession = answeredSession<{ remaining: number }>(decodeJobFrames(lost().bytes));
     await expectExperienceFloor(region, { present: [wordingRequest(owner), wordingRecover(owner)] });
 
     // The state is the topic frame's: it is the same after the evidence and claims area and back.
@@ -554,11 +555,14 @@ test("a wording suggestion's unknown outcome survives an area move and is confir
 
     // The recovery sends the lost request again: one suggestion, one question, the focus on its heading.
     const recovered = await recoverWordingSuggestion(owner);
-    expect(recovered.response.ok(), await recovered.response.text()).toBe(true);
+    await wordingSession(owner, recovered.response);
     expect(suggestions()).toBe(2);
     expect(recovered.payload).toEqual(lostBody);
     expect(recovered.payload.request).toMatchObject({ topic_version: flow.topicVersion, wording_version: 1 });
-    const body = await recovered.response.json() as { remaining: number; wording_clarifications: unknown[] };
+    // The confirmed session, read whole: the same command sent again directly replays it (no stage, so no second question).
+    const replayed = await jobDirectly(owner, recovered.request, recovered.payload);
+    expect(replayed.filter(frame => frame.frame === "Progress"), JSON.stringify(replayed)).toHaveLength(0);
+    const body = answeredSession<{ remaining: number; wording_clarifications: unknown[] }>(replayed);
     expect(body.wording_clarifications).toHaveLength(1);
     expect(body.remaining).toBe(lostSession.remaining);
     expect(body.remaining).toBe(before - 1);

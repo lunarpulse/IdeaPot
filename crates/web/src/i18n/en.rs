@@ -1166,7 +1166,6 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::AddArea => "Add area".into(),
         Msg::AreasNote => "Areas you do not mark count as Normal. The AI does not rate importance.".into(),
         Msg::RunCheck => "Run check".into(),
-        Msg::CheckingBreadth => "Checking breadth and depth…".into(),
         Msg::CheckNotRun => "The check could not be run. Your areas are kept; try again.".into(),
         Msg::AreaNameRequired { i } => format!("Name area {i} or remove it.").into(),
         Msg::AreaTooLong => "Keep each area name to 80 characters or fewer.".into(),
@@ -1227,12 +1226,10 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::WordingNotRelated => "Only related members can request an AI wording suggestion.".into(),
         Msg::QuestionsLeft { n } => format!("Questions left in your private session: {n}").into(),
         Msg::WordingRequest { version } => format!("Suggest clearer wording for decision wording v{version}").into(),
-        Msg::WordingRequesting => "Requesting an AI suggestion…".into(),
         Msg::WordingNoQuestions => "Your private session has no questions left, so a suggestion cannot be requested.".into(),
         Msg::WordingOpenSession => "Open your private session in Private AI facilitation to request a suggestion.".into(),
         Msg::WordingRecoverReason => "Confirm the outcome of your earlier suggestion request. This reuses that exact request and cannot use a second question.".into(),
         Msg::WordingRecover => "Request again to confirm".into(),
-        Msg::WordingRecovering => "Confirming your suggestion request…".into(),
         Msg::WordingReady { n } => format!("AI suggestion {n} is ready. Only you can see it.").into(),
         Msg::WordingItemHeading { n, w, t } => format!("AI suggestion {n} for decision wording v{w} at Topic v{t}").into(),
         Msg::AiGeneratedNotAgreement => "AI generated (not agreement)".into(),
@@ -2280,8 +2277,8 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::ModeHelp => "Optional. General gives an ordinary answer; a mode asks the AI to clarify, find conflicts, gather minority views, generate insights or question you Socratically.".into(),
         // </12.24>
         // <14.1>
-        Msg::ProgressAskContext => "Gathering the topic context".into(),
-        Msg::ProgressAskModel => "Waiting for the AI model".into(),
+        Msg::ProgressContext => "Gathering the topic context".into(),
+        Msg::ProgressModel => "Waiting for the AI model".into(),
         Msg::ProgressAskSaving => "Checking and saving the answer".into(),
         Msg::ProgressElapsed { seconds } => format!("{seconds} s").into(),
         // </14.1>
@@ -2293,5 +2290,10 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::SummaryJudgmentsEmpty => "No claim is used as a judgment yet: a judgment is a claim that depends on other claims, linked with Depends on.".into(),
         Msg::SummaryEvidenceEmpty => "No claim is marked as a verified fact yet.".into(),
         // </12.25>
+        // <14.2>
+        Msg::ProgressSummarySaving => "Checking and saving the summary".into(),
+        Msg::ProgressCheckSaving => "Checking and saving the check".into(),
+        Msg::ProgressWordingSaving => "Checking and saving the suggestion".into(),
+        // </14.2>
     }
 }

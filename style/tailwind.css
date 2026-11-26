@@ -240,6 +240,34 @@
   .action-control:disabled {
     cursor: progress;
   }
+  /* A steady control (`ActionControl { steady }`: a job's control with its
+   * progress line below): its idle and busy labels, unseen and unnamed
+   * (empty alternative text), share the grid cell of the label it shows, so
+   * its box is the larger label's in both states and never moves what is
+   * beside or below it when the label changes. The first `content` is the
+   * fallback where the alternative text is not understood. */
+  .action-control[data-idle-label] {
+    display: inline-grid;
+    place-items: center;
+    text-align: center;
+  }
+  .action-control[data-idle-label]::before {
+    content: attr(data-idle-label);
+    content: attr(data-idle-label) / "";
+  }
+  .action-control[data-idle-label]::after {
+    content: attr(data-busy-label);
+    content: attr(data-busy-label) / "";
+  }
+  .action-control[data-idle-label]::before,
+  .action-control[data-idle-label]::after {
+    visibility: hidden;
+  }
+  .action-control[data-idle-label]::before,
+  .action-control[data-idle-label]::after,
+  .action-control__text {
+    grid-area: 1 / 1;
+  }
   .action-reason {
     margin: 0;
     color: var(--ds-color-ink-secondary);
@@ -1901,10 +1929,14 @@
     font-weight: var(--ds-type-meta-weight);
     line-height: var(--ds-type-meta-line-height);
   }
-  /* The progress line beside a submit button: it takes the rest of the row
-   * and shrinks there instead of wrapping below the button; its sentence
-   * wraps (two lines in the panel beside `Ask privately`), centred on the
-   * button. The elapsed seconds stay together. */
+  /* The progress line beside a submit button (the private question's): it
+   * takes the rest of the row and shrinks there instead of wrapping below
+   * the button; its sentence wraps (two lines in the panel beside `Ask
+   * privately`), centred on the button. The elapsed seconds stay together.
+   * Below its control (every other job's) it is a block of the form's
+   * width right after the control's row: empty it has no height (its status
+   * element holds no text), and while a job runs it adds its own lines only
+   * (two lines of meta text, under 38px). */
   .form-progress {
     flex: 1 1 0;
     min-width: 0;

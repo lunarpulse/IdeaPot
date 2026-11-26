@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import {
-  decisionChangeHeading, decisionPanel as panel, expectDecisionOrder, expectTopicVersion, form, goToArea, latestCheck, materialState, openDecision, openPrivatePanel, openSession,
+  decisionChangeHeading, decisionPanel as panel, expectDecisionOrder, expectTopicVersion, form, goToArea, jobDirectly, latestCheck, materialState, openDecision, openPrivatePanel, openSession,
   privatePanel, ready, readyDecisionHydrated, recheckNow, sharingPreview, recordAnchor, recordTail, shownTopicVersion, signIn, submitForm, topicCommit,
   topicVersion as understandingVersion, understanding, workbench, workbenchRoot, limit,
 } from "./support";
@@ -193,17 +193,20 @@ test("withdrawal and original-location loss flag only this topic; private withdr
     for (const [id, title] of [[withdrawn, withdrawnTitle], [lost, lostTitle]]) {
       await expect(composer.getByRole("checkbox", { name: `Attach material: ${title}`, exact: true })).toHaveCount(0);
       // A forged stale selection still reaches the server's exclusion judgment.
+      let forged: unknown;
       await owner.route("**/*generate_sharing_summary*", async route => {
-        const data = route.request().postDataJSON();
-        await route.continue({ postData: JSON.stringify({ ...data, material_ids: [id], command_id: randomUUID() }) });
+        forged = { ...route.request().postDataJSON(), material_ids: [id], command_id: randomUUID() };
+        await route.continue({ postData: JSON.stringify(forged) });
       }, { times: 1 });
       const [response] = await Promise.all([
         owner.waitForResponse(response => response.url().includes("generate_sharing_summary") && response.request().method() === "POST"),
         composer.getByRole("button", { name: "Generate summary", exact: true }).click(),
       ]);
-      expect(await response.text()).toContain("request denied");
-      // The server's refusal stays on the form, with its inputs.
+      // A refusal is the stream's outcome (a 200). The server's refusal stays on the form, with its inputs.
+      expect(response.ok()).toBe(true);
       await expect(composer.getByRole("alert")).toHaveText("Not committed: request denied. Your inputs are retained.");
+      // The forged body, sent again directly (a refusal records nothing), is refused before any stage.
+      expect(await jobDirectly(owner, response.request(), forged)).toEqual([{ frame: "Completed", schema_version: 1, outcome: { Refused: "Denied" } }]);
       await expect(composer.getByRole("checkbox", { name: "Include Q&A 1", exact: true })).toBeChecked();
       await expect(owner.getByRole("heading", { name: "AI summary 1", exact: true })).toHaveCount(0);
     }

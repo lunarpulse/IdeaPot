@@ -953,15 +953,24 @@ pub(crate) const REQUEST_DENIED: &str = "request denied";
 pub(crate) const AI_UNAVAILABLE: &str = "AI response unavailable";
 
 /// What the server says of a private session it cannot read or write, and of
-/// a question it cannot parse (the private question's stream turns its
-/// refusal codes back into these, see `ask_progress::refusal_error`).
+/// a job it cannot parse (every AI job's stream turns its refusal codes back
+/// into these, see `job_progress::refusal_error`).
 pub(crate) const SESSION_UNAVAILABLE: &str = "session unavailable";
 
 pub(crate) const INVALID_REQUEST: &str = "invalid request";
 
+/// What the server says of a wording suggestion requested by a member who is
+/// not related to the topic, and of one for a topic without decision wording
+/// (the stream's `NotRelated` and `NoWording` codes turn back into them, see
+/// `job_progress::refusal_error`).
 pub(crate) const NOT_RELATED: &str = "Only related members can request an AI wording suggestion.";
 
 pub(crate) const NO_WORDING: &str = "There is no decision wording to clarify.";
+
+/// What the server says of a summary whose selected Q&A rests on evidence
+/// that changed since it was answered (the stream's `EvidenceChanged` code
+/// turns back into it, see `job_progress::refusal_error`).
+pub(crate) const EVIDENCE_CHANGED: &str = "Evidence changed — regenerate before use";
 
 /// The server message that hides the home section (no session). It stays a
 /// string comparison until the home list migrates to coded refusals (see the

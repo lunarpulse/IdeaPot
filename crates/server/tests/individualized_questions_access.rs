@@ -4,6 +4,9 @@
 //! content ref; another member's S-07 is the same whether or not someone else
 //! adopted a set and recorded private answers.
 #![cfg(feature = "server")]
+mod support {
+    pub mod job;
+}
 use async_trait::async_trait;
 use ideapot_application::{
     ports::identity::{with_request_principal, RequestIdentity},
@@ -387,25 +390,28 @@ async fn private_key_questions_are_owner_only_and_leave_no_trace_for_other_membe
             .await
             .expect("owner session");
     let session_id = Uuid::parse_str(&session.session_id).expect("session id");
-    let checked = with_request_principal(
-        Some(actor(owner)),
-        check_topic_breadth_depth(BreadthDepthCheckRequestWire {
-            session_id: session.session_id.clone(),
-            command_id: Uuid::now_v7().to_string(),
-            areas: vec![
-                CheckAreaRequestWire {
-                    label: "Pilot evidence sentinel".into(),
-                    importance: AreaImportanceWire::High,
-                },
-                CheckAreaRequestWire {
-                    label: "Rollout timeline sentinel".into(),
-                    importance: AreaImportanceWire::Normal,
-                },
-            ],
-        }),
+    let checked = support::job::answered(
+        with_request_principal(
+            Some(actor(owner)),
+            check_topic_breadth_depth(BreadthDepthCheckRequestWire {
+                session_id: session.session_id.clone(),
+                command_id: Uuid::now_v7().to_string(),
+                areas: vec![
+                    CheckAreaRequestWire {
+                        label: "Pilot evidence sentinel".into(),
+                        importance: AreaImportanceWire::High,
+                    },
+                    CheckAreaRequestWire {
+                        label: "Rollout timeline sentinel".into(),
+                        importance: AreaImportanceWire::Normal,
+                    },
+                ],
+            }),
+        )
+        .await
+        .expect("owner check"),
     )
-    .await
-    .expect("owner check");
+    .await;
     assert_eq!(checked.breadth_depth_checks.len(), 1);
     let check = &checked.breadth_depth_checks[0];
     let check_id = check.check_id.clone();

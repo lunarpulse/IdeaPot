@@ -33,6 +33,12 @@ fn join_ids<const N: usize>(ids: [Option<String>; N]) -> Option<String> {
 /// is the same state when the reason is already said by an element the
 /// control is `described_by` (no second sentence is drawn).
 /// `pressed` makes it a toggle button (`aria-pressed`).
+/// `steady` keeps one box for both labels (a control whose busy label stands
+/// above a progress line): the button carries both labels as
+/// `data-idle-label` and `data-busy-label`, which the stylesheet lays out,
+/// unseen and unnamed, in the same grid cell as the shown label, so the box
+/// is the larger label's whichever is shown; the shown label alone is its
+/// text and accessible name.
 /// An empty `id` omits the attribute; existing named controls keep their ids.
 ///
 /// The simple view (read-only, see `work_mode`) draws no action control — the
@@ -56,6 +62,7 @@ pub fn ActionControl(
     #[props(default)] pressed: Option<bool>,
     #[props(default)] lang: Option<&'static str>,
     #[props(default)] stays_in_simple: bool,
+    #[props(default)] steady: bool,
     #[props(default)] onclick: Option<EventHandler<MouseEvent>>,
     #[props(default)] onmounted: Option<EventHandler<MountedEvent>>,
 ) -> Element {
@@ -64,6 +71,10 @@ pub fn ActionControl(
         return rsx! {};
     }
     let blocked = blocked || blocked_reason.is_some();
+    let labels = steady.then(|| {
+        let busy = busy_label.clone().unwrap_or_else(|| label.clone());
+        (label.clone(), busy)
+    });
     let text = match (busy, busy_label) {
         (true, Some(busy_label)) => busy_label,
         _ => label,
@@ -91,6 +102,8 @@ pub fn ActionControl(
             "aria-controls": controls,
             "aria-pressed": pressed.map(|on| if on { "true" } else { "false" }),
             lang,
+            "data-idle-label": labels.as_ref().map(|(idle, _)| idle.clone()),
+            "data-busy-label": labels.as_ref().map(|(_, working)| working.clone()),
             onmounted: move |event| {
                 if let Some(handler) = onmounted {
                     handler.call(event);
@@ -105,7 +118,11 @@ pub fn ActionControl(
                     handler.call(event);
                 }
             },
-            "{text}"
+            if labels.is_some() {
+                span { class: "action-control__text", "{text}" }
+            } else {
+                "{text}"
+            }
         }
         if let Some(reason) = blocked_reason {
             p { id: "{id}-reason", class: "action-reason", "{reason}" }
@@ -563,6 +580,98 @@ mod tests {
             "{unnamed}"
         );
         assert!(!unnamed.contains("id=\""), "{unnamed}");
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct SteadyProps {
+        steady: bool,
+        busy: bool,
+    }
+
+    #[component]
+    fn Steady(props: SteadyProps) -> Element {
+        rsx! {
+            ActionControl {
+                id: "run",
+                label: "Run check",
+                kind: ActionKind::Primary,
+                busy: props.busy,
+                busy_label: "Working…".to_owned(),
+                steady: props.steady,
+            }
+        }
+    }
+
+    /// S5 (14.2, below): a steady control carries both its labels for the
+    /// stylesheet, idle and busy alike, and shows (names) the label of its
+    /// state only; the stylesheet stacks both, unseen and unnamed, in the
+    /// shown label's grid cell, so its box is the same in both states. A
+    /// control that is not steady is drawn as before.
+    #[test]
+    fn a_steady_control_keeps_one_box_for_both_labels() {
+        for (busy, shown) in [(false, "Run check"), (true, "Working…")] {
+            let html = render(Steady, SteadyProps { steady: true, busy });
+            assert!(
+                html.contains(&format!(
+                    "data-idle-label=\"Run check\" data-busy-label=\"Working…\"><span class=\"action-control__text\">{shown}</span></button>"
+                )),
+                "{html}"
+            );
+            assert_eq!(
+                html.matches("Run check").count(),
+                1 + usize::from(!busy),
+                "{html}"
+            );
+            assert_eq!(
+                html.matches("Working…").count(),
+                1 + usize::from(busy),
+                "{html}"
+            );
+            // Positive control: not steady, the label is the button's text.
+            let plain = render(
+                Steady,
+                SteadyProps {
+                    steady: false,
+                    busy,
+                },
+            );
+            assert!(plain.contains(&format!(">{shown}</button>")), "{plain}");
+            assert!(!plain.contains("data-idle-label"), "{plain}");
+            assert!(!plain.contains("action-control__text"), "{plain}");
+        }
+        let css = include_str!("../../../style/tailwind.css");
+        let grid = css_rule(css, 0, "  .action-control[data-idle-label]");
+        assert!(grid.contains("display: inline-grid;"), "{grid}");
+        for (pseudo, attr) in [
+            ("::before", "data-idle-label"),
+            ("::after", "data-busy-label"),
+        ] {
+            let rule = css_rule(
+                css,
+                0,
+                &format!("  .action-control[data-idle-label]{pseudo}"),
+            );
+            assert!(
+                rule.contains(&format!("content: attr({attr}) / \"\";")),
+                "unnamed: {rule}"
+            );
+        }
+        let hidden = css
+            .find("  .action-control[data-idle-label]::before,\n  .action-control[data-idle-label]::after {")
+            .expect("both labels unseen");
+        assert!(css[hidden..]
+            .split('}')
+            .next()
+            .unwrap()
+            .contains("visibility: hidden;"));
+        let cell = css
+            .find("  .action-control[data-idle-label]::before,\n  .action-control[data-idle-label]::after,\n  .action-control__text {")
+            .expect("one cell");
+        assert!(css[cell..]
+            .split('}')
+            .next()
+            .unwrap()
+            .contains("grid-area: 1 / 1;"));
     }
 
     #[component]

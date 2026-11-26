@@ -1615,6 +1615,11 @@ export type SubmitWait = {
    * asked again by a change recorded meanwhile keeps its opener (`kept`).
    */
   opener?: "kept" | "removed";
+  /**
+   * The POST answers with an AI job's progress stream (`generate_sharing_summary`), whose body a spec never reads: the result is the member's
+   * session, read the app's way once the form has closed on the outcome (`jobSession`).
+   */
+  streamed?: true;
 };
 
 /**
@@ -1636,11 +1641,12 @@ export async function submitForm<R = { target_id: string }>(page: Page, target: 
       page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes(wait.post)),
       target.getByRole("button", { name: wait.submit ?? onDemand.submit ?? name, exact: true }).click(),
     ]);
-    expect(response.ok(), await response.text()).toBe(true);
+    if (wait.streamed) expect(response.ok()).toBe(true);
+    else expect(response.ok(), await response.text()).toBe(true);
     const submitted = response.request().timing();
     // `afterPost`: only a read first issued after the POST response finished counts (it holds the commit); otherwise any read from the click on.
     const after = wait.refresh?.afterPost ? submitted.startTime + Math.max(submitted.responseEnd, 0) - 1 : -Infinity;
-    const result = await response.json();
+    const result = wait.streamed ? await jobSession(page, response, () => expect(target).toBeHidden()) : await response.json();
     const sent: SentBody = response.request().postDataJSON();
     // A command's action; the private panel's forms send named arguments, not an action.
     const action: SentAction = sent.request?.action ?? {};
@@ -1733,6 +1739,8 @@ export const panelCommit = (kind: "understanding" | "agreement"): SubmitWait => 
 });
 /** A POST to `endpoint` only. */
 export const endpointCommit = (endpoint: string): SubmitWait => ({ post: endpoint });
+/** A POST to an AI job's `endpoint`, answered by its progress stream (`SubmitWait.streamed`). */
+export const jobCommit = (endpoint: string): SubmitWait => ({ post: endpoint, streamed: true });
 /** A POST to `submit_{module}` only. */
 export const moduleCommit = (module: string): SubmitWait => ({ post: `submit_${module}` });
 /**
@@ -2026,25 +2034,27 @@ export async function reportLayout(testInfo: TestInfo, entry: LayoutMeasurement)
   console.log(`[screen-measure] ${entry.measure}: ${report.px}px (target <= ${entry.target}) ${entry.viewport} ${JSON.stringify(entry.context)}`);
 }
 
-// The private question's response (14.1): a progress stream the page reads as it arrives (crates/wire/src/progress.rs). Chromium keeps no body of
-// a stream the page reads, and never reports one finished when the page stops reading at its outcome, so no spec reads an `ask_topic_ai` response's
-// body or waits for it to finish: `askSession` reads the session the app's way once the answer has landed in the panel, and `askDirectly` sends the
-// app's request itself and reads the whole stream.
-/** One frame of an `ask_topic_ai` stream: a stage the question entered, or its one outcome, last. */
-export type AskFrame =
+// An AI job's response (14.1, 14.2): a progress stream the page reads as it arrives (crates/wire/src/progress.rs) — the private question's
+// `ask_topic_ai`, the summary's `generate_sharing_summary`, the check's `check_topic_breadth_depth` and the wording suggestion's
+// `suggest_wording_clarification`. Chromium keeps no body of a stream the page reads, and never reports one finished when the page stops reading
+// at its outcome, so no spec reads such a response's body or waits for it to finish: `jobSession` reads the session the app's way once the
+// outcome has landed on the screen, `jobDirectly` sends the app's request itself and reads the whole stream, and `jobRefusal` reads the code a
+// request is refused with that way. A refusal is the stream's outcome, so the response is a 200 whatever the outcome.
+/** One frame of a job's stream: a stage the job entered, or its one outcome, last. */
+export type JobFrame =
   | { frame: "Progress"; schema_version: number; job: string; stage: string; elapsed_s: number }
   | { frame: "Completed"; schema_version: number; outcome: { Answered: { session: unknown } } | { Refused: string } };
 
-/** Reads a whole `ask_topic_ai` stream: the magic `IPF1`, then per frame a big-endian u32 length and that many bytes of JSON; anything else fails. */
-export function decodeAskFrames(body: Buffer): AskFrame[] {
-  if (body.subarray(0, 4).toString("latin1") !== "IPF1") throw new Error(`The ask response is not a progress stream: ${body.toString("utf8")}`);
-  const frames: AskFrame[] = [];
+/** Reads a whole job stream: the magic `IPF1`, then per frame a big-endian u32 length and that many bytes of JSON; anything else fails. */
+export function decodeJobFrames(body: Buffer): JobFrame[] {
+  if (body.subarray(0, 4).toString("latin1") !== "IPF1") throw new Error(`The job response is not a progress stream: ${body.toString("utf8")}`);
+  const frames: JobFrame[] = [];
   let at = 4;
   while (at < body.length) {
-    if (at + 4 > body.length) throw new Error(`The ask response ends inside a frame length at byte ${at}`);
+    if (at + 4 > body.length) throw new Error(`The job response ends inside a frame length at byte ${at}`);
     const length = body.readUInt32BE(at);
     at += 4;
-    if (at + length > body.length) throw new Error(`The ask response ends inside a ${length}-byte frame at byte ${at}`);
+    if (at + length > body.length) throw new Error(`The job response ends inside a ${length}-byte frame at byte ${at}`);
     frames.push(JSON.parse(body.subarray(at, at + length).toString("utf8")));
     at += length;
   }
@@ -2052,44 +2062,52 @@ export function decodeAskFrames(body: Buffer): AskFrame[] {
 }
 
 /** The one `Completed` of `frames`, which must be their last. */
-function completedOf(frames: AskFrame[]): Extract<AskFrame, { frame: "Completed" }> {
-  const completed = frames.filter((frame): frame is Extract<AskFrame, { frame: "Completed" }> => frame.frame === "Completed");
+function completedOf(frames: JobFrame[]): Extract<JobFrame, { frame: "Completed" }> {
+  const completed = frames.filter((frame): frame is Extract<JobFrame, { frame: "Completed" }> => frame.frame === "Completed");
   expect(completed, JSON.stringify(frames)).toHaveLength(1);
   expect(frames.at(-1), JSON.stringify(frames)).toBe(completed[0]);
   return completed[0];
 }
 
 /** The session a whole stream answered with: exactly one `Completed`, last, saying `Answered`. */
-export function answeredSession<S>(frames: AskFrame[]): S {
+export function answeredSession<S>(frames: JobFrame[]): S {
   const { outcome } = completedOf(frames);
-  if (!("Answered" in outcome)) throw new Error(`The question was not answered: ${JSON.stringify(outcome)}`);
+  if (!("Answered" in outcome)) throw new Error(`The job was not answered: ${JSON.stringify(outcome)}`);
   // The stream's session is the app's `AiSessionWire`; each spec names the part of it it reads.
   return outcome.Answered.session as S;
 }
 
 /**
- * Sends `body` to the question's server function as the app sent `request` (its address and content type, with the page's cookies and Origin) and
+ * Sends `body` to the job's server function as the app sent `request` (its address and content type, with the page's cookies and Origin) and
  * reads the whole stream once it has ended. Refusals arrive in the stream too, so the status is 200 whatever the outcome.
  */
-export async function askDirectly(page: Page, request: Request, body: unknown): Promise<AskFrame[]> {
+export async function jobDirectly(page: Page, request: Request, body: unknown): Promise<JobFrame[]> {
   const response = await page.request.post(request.url(), {
     headers: { Origin: new URL(page.url()).origin, "Content-Type": request.headers()["content-type"] ?? "application/json" },
     data: JSON.stringify(body),
   });
   expect(response.status()).toBe(200);
-  return decodeAskFrames(await response.body());
+  return decodeJobFrames(await response.body());
+}
+
+/** The code `body`, sent directly as the app sent `request` (`jobDirectly`), is refused with: the stream's one `Completed`, last, says `Refused`. */
+export async function jobRefusal(page: Page, request: Request, body: unknown): Promise<string> {
+  const { outcome } = completedOf(await jobDirectly(page, request, body));
+  if (!("Refused" in outcome)) throw new Error(`The job was not refused: ${JSON.stringify(outcome)}`);
+  return outcome.Refused;
 }
 
 /**
  * The private session the member of `page` has on the topic it shows (`null`: none yet), read as the app reads it: through the read that uses no
- * question, `load_topic_ai_reflected`, with the page's cookies. That server function sits in the same module as the question's `ask`, so its address
- * is the question's with its own name.
+ * question, `load_topic_ai_reflected`, with the page's cookies, at the address the page itself used (every topic page reads it when it opens).
  */
-export async function privateSession<S>(page: Page, ask: Request): Promise<S | null> {
+export async function privateSession<S>(page: Page): Promise<S | null> {
   const here = topicAreaOf(page);
   if (!here) throw new Error(`privateSession: ${page.url()} is not one of a topic's ten addresses`);
-  const response = await page.request.post(ask.url().replace("ask_topic_ai", "load_topic_ai_reflected"), {
-    headers: { Origin: new URL(page.url()).origin, "Content-Type": ask.headers()["content-type"] ?? "application/json" },
+  const address = await page.evaluate(() => performance.getEntriesByType("resource").map(entry => entry.name).find(name => name.includes("load_topic_ai_reflected")) ?? null);
+  if (!address) throw new Error(`privateSession: ${page.url()} has not read its private session (no load_topic_ai_reflected request)`);
+  const response = await page.request.post(address, {
+    headers: { Origin: new URL(page.url()).origin, "Content-Type": "application/json" },
     data: JSON.stringify({ topic_id: here.topic, minimum: null }),
   });
   const text = await response.text();
@@ -2101,29 +2119,36 @@ export async function privateSession<S>(page: Page, ask: Request): Promise<S | n
 }
 
 /**
- * The session after the question `response` answered: once the answer has landed in the panel (its outcome reached the page), the session is read as
- * the app reads it (`privateSession`, no question used). It is the session the question was asked in, and it holds the question.
+ * The session after the job `response` answered: once `landed` has seen its outcome on the screen, the session is read as the app reads it
+ * (`privateSession`, no question used). It is the session the job's request named.
  */
-export async function askSession<S>(page: Page, response: Response): Promise<S> {
+export async function jobSession<S>(page: Page, response: Response, landed: () => Promise<unknown>): Promise<S> {
   expect(response.ok()).toBe(true);
-  const { request: asked } = response.request().postDataJSON();
-  await expect(qaArticle(page, asked.question)).toBeVisible();
-  const session = await privateSession<S & { session_id: string; turns: { question: string }[] }>(page, response.request());
-  expect(session?.session_id).toBe(asked.session_id);
-  expect(session!.turns.map(turn => turn.question)).toContain(asked.question);
+  await landed();
+  const sent = response.request().postDataJSON();
+  // The question, check and suggestion send a request DTO; the summary sends its arguments by name.
+  const sessionId: string = sent.request?.session_id ?? sent.session_id;
+  const session = await privateSession<S & { session_id: string }>(page);
+  expect(session?.session_id).toBe(sessionId);
   return session!;
+}
+
+/** The session after the question `response` answered: its Q&A has landed in the panel (`jobSession`), and the session holds the question. */
+export async function askSession<S>(page: Page, response: Response): Promise<S> {
+  const { request: asked } = response.request().postDataJSON();
+  const session = await jobSession<S & { turns: { question: string }[] }>(page, response, () => expect(qaArticle(page, asked.question)).toBeVisible());
+  expect(session.turns.map(turn => turn.question)).toContain(asked.question);
+  return session;
 }
 
 /**
  * The code the question `response` was refused with: once the refusal is shown in the panel (its outcome reached the page), the same request (the same
- * command, which a refusal never records) is sent again directly and its whole stream read; its one `Completed`, last, says `Refused`.
+ * command, which a refusal never records) is sent again directly (`jobRefusal`).
  */
 export async function askRefusal(page: Page, response: Response): Promise<string> {
   expect(response.ok()).toBe(true);
   await expect(privatePanel(page).getByRole("alert")).toBeVisible();
-  const { outcome } = completedOf(await askDirectly(page, response.request(), response.request().postDataJSON()));
-  if (!("Refused" in outcome)) throw new Error(`The question was not refused: ${JSON.stringify(outcome)}`);
-  return outcome.Refused;
+  return jobRefusal(page, response.request(), response.request().postDataJSON());
 }
 
 export async function ask<S extends { remaining: number }>(page: Page, question: string): Promise<{ session: S }> {
@@ -2140,74 +2165,97 @@ export async function ask<S extends { remaining: number }>(page: Page, question:
   return { session };
 }
 
-// The private question's progress (14.1): the stages beside `Ask privately` while its `ask_topic_ai` stream runs.
+// The progress of an AI job (14.1, 14.2): the stages at the control that started it while its progress stream runs — beside `Ask privately` in
+// its row, below every other job's control. `base` names the job's line: `ask-ai` (the private question's `Ask privately`), `breadth-depth`
+// (`Run check`), `sharing-summary` (`Generate summary`) and `wording-clarification` (the decision screen's suggestion request, or its
+// confirmation while that is shown).
 /**
- * The progress line beside `Ask privately` (always drawn while the budget allows asking): the stage status, then the seconds outside it. `within` is
- * the question form by default; a spec reading another display language passes that language's private panel.
+ * The progress line `base` (always drawn while the budget allows the job): the stage status, then the seconds outside it. `within` is the question
+ * form by default; a spec reading another job or display language passes the region that holds that job's line.
  */
-export const progressLine = (page: Page, within: Locator = askForm(page)) => within.locator("#ask-ai-progress-line");
+export const progressLine = (page: Page, within: Locator = askForm(page), base = "ask-ai") => within.locator(`[id="${base}-progress-line"]`);
 /** The progress line's live region: the stage sentence only, empty while nothing is under way. */
-export const progressStatus = (page: Page, within?: Locator) => progressLine(page, within).getByRole("status");
+export const progressStatus = (page: Page, within?: Locator, base?: string) => progressLine(page, within, base).getByRole("status");
 /** The seconds waited, beside the status and outside it; absent while nothing is under way. */
-export const progressElapsed = (page: Page, within?: Locator) => progressLine(page, within).locator(".form-progress__elapsed");
+export const progressElapsed = (page: Page, within?: Locator, base?: string) => progressLine(page, within, base).locator(".form-progress__elapsed");
 
 /**
- * Records every text the progress status takes from now on, a change at a time (the text it has now is not included); the getter returns them in
- * order. A page load ends the record.
+ * Records every text the progress status of line `base` takes from now on, a change at a time (the text it has now is not included); the getter
+ * returns them in order. A page load ends the record.
  */
-export async function progressLog(page: Page): Promise<() => Promise<string[]>> {
+export async function progressLog(page: Page, base = "ask-ai"): Promise<() => Promise<string[]>> {
   const key = `ipProgressLog${randomUUID().replaceAll("-", "")}`;
-  await page.evaluate(key => {
-    const read = () => document.querySelector("#ask-ai-progress")?.textContent ?? null;
+  await page.evaluate(({ key, id }) => {
+    const read = () => document.getElementById(id)?.textContent ?? null;
     let last = read();
-    if (last === null) throw new Error("The question form has no progress status");
+    if (last === null) throw new Error(`The page has no progress status #${id}`);
     const log: string[] = [];
     new MutationObserver(() => {
       const text = read() ?? "";
       if (text !== last) { log.push(text); last = text; }
     }).observe(document.body, { subtree: true, childList: true, characterData: true });
     Reflect.set(window, key, log);
-  }, key);
+  }, { key, id: `${base}-progress` });
   return () => page.evaluate(key => [...Reflect.get(window, key)], key);
 }
 
 type Box = { x: number; y: number; width: number; height: number };
-/** One reading of the question form's action row, all taken in the same frame (viewport pixels). */
-export type AskLayout = {
+/** One reading of a job's progress line and the action row of its control, all taken in the same frame (viewport pixels). */
+export type ProgressLayout = {
   viewport: { width: number; height: number };
-  /** The panel's box, `Ask privately` (whatever its busy label says), its row and the progress line. */
-  panel: Box; button: Box; row: Box; line: Box;
+  /**
+   * Where the line stands: `beside` the control inside its row (the private question's), or `below` it, the row's next sibling (every other job's).
+   * The box of the scope it was read in (a private panel, or the region of the decision screen's suggestions), the control (whatever its busy
+   * label says), its row, the progress line, and the line's parent (the row beside, the form or the control's block below).
+   */
+  placement: "beside" | "below"; scope: Box; button: Box; row: Box; line: Box; container: Box;
+  /** The control's id: which control the line belongs to. */
+  control: string;
   /** The status's text, the seconds' text (`null`: not drawn), whether the seconds are inside the status and the focus inside the line. */
   status: string; elapsed: string | null; elapsedInStatus: boolean; focusInLine: boolean;
-  /** The ask's text and its `aria-busy`. */
+  /** The status's own `aria-live` (`null`: none, the polite default of `role=status`) and every id in the line, the line's own first. */
+  statusLive: string | null; lineIds: string[];
+  /** The control's text and its `aria-busy`. */
   buttonLabel: string; buttonBusy: string | null;
-  /** The line's computed line height and font size (px), its height in those lines, and the row's wrapping and alignment. */
-  lineHeight: number; fontSize: number; lines: number; rowWrap: string; rowAlign: string;
+  /**
+   * The line's computed line height and font size (px), its height in those lines, whether its text runs past its box, and the row's wrapping
+   * and alignment.
+   */
+  lineHeight: number; fontSize: number; lines: number; lineOverflows: boolean; rowWrap: string; rowAlign: string;
 };
 
-/** Measures the question form's action row at once, so a stage that changes between two reads cannot mix two layouts. `panel` is the English private panel by default. */
-export async function askLayout(page: Page, panel: Locator = privatePanel(page)): Promise<AskLayout> {
-  return panel.evaluate(panel => {
+/**
+ * Measures the progress line `base` inside `scope` and its control's row at once, so a stage that changes between two reads cannot mix two
+ * layouts. The row is the action row holding the line, or else the action row right before it; the control is the button the row holds directly.
+ */
+export async function progressLayout(scope: Locator, base: string): Promise<ProgressLayout> {
+  return scope.evaluate((scope, base) => {
     const box = (element: Element) => { const rect = element.getBoundingClientRect(); return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }; };
-    const button = panel.querySelector("#ask-ai-submit");
-    const line = panel.querySelector("#ask-ai-progress-line");
-    const status = line?.querySelector("#ask-ai-progress[role=status]");
-    const row = button?.closest(".action-row");
-    if (!button || !line || !status || !row) throw new Error("The question form has no ask, progress line, status or row");
+    const line = scope.querySelector(`[id="${base}-progress-line"]`);
+    const status = line?.querySelector(`[id="${base}-progress"][role=status]`);
+    const holding = line?.closest(".action-row");
+    const before = line?.previousElementSibling;
+    const row = holding ?? (before?.matches(".action-row") ? before : null);
+    const button = row?.querySelector(":scope > button");
+    const container = line?.parentElement;
+    if (!line || !status || !row || !button || !container) throw new Error(`No progress line, status, row or control of ${base}`);
     const elapsed = line.querySelector(".form-progress__elapsed");
     const style = getComputedStyle(line);
     const rowStyle = getComputedStyle(row);
     const lineHeight = parseFloat(style.lineHeight);
     return {
       viewport: { width: window.innerWidth, height: window.innerHeight },
-      panel: box(panel), button: box(button), row: box(row), line: box(line),
+      placement: holding ? "beside" as const : "below" as const,
+      scope: box(scope), button: box(button), row: box(row), line: box(line), container: box(container),
+      control: button.id,
       status: status.textContent ?? "", elapsed: elapsed ? elapsed.textContent ?? "" : null,
       elapsedInStatus: elapsed !== null && status.contains(elapsed), focusInLine: line.contains(document.activeElement),
+      statusLive: status.getAttribute("aria-live"), lineIds: [line, ...line.querySelectorAll("[id]")].map(element => element.id),
       buttonLabel: (button.textContent ?? "").trim(), buttonBusy: button.getAttribute("aria-busy"),
       lineHeight, fontSize: parseFloat(style.fontSize), lines: line.getBoundingClientRect().height / lineHeight,
-      rowWrap: rowStyle.flexWrap, rowAlign: rowStyle.alignItems,
+      lineOverflows: line.scrollWidth > line.clientWidth + 1, rowWrap: rowStyle.flexWrap, rowAlign: rowStyle.alignItems,
     };
-  });
+  }, base);
 }
 
 /**
@@ -2783,8 +2831,8 @@ export async function pressRunCheck(page: Page): Promise<void> {
 }
 
 /**
- * Submits the check form (opening it when closed) and returns the browser's request body and the server response: the form closes, its
- * opener says so, and the focus lands on the new check's heading.
+ * Submits the check form (opening it when closed) and returns the browser's request body and the member's session once the check has landed
+ * (`jobSession`): the form closes, its opener says so, and the focus lands on the new check's heading.
  */
 export async function runBreadthDepthCheck<P, S extends { breadth_depth_checks?: unknown[] }>(page: Page): Promise<{ payload: P; response: S }> {
   await openCheckForm(page);
@@ -2792,11 +2840,10 @@ export async function runBreadthDepthCheck<P, S extends { breadth_depth_checks?:
     page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("check_topic_breadth_depth")),
     pressRunCheck(page),
   ]);
-  expect(response.ok()).toBe(true);
-  const session = await response.json() as S;
+  // The form closes only on the check's own answer.
+  const session = await jobSession<S>(page, response, () => expect(checkForm(page)).toHaveCount(0));
   const checks = session.breadth_depth_checks ?? [];
   expect(checks.length).toBeGreaterThan(0);
-  await expect(checkForm(page)).toHaveCount(0);
   await expect(checkRegion(page)).toBeHidden();
   await expect(checkOpener(page)).toHaveAttribute("aria-expanded", "false");
   await expect(checkHeading(page, checks.length)).toBeFocused();
@@ -3498,6 +3545,16 @@ export const wordingRequest = (page: Page) => wordingClarification(page).locator
 /** The button that sends the retained request again to confirm an unknown outcome, and the region's error line. */
 export const wordingRecover = (page: Page) => wordingClarification(page).locator("#wording-clarification-recover");
 export const wordingError = (page: Page) => wordingClarification(page).locator("#wording-clarification-error");
+/** The line saying the last request's suggestion is ready (gone while another request is under way). */
+export const wordingReady = (page: Page) => wordingClarification(page).locator("#wording-clarification-ready");
+
+/** The session after the suggestion `response` answered (`jobSession`): the request is no longer under way and its suggestion is said to be ready. */
+export async function wordingSession<S>(page: Page, response: Response): Promise<S> {
+  return jobSession<S>(page, response, async () => {
+    await expect(wordingRequest(page)).not.toHaveAttribute("aria-busy", "true");
+    await expect(wordingReady(page)).toBeVisible();
+  });
+}
 
 /** Presses the request button without waiting for an answer (a lost response). */
 export async function pressSuggestWording(page: Page): Promise<void> {

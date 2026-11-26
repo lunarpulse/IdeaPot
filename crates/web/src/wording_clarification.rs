@@ -8,24 +8,36 @@
 use dioxus::prelude::*;
 #[cfg(feature = "server")]
 use ideapot_kernel::Uuid;
-use ideapot_wire::{AiSessionWire, WordingClarificationRequestWire};
+use ideapot_wire::WordingClarificationRequestWire;
 #[cfg(feature = "server")]
 use ideapot_wire::{ClarifiedFieldWire, WordingClarificationWire};
 
 /// Requests an AI wording suggestion for the stored decision wording version
-/// the owner is looking at. A non-owner or unknown session gets the same
-/// "not found" as a missing one.
+/// the owner is looking at, as its progress stream (`crate::job_progress`).
+/// A non-owner or unknown session gets the same "not found" refusal as a
+/// missing one.
 #[server]
 pub async fn suggest_wording_clarification(
     request: WordingClarificationRequestWire,
-) -> Result<AiSessionWire, ServerFnError> {
+) -> Result<dioxus::fullstack::ByteStream, ServerFnError> {
+    Ok(crate::job_progress::job_stream(wording_job(request)).await)
+}
+
+/// The checks `suggest_wording_clarification` makes before the suggestion
+/// runs, in order: the requester's session, the model, the limits, then the
+/// ids. A wording suggestion has no text of the requester's own: only when a
+/// stage hook is set (a test build) is the topic's title read as its probe.
+#[cfg(feature = "server")]
+async fn wording_job(
+    request: WordingClarificationRequestWire,
+) -> Result<crate::job_progress::Job, ServerFnError> {
     let WordingClarificationRequestWire {
         session_id,
         command_id,
         topic_version,
         wording_version,
     } = request;
-    let (state, _) = crate::routes::owned_ai_session(&session_id).await?;
+    let (state, view) = crate::routes::owned_ai_session(&session_id).await?;
     let principal = crate::routes::request_principal(state.identity.as_ref())
         .await
         .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
@@ -33,7 +45,8 @@ pub async fn suggest_wording_clarification(
         .ai_model_id
         .as_deref()
         .filter(|model| !model.trim().is_empty())
-        .ok_or_else(|| ServerFnError::new("AI response unavailable"))?;
+        .ok_or_else(|| ServerFnError::new("AI response unavailable"))?
+        .to_owned();
     if state.ai_question_limit.is_none()
         || state
             .ai_context_input_budget
@@ -44,45 +57,34 @@ pub async fn suggest_wording_clarification(
     let session_id = Uuid::parse_str(&session_id).map_err(|_| ServerFnError::new("not found"))?;
     let command_id =
         Uuid::parse_str(&command_id).map_err(|_| ServerFnError::new("invalid request"))?;
-    ideapot_application::suggest_wording_clarification(
-        &ideapot_application::AiSessionModelPorts {
-            commit: state
-                .topic_commit
-                .as_deref()
-                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
-            reader: state
-                .ai_session_read
-                .as_deref()
-                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
-            workbench: state
-                .workbench_read
-                .as_deref()
-                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
-            content: state
-                .topic_content
-                .as_deref()
-                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
-            model: state
-                .ai_model
-                .as_deref()
-                .ok_or_else(|| ServerFnError::new("AI response unavailable"))?,
-            ids: state.id_port.as_ref(),
-            clock: state.clock_port.as_ref(),
-        },
-        &principal,
-        ideapot_application::SuggestWordingClarificationRequest {
+    let probe = match (
+        state.ai_stage_hook.is_some(),
+        state.ai_session_read.as_deref(),
+    ) {
+        (true, Some(reader)) => reader
+            .topic_content(view.state.topic_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|topic| topic.title_text)
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
+    crate::job_progress::Job::accepted(
+        state,
+        &view,
+        principal,
+        crate::job_progress::JobRequest {
             session_id,
             command_id,
-            topic_version,
-            wording_version,
             model_id,
-            input_budget: state.ai_context_input_budget,
+            probe,
+            work: crate::job_progress::JobWork::Wording {
+                topic_version,
+                wording_version,
+            },
         },
     )
-    .await
-    .map_err(crate::routes::ai_session_failure)?;
-    let (_, view) = crate::routes::owned_ai_session(&session_id.to_string()).await?;
-    crate::routes::session_payload(view).await
 }
 
 /// The wire form of the owner's stored suggestions; numbers only, no ids.

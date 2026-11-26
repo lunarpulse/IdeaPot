@@ -1,9 +1,11 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
-//! Reads the progress stream `ask_topic_ai` answers with (14.1).
+//! Reads the progress stream every AI job's server function answers with
+//! (14.1, 14.2).
 
 use dioxus::fullstack::ByteStream;
 use ideapot_wire::{
-    encode_frame, AiSessionWire, JobOutcomeWire, ProgressDecoder, ProgressFrameWire, PROGRESS_MAGIC,
+    encode_frame, AiSessionWire, JobFailureWire, JobOutcomeWire, ProgressDecoder,
+    ProgressFrameWire, ProgressStageWire, PROGRESS_MAGIC,
 };
 
 /// The whole response body, read to the end of the stream.
@@ -43,13 +45,33 @@ pub fn frames(body: &[u8]) -> Vec<ProgressFrameWire> {
     frames
 }
 
-/// The session of an answered question.
-pub async fn answered(stream: ByteStream) -> AiSessionWire {
-    match frames(&body(stream).await).pop() {
+/// What a job's whole response says: the session holding its recorded
+/// result, or its refusal code with the stages it entered before it.
+pub fn settled(body: &[u8]) -> Result<AiSessionWire, (Vec<ProgressStageWire>, JobFailureWire)> {
+    let mut frames = frames(body);
+    let outcome = frames.pop();
+    let stages = frames
+        .into_iter()
+        .filter_map(|frame| match frame {
+            ProgressFrameWire::Progress { stage, .. } => Some(stage),
+            _ => None,
+        })
+        .collect();
+    match outcome {
         Some(ProgressFrameWire::Completed {
             outcome: JobOutcomeWire::Answered { session },
             ..
-        }) => session,
-        other => panic!("the question was not answered: {other:?}"),
+        }) => Ok(session),
+        Some(ProgressFrameWire::Completed {
+            outcome: JobOutcomeWire::Refused(code),
+            ..
+        }) => Err((stages, code)),
+        other => panic!("no outcome: {other:?}"),
     }
+}
+
+/// The session of an answered job.
+pub async fn answered(stream: ByteStream) -> AiSessionWire {
+    settled(&body(stream).await)
+        .unwrap_or_else(|refused| panic!("the job was not answered: {refused:?}"))
 }

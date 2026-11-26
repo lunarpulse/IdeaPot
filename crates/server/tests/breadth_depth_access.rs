@@ -4,7 +4,7 @@
 //! another member's panel, the S-04 sharing preview or answer reuse.
 #![cfg(feature = "server")]
 mod support {
-    pub mod ask;
+    pub mod job;
 }
 use async_trait::async_trait;
 use ideapot_application::{
@@ -33,11 +33,21 @@ use ideapot_web::{
 };
 use ideapot_wire::{
     AiAnswerWire, AiSessionWire, AreaImportanceWire, BreadthDepthCheckRequestWire,
-    CheckAreaRequestWire, CheckAreaWire, CoverageLevelWire, MissingMemberPerspectiveWire,
-    RecordsUsedWire, ReflectedReadWire, ShareSelectionWire, SharingPreviewRequestWire,
-    WorkbenchActionWire, WorkbenchCommandWire,
+    CheckAreaRequestWire, CheckAreaWire, CoverageLevelWire, JobFailureWire,
+    MissingMemberPerspectiveWire, RecordsUsedWire, ReflectedReadWire, ShareSelectionWire,
+    SharingPreviewRequestWire, WorkbenchActionWire, WorkbenchCommandWire,
 };
 use std::sync::{Arc, Mutex};
+
+/// The whole response of `who` (`None`: anonymous) asking for `request`.
+async fn check(who: Option<Uuid>, request: BreadthDepthCheckRequestWire) -> Vec<u8> {
+    support::job::body(
+        with_request_principal(who.map(actor), check_topic_breadth_depth(request))
+            .await
+            .expect("a stream, refusals included"),
+    )
+    .await
+}
 
 fn actor(id: Uuid) -> Principal {
     Principal {
@@ -300,7 +310,7 @@ async fn breadth_depth_check_is_owner_only_and_stays_in_the_owners_panel() {
             .await
             .expect("owner session");
     let session_id = Uuid::parse_str(&session.session_id).expect("session id");
-    let asked = support::ask::answered(
+    let asked = support::job::answered(
         with_request_principal(
             Some(actor(owner)),
             ask_topic_ai(ideapot_wire::AskTopicAiRequestWire {
@@ -345,33 +355,22 @@ async fn breadth_depth_check_is_owner_only_and_stays_in_the_owners_panel() {
     let events = store.event_count();
     let calls = model.requests().len();
 
-    // Anonymous callers are refused before anything else.
-    let anonymous = with_request_principal(
-        None,
-        check_topic_breadth_depth(request(&session.session_id)),
-    )
-    .await
-    .expect_err("anonymous check")
-    .to_string();
-    assert!(anonymous.contains("unauthenticated"), "{anonymous}");
+    // Anonymous callers are refused before anything else, before any stage.
+    let anonymous = check(None, request(&session.session_id)).await;
+    assert_eq!(
+        support::job::settled(&anonymous),
+        Err((Vec::new(), JobFailureWire::Unauthenticated))
+    );
     // Another member (related or not), a non-member and an unknown session id
-    // are indistinguishable: the same "not found", no model call, no write.
-    let unknown = with_request_principal(
-        Some(actor(owner)),
-        check_topic_breadth_depth(request(&Uuid::now_v7().to_string())),
-    )
-    .await
-    .expect_err("unknown session")
-    .to_string();
-    assert!(unknown.contains("not found"), "{unknown}");
+    // are indistinguishable: the same "not found" byte for byte, before any
+    // stage, no model call, no write.
+    let unknown = check(Some(owner), request(&Uuid::now_v7().to_string())).await;
+    assert_eq!(
+        support::job::settled(&unknown),
+        Err((Vec::new(), JobFailureWire::NotFound))
+    );
     for who in [observer, consultant, bystander, outsider] {
-        let denied = with_request_principal(
-            Some(actor(who)),
-            check_topic_breadth_depth(request(&session.session_id)),
-        )
-        .await
-        .expect_err("non-owner check")
-        .to_string();
+        let denied = check(Some(who), request(&session.session_id)).await;
         assert_eq!(denied, unknown, "{who}");
     }
     assert_eq!(store.event_count(), events, "refused checks write nothing");
@@ -382,12 +381,8 @@ async fn breadth_depth_check_is_owner_only_and_stays_in_the_owners_panel() {
     );
 
     // The owner's check: one model call and one atomic batch of three events.
-    let checked = with_request_principal(
-        Some(actor(owner)),
-        check_topic_breadth_depth(request(&session.session_id)),
-    )
-    .await
-    .expect("owner check");
+    let checked = support::job::settled(&check(Some(owner), request(&session.session_id)).await)
+        .expect("owner check");
     assert_eq!(store.event_count(), events + 3, "answer, evidence, debit");
     let requests = model.requests();
     assert_eq!(requests.len(), calls + 1);

@@ -940,6 +940,22 @@ pub async fn compose_summary(
     principal: &Principal,
     request: ComposeSummaryRequest<'_>,
 ) -> Result<AiSessionResult, AiSessionCommandError> {
+    compose_summary_with_progress(ports, principal, request, &NoProgress).await
+}
+
+/// [`compose_summary`] reporting each stage it enters to `progress`: context
+/// assembly once authorization, stale evidence, limit, approval and the
+/// selected materials have been judged and before any content is read;
+/// model wait once the context is assembled, before the last checks of
+/// context and approval that precede the model call; recording once the
+/// model has answered. A refusal before authorization, a replayed command
+/// and a failure end the stages where they occur.
+pub async fn compose_summary_with_progress(
+    ports: &AiSessionModelPorts<'_>,
+    principal: &Principal,
+    request: ComposeSummaryRequest<'_>,
+    progress: &dyn JobProgress,
+) -> Result<AiSessionResult, AiSessionCommandError> {
     let AiSessionModelPorts {
         commit,
         reader,
@@ -1066,6 +1082,12 @@ pub async fn compose_summary(
         }
         materials.push(material);
     }
+    progress
+        .entered(
+            JobKindWire::ShareSummary,
+            ProgressStageWire::ContextAssembly,
+        )
+        .await;
     let topic = reader
         .topic_content(state.topic_id)
         .await
@@ -1151,16 +1173,29 @@ pub async fn compose_summary(
             input_budget: budget,
         },
     );
+    // Report the model wait before the last checks, never between them and
+    // the provider call (see `ask_question_with_progress`).
+    progress
+        .entered(JobKindWire::ShareSummary, ProgressStageWire::ModelWait)
+        .await;
     let refresh = workbench
         .workbench_snapshot(state.topic_id)
         .await
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::Conflict)?;
+    // The requester must still have the session before anything reaches the
+    // model, as for a question (a lost membership is a conflict).
     if super::context_assembler::ContextAssembler::context_stream_versions(
         &refresh,
         owner,
         &guard_materials,
     ) != context_versions
+        || !super::access::AccessService::<dyn AccessReadPort>::session_decision(
+            owner,
+            &refresh.access,
+            state.owner_id,
+        )
+        .allowed
     {
         return Err(AiSessionCommandError::Conflict);
     }
@@ -1188,6 +1223,9 @@ pub async fn compose_summary(
             crate::ModelError::Unavailable => AiSessionCommandError::ModelUnavailable,
             crate::ModelError::InvalidResponse => AiSessionCommandError::InvalidModelResponse,
         })?;
+    progress
+        .entered(JobKindWire::ShareSummary, ProgressStageWire::Recording)
+        .await;
     let refreshed = workbench
         .workbench_snapshot(state.topic_id)
         .await
