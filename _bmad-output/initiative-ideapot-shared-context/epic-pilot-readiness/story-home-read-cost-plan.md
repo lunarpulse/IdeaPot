@@ -3,7 +3,7 @@ title: '홈 읽기 서버 비용과 라이브 읽기 훅의 단일 비행 정리
 type: 'bugfix'
 ticket: '14'
 created: '2026-11-26'
-status: in-progress
+status: done
 baseline_revision: 'ca9f5ba5bc'
 route: 'full'
 route_source: 'auto'
