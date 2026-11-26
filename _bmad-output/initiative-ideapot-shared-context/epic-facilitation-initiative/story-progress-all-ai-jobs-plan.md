@@ -3,7 +3,7 @@ title: '진행 상태를 모든 AI 작업에 적용'
 type: 'feature'
 ticket: '2'
 created: '2026-11-25'
-status: in-progress
+status: done
 baseline_revision: '6eb9b19e04'
 route: 'full'
 route_source: 'auto'
