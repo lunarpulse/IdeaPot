@@ -3,7 +3,7 @@ title: '개요·결정 화면 사용성 2: 키보드 포커스 링과 좁은 화
 type: 'feature'
 ticket: '26'
 created: '2026-11-26'
-status: in-progress
+status: done
 baseline_revision: '9f9691afe6'
 route: 'full'
 risk: 'medium'
