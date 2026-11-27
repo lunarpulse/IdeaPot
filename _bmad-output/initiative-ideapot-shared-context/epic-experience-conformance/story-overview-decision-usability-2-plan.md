@@ -3,8 +3,8 @@ title: '개요·결정 화면 사용성 2: 키보드 포커스 링과 좁은 화
 type: 'feature'
 ticket: '26'
 created: '2026-11-26'
-status: ready-for-dev
-baseline_revision: ''
+status: in-progress
+baseline_revision: '9f9691afe6'
 route: 'full'
 risk: 'medium'
 model: 'GPT-6.2-Astra Medium'
@@ -52,3 +52,25 @@ model: 'GPT-6.2-Astra Medium'
 ## 범위 인계
 
 `tickets.toml`의 12.27(a,e,o)/S2, 12.28(b)/S3, 12.29(c,l,p)/S4, 12.30(j,m)/S5, 12.31(d,i,n)/S6, 12.32(f,q)/S7에 원래 후보와 열린 질문을 보존했다. (k)는 13.13에서 완료했다. 오늘 정한 것은 S1뿐이다. 계획 작업에서는 제품·시험·빌드를 실행하지 않았다.
+
+## Implementation Notes
+
+### K1 · K1-M — CSS와 첫 실제 브라우저 측정
+
+- `style/tailwind.css`: skip link 상단 8px, `.screen`·`.app-content`·내비·개인 패널의 scroll-padding 8px, `.work-mode`의 숨은 상태 영역 위치 기준을 해당 행으로 변경했다. 홈의 독립 `.work-mode` 행은 실제 측정에서 컨트롤이 경계에 닿아 상하좌우 실제 padding 8px을 더했다.
+- 기존 `overview-decision-usability.spec.ts` PG 스모크는 5/5 통과했다. 별도 K1-M 실제 Chromium 측정(`/tmp/ideapot-1226-measure/`)에서 320×568 EN 독립 작업 모드 버튼 오른쪽 링 3.67px, 720×900 상단 링 7px 잘림을 각각 발견해 padding을 보완하고 재측정했다. 최종 재측정에서 지정 창의 키보드 도달 독립 컨트롤 링 잘림 0; 320×568 EN·KO 루트 가로·세로 넘침 0, 본문 스크롤 범위 6615/6340px. 719px은 `.app-content`, 720px은 `.screen`이 정·역방향 포커스로 스크롤됐다. 1200×800 열린 패널의 `Ask privately`에 닿았고 링 손실은 없었다.
+- EN 320×568의 긴 결정 fixture 헤더 끝은 y=614.39px였다. skip link에서 Enter는 `#main-content`에 포커스를 옮겼다. 모드 상태는 처음 비고 명시적 전환 뒤에만 `Work mode: Simple view · read-only`가 나타났다. 측정은 기하와 DOM 근거이며 스크린리더 실제 발화나 스크린샷 기반 paint 검증은 아니다.
+- 화면보다 큰 포커스 가능 `.member-states__scroll` 영역(높이 약 1609px)의 링 전체는 568px 창에 동시에 들어갈 수 없다. 독립 컨트롤의 링 합격과 구분해 기록하며 그 영역 전체가 보인다고 주장하지 않는다. CSS 가드 회수는 K2 이후 수행한다.
+
+### K2 — 키보드 경로와 루트 스크롤 회귀
+
+- `e2e/support.ts`에 현재 포커스 요소의 outline과 각 clipping 조상의 client box를 축별로 비교하는 읽기 전용 기하 helper를 더했다. `overview-decision-usability.spec.ts`의 두 시험은 실제 Tab·Shift+Tab 경로, 창 크기·패널 상태, 긴 헤더의 루트 스크롤과 명시적 모드 전환의 상태 영역을 확인한다.
+- 첫 PG 실행은 6/7: 모드 전환이 예약한 두 프레임 뒤 포커스 복귀와 시험의 Tab이 경쟁해 viewport 단언에서 실패했다. 진단에서 처음 도달한 요소의 링 손실은 0이고 이후 포커스가 전환 버튼으로 돌아가는 것을 관찰했다. 제품의 예약된 복귀를 기다린 뒤 Tab을 시작하도록 시험을 고쳤으며 viewport 단언을 유지했다.
+- 정적 검사: helper 검사 86파일 위반 0, helper·report 자체 시험 통과, 변경 TS strict 검사 통과. 수정 뒤 PG `overview-decision-usability.spec.ts` 7/7 통과(`local://5075.log`); Turso 같은 스펙도 통과(`/tmp/ideapot-1226-gates/turso-overview-decision-usability.spec.ts.log`). 나머지 스펙·가드·전체 관문은 별도 기록한다.
+
+### K3 — 리뷰·가드·전체 관문
+
+- 독립 CSS·시험 리뷰(GPT-6.1-Terra High)는 구체적 결함을 발견하지 않았다. 시각적 paint와 실제 보조기술 발화는 자동 기하·DOM 검사로 증명하지 않는다.
+- 격리 이미지의 세 CSS 음성 대조: skip link 상단 여백을 없애자 G1이 위쪽 링 7px 손실, scroll-padding을 없애자 G1이 작업 모드 버튼 아래쪽 7.390625px 손실, `.work-mode` 위치 지정을 없애자 G2가 루트 세로 넘침 143px을 각각 검출했다(`/tmp/ideapot-1226-guards/{skip,scroll,status}-test.log`). 저장소 CSS는 바꾸지 않았고 이후 정상 코드의 PG 스펙이 다시 통과했다.
+- 좁은 실행: `overview-decision-usability`, `experience-gate`, `work-mode`, `private-panel-usability` 모두 PG·Turso 통과(`/tmp/ideapot-1226-gates/`). fmt, workspace clippy, 서버 clippy, wasm clippy, `cargo xtask verify`, `experience-check`·`--self-test` 종료 0.
+- 첫 전체 PG는 `withdrawal.spec.ts`의 reflected-read 15초 대기에서 1건 실패(274 통과, 2 미실행), 같은 백엔드 단독 1회 재실행은 1/1 통과했다. 이후 전체 PG 277/277(25.1분), 전체 Turso 277/277(30.1분), 실패·미실행 0(`/tmp/ideapot-1226-gates/final-{pg,turso}/`). 보고 전용 경험 예산은 각 30화면 중 14건 초과다.

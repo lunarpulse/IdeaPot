@@ -712,6 +712,7 @@
   - (f) 회고 액션 A7(SM-C2 존재 매트릭스 e2e)·A3(스펙 등록 정적 검사).
   - (g) K1-M 발견: 키보드 포커스 스크롤이 7px 포커스 링(외곽선 3px + offset 4px)을 모든 폭에서 2–7.5px 자른다 — `scroll-margin`/`scroll-padding` 없음(`style/tailwind.css` 링 규칙 ~1373-1390), 건너뛰기 링크(`.skip-link` `top: 0`, ~486-490)는 창 위로 7px 잘린다.
   - (h) K1-M 발견: 시드 사안 320×568 영어에서 `#work-mode-announce`(`crates/web/src/work_mode.rs` ~302, `.visually-hidden` `position: absolute`)의 조상에 위치 지정 요소가 없어(`.work-mode` ~2360에 `position` 없음) 문서가 세로로 14px 스크롤된다(머리글이 창보다 길 때만).
+  - (g,h) 해소(12.26, 2026-11-27): 스크롤 영역과 독립 작업 모드 행에 포커스 여백을 두고 숨은 알림의 위치 기준을 행에 묶었다. 실제 키보드 경로는 PG·Turso 회귀 시험으로 고정하고 세 CSS 음성 대조는 PG에서 확인했다. 화면보다 큰 `.member-states__scroll`은 링 전체가 짧은 창에 동시에 들어가지 않는 별도 한계이며, 실제 보조기술 발화는 측정하지 않았다.
   - (i) K2-M 발견: 결정 문구가 있을 때 문구와 `Record your statement` 사이에 내용 없는 34px 테두리 상자 — `ProposeWordingForm`(`crates/web/src/agreement.rs` ~476)의 `FormDisclosureView`(`crates/web/src/form.rs` ~1594-1623)가 폼을 제공하지 않을 때도 `div.section.stack > div.action-row`를 그린다(기준선부터 있던 것, 12.25가 위치만 옮김).
   - (j) 720px 미만에서 연 작업 공간 내비(`.workspace-nav--open`, `max-height: 60vh`)는 스크롤하는 내용 열 위에 그대로 남는다(B2 결정 범위 밖).
   - (k) `attention-surfaces.spec.ts:228` Turso 플레이크(K4 검증 첫 실행 1 failed, 단독 재실행 3/3 통과, 기준선과 같은 줄) — [추정] `recordAnnouncements`가 이미 본 `#attention-announcement` 요소의 글 변화만 적어, 알림 글을 가진 채 새로 그려지면 기록이 빈다. 12.26이 아니라 **13.13**(e2e 플레이크 목록) 몫.

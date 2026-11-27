@@ -239,12 +239,123 @@ export const homeTopicCard = (page: Page, title: string) =>
 // The application shell around every screen.
 /** The signed-in shell's workspace navigation. */
 export const workspaceNav = (page: Page) => page.getByRole("navigation", { name: "Workspace and topic", exact: true });
+/** The shell's first keyboard stop; activating it moves focus to `mainContent`. */
+export const skipLink = (page: Page) => page.locator(".skip-link");
 /** The header of a topic surface: the area's name and the topic's title (its one level-one heading). */
 export const contextHeader = (page: Page) => page.locator('[data-component="context-header"]');
 /** The signed-out shell's app bar. */
 export const appBar = (page: Page) => page.getByRole("banner");
 /** The wrapper every screen renders in; the skip link and the navigation links move focus to it. */
 export const mainContent = (page: Page) => page.locator("#main-content");
+
+export type KeyboardFocusReading = {
+  element: string;
+  focusVisible: boolean;
+  width: number;
+  height: number;
+  outlineWidth: number;
+  outlineOffset: number;
+  outlineStyle: string;
+  clipped: { top: number; right: number; bottom: number; left: number };
+  owner: string;
+  scrollTop: number;
+  rootScrollTop: number;
+};
+
+/**
+ * Snapshot of the current focus, without moving it. `element` is the DOM id or tag name, never a label.
+ * `owner` names the nearest ancestor with a scrollable range, or is empty if there is none.
+ * Compare positions across key presses to show which owner actually moved. The rectangular outline check
+ * covers viewport and overflow clipping, not occlusion by other elements or the shape of painted pixels.
+ */
+export async function keyboardFocusReading(page: Page): Promise<KeyboardFocusReading> {
+  return page.evaluate(() => {
+    const active = document.activeElement;
+    const root = document.scrollingElement;
+    if (!active || !root) throw new Error("Expected an active element and a document scrolling element");
+
+    const rect = active.getBoundingClientRect();
+    const style = getComputedStyle(active);
+    const outlineWidth = Number.parseFloat(style.outlineWidth);
+    const outlineOffset = Number.parseFloat(style.outlineOffset);
+    const outset = outlineWidth + outlineOffset;
+    let left = 0;
+    let top = 0;
+    let right = document.documentElement.clientWidth;
+    let bottom = document.documentElement.clientHeight;
+    let owner: Element | null = null;
+    const clips = (overflow: string) =>
+      overflow === "clip" || overflow === "hidden" || overflow === "auto" || overflow === "scroll";
+
+    // The document scroller clips at the viewport, not at its scrolled border box.
+    for (let ancestor = active.parentElement; ancestor && ancestor !== root; ancestor = ancestor.parentElement) {
+      const { overflowX, overflowY } = getComputedStyle(ancestor);
+      const clipsX = clips(overflowX);
+      const clipsY = clips(overflowY);
+      if (!clipsX && !clipsY) continue;
+
+      const { clientLeft, clientTop, clientWidth, clientHeight } = ancestor;
+      if (!owner && (
+        (clipsX && overflowX !== "clip" && ancestor.scrollWidth > clientWidth) ||
+        (clipsY && overflowY !== "clip" && ancestor.scrollHeight > clientHeight)
+      )) {
+        owner = ancestor;
+      }
+
+      const box = ancestor.getBoundingClientRect();
+      if (clipsX) {
+        const clientX = box.left + clientLeft;
+        left = Math.max(left, clientX);
+        right = Math.min(right, clientX + clientWidth);
+      }
+      if (clipsY) {
+        const clientY = box.top + clientTop;
+        top = Math.max(top, clientY);
+        bottom = Math.min(bottom, clientY + clientHeight);
+      }
+    }
+
+    const ownerClass = owner?.classList.item(0);
+    return {
+      element: active.id || active.tagName,
+      focusVisible: active.matches(":focus-visible"),
+      width: rect.width,
+      height: rect.height,
+      outlineWidth,
+      outlineOffset,
+      outlineStyle: style.outlineStyle,
+      clipped: {
+        top: Math.max(0, top - (rect.top - outset)),
+        right: Math.max(0, rect.right + outset - right),
+        bottom: Math.max(0, rect.bottom + outset - bottom),
+        left: Math.max(0, left - (rect.left - outset)),
+      },
+      owner: ownerClass ? `.${ownerClass}` : owner?.id || owner?.tagName || "",
+      scrollTop: owner?.scrollTop ?? 0,
+      rootScrollTop: root.scrollTop,
+    };
+  });
+}
+
+/** Document and app-content scroll ranges, current document offset, and the topic header's own height. */
+export async function documentScrollReading(page: Page): Promise<{
+  vertical: number; horizontal: number; rootTop: number; contentRange: number; headerHeight: number;
+}> {
+  return contextHeader(page).evaluate(header => {
+    const root = document.scrollingElement;
+    const content = header.closest(".app-content");
+    if (!root || !content) throw new Error("Expected the document scroller and the topic's app-content");
+
+    return {
+      vertical: root.scrollHeight - root.clientHeight,
+      horizontal: root.scrollWidth - root.clientWidth,
+      rootTop: root.scrollTop,
+      contentRange: content.scrollHeight - content.clientHeight,
+      headerHeight: header.getBoundingClientRect().height,
+    };
+  });
+}
+
 /** The application's own marker that its client is running (set from a client-only effect at the app root; the server render never sets it). */
 export async function clientReady(page: Page): Promise<void> {
   await expect(page.locator("html")).toHaveAttribute("data-client-ready", "true");

@@ -3,8 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import type { Browser, BrowserContext, Page, TestInfo } from "@playwright/test";
+import type { Browser, BrowserContext, Locator, Page, TestInfo } from "@playwright/test";
 import {
+  askButton, disclosureSummary, documentScrollReading, keyboardFocusReading, mainContent, openDecision, privatePanel, reliedEvidence, skipLink,
+  summaryOf, workMode, workModeAnnounce, workModeFull, workModeSimple, workModeSwitch,
   agreeNeedsAlignment, areaRoot, attentionKeys, attentionRead, checkUnderstanding, cliLive, consensusLine, contextHeader, contextSummary, countedActions,
   countPosts, decisionBanner, decisionChangeHeading, decisionPanel, edgesAtScrollStart, expectAgreeBlocked, expectAttentionOrder, expectDecisionOrder, expectExperienceFloor,
   expectFormOutcome, expectHeaderBar, expectNextStep, expectOverviewLeadsWithList, expectTopicVersion, expectTopicVersionOf, expectUnderstandingStep, fillStatement, form,
@@ -13,7 +15,7 @@ import {
   routes, seedTopicAccounts, shownTopicVersion, signIn, openUnderstanding, statementOpener, submitTo, summaryActionsAbove, summaryActionsLink, summaryEvidenceEmpty,
   summaryJudgmentsEmpty, summarySection, topicLine, topicVersion, understanding, wordingChange, wordingHeading, workbench, workspaceNav,
 } from "./support";
-import type { AttentionItemRead, AttentionListRead } from "./support";
+import type { AttentionItemRead, AttentionListRead, KeyboardFocusReading } from "./support";
 
 /** The statement the app sent (`AgreementCommandWire` with `RecordDecisionStatement`), the fields these tests read. */
 type StatementSent = { request: { action: { RecordDecisionStatement: { position: string; reason: string; audience: string } } } };
@@ -58,14 +60,14 @@ type Fixture = {
  * One topic owned by tracer_owner with members A and B, all three related; the owner's public material and an uncertainty claim citing it; each
  * of the three signs in at 1280×900 and opens the understanding area.
  */
-async function open(browser: Browser, label: string): Promise<Fixture> {
+async function open(browser: Browser, label: string, title = `Overview and decision ${label}`): Promise<Fixture> {
   const directory = mkdtempSync(join(tmpdir(), `ideapot-overview-decision-${label}-`));
   const contexts: BrowserContext[] = [];
   const close = async () => { await Promise.all(contexts.map(context => context.close())); rmSync(directory, { recursive: true, force: true }); };
   try {
     const unique = randomUUID();
     const { topic } = seedTopicAccounts(directory, `overview-decision-${label}-${unique}`, {
-      owner: OWNER, title: `Overview and decision ${label} ${unique}`, purpose: `Find what to do now and decide the pilot ${unique}`, members: [MEMBER_A, MEMBER_B],
+      owner: OWNER, title: `${title} ${unique}`, purpose: `Find what to do now and decide the pilot ${unique}`, members: [MEMBER_A, MEMBER_B],
       related: [{ handle: OWNER, reason: `Owns the pilot ${unique}` }, { handle: MEMBER_A, reason: `Runs the pilot ${unique}` }, { handle: MEMBER_B, reason: `Funds the pilot ${unique}` }],
     });
     const material = registerMaterial(directory, topic, OWNER, { filename: "pilot-log.md", title: `Pilot log ${unique}`, body: `# Pilot log ${unique}`, audience: "Topic members" }).target_id;
@@ -452,6 +454,271 @@ test("the header and the decision area hold at 390×844, 320×568 and in Korean"
     await noHorizontalOverflow(areaRoot(b, "decision"));
     await expectExperienceFloor(contextHeader(b));
     await reportHeader(testInfo, b, headerTarget, { area: "decision", panel: "closed", language: "ko" });
+  } finally {
+    await fixture.close();
+  }
+});
+
+type TabKey = "Tab" | "Shift+Tab";
+
+/** Move only by keyboard, sampling each focus stop before taking the next step. */
+async function tabTo(page: Page, key: TabKey, target: Locator, measure?: () => Promise<KeyboardFocusReading>): Promise<KeyboardFocusReading> {
+  for (let step = 0; step < 60; step++) {
+    await page.keyboard.press(key);
+    const reading = measure && await measure();
+    if (await target.evaluateAll(elements => elements.some(element => element === document.activeElement))) {
+      return reading ?? await keyboardFocusReading(page);
+    }
+  }
+  throw new Error(`${key} did not reach ${target} within 60 focus stops`);
+}
+
+async function showKoreanDecision(page: Page, topic: string) {
+  await page.setViewportSize(viewport);
+  await openDecision(page, topic);
+  await tabTo(page, "Tab", workspaceNav(page).getByRole("button", { name: "한국어로 보기", exact: true }));
+  await page.keyboard.press("Enter");
+  await expect(page.locator("html")).toHaveAttribute("lang", "ko");
+}
+
+async function changedKeyboardDecision(fixture: Fixture) {
+  await decide(fixture);
+  const page = fixture.pages.b;
+  const current = await shownTopicVersion(decisionPanel(page));
+  fixture.revise();
+  await expectTopicVersion(decisionPanel(page), current + 1, cliLive);
+  return current + 1;
+}
+
+function ringProbe(page: Page, memberTable: Locator, size: { width: number; height: number }, key: TabKey) {
+  return async () => {
+    const reading = await keyboardFocusReading(page);
+    const { element, owner, scrollTop } = reading;
+    const at = `${key} ${element} (owner ${owner || "none"}, scrollTop ${scrollTop})`;
+    expect(reading.rootScrollTop, `${at}: the document did not scroll`).toBe(0);
+    expect(reading.focusVisible, at).toBe(true);
+    expect(reading.width, at).toBeGreaterThan(0);
+    expect(reading.height, at).toBeGreaterThan(0);
+    expect(reading.outlineStyle, at).toBe("solid");
+    expect(reading.outlineWidth, at).toBe(3);
+    expect(reading.outlineOffset, at).toBe(4);
+    // The focusable member table can be taller than the viewport. Only that case cannot
+    // show its entire outline; its focus styling and every other stop are still checked.
+    const oversizedTable = reading.height > size.height
+      && await memberTable.evaluateAll(elements => elements.some(node => node === document.activeElement));
+    if (!oversizedTable) {
+      for (const [edge, pixels] of Object.entries(reading.clipped)) {
+        expect(pixels, `${at}: ${edge} outline clipped by ${pixels} CSS px`).toBeLessThanOrEqual(0.1);
+      }
+    }
+    return reading;
+  };
+}
+
+test("Tab and Shift+Tab keep the focus ring inside the active scrollports", async ({ browser }) => {
+  test.setTimeout(300_000);
+  const fixture = await open(browser, "narrow");
+  try {
+    const current = await changedKeyboardDecision(fixture);
+    const page = fixture.pages.b;
+    for (const [width, height, panel, language] of [
+      [320, 568, "closed", "en"], [390, 844, "closed", "en"],
+      [719, 900, "closed", "en"], [720, 900, "closed", "en"],
+      [1280, 900, "closed", "en"], [1280, 900, "open", "en"],
+      [1391, 900, "open", "en"], [1440, 900, "closed", "en"],
+      [1200, 800, "open", "en"], [320, 568, "closed", "ko"],
+    ] as const) {
+      await test.step(`${width}×${height} ${language}, panel ${panel}`, async () => {
+        const korean = language === "ko";
+        if (korean) await showKoreanDecision(page, fixture.topic);
+        const size = { width, height };
+        await page.setViewportSize(size);
+        const panelBody = decisionPanel(page);
+        const table = panelBody.getByRole("region", {
+          name: korean ? "관련 구성원과 표명" : "Related members and their statements", exact: true,
+        });
+        const forward = ringProbe(page, table, size, "Tab");
+        const reverse = ringProbe(page, table, size, "Shift+Tab");
+        const skip = skipLink(page);
+        const enterDecision = async () => {
+          await openDecision(page, fixture.topic);
+          await expectTopicVersion(panelBody, current);
+          await expect(page.locator("html")).toHaveAttribute("lang", language);
+        };
+
+        // A fresh visit is essential: Tab, not a locator action, must reveal the skip link.
+        await enterDecision();
+        await page.keyboard.press("Tab");
+        await expect(skip).toBeFocused();
+        await expect(skip).toHaveAccessibleName(korean ? "본문으로 건너뛰기" : "Skip to main content");
+        await forward();
+        await page.keyboard.press("Enter");
+        await expect(mainContent(page)).toBeFocused();
+        expect(new URL(page.url()).hash).toBe("#main-content");
+
+        await enterDecision();
+        await page.keyboard.press("Tab");
+        await expect(skip).toBeFocused();
+        await forward();
+
+        if (width === 1200) {
+          // The 800px-tall desktop nav scrolls before opening the panel folds it.
+          const nav = workspaceNav(page);
+          const first = nav.getByRole("link", { name: "Home", exact: true });
+          const lastLink = nav.getByRole("link", { name: "Client relay", exact: true });
+          const end = nav.getByRole("button", { name: "한국어로 보기", exact: true });
+          const start = await tabTo(page, "Tab", first, forward);
+          await tabTo(page, "Tab", lastLink, forward);
+          const bottom = await tabTo(page, "Tab", end, forward);
+          await tabTo(page, "Shift+Tab", lastLink, reverse);
+          const top = await tabTo(page, "Shift+Tab", first, reverse);
+          for (const reading of [start, bottom, top]) expect(reading.owner).toBe(".workspace-nav");
+          expect(bottom.scrollTop).toBeGreaterThan(start.scrollTop);
+          expect(top.scrollTop).toBeLessThan(bottom.scrollTop);
+        }
+
+        const privateRegion = privatePanel(page);
+        if (panel === "open") {
+          const toggle = privatePanelToggle(page);
+          await tabTo(page, "Tab", toggle, forward);
+          await page.keyboard.press("Enter");
+          await expect(toggle).toHaveAttribute("aria-expanded", "true");
+          // Wait for the product's opening focus move, then rewind with the keyboard
+          // so the forward body traversal happens with the panel already open.
+          await expect(privateRegion.getByRole("heading", { name: "Private AI facilitation", exact: true })).toBeFocused();
+          await tabTo(page, "Shift+Tab", skip, reverse);
+        } else {
+          await expect(privateRegion).toBeHidden();
+        }
+
+        const header = contextHeader(page).getByRole("button", { name: korean ? "다시 읽기" : "Read again", exact: true });
+        const early = panelBody.getByRole("button", { name: korean ? "지금 다시 확인하기" : "Re-check now", exact: true });
+        const late = korean
+          ? page.getByRole("link", { name: "개요에서 지금 할 일 보기", exact: true })
+          : summaryActionsLink(page);
+        const evidence = summaryOf(reliedEvidence(page));
+        await tabTo(page, "Tab", header, forward);
+        const firstBody = await tabTo(page, "Tab", early, forward);
+        await tabTo(page, "Tab", table, forward);
+        await tabTo(page, "Tab", late, forward);
+        const lastBody = await tabTo(page, "Tab", evidence, forward);
+
+        if (panel === "open") {
+          const close = privateRegion.getByRole("button", { name: "Close private questions", exact: true });
+          const tools = disclosureSummary(privateRegion, "More private tools");
+          const firstPrivate = await tabTo(page, "Tab", close, forward);
+          const ask = await tabTo(page, "Tab", askButton(page), forward);
+          const lastPrivate = await tabTo(page, "Tab", tools, forward);
+          const backToAsk = await tabTo(page, "Shift+Tab", askButton(page), reverse);
+          const backToClose = await tabTo(page, "Shift+Tab", close, reverse);
+          for (const reading of [firstPrivate, ask, lastPrivate, backToAsk, backToClose]) {
+            expect(reading.owner).toBe(".private-facilitator");
+          }
+          if (width === 1200) expect(lastPrivate.scrollTop).toBeGreaterThan(firstPrivate.scrollTop);
+        }
+
+        const backToBody = await tabTo(page, "Shift+Tab", panel === "open" ? evidence : late, reverse);
+        const backToFirst = await tabTo(page, "Shift+Tab", early, reverse);
+        await tabTo(page, "Shift+Tab", header, reverse);
+        await tabTo(page, "Shift+Tab", skip, reverse);
+        const owner = width < 720 ? ".app-content" : ".screen";
+        for (const reading of [firstBody, lastBody, backToBody, backToFirst]) expect(reading.owner).toBe(owner);
+        expect(lastBody.scrollTop, "forward Tab scrolls the body").toBeGreaterThan(firstBody.scrollTop);
+        expect(backToFirst.scrollTop, "reverse Tab scrolls the body back").toBeLessThan(backToBody.scrollTop);
+      });
+    }
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("the long compact decision scrolls within the app and announces explicit work mode changes", async ({ browser }) => {
+  test.setTimeout(300_000);
+  // The 12.25 seeded decision path, with a wrapping title so the header itself
+  // (not just its bottom coordinate) exceeds the short English viewport.
+  const fixture = await open(browser, "narrow", "Overview and decision for the cross-team pilot, its launch conditions, and the commitments each team can make before the review");
+  try {
+    const current = await changedKeyboardDecision(fixture);
+    const page = fixture.pages.b;
+    const size = { width: 320, height: 568 };
+    for (const language of ["en", "ko"] as const) {
+      await test.step(`${size.width}×${size.height} ${language}`, async () => {
+        const korean = language === "ko";
+        if (korean) await showKoreanDecision(page, fixture.topic);
+        await page.setViewportSize(size);
+        await openDecision(page, fixture.topic);
+        await expectTopicVersion(decisionPanel(page), current);
+        await expect(page.locator("html")).toHaveAttribute("lang", language);
+        const readScroll = async () => {
+          const reading = await documentScrollReading(page);
+          expect(reading.vertical, "document vertical scroll range").toBe(0);
+          expect(reading.horizontal, "document horizontal scroll range").toBe(0);
+          expect(reading.rootTop, "document scrollTop").toBe(0);
+          expect(reading.contentRange, "app content can scroll vertically").toBeGreaterThan(0);
+          return reading;
+        };
+        const initial = await documentScrollReading(page);
+        if (!korean) expect(initial.headerHeight, "English header exceeds the viewport").toBeGreaterThan(size.height);
+        await readScroll();
+
+        const announce = workModeAnnounce(page);
+        const assertStatus = async (text: string) => {
+          await expect(workMode(page).getByRole("status", { includeHidden: true })).toHaveCount(1);
+          // An accessible role query rejects hidden or aria-hidden status regions.
+          await expect(announce.and(workMode(page).getByRole("status"))).toHaveText(text);
+          await expect(announce).toBeVisible();
+        };
+        const toggle = workModeSwitch(page);
+        const toSimple = korean ? "간단보기로 전환" : "Switch to simple view";
+        const toFull = korean ? "전체작업으로 전환" : "Switch to full work";
+        const simple = korean ? "작업 모드: 간단보기 · 읽기 전용" : workModeSimple;
+        await expect(toggle).toHaveAccessibleName(toSimple);
+        await assertStatus("");
+        await tabTo(page, "Tab", toggle);
+        await page.keyboard.press("Enter");
+        await expect(toggle).toHaveAccessibleName(toFull);
+        await assertStatus(simple);
+        // The mode switch returns focus to itself after two animation frames. The
+        // announcement renders first; don't start traversing while that move is pending.
+        await toggle.evaluate(() => {
+          const { promise, resolve } = Promise.withResolvers<void>();
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+          return promise;
+        });
+        await expect(toggle).toBeFocused();
+        await expect(toggle).toBeInViewport();
+        await readScroll();
+
+        const end = summaryOf(reliedEvidence(page));
+        const atEnd = await tabTo(page, "Tab", end);
+        await expect(end).toBeInViewport();
+        await expect(end).toBeFocused();
+        expect(atEnd.owner).toBe(".app-content");
+        expect(atEnd.scrollTop, "the end action requires body scrolling").toBeGreaterThan(0);
+        await readScroll();
+        await assertStatus(simple);
+
+        await page.keyboard.press("End");
+        const { contentRange } = await readScroll();
+        await expect.poll(async () => {
+          const { scrollTop, rootScrollTop } = await keyboardFocusReading(page);
+          return { scrollTop, rootScrollTop };
+        }, { message: "the keyboard reaches the full app-content range without moving the document" })
+          .toEqual({ scrollTop: contentRange, rootScrollTop: 0 });
+        const back = await tabTo(page, "Shift+Tab", toggle);
+        await expect(toggle).toBeInViewport();
+        expect(back.owner).toBe(".app-content");
+        expect(back.scrollTop, "reverse traversal scrolls back to the toggle").toBeLessThan(atEnd.scrollTop);
+        await readScroll();
+        await assertStatus(simple);
+
+        // The next explicit change re-renders the controls without adding a status region.
+        await page.keyboard.press("Enter");
+        await expect(toggle).toHaveAccessibleName(toSimple);
+        await assertStatus(korean ? "작업 모드: 전체작업" : workModeFull);
+        await readScroll();
+      });
+    }
   } finally {
     await fixture.close();
   }
