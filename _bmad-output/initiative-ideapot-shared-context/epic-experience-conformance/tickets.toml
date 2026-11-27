@@ -280,11 +280,89 @@ plan_checkpoint = true
 [[entry]]
 id = 26
 type = "story"
-title = "개요·결정 화면 사용성 2: 이해 확인·접근 가능한 이름·용어·포커스 마감"
-description = "12.25가 남긴 12.26 후보 목록(`_bmad-output/initiative-ideapot-shared-context/deferred-work.md` 「Deferred from: epic-experience-conformance 25 overview and decision usability (2026-11-23)」)을 다룬다. 후보: (a) 이해 확인 폼을 질문 하나씩, 비었거나 `?`인 핵심 질문 처리(정렬 계산은 모든 핵심 질문을 센다); (b) 같은 이름 버튼(`Open material`·`Register a new version`·`Withdraw this material`·`Reason for new version`)의 접근 가능한 이름에 자료 제목 담기(e2e 15파일·46곳); (c) `Topic v{n}`·`Purpose v{n}`·`Decision wording v{n}`·`Version {n}`의 쉬운 말 풀이; (d) 다른 화면의 옛 성공 문장(폼 밖 `Shared.` 등); (e) 이해와 입장 영역 배치; (f) 회고 액션 A7(SM-C2 존재 매트릭스 e2e)·A3(스펙 등록 정적 검사); (g) Tab 경로 포커스 링 잘림(`scroll-margin`/`scroll-padding`, `style/tailwind.css` ~1373-1390, 건너뛰기 링크 ~486-490); (h) 시드 사안 320×568 `#work-mode-announce` 14px 스크롤; (i) `ProposeWordingForm`의 내용 없는 34px 상자; (j) 720px 미만 작업 공간 내비; (l) `\"{seconds} s\"` 풀어 쓰기(14.1 A4); (m) 긴 목적에서 머리글 200px 목표와 고전 스크롤바의 줄바꿈; (n) `Mark as read` 뒤 결과 줄 위치; (o) `Re-check now`를 실제 링크로; (p) `·` 구분자의 보조 기술 경계; (q) 게이트 사각지대(Tab 순서 대 시각 순서, focus-not-obscured, 제목 수준 순서, 라이브 영역 낭독, 한국어 문장 뜻). (k) Turso attention-surfaces 플레이크는 13.13에서 끝났으므로 포함하지 않는다. 후보 목록이 한 엔트리로는 너무 넓다: 계획이 사용자 STOP으로 범위를 정하고 필요하면 여러 엔트리로 쪼갠다. 12.25의 사용자 결정 S1–S9 경계(이벤트·ledger·권한 판정·판정 규칙 불변)를 따르고 읽기 모델 확장이 필요하면 STOP으로 묻는다."
-verify = "계획에서 사용자가 승인한 범위(후보 (a)–(q) 중 포함·제외·분리 결정 기록)의 각 항목에 대해 커밋된 e2e나 단위 테스트가 고친 동작을 지키고(접근 가능한 이름은 이름으로 찾는 e2e, 포커스 링은 Tab 경로 측정, 게이트 사각지대는 새 검사), 제외·분리한 항목은 deferred-work나 새 엔트리에 이유와 함께 남아 있으며, 전체 PG·Turso compose e2e와 경험 게이트가 통과한다."
+title = "개요·결정 화면 사용성 2: 키보드 포커스 링과 좁은 화면 스크롤"
+description = "12.25 이월 (g,h)만: 건너뛰기 링크와 스크롤 경계 컨트롤의 포커스 링 전체를 보이고, 320×568 시드 사안에서 작업 모드 알림이 문서 루트에 여분 스크롤을 만들지 않게 한다."
+verify = "실제 Chromium에서 양방향 Tab으로 뷰포트·조상 경계와 링을 재고 320×568에서 루트 넘침 0·본문 끝 도달·모드 상태 알림 보존을 단언한다. 기존 275개를 약화하지 않고 PG·Turso 전체 compose e2e와 경험 게이트가 통과한다."
 covers = ["E1", "E9"]
 after = [25]
 hitl = false
 risk = "medium"
 plan_checkpoint = true
+
+[[entry]]
+id = 27
+type = "story"
+title = "이해 확인 여정과 재확인 링크"
+description = "12.25 이월 (a,e,o): 핵심 질문 하나씩 확인하기와 빈 질문·? 처리, 이해와 입장 영역의 행동·맥락 배치, 이해 단계로 이동하는 Re-check now의 링크 의미를 함께 다룬다."
+verify = "질문 0/1/여럿, ?·미응답·모르겠음과 이전/다음 이동에서 답·개인 질문·표명 초안이 보존되고 기존 서버 정렬 판정과 일치한다. EN/KO로 요약의 한계·상세 경로와 권한을 보존하고 PG·Turso 브라우저에서 이해 이동 링크와 제자리 표명 열기 버튼을 구별해 검증한다."
+covers = ["E1", "E9"]
+after = [25]
+hitl = false
+risk = "medium"
+plan_checkpoint = true
+unknown = "S2: 모든 핵심 질문을 판정에 남긴 채 빈 문구·?·모르겠음의 답 보존/제출과 이동을 어떻게 보이고, 이해 요약과 첫 행동을 어디에 둘 것인가?"
+
+[[entry]]
+id = 28
+type = "story"
+title = "자료별 행동과 버전 이유의 접근 가능한 이름"
+description = "12.25 이월 (b): Open material, Register a new version, Withdraw this material 및 Reason for new version 입력을 자료 제목으로 식별하게 한다."
+verify = "제목이 다른 두 자료의 버튼과 입력을 역할·정확한 이름으로 찾아 의도한 자료만 조작한다. 동일 제목도 검사하고 권한 없는 제목은 DOM·이름 어느 쪽에도 없다. 기존 이름에 의존한 helper와 spec을 약화 없이 이전하고 EN/KO·양 스택 게이트를 통과한다."
+covers = ["E6", "E9"]
+after = [25]
+hitl = false
+risk = "medium"
+plan_checkpoint = true
+unknown = "S3: 이미 보이는 자료 제목을 시각 라벨에도 붙일지 접근 가능한 이름에만 넣을지, 같은 제목이면 어떤 공개 문맥으로 구별할 것인가?"
+
+[[entry]]
+id = 29
+type = "story"
+title = "버전 용어·경과 시간·머리글 정보의 낭독 경계"
+description = "12.25 이월 (c,l,p): 사안·목적·결정 문구·자료의 버전을 쉬운 말로 구별하고, 경과 시간 단위와 영역/버전 사이의 경계를 눈과 귀로 이해할 수 있게 한다."
+verify = "서로 다른 네 버전의 대상·숫자가 보존되고 EN/KO에서 0·1·여러 초를 올바르게 표시하며 tick을 재낭독하지 않는다. 접근성 트리에서 영역과 버전이 구별되고 버전이 없으면 빈 구분이 없다. 양 스택 경험 게이트가 통과한다."
+covers = ["E6", "E9"]
+after = [25]
+hitl = false
+risk = "medium"
+plan_checkpoint = true
+unknown = "S4: 약어 자체를 바꾸거나 첫 등장에 풀이할지, EN/KO 단위·경계 문장과 기존 영어 문장 변경 범위를 어디까지 허용할 것인가?"
+
+[[entry]]
+id = 30
+type = "story"
+title = "모바일 열린 내비게이션과 긴 목적의 공간 배분"
+description = "12.25 이월 (j,m): 720px 미만에서 열린 내비게이션과 스크롤하는 본문의 관계를 정하고, 긴 목적·고전 스크롤바가 머리글 높이와 작업 공간에 미치는 영향을 다룬다."
+verify = "12.26의 포커스 기준과 최종 헤더 문구로 320×568·390×844·719/720·1280×900을 실제 브라우저에서 잰다. 패널·내비 열림/닫힘, 짧은/긴 목적, EN/KO와 공간을 차지하는/차지하지 않는 스크롤바에서 내용·조작·포커스가 사라지지 않고 승인된 높이 기준을 양 스택에서 확인한다."
+covers = ["E1", "E9"]
+after = [26, 29]
+hitl = false
+risk = "medium"
+plan_checkpoint = true
+unknown = "S5: 비모달 내비를 유지/같이 스크롤/자동으로 닫는 방식 중 무엇을 택하며 긴 목적 전문과 200px 보고 목표 사이에서 계약을 바꿀 것인가?"
+
+[[entry]]
+id = 31
+type = "story"
+title = "행동 뒤 결과 위치·성공 표시 수명과 빈 폼 상자"
+description = "12.25 이월 (d,i,n): 폼 밖 성공 표시(Shared. 등)의 수명을 정리하고, 문구가 있을 때의 빈 제안 상자를 없애며 개요 Mark as read 뒤 결과 위치와 포커스를 정돈한다."
+verify = "성공 표시별 자기 기록·후속 변경·화면 이탈/복귀와 실패/결과 미확정/재전송을 구별한다. 빈 제안만 사라지고 실제 폼·막힘 사유·착지는 보존된다. 긴 목록 첫/중간/사라진 항목·모두 읽음에서 포커스·낭독이 한 번이며 늦은 응답은 타 화면의 포커스를 빼앗지 않는다. 양 스택 전체 게이트가 통과한다."
+covers = ["E1", "E5", "E9"]
+after = [27]
+hitl = false
+risk = "medium"
+plan_checkpoint = true
+unknown = "S6: 버전이 없는 영수증을 포함해 일시 성공을 언제 지우고, 읽은 항목의 위치가 바뀌거나 사라지면 결과·포커스를 어디에 둘 것인가? 읽기 모델 변경은 별도 승인 대상이다."
+
+[[entry]]
+id = 32
+type = "story"
+title = "SM-C2 존재 매트릭스와 경험 게이트의 사각지대"
+description = "12.25 이월 (f,q): 회고 A3 스펙 등록 정적 검사와 A7 역할별 SM-C2 존재 매트릭스, Tab/시각 순서·compact 가림·제목 수준·live 낭독·한국어 의미의 다섯 증거를 완결한다."
+verify = "등록 누락 fixture가 실패하고 목록이 같으면 통과한다. 서버 읽기·양 스택 UI에서 열린 이의/Disputes·조건·불확실성·접근 한계, 변경 뒤 상태와 이력을 역할별로 확인한다. 720–1391px 순서·720px 미만 스크롤·제목 트리·live 상태·한국어 의미를 각각 검증하고 자동 구조 검사와 실제 발화/사람 지각 증거를 구별한다. 기존 SM-C1/C2 사람 면제를 대체하지 않는다."
+covers = ["E2", "E9"]
+after = [28, 30, 31]
+hitl = false
+risk = "medium"
+plan_checkpoint = true
+unknown = "S7: 실제 낭독과 한국어 뜻을 누가 어떤 브라우저·보조기술에서 확인하고 어떤 증거를 차단 기준으로 둘 것인가? 사람 단계가 확정되면 hitl에 반영한다."
