@@ -474,8 +474,11 @@ The script owns the two local-gate Compose commands, repository-owned
 tools, environment and run logs; it needs no personal-home or `/tmp` build inputs.
 CI's **e2e-compose** job calls the same script with `--ci-env` for both `pg`
 and `turso`, without retries or image caching. It creates random secrets only
-when `.env` does not exist, always uploads results/logs and copies the Markdown
-report to the job summary.
+when `.env` does not exist, runs each backend in a fresh, invocation-unique
+Compose project (an inherited project name is ignored), always runs that
+project's `down -v` afterwards (original failure kept; a cleanup failure alone
+fails the job), always uploads results/logs and copies the Markdown report to
+the job summary.
 
 `e2e/test-results/experience-report.{json,md}` retains every measurement:
 contract-condition rows (demo owner `jimin`, seeded demo topic, 1440×900,

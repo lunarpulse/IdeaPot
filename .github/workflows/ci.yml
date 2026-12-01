@@ -9,6 +9,9 @@ on:
 env:
   CARGO_TERM_COLOR: always
   SQLX_OFFLINE: "true"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
 
 jobs:
   build-server:
@@ -93,8 +96,6 @@ jobs:
         image: postgres:18.6
         env:
           POSTGRES_PASSWORD: postgres
-        ports:
-          - 5432:5432
         options: >-
           --health-cmd "pg_isready -U postgres"
           --health-interval 3s
@@ -109,19 +110,41 @@ jobs:
           RUSTFS_SECRET_KEY: ideapot-ci-secret
           RUSTFS_VOLUMES: /data
           RUSTFS_CONSOLE_ENABLE: "false"
-        ports:
-          - 9000:9000
         options: >-
           --health-cmd "curl -fsS http://127.0.0.1:9000/health/ready"
           --health-interval 2s
           --health-timeout 3s
           --health-retries 30
     env:
-      DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
-      IDEAPOT_S3_TEST_ENDPOINT: http://localhost:9000
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/postgres
+      IDEAPOT_S3_TEST_ENDPOINT: http://rustfs:9000
       IDEAPOT_S3_TEST_ACCESS_KEY_ID: ideapot-ci
       IDEAPOT_S3_TEST_SECRET_ACCESS_KEY: ideapot-ci-secret
     steps:
+      # Gitea Actions attaches the job and its service containers to one Docker
+      # network, so services are reached by alias, not the job's own localhost.
+      # The service health checks gate start-up; this fails fast, bounded, if
+      # either alias is unreachable from the job before any Rust setup/compile.
+      - name: Wait for PostgreSQL and RustFS service aliases
+        run: |
+          set -euo pipefail
+          deadline=$((SECONDS + 90))
+          until timeout 3 bash -c 'exec 3<>/dev/tcp/postgres/5432' 2>/dev/null; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "ERROR: postgres:5432 unreachable from the job network" >&2
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "postgres:5432 reachable"
+          until curl -fsS --max-time 3 -o /dev/null http://rustfs:9000/health/ready; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "ERROR: rustfs:9000 /health/ready not ready from the job network" >&2
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "rustfs:9000 ready"
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -163,7 +186,8 @@ jobs:
       - name: Experience report in the job summary
         if: always()
         run: if [ -f e2e/test-results/experience-report.md ]; then cat e2e/test-results/experience-report.md >> "$GITHUB_STEP_SUMMARY"; fi
-      - uses: actions/upload-artifact@v4
+      # Upstream upload-artifact rejects Gitea as GHES despite Gitea's v4 backend.
+      - uses: https://github.com/christopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         if: always()
         with:
           name: e2e-${{ matrix.backend }}-results

@@ -1000,7 +1000,7 @@ fn assert_ci_e2e_job(
         return Err("CI compose e2e job: build entitlements must be 0".into());
     }
     if !job.split("\n      - ").any(|step| {
-        step.contains("uses: actions/upload-artifact@v4")
+        step.contains("uses: https://github.com/christopherHX/gitea-upload-artifact@")
             && step.contains("if: always()")
             && step.contains("e2e/test-results/")
             && step.contains("LOG_DIR")
@@ -1058,7 +1058,7 @@ fn pc_ci_e2e_job_check() -> Result<(), String> {
         \x20   steps:\n\
         \x20     - run: e2e/compose-e2e.sh --ci-env ${{ matrix.backend }}\n\
         \x20     - run: cat e2e/test-results/experience-report.md >> \"$GITHUB_STEP_SUMMARY\"\n\
-        \x20     - uses: actions/upload-artifact@v4\n\
+        \x20     - uses: https://github.com/christopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7\n\
         \x20       if: always()\n\
         \x20       path: e2e/test-results/ ${{ env.LOG_DIR }}\n";
     let script =

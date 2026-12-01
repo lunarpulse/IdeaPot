@@ -132,6 +132,28 @@ configure_environment() {
   export LOG_DIR=${LOG_DIR:-$PWD/test-results/compose-gate-$(date -u +%Y%m%dT%H%M%SZ)-$$}
 }
 
+# Never trust an inherited name: runner containers share one Docker daemon.
+ci_project_name() {
+  local suffix
+  suffix=$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
+  printf 'ideapot-e2e-%s-%s-%s-%s' "$1" "$(date -u +%Y%m%d%H%M%S)" "$$" "$suffix"
+}
+
+# Local runs stop at the first failure. CI always attempts a project-scoped
+# teardown afterwards, keeps the first failure and fails if only teardown failed.
+compose_stages() {
+  local backend=$1 profile=$2 service=$3 ci_env=$4 status=0 cleanup_status=0
+  run_logged "${backend}-down" docker compose --profile "$profile" down -v || status=$?
+  if [[ "$status" == 0 ]]; then
+    run_logged "${backend}-playwright" docker compose --profile "$profile" run --rm --build "$service" || status=$?
+  fi
+  if [[ "$ci_env" == true ]]; then
+    run_logged "${backend}-cleanup" docker compose --profile "$profile" down -v || cleanup_status=$?
+    if [[ "$status" == 0 ]]; then status=$cleanup_status; fi
+  fi
+  return "$status"
+}
+
 self_test() (
   local directory script expected actual status backend original generated key value
   script="$PWD/e2e/compose-e2e.sh"
@@ -186,7 +208,35 @@ self_test() (
   run_logged planted-failure bash -c 'echo planted failure; exit 7' > /dev/null || status=$?
   [[ "$status" == 7 && $(cat "$LOG_DIR/planted-failure.log") == 'planted failure' ]]
   grep -Fq $'planted-failure\t7\t' "$LOG_DIR/summary.tsv"
-  echo 'self-test ok: compose commands, environment, pinned build inputs and missing-only CI secrets'
+  mkdir -p "$directory/bin"
+  cat > "$directory/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\t%s\n' "${COMPOSE_PROJECT_NAME-}" "$*" >> "$STUB_LOG"
+read -ra codes <<< "$STUB_STATUSES"
+exit "${codes[$(( $(wc -l < "$STUB_LOG") - 1 ))]:-0}"
+STUB
+  chmod +x "$directory/bin/docker"
+  export STUB_LOG="$directory/docker.log"
+  actual=$(COMPOSE_PROJECT_NAME=inherited ci_project_name pg)
+  original=$(COMPOSE_PROJECT_NAME=inherited ci_project_name pg)
+  [[ "$actual" =~ ^ideapot-e2e-pg-[0-9]{14}-[0-9]+-[0-9a-f]{12}$ && "$actual" != "$original" ]] \
+    || { echo 'self-test FAILED: CI project name' >&2; return 1; }
+  for original in '0 0 0:true:0:3' '0 7 0:true:7:3' '0 0 9:true:9:3' '0 7 9:true:7:3' '5 0 0:true:5:2' '0 0 0:false:0:2'; do
+    IFS=: read -r STUB_STATUSES expected value key <<< "$original"
+    export STUB_STATUSES
+    : > "$STUB_LOG"
+    status=0
+    COMPOSE_PROJECT_NAME=$actual PATH="$directory/bin:$PATH" compose_stages pg e2e playwright "$expected" > /dev/null || status=$?
+    [[ "$status" == "$value" && $(wc -l < "$STUB_LOG") == "$key" ]] \
+      || { echo "self-test FAILED: compose stages ($original)" >&2; return 1; }
+    [[ $(cut -f1 "$STUB_LOG" | sort -u) == "$actual" ]] || { echo 'self-test FAILED: compose project scope' >&2; return 1; }
+    if [[ "$expected" == true ]]; then
+      [[ $(tail -n 1 "$STUB_LOG") == "$actual"$'\t'compose\ --profile\ e2e\ down\ -v ]] \
+        || { echo 'self-test FAILED: CI cleanup command' >&2; return 1; }
+      grep -Fq $'pg-cleanup\t' "$LOG_DIR/summary.tsv" && [[ -f "$LOG_DIR/pg-cleanup.log" ]]
+    fi
+  done
+  echo 'self-test ok: compose commands, environment, pinned build inputs, missing-only CI secrets and CI cleanup'
 )
 
 main() {
@@ -207,11 +257,15 @@ main() {
   if [[ "$dry_run" == true ]]; then print_commands; return; fi
   mkdir -p "$LOG_DIR"
   if [[ "$ci_env" == true ]]; then prepare_ci_env "$PWD"; fi
-  printf 'COMPOSE_FILE=%s\nBUILDX_BAKE_ENTITLEMENTS_FS=%s\nIDEAPOT_DXTOOLS_CONTEXT=%s\nLOG_DIR=%s\n' \
-    "$COMPOSE_FILE" "$BUILDX_BAKE_ENTITLEMENTS_FS" "$IDEAPOT_DXTOOLS_CONTEXT" "$LOG_DIR" | tee "$LOG_DIR/environment.log"
+  if [[ "$ci_env" == true ]]; then
+    COMPOSE_PROJECT_NAME=$(ci_project_name "$backend")
+    export COMPOSE_PROJECT_NAME
+  fi
+  printf 'COMPOSE_FILE=%s\nBUILDX_BAKE_ENTITLEMENTS_FS=%s\nIDEAPOT_DXTOOLS_CONTEXT=%s\nLOG_DIR=%s\n%s' \
+    "$COMPOSE_FILE" "$BUILDX_BAKE_ENTITLEMENTS_FS" "$IDEAPOT_DXTOOLS_CONTEXT" "$LOG_DIR" \
+    "${COMPOSE_PROJECT_NAME:+COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME$'\n'}" | tee "$LOG_DIR/environment.log"
   run_logged prepare-dxtools prepare_dxtools
-  run_logged "${backend}-down" docker compose --profile "$profile" down -v
-  run_logged "${backend}-playwright" docker compose --profile "$profile" run --rm --build "$service"
+  compose_stages "$backend" "$profile" "$service" "$ci_env"
 }
 
 main "$@"
