@@ -139,6 +139,58 @@ ci_project_name() {
   printf 'ideapot-e2e-%s-%s-%s-%s' "$1" "$(date -u +%Y%m%d%H%M%S)" "$$" "$suffix"
 }
 
+# Maps the physical checkout $1 through daemon-side mount metadata $2 (one
+# "type<TAB>destination<TAB>source" line per mount) to the path the Docker
+# daemon sees. The longest destination containing $1 on a component boundary wins.
+bind_root_from_mounts() {
+  local checkout=$1 mounts=$2 type destination source normalized
+  local best_type='' best_destination='' best_source='' found=false
+  while IFS=$'\t' read -r type destination source; do
+    [[ -n "$type$destination$source" ]] || continue
+    normalized=${destination%/}
+    [[ "$destination" == / ]] && normalized=
+    if [[ "$checkout" == "$normalized" || "$checkout" == "$normalized"/* ]]; then
+      if [[ "$found" == false || ${#normalized} -gt ${#best_destination} ]]; then
+        found=true; best_type=$type; best_destination=$normalized; best_source=$source
+      fi
+    fi
+  done <<< "$mounts"
+  if [[ "$found" == false ]]; then
+    echo "Hosted checkout $checkout is not under any mount of the current container." >&2
+    return 1
+  fi
+  if [[ "$best_type" != bind && "$best_type" != volume ]]; then
+    echo "Mount for hosted checkout $checkout has unusable type '$best_type' (need bind or volume)." >&2
+    return 1
+  fi
+  if [[ "$best_source" != /* || "$best_source" == *$'\n'* ]]; then
+    echo "Mount for hosted checkout $checkout has no usable absolute source ('$best_source')." >&2
+    return 1
+  fi
+  best_source=${best_source%/}
+  printf '%s%s' "$best_source" "${checkout#"$best_destination"}"
+}
+
+# Hosted Gitea runs the job inside a container whose checkout lives in a volume;
+# Compose sibling containers resolve bind sources on the daemon, not here.
+resolve_bind_root() {
+  local ci_env=$1 checkout mounts
+  checkout=$(pwd -P)
+  if [[ "$ci_env" != true || "${GITEA_ACTIONS-}" != true ]]; then
+    printf '%s' "$checkout"
+    return
+  fi
+  if [[ -z "${HOSTNAME-}" ]]; then
+    echo 'Hosted Gitea run: HOSTNAME is unset, cannot identify the current container.' >&2
+    return 1
+  fi
+  if ! mounts=$(docker inspect --format '{{range .Mounts}}{{.Type}}{{"\t"}}{{.Destination}}{{"\t"}}{{.Source}}{{"\n"}}{{end}}' "$HOSTNAME"); then
+    echo "Hosted Gitea run: cannot inspect current container '$HOSTNAME'." >&2
+    return 1
+  fi
+  bind_root_from_mounts "$checkout" "$mounts"
+}
+
 # Local runs stop at the first failure. CI always attempts a project-scoped
 # teardown afterwards, keeps the first failure and fails if only teardown failed.
 compose_stages() {
@@ -148,6 +200,10 @@ compose_stages() {
     run_logged "${backend}-playwright" docker compose --profile "$profile" run --rm --build "$service" || status=$?
   fi
   if [[ "$ci_env" == true ]]; then
+    # Capture service logs while the project still exists; never mask the original failure.
+    if [[ "$status" != 0 ]]; then
+      run_logged "${backend}-service-logs" docker compose --profile "$profile" logs --no-color --tail 100 || true
+    fi
     run_logged "${backend}-cleanup" docker compose --profile "$profile" down -v || cleanup_status=$?
     if [[ "$status" == 0 ]]; then status=$cleanup_status; fi
   fi
@@ -155,6 +211,7 @@ compose_stages() {
 }
 
 self_test() (
+  local mounts
   local directory script expected actual status backend original generated key value
   script="$PWD/e2e/compose-e2e.sh"
   directory=$(mktemp -d)
@@ -221,7 +278,7 @@ STUB
   original=$(COMPOSE_PROJECT_NAME=inherited ci_project_name pg)
   [[ "$actual" =~ ^ideapot-e2e-pg-[0-9]{14}-[0-9]+-[0-9a-f]{12}$ && "$actual" != "$original" ]] \
     || { echo 'self-test FAILED: CI project name' >&2; return 1; }
-  for original in '0 0 0:true:0:3' '0 7 0:true:7:3' '0 0 9:true:9:3' '0 7 9:true:7:3' '5 0 0:true:5:2' '0 0 0:false:0:2'; do
+  for original in '0 0 0:true:0:3' '0 7 0 0:true:7:4' '0 0 9:true:9:3' '0 7 0 9:true:7:4' '5 0 0:true:5:3' '0 7 3 0:true:7:4' '0 0 0:false:0:2' '5 0 0:false:5:1'; do
     IFS=: read -r STUB_STATUSES expected value key <<< "$original"
     export STUB_STATUSES
     : > "$STUB_LOG"
@@ -234,8 +291,41 @@ STUB
       [[ $(tail -n 1 "$STUB_LOG") == "$actual"$'\t'compose\ --profile\ e2e\ down\ -v ]] \
         || { echo 'self-test FAILED: CI cleanup command' >&2; return 1; }
       grep -Fq $'pg-cleanup\t' "$LOG_DIR/summary.tsv" && [[ -f "$LOG_DIR/pg-cleanup.log" ]]
+      read -ra codes <<< "$STUB_STATUSES"
+      if [[ "${codes[0]:-0}" != 0 || "${codes[1]:-0}" != 0 ]]; then
+        # Failure logs are captured before teardown and in gate-owned files.
+        [[ $(tail -n 2 "$STUB_LOG" | head -n 1) == "$actual"$'\t'compose\ --profile\ e2e\ logs\ --no-color\ --tail\ 100 ]] \
+          || { echo 'self-test FAILED: dependency logs before cleanup' >&2; return 1; }
+        [[ -f "$LOG_DIR/pg-service-logs.log" ]] && grep -Fq $'pg-service-logs\t' "$LOG_DIR/summary.tsv"
+      fi
+    elif ! grep -Fq ' logs ' "$STUB_LOG" 2> /dev/null; then :
+    else echo 'self-test FAILED: local run must not capture CI logs' >&2; return 1
     fi
   done
+  # Hosted checkout mapping: longest component-boundary mount, explicit rejection otherwise.
+  mounts=$'volume\t/workspace\t/var/lib/docker/volumes/work/_data\nbind\t/workspace/repo\t/srv/checkout\nvolume\t/work\t/var/lib/docker/volumes/other/_data\ntmpfs\t/tmpfs\t'
+  [[ $(bind_root_from_mounts /workspace/repo/sub "$mounts") == /srv/checkout/sub ]] \
+    || { echo 'self-test FAILED: longest mount selection' >&2; return 1; }
+  [[ $(bind_root_from_mounts /workspace/other "$mounts") == /var/lib/docker/volumes/work/_data/other ]] \
+    || { echo 'self-test FAILED: mount suffix' >&2; return 1; }
+  [[ $(bind_root_from_mounts /workspace "$mounts") == /var/lib/docker/volumes/work/_data ]] \
+    || { echo 'self-test FAILED: exact mount destination' >&2; return 1; }
+  for original in /workspace-evil /elsewhere /tmpfs/x; do
+    status=0
+    bind_root_from_mounts "$original" "$mounts" > /dev/null 2>&1 || status=$?
+    [[ "$status" == 1 ]] || { echo "self-test FAILED: mount rejection for $original" >&2; return 1; }
+  done
+  status=0
+  bind_root_from_mounts /workspace $'volume\t/workspace\trelative/path' > /dev/null 2>&1 || status=$?
+  [[ "$status" == 1 ]] || { echo 'self-test FAILED: non-absolute mount source' >&2; return 1; }
+  status=0
+  bind_root_from_mounts /workspace '' > /dev/null 2>&1 || status=$?
+  [[ "$status" == 1 ]] || { echo 'self-test FAILED: missing mount metadata' >&2; return 1; }
+  [[ $(GITEA_ACTIONS=true resolve_bind_root false) == "$(pwd -P)" && $(GITEA_ACTIONS=false resolve_bind_root true) == "$(pwd -P)" ]] \
+    || { echo 'self-test FAILED: ordinary bind root' >&2; return 1; }
+  status=0
+  (unset HOSTNAME; GITEA_ACTIONS=true resolve_bind_root true) > /dev/null 2>&1 || status=$?
+  [[ "$status" == 1 ]] || { echo 'self-test FAILED: hosted run without HOSTNAME' >&2; return 1; }
   echo 'self-test ok: compose commands, environment, pinned build inputs, missing-only CI secrets and CI cleanup'
 )
 
@@ -255,14 +345,16 @@ main() {
   select_backend "$backend"
   configure_environment
   if [[ "$dry_run" == true ]]; then print_commands; return; fi
+  IDEAPOT_E2E_BIND_ROOT=$(resolve_bind_root "$ci_env") || { echo 'Cannot determine the checkout path visible to the Docker daemon.' >&2; return 1; }
+  export IDEAPOT_E2E_BIND_ROOT
   mkdir -p "$LOG_DIR"
   if [[ "$ci_env" == true ]]; then prepare_ci_env "$PWD"; fi
   if [[ "$ci_env" == true ]]; then
     COMPOSE_PROJECT_NAME=$(ci_project_name "$backend")
     export COMPOSE_PROJECT_NAME
   fi
-  printf 'COMPOSE_FILE=%s\nBUILDX_BAKE_ENTITLEMENTS_FS=%s\nIDEAPOT_DXTOOLS_CONTEXT=%s\nLOG_DIR=%s\n%s' \
-    "$COMPOSE_FILE" "$BUILDX_BAKE_ENTITLEMENTS_FS" "$IDEAPOT_DXTOOLS_CONTEXT" "$LOG_DIR" \
+  printf 'COMPOSE_FILE=%s\nBUILDX_BAKE_ENTITLEMENTS_FS=%s\nIDEAPOT_DXTOOLS_CONTEXT=%s\nLOG_DIR=%s\nIDEAPOT_E2E_BIND_ROOT=%s\n%s' \
+    "$COMPOSE_FILE" "$BUILDX_BAKE_ENTITLEMENTS_FS" "$IDEAPOT_DXTOOLS_CONTEXT" "$LOG_DIR" "$IDEAPOT_E2E_BIND_ROOT" \
     "${COMPOSE_PROJECT_NAME:+COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME$'\n'}" | tee "$LOG_DIR/environment.log"
   run_logged prepare-dxtools prepare_dxtools
   compose_stages "$backend" "$profile" "$service" "$ci_env"

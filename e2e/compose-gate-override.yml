@@ -1,14 +1,53 @@
 # Paths resolve from the first compose file (the repository root).
+# Repository binds resolve on the Docker daemon's host: IDEAPOT_E2E_BIND_ROOT is
+# the host checkout path (exported by e2e/compose-e2e.sh). A missing source fails
+# instead of Docker creating an empty directory (create_host_path: false).
+x-bind-e2e-ro: &bind-e2e-ro
+  type: bind
+  source: ${IDEAPOT_E2E_BIND_ROOT:-.}/e2e
+  target: /e2e
+  read_only: true
+  bind: {create_host_path: false}
+x-bind-e2e-rw: &bind-e2e-rw
+  type: bind
+  source: ${IDEAPOT_E2E_BIND_ROOT:-.}/e2e
+  target: /e2e
+  bind: {create_host_path: false}
+x-bind-demo: &bind-demo
+  type: bind
+  source: ${IDEAPOT_E2E_BIND_ROOT:-.}/demo
+  target: /demo
+  read_only: true
+  bind: {create_host_path: false}
+x-bind-config: &bind-config
+  type: bind
+  source: ${IDEAPOT_E2E_BIND_ROOT:-.}/config
+  target: /config
+  read_only: true
+  bind: {create_host_path: false}
 services:
-  app-e2e: &tools-build
-    build:
+  app-e2e:
+    build: &tools-build
       dockerfile: e2e/Dockerfile.gate
       additional_contexts:
         dxtools: ${IDEAPOT_DXTOOLS_CONTEXT:-test-results/e2e-gate/dioxus-cli-0.7.10/tools}
-  seed: *tools-build
-  rustfs-init: *tools-build
-  rustfs-turso-init: *tools-build
-  app-e2e-turso: *tools-build
-  connector-fake: *tools-build
-  playwright: *tools-build
-  playwright-turso: *tools-build
+    volumes: [*bind-config]
+  seed:
+    build: *tools-build
+    volumes: [*bind-e2e-ro, *bind-demo]
+  rustfs-init:
+    build: *tools-build
+  rustfs-turso-init:
+    build: *tools-build
+  app-e2e-turso:
+    build: *tools-build
+    volumes: [*bind-e2e-ro, *bind-demo, *bind-config]
+  connector-fake:
+    build: *tools-build
+    volumes: [*bind-e2e-ro]
+  playwright:
+    build: *tools-build
+    volumes: [*bind-e2e-rw, *bind-demo, *bind-config]
+  playwright-turso:
+    build: *tools-build
+    volumes: [*bind-e2e-rw, *bind-demo, *bind-config]

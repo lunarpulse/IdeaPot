@@ -480,6 +480,14 @@ project's `down -v` afterwards (original failure kept; a cleanup failure alone
 fails the job), always uploads results/logs and copies the Markdown report to
 the job summary.
 
+The override replaces only the repository bind mounts (`e2e`, `demo`, `config`)
+with long-form binds whose source is `${IDEAPOT_E2E_BIND_ROOT}`, which the script
+exports: the host checkout path when Gitea's job runs in a container (Compose
+sibling containers resolve bind sources on the Docker daemon's host, not in the
+job container), otherwise the current checkout. The binds set
+`create_host_path: false`, so a missing checkout path fails the run instead of
+Docker silently creating empty directories.
+
 `e2e/test-results/experience-report.{json,md}` retains every measurement:
 contract-condition rows (demo owner `jimin`, seeded demo topic, 1440×900,
 Full work, assistance closed), separate spec-data rows with origin and visible
