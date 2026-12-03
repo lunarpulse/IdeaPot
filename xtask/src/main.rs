@@ -980,8 +980,9 @@ fn assert_ci_e2e_job(
         "run: e2e/compose-e2e.sh --ci-env ${{ matrix.backend }}",
         "COMPOSE_FILE: docker-compose.yml:e2e/compose-gate-override.yml",
         "BUILDX_BAKE_ENTITLEMENTS_FS:",
-        "LOG_DIR:",
-        "runner.temp",
+        "LOG_DIR=",
+        "RUNNER_TEMP",
+        "GITHUB_ENV",
         "experience-report.md",
         "GITHUB_STEP_SUMMARY",
         "e2e/test-results/",
@@ -1000,7 +1001,7 @@ fn assert_ci_e2e_job(
         return Err("CI compose e2e job: build entitlements must be 0".into());
     }
     if !job.split("\n      - ").any(|step| {
-        step.contains("uses: https://github.com/christopherHX/gitea-upload-artifact@")
+        step.contains("uses: actions/upload-artifact@")
             && step.contains("if: always()")
             && step.contains("e2e/test-results/")
             && step.contains("LOG_DIR")
@@ -1054,11 +1055,11 @@ fn pc_ci_e2e_job_check() -> Result<(), String> {
         \x20   env:\n\
         \x20     COMPOSE_FILE: docker-compose.yml:e2e/compose-gate-override.yml\n\
         \x20     BUILDX_BAKE_ENTITLEMENTS_FS: \"0\"\n\
-        \x20     LOG_DIR: ${{ runner.temp }}/e2e-logs\n\
         \x20   steps:\n\
+        \x20     - run: echo \"LOG_DIR=$RUNNER_TEMP/e2e-logs\" >> \"$GITHUB_ENV\"\n\
         \x20     - run: e2e/compose-e2e.sh --ci-env ${{ matrix.backend }}\n\
         \x20     - run: cat e2e/test-results/experience-report.md >> \"$GITHUB_STEP_SUMMARY\"\n\
-        \x20     - uses: https://github.com/christopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7\n\
+        \x20     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02\n\
         \x20       if: always()\n\
         \x20       path: e2e/test-results/ ${{ env.LOG_DIR }}\n";
     let script =
