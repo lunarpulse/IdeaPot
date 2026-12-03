@@ -57,7 +57,7 @@ jobs:
           # Scope to web's manifest: in this virtual workspace `cargo tree -p ... --features`
           # fails ("cannot specify features for packages outside of workspace"); --manifest-path
           # binds the feature to the package.
-          TREE=$(cargo tree --manifest-path crates/web/Cargo.toml --target wasm32-unknown-unknown --features hydrate --edges normal --prefix none)
+          TREE=$(cargo tree --manifest-path crates/web/Cargo.toml --target wasm32-unknown-unknown --features web --edges normal --prefix none)
           for FORBIDDEN in ideapot-adapters ideapot-application; do
             if printf '%s\n' "$TREE" | grep -qE "(^|[[:space:]])${FORBIDDEN}([[:space:]]|$)"; then
               echo "ERROR: $FORBIDDEN is reachable from web wasm32 build"
