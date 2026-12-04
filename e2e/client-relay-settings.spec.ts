@@ -3,7 +3,7 @@ import type { Locator, Page, Route } from "@playwright/test";
 import { getPolicy } from "./sharing-policy";
 import type { Policy } from "./sharing-policy";
 import {
-  agreeOnWording, areaRoot, ask, atBothWidths, clientAnswerFormName, clientNoResponseForm, clientQuestion, clientRelay, clientRelayForm, clientReview,
+  agreeOnWording, areaRoot, ask, atBothWidths, clientAnswerFormName, clientNoResponseForm, clientQuestion, clientRelay, clientRelayForm, clientRelayRead, clientReview,
   clientReviewForm, clientStatement, cliLive, confirmEarlierFirst, conflict, contextHeader, corrections, correctForm, correctClientStatement, countPosts, deliveryChoice,
   evidenceChoice, plantedSurfaces, recordAnchor, scanPolicy,
   disclosureText, dissentRow, earlierWordings, earlierWordingsOf, expectExperienceFloor, expectFieldProblems, expectFormStatus, fillClientCorrection, fillClientNoResponse,
@@ -414,8 +414,12 @@ test("lost answers keep each client relay request through an area move and Read 
       await route.fulfill({ response, json: body });
     };
     await consultant.route(relayRead, withoutStatement1);
-    const gone = await reloadClientRelay<ClientRelayView>(consultant);
-    expect((gone.opinions ?? []).map(item => item.statement)).toEqual([2]);
+    // An already in-flight unfiltered read can have the same cursor. Wait for the edited response before checking what the UI applied.
+    const [gone] = await Promise.all([
+      clientRelayRead<ClientRelayView>(consultant, value => (value.opinions ?? []).every(item => item.statement !== 1), 15_000),
+      readAgainButton(consultant).click(),
+    ]);
+    expect((gone.value.opinions ?? []).map(item => item.statement)).toEqual([2]);
     await expect(clientStatement(consultant, 2)).toBeVisible();
     await expect(clientStatement(consultant, 1)).toHaveCount(0);
     await expect(retained.getByRole("heading", { level: 3, name: "Requests waiting for confirmation", exact: true })).toBeVisible();

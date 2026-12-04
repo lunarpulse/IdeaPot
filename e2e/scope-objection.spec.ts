@@ -351,8 +351,10 @@ test("a rejected objection leaves the scope and topic as they were, a lost raise
       observerReject: `The reports are out of scope ${unique}`, consultantReject: `I can follow the decision without joining ${unique}`,
       impact2: `The decision now changes my audits ${unique}`, reason2: `I audit the pilot teams ${unique}`,
     };
-    const reads = await Promise.all(fixture.pages.map(page => openImpactReview<ImpactReviewRead>(page, topic)));
-    const a = reads[0].value.topic_version;
+    // These are independent setup visits, not the concurrent actions this scenario exercises.
+    const { value: { topic_version: a } } = await openImpactReview<ImpactReviewRead>(owner, topic);
+    await openImpactReview<ImpactReviewRead>(observer, topic);
+    await openImpactReview<ImpactReviewRead>(consultant, topic);
 
     // The raise commits but its response is lost. The form stays open with its inputs and the unknown line through the live refresh that
     // shows the objection open, Read again and an area move, and its same submission resends the exact retained request, which returns the

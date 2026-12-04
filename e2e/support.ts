@@ -365,8 +365,12 @@ export async function clientReady(page: Page): Promise<void> {
 export async function signOut(page: Page): Promise<void> {
   const toggle = page.locator("#nav-toggle");
   if (await toggle.isVisible()) await toggle.click();
-  await workspaceNav(page).getByRole("button", { name: "Sign out", exact: true }).click();
-  await page.waitForURL("**/login");
+  const [logout] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === "/api/logout" && response.request().method() === "POST"),
+    page.waitForURL("**/login", { waitUntil: "commit" }),
+    workspaceNav(page).getByRole("button", { name: "Sign out", exact: true }).click({ noWaitAfter: true }),
+  ]);
+  expect(logout.status(), "the logout POST redirects to sign-in").toBe(303);
 }
 
 // Readiness combinations, one per variant a spec waited on.

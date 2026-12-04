@@ -48,7 +48,7 @@ test("withdrawal and original-location loss flag only this topic; private withdr
     const independent = cite("Independent claim");
     const pages = await Promise.all(contexts.map(context => context.newPage()));
     for (const [index, page] of pages.entries()) {
-      await signIn(page, handles[index], passwords[index]!, { waitHydrated: false });
+      await signIn(page, handles[index], passwords[index]!);
     }
     const [owner, member] = pages;
     await openDecision(member, other, readyDecisionHydrated);
