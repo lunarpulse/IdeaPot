@@ -367,10 +367,14 @@ test("a lost response keeps S-07 and S-08 drafts across an area move and read ag
     expect(understandingPosts()).toBe(1);
     await stanceBack.getByLabel("Reason", { exact: true }).fill(reason);
     const confirmingStance = owner.waitForRequest(request => request.method() === "POST" && request.url().includes("submit_understanding"));
-    const stanceResult = await submitForm(owner, stanceBack, "Record stance", topicCommit("understanding"));
+    // The first attempt already committed. Confirm its receipt and focus, not a new read's timing.
+    const stanceResult = await submitForm(owner, stanceBack, "Record stance", { post: "submit_understanding" });
     expectSameCommand(await confirmingStance, stanceResult, firstStance);
+    expect(understandingPosts()).toBe(2);
     const afterStance = await readAgainReflected<UnderstandingRead>(owner, understanding(owner), "read_topic_understanding_reflected");
-    expect(afterStance.my_stances.filter(record => record.reason === reason)).toHaveLength(1);
+    expect(afterStance.my_stances.filter(record => record.reason === reason)).toEqual([
+      expect.objectContaining({ stance_id: stanceResult.target_id }),
+    ]);
 
     // A statement on a proposed wording: its response is lost, then read again and an area move keep the draft and its line.
     await goToArea(owner, "decision");
@@ -397,9 +401,10 @@ test("a lost response keeps S-07 and S-08 drafts across an area move and read ag
     await expect(statementBack.getByLabel("Reason", { exact: true })).toHaveValue(holdReason);
     await expect(statementBack.getByLabel("Statement on this decision", { exact: true })).toHaveValue("Hold");
     const confirmingStatement = owner.waitForRequest(request => request.method() === "POST" && request.url().includes("submit_agreement"));
-    const statementResult = await submitForm(owner, statementBack, "Submit statement", topicCommit("agreement"));
+    const statementResult = await submitForm(owner, statementBack, "Submit statement", { post: "submit_agreement" });
     expectSameCommand(await confirmingStatement, statementResult, firstStatement);
     expect(agreementPosts()).toBe(2);
+    await expect(stateCell(memberRow(decisionPanel(owner), `${OWNER} (you)`), "Statement on this decision")).toHaveAttribute("data-state", "hold");
     const afterStatement = await readAgainReflected<AgreementRead>(owner, decisionPanel(owner), "read_topic_agreement_reflected");
     expect(afterStatement.history.filter(record => record.handle === OWNER && record.reason === holdReason)).toHaveLength(1);
   } finally { await fixture.close(); }
