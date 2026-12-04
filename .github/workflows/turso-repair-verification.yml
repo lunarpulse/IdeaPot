@@ -1,0 +1,42 @@
+name: Turso e2e verification
+
+on:
+  push:
+    branches: [ci/turso-e2e-repair]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  SQLX_OFFLINE: "true"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  e2e-turso:
+    name: Compose e2e (turso)
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      COMPOSE_FILE: docker-compose.yml:e2e/compose-gate-override.yml
+      BUILDX_BAKE_ENTITLEMENTS_FS: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set the Compose log directory
+        run: printf 'LOG_DIR=%s/e2e-compose-turso-logs\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Run Turso Compose e2e
+        run: e2e/compose-e2e.sh --ci-env turso
+      - name: Experience report in the job summary
+        if: always()
+        run: if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f e2e/test-results/experience-report.md ]; then cat e2e/test-results/experience-report.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: e2e-turso-results
+          path: |
+            e2e/test-results/
+            ${{ env.LOG_DIR }}/
+          retention-days: 14
+          if-no-files-found: warn
