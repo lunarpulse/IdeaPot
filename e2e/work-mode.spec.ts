@@ -75,17 +75,20 @@ test("work mode starts in full work at every width and on a phone, changes only 
     const tab = await phone.newPage();
     await openHome(tab);
     await expect(workModeState(tab)).toHaveText(workModeSimple);
+    await tab.close();
+    // Finish the comparison in the other context before testing the phone's logout.
     const independent = await other.newPage();
     await signIn(independent, OWNER, process.env.TRACER_OWNER_PASSWORD!);
     await expect(workModeState(independent)).toHaveText(workModeFull);
+    await setWorkModeCookie(independent, "bogus");
+    await openHome(independent);
+    await expect(workModeState(independent)).toHaveText(workModeFull);
+    await independent.close();
     await signOut(page);
     await expect(workMode(page)).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
     await signIn(page, OWNER, process.env.TRACER_OWNER_PASSWORD!);
     await expect(workModeState(page)).toHaveText(workModeSimple);
-    await setWorkModeCookie(independent, "bogus");
-    await openHome(independent);
-    await expect(workModeState(independent)).toHaveText(workModeFull);
   } finally {
     await Promise.all([phone.close(), other.close(), fixture.close()]);
   }

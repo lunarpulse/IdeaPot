@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import {
-  decisionChangeHeading, decisionPanel as panel, expectDecisionOrder, expectTopicVersion, form, goToArea, jobDirectly, latestCheck, materialState, openDecision, openPrivatePanel, openSession,
+  decisionChangeHeading, decisionPanel as panel, expectDecisionOrder, expectTopicVersion, form, goToArea, jobDirectly, latestCheck, materialState, openDecision, openPrivatePanel, openSession, openUnderstanding,
   privatePanel, ready, readyDecisionHydrated, recheckNow, sharingPreview, recordAnchor, recordTail, shownTopicVersion, signIn, submitForm, topicCommit,
   topicVersion as understandingVersion, understanding, workbench, workbenchRoot, limit,
 } from "./support";
@@ -51,15 +51,14 @@ test("withdrawal and original-location loss flag only this topic; private withdr
       await signIn(page, handles[index], passwords[index]!);
     }
     const [owner, member] = pages;
-    await openDecision(member, other, readyDecisionHydrated);
-    await goToArea(member, "understanding");
+    await openUnderstanding(member, other);
     await addQuestion(member, "Unrelated topic question");
     await align(member, "Unrelated topic question");
     // The check record's outcome line (the member's row in the table of members names the same state without the record's full stop).
     const otherCheck = await latestCheck(member).locator("p").first().innerText();
     expect(otherCheck).toMatch(/^Aligned at Topic v\d+\.$/);
-    // The decision panel refreshes after the commit; read the baseline from a settled page.
-    await openDecision(member, other, readyDecisionHydrated);
+    // Keep the same frame and read the decision baseline after the alignment.
+    await goToArea(member, "decision");
     const otherVersion = await shownTopicVersion(panel(member));
     for (const page of pages) { await openDecision(page, topic, readyDecisionHydrated); }
 

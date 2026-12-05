@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { applicationNotifications, captureSources, openHome, openTopicForm, openTopicFromHome, ownCursor, pin, routes, signIn } from "./support";
+import { applicationNotifications, captureSources, homeTopicCard, openHome, openTopicForm, openTopicFromHome, ownCursor, pin, reflected, routes, signIn } from "./support";
 
 const accounts = [
   { handle: "tracer_owner", password: process.env.TRACER_OWNER_PASSWORD },
@@ -140,14 +140,15 @@ test("a topic opened by one account is visible only to its owner", async ({ brow
     const topicTitle = `Tracer private topic ${Date.now()}`;
 
     await signIn(ownerPage, ownerAccount.handle, ownerAccount.password!, { defaultTimeout: null });
-    await openTopicForm(ownerPage);
-    await ownerPage.getByRole("textbox", { name: "Title" }).fill(topicTitle);
-    await ownerPage.getByRole("textbox", { name: "Purpose" }).fill("Owner-only tracer e2e topic");
-    await ownerPage.getByRole("button", { name: "Open topic" }).click();
-    await expect(ownerPage.getByRole("heading", { name: topicTitle })).toBeVisible();
+    await reflected(ownerPage.getByRole("main"), "root");
+    const topic = await openTopicFromHome(ownerPage, topicTitle, "Owner-only tracer e2e topic");
+    const ownerLink = homeTopicCard(ownerPage, topicTitle).getByRole("link", { name: topicTitle, exact: true });
+    await expect(ownerLink).toBeVisible();
+    await expect(ownerLink).toHaveAttribute("href", routes.topic(topic));
 
     await signIn(observerPage, observerAccount.handle, observerAccount.password!, { defaultTimeout: null });
-    await expect(observerPage.getByRole("heading", { name: topicTitle })).toHaveCount(0);
+    await reflected(observerPage.getByRole("main"), "root");
+    await expect(homeTopicCard(observerPage, topicTitle)).toHaveCount(0);
 
     const baseUrl = process.env.PLAYWRIGHT_BASE_URL ?? "http://app:8080";
     const cookie = (await owner.cookies(baseUrl)).find(({ name }) => name === "ip_session");
