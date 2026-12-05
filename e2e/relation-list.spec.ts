@@ -397,9 +397,15 @@ test("a lost response keeps each concept form's inputs across an area move and R
     await retract.getByRole("button", { name: "Retract link", exact: true }).click();
     await expect(formStatus(owner, "retract-link-1")).toHaveText(formUnknown);
     const lostRetractionResponse = lostRetraction();
-    const afterLoss = await reloadConcepts(owner);
-    expect(afterLoss.links.map(entry => [entry.link, entry.retracted !== null])).toEqual([[1, true]]);
-    await expect(linkItem(owner, 1).locator("dl#link-1-retracted")).toBeVisible();
+    // A read already in flight can still report the link in force. Wait for the snapshot that includes the committed retraction.
+    const [{ value: afterLoss }] = await Promise.all([
+      conceptsRead(owner, value => value.links.some(entry => entry.link === 1 && entry.retracted !== null), 15_000),
+      readAgainButton(owner).click(),
+    ]);
+    expect(afterLoss.links.map(({ link, retracted }) => ({ link, retracted }))).toEqual([
+      { link: 1, retracted: { version: 1, recorded_by: OWNER, reason } },
+    ]);
+    await expect(linkItem(owner, 1).locator("dl#link-1-retracted")).toContainText(reason);
     await expect(formOpener(linkItem(owner, 1), "Retract link")).toHaveAttribute("aria-expanded", "true");
     await expect(formRegion(owner, "retract-link-1")).toBeVisible();
     await expect(formStatus(owner, "retract-link-1")).toHaveText(formUnknown);
