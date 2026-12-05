@@ -3,7 +3,7 @@ title: '자동 질문 경로: 명시적 시작과 AI가 구성원에게 내는 �
 type: 'feature'
 ticket: '5'
 created: '2026-12-05'
-status: 'built'
+status: done
 baseline_revision: '1ee7718fb232d75a170a5f339decfd30c5b24585'
 route: 'full'
 route_source: 'auto'
