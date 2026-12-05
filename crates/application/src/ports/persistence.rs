@@ -100,6 +100,9 @@ pub struct TopicSnapshotGuard {
     pub topic_id: Uuid,
     pub snapshot_position: LedgerPosition,
     pub scope: TopicSnapshotGuardScope,
+    /// Any `DataProcessingApproved` event committed after this position
+    /// trips the guard, independent of the topic stream it belongs to.
+    pub approval_position: Option<LedgerPosition>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +112,8 @@ pub enum TopicSnapshotGuardScope {
         recipient_id: Uuid,
         material_ids: BTreeSet<Uuid>,
     },
+    /// No topic-scoped match; only `approval_position` is checked.
+    ApprovalOnly,
 }
 
 impl TopicSnapshotGuard {
@@ -117,6 +122,7 @@ impl TopicSnapshotGuard {
             topic_id,
             snapshot_position,
             scope: TopicSnapshotGuardScope::All,
+            approval_position: None,
         }
     }
 
@@ -133,7 +139,22 @@ impl TopicSnapshotGuard {
                 recipient_id,
                 material_ids,
             },
+            approval_position: None,
         }
+    }
+
+    pub fn approval_only(topic_id: Uuid, approval_position: LedgerPosition) -> Self {
+        Self {
+            topic_id,
+            snapshot_position: approval_position,
+            scope: TopicSnapshotGuardScope::ApprovalOnly,
+            approval_position: Some(approval_position),
+        }
+    }
+
+    pub fn with_approval(mut self, position: LedgerPosition) -> Self {
+        self.approval_position = Some(position);
+        self
     }
 
     /// Backends call this only for events committed after the snapshot, under

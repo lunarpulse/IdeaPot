@@ -161,6 +161,57 @@ pub enum BudgetBlock {
     QuestionLimit,
     SessionPaused,
 }
+/// Which model-calling feature an admitted call belongs to. Closed: a new
+/// feature is a new variant, never a free string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ModelCallKind {
+    PrivateQuestion,
+    ShareSummary,
+    BreadthDepthCheck,
+    WordingClarification,
+    ClaimDraftProposal,
+    AutomaticQuestions,
+}
+
+impl CanonicalEncode for ModelCallKind {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.encode_enum_tag(match self {
+            Self::PrivateQuestion => "PrivateQuestion",
+            Self::ShareSummary => "ShareSummary",
+            Self::BreadthDepthCheck => "BreadthDepthCheck",
+            Self::WordingClarification => "WordingClarification",
+            Self::ClaimDraftProposal => "ClaimDraftProposal",
+            Self::AutomaticQuestions => "AutomaticQuestions",
+        });
+    }
+}
+
+/// One model call admitted against the session budget. `used` is the budget
+/// use after this admission; the debit is durable before the call starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdmittedModelCall {
+    pub session_id: Uuid,
+    pub call_id: Uuid,
+    pub command_id: Uuid,
+    pub kind: ModelCallKind,
+    pub run_id: Option<Uuid>,
+    pub used: u32,
+}
+
+impl AdmittedModelCall {
+    /// The admission carried by `event`, if it is a `ModelCallAdmitted`.
+    pub fn from_event(event: &AiSessionEvent) -> Option<Self> {
+        match event {
+            AiSessionEvent::ModelCallAdmitted(admitted) => Some(*admitted),
+            _ => None,
+        }
+    }
+
+    /// The first admission among `events`, as `decide_admit_model_call` emits it.
+    pub fn from_events(events: &[AiSessionEvent]) -> Option<Self> {
+        events.iter().find_map(Self::from_event)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AiSessionEvent {
@@ -247,6 +298,16 @@ pub enum AiSessionEvent {
         topic_version: u64,
         questions: Vec<AdoptedKeyQuestion>,
     },
+    /// One model call admitted and debited against the session budget.
+    ModelCallAdmitted(AdmittedModelCall),
+    /// Links an admitted call to the output it produced.
+    ModelCallOutputRecorded {
+        session_id: Uuid,
+        call_id: Uuid,
+        output_id: ContentRef,
+    },
+    /// A private automatic-question run fact; the run's own fold owns its rules.
+    AutomaticRun(crate::automatic_questions::AutomaticRunEvent),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -272,6 +333,8 @@ pub enum AiSessionError {
     RecipientIneligible,
     RequestAlreadyDispatched,
     InvalidKeyQuestions,
+    /// The admission does not belong to this session or to the called feature.
+    AdmissionMismatch,
 }
 
 pub fn initial_state() -> Option<AiSessionState> {
@@ -292,17 +355,73 @@ pub fn decide_open(command: OpenAiSession) -> Result<Vec<AiSessionEvent>, AiSess
     }])
 }
 
-pub fn decide_ask(
+/// Admit one new model call: reject for free when the budget cannot take it,
+/// otherwise debit exactly one use (and exhaust on the last one) before the
+/// call starts.
+pub fn decide_admit_model_call(
     state: &AiSessionState,
-    command: AskQuestion,
+    owner_id: Uuid,
+    call_id: Uuid,
+    command_id: Uuid,
+    kind: ModelCallKind,
+    run_id: Option<Uuid>,
 ) -> Result<Vec<AiSessionEvent>, AiSessionError> {
-    if state.owner_id != command.owner_id {
+    if state.owner_id != owner_id {
         return Err(AiSessionError::OwnerMismatch);
     }
     if budget_block(state).is_some() {
         return Err(AiSessionError::BudgetExhausted);
     }
-    let mut events = vec![
+    let used = state.questions_used + 1;
+    let mut events = vec![AiSessionEvent::ModelCallAdmitted(AdmittedModelCall {
+        session_id: state.session_id,
+        call_id,
+        command_id,
+        kind,
+        run_id,
+        used,
+    })];
+    if used == state.question_limit {
+        events.push(AiSessionEvent::QuestionBudgetExhausted {
+            session_id: state.session_id,
+        });
+    }
+    Ok(events)
+}
+
+/// Check an admission belongs to this session and the called feature. The
+/// budget is not consulted: the debit already happened at admission, so the
+/// last admitted call may complete after it exhausted the session.
+fn check_admission(
+    state: &AiSessionState,
+    admission: &AdmittedModelCall,
+    kind: ModelCallKind,
+) -> Result<(), AiSessionError> {
+    if admission.session_id != state.session_id {
+        return Err(AiSessionError::SessionMissing);
+    }
+    if admission.kind != kind {
+        return Err(AiSessionError::AdmissionMismatch);
+    }
+    Ok(())
+}
+
+/// Output, evidence, then the link to the admitted call. No debit.
+fn decide_admitted_output(
+    state: &AiSessionState,
+    command: AskQuestion,
+    admission: &AdmittedModelCall,
+    kind: ModelCallKind,
+    purpose: &str,
+) -> Result<Vec<AiSessionEvent>, AiSessionError> {
+    if state.owner_id != command.owner_id {
+        return Err(AiSessionError::OwnerMismatch);
+    }
+    if command.session_id != state.session_id {
+        return Err(AiSessionError::SessionMissing);
+    }
+    check_admission(state, admission, kind)?;
+    Ok(vec![
         AiSessionEvent::QuestionAnswered {
             session_id: state.session_id,
             owner_id: state.owner_id,
@@ -310,8 +429,8 @@ pub fn decide_ask(
             answer: command.answer.clone(),
         },
         AiSessionEvent::EvidenceUsed {
-            output_id: command.answer,
-            purpose: "private-question".to_owned(),
+            output_id: command.answer.clone(),
+            purpose: purpose.to_owned(),
             recipient_id: state.owner_id,
             model_id: command.model_id,
             assembly_version: command.assembly_version,
@@ -322,9 +441,26 @@ pub fn decide_ask(
             excluded_reason: command.excluded_reason,
             facilitation_mode: command.facilitation_mode,
         },
-    ];
-    events.extend(debit_events(state));
-    Ok(events)
+        AiSessionEvent::ModelCallOutputRecorded {
+            session_id: state.session_id,
+            call_id: admission.call_id,
+            output_id: command.answer,
+        },
+    ])
+}
+
+pub fn decide_ask(
+    state: &AiSessionState,
+    command: AskQuestion,
+    admission: &AdmittedModelCall,
+) -> Result<Vec<AiSessionEvent>, AiSessionError> {
+    decide_admitted_output(
+        state,
+        command,
+        admission,
+        ModelCallKind::PrivateQuestion,
+        "private-question",
+    )
 }
 
 /// `Some` when the session cannot spend another question: the limit is used up,
@@ -458,6 +594,7 @@ pub fn decide_record_insight(
 pub fn decide_compose_summary(
     state: &AiSessionState,
     command: ComposeSummary,
+    admission: &AdmittedModelCall,
 ) -> Result<Vec<AiSessionEvent>, AiSessionError> {
     if command.session_id != state.session_id {
         return Err(AiSessionError::SessionMissing);
@@ -468,7 +605,13 @@ pub fn decide_compose_summary(
     let output = command.generation.answer.clone();
     let mut generation = command.generation;
     generation.facilitation_mode = None;
-    let mut events = decide_ask(state, generation)?;
+    let mut events = decide_admitted_output(
+        state,
+        generation,
+        admission,
+        ModelCallKind::ShareSummary,
+        "share-summary",
+    )?;
     events[0] = AiSessionEvent::SummaryComposed {
         session_id: state.session_id,
         owner_id: state.owner_id,
@@ -477,9 +620,6 @@ pub fn decide_compose_summary(
         materials: command.materials,
         output,
     };
-    if let AiSessionEvent::EvidenceUsed { purpose, .. } = &mut events[1] {
-        *purpose = "share-summary".to_owned();
-    }
     Ok(events)
 }
 
@@ -490,8 +630,15 @@ pub const BREADTH_DEPTH_CHECK_PURPOSE: &str = "breadth-depth-check";
 pub fn decide_breadth_depth_check(
     state: &AiSessionState,
     command: AskQuestion,
+    admission: &AdmittedModelCall,
 ) -> Result<Vec<AiSessionEvent>, AiSessionError> {
-    decide_session_output(state, command, BREADTH_DEPTH_CHECK_PURPOSE)
+    decide_session_output(
+        state,
+        command,
+        admission,
+        ModelCallKind::BreadthDepthCheck,
+        BREADTH_DEPTH_CHECK_PURPOSE,
+    )
 }
 
 /// `EvidenceUsed.purpose` of an AI wording clarification. The suggestion is
@@ -501,8 +648,15 @@ pub const WORDING_CLARIFICATION_PURPOSE: &str = "wording-clarification";
 pub fn decide_wording_clarification(
     state: &AiSessionState,
     command: AskQuestion,
+    admission: &AdmittedModelCall,
 ) -> Result<Vec<AiSessionEvent>, AiSessionError> {
-    decide_session_output(state, command, WORDING_CLARIFICATION_PURPOSE)
+    decide_session_output(
+        state,
+        command,
+        admission,
+        ModelCallKind::WordingClarification,
+        WORDING_CLARIFICATION_PURPOSE,
+    )
 }
 
 /// `EvidenceUsed.purpose` of a private AI claim draft proposal.
@@ -511,26 +665,46 @@ pub const CLAIM_DRAFT_PROPOSAL_PURPOSE: &str = "claim-draft-proposal";
 pub fn decide_claim_draft(
     state: &AiSessionState,
     command: AskQuestion,
+    admission: &AdmittedModelCall,
 ) -> Result<Vec<AiSessionEvent>, AiSessionError> {
-    decide_session_output(state, command, CLAIM_DRAFT_PROPOSAL_PURPOSE)
+    decide_session_output(
+        state,
+        command,
+        admission,
+        ModelCallKind::ClaimDraftProposal,
+        CLAIM_DRAFT_PROPOSAL_PURPOSE,
+    )
+}
+
+/// `EvidenceUsed.purpose` of one automatic question's generated output. It is
+/// private session output, not an ordinary question and answer.
+pub const AUTOMATIC_QUESTION_PURPOSE: &str = "automatic-question";
+
+pub fn decide_automatic_question_output(
+    state: &AiSessionState,
+    command: AskQuestion,
+    admission: &AdmittedModelCall,
+) -> Result<Vec<AiSessionEvent>, AiSessionError> {
+    decide_session_output(
+        state,
+        command,
+        admission,
+        ModelCallKind::AutomaticQuestions,
+        AUTOMATIC_QUESTION_PURPOSE,
+    )
 }
 
 /// The question events of a modeless session output recorded under its own
-/// `EvidenceUsed.purpose`.
+/// `EvidenceUsed.purpose`, linked to its admitted call.
 fn decide_session_output(
     state: &AiSessionState,
     mut command: AskQuestion,
+    admission: &AdmittedModelCall,
+    kind: ModelCallKind,
     purpose: &str,
 ) -> Result<Vec<AiSessionEvent>, AiSessionError> {
     command.facilitation_mode = None;
-    let mut events = decide_ask(state, command)?;
-    if let AiSessionEvent::EvidenceUsed {
-        purpose: recorded, ..
-    } = &mut events[1]
-    {
-        *recorded = purpose.to_owned();
-    }
-    Ok(events)
+    decide_admitted_output(state, command, admission, kind, purpose)
 }
 
 /// Record the owner's private key-question set. Only the owner may adopt; the
@@ -624,7 +798,8 @@ pub fn evolve(state: &mut Option<AiSessionState>, event: &AiSessionEvent) {
                 resumed: false,
             })
         }
-        AiSessionEvent::QuestionBudgetDebited { used, .. } => {
+        AiSessionEvent::QuestionBudgetDebited { used, .. }
+        | AiSessionEvent::ModelCallAdmitted(AdmittedModelCall { used, .. }) => {
             if let Some(value) = state {
                 value.questions_used = *used;
                 value.resumed = false;
@@ -653,7 +828,9 @@ pub fn evolve(state: &mut Option<AiSessionState>, event: &AiSessionEvent) {
         | AiSessionEvent::EvidenceUsed { .. }
         | AiSessionEvent::ExpertRequestRecorded { .. }
         | AiSessionEvent::ExpertRequestDispatched { .. }
-        | AiSessionEvent::KeyQuestionsAdopted { .. } => {}
+        | AiSessionEvent::KeyQuestionsAdopted { .. }
+        | AiSessionEvent::ModelCallOutputRecorded { .. }
+        | AiSessionEvent::AutomaticRun(_) => {}
     }
 }
 
@@ -839,6 +1016,37 @@ impl CanonicalEncode for AiSessionEvent {
                 enc.field("topic_version", topic_version);
                 enc.finish_map();
             }
+            Self::ModelCallAdmitted(AdmittedModelCall {
+                session_id,
+                call_id,
+                command_id,
+                kind,
+                run_id,
+                used,
+            }) => {
+                enc.begin_map();
+                enc.field("call_id", call_id);
+                enc.field("command_id", command_id);
+                enc.field("event_type", "ModelCallAdmitted");
+                enc.field("kind", kind);
+                enc.field("run_id", run_id);
+                enc.field("session_id", session_id);
+                enc.field("used", used);
+                enc.finish_map();
+            }
+            Self::ModelCallOutputRecorded {
+                session_id,
+                call_id,
+                output_id,
+            } => {
+                enc.begin_map();
+                enc.field("call_id", call_id);
+                enc.field("event_type", "ModelCallOutputRecorded");
+                enc.field("output_id", output_id);
+                enc.field("session_id", session_id);
+                enc.finish_map();
+            }
+            Self::AutomaticRun(event) => event.encode(enc),
         }
     }
 }
@@ -865,15 +1073,31 @@ mod tests {
             resumed: false,
         }
     }
-    #[test]
-    fn commands_fail_closed_for_budget_and_wrong_owner() {
-        let initial = state(1);
-        let question = AskQuestion {
-            session_id: initial.session_id,
-            owner_id: initial.owner_id,
-            question: initial.title.clone(),
-            answer: initial.purpose.clone(),
-            used_content: vec![initial.title.clone()],
+    fn admit(state: &AiSessionState, kind: ModelCallKind) -> Vec<AiSessionEvent> {
+        decide_admit_model_call(
+            state,
+            state.owner_id,
+            Uuid::from_u128(50),
+            Uuid::from_u128(51),
+            kind,
+            None,
+        )
+        .unwrap_or_default()
+    }
+    fn fold(state: &AiSessionState, events: &[AiSessionEvent]) -> AiSessionState {
+        let mut folded = Some(state.clone());
+        for event in events {
+            evolve(&mut folded, event);
+        }
+        folded.unwrap_or_else(|| state.clone())
+    }
+    fn question_for(state: &AiSessionState) -> AskQuestion {
+        AskQuestion {
+            session_id: state.session_id,
+            owner_id: state.owner_id,
+            question: state.title.clone(),
+            answer: state.purpose.clone(),
+            used_content: vec![state.title.clone()],
             used_event_ids: vec![],
             model_id: "model".into(),
             assembly_version: "thin-v1".into(),
@@ -881,20 +1105,40 @@ mod tests {
             excluded_count: 0,
             excluded_reason: "none".into(),
             facilitation_mode: None,
-        };
-        let events = decide_ask(&initial, question.clone()).unwrap_or_default();
-        assert!(matches!(
-            events.last(),
-            Some(AiSessionEvent::QuestionBudgetExhausted { .. })
-        ));
-        let mut folded = Some(initial);
-        for event in &events {
-            evolve(&mut folded, event);
         }
-        let exhausted = folded.unwrap_or_else(|| state(1));
+    }
+    #[test]
+    fn commands_fail_closed_for_budget_and_wrong_owner() {
+        let initial = state(1);
+        let question = question_for(&initial);
+        let events = admit(&initial, ModelCallKind::PrivateQuestion);
+        assert!(matches!(
+            events.as_slice(),
+            [
+                AiSessionEvent::ModelCallAdmitted(AdmittedModelCall { used: 1, .. }),
+                AiSessionEvent::QuestionBudgetExhausted { .. }
+            ]
+        ));
+        let exhausted = fold(&initial, &events);
         assert_eq!(
-            decide_ask(&exhausted, question.clone()),
+            decide_admit_model_call(
+                &exhausted,
+                exhausted.owner_id,
+                Uuid::from_u128(52),
+                Uuid::from_u128(53),
+                ModelCallKind::PrivateQuestion,
+                None
+            ),
             Err(AiSessionError::BudgetExhausted)
+        );
+        // The last admitted call still completes after it exhausted the session.
+        assert!(
+            AdmittedModelCall::from_events(&events).is_some_and(|admission| decide_ask(
+                &exhausted,
+                question.clone(),
+                &admission
+            )
+            .is_ok())
         );
         let raised = decide_raise_limit(
             &exhausted,
@@ -904,11 +1148,7 @@ mod tests {
             },
         )
         .unwrap_or_default();
-        let mut after_raise = Some(exhausted.clone());
-        for event in &raised {
-            evolve(&mut after_raise, event);
-        }
-        let raised_state = after_raise.unwrap_or_else(|| exhausted.clone());
+        let raised_state = fold(&exhausted, &raised);
         assert!(matches!(
             decide_resume(
                 &raised_state,
@@ -927,29 +1167,37 @@ mod tests {
             },
         )
         .unwrap_or_default();
-        let mut active = Some(raised_state.clone());
-        for event in &resumed {
-            evolve(&mut active, event);
-        }
-        assert!(decide_ask(active.as_ref().unwrap_or(&state(1)), question).is_ok());
+        let active = fold(&raised_state, &resumed);
+        assert!(decide_admit_model_call(
+            &active,
+            active.owner_id,
+            Uuid::from_u128(54),
+            Uuid::from_u128(55),
+            ModelCallKind::PrivateQuestion,
+            None
+        )
+        .is_ok());
     }
 
     #[test]
     fn wording_clarification_is_a_modeless_ask_with_its_own_purpose() {
         let initial = state(2);
-        let question = AskQuestion {
-            session_id: initial.session_id,
-            owner_id: initial.owner_id,
-            question: initial.title.clone(),
-            answer: initial.purpose.clone(),
-            used_content: vec![initial.title.clone()],
-            used_event_ids: vec![],
-            model_id: "model".into(),
-            assembly_version: "wording-clarification-v1".into(),
-            authorization_position: 7,
-            excluded_count: 0,
-            excluded_reason: "none".into(),
-            facilitation_mode: Some("clarification".into()),
+        let mut question = question_for(&initial);
+        question.facilitation_mode = Some("clarification".into());
+        let admitted = admit(&initial, ModelCallKind::WordingClarification);
+        assert!(matches!(
+            admitted.as_slice(),
+            [AiSessionEvent::ModelCallAdmitted(AdmittedModelCall {
+                kind: ModelCallKind::WordingClarification,
+                ..
+            })]
+        ));
+        let Some(wording) = AdmittedModelCall::from_events(&admitted) else {
+            return;
+        };
+        let private = AdmittedModelCall {
+            kind: ModelCallKind::PrivateQuestion,
+            ..wording
         };
         let mut asked = decide_ask(
             &initial,
@@ -957,11 +1205,20 @@ mod tests {
                 facilitation_mode: None,
                 ..question.clone()
             },
+            &private,
         )
         .unwrap_or_default();
         if let Some(AiSessionEvent::EvidenceUsed { purpose, .. }) = asked.get_mut(1) {
             *purpose = WORDING_CLARIFICATION_PURPOSE.to_owned();
         }
-        assert_eq!(decide_wording_clarification(&initial, question), Ok(asked));
+        assert_eq!(
+            decide_wording_clarification(&initial, question.clone(), &wording),
+            Ok(asked)
+        );
+        // An admission for another feature is refused.
+        assert_eq!(
+            decide_wording_clarification(&initial, question, &private),
+            Err(AiSessionError::AdmissionMismatch)
+        );
     }
 }

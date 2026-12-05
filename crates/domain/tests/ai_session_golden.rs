@@ -285,3 +285,69 @@ fn key_questions_adopted_replays_static_canonical_golden() {
         include_str!("golden/ai_key_questions_adopted.canonical.hex"),
     );
 }
+#[test]
+fn model_call_events_encode_deterministically_and_bind_every_field() {
+    use ideapot_domain::ai_session::{AdmittedModelCall, ModelCallKind};
+    let reference = |n: u128| ContentRef {
+        content_id: Uuid::from_u128(n),
+        version: 1,
+    };
+    let admitted = AdmittedModelCall {
+        session_id: Uuid::from_u128(1),
+        call_id: Uuid::from_u128(50),
+        command_id: Uuid::from_u128(51),
+        kind: ModelCallKind::AutomaticQuestions,
+        run_id: Some(Uuid::from_u128(52)),
+        used: 1,
+    };
+    let base = encode_hex(&AiSessionEvent::ModelCallAdmitted(admitted));
+    assert_eq!(
+        base,
+        encode_hex(&AiSessionEvent::ModelCallAdmitted(admitted))
+    );
+    for changed in [
+        AdmittedModelCall {
+            session_id: Uuid::from_u128(2),
+            ..admitted
+        },
+        AdmittedModelCall {
+            call_id: Uuid::from_u128(53),
+            ..admitted
+        },
+        AdmittedModelCall {
+            command_id: Uuid::from_u128(53),
+            ..admitted
+        },
+        AdmittedModelCall {
+            kind: ModelCallKind::PrivateQuestion,
+            ..admitted
+        },
+        AdmittedModelCall {
+            run_id: None,
+            ..admitted
+        },
+        AdmittedModelCall {
+            used: 2,
+            ..admitted
+        },
+    ] {
+        assert_ne!(
+            base,
+            encode_hex(&AiSessionEvent::ModelCallAdmitted(changed))
+        );
+    }
+    let linked = AiSessionEvent::ModelCallOutputRecorded {
+        session_id: Uuid::from_u128(1),
+        call_id: Uuid::from_u128(50),
+        output_id: reference(7),
+    };
+    assert_ne!(base, encode_hex(&linked));
+    assert_ne!(
+        encode_hex(&linked),
+        encode_hex(&AiSessionEvent::ModelCallOutputRecorded {
+            session_id: Uuid::from_u128(1),
+            call_id: Uuid::from_u128(50),
+            output_id: reference(8),
+        })
+    );
+}

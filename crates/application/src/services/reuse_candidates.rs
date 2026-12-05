@@ -10,8 +10,8 @@ use ideapot_wire::{
 
 use crate::{
     ports::realtime::EventScope, AccessReadPort, AccessService, AiSessionReadPort, AiSessionView,
-    AnswerAccess, DomainEvent, LedgerPosition, LedgerReaderPort, PortError, SessionTurn,
-    SharedItem, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
+    AnswerAccess, ContentRef, DomainEvent, LedgerPosition, LedgerReaderPort, PortError,
+    SessionTurn, SharedItem, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
 };
 
 pub use ideapot_wire::normalize_reuse_question as normalize_question;
@@ -47,8 +47,60 @@ impl<'a> ReuseCandidates<'a> {
         if normalized.chars().count() < 3 {
             return Ok(Vec::new());
         }
-        self.collect(asker, recipients, topic, Some((&normalized, mode)), None)
-            .await
+        self.collect(
+            asker,
+            recipients,
+            topic,
+            Some((&normalized, mode)),
+            None,
+            |judged| turn_wire(judged).map(Some),
+        )
+        .await
+    }
+
+    /// The answer reference an automatic question may reuse: the owner's own
+    /// newest exact-normalized, mode-less AI answer that is fresh, or else the
+    /// owner's own expert answer for that question, each only when visible to
+    /// the owner alone right now and with no changed context since it was
+    /// given (an expert answer also needs the current topic version). Judged
+    /// by the same fresh reads as `find`/`find_expert_answers`; never returns a
+    /// body and performs no write.
+    pub async fn current_automatic_answer_ref(
+        &self,
+        owner: Uuid,
+        topic: Uuid,
+        question: &str,
+    ) -> Result<Option<ContentRef>, PortError> {
+        let normalized = normalize_question(question);
+        if normalized.chars().count() < 3 {
+            return Ok(None);
+        }
+        let turn = self
+            .collect(
+                owner,
+                &[],
+                topic,
+                Some((&normalized, None)),
+                None,
+                |judged| {
+                    Ok((judged.own && judged.changed_context.is_empty())
+                        .then(|| judged.turn.answer_ref.clone()))
+                },
+            )
+            .await?
+            .pop();
+        if turn.is_some() {
+            return Ok(turn);
+        }
+        Ok(self
+            .collect_expert(owner, &[], topic, Some(&normalized), None, |judged| {
+                Ok((judged.version == judged.current.access.facts.version
+                    && judged.changed_context.is_empty())
+                .then(|| judged.entry.exchange.answer_ref.clone())
+                .flatten())
+            })
+            .await?
+            .pop())
     }
 
     /// Fresh read of one immutable turn. Missing, revoked, legacy and stale
@@ -62,20 +114,28 @@ impl<'a> ReuseCandidates<'a> {
         turn_id: Uuid,
     ) -> Result<Option<ReuseCandidateWire>, PortError> {
         Ok(self
-            .collect(asker, recipients, topic, None, Some((session_id, turn_id)))
+            .collect(
+                asker,
+                recipients,
+                topic,
+                None,
+                Some((session_id, turn_id)),
+                |judged| turn_wire(judged).map(Some),
+            )
             .await?
             .into_iter()
             .next())
     }
 
-    async fn collect(
+    async fn collect<T>(
         &self,
         asker: Uuid,
         recipients: &[Uuid],
         topic: Uuid,
         query: Option<(&str, Option<&str>)>,
         selected: Option<(Uuid, Uuid)>,
-    ) -> Result<Vec<ReuseCandidateWire>, PortError> {
+        mut project: impl FnMut(&JudgedTurn<'_>) -> Result<Option<T>, PortError>,
+    ) -> Result<Vec<T>, PortError> {
         let viewers: BTreeSet<_> = recipients.iter().copied().chain([asker]).collect();
         let Some(snapshot) = self.reads.workbench_snapshot(topic).await? else {
             return Ok(Vec::new());
@@ -156,39 +216,17 @@ impl<'a> ReuseCandidates<'a> {
             if impact.is_stale(turn.answer_ref.content_id) {
                 continue;
             }
-            let mut answer: ideapot_wire::AiAnswerWire = serde_json::from_str(&turn.answer)
-                .map_err(|_| PortError::Unavailable("answer unavailable".into()))?;
-            answer.stale.clear();
-            let own = session.state.owner_id == asker;
-            if !own {
-                super::sharing::filter_shared_answer(&mut answer, &common_current);
+            let judged = JudgedTurn {
+                session,
+                turn,
+                own: session.state.owner_id == asker,
+                current: &current,
+                common: &common_current,
+                changed_context: changed_kinds(&common_current, changed.get(&turn.event_id)),
+            };
+            if let Some(item) = project(&judged)? {
+                result.push(item);
             }
-            let changed_context = changed_kinds(&common_current, changed.get(&turn.event_id));
-            result.push(ReuseCandidateWire {
-                session_id: session.state.session_id.to_string(),
-                turn_id: turn.answer_ref.content_id.to_string(),
-                source: if own {
-                    ReuseSourceWire::Own
-                } else {
-                    ReuseSourceWire::Shared
-                },
-                author: if own {
-                    "You".into()
-                } else {
-                    current
-                        .handles
-                        .get(&session.state.owner_id)
-                        .cloned()
-                        .unwrap_or_else(|| "Member".into())
-                },
-                question: turn.question.clone(),
-                facilitation_mode: turn
-                    .provenance
-                    .as_ref()
-                    .and_then(|provenance| provenance.facilitation_mode.clone()),
-                answer,
-                changed_context,
-            });
         }
         Ok(result)
     }
@@ -206,8 +244,15 @@ impl<'a> ReuseCandidates<'a> {
         if normalized.chars().count() < 3 {
             return Ok(Vec::new());
         }
-        self.collect_expert(asker, recipients, topic, Some(&normalized), None)
-            .await
+        self.collect_expert(
+            asker,
+            recipients,
+            topic,
+            Some(&normalized),
+            None,
+            |judged| expert_wire(asker, judged).map(Some),
+        )
+        .await
     }
 
     /// Fresh read of one answer. Withdrawn, declined, missing and no-longer-
@@ -219,21 +264,22 @@ impl<'a> ReuseCandidates<'a> {
         topic: Uuid,
         request_id: Uuid,
     ) -> Result<Option<ExpertAnswerCandidateWire>, PortError> {
-        Ok(self
-            .collect_expert(asker, recipients, topic, None, Some(request_id))
-            .await?
-            .into_iter()
-            .next())
+        self.collect_expert(asker, recipients, topic, None, Some(request_id), |judged| {
+            expert_wire(asker, judged).map(Some)
+        })
+        .await
+        .map(|found| found.into_iter().next())
     }
 
-    async fn collect_expert(
+    async fn collect_expert<T>(
         &self,
         asker: Uuid,
         recipients: &[Uuid],
         topic: Uuid,
         query: Option<&str>,
         selected: Option<Uuid>,
-    ) -> Result<Vec<ExpertAnswerCandidateWire>, PortError> {
+        mut project: impl FnMut(&JudgedExpert<'_>) -> Result<Option<T>, PortError>,
+    ) -> Result<Vec<T>, PortError> {
         let viewers: BTreeSet<_> = recipients.iter().copied().chain([asker]).collect();
         let Some(snapshot) = self.reads.workbench_snapshot(topic).await? else {
             return Ok(Vec::new());
@@ -298,43 +344,26 @@ impl<'a> ReuseCandidates<'a> {
             return Ok(Vec::new());
         }
         let common_current = common_snapshot(&current, &viewers);
-        let name = |member: Uuid| {
-            if member == asker {
-                "You".to_owned()
-            } else {
-                current
-                    .handles
-                    .get(&member)
-                    .cloned()
-                    .unwrap_or_else(|| "Member".into())
-            }
-        };
         let mut result = Vec::new();
         for entry in candidates {
             if !readable(&current.access.facts, entry) {
                 continue;
             }
-            let (Some(answer), Some(version), Some(boundary)) = (
-                entry.exchange.answer.clone(),
+            let (Some(version), Some(boundary)) = (
                 entry.exchange.context_topic_version,
                 entry.exchange.responded_event_id,
             ) else {
                 continue;
             };
-            result.push(ExpertAnswerCandidateWire {
-                request_id: entry.request.request_id.to_string(),
-                source: if entry.requester_id == asker {
-                    ExpertAnswerSourceWire::AnswerToYou
-                } else {
-                    ExpertAnswerSourceWire::YourAnswer
-                },
-                author: name(entry.request.recipient_id),
-                requester: name(entry.requester_id),
-                question: entry.request.question.clone(),
-                answer,
-                context_topic_version: version,
+            let judged = JudgedExpert {
+                entry,
+                version,
+                current: &current,
                 changed_context: changed_kinds(&common_current, changed.get(&boundary)),
-            });
+            };
+            if let Some(item) = project(&judged)? {
+                result.push(item);
+            }
         }
         Ok(result)
     }
@@ -389,6 +418,99 @@ impl<'a> ReuseCandidates<'a> {
         }
         Ok(result)
     }
+}
+
+/// An AI turn that passed every authorization, lineage and staleness rule,
+/// borrowed so callers project only what they need.
+struct JudgedTurn<'x> {
+    session: &'x AiSessionView,
+    turn: &'x SessionTurn,
+    own: bool,
+    current: &'x WorkbenchSnapshot,
+    common: &'x WorkbenchSnapshot,
+    changed_context: Vec<ReuseContextChangeWire>,
+}
+
+/// An expert answer that passed the fresh viewer checks.
+struct JudgedExpert<'x> {
+    entry: &'x crate::ExpertExchangeEntry,
+    version: u64,
+    current: &'x WorkbenchSnapshot,
+    changed_context: Vec<ReuseContextChangeWire>,
+}
+
+fn turn_wire(judged: &JudgedTurn<'_>) -> Result<ReuseCandidateWire, PortError> {
+    let (session, turn) = (judged.session, judged.turn);
+    let mut answer: ideapot_wire::AiAnswerWire = serde_json::from_str(&turn.answer)
+        .map_err(|_| PortError::Unavailable("answer unavailable".into()))?;
+    answer.stale.clear();
+    if !judged.own {
+        super::sharing::filter_shared_answer(&mut answer, judged.common);
+    }
+    Ok(ReuseCandidateWire {
+        session_id: session.state.session_id.to_string(),
+        turn_id: turn.answer_ref.content_id.to_string(),
+        source: if judged.own {
+            ReuseSourceWire::Own
+        } else {
+            ReuseSourceWire::Shared
+        },
+        author: if judged.own {
+            "You".into()
+        } else {
+            judged
+                .current
+                .handles
+                .get(&session.state.owner_id)
+                .cloned()
+                .unwrap_or_else(|| "Member".into())
+        },
+        question: turn.question.clone(),
+        facilitation_mode: turn
+            .provenance
+            .as_ref()
+            .and_then(|provenance| provenance.facilitation_mode.clone()),
+        answer,
+        changed_context: judged.changed_context.clone(),
+    })
+}
+
+fn expert_wire(
+    asker: Uuid,
+    judged: &JudgedExpert<'_>,
+) -> Result<ExpertAnswerCandidateWire, PortError> {
+    let entry = judged.entry;
+    let name = |member: Uuid| {
+        if member == asker {
+            "You".to_owned()
+        } else {
+            judged
+                .current
+                .handles
+                .get(&member)
+                .cloned()
+                .unwrap_or_else(|| "Member".into())
+        }
+    };
+    let answer = entry
+        .exchange
+        .answer
+        .clone()
+        .ok_or_else(|| PortError::Unavailable("answer unavailable".into()))?;
+    Ok(ExpertAnswerCandidateWire {
+        request_id: entry.request.request_id.to_string(),
+        source: if entry.requester_id == asker {
+            ExpertAnswerSourceWire::AnswerToYou
+        } else {
+            ExpertAnswerSourceWire::YourAnswer
+        },
+        author: name(entry.request.recipient_id),
+        requester: name(entry.requester_id),
+        question: entry.request.question.clone(),
+        answer,
+        context_topic_version: judged.version,
+        changed_context: judged.changed_context.clone(),
+    })
 }
 
 /// The visible change categories among the common facts recorded after a

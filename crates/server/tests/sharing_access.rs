@@ -104,6 +104,11 @@ impl AiSessionReadPort for Reader {
                             state.questions_used = *used;
                         }
                     }
+                    AiSessionEvent::ModelCallAdmitted(_) => {
+                        if let Some(state) = &mut state {
+                            state.questions_used += 1;
+                        }
+                    }
                     AiSessionEvent::QuestionBudgetExhausted { .. } => {
                         if let Some(state) = &mut state {
                             state.exhausted = true;
@@ -126,7 +131,9 @@ impl AiSessionReadPort for Reader {
                     | AiSessionEvent::SummaryComposed { .. }
                     | AiSessionEvent::ExpertRequestRecorded { .. }
                     | AiSessionEvent::ExpertRequestDispatched { .. }
-                    | AiSessionEvent::KeyQuestionsAdopted { .. } => {}
+                    | AiSessionEvent::KeyQuestionsAdopted { .. }
+                    | AiSessionEvent::ModelCallOutputRecorded { .. }
+                    | AiSessionEvent::AutomaticRun(_) => {}
                 }
             }
         }
@@ -232,6 +239,7 @@ impl ModelPort for Model {
         };
         Ok(ModelAnswer {
             claim_draft: None,
+            automatic_question: None,
             evidence: vec![evidence.into()],
             hypotheses: Vec::new(),
             unknowns: Vec::new(),

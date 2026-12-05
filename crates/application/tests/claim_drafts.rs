@@ -147,6 +147,7 @@ impl ModelPort for Recorder {
             key_questions: Vec::new(),
             clarification: None,
             claim_draft,
+            automatic_question: None,
         })
     }
 }
@@ -508,9 +509,29 @@ async fn a_valid_draft_is_private_exactly_located_and_records_every_received_pin
     assert_eq!(frames(&request.prompt).expect("frames").len(), 2);
 
     let batches = w.commit.batches.lock().clone();
-    assert_eq!(batches.len(), 1);
-    let batch = &batches[0];
-    assert!(batch.topic_guard.is_none());
+    assert_eq!(batches.len(), 2, "admission, then output");
+    assert!(batches[0].events.iter().any(|recorded| matches!(
+        recorded.event,
+        DomainEvent::AiSession(AiSessionEvent::ModelCallAdmitted(_))
+    )));
+    assert!(batches[0]
+        .topic_guard
+        .as_ref()
+        .unwrap()
+        .approval_position
+        .is_some());
+    let batch = &batches[1];
+    // The output is atomically guarded by the approval too.
+    assert!(batch
+        .topic_guard
+        .as_ref()
+        .unwrap()
+        .approval_position
+        .is_some());
+    assert!(batch.events.iter().any(|recorded| matches!(
+        recorded.event,
+        DomainEvent::AiSession(AiSessionEvent::ModelCallOutputRecorded { .. })
+    )));
     // Both selected material streams and the session are version-guarded, the
     // uncited one too.
     let guarded: Vec<Uuid> = batch
@@ -593,7 +614,7 @@ async fn a_valid_draft_is_private_exactly_located_and_records_every_received_pin
 
     let turn = &view.claim_drafts[0];
     let stored_request: ClaimDraftRequest = serde_json::from_str(&turn.question).unwrap();
-    let mut expected_pins = vec![w.one, w.two];
+    let mut expected_pins = [w.one, w.two];
     expected_pins.sort();
     assert_eq!(
         stored_request
@@ -652,7 +673,7 @@ async fn a_retry_replays_the_receipt_without_a_second_call_or_debit() {
         .await
         .expect("replay");
     assert_eq!(w.model.calls(), 1);
-    assert_eq!(w.commit.batches.lock().len(), 1);
+    assert_eq!(w.commit.batches.lock().len(), 2);
     assert_eq!(w.debited().await, 1);
     // Another selection under the same command conflicts.
     let other = w.draft_with(command, w.pins(&[w.one]), Some(BUDGET), w.store.as_ref());
@@ -661,8 +682,7 @@ async fn a_retry_replays_the_receipt_without_a_second_call_or_debit() {
 }
 
 #[tokio::test]
-async fn bad_model_references_write_and_debit_nothing() {
-    let w = World::new(true).await;
+async fn bad_model_references_keep_the_one_debit_and_write_no_output() {
     let proposal = |body: &str, source: u32, excerpt: &str| {
         Reply::Raw(ClaimDraftModelProposal {
             body: body.into(),
@@ -695,12 +715,15 @@ async fn bad_model_references_write_and_debit_nothing() {
         ),
     ];
     for (name, reply) in cases {
+        // A fresh session each: every case spends one of its three slots.
+        let w = World::new(true).await;
         *w.model.reply.lock() = reply;
         // Only the first material: ordinal 2 does not exist either way.
         let result = w.draft(&[w.one]).await;
-        assert_eq!(result, Err(Error::InvalidModelResponse), "{name}");
-        assert_eq!(w.debited().await, 0, "{name}");
-        assert!(w.commit.batches.lock().is_empty(), "{name}");
+        assert_eq!(result, Err(Error::CallUnavailable), "{name}");
+        assert_eq!(w.model.calls(), 1, "{name}");
+        assert_eq!(w.debited().await, 1, "{name}");
+        assert_eq!(w.commit.batches.lock().len(), 1, "{name}: admission only");
         assert!(w.view().await.claim_drafts.is_empty(), "{name}");
     }
 }
@@ -724,8 +747,10 @@ async fn a_citation_naming_the_other_source_is_matched_only_in_that_source() {
     if first_is_two {
         assert!(result.is_ok(), "frame 1 is the warehouse material");
     } else {
-        assert_eq!(result, Err(Error::InvalidModelResponse));
+        assert_eq!(result, Err(Error::CallUnavailable));
+        assert!(w.view().await.claim_drafts.is_empty());
     }
+    assert_eq!(w.debited().await, 1);
 }
 
 #[tokio::test]
@@ -931,7 +956,8 @@ async fn losing_a_source_between_the_checks_stops_the_call_or_the_commit() {
     w.untouched();
     assert_eq!(w.debited().await, 0);
 
-    // After dispatch: the post-call snapshot sees it, so nothing is recorded.
+    // After dispatch: the post-call snapshot sees it, so nothing is recorded
+    // and the admitted call keeps its one debit.
     let w = World::new(true).await;
     let hook = Withdrawing {
         world: &w,
@@ -942,11 +968,83 @@ async fn losing_a_source_between_the_checks_stops_the_call_or_the_commit() {
     let result = w
         .draft_with(w.command(), w.pins(&[w.one, w.two]), Some(BUDGET), &hook)
         .await;
-    assert_eq!(result, Err(Error::Conflict));
+    assert_eq!(result, Err(Error::CallConflict));
     assert_eq!(w.model.calls(), 1);
-    assert!(w.commit.batches.lock().is_empty());
-    assert_eq!(w.debited().await, 0);
+    assert_eq!(w.commit.batches.lock().len(), 1, "the admission only");
+    assert_eq!(w.debited().await, 1);
     assert!(w.view().await.claim_drafts.is_empty());
+}
+
+#[tokio::test]
+async fn the_last_slot_records_its_output_without_a_second_debit_and_replays_free() {
+    let w = World::new(true).await;
+    let mut commands = Vec::new();
+    for expected_remaining in [2, 1, 0] {
+        let command = w.command();
+        let result = w
+            .draft_with(command, w.pins(&[w.one]), Some(BUDGET), w.store.as_ref())
+            .await
+            .expect("draft");
+        assert_eq!(result.remaining, expected_remaining);
+        commands.push(command);
+    }
+    assert_eq!(w.debited().await, 3);
+    assert_eq!(w.view().await.claim_drafts.len(), 3);
+    // Exact retry after the output spends nothing, even when exhausted.
+    let replay = w
+        .draft_with(
+            commands[2],
+            w.pins(&[w.one]),
+            Some(BUDGET),
+            w.store.as_ref(),
+        )
+        .await
+        .expect("replay");
+    assert_eq!(replay.remaining, 0);
+    // A new command is a preflight refusal, free and never dispatched.
+    let refused = w.draft(&[w.one]).await;
+    assert_eq!(refused, Err(Error::BudgetExhausted));
+    assert_eq!(w.model.calls(), 3);
+    assert_eq!(w.debited().await, 3);
+}
+
+#[tokio::test]
+async fn only_one_concurrent_request_takes_the_last_slot() {
+    let w = World::new(true).await;
+    for _ in 0..2 {
+        w.draft(&[w.one]).await.expect("draft");
+    }
+    let first = [w.one];
+    let second = [w.two];
+    let (first, second) = tokio::join!(w.draft(&first), w.draft(&second));
+    let results = [first, second];
+    assert_eq!(
+        results.iter().filter(|r| r.is_ok()).count(),
+        1,
+        "{results:?}"
+    );
+    assert!(results
+        .iter()
+        .any(|r| matches!(r, Err(Error::Conflict) | Err(Error::BudgetExhausted))));
+    assert_eq!(w.model.calls(), 3);
+    assert_eq!(w.debited().await, 3);
+}
+
+#[tokio::test]
+async fn an_exact_retry_of_a_started_call_without_output_never_dispatches_again() {
+    let w = World::new(true).await;
+    *w.model.reply.lock() = Reply::Missing;
+    let command = w.command();
+    let first = w
+        .draft_with(command, w.pins(&[w.one]), Some(BUDGET), w.store.as_ref())
+        .await;
+    assert_eq!(first, Err(Error::CallUnavailable));
+    let retry = w
+        .draft_with(command, w.pins(&[w.one]), Some(BUDGET), w.store.as_ref())
+        .await;
+    assert_eq!(retry, Err(Error::CallInterrupted));
+    assert_eq!(w.model.calls(), 1);
+    assert_eq!(w.debited().await, 1);
 }
 
 #[tokio::test]

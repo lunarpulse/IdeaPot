@@ -730,6 +730,7 @@ fn ai_session(checks: Vec<ideapot_wire::BreadthDepthCheckWire>) -> ideapot_wire:
         breadth_depth_checks: checks,
         wording_clarifications: Vec::new(),
         claim_drafts: Vec::new(),
+        automatic_runs: Vec::new(),
     }
 }
 
@@ -7444,6 +7445,53 @@ fn claim_drafts_and_ai_origin_add_only_their_keys_and_expose_no_private_referenc
     assert_eq!(keys(&with), expected);
     let text = serde_json::to_string(&with).unwrap();
     assert_eq!(serde_json::from_str::<AiSessionWire>(&text).unwrap(), with);
+
+    // Automatic runs add only their key; an empty list keeps the old bytes.
+    let run = ideapot_wire::AutomaticRunWire {
+        run_id: Uuid::from_u128(5),
+        status: ideapot_wire::AutomaticRunStatusWire::WaitingForAnswer,
+        topic_version: 3,
+        questions: vec![ideapot_wire::AutomaticQuestionWire {
+            question_id: Uuid::from_u128(6),
+            question: Some("Why?".into()),
+            reason: None,
+            answer: None,
+            reused: false,
+            answerable: true,
+        }],
+    };
+    let with_run = AiSessionWire {
+        automatic_runs: vec![run],
+        ..ai_session(Vec::new())
+    };
+    let mut expected = keys(&without);
+    expected.push("automatic_runs".into());
+    expected.sort_unstable();
+    assert_eq!(keys(&with_run), expected);
+    let text = serde_json::to_string(&with_run).unwrap();
+    assert!(text.contains(r#""status":"waiting_for_answer""#), "{text}");
+    assert_eq!(
+        serde_json::from_str::<AiSessionWire>(&text).unwrap(),
+        with_run
+    );
+    for (status, name) in [
+        (
+            ideapot_wire::AutomaticRunStatusWire::Generating,
+            "generating",
+        ),
+        (ideapot_wire::AutomaticRunStatusWire::Exhausted, "exhausted"),
+        (ideapot_wire::AutomaticRunStatusWire::Stopped, "stopped"),
+        (
+            ideapot_wire::AutomaticRunStatusWire::Interrupted,
+            "interrupted",
+        ),
+        (ideapot_wire::AutomaticRunStatusWire::Completed, "completed"),
+    ] {
+        assert_eq!(
+            serde_json::to_string(&status).unwrap(),
+            format!("\"{name}\"")
+        );
+    }
 
     // A revoked draft keeps no protected text or citation.
     let revoked = ClaimDraftProposalWire {

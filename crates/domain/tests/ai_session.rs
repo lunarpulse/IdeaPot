@@ -4,9 +4,9 @@ use std::collections::BTreeSet;
 use ideapot_domain::{
     access::TopicAccessFacts,
     ai_session::{
-        self, AiSessionError, AiSessionEvent, AiSessionState, AskQuestion, BudgetBlock,
-        ComposeSummary, DispatchExpertRequest, ExpertRequestFacts, ExpertRequestScope,
-        ExpertRequestStatus, RaiseQuestionLimit, RequestExpert, ResumeAiSession,
+        self, AdmittedModelCall, AiSessionError, AiSessionEvent, AiSessionState, AskQuestion,
+        BudgetBlock, ComposeSummary, DispatchExpertRequest, ExpertRequestFacts, ExpertRequestScope,
+        ExpertRequestStatus, ModelCallKind, RaiseQuestionLimit, RequestExpert, ResumeAiSession,
     },
     topic::ContentRef,
 };
@@ -52,59 +52,136 @@ fn question(facilitation_mode: Option<String>) -> AskQuestion {
         facilitation_mode,
     }
 }
+fn admission_events(
+    state: &AiSessionState,
+    kind: ModelCallKind,
+    run_id: Option<Uuid>,
+) -> Result<Vec<AiSessionEvent>, AiSessionError> {
+    ai_session::decide_admit_model_call(
+        state,
+        state.owner_id,
+        Uuid::from_u128(60),
+        Uuid::from_u128(61),
+        kind,
+        run_id,
+    )
+}
+
+fn admission(state: &AiSessionState, kind: ModelCallKind) -> AdmittedModelCall {
+    AdmittedModelCall::from_events(&admission_events(state, kind, None).unwrap_or_default())
+        .expect("admitted")
+}
+
+fn output_events(
+    state: &AiSessionState,
+    purpose: &str,
+    mode: Option<String>,
+) -> Vec<AiSessionEvent> {
+    vec![
+        AiSessionEvent::QuestionAnswered {
+            session_id: state.session_id,
+            owner_id: state.owner_id,
+            question: content(6),
+            answer: content(7),
+        },
+        AiSessionEvent::EvidenceUsed {
+            output_id: content(7),
+            purpose: purpose.into(),
+            recipient_id: state.owner_id,
+            model_id: "gpt-6-luna".into(),
+            assembly_version: "ai-thin-v1".into(),
+            used_content: vec![content(4), content(5)],
+            used_event_ids: vec![Uuid::from_u128(11)],
+            authorization_position: 12,
+            excluded_count: 0,
+            excluded_reason: "none".into(),
+            facilitation_mode: mode,
+        },
+        AiSessionEvent::ModelCallOutputRecorded {
+            session_id: state.session_id,
+            call_id: Uuid::from_u128(60),
+            output_id: content(7),
+        },
+    ]
+}
 
 #[test]
-fn private_question_records_explicit_mode_without_changing_evidence_or_budget() {
+fn admission_debits_once_before_the_call_and_the_last_slot_exhausts() {
+    let initial = AiSessionState {
+        question_limit: 2,
+        ..state()
+    };
+    let run = Some(Uuid::from_u128(70));
+    let first = admission_events(&initial, ModelCallKind::AutomaticQuestions, run);
+    let expected = AdmittedModelCall {
+        session_id: initial.session_id,
+        call_id: Uuid::from_u128(60),
+        command_id: Uuid::from_u128(61),
+        kind: ModelCallKind::AutomaticQuestions,
+        run_id: run,
+        used: 1,
+    };
+    assert_eq!(first, Ok(vec![AiSessionEvent::ModelCallAdmitted(expected)]));
+    let after_first = fold(&initial, &first.unwrap_or_default());
+    assert_eq!(
+        (after_first.questions_used, after_first.exhausted),
+        (1, false)
+    );
+    let last = admission_events(&after_first, ModelCallKind::PrivateQuestion, None);
+    assert!(matches!(
+        last.as_deref(),
+        Ok([
+            AiSessionEvent::ModelCallAdmitted(AdmittedModelCall {
+                used: 2,
+                run_id: None,
+                ..
+            }),
+            AiSessionEvent::QuestionBudgetExhausted { .. },
+        ])
+    ));
+    let after_last = fold(&after_first, &last.unwrap_or_default());
+    assert_eq!((after_last.questions_used, after_last.exhausted), (2, true));
+    // Rejection happens before any admission event, so it costs nothing.
+    assert_eq!(
+        admission_events(&after_last, ModelCallKind::PrivateQuestion, None),
+        Err(AiSessionError::BudgetExhausted)
+    );
+    assert_eq!(
+        ai_session::decide_admit_model_call(
+            &initial,
+            Uuid::from_u128(99),
+            Uuid::from_u128(60),
+            Uuid::from_u128(61),
+            ModelCallKind::PrivateQuestion,
+            None
+        ),
+        Err(AiSessionError::OwnerMismatch)
+    );
+    assert_eq!(after_last.questions_used, after_last.question_limit);
+}
+
+#[test]
+fn private_question_records_explicit_mode_and_links_without_debiting() {
     for mode in [None, Some("clarification".to_owned())] {
         let initial = state();
-        let result = ai_session::decide_ask(&initial, question(mode.clone()));
-        let expected = vec![
-            AiSessionEvent::QuestionAnswered {
-                session_id: initial.session_id,
-                owner_id: initial.owner_id,
-                question: content(6),
-                answer: content(7),
-            },
-            AiSessionEvent::EvidenceUsed {
-                output_id: content(7),
-                purpose: "private-question".into(),
-                recipient_id: initial.owner_id,
-                model_id: "gpt-6-luna".into(),
-                assembly_version: "ai-thin-v1".into(),
-                used_content: vec![content(4), content(5)],
-                used_event_ids: vec![Uuid::from_u128(11)],
-                authorization_position: 12,
-                excluded_count: 0,
-                excluded_reason: "none".into(),
-                facilitation_mode: mode,
-            },
-            AiSessionEvent::QuestionBudgetDebited {
-                session_id: initial.session_id,
-                used: 1,
-            },
-            AiSessionEvent::QuestionBudgetExhausted {
-                session_id: initial.session_id,
-            },
-        ];
-        assert_eq!(result, Ok(expected.clone()));
-        let mut folded = Some(initial.clone());
-        for event in &expected {
-            ai_session::evolve(&mut folded, event);
-        }
-        assert_eq!(
-            folded,
-            Some(AiSessionState {
-                questions_used: 1,
-                exhausted: true,
-                ..initial
-            })
+        let admitted = admission(&initial, ModelCallKind::PrivateQuestion);
+        // The only slot is admitted first; the answer still completes after exhaustion.
+        let exhausted = fold(
+            &initial,
+            &admission_events(&initial, ModelCallKind::PrivateQuestion, None).unwrap_or_default(),
         );
+        assert!(exhausted.exhausted);
+        let result = ai_session::decide_ask(&exhausted, question(mode.clone()), &admitted);
+        let expected = output_events(&initial, "private-question", mode);
+        assert_eq!(result, Ok(expected.clone()));
+        assert_eq!(fold(&exhausted, &expected), exhausted);
     }
 }
 
 #[test]
 fn summary_forces_mode_to_none_even_when_generation_requests_clarification() {
     let initial = state();
+    let admitted = admission(&initial, ModelCallKind::ShareSummary);
     let summary = ComposeSummary {
         session_id: initial.session_id,
         owner_id: initial.owner_id,
@@ -113,13 +190,14 @@ fn summary_forces_mode_to_none_even_when_generation_requests_clarification() {
         materials: vec![],
         generation: question(None),
     };
-    let unselected = ai_session::decide_compose_summary(&initial, summary.clone());
+    let unselected = ai_session::decide_compose_summary(&initial, summary.clone(), &admitted);
     let selected = ai_session::decide_compose_summary(
         &initial,
         ComposeSummary {
             generation: question(Some("clarification".into())),
             ..summary
         },
+        &admitted,
     );
     assert_eq!(selected, unselected);
     assert!(matches!(
@@ -131,10 +209,24 @@ fn summary_forces_mode_to_none_even_when_generation_requests_clarification() {
                 facilitation_mode: None,
                 ..
             },
-            AiSessionEvent::QuestionBudgetDebited { used: 1, .. },
-            AiSessionEvent::QuestionBudgetExhausted { .. },
-        ]) if purpose == "share-summary"
+            AiSessionEvent::ModelCallOutputRecorded { call_id, .. },
+        ]) if purpose == "share-summary" && *call_id == Uuid::from_u128(60)
     ));
+    assert_eq!(
+        ai_session::decide_compose_summary(
+            &initial,
+            ComposeSummary {
+                session_id: initial.session_id,
+                owner_id: initial.owner_id,
+                summary_id: Uuid::from_u128(8),
+                turns: vec![],
+                materials: vec![],
+                generation: question(None),
+            },
+            &admission(&initial, ModelCallKind::PrivateQuestion)
+        ),
+        Err(AiSessionError::AdmissionMismatch)
+    );
 }
 
 #[test]
@@ -143,46 +235,65 @@ fn breadth_depth_check_records_question_events_with_its_own_purpose_and_no_mode(
         question_limit: 2,
         ..state()
     };
-    let plain = ai_session::decide_breadth_depth_check(&initial, question(None));
-    let forced =
-        ai_session::decide_breadth_depth_check(&initial, question(Some("clarification".into())));
+    let admitted = admission(&initial, ModelCallKind::BreadthDepthCheck);
+    let plain = ai_session::decide_breadth_depth_check(&initial, question(None), &admitted);
+    let forced = ai_session::decide_breadth_depth_check(
+        &initial,
+        question(Some("clarification".into())),
+        &admitted,
+    );
     assert_eq!(plain, forced);
-    assert!(matches!(
-        plain.as_deref(),
-        Ok([
-            AiSessionEvent::QuestionAnswered { .. },
-            AiSessionEvent::EvidenceUsed {
-                purpose,
-                facilitation_mode: None,
-                ..
-            },
-            AiSessionEvent::QuestionBudgetDebited { used: 1, .. },
-        ]) if purpose == ai_session::BREADTH_DEPTH_CHECK_PURPOSE
-    ));
+    assert_eq!(
+        plain,
+        Ok(output_events(
+            &initial,
+            ai_session::BREADTH_DEPTH_CHECK_PURPOSE,
+            None
+        ))
+    );
     assert_eq!(
         ai_session::BREADTH_DEPTH_CHECK_PURPOSE,
         "breadth-depth-check"
     );
-    // The last question also exhausts the session.
-    let last = ai_session::decide_breadth_depth_check(&state(), question(None));
+    // The last admitted call completes after it exhausted the session.
+    let single = state();
+    let last =
+        admission_events(&single, ModelCallKind::BreadthDepthCheck, None).unwrap_or_default();
     assert!(matches!(
-        last.as_deref(),
-        Ok([
-            AiSessionEvent::QuestionAnswered { .. },
-            AiSessionEvent::EvidenceUsed { .. },
-            AiSessionEvent::QuestionBudgetDebited { used: 1, .. },
+        last.as_slice(),
+        [
+            AiSessionEvent::ModelCallAdmitted(AdmittedModelCall { used: 1, .. }),
             AiSessionEvent::QuestionBudgetExhausted { .. },
-        ])
+        ]
     ));
+    let spent = fold(&single, &last);
+    assert!(ai_session::decide_breadth_depth_check(
+        &spent,
+        question(None),
+        &AdmittedModelCall::from_events(&last).expect("admitted")
+    )
+    .is_ok());
 }
 
 #[test]
-fn breadth_depth_check_rejects_other_owner_and_spent_budget() {
+fn breadth_depth_check_rejects_other_owner_other_session_and_spent_budget() {
+    let admitted = admission(&state(), ModelCallKind::BreadthDepthCheck);
     let mut other = question(None);
     other.owner_id = Uuid::from_u128(99);
     assert_eq!(
-        ai_session::decide_breadth_depth_check(&state(), other),
+        ai_session::decide_breadth_depth_check(&state(), other, &admitted),
         Err(AiSessionError::OwnerMismatch)
+    );
+    assert_eq!(
+        ai_session::decide_breadth_depth_check(
+            &state(),
+            question(None),
+            &AdmittedModelCall {
+                session_id: Uuid::from_u128(98),
+                ..admitted
+            }
+        ),
+        Err(AiSessionError::SessionMissing)
     );
     let spent = AiSessionState {
         questions_used: 1,
@@ -190,7 +301,7 @@ fn breadth_depth_check_rejects_other_owner_and_spent_budget() {
         ..state()
     };
     assert_eq!(
-        ai_session::decide_breadth_depth_check(&spent, question(None)),
+        admission_events(&spent, ModelCallKind::BreadthDepthCheck, None),
         Err(AiSessionError::BudgetExhausted)
     );
 }
@@ -201,63 +312,35 @@ fn wording_clarification_records_question_events_with_its_own_purpose_and_no_mod
         question_limit: 2,
         ..state()
     };
-    let plain = ai_session::decide_wording_clarification(&initial, question(None));
-    let forced =
-        ai_session::decide_wording_clarification(&initial, question(Some("clarification".into())));
+    let admitted = admission(&initial, ModelCallKind::WordingClarification);
+    let plain = ai_session::decide_wording_clarification(&initial, question(None), &admitted);
+    let forced = ai_session::decide_wording_clarification(
+        &initial,
+        question(Some("clarification".into())),
+        &admitted,
+    );
     assert_eq!(plain, forced);
     assert_eq!(
         plain,
-        Ok(vec![
-            AiSessionEvent::QuestionAnswered {
-                session_id: initial.session_id,
-                owner_id: initial.owner_id,
-                question: content(6),
-                answer: content(7),
-            },
-            AiSessionEvent::EvidenceUsed {
-                output_id: content(7),
-                purpose: "wording-clarification".into(),
-                recipient_id: initial.owner_id,
-                model_id: "gpt-6-luna".into(),
-                assembly_version: "ai-thin-v1".into(),
-                used_content: vec![content(4), content(5)],
-                used_event_ids: vec![Uuid::from_u128(11)],
-                authorization_position: 12,
-                excluded_count: 0,
-                excluded_reason: "none".into(),
-                facilitation_mode: None,
-            },
-            AiSessionEvent::QuestionBudgetDebited {
-                session_id: initial.session_id,
-                used: 1,
-            },
-        ])
+        Ok(output_events(&initial, "wording-clarification", None))
     );
     assert_eq!(
         ai_session::WORDING_CLARIFICATION_PURPOSE,
         "wording-clarification"
     );
-    // The last question also exhausts the session.
-    let last = ai_session::decide_wording_clarification(&state(), question(None));
-    assert!(matches!(
-        last.as_deref(),
-        Ok([
-            AiSessionEvent::QuestionAnswered { .. },
-            AiSessionEvent::EvidenceUsed { purpose, .. },
-            AiSessionEvent::QuestionBudgetDebited { used: 1, .. },
-            AiSessionEvent::QuestionBudgetExhausted { .. },
-        ]) if purpose == ai_session::WORDING_CLARIFICATION_PURPOSE
-    ));
-    // The breadth and depth check keeps its own purpose.
-    assert!(matches!(
-        ai_session::decide_breadth_depth_check(&initial, question(None)).as_deref(),
-        Ok([_, AiSessionEvent::EvidenceUsed { purpose, .. }, _])
-            if purpose == ai_session::BREADTH_DEPTH_CHECK_PURPOSE
-    ));
+    // Another feature's admission is refused, whatever the purpose.
+    assert_eq!(
+        ai_session::decide_wording_clarification(
+            &initial,
+            question(None),
+            &admission(&initial, ModelCallKind::BreadthDepthCheck)
+        ),
+        Err(AiSessionError::AdmissionMismatch)
+    );
 }
 
 #[test]
-fn claim_draft_records_one_debit_with_its_own_purpose_and_no_mode() {
+fn claim_draft_records_output_with_its_own_purpose_and_no_mode() {
     let initial = AiSessionState {
         question_limit: 2,
         ..state()
@@ -266,35 +349,56 @@ fn claim_draft_records_one_debit_with_its_own_purpose_and_no_mode() {
         ai_session::CLAIM_DRAFT_PROPOSAL_PURPOSE,
         "claim-draft-proposal"
     );
-    let plain = ai_session::decide_claim_draft(&initial, question(None));
-    let forced = ai_session::decide_claim_draft(&initial, question(Some("clarification".into())));
+    let admitted = admission(&initial, ModelCallKind::ClaimDraftProposal);
+    let plain = ai_session::decide_claim_draft(&initial, question(None), &admitted);
+    let forced =
+        ai_session::decide_claim_draft(&initial, question(Some("clarification".into())), &admitted);
     assert_eq!(plain, forced);
-    assert!(matches!(
-        plain.as_deref(),
-        Ok([
-            AiSessionEvent::QuestionAnswered { .. },
-            AiSessionEvent::EvidenceUsed {
-                purpose,
-                facilitation_mode: None,
-                ..
-            },
-            AiSessionEvent::QuestionBudgetDebited { used: 1, .. },
-        ]) if purpose == ai_session::CLAIM_DRAFT_PROPOSAL_PURPOSE
-    ));
+    assert_eq!(
+        plain,
+        Ok(output_events(&initial, "claim-draft-proposal", None))
+    );
     let mut other = question(None);
     other.owner_id = Uuid::from_u128(99);
     assert_eq!(
-        ai_session::decide_claim_draft(&initial, other),
+        ai_session::decide_claim_draft(&initial, other, &admitted),
         Err(AiSessionError::OwnerMismatch)
     );
 }
 
 #[test]
+fn automatic_question_output_is_its_own_purpose_and_kind() {
+    let initial = AiSessionState {
+        question_limit: 2,
+        ..state()
+    };
+    assert_eq!(ai_session::AUTOMATIC_QUESTION_PURPOSE, "automatic-question");
+    let admitted = admission(&initial, ModelCallKind::AutomaticQuestions);
+    assert_eq!(
+        ai_session::decide_automatic_question_output(
+            &initial,
+            question(Some("clarification".into())),
+            &admitted
+        ),
+        Ok(output_events(&initial, "automatic-question", None))
+    );
+    assert_eq!(
+        ai_session::decide_automatic_question_output(
+            &initial,
+            question(None),
+            &admission(&initial, ModelCallKind::PrivateQuestion)
+        ),
+        Err(AiSessionError::AdmissionMismatch)
+    );
+}
+
+#[test]
 fn wording_clarification_rejects_other_owner_spent_budget_and_paused_session() {
+    let admitted = admission(&state(), ModelCallKind::WordingClarification);
     let mut other = question(None);
     other.owner_id = Uuid::from_u128(99);
     assert_eq!(
-        ai_session::decide_wording_clarification(&state(), other),
+        ai_session::decide_wording_clarification(&state(), other, &admitted),
         Err(AiSessionError::OwnerMismatch)
     );
     let spent = AiSessionState {
@@ -303,7 +407,7 @@ fn wording_clarification_rejects_other_owner_spent_budget_and_paused_session() {
         ..state()
     };
     assert_eq!(
-        ai_session::decide_wording_clarification(&spent, question(None)),
+        admission_events(&spent, ModelCallKind::WordingClarification, None),
         Err(AiSessionError::BudgetExhausted)
     );
     let paused = AiSessionState {
@@ -313,7 +417,7 @@ fn wording_clarification_rejects_other_owner_spent_budget_and_paused_session() {
         ..state()
     };
     assert_eq!(
-        ai_session::decide_wording_clarification(&paused, question(None)),
+        admission_events(&paused, ModelCallKind::WordingClarification, None),
         Err(AiSessionError::BudgetExhausted)
     );
 }
@@ -376,7 +480,11 @@ fn clarification_question_and_evidence_json_roundtrip() -> Result<(), serde_json
     let encoded = serde_json::to_string(&command)?;
     assert!(encoded.contains(r#""facilitation_mode":"clarification""#));
     assert_eq!(serde_json::from_str::<AskQuestion>(&encoded)?, command);
-    let events = ai_session::decide_ask(&state(), command);
+    let events = ai_session::decide_ask(
+        &state(),
+        command,
+        &admission(&state(), ModelCallKind::PrivateQuestion),
+    );
     assert!(events.is_ok());
     if let Ok(events) = events {
         for event in events {
@@ -497,7 +605,7 @@ fn last_request_also_exhausts_and_blocks_everything_after() {
         Some(BudgetBlock::QuestionLimit)
     );
     assert_eq!(
-        ai_session::decide_ask(&after, question(None)),
+        admission_events(&after, ModelCallKind::PrivateQuestion, None),
         Err(AiSessionError::BudgetExhausted)
     );
     // A blocked session still records, without debiting.
@@ -642,7 +750,7 @@ fn dispatch_needs_budget_and_resume_and_raise_never_send_by_themselves() {
     let initial = state();
     let exhausted = fold(
         &initial,
-        &ai_session::decide_ask(&initial, question(None)).unwrap_or_default(),
+        &admission_events(&initial, ModelCallKind::PrivateQuestion, None).unwrap_or_default(),
     );
     assert_eq!(
         ai_session::decide_dispatch_expert_request(

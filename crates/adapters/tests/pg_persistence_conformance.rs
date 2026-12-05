@@ -16,7 +16,8 @@ use ideapot_application::{
         ExpectedStreamVersion, IdempotencyRecord, PortError, ProjectionVersion, ProjectionWrite,
     },
     testkit::conformance::persistence::{
-        run, CommitHold, CommitStage, PersistenceHarness, PersistencePorts,
+        model_admission_report, run, run_model_admission, CommitHold, CommitStage,
+        PersistenceHarness, PersistencePorts,
     },
     CommentAdded, CommentVisibility, CommitBatch, CommitReceipt, ContentRef, DomainEvent,
     IdempotencyKey, RecordedDomainEvent,
@@ -718,4 +719,24 @@ async fn pg_persistence_conformance() {
     if let Some(path) = std::env::var_os("IDEAPOT_CONFORMANCE_REPORT") {
         std::fs::write(path, transcript).expect("write PostgreSQL conformance transcript");
     }
+}
+
+#[allow(clippy::disallowed_methods)]
+#[tokio::test]
+#[ignore = "requires PostgreSQL 18.6 via DATABASE_URL or Docker"]
+async fn model_admission_conformance() {
+    let harness = Arc::new(PgHarness::start().await);
+    let suite_harness = Arc::clone(&harness);
+    let result =
+        tokio::spawn(async move { run_model_admission(suite_harness.as_ref()).await }).await;
+    harness.finish().await;
+    let transcript = match result {
+        Ok(transcript) => transcript,
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    };
+    if let Some(path) = std::env::var_os("IDEAPOT_CONFORMANCE_REPORT") {
+        std::fs::write(model_admission_report(&path), &transcript)
+            .expect("write PostgreSQL model-admission transcript");
+    }
+    println!("{transcript}");
 }

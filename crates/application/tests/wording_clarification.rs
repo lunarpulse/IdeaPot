@@ -39,13 +39,14 @@ use ideapot_application::{
     OpenTopicRequest, PartialPerspective, ParticipantExpertExchanges, PerspectiveKind, PortError,
     Principal, ProposedKeyQuestion, RecordedDomainEvent, ReuseCandidates, SessionProvenance,
     SessionTurn, SharingError, SharingService, SuggestWordingClarificationRequest,
-    TopicAccessSnapshot, TopicAgreementService, TopicAiContext, TopicUnderstandingService,
-    UnderstandingReads, Uuid, WordingClarificationOutput, WordingClarificationProposal,
-    WordingClarificationRequest, WordingClarificationView, WorkbenchReadPort, WorkbenchSnapshot,
-    BREADTH_DEPTH_CHECK_PURPOSE, WORDING_CLARIFICATION_ASSEMBLY_VERSION,
-    WORDING_CLARIFICATION_INSTRUCTIONS, WORDING_CLARIFICATION_PROMPT_PREFIX,
-    WORDING_CLARIFICATION_PURPOSE,
+    TopicAccessSnapshot, TopicAgreementService, TopicAiContext, TopicSnapshotGuardScope,
+    TopicUnderstandingService, UnderstandingReads, Uuid, WordingClarificationOutput,
+    WordingClarificationProposal, WordingClarificationRequest, WordingClarificationView,
+    WorkbenchReadPort, WorkbenchSnapshot, BREADTH_DEPTH_CHECK_PURPOSE,
+    WORDING_CLARIFICATION_ASSEMBLY_VERSION, WORDING_CLARIFICATION_INSTRUCTIONS,
+    WORDING_CLARIFICATION_PROMPT_PREFIX, WORDING_CLARIFICATION_PURPOSE,
 };
+use ideapot_domain::ai_session::ModelCallKind;
 use ideapot_wire::{
     agreement::{AgreementActionWire, AgreementCommandWire, TopicAgreementWire},
     sharing::{ShareSelectionWire, SharingPreviewRequestWire},
@@ -266,6 +267,7 @@ impl ModelPort for Recorder {
         };
         self.requests.lock().push(request);
         Ok(ModelAnswer {
+            automatic_question: None,
             claim_draft: None,
             evidence: vec!["Recorded evidence".into()],
             hypotheses: vec!["A hypothesis".into()],
@@ -1181,22 +1183,57 @@ async fn a_suggestion_records_question_events_in_one_exact_batch_and_is_split_of
         }
     );
 
-    // One batch, exactly the judged streams plus the session, no topic guard.
+    // Two batches: the admission, then the output; both guard only the
+    // approval, and the output keeps the judged streams plus the session.
     let batches = w.commit.batches.lock().clone();
-    assert_eq!(batches.len(), 1);
-    let batch = &batches[0];
-    assert!(batch.topic_guard.is_none());
-    assert_eq!(batch.expected_versions, expected_versions);
+    assert_eq!(batches.len(), 2, "admission, then the output");
+    let (admission, batch) = (&batches[0], &batches[1]);
+    for (guarded, expected_position) in [
+        (admission, approval_position),
+        (
+            batch,
+            ideapot_kernel::LedgerPosition(approval_position.0 + 1),
+        ),
+    ] {
+        assert!(matches!(
+            &guarded.topic_guard,
+            Some(guard) if guard.scope == TopicSnapshotGuardScope::ApprovalOnly
+                && guard.approval_position == Some(expected_position)
+                && guard.topic_id == w.topic
+        ));
+    }
+    assert!(admission.content_writes.is_empty());
+    assert_eq!(admission.expected_versions, expected_versions);
+    let (session_pin, judged) = expected_versions.split_last().expect("session pin");
+    assert_eq!(batch.expected_versions.len(), expected_versions.len());
+    assert_eq!(&batch.expected_versions[..judged.len()], judged);
+    assert_eq!(
+        batch.expected_versions.last(),
+        Some(&ExpectedStreamVersion {
+            stream_id: w.session,
+            version: session_pin.version + 1,
+        })
+    );
     assert_eq!(batch.content_writes.len(), 2);
     assert!(batch.attachment_writes.is_empty());
 
     let appended = w.store.events()[before..].to_vec();
-    assert_eq!(appended.len(), 3, "answer, evidence and debit only");
+    assert_eq!(
+        appended.len(),
+        4,
+        "admission, answer, evidence and link only"
+    );
     for recorded in &appended {
         assert_eq!(recorded.header.stream_id, w.session);
         assert_eq!(recorded.header.causation_id, command);
         assert_eq!(recorded.header.actor.id, id(REQUESTER).to_string());
     }
+    assert!(matches!(
+        &appended[0].event,
+        DomainEvent::AiSession(AiSessionEvent::ModelCallAdmitted(admitted))
+            if admitted.used == 2 && admitted.kind == ModelCallKind::WordingClarification
+    ));
+    let appended = &appended[1..];
     let DomainEvent::AiSession(AiSessionEvent::QuestionAnswered {
         question, answer, ..
     }) = &appended[0].event
@@ -1267,7 +1304,8 @@ async fn a_suggestion_records_question_events_in_one_exact_batch_and_is_split_of
     assert_eq!(*used_event_ids, vec![decision_event, p_event]);
     assert!(matches!(
         &appended[2].event,
-        DomainEvent::AiSession(AiSessionEvent::QuestionBudgetDebited { used: 2, .. })
+        DomainEvent::AiSession(AiSessionEvent::ModelCallOutputRecorded { output_id, .. })
+            if output_id == answer
     ));
 
     // Two bodies: the request versions and the normalized output.
@@ -1339,9 +1377,9 @@ async fn a_suggestion_records_question_events_in_one_exact_batch_and_is_split_of
     let last = w.suggest().await.expect("last suggestion");
     assert_eq!(last.remaining, 0);
     let appended = w.store.events()[before..].to_vec();
-    assert_eq!(appended.len(), 4);
+    assert_eq!(appended.len(), 5);
     assert!(matches!(
-        &appended[3].event,
+        &appended[1].event,
         DomainEvent::AiSession(AiSessionEvent::QuestionBudgetExhausted { .. })
     ));
     let calls = w.model.calls();
@@ -1513,8 +1551,8 @@ async fn an_unchanged_suggestion_is_recorded_without_points_and_debits_once() {
 // ── 무효 출력 ───────────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn an_invalid_suggestion_writes_and_debits_nothing() {
-    let w = World::new(3).await;
+async fn an_invalid_suggestion_is_charged_and_records_nothing() {
+    let w = World::new(20).await;
     let session_events = w.session_events().len();
     let wording_point = || vec![point(ClarifiedField::Wording, "A point")];
     let replies = [
@@ -1554,15 +1592,17 @@ async fn an_invalid_suggestion_writes_and_debits_nothing() {
     ];
     for (index, reply) in replies.into_iter().enumerate() {
         w.model.set(reply.clone());
-        assert_eq!(
-            w.suggest().await,
-            Err(Error::InvalidModelResponse),
-            "{reply:?}"
-        );
+        assert_eq!(w.suggest().await, Err(Error::CallUnavailable), "{reply:?}");
         assert_eq!(w.model.calls(), index + 1);
-        assert_eq!(w.session_events().len(), session_events, "{reply:?}");
+        assert_eq!(
+            w.session_events().len(),
+            session_events + index + 1,
+            "{reply:?}: only the admission was recorded"
+        );
+        assert!(w.view().await.wording_clarifications.is_empty());
     }
-    // The boundaries themselves are valid, and nothing above spent a question.
+    // The boundaries themselves are valid; every provider call above spent
+    // a question.
     w.model.set(Reply::Custom(proposal(
         &"가".repeat(4000),
         &"가".repeat(4000),
@@ -1570,14 +1610,15 @@ async fn an_invalid_suggestion_writes_and_debits_nothing() {
         vec![point(ClarifiedField::Wording, &"p".repeat(300)); 8],
     )));
     let result = w.suggest().await.expect("boundary suggestion");
-    assert_eq!(result.remaining, 2);
-    assert_eq!(w.view().await.state.questions_used, 1);
+    assert_eq!(result.remaining, 7);
+    assert_eq!(w.view().await.state.questions_used, 13);
 }
 
 #[tokio::test]
-async fn change_point_edge_controls_write_and_debit_nothing() {
-    let w = World::new(3).await;
+async fn change_point_edge_controls_are_charged_and_record_nothing() {
+    let w = World::new(8).await;
     let events = w.store.event_count();
+    let mut charged = 0;
     for control in ['\u{000b}', '\u{000c}', '\u{0085}'] {
         for text in [
             format!("{control}May narrow scope"),
@@ -1589,14 +1630,11 @@ async fn change_point_edge_controls_write_and_debit_nothing() {
                 UNCERTAINTY,
                 vec![point(ClarifiedField::Wording, &text)],
             )));
-            assert_eq!(
-                w.suggest().await,
-                Err(Error::InvalidModelResponse),
-                "{text:?}"
-            );
-            assert_eq!(w.store.event_count(), events, "{text:?}");
+            assert_eq!(w.suggest().await, Err(Error::CallUnavailable), "{text:?}");
+            charged += 1;
+            assert_eq!(w.store.event_count(), events + charged, "{text:?}");
             let view = w.view().await;
-            assert_eq!(view.state.questions_used, 0, "{text:?}");
+            assert_eq!(view.state.questions_used as usize, charged, "{text:?}");
             assert!(view.wording_clarifications.is_empty(), "{text:?}");
         }
     }
@@ -1879,18 +1917,25 @@ async fn a_judged_input_changing_between_the_snapshots_conflicts_without_a_trace
                 workbench: &workbench,
                 ..w.attempt().await
             };
+            // Before the provider call nothing is charged; after it the
+            // admitted call keeps its debit and no suggestion is recorded.
+            let (expected, debited) = if model_calls == 0 {
+                (Error::Conflict, 0)
+            } else {
+                (Error::CallConflict, 1)
+            };
             assert_eq!(
                 w.run(attempt).await,
-                Err(Error::Conflict),
+                Err(expected),
                 "{change:?} before read {at}"
             );
             assert_eq!(workbench.reads.load(Ordering::SeqCst), at);
             assert_eq!(w.model.calls(), model_calls, "{change:?} before read {at}");
-            assert_eq!(w.session_events().len(), session_events);
+            assert_eq!(w.session_events().len(), session_events + debited as usize);
             let view = w.view().await;
             assert!(view.wording_clarifications.is_empty());
-            assert_eq!(view.state.questions_used, 0);
-            assert!(w.commit.batches.lock().is_empty());
+            assert_eq!(view.state.questions_used, debited);
+            assert_eq!(w.commit.batches.lock().len(), debited as usize);
         }
     }
 }
@@ -1921,8 +1966,8 @@ async fn other_members_statements_alignments_and_hidden_activity_do_not_conflict
 
 #[tokio::test]
 async fn a_question_and_a_suggestion_racing_on_one_session_commit_exactly_once() {
-    for suggestion_held in [true, false] {
-        let w = World::new(3).await;
+    for (suggestion_held, limit) in [(true, 3), (false, 3), (true, 1), (false, 1)] {
+        let w = World::new(limit).await;
         let attempt = w.attempt().await;
         let hold = w.store.hold_next_commit_at(CommitStage::TransactionCommit);
         let (suggested, asked) = if suggestion_held {
@@ -1964,10 +2009,64 @@ async fn a_question_and_a_suggestion_racing_on_one_session_commit_exactly_once()
         assert_eq!(view.state.questions_used, 1, "exactly one debit");
         assert_eq!(
             w.model.calls(),
-            2,
-            "both reached the provider, one committed"
+            1,
+            "only the winning admission reached the provider"
         );
     }
+}
+
+#[tokio::test]
+async fn the_last_admitted_slot_still_records_its_suggestion_and_a_retry_never_spends_again() {
+    let w = World::new(1).await;
+    let first_attempt = w.attempt().await;
+    let (command, topic_version) = (first_attempt.command, first_attempt.topic_version);
+    let first = w.run(first_attempt).await.expect("last slot suggestion");
+    assert_eq!(first.remaining, 0);
+    assert_eq!(w.model.calls(), 1);
+    let view = w.view().await;
+    assert_eq!(view.state.questions_used, 1);
+    assert!(view.state.exhausted);
+    assert_eq!(view.wording_clarifications.len(), 1);
+    let events = w.store.event_count();
+    let replay = Attempt {
+        command,
+        topic_version,
+        ..w.attempt().await
+    };
+    assert_eq!(w.run(replay).await.expect("replay"), first);
+    assert_eq!(w.model.calls(), 1);
+    assert_eq!(w.store.event_count(), events);
+    assert_eq!(w.suggest().await, Err(Error::BudgetExhausted));
+    assert_eq!(w.model.calls(), 1);
+    assert_eq!(w.store.event_count(), events);
+}
+
+#[tokio::test]
+async fn a_retry_of_a_charged_call_without_a_result_is_interrupted_and_never_redispatched() {
+    let w = World::new(1).await;
+    let first_attempt = w.attempt().await;
+    let (command, topic_version) = (first_attempt.command, first_attempt.topic_version);
+    let down = Down {
+        calls: AtomicUsize::new(0),
+    };
+    assert_eq!(
+        w.run_with(first_attempt, &down, &StageLog::default()).await,
+        Err(Error::CallUnavailable)
+    );
+    let events = w.store.event_count();
+    let retry = Attempt {
+        command,
+        topic_version,
+        ..w.attempt().await
+    };
+    assert_eq!(
+        w.run_with(retry, &w.model, &StageLog::default()).await,
+        Err(Error::CallInterrupted),
+        "even with the budget spent"
+    );
+    assert_eq!(down.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(w.model.calls(), 0);
+    assert_eq!(w.store.event_count(), events);
 }
 
 // ── 재시도·replay 권한 ──────────────────────────────────────────────────────
@@ -2659,7 +2758,7 @@ async fn a_suggestion_creates_no_understanding_statement_or_agreement_record() {
     w.suggest().await.expect("second suggestion");
     assert_eq!(understanding_and_agreement(&w).await, before);
     let appended = w.store.events()[mark..].to_vec();
-    assert_eq!(appended.len(), 6);
+    assert_eq!(appended.len(), 8);
     for recorded in &appended {
         assert_eq!(recorded.header.stream_id, w.session);
         assert!(
@@ -3080,7 +3179,7 @@ async fn wording_model_failure_stops_after_model_wait() {
     let log = StageLog::default();
     assert_eq!(
         w.run_with(w.attempt().await, &down, &log).await,
-        Err(Error::ModelUnavailable)
+        Err(Error::CallUnavailable)
     );
     assert_eq!(
         log.stages(),
@@ -3090,7 +3189,12 @@ async fn wording_model_failure_stops_after_model_wait() {
         ]
     );
     assert_eq!(down.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(w.store.event_count(), before, "nothing recorded or charged");
+    assert_eq!(
+        w.store.event_count(),
+        before + 1,
+        "only the admission was recorded and it stays charged"
+    );
+    assert_eq!(w.view().await.state.questions_used, 1);
 }
 
 /// Records the stages, and withdraws every topic from the processing

@@ -558,6 +558,68 @@ pub struct AiSessionWire {
     /// shared, and no human claim until the owner adopts one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub claim_drafts: Vec<ClaimDraftProposalWire>,
+    /// The owner's private automatic question runs; absent when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub automatic_runs: Vec<AutomaticRunWire>,
+}
+
+/// Where an automatic question run stands; wire values are snake_case.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AutomaticRunStatusWire {
+    Generating,
+    WaitingForAnswer,
+    Exhausted,
+    Stopped,
+    Interrupted,
+    Completed,
+}
+
+/// One private automatic question run. Owner and privacy are implicit: only
+/// the session owner receives it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AutomaticRunWire {
+    pub run_id: Uuid,
+    pub status: AutomaticRunStatusWire,
+    pub topic_version: u64,
+    pub questions: Vec<AutomaticQuestionWire>,
+}
+
+/// One automatic question; text fields are `None` when not readable.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AutomaticQuestionWire {
+    pub question_id: Uuid,
+    pub question: Option<String>,
+    pub reason: Option<String>,
+    pub answer: Option<String>,
+    pub reused: bool,
+    /// This owner may record an answer against the current question.
+    pub answerable: bool,
+}
+
+/// Explicit start of automatic questions for the owner's session.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StartAutomaticQuestionsWire {
+    pub session_id: Uuid,
+    pub command_id: Uuid,
+}
+
+/// The owner's answer to one automatic question.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AnswerAutomaticQuestionWire {
+    pub session_id: Uuid,
+    pub run_id: Uuid,
+    pub question_id: Uuid,
+    pub command_id: Uuid,
+    pub answer: String,
+}
+
+/// The owner's stop of one automatic question run.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StopAutomaticQuestionsWire {
+    pub session_id: Uuid,
+    pub run_id: Uuid,
+    pub command_id: Uuid,
 }
 
 /// Explicit request for an AI claim draft from the owner's selected exact

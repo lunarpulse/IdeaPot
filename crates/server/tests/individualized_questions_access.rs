@@ -111,6 +111,7 @@ impl ModelPort for ProposalModel {
         };
         Ok(ModelAnswer {
             claim_draft: None,
+            automatic_question: None,
             evidence: vec!["Check answer sentinel".into()],
             hypotheses: Vec::new(),
             unknowns: vec!["An uncertainty is not a point to mark".into()],

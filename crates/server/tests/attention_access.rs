@@ -66,6 +66,7 @@ impl ModelPort for Model {
     async fn answer(&self, _request: ModelRequest) -> Result<ModelAnswer, ModelError> {
         Ok(ModelAnswer {
             claim_draft: None,
+            automatic_question: None,
             evidence: vec!["answer".into()],
             hypotheses: Vec::new(),
             unknowns: Vec::new(),

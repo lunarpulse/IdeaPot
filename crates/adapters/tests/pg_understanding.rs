@@ -50,6 +50,7 @@ impl ModelPort for Model {
     async fn answer(&self, _: ModelRequest) -> Result<ModelAnswer, ModelError> {
         Ok(ModelAnswer {
             claim_draft: None,
+            automatic_question: None,
             evidence: vec!["Persisted answer".into()],
             hypotheses: vec![],
             unknowns: vec![],

@@ -2081,6 +2081,7 @@ async fn client_opinions_and_interpretation_claims_notify_members_with_their_exi
                 review_result: None,
                 contributor: owner,
                 interprets: Some(cited),
+                proposal_origin: None,
             }),
         ),
         sequenced(

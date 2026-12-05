@@ -40,6 +40,9 @@ pub(crate) fn draft_failure(error: &ServerFnError) -> Msg {
     let ServerFnError::ServerError { message, .. } = error else {
         return Msg::ClaimDraftUnknown;
     };
+    if let Some(charged) = crate::machine_text::model_call_failure(message) {
+        return charged;
+    }
     match message.as_str() {
         crate::machine_text::REQUEST_CONFLICT => Msg::ClaimDraftFailConflict,
         crate::machine_text::BUDGET_EXHAUSTED => Msg::ClaimDraftFailBudget,
@@ -53,10 +56,14 @@ pub(crate) fn draft_failure(error: &ServerFnError) -> Msg {
     }
 }
 
-/// Only a definitive conflict ends the retained command identity; any other
-/// failure keeps it so a retry can never spend a second question.
+/// A definitive conflict, or a charged call that settled without a result
+/// (conflict, denied, unavailable), ends the retained command identity; the
+/// next explicit attempt is new work. Any other failure, `CallInterrupted`
+/// included, keeps it so a retry can never spend a second question.
 fn failure_resets_request(error: &ServerFnError) -> bool {
-    matches!(error, ServerFnError::ServerError { message, .. } if message == crate::machine_text::REQUEST_CONFLICT)
+    matches!(error, ServerFnError::ServerError { message, .. }
+        if message == crate::machine_text::REQUEST_CONFLICT
+            || crate::machine_text::settled_model_failure(message))
 }
 
 /// The chosen sources that are still exactly what was chosen: still
@@ -525,45 +532,47 @@ pub(crate) fn ClaimDrafts(topic_id: String) -> Element {
             {section_heading}
             p { id: HELP_ID, class: "type-meta", "{t.get(Msg::ClaimDraftsHelp)}" }
             p { {t.get(Msg::QuestionsLeft { n: session.remaining }).into_owned()} }
-            ChoiceGroup {
-                id: "claim-draft-materials",
-                legend: t.get(Msg::ClaimDraftSourcesLegend).into_owned(),
-                hint: t.get(Msg::ClaimDraftSourcesHint).into_owned(),
-                if candidates.is_empty() {
-                    p { "{t.get(Msg::ClaimDraftNoSources)}" }
-                }
-                for material in candidates.iter() {
-                    {
-                        let (material_id, version) = (material.material_id, material.version);
-                        let checked = chosen
-                            .iter()
-                            .any(|pin| pin.material_id == material_id && pin.version == version);
-                        rsx! {
-                            CheckOption {
-                                key: "{material_id}",
-                                id: format!("claim-draft-material-{}", record_tail(&material_id)),
-                                label: t
-                                    .get(Msg::CitationVersion {
-                                        title: material.title.clone(),
-                                        version,
-                                    })
-                                    .into_owned(),
-                                checked,
-                                disabled: locked,
-                                onchange: move |event: FormEvent| {
-                                    let mut selection = state.selection;
-                                    selection
-                                        .with_mut(|pins| {
-                                            crate::claim_form::toggle_evidence(
-                                                pins,
-                                                material_id,
-                                                version,
-                                                event.checked(),
-                                            );
-                                        });
-                                    let mut request = state.request;
-                                    request.with_mut(|state| state.error = None);
-                                },
+            crate::work_mode::WriteRegion {
+                ChoiceGroup {
+                    id: "claim-draft-materials",
+                    legend: t.get(Msg::ClaimDraftSourcesLegend).into_owned(),
+                    hint: t.get(Msg::ClaimDraftSourcesHint).into_owned(),
+                    if candidates.is_empty() {
+                        p { "{t.get(Msg::ClaimDraftNoSources)}" }
+                    }
+                    for material in candidates.iter() {
+                        {
+                            let (material_id, version) = (material.material_id, material.version);
+                            let checked = chosen
+                                .iter()
+                                .any(|pin| pin.material_id == material_id && pin.version == version);
+                            rsx! {
+                                CheckOption {
+                                    key: "{material_id}",
+                                    id: format!("claim-draft-material-{}", record_tail(&material_id)),
+                                    label: t
+                                        .get(Msg::CitationVersion {
+                                            title: material.title.clone(),
+                                            version,
+                                        })
+                                        .into_owned(),
+                                    checked,
+                                    disabled: locked,
+                                    onchange: move |event: FormEvent| {
+                                        let mut selection = state.selection;
+                                        selection
+                                            .with_mut(|pins| {
+                                                crate::claim_form::toggle_evidence(
+                                                    pins,
+                                                    material_id,
+                                                    version,
+                                                    event.checked(),
+                                                );
+                                            });
+                                        let mut request = state.request;
+                                        request.with_mut(|state| state.error = None);
+                                    },
+                                }
                             }
                         }
                     }

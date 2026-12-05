@@ -78,6 +78,8 @@ pub enum JobKindWire {
     WordingClarification,
     /// One private claim draft from selected materials.
     ClaimDraftProposal,
+    /// One run of automatic questions for the owner's topic.
+    AutomaticQuestions,
 }
 
 /// A closed stage code; the stage a job has entered.
@@ -98,7 +100,8 @@ pub fn stages_of(job: JobKindWire) -> &'static [ProgressStageWire] {
         | JobKindWire::ShareSummary
         | JobKindWire::BreadthDepthCheck
         | JobKindWire::WordingClarification
-        | JobKindWire::ClaimDraftProposal => &[
+        | JobKindWire::ClaimDraftProposal
+        | JobKindWire::AutomaticQuestions => &[
             ProgressStageWire::ContextAssembly,
             ProgressStageWire::ModelWait,
             ProgressStageWire::Recording,
@@ -124,12 +127,24 @@ pub enum JobFailureWire {
     NotRelated,
     /// There is no decision wording to work on.
     NoWording,
+    /// The call was admitted and debited, then interrupted before its result.
+    CallInterrupted,
+    /// The call was admitted and debited, then lost to a conflicting record.
+    CallConflict,
+    /// The call was admitted and debited, then denied on recheck.
+    CallDenied,
+    /// The call was admitted and debited, then its model was unavailable.
+    CallUnavailable,
     /// A code this build does not know.
     #[serde(other)]
     Unknown,
 }
 
 /// How a job ended.
+///
+/// One value exists per finished job and is encoded at once, so the answered
+/// session stays inline: boxing it would add an allocation to every outcome.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JobOutcomeWire {
     /// The job's result was recorded; the session as the requester may see it.
@@ -140,6 +155,10 @@ pub enum JobOutcomeWire {
 }
 
 /// One frame of a progress stream.
+///
+/// Frames are encoded as they are produced, one at a time, so the outcome
+/// stays inline here as well.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "frame")]
 pub enum ProgressFrameWire {
@@ -302,6 +321,7 @@ mod tests {
             breadth_depth_checks: Vec::new(),
             wording_clarifications: Vec::new(),
             claim_drafts: Vec::new(),
+            automatic_runs: Vec::new(),
         }
     }
 
@@ -329,6 +349,7 @@ mod tests {
         JobKindWire::BreadthDepthCheck,
         JobKindWire::WordingClarification,
         JobKindWire::ClaimDraftProposal,
+        JobKindWire::AutomaticQuestions,
     ];
 
     fn keys(json: &str) -> Vec<String> {
@@ -423,6 +444,31 @@ mod tests {
             (
                 completed(JobOutcomeWire::Refused(JobFailureWire::NoWording)),
                 r#"{"frame":"Completed","schema_version":1,"outcome":{"Refused":"NoWording"}}"#,
+            ),
+            (
+                ProgressFrameWire::Progress {
+                    schema_version: WIRE_SCHEMA_VERSION,
+                    job: JobKindWire::AutomaticQuestions,
+                    stage: ProgressStageWire::ModelWait,
+                    elapsed_s: 2,
+                },
+                r#"{"frame":"Progress","schema_version":1,"job":"AutomaticQuestions","stage":"ModelWait","elapsed_s":2}"#,
+            ),
+            (
+                completed(JobOutcomeWire::Refused(JobFailureWire::CallInterrupted)),
+                r#"{"frame":"Completed","schema_version":1,"outcome":{"Refused":"CallInterrupted"}}"#,
+            ),
+            (
+                completed(JobOutcomeWire::Refused(JobFailureWire::CallConflict)),
+                r#"{"frame":"Completed","schema_version":1,"outcome":{"Refused":"CallConflict"}}"#,
+            ),
+            (
+                completed(JobOutcomeWire::Refused(JobFailureWire::CallDenied)),
+                r#"{"frame":"Completed","schema_version":1,"outcome":{"Refused":"CallDenied"}}"#,
+            ),
+            (
+                completed(JobOutcomeWire::Refused(JobFailureWire::CallUnavailable)),
+                r#"{"frame":"Completed","schema_version":1,"outcome":{"Refused":"CallUnavailable"}}"#,
             ),
         ];
         for (frame, json) in cases {
@@ -607,6 +653,22 @@ mod tests {
                 completed(JobOutcomeWire::Refused(JobFailureWire::Unknown)),
             ),
             (
+                r#"{"frame":"Completed","schema_version":1,"outcome":{"Refused":"CallInterrupted"}}"#,
+                completed(JobOutcomeWire::Refused(JobFailureWire::CallInterrupted)),
+            ),
+            (
+                r#"{"frame":"Completed","schema_version":1,"outcome":{"Refused":"CallConflict"}}"#,
+                completed(JobOutcomeWire::Refused(JobFailureWire::CallConflict)),
+            ),
+            (
+                r#"{"frame":"Completed","schema_version":1,"outcome":{"Refused":"CallDenied"}}"#,
+                completed(JobOutcomeWire::Refused(JobFailureWire::CallDenied)),
+            ),
+            (
+                r#"{"frame":"Completed","schema_version":1,"outcome":{"Refused":"CallUnavailable"}}"#,
+                completed(JobOutcomeWire::Refused(JobFailureWire::CallUnavailable)),
+            ),
+            (
                 r#"{"frame":"Progress","schema_version":2,"job":"PrivateQuestion","stage":"ModelWait","elapsed_s":2}"#,
                 ProgressFrameWire::Progress {
                     schema_version: 2,
@@ -631,7 +693,8 @@ mod tests {
                 | JobKindWire::ShareSummary
                 | JobKindWire::BreadthDepthCheck
                 | JobKindWire::WordingClarification
-                | JobKindWire::ClaimDraftProposal => &[
+                | JobKindWire::ClaimDraftProposal
+                | JobKindWire::AutomaticQuestions => &[
                     ProgressStageWire::ContextAssembly,
                     ProgressStageWire::ModelWait,
                     ProgressStageWire::Recording,

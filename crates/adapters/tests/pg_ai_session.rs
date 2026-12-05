@@ -54,6 +54,7 @@ impl ModelPort for AnswerModel {
     async fn answer(&self, _: ModelRequest) -> Result<ModelAnswer, ModelError> {
         Ok(ModelAnswer {
             claim_draft: None,
+            automatic_question: None,
             evidence: vec!["Evidence".into()],
             hypotheses: vec![],
             unknowns: vec![],
@@ -87,6 +88,7 @@ impl ModelPort for BlockingFirstModel {
         }
         Ok(ModelAnswer {
             claim_draft: None,
+            automatic_question: None,
             evidence: vec!["Evidence".into()],
             hypotheses: vec![],
             unknowns: vec![],
@@ -291,28 +293,20 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
         )
     });
     entered_rx.recv().await.expect("provider call entered");
+    let admitted = store.session_content(session_id).await.unwrap().unwrap();
+    assert_eq!(admitted.state.questions_used, 1);
+    assert!(admitted.state.exhausted);
+    assert!(
+        admitted.turns.is_empty(),
+        "no output while the model is held"
+    );
+    assert_eq!(admitted.version, before as u64 + 2);
+    assert_eq!(
+        admitted.authorization_position.0,
+        authorization_head as u64 + 2
+    );
     release.send(()).expect("release provider call");
-    let (answers, ()) = tokio::join!(task, async {
-        for _ in 0..32 {
-            let snapshot = store.session_content(session_id).await.unwrap().unwrap();
-            let used = u64::from(snapshot.state.questions_used);
-            assert_eq!(
-                snapshot.turns.len() as u64,
-                used,
-                "state and content must share a snapshot"
-            );
-            assert_eq!(
-                snapshot.version,
-                before as u64 + 4 * used,
-                "stream version must describe those turns"
-            );
-            assert_eq!(
-                snapshot.authorization_position.0,
-                authorization_head as u64 + 4 * used,
-                "reflected head must belong to the content snapshot, not a later head query"
-            );
-        }
-    });
+    let answers = task.await;
     let (answer, retried) = answers.expect("concurrent questions");
     let answer = answer.expect("first question");
     assert_eq!(retried.expect("duplicate question"), answer);
@@ -351,8 +345,8 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
         .unwrap();
     assert_eq!(
         after - before,
-        4,
-        "answer, evidence, debit, and exhaustion share the session commit"
+        5,
+        "admission and exhaustion precede the answer, evidence, and call link"
     );
     let private_body: String =
         sqlx::query_scalar("SELECT body FROM topic_content WHERE content_id = $1")

@@ -2258,9 +2258,13 @@ impl<S: FormSpec> FormModel<S> {
                 let failed = classify(&error);
                 if let FormStatus::Rejected(text) = &failed {
                     S::after_refusal(&mut self.draft, text);
-                    // A final refusal recorded nothing: the next attempt is a
-                    // new command. An unreachable topic says nothing about it.
-                    if S::forgets_refused() && text != crate::machine_text::UNAVAILABLE {
+                    // Keep the command if the outcome is uncertain. An
+                    // explicit retry after a settled model failure is new work.
+                    if crate::machine_text::settled_model_failure(text)
+                        || (S::forgets_refused()
+                            && text != crate::machine_text::UNAVAILABLE
+                            && text != crate::machine_text::MODEL_CALL_INTERRUPTED)
+                    {
                         self.retry.request = None;
                     }
                 }
@@ -3749,6 +3753,7 @@ pub(crate) mod tests {
         };
         AiSessionWire {
             claim_drafts: Vec::new(),
+            automatic_runs: Vec::new(),
             session_id: id(7).to_string(),
             topic_id: id(8).to_string(),
             question_limit: 5,

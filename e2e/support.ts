@@ -6335,3 +6335,60 @@ export async function homeViaNavigation(page: Page): Promise<void> {
   await link.click();
   await homeReady(page);
 }
+
+// Automatic questions (14.5): the owner's explicit, private run inside the private AI panel (`propose_automatic_questions_job` starts one,
+// `answer_automatic_question_job` answers the open question, `stop_automatic_questions` ends it; the first two answer a job progress stream).
+// Markup contract (no uuid is in the page): a region named `Automatic questions` in the panel; its button `Start automatic questions`; per run an
+// `li#automatic-run-{tail}` with `data-run-status` (the wire's snake_case status) whose text says `Asked of: You` and `Visible to: Only me`; per
+// question an `li#automatic-question-{tail}` with `data-question-state` (`answered` once recorded) holding its text, reason and `Your answer: …`;
+// the open question holds the answer form (textbox `Your answer`, button `Record answer`).
+export type AutomaticQuestion = { question_id: string; question: string | null; reason: string | null; answer: string | null; reused: boolean };
+export type AutomaticRun = { run_id: string; status: "generating" | "waiting_for_answer" | "exhausted" | "stopped" | "interrupted" | "completed"; topic_version: number; questions: AutomaticQuestion[] };
+/** The part of the owner's private session (`AiSessionWire`) the automatic runs add; absent for a session without a run. */
+export type AutomaticSession = { session_id: string; remaining: number; automatic_runs?: AutomaticRun[] };
+/** The request DTO of a start or an answer, with or without the `request` wrapper the app's job requests use. */
+export type AutomaticPayload = { request?: Record<string, unknown> } & Record<string, unknown>;
+export const automaticRequestOf = (payload: AutomaticPayload): Record<string, unknown> => (payload.request ?? payload) as Record<string, unknown>;
+
+export const automaticQuestions = (page: Page) => privatePanel(page).getByRole("region", { name: "Automatic questions", exact: true });
+export const startAutomaticButton = (page: Page) => automaticQuestions(page).getByRole("button", { name: "Start automatic questions", exact: true });
+export const automaticRunItem = (page: Page, run: string) => automaticQuestions(page).locator(`li[id="automatic-run-${recordTail(run)}"]`);
+export const automaticRunItems = (page: Page) => automaticQuestions(page).locator('li[id^="automatic-run-"]');
+export const automaticQuestionItem = (page: Page, question: string) => automaticQuestions(page).locator(`li[id="automatic-question-${recordTail(question)}"]`);
+export const automaticQuestionItems = (page: Page) => automaticQuestions(page).locator('li[id^="automatic-question-"]');
+/** One field of an automatic question: its `text`, `reason` or (once recorded) `answer`. */
+export const automaticField = (item: Locator, field: "text" | "reason" | "answer") => item.locator(`[data-component="automatic-question-${field}"]`);
+/** The answer form the open question holds. */
+export const automaticAnswerForm = (item: Locator) => item.locator('[data-component="automatic-answer-form"]');
+/** The line an unanswered question carries: `unresolved` while its run waits, `exhausted` once its run ended with it open. */
+export const automaticOpenMark = (item: Locator, mark: "unresolved" | "exhausted") => item.locator(`[data-component="automatic-question-${mark}"]`);
+/** The job progress line of the start (`automatic-questions`) or of an answer (`automatic-answer`). */
+export const automaticProgress = (page: Page, base: "automatic-questions" | "automatic-answer") => progressLine(page, automaticQuestions(page), base);
+
+/** Presses `Start automatic questions` and returns the app's own request and response (a progress stream whose body no spec reads). */
+export async function startAutomatic(page: Page): Promise<{ payload: AutomaticPayload; response: Response; request: Request }> {
+  const [response] = await Promise.all([
+    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("propose_automatic_questions_job")),
+    startAutomaticButton(page).click(),
+  ]);
+  return { payload: response.request().postDataJSON() as AutomaticPayload, response, request: response.request() };
+}
+
+/** Fills the open question's answer form and presses `Record answer`; returns the app's own request and response. */
+export async function answerAutomatic(page: Page, question: string, answer: string): Promise<{ payload: AutomaticPayload; response: Response; request: Request }> {
+  const answering = automaticAnswerForm(automaticQuestionItem(page, question));
+  await answering.getByRole("textbox", { name: "Your answer", exact: true }).fill(answer);
+  const [response] = await Promise.all([
+    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("answer_automatic_question_job")),
+    answering.getByRole("button", { name: "Record answer", exact: true }).click(),
+  ]);
+  return { payload: response.request().postDataJSON() as AutomaticPayload, response, request: response.request() };
+}
+
+/** The session after an automatic job `response` answered: the run list shows `questions` questions in all and no start is under way (`jobSession`). */
+export async function automaticSession(page: Page, response: Response, questions: number): Promise<AutomaticSession> {
+  return jobSession<AutomaticSession>(page, response, async () => {
+    await expect(automaticQuestionItems(page)).toHaveCount(questions);
+    await expect(startAutomaticButton(page)).not.toHaveAttribute("aria-busy", "true");
+  });
+}

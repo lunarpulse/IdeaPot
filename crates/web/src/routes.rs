@@ -109,6 +109,10 @@ pub(crate) fn ai_session_failure(
         E::ModelUnavailable | E::InvalidModelResponse => {
             ServerFnError::new("AI response unavailable")
         }
+        E::CallInterrupted => ServerFnError::new(crate::machine_text::MODEL_CALL_INTERRUPTED),
+        E::CallConflict => ServerFnError::new(crate::machine_text::MODEL_CALL_CONFLICT),
+        E::CallDenied => ServerFnError::new(crate::machine_text::MODEL_CALL_DENIED),
+        E::CallUnavailable => ServerFnError::new(crate::machine_text::MODEL_CALL_UNAVAILABLE),
         E::Storage => ServerFnError::new("session unavailable"),
     }
 }
@@ -376,6 +380,9 @@ pub(crate) async fn session_payload(
     );
     let claim_drafts = ideapot_application::present_claim_drafts(viewer, &snapshot, &view, &impact)
         .map_err(|_| ServerFnError::new("session unavailable"))?;
+    let automatic_runs = ideapot_application::services::automatic_questions::present_automatic_runs(
+        viewer, &snapshot, &view, &impact,
+    );
     let turns = view
         .turns
         .into_iter()
@@ -410,6 +417,7 @@ pub(crate) async fn session_payload(
         breadth_depth_checks,
         wording_clarifications,
         claim_drafts,
+        automatic_runs,
     })
 }
 
@@ -877,6 +885,161 @@ async fn claim_draft_job(
             work: crate::job_progress::JobWork::ClaimDraft { materials },
         },
     )
+}
+
+/// Starts the owner's automatic questions for their session as the progress
+/// stream of one job (`crate::job_progress`): one question is proposed, and
+/// the run then waits for the owner's answer. Only this explicit request
+/// starts a run; reading, refreshing or resuming a session never does. A
+/// non-owner or unknown session gets the same "not found" as a missing one.
+#[server]
+pub async fn propose_automatic_questions_job(
+    request: ideapot_wire::StartAutomaticQuestionsWire,
+) -> Result<dioxus::fullstack::ByteStream, ServerFnError> {
+    let ideapot_wire::StartAutomaticQuestionsWire {
+        session_id,
+        command_id,
+    } = request;
+    Ok(crate::job_progress::job_stream(automatic_questions_job(
+        session_id,
+        command_id,
+        crate::job_progress::JobWork::AutomaticStart,
+    ))
+    .await)
+}
+
+/// The owner's answer to one pending automatic question, as the progress
+/// stream of one job: the answer is recorded and the run's next question is
+/// proposed, or the run ends. Run and question are named by the handles the
+/// owner was shown; the topic and owner are implicit, and the answer cannot
+/// widen the scope of the run.
+#[server]
+pub async fn answer_automatic_question_job(
+    request: ideapot_wire::AnswerAutomaticQuestionWire,
+) -> Result<dioxus::fullstack::ByteStream, ServerFnError> {
+    let ideapot_wire::AnswerAutomaticQuestionWire {
+        session_id,
+        run_id,
+        question_id,
+        command_id,
+        answer,
+    } = request;
+    Ok(crate::job_progress::job_stream(automatic_questions_job(
+        session_id,
+        command_id,
+        crate::job_progress::JobWork::AutomaticAnswer {
+            run_id,
+            question_id,
+            answer,
+        },
+    ))
+    .await)
+}
+
+/// The checks the automatic question jobs make before they run: the
+/// requester's session, then for a start the model and the limits. An answer
+/// is recorded without a model or a budget when its run asks no next
+/// question, so it is not refused here for their absence; the handler refuses
+/// a call it cannot make. Only when a stage hook is set (a test build) is a
+/// probe built: the owner's own answer, or for a start the authorized topic's
+/// title.
+#[cfg(feature = "server")]
+async fn automatic_questions_job(
+    session_id: Uuid,
+    command_id: Uuid,
+    work: crate::job_progress::JobWork,
+) -> Result<crate::job_progress::Job, ServerFnError> {
+    let (state, view) = owned_ai_session(&session_id.to_string()).await?;
+    let principal = request_principal(state.identity.as_ref())
+        .await
+        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+    let configured_model = state
+        .ai_model_id
+        .as_deref()
+        .filter(|model| !model.trim().is_empty())
+        .map(str::to_owned);
+    let starting = !matches!(&work, crate::job_progress::JobWork::AutomaticAnswer { .. });
+    if starting && configured_model.is_none() {
+        return Err(ServerFnError::new("AI response unavailable"));
+    }
+    if starting
+        && (state.ai_question_limit.is_none()
+            || state
+                .ai_context_input_budget
+                .is_none_or(|budget| budget == 0))
+    {
+        return Err(ServerFnError::new("request denied"));
+    }
+    let model_id = configured_model.unwrap_or_default();
+    let probe = match (&work, state.ai_stage_hook.is_some()) {
+        (crate::job_progress::JobWork::AutomaticAnswer { answer, .. }, true) => answer.clone(),
+        (_, true) => match state.ai_session_read.as_deref() {
+            Some(reader) => reader
+                .topic_content(view.state.topic_id)
+                .await
+                .ok()
+                .flatten()
+                .map(|topic| topic.title_text)
+                .unwrap_or_default(),
+            None => String::new(),
+        },
+        (_, false) => String::new(),
+    };
+    crate::job_progress::Job::accepted(
+        state,
+        &view,
+        principal,
+        crate::job_progress::JobRequest {
+            session_id,
+            command_id,
+            model_id,
+            probe,
+            work,
+        },
+    )
+}
+
+/// Stops the owner's automatic question run. The stop is no model call: it
+/// needs no model, charges nothing and cancels no call already admitted (that
+/// call's charge stays). A non-owner, an unknown session and another
+/// session's run all get the same "not found".
+#[server]
+pub async fn stop_automatic_questions(
+    request: ideapot_wire::StopAutomaticQuestionsWire,
+) -> Result<AiSessionWire, ServerFnError> {
+    let ideapot_wire::StopAutomaticQuestionsWire {
+        session_id,
+        run_id,
+        command_id,
+    } = request;
+    let (state, _) = owned_ai_session(&session_id.to_string()).await?;
+    let principal = request_principal(state.identity.as_ref())
+        .await
+        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+    ideapot_application::services::automatic_questions::stop_automatic_questions(
+        &ideapot_application::AiSessionCommandPorts {
+            commit: state
+                .topic_commit
+                .as_deref()
+                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+            reader: state
+                .ai_session_read
+                .as_deref()
+                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+            ids: state.id_port.as_ref(),
+            clock: state.clock_port.as_ref(),
+        },
+        &principal,
+        ideapot_application::services::automatic_questions::StopAutomaticQuestionsRequest {
+            session_id,
+            run_id,
+            command_id,
+        },
+    )
+    .await
+    .map_err(ai_session_failure)?;
+    let (_, view) = owned_ai_session(&session_id.to_string()).await?;
+    session_payload(view).await
 }
 
 /// Adopts the owner's reviewed selection of one check's proposals as their

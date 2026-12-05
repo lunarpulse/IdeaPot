@@ -967,6 +967,40 @@ pub(crate) const NOT_RELATED: &str = "Only related members can request an AI wor
 
 pub(crate) const NO_WORDING: &str = "There is no decision wording to clarify.";
 
+/// What the server says of a model call that was admitted and charged and
+/// then did not end in a recorded result (the stream's `CallInterrupted`,
+/// `CallConflict`, `CallDenied` and `CallUnavailable` codes turn back into
+/// them, see `job_progress::refusal_error`). Each is distinct from every
+/// refusal that happens before a charge. An interrupted outcome retains the
+/// exact command; a settled failure permits a new explicit request.
+pub(crate) const MODEL_CALL_INTERRUPTED: &str = "model call interrupted";
+
+pub(crate) const MODEL_CALL_CONFLICT: &str = "model call conflict";
+
+pub(crate) const MODEL_CALL_DENIED: &str = "model call denied";
+
+pub(crate) const MODEL_CALL_UNAVAILABLE: &str = "model call unavailable";
+
+/// The catalog sentence of a charged model call that did not end in a
+/// recorded result; `None` for any other sentence.
+pub(crate) fn model_call_failure(sentence: &str) -> Option<crate::i18n::Msg> {
+    use crate::i18n::Msg;
+    match sentence {
+        MODEL_CALL_INTERRUPTED => Some(Msg::ModelCallInterrupted),
+        MODEL_CALL_CONFLICT => Some(Msg::ModelCallConflict),
+        MODEL_CALL_DENIED => Some(Msg::ModelCallDenied),
+        MODEL_CALL_UNAVAILABLE => Some(Msg::ModelCallUnavailable),
+        _ => None,
+    }
+}
+
+pub(crate) fn settled_model_failure(sentence: &str) -> bool {
+    matches!(
+        sentence,
+        MODEL_CALL_CONFLICT | MODEL_CALL_DENIED | MODEL_CALL_UNAVAILABLE
+    )
+}
+
 /// What the server says of a summary whose selected Q&A rests on evidence
 /// that changed since it was answered (the stream's `EvidenceChanged` code
 /// turns back into it, see `job_progress::refusal_error`).

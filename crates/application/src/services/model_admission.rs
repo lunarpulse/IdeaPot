@@ -1,0 +1,187 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! The single path into a model provider: one atomic, durable budget
+//! admission per unique server call id (AD-10), then exactly one provider
+//! dispatch. The debit is kept whatever the provider or the later result
+//! write does; nothing here retries either.
+
+use super::ai_session::{map_commit, principal_id, record, AiSessionCommandError};
+use crate::{
+    ports::{
+        CommitBatch, CommitPort, ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord,
+        ModelRequest, PortError, TopicSnapshotGuard,
+    },
+    AiSessionModelPorts, DomainEvent, ModelAnswer, ModelError, Principal,
+};
+use ideapot_domain::ai_session::{
+    decide_admit_model_call, AdmittedModelCall, AiSessionError, AiSessionEvent, AiSessionState,
+    ModelCallKind,
+};
+use ideapot_kernel::Uuid;
+
+/// Everything one admission commits, frozen by the caller before the call.
+///
+/// `key` is the admission key: the caller's principal, scope and client id
+/// under a command type distinct from the root command's. `guard` is the
+/// caller's frozen topic guard (with the approval position) and
+/// `expected_versions` its context stream versions; the session stream at
+/// `session_version` is added when the caller did not list it.
+pub(crate) struct ModelCallSlot<'a> {
+    pub key: &'a IdempotencyKey,
+    pub request_digest: [u8; 32],
+    pub state: &'a AiSessionState,
+    pub session_version: u64,
+    pub kind: ModelCallKind,
+    pub run_id: Option<Uuid>,
+    pub guard: TopicSnapshotGuard,
+    pub expected_versions: Vec<ExpectedStreamVersion>,
+    /// Owner-only automatic-run events (Started, authorized AnswerRecorded)
+    /// committed before the admission in the same batch; empty for manual calls.
+    pub before_admission: Vec<AiSessionEvent>,
+}
+
+/// Fails closed when an admission receipt already exists for `key`: the call
+/// was charged and its provider outcome is unknown, so it is never re-sent.
+/// Callers check their result receipt first. A lookup failure is a refusal
+/// before admission.
+pub(crate) async fn ensure_not_admitted(
+    commit: &dyn CommitPort,
+    key: &IdempotencyKey,
+    request_digest: [u8; 32],
+) -> Result<(), AiSessionCommandError> {
+    match commit
+        .lookup_idempotent(key, request_digest)
+        .await
+        .map_err(map_commit)?
+    {
+        None => Ok(()),
+        Some(_) => Err(AiSessionCommandError::CallInterrupted),
+    }
+}
+
+/// Admits one call (one atomic debit of the session budget) and, only when
+/// that commit succeeded and its receipt carries the call id just attempted,
+/// enters the provider once. No await sits between the successful commit and
+/// the provider call. Every error after a positive admission is charged.
+pub(crate) async fn call_model(
+    ports: &AiSessionModelPorts<'_>,
+    principal: &Principal,
+    slot: ModelCallSlot<'_>,
+    request: ModelRequest,
+) -> Result<(AdmittedModelCall, ModelAnswer), AiSessionCommandError> {
+    let ModelCallSlot {
+        key,
+        request_digest,
+        state,
+        session_version,
+        kind,
+        run_id,
+        guard,
+        mut expected_versions,
+        before_admission,
+    } = slot;
+    let owner = principal_id(principal)?;
+    let call_id = ports.ids.next_uuid();
+    let events =
+        decide_admit_model_call(state, owner, call_id, key.key, kind, run_id).map_err(|error| {
+            match error {
+                AiSessionError::BudgetExhausted => AiSessionCommandError::BudgetExhausted,
+                AiSessionError::OwnerMismatch | AiSessionError::SessionMissing => {
+                    AiSessionCommandError::NotFound
+                }
+                _ => AiSessionCommandError::Denied,
+            }
+        })?;
+    let candidate =
+        AdmittedModelCall::from_events(&events).ok_or(AiSessionCommandError::Storage)?;
+    let result_bytes =
+        serde_json::to_vec(&candidate).map_err(|_| AiSessionCommandError::Storage)?;
+    let session_id = state.session_id;
+    let mut session_listed = false;
+    for expected in &expected_versions {
+        if expected.stream_id == session_id {
+            if expected.version != session_version {
+                return Err(AiSessionCommandError::Conflict);
+            }
+            session_listed = true;
+        }
+    }
+    if !session_listed {
+        expected_versions.push(ExpectedStreamVersion {
+            stream_id: session_id,
+            version: session_version,
+        });
+    }
+    let recorded = before_admission
+        .into_iter()
+        .chain(events)
+        .map(|event| {
+            record(
+                DomainEvent::AiSession(event),
+                principal,
+                session_id,
+                ports.ids,
+                ports.clock,
+                key.key,
+            )
+        })
+        .collect();
+    let receipt = ports
+        .commit
+        .commit(CommitBatch {
+            topic_guard: Some(guard),
+            expected_versions,
+            events: recorded,
+            content_writes: vec![],
+            attachment_writes: vec![],
+            reservation_judged_at_micros: None,
+            idempotency: IdempotencyRecord {
+                key: key.clone(),
+                request_digest,
+                result_bytes,
+            },
+        })
+        .await
+        .map_err(|error| match error {
+            // Unavailable may have committed: the debit and prefix events are
+            // possibly durable, so the outcome is unknown, never retried here.
+            PortError::Unavailable(_) => AiSessionCommandError::CallInterrupted,
+            definite => map_commit(definite),
+        })?;
+    let admitted: AdmittedModelCall = serde_json::from_slice(&receipt.result_bytes)
+        .map_err(|_| AiSessionCommandError::CallInterrupted)?;
+    if admitted.call_id != candidate.call_id {
+        // A prior attempt under this key was charged; its outcome is unknown.
+        return Err(AiSessionCommandError::CallInterrupted);
+    }
+    let answer = ports
+        .model
+        .answer(request)
+        .await
+        .map_err(|error| match error {
+            ModelError::Unavailable | ModelError::InvalidResponse => {
+                AiSessionCommandError::CallUnavailable
+            }
+        })?;
+    Ok((admitted, answer))
+}
+
+/// Maps an error raised after a positive admission to its charged variant.
+/// Already-charged errors pass through.
+pub(crate) fn charged(error: AiSessionCommandError) -> AiSessionCommandError {
+    match error {
+        AiSessionCommandError::CallInterrupted
+        | AiSessionCommandError::CallConflict
+        | AiSessionCommandError::CallDenied
+        | AiSessionCommandError::CallUnavailable => error,
+        AiSessionCommandError::NotFound
+        | AiSessionCommandError::Unauthenticated
+        | AiSessionCommandError::Denied
+        | AiSessionCommandError::BudgetExhausted
+        | AiSessionCommandError::Invalid(_) => AiSessionCommandError::CallDenied,
+        AiSessionCommandError::Conflict => AiSessionCommandError::CallConflict,
+        AiSessionCommandError::Storage => AiSessionCommandError::CallInterrupted,
+        AiSessionCommandError::ModelUnavailable | AiSessionCommandError::InvalidModelResponse => {
+            AiSessionCommandError::CallUnavailable
+        }
+    }
+}

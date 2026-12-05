@@ -74,6 +74,7 @@ impl ModelPort for Model {
         }
         Ok(ModelAnswer {
             claim_draft: None,
+            automatic_question: None,
             evidence: vec!["Evidence".into()],
             hypotheses: vec![],
             unknowns: vec![],

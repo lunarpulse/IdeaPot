@@ -591,7 +591,25 @@ impl CommitPort for PgTopicStore {
                     }
                     matched
                 }
+                TopicSnapshotGuardScope::ApprovalOnly => false,
             };
+            let approval_tripped = match guard.approval_position {
+                Some(approved) => {
+                    let approved = i64::try_from(approved.0).map_err(storage_error)?;
+                    let row: Option<i64> = sqlx::query_scalar(
+                        "SELECT sequence_number FROM events \
+                         WHERE sequence_number > $1 AND event_type = 'DataProcessingApproved' \
+                         ORDER BY sequence_number LIMIT 1",
+                    )
+                    .bind(approved)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(database_error)?;
+                    row.is_some()
+                }
+                None => false,
+            };
+            let tripped = tripped || approval_tripped;
             if tripped {
                 tracing::Span::current().record("conflict", true);
                 return Err(PortError::Conflict);
@@ -947,6 +965,8 @@ impl AiSessionReadPort for PgTopicStore {
         let mut summaries = Vec::new();
         let mut expert_requests = Vec::new();
         let mut key_question_sets = Vec::new();
+        let mut automatic_runs =
+            ideapot_application::ports::automatic_questions::AutomaticRunsFold::default();
         let mut provenance = std::collections::BTreeMap::new();
         for row in events {
             let recorded = super::ledger::decode_recorded_row(&row)?;
@@ -1034,8 +1054,11 @@ impl AiSessionReadPort for PgTopicStore {
                         recorded_at,
                     )?;
                 }
+                event @ AiSessionEvent::AutomaticRun(_) => automatic_runs.apply(&event)?,
                 AiSessionEvent::SessionOpened { .. }
                 | AiSessionEvent::QuestionBudgetDebited { .. }
+                | AiSessionEvent::ModelCallAdmitted(_)
+                | AiSessionEvent::ModelCallOutputRecorded { .. }
                 | AiSessionEvent::QuestionBudgetExhausted { .. }
                 | AiSessionEvent::QuestionLimitRaised { .. }
                 | AiSessionEvent::AiSessionResumed { .. } => {}
@@ -1061,10 +1084,19 @@ impl AiSessionReadPort for PgTopicStore {
             summary.provenance =
                 provenance.remove(&(summary.output.content_id, summary.output.version));
         }
-        tx.commit().await.map_err(database_error)?;
         let breadth_depth_checks = ideapot_application::split_breadth_depth_checks(&mut turns);
         let wording_clarifications = ideapot_application::split_wording_clarifications(&mut turns);
         let claim_drafts = ideapot_application::split_claim_drafts(&mut turns);
+        let automatic_question_outputs =
+            ideapot_application::ports::ai_session::split_automatic_question_outputs(&mut turns);
+        let mut automatic_answers = std::collections::BTreeMap::new();
+        for reference in automatic_runs.recorded_answer_refs() {
+            let body = snapshot_content(&mut tx, &reference).await?;
+            automatic_answers.insert((reference.content_id, reference.version), body);
+        }
+        let automatic_runs =
+            automatic_runs.into_views(&automatic_question_outputs, &automatic_answers);
+        tx.commit().await.map_err(database_error)?;
         Ok(Some(ideapot_application::AiSessionView {
             state,
             version: u64::try_from(version).map_err(storage_error)?,
@@ -1074,6 +1106,8 @@ impl AiSessionReadPort for PgTopicStore {
             breadth_depth_checks,
             wording_clarifications,
             claim_drafts,
+            automatic_runs,
+            automatic_question_outputs,
             insights,
             summaries,
             key_question_sets,
@@ -1382,6 +1416,7 @@ async fn update_ai_session_projection(
 ) -> Result<(), PortError> {
     match event {
         AiSessionEvent::QuestionBudgetDebited { session_id, used } => sqlx::query("UPDATE ai_session_projection SET questions_used = $2, resumed = FALSE, ledger_position = $3 WHERE session_id = $1").bind(session_id.to_string()).bind(i32::try_from(*used).map_err(storage_error)?).bind(position).execute(&mut **tx).await.map_err(database_error)?,
+        AiSessionEvent::ModelCallAdmitted(admitted) => sqlx::query("UPDATE ai_session_projection SET questions_used = $2, resumed = FALSE, ledger_position = $3 WHERE session_id = $1").bind(admitted.session_id.to_string()).bind(i32::try_from(admitted.used).map_err(storage_error)?).bind(position).execute(&mut **tx).await.map_err(database_error)?,
         AiSessionEvent::QuestionBudgetExhausted { session_id } => sqlx::query("UPDATE ai_session_projection SET exhausted = TRUE, resumed = FALSE, ledger_position = $2 WHERE session_id = $1").bind(session_id.to_string()).bind(position).execute(&mut **tx).await.map_err(database_error)?,
         AiSessionEvent::QuestionLimitRaised { session_id, new_limit } => sqlx::query("UPDATE ai_session_projection SET question_limit = $2, ledger_position = $3 WHERE session_id = $1").bind(session_id.to_string()).bind(i32::try_from(*new_limit).map_err(storage_error)?).bind(position).execute(&mut **tx).await.map_err(database_error)?,
         AiSessionEvent::AiSessionResumed { session_id, .. } => sqlx::query("UPDATE ai_session_projection SET exhausted = FALSE, resumed = TRUE, ledger_position = $2 WHERE session_id = $1").bind(session_id.to_string()).bind(position).execute(&mut **tx).await.map_err(database_error)?,
@@ -1390,6 +1425,8 @@ async fn update_ai_session_projection(
         | AiSessionEvent::ExpertRequestRecorded { .. }
         | AiSessionEvent::ExpertRequestDispatched { .. }
         | AiSessionEvent::KeyQuestionsAdopted { .. }
+        | AiSessionEvent::ModelCallOutputRecorded { .. }
+        | AiSessionEvent::AutomaticRun(_)
         | AiSessionEvent::SessionOpened { .. } => return Ok(()),
     };
     Ok(())

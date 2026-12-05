@@ -420,7 +420,24 @@ async fn commit_batch(
                 }
                 matched
             }
+            TopicSnapshotGuardScope::ApprovalOnly => false,
         };
+        let approval_tripped = match guard.approval_position {
+            Some(approved) => {
+                let approved = i64::try_from(approved.0).map_err(storage_error)?;
+                !query(
+                    connection,
+                    "SELECT sequence_number FROM events WHERE sequence_number > ? \
+                     AND event_type = 'DataProcessingApproved' \
+                     ORDER BY sequence_number LIMIT 1",
+                    vec![I(approved)],
+                )
+                .await?
+                .is_empty()
+            }
+            None => false,
+        };
+        let tripped = tripped || approval_tripped;
         if tripped {
             return Err(PortError::Conflict);
         }

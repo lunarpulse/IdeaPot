@@ -88,7 +88,8 @@ fn map_decision(error: AiSessionError) -> AiSessionCommandError {
         }
         AiSessionError::InvalidLimit
         | AiSessionError::InvalidIncrease
-        | AiSessionError::InvalidKeyQuestions => AiSessionCommandError::Denied,
+        | AiSessionError::InvalidKeyQuestions
+        | AiSessionError::AdmissionMismatch => AiSessionCommandError::Denied,
     }
 }
 

@@ -377,6 +377,7 @@ impl ModelPort for Recorder {
         self.requests.lock().push(request);
         Ok(ModelAnswer {
             claim_draft: None,
+            automatic_question: None,
             evidence: vec!["Recorded evidence".into()],
             hypotheses: vec!["A hypothesis".into()],
             unknowns: vec![UNKNOWN.into()],
@@ -1294,17 +1295,29 @@ async fn a_check_proposes_trimmed_key_questions_in_its_one_call_and_debit() {
     assert_eq!(w.model.calls(), 1, "no separate call for the proposals");
 
     let appended = w.store.events()[before..].to_vec();
-    assert_eq!(appended.len(), 3, "answer, evidence and debit only");
+    assert_eq!(
+        appended.len(),
+        4,
+        "admission, answer, evidence and output link only"
+    );
     for recorded in &appended {
         assert_eq!(recorded.header.stream_id, w.session);
     }
     assert!(matches!(
         &appended[0].event,
+        DomainEvent::AiSession(AiSessionEvent::ModelCallAdmitted(call)) if call.used == 1
+    ));
+    assert!(matches!(
+        &appended[1].event,
         DomainEvent::AiSession(AiSessionEvent::QuestionAnswered { .. })
     ));
     assert!(matches!(
         &appended[2].event,
-        DomainEvent::AiSession(AiSessionEvent::QuestionBudgetDebited { used: 1, .. })
+        DomainEvent::AiSession(AiSessionEvent::EvidenceUsed { .. })
+    ));
+    assert!(matches!(
+        &appended[3].event,
+        DomainEvent::AiSession(AiSessionEvent::ModelCallOutputRecorded { .. })
     ));
 
     let check = w.last_check(w.session).await;
@@ -1421,9 +1434,7 @@ async fn the_v2_prompt_adds_the_requester_reason_and_common_questions_without_pe
 }
 
 #[tokio::test]
-async fn check_proposal_edge_controls_write_and_debit_nothing() {
-    let w = World::new(3).await;
-    let events = w.store.event_count();
+async fn check_proposal_edge_controls_keep_the_debit_without_an_output() {
     for text in [
         "\u{000b}May narrow scope",
         "May narrow scope\u{000b}",
@@ -1436,24 +1447,35 @@ async fn check_proposal_edge_controls_write_and_debit_nothing() {
             Proposals::QuestionEdgeControl(text),
             Proposals::MisunderstandingEdgeControl(text),
         ] {
+            // Independent state per case: each rejected reply keeps its one
+            // admitted debit, so a shared budget would run out.
+            let w = World::new(3).await;
+            let before = w.store.events();
             w.model.set(mode);
             assert_eq!(
                 w.check(Vec::new()).await,
-                Err(Error::InvalidModelResponse),
+                Err(Error::CallUnavailable),
                 "{mode:?}"
             );
-            assert_eq!(w.store.event_count(), events, "{mode:?}");
+            assert_eq!(w.model.calls(), 1, "{mode:?}");
+            let appended = w.store.events()[before.len()..].to_vec();
+            assert_eq!(appended.len(), 1, "only the admission: {mode:?}");
+            assert!(
+                matches!(
+                    &appended[0].event,
+                    DomainEvent::AiSession(AiSessionEvent::ModelCallAdmitted(call)) if call.used == 1
+                ),
+                "{mode:?}"
+            );
             let view = w.view().await;
-            assert_eq!(view.state.questions_used, 0, "{mode:?}");
+            assert_eq!(view.state.questions_used, 1, "{mode:?}");
             assert!(view.breadth_depth_checks.is_empty(), "{mode:?}");
         }
     }
 }
 #[tokio::test]
-async fn invalid_proposals_write_and_debit_nothing_and_zero_proposals_are_valid() {
-    let w = World::new(3).await;
-    let session_events = w.session_events(w.session);
-    for (index, mode) in [
+async fn invalid_proposals_keep_the_debit_and_zero_proposals_are_valid() {
+    for mode in [
         Proposals::Six,
         Proposals::BlankQuestion,
         Proposals::LongQuestion,
@@ -1462,26 +1484,32 @@ async fn invalid_proposals_write_and_debit_nothing_and_zero_proposals_are_valid(
         Proposals::FourMisunderstandings,
         Proposals::Duplicate,
         Proposals::ControlCharacter,
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    ] {
+        // Independent state per case: each rejected reply keeps its one
+        // admitted debit, so a shared budget would run out.
+        let w = World::new(3).await;
+        let session_events = w.session_events(w.session);
         w.model.set(mode);
         assert_eq!(
             w.check(Vec::new()).await,
-            Err(Error::InvalidModelResponse),
+            Err(Error::CallUnavailable),
             "{mode:?}"
         );
-        assert_eq!(w.model.calls(), index + 1);
-        assert_eq!(w.session_events(w.session), session_events, "{mode:?}");
+        assert_eq!(w.model.calls(), 1, "{mode:?}");
+        assert_eq!(
+            w.session_events(w.session),
+            session_events + 1,
+            "only the admission is written: {mode:?}"
+        );
+        let view = w.view().await;
+        assert_eq!(
+            view.state.questions_used, 1,
+            "the admitted call spent exactly one question: {mode:?}"
+        );
+        assert!(view.breadth_depth_checks.is_empty(), "{mode:?}");
     }
-    let view = w.view().await;
-    assert_eq!(
-        view.state.questions_used, 0,
-        "no rejected answer spent a question"
-    );
-    assert!(view.breadth_depth_checks.is_empty());
 
+    let w = World::new(3).await;
     w.model.set(Proposals::Empty);
     let result = w.check(Vec::new()).await.expect("no proposals is valid");
     assert_eq!(result.remaining, 2);
@@ -3066,7 +3094,11 @@ async fn checks_and_adoptions_record_only_session_events() {
     let check = w.last_check(w.session).await.answer_ref.content_id;
     w.adopt(check, both()).await.expect("adopt");
     let appended = w.store.events()[mark..].to_vec();
-    assert_eq!(appended.len(), 4, "answer, evidence, debit and adoption");
+    assert_eq!(
+        appended.len(),
+        5,
+        "admission, answer, evidence, output link and adoption"
+    );
     for recorded in &appended {
         assert_eq!(recorded.header.stream_id, w.session);
         assert!(

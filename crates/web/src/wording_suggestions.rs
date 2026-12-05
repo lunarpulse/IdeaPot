@@ -36,6 +36,9 @@ pub(crate) fn clarification_failure(error: &ServerFnError) -> Msg {
     let ServerFnError::ServerError { message, .. } = error else {
         return Msg::WordingUnknown;
     };
+    if let Some(charged) = crate::machine_text::model_call_failure(message) {
+        return charged;
+    }
     match message.as_str() {
         crate::machine_text::REQUEST_CONFLICT => Msg::WordingFailConflict,
         crate::machine_text::BUDGET_EXHAUSTED => Msg::WordingFailBudget,
@@ -48,10 +51,14 @@ pub(crate) fn clarification_failure(error: &ServerFnError) -> Msg {
     }
 }
 
-/// Only a definitive conflict ends the retained command identity; any other
-/// failure keeps it so a retry can never spend a second question.
+/// A definitive conflict, or a charged call that settled without a result
+/// (conflict, denied, unavailable), ends the retained command identity; the
+/// next explicit attempt is new work. Any other failure, `CallInterrupted`
+/// included, keeps it so a retry can never spend a second question.
 pub(crate) fn failure_resets_request(error: &ServerFnError) -> bool {
-    matches!(error, ServerFnError::ServerError { message, .. } if message == crate::machine_text::REQUEST_CONFLICT)
+    matches!(error, ServerFnError::ServerError { message, .. }
+        if message == crate::machine_text::REQUEST_CONFLICT
+            || crate::machine_text::settled_model_failure(message))
 }
 
 /// The request for `(session, topic_version, wording_version)`: the retained
@@ -897,6 +904,7 @@ mod tests {
 
     fn session(clarifications: Vec<WordingClarificationWire>, remaining: u32) -> AiSessionWire {
         AiSessionWire {
+            automatic_runs: Vec::new(),
             claim_drafts: Vec::new(),
             session_id: Uuid::from_u128(9).to_string(),
             topic_id: "topic".into(),
@@ -1561,6 +1569,23 @@ mod tests {
             assert_eq!(
                 failure_resets_request(&error),
                 server == "request conflicts with current state"
+            );
+        }
+        for sentence in [
+            crate::machine_text::MODEL_CALL_INTERRUPTED,
+            crate::machine_text::MODEL_CALL_CONFLICT,
+            crate::machine_text::MODEL_CALL_DENIED,
+            crate::machine_text::MODEL_CALL_UNAVAILABLE,
+        ] {
+            let error = ServerFnError::new(sentence);
+            assert_eq!(
+                clarification_failure(&error),
+                crate::machine_text::model_call_failure(sentence).unwrap()
+            );
+            assert_eq!(
+                failure_resets_request(&error),
+                sentence != crate::machine_text::MODEL_CALL_INTERRUPTED,
+                "{sentence}"
             );
         }
         let lost = ServerFnError::StreamError("lost response".into());

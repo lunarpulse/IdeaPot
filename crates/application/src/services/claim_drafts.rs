@@ -34,16 +34,19 @@ use super::context_assembler::{
     missing_perspective_counts, ClaimDraftInput, ClaimDraftSource, ContextAssembler,
     CLAIM_DRAFT_ASSEMBLY_VERSION,
 };
+use super::model_admission::{call_model, charged, ModelCallSlot};
 use super::workbench::{Fold, MaterialRefs, WorkbenchError};
 use crate::{
     ports::{
         AccessReadPort, AiSessionReadPort, CommitBatch, ContentWrite, ExpectedStreamVersion,
-        IdempotencyKey, IdempotencyRecord, JobProgress, ModelRequest,
+        IdempotencyKey, IdempotencyRecord, JobProgress, ModelRequest, TopicSnapshotGuard,
     },
     ActorKind, AiSessionView, AskQuestion, ContentRef, DataProcessingApproved, DomainEvent,
     MaterialCitation, MissingPerspective, PartialPerspective, Principal, Uuid, WorkbenchSnapshot,
 };
-use ideapot_domain::ai_session::{budget_block, BudgetBlock, CLAIM_DRAFT_PROPOSAL_PURPOSE};
+use ideapot_domain::ai_session::{
+    budget_block, BudgetBlock, ModelCallKind, CLAIM_DRAFT_PROPOSAL_PURPOSE,
+};
 use ideapot_domain::source::MaterialAudience;
 use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_wire::{
@@ -269,9 +272,9 @@ pub async fn suggest_claim_draft_with_progress(
         reader,
         workbench,
         content,
-        model,
         ids,
         clock,
+        ..
     } = *ports;
     let SuggestClaimDraftRequest {
         session_id,
@@ -292,6 +295,11 @@ pub async fn suggest_claim_draft_with_progress(
         key: command_id,
     };
     let digest = request_digest(session_id, &pins);
+    // The admission is its own idempotent command under the same client id.
+    let call_key = IdempotencyKey {
+        command_type: "ClaimDraftProposalModelCall".into(),
+        ..key.clone()
+    };
     // Held across lookup, provider I/O and the atomic commit so only one
     // concurrent request can invoke the model.
     let _command_guard = commit
@@ -327,6 +335,7 @@ pub async fn suggest_claim_draft_with_progress(
             receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
         );
     }
+    super::model_admission::ensure_not_admitted(commit, &call_key, digest).await?;
     let input_budget = input_budget
         .filter(|budget| *budget > 0)
         .ok_or(AiSessionCommandError::Denied)?;
@@ -453,193 +462,236 @@ pub async fn suggest_claim_draft_with_progress(
         return Err(AiSessionCommandError::Denied);
     }
     let approval_position = approval_position.max(refreshed_approval_position);
-    let answer = model
-        .answer(ModelRequest {
+    let (admission, answer) = call_model(
+        ports,
+        principal,
+        ModelCallSlot {
+            key: &call_key,
+            request_digest: digest,
+            state: &view.state,
+            session_version: view.version,
+            kind: ModelCallKind::ClaimDraftProposal,
+            run_id: None,
+            // Only a changed approval conflicts; the selected material and
+            // share streams are pinned by version.
+            guard: TopicSnapshotGuard::approval_only(topic_id, approval_position),
+            expected_versions: expected_versions(&context_versions),
+            before_admission: Vec::new(),
+        },
+        ModelRequest {
             model_id: model_id.to_owned(),
             prompt: std::mem::take(&mut assembled.context.prompt),
             purpose: CLAIM_DRAFT_PROPOSAL_PURPOSE.to_owned(),
             topic_id,
-        })
-        .await
-        .map_err(super::breadth_depth::model_error)?;
-    progress
-        .entered(
-            JobKindWire::ClaimDraftProposal,
-            ProgressStageWire::Recording,
-        )
-        .await;
-
-    // The draft stored is the one every snapshot agrees on.
-    let s2 = workbench
-        .workbench_snapshot(topic_id)
-        .await
-        .map_err(map_commit)?
-        .ok_or(AiSessionCommandError::Conflict)?;
-    let s2_fold = Fold::from_snapshot(&s2);
-    if ContextAssembler::context_stream_versions_with_fold(&s2, &s2_fold, owner, &selected_ids)
-        != context_versions
-        || !sources_usable(owner, &s2, &s2_fold, &pins, topic_id)
-        || !AccessService::<dyn AccessReadPort>::session_decision(
-            owner,
-            &s2.access,
-            view.state.owner_id,
-        )
-        .allowed
-    {
-        return Err(AiSessionCommandError::Conflict);
-    }
-    let (commit_approval, commit_approval_position) = reader
-        .current_data_processing()
-        .await
-        .map_err(map_commit)?
-        .ok_or(AiSessionCommandError::Denied)?;
-    if !commit_approval.permits("openai", model_id, "demo", topic_id) {
-        return Err(AiSessionCommandError::Denied);
-    }
-    let approval_position = approval_position.max(commit_approval_position);
-
-    let proposal = answer
-        .claim_draft
-        .ok_or(AiSessionCommandError::InvalidModelResponse)?;
-    let body = claim_text(&proposal.body).ok_or(AiSessionCommandError::InvalidModelResponse)?;
-    if proposal.citations.is_empty() || proposal.citations.len() > MAX_CITATIONS {
-        return Err(AiSessionCommandError::InvalidModelResponse);
-    }
-    let mut citations: Vec<ClaimDraftStoredCitation> = Vec::with_capacity(proposal.citations.len());
-    for cited in &proposal.citations {
-        let located = assembled
-            .locate(&bodies, cited.source, &cited.excerpt)
-            .ok_or(AiSessionCommandError::InvalidModelResponse)?;
-        let stored = ClaimDraftStoredCitation {
-            material_id: located.material.material_id,
-            version: located.material.version,
-            start_byte: located.start_byte,
-            end_byte: located.end_byte,
-            excerpt: located.excerpt,
-        };
-        if !citations.contains(&stored) {
-            citations.push(stored);
-        }
-    }
-    let output = serde_json::to_string(&ClaimDraftOutput {
-        body,
-        citations,
-        inputs: assembled.inputs(),
-        partial_perspective: PartialPerspective {
-            input_budget: Some(input_budget),
-            missing: omitted_perspectives,
         },
-    })
-    .map_err(|_| AiSessionCommandError::InvalidModelResponse)?;
-    let request_body = serde_json::to_string(&ClaimDraftRequest {
-        materials: assembled.inputs(),
-    })
-    .map_err(|_| AiSessionCommandError::Storage)?;
-    let request_ref = ContentRef {
-        content_id: ids.next_uuid(),
-        version: 1,
-    };
-    let answer_ref = ContentRef {
-        content_id: ids.next_uuid(),
-        version: 1,
-    };
-    let question_event_id = ids.next_event_id();
-    let context = assembled.context;
-    let command = AskQuestion {
-        session_id,
-        owner_id: owner,
-        question: request_ref.clone(),
-        answer: answer_ref.clone(),
-        used_content: context.used_content,
-        used_event_ids: context.used_event_ids,
-        model_id: model_id.to_owned(),
-        assembly_version: CLAIM_DRAFT_ASSEMBLY_VERSION.to_owned(),
-        authorization_position: i64::try_from(
-            topic_access.authorization_position.max(approval_position),
-        )
-        .map_err(|_| AiSessionCommandError::Storage)?,
-        excluded_count: context.excluded_count,
-        excluded_reason: context.excluded_reason,
-        facilitation_mode: None,
-    };
-    let events = ideapot_domain::ai_session::decide_claim_draft(&view.state, command)
-        .map_err(|_| AiSessionCommandError::BudgetExhausted)?;
-    let recorded = events
-        .into_iter()
-        .map(|event| {
-            if matches!(&event, crate::AiSessionEvent::QuestionAnswered { .. }) {
-                record_with_id(
-                    DomainEvent::AiSession(event),
-                    principal,
-                    session_id,
-                    question_event_id,
-                    clock,
-                    key.key,
-                )
-            } else {
-                record(
-                    DomainEvent::AiSession(event),
-                    principal,
-                    session_id,
-                    ids,
-                    clock,
-                    key.key,
-                )
+    )
+    .await?;
+
+    // The call is charged: every failure from here on keeps the debit.
+    async {
+        progress
+            .entered(
+                JobKindWire::ClaimDraftProposal,
+                ProgressStageWire::Recording,
+            )
+            .await;
+
+        // The draft stored is the one every snapshot agrees on.
+        let s2 = workbench
+            .workbench_snapshot(topic_id)
+            .await
+            .map_err(map_commit)?
+            .ok_or(AiSessionCommandError::Conflict)?;
+        let s2_fold = Fold::from_snapshot(&s2);
+        if ContextAssembler::context_stream_versions_with_fold(&s2, &s2_fold, owner, &selected_ids)
+            != context_versions
+            || !sources_usable(owner, &s2, &s2_fold, &pins, topic_id)
+            || !AccessService::<dyn AccessReadPort>::session_decision(
+                owner,
+                &s2.access,
+                view.state.owner_id,
+            )
+            .allowed
+        {
+            return Err(AiSessionCommandError::Conflict);
+        }
+        let (commit_approval, commit_approval_position) = reader
+            .current_data_processing()
+            .await
+            .map_err(map_commit)?
+            .ok_or(AiSessionCommandError::Denied)?;
+        if !commit_approval.permits("openai", model_id, "demo", topic_id) {
+            return Err(AiSessionCommandError::Denied);
+        }
+        let result_approval_position = approval_position.max(commit_approval_position);
+        // The session as the admission left it, and any later change to it.
+        let (output_state, output_version) = reader
+            .session_facts(session_id)
+            .await
+            .map_err(map_commit)?
+            .ok_or(AiSessionCommandError::NotFound)?;
+
+        let proposal = answer
+            .claim_draft
+            .ok_or(AiSessionCommandError::InvalidModelResponse)?;
+        let body = claim_text(&proposal.body).ok_or(AiSessionCommandError::InvalidModelResponse)?;
+        if proposal.citations.is_empty() || proposal.citations.len() > MAX_CITATIONS {
+            return Err(AiSessionCommandError::InvalidModelResponse);
+        }
+        let mut citations: Vec<ClaimDraftStoredCitation> =
+            Vec::with_capacity(proposal.citations.len());
+        for cited in &proposal.citations {
+            let located = assembled
+                .locate(&bodies, cited.source, &cited.excerpt)
+                .ok_or(AiSessionCommandError::InvalidModelResponse)?;
+            let stored = ClaimDraftStoredCitation {
+                material_id: located.material.material_id,
+                version: located.material.version,
+                start_byte: located.start_byte,
+                end_byte: located.end_byte,
+                excerpt: located.excerpt,
+            };
+            if !citations.contains(&stored) {
+                citations.push(stored);
             }
-        })
-        .collect();
-    let result = AiSessionResult {
-        session_id,
-        topic_id,
-        remaining: view
-            .state
-            .question_limit
-            .saturating_sub(view.state.questions_used + 1),
-        answer: None,
-        facilitation_mode: None,
-        cursor: String::new(),
-    };
-    let result_bytes = serde_json::to_vec(&result).map_err(|_| AiSessionCommandError::Storage)?;
-    let mut expected_versions: Vec<_> = context_versions
-        .into_iter()
-        .map(|(stream_id, version)| ExpectedStreamVersion { stream_id, version })
-        .collect();
-    expected_versions.push(ExpectedStreamVersion {
-        stream_id: session_id,
-        version: view.version,
-    });
-    let receipt = commit
-        .commit(CommitBatch {
-            // Like a share summary: the selected material and share streams
-            // are guarded by version, so only changes to what the draft read
-            // conflict, never unrelated topic activity.
-            topic_guard: None,
-            expected_versions,
-            events: recorded,
-            content_writes: vec![
-                ContentWrite {
-                    reference: request_ref,
-                    body: request_body,
-                },
-                ContentWrite {
-                    reference: answer_ref,
-                    body: output,
-                },
-            ],
-            attachment_writes: vec![],
-            reservation_judged_at_micros: None,
-            idempotency: IdempotencyRecord {
-                key,
-                request_digest: digest,
-                result_bytes,
+        }
+        let output = serde_json::to_string(&ClaimDraftOutput {
+            body,
+            citations,
+            inputs: assembled.inputs(),
+            partial_perspective: PartialPerspective {
+                input_budget: Some(input_budget),
+                missing: omitted_perspectives,
             },
         })
-        .await
-        .map_err(map_commit)?;
-    decode_result(
-        receipt.result_bytes,
-        receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
-    )
+        .map_err(|_| AiSessionCommandError::InvalidModelResponse)?;
+        let request_body = serde_json::to_string(&ClaimDraftRequest {
+            materials: assembled.inputs(),
+        })
+        .map_err(|_| AiSessionCommandError::Storage)?;
+        let request_ref = ContentRef {
+            content_id: ids.next_uuid(),
+            version: 1,
+        };
+        let answer_ref = ContentRef {
+            content_id: ids.next_uuid(),
+            version: 1,
+        };
+        let question_event_id = ids.next_event_id();
+        let context = assembled.context;
+        let command = AskQuestion {
+            session_id,
+            owner_id: owner,
+            question: request_ref.clone(),
+            answer: answer_ref.clone(),
+            used_content: context.used_content,
+            used_event_ids: context.used_event_ids,
+            model_id: model_id.to_owned(),
+            assembly_version: CLAIM_DRAFT_ASSEMBLY_VERSION.to_owned(),
+            authorization_position: i64::try_from(
+                topic_access.authorization_position.max(approval_position),
+            )
+            .map_err(|_| AiSessionCommandError::Storage)?,
+            excluded_count: context.excluded_count,
+            excluded_reason: context.excluded_reason,
+            facilitation_mode: None,
+        };
+        let events =
+            ideapot_domain::ai_session::decide_claim_draft(&output_state, command, &admission)
+                .map_err(|_| AiSessionCommandError::Denied)?;
+        let recorded = events
+            .into_iter()
+            .map(|event| {
+                if matches!(&event, crate::AiSessionEvent::QuestionAnswered { .. }) {
+                    record_with_id(
+                        DomainEvent::AiSession(event),
+                        principal,
+                        session_id,
+                        question_event_id,
+                        clock,
+                        key.key,
+                    )
+                } else {
+                    record(
+                        DomainEvent::AiSession(event),
+                        principal,
+                        session_id,
+                        ids,
+                        clock,
+                        key.key,
+                    )
+                }
+            })
+            .collect();
+        let result = AiSessionResult {
+            session_id,
+            topic_id,
+            remaining: output_state
+                .question_limit
+                .saturating_sub(output_state.questions_used),
+            answer: None,
+            facilitation_mode: None,
+            cursor: String::new(),
+        };
+        let result_bytes =
+            serde_json::to_vec(&result).map_err(|_| AiSessionCommandError::Storage)?;
+        let mut versions = expected_versions(&context_versions);
+        versions.push(ExpectedStreamVersion {
+            stream_id: session_id,
+            version: output_version,
+        });
+        let receipt = commit
+            .commit(CommitBatch {
+                // Like a share summary: the selected material and share
+                // streams are guarded by version, so only changes to what the
+                // draft read conflict, never unrelated topic activity; a
+                // changed approval conflicts too.
+                topic_guard: Some(TopicSnapshotGuard::approval_only(
+                    topic_id,
+                    result_approval_position,
+                )),
+                expected_versions: versions,
+                events: recorded,
+                content_writes: vec![
+                    ContentWrite {
+                        reference: request_ref,
+                        body: request_body,
+                    },
+                    ContentWrite {
+                        reference: answer_ref,
+                        body: output,
+                    },
+                ],
+                attachment_writes: vec![],
+                reservation_judged_at_micros: None,
+                idempotency: IdempotencyRecord {
+                    key,
+                    request_digest: digest,
+                    result_bytes,
+                },
+            })
+            .await
+            .map_err(map_commit)?;
+        decode_result(
+            receipt.result_bytes,
+            receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
+        )
+    }
+    .await
+    .map_err(charged)
+}
+
+/// The pinned context streams as commit expectations.
+fn expected_versions<'a>(
+    versions: impl IntoIterator<Item = (&'a Uuid, &'a u64)>,
+) -> Vec<ExpectedStreamVersion> {
+    versions
+        .into_iter()
+        .map(|(stream_id, version)| ExpectedStreamVersion {
+            stream_id: *stream_id,
+            version: *version,
+        })
+        .collect()
 }
 
 /// Whether the draft's source was revoked from the viewer: a pinned material

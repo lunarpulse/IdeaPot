@@ -1,6 +1,6 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Product-owned private-question assembly, authorization and input budgeting.
-use crate::ports::ai_session::CLAIM_DRAFT_SOURCE_FRAME_PREFIX;
+use crate::ports::ai_session::{AUTOMATIC_QUESTION_TOPIC_PREFIX, CLAIM_DRAFT_SOURCE_FRAME_PREFIX};
 use crate::{
     AiSessionView, AreaImportance, CheckArea, ClaimRecorded, ContentRef, DataProcessingApproved,
     DomainEvent, EpistemicState, EventId, EvidenceCandidate, EvidenceFilterResult,
@@ -28,6 +28,9 @@ pub const CLAIM_DRAFT_INSTRUCTIONS: &str = "Using only the numbered claim source
 const CLAIM_DRAFT_NO_SOURCE: &str = "Select at least one material for the claim draft.";
 const CLAIM_DRAFT_TOO_LARGE: &str =
     "The selected materials are too large for one claim draft; select fewer or smaller ones.";
+pub const AUTOMATIC_QUESTION_ASSEMBLY_VERSION: &str = "automatic-question-v1";
+/// Assembler-owned; follows the topic frame and never carries participant text.
+pub const AUTOMATIC_QUESTION_INSTRUCTIONS: &str = "Using only the records provided below, propose exactly one next question for the member who will read it, and a short reason that names what in the provided records makes the question worth asking. Fit the question to that member's own recorded perspective and earlier answers when they are provided. Do not name, count or guess at people or records that are not provided. Do not judge people or infer anyone's understanding, position or agreement, and do not treat recorded statements as established facts. Do not decide who the question is for, how widely it is visible, or what any answer means: the reader is the member who asked for these questions, and a person decides everything else.";
 /// The leading byte-length frame is assembler-owned; field text cannot open or
 /// close it. The test-kit reads this frame rather than searching user content.
 pub const OBJECTION_PROMPT_FRAME_PREFIX: &str = "IdeaPot objection frame: ";
@@ -512,6 +515,33 @@ pub(crate) struct ClaimDraftSource<'a> {
 /// Inputs of one claim draft assembly, in frame order.
 pub(crate) struct ClaimDraftInput<'a> {
     pub sources: &'a [ClaimDraftSource<'a>],
+    pub input_budget: u32,
+    pub approval: &'a DataProcessingApproved,
+    pub model_id: &'a str,
+}
+
+/// One earlier automatic question the owner answered in the same run, as
+/// stored: its own two contents and their texts.
+pub(crate) struct AutomaticExchange<'a> {
+    pub question_ref: ContentRef,
+    pub answer_ref: ContentRef,
+    pub question: &'a str,
+    pub answer: &'a str,
+}
+
+/// Inputs of one automatic question assembly. The prompt carries only the
+/// authorized topic title and purpose, the viewer's authorized perspective
+/// records and the owner's own earlier answers of the run, oldest first.
+pub(crate) struct AutomaticQuestionInput<'a> {
+    pub title: &'a str,
+    pub purpose: &'a str,
+    pub evidence: EvidenceFilterResult,
+    pub fixed: &'a [ContentRef],
+    pub perspectives: Vec<(PerspectiveRecord, Vec<String>)>,
+    /// Authoritative 1-based ordinal of the question being asked in its run,
+    /// written by the assembler right after the topic frame, never user text.
+    pub step: u32,
+    pub exchanges: &'a [AutomaticExchange<'a>],
     pub input_budget: u32,
     pub approval: &'a DataProcessingApproved,
     pub model_id: &'a str,
@@ -1575,9 +1605,9 @@ impl ContextAssembler {
         let mut cost = 0usize;
         for (index, source) in sources.iter().enumerate() {
             let start_of_frame = result.prompt.len();
-            let _ = write!(
+            let _ = writeln!(
                 result.prompt,
-                "{CLAIM_DRAFT_SOURCE_FRAME_PREFIX}{} ({} bytes):\n",
+                "{CLAIM_DRAFT_SOURCE_FRAME_PREFIX}{} ({} bytes):",
                 index + 1,
                 source.body.len()
             );
@@ -1599,6 +1629,95 @@ impl ContextAssembler {
             context: result,
             pins,
         })
+    }
+
+    /// The automatic question prompt. Byte 0 is the assembler-owned topic
+    /// frame, `Automatic question topic (<utf8_byte_count> bytes):\n`, the
+    /// title bytes, `\n` and `Automatic step: <n>\n`; nothing else precedes it, so participant text
+    /// cannot open or close it. Then the topic purpose, the instructions, the
+    /// viewer's authorized perspective records and the owner's own earlier
+    /// answers share one input budget; the topic frame and purpose do not.
+    /// Only references the evidence filter allowed are used or recorded.
+    pub(crate) fn automatic_question(
+        input: AutomaticQuestionInput<'_>,
+    ) -> Result<AssembledContext, super::ai_session::AiSessionCommandError> {
+        let AutomaticQuestionInput {
+            title,
+            purpose,
+            evidence,
+            fixed,
+            perspectives,
+            step,
+            exchanges,
+            input_budget,
+            approval,
+            model_id,
+        } = input;
+        if evidence
+            .allowed
+            .iter()
+            .any(|candidate| !approval.permits("openai", model_id, "demo", candidate.topic_id))
+        {
+            return Err(super::ai_session::AiSessionCommandError::Denied);
+        }
+        let mut result = AssembledContext {
+            prompt: format!(
+                "{AUTOMATIC_QUESTION_TOPIC_PREFIX}{} bytes):\n{title}\nAutomatic step: {step}\n사안 목적: {purpose}\n\n{AUTOMATIC_QUESTION_INSTRUCTIONS}\n\n관점 기록:\n",
+                title.len()
+            ),
+            used_content: Vec::new(),
+            used_event_ids: Vec::new(),
+            excluded_count: evidence.excluded_count,
+            excluded_reason: evidence.excluded_reason.clone(),
+            partial_perspective: PartialPerspective {
+                input_budget: Some(input_budget),
+                missing: Vec::new(),
+            },
+        };
+        for reference in fixed {
+            if let Some(candidate) = evidence
+                .allowed
+                .iter()
+                .find(|candidate| candidate.reference == *reference)
+            {
+                include(reference, candidate.event_id, &mut result);
+            }
+        }
+        let mut remaining = input_budget as usize;
+        take_perspectives(&mut result, perspectives, &mut remaining);
+        let allowed = |reference: &ContentRef| {
+            evidence
+                .allowed
+                .iter()
+                .any(|candidate| candidate.reference == *reference)
+        };
+        let mut blocks = Vec::new();
+        for exchange in exchanges.iter().rev() {
+            if !allowed(&exchange.question_ref) || !allowed(&exchange.answer_ref) {
+                continue;
+            }
+            let block = format!(
+                "Earlier question: {}\nThe member's answer: {}\n",
+                exchange.question, exchange.answer
+            );
+            let cost = block.chars().count();
+            if cost > remaining {
+                break;
+            }
+            remaining -= cost;
+            include(&exchange.question_ref, None, &mut result);
+            include(&exchange.answer_ref, None, &mut result);
+            blocks.push(block);
+        }
+        result.prompt.push_str("\nEarlier questions and answers:\n");
+        for block in blocks.iter().rev() {
+            result.prompt.push_str(block);
+        }
+        if !result.partial_perspective.missing.is_empty() {
+            let counts = missing_perspective_counts(&result.partial_perspective.missing);
+            result.prompt.push_str(&format!("\n일부 관점이 빠짐: 입력 예산 때문에 미해결 이견 {}개, 조건 {}개, 불확실성 {}개를 넣지 못했다. 전체 분석처럼 답하지 말 것.\n", counts[0], counts[1], counts[2]));
+        }
+        Ok(result)
     }
 }
 
@@ -1632,6 +1751,8 @@ mod tests {
             breadth_depth_checks: Vec::new(),
             wording_clarifications: Vec::new(),
             claim_drafts: Vec::new(),
+            automatic_question_outputs: Vec::new(),
+            automatic_runs: Vec::new(),
             insights: Vec::new(),
             summaries: Vec::new(),
             expert_requests: Vec::new(),

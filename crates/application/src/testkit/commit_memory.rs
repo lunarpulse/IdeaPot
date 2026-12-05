@@ -222,7 +222,7 @@ impl CommitPort for MemoryCommitPort {
         }
         if let Some(guard) = &batch.topic_guard {
             let tripped = state.events.iter().any(|(position, event)| {
-                position.0 > guard.snapshot_position.0
+                let scoped = position.0 > guard.snapshot_position.0
                     && match &guard.scope {
                         crate::TopicSnapshotGuardScope::All => {
                             event.header.stream_id == guard.topic_id
@@ -234,7 +234,13 @@ impl CommitPort for MemoryCommitPort {
                         crate::TopicSnapshotGuardScope::MaterialGrants { .. } => {
                             guard.matches_material_grant(&event.event)
                         }
-                    }
+                        crate::TopicSnapshotGuardScope::ApprovalOnly => false,
+                    };
+                scoped
+                    || guard.approval_position.is_some_and(|approved| {
+                        position.0 > approved.0
+                            && matches!(event.event, crate::DomainEvent::DataProcessingApproved(_))
+                    })
             });
             if tripped {
                 return Err(PortError::Conflict);
@@ -824,12 +830,16 @@ impl crate::AiSessionReadPort for MemoryCommitPort {
         let mut summaries = Vec::new();
         let mut expert_requests = Vec::new();
         let mut key_question_sets = Vec::new();
+        let mut automatic_runs = crate::ports::automatic_questions::AutomaticRunsFold::default();
         let mut provenance = BTreeMap::new();
         for (_, recorded) in &state.events {
             if recorded.header.stream_id != session_id {
                 continue;
             }
             match &recorded.event {
+                crate::DomainEvent::AiSession(event @ crate::AiSessionEvent::AutomaticRun(_)) => {
+                    automatic_runs.apply(event)?
+                }
                 crate::DomainEvent::AiSession(
                     event @ (crate::AiSessionEvent::ExpertRequestRecorded { .. }
                     | crate::AiSessionEvent::ExpertRequestDispatched { .. }),
@@ -927,6 +937,17 @@ impl crate::AiSessionReadPort for MemoryCommitPort {
         let breadth_depth_checks = crate::split_breadth_depth_checks(&mut turns);
         let wording_clarifications = crate::split_wording_clarifications(&mut turns);
         let claim_drafts = crate::split_claim_drafts(&mut turns);
+        let automatic_question_outputs =
+            crate::ports::ai_session::split_automatic_question_outputs(&mut turns);
+        let mut automatic_answers = BTreeMap::new();
+        for reference in automatic_runs.recorded_answer_refs() {
+            automatic_answers.insert(
+                (reference.content_id, reference.version),
+                memory_content(&state, &reference)?,
+            );
+        }
+        let automatic_runs =
+            automatic_runs.into_views(&automatic_question_outputs, &automatic_answers);
         Ok(Some(crate::AiSessionView {
             state: session,
             version,
@@ -938,6 +959,8 @@ impl crate::AiSessionReadPort for MemoryCommitPort {
             breadth_depth_checks,
             wording_clarifications,
             claim_drafts,
+            automatic_runs,
+            automatic_question_outputs,
             insights,
             summaries,
             key_question_sets,

@@ -516,6 +516,19 @@ async fn update_ai_session_projection(
             )
             .await?;
         }
+        AiSessionEvent::ModelCallAdmitted(admitted) => {
+            execute(
+                connection,
+                "UPDATE ai_session_projection SET questions_used = ?, resumed = 0, \
+                 ledger_position = ? WHERE session_id = ?",
+                vec![
+                    I(i64::from(admitted.used)),
+                    I(position),
+                    T(admitted.session_id.to_string()),
+                ],
+            )
+            .await?;
+        }
         AiSessionEvent::QuestionBudgetExhausted { session_id } => {
             execute(
                 connection,
@@ -557,6 +570,8 @@ async fn update_ai_session_projection(
         | AiSessionEvent::ExpertRequestRecorded { .. }
         | AiSessionEvent::ExpertRequestDispatched { .. }
         | AiSessionEvent::KeyQuestionsAdopted { .. }
+        | AiSessionEvent::ModelCallOutputRecorded { .. }
+        | AiSessionEvent::AutomaticRun(_)
         | AiSessionEvent::SessionOpened { .. } => {}
     }
     Ok(())
@@ -1069,6 +1084,8 @@ impl AiSessionReadPort for TursoTopicStore {
             let mut expert_requests = Vec::new();
             let mut provenance = BTreeMap::new();
             let mut key_question_sets = Vec::new();
+            let mut automatic_runs =
+                ideapot_application::ports::automatic_questions::AutomaticRunsFold::default();
             for row in &rows {
                 let recorded = super::ledger::decode(row)?;
                 let ideapot_application::DomainEvent::AiSession(event) = recorded.event else {
@@ -1152,8 +1169,11 @@ impl AiSessionReadPort for TursoTopicStore {
                             recorded_at,
                         )?;
                     }
+                    event @ AiSessionEvent::AutomaticRun(_) => automatic_runs.apply(&event)?,
                     AiSessionEvent::SessionOpened { .. }
                     | AiSessionEvent::QuestionBudgetDebited { .. }
+                    | AiSessionEvent::ModelCallAdmitted(_)
+                    | AiSessionEvent::ModelCallOutputRecorded { .. }
                     | AiSessionEvent::QuestionBudgetExhausted { .. }
                     | AiSessionEvent::QuestionLimitRaised { .. }
                     | AiSessionEvent::AiSessionResumed { .. } => {}
@@ -1183,6 +1203,17 @@ impl AiSessionReadPort for TursoTopicStore {
             let wording_clarifications =
                 ideapot_application::split_wording_clarifications(&mut turns);
             let claim_drafts = ideapot_application::split_claim_drafts(&mut turns);
+            let automatic_question_outputs =
+                ideapot_application::ports::ai_session::split_automatic_question_outputs(
+                    &mut turns,
+                );
+            let mut automatic_answers = BTreeMap::new();
+            for reference in automatic_runs.recorded_answer_refs() {
+                let body = snapshot_content(&read, &reference).await?;
+                automatic_answers.insert((reference.content_id, reference.version), body);
+            }
+            let automatic_runs =
+                automatic_runs.into_views(&automatic_question_outputs, &automatic_answers);
             Ok(Some(AiSessionView {
                 state,
                 version,
@@ -1192,6 +1223,8 @@ impl AiSessionReadPort for TursoTopicStore {
                 breadth_depth_checks,
                 wording_clarifications,
                 claim_drafts,
+                automatic_runs,
+                automatic_question_outputs,
                 insights,
                 summaries,
                 key_question_sets,

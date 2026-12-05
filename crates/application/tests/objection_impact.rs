@@ -47,6 +47,7 @@ impl ModelPort for Model {
         self.0.lock().push(request);
         Ok(ModelAnswer {
             claim_draft: None,
+            automatic_question: None,
             evidence: Vec::new(),
             hypotheses: vec!["Recorded hypothesis".into()],
             unknowns: Vec::new(),
@@ -1148,6 +1149,7 @@ impl ModelPort for FollowUpOnlyModel {
         self.0.lock().push(request);
         Ok(ModelAnswer {
             claim_draft: None,
+            automatic_question: None,
             evidence: Vec::new(),
             hypotheses: Vec::new(),
             unknowns: Vec::new(),
@@ -1192,9 +1194,13 @@ async fn follow_up_only_is_valid_for_objection_and_replays_without_another_debit
     assert_eq!(
         f.ask_objection(&model, session, f.ids.next_uuid(), None, 12000)
             .await,
-        Err(AiSessionCommandError::InvalidModelResponse)
+        Err(AiSessionCommandError::CallUnavailable)
     );
-    assert_eq!(f.view(session).await.state.questions_used, 1);
+    // The plain question was admitted before the provider output proved
+    // invalid, so its debit stays while nothing is answered or replayed.
+    assert_eq!(model.0.lock().len(), 2);
+    assert_eq!(f.view(session).await.state.questions_used, 2);
+    assert_eq!(f.view(session).await.turns.len(), 1);
 }
 
 #[tokio::test]
@@ -1330,7 +1336,7 @@ impl ModelPort for ObjectionChangingModel<'_> {
 }
 
 #[tokio::test]
-async fn objection_change_during_inference_conflicts_without_answer_or_debit() {
+async fn objection_change_during_inference_keeps_the_debit_without_an_answer() {
     let f = Fixture::new().await;
     let material = f.material("Topic members").await;
     let claim = f.claim(material).await;
@@ -1343,11 +1349,69 @@ async fn objection_change_during_inference_conflicts_without_answer_or_debit() {
     assert_eq!(
         f.ask_objection(&model, session, f.ids.next_uuid(), Some(objection), 12000)
             .await,
-        Err(AiSessionCommandError::Conflict)
+        Err(AiSessionCommandError::CallConflict)
     );
+    // Admission had already been debited; the changed source only blocks the answer.
     let view = f.view(session).await;
     assert!(view.turns.is_empty());
-    assert_eq!(view.state.questions_used, 0);
+    assert_eq!(view.state.questions_used, 1);
+}
+
+struct PostOutputHoldModel<'a> {
+    fixture: &'a Fixture,
+    slot: &'a Mutex<
+        Option<Box<dyn ideapot_application::testkit::conformance::persistence::CommitHold>>,
+    >,
+}
+#[async_trait]
+impl ModelPort for PostOutputHoldModel<'_> {
+    async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
+        use ideapot_application::testkit::conformance::persistence::CommitStage;
+        // Admission already committed; hold the next (output) commit.
+        let hold = self
+            .fixture
+            .store
+            .hold_next_commit_at(CommitStage::TransactionCommit);
+        *self.slot.lock() = Some(hold);
+        Model::default().answer(request).await
+    }
+}
+
+#[tokio::test]
+async fn objection_change_at_output_commit_after_provider_is_charged_without_answer() {
+    let f = Fixture::new().await;
+    let material = f.material("Topic members").await;
+    let claim = f.claim(material).await;
+    let objection = f.raise(claim, 1).await;
+    let session = f.session().await;
+    let slot = Mutex::new(None);
+    let model = PostOutputHoldModel {
+        fixture: &f,
+        slot: &slot,
+    };
+    let ask = f.ask_objection(&model, session, f.ids.next_uuid(), Some(objection), 12000);
+    let change = async {
+        let hold = loop {
+            let taken = slot.lock().take();
+            if let Some(hold) = taken {
+                break hold;
+            }
+            tokio::task::yield_now().await;
+        };
+        hold.wait_held().await;
+        f.execute(WorkbenchActionWire::MaintainObjection {
+            objection_id: objection,
+            version: 1,
+            known_reason: Some("OUTPUT_COMMIT_RACE_REASON".into()),
+        })
+        .await;
+        hold.release();
+    };
+    let (result, ()) = tokio::join!(ask, change);
+    assert_eq!(result, Err(AiSessionCommandError::CallConflict));
+    let view = f.view(session).await;
+    assert!(view.turns.is_empty());
+    assert_eq!(view.state.questions_used, 1);
 }
 
 #[tokio::test]
@@ -1453,18 +1517,23 @@ async fn objection_change_at_atomic_commit_conflicts_without_question_debit() {
     let hold = f.store.hold_next_commit_at(CommitStage::TransactionCommit);
     let ask = f.ask_objection(&model, session, f.ids.next_uuid(), Some(objection), 12000);
     let change = async {
+        // The first commit is admission: no provider call and no debit yet.
         hold.wait_held().await;
+        assert!(model.0.lock().is_empty());
         f.execute(WorkbenchActionWire::MaintainObjection {
             objection_id: objection,
             version: 1,
             known_reason: Some("COMMIT_RACE_REASON".into()),
         })
         .await;
+        let count = f.store.event_count();
         hold.release();
+        count
     };
-    let (result, ()) = tokio::join!(ask, change);
+    let (result, before_release) = tokio::join!(ask, change);
     assert_eq!(result, Err(AiSessionCommandError::Conflict));
-    assert_eq!(model.0.lock().len(), 1);
+    assert!(model.0.lock().is_empty());
+    assert_eq!(f.store.event_count(), before_release);
     assert_eq!(f.view(session).await.state.questions_used, 0);
     assert!(f.view(session).await.turns.is_empty());
 }
@@ -1646,12 +1715,9 @@ async fn late_grants_to_objection_or_claim_evidence_conflict_but_hidden_activity
             },
         );
         let mutate = async {
-            // The memory hook is after the final workbench snapshot and before
-            // atomic expected-version/topic-grant checks, not during inference.
+            // The hook holds model admission: no provider call or debit yet.
             hold.wait_held().await;
-            assert!(!model.0.lock()[0]
-                .prompt
-                .contains("cited evidence revised; review needed"));
+            assert!(model.0.lock().is_empty());
             if change == "hidden_revision" {
                 f.execute(WorkbenchActionWire::ReviseMaterial {
                     material_id: target,
@@ -1715,11 +1781,20 @@ async fn late_grants_to_objection_or_claim_evidence_conflict_but_hidden_activity
         let view = f.view(session).await;
         if matches!(change, "grant_objection" | "grant_claim") {
             assert_eq!(result, Err(AiSessionCommandError::Conflict), "{change}");
+            assert!(model.0.lock().is_empty(), "{change}");
             assert_eq!(f.store.event_count(), before_commit);
             assert_eq!(view.state.questions_used, 0);
             assert!(view.turns.is_empty());
         } else {
             assert!(result.unwrap().answer.unwrap().stale.is_empty(), "{change}");
+            let prompt = model.0.lock()[0].prompt.clone();
+            for hidden in [
+                "cited evidence revised; review needed",
+                "Hidden evidence v2",
+                "Still hidden v3",
+            ] {
+                assert!(!prompt.contains(hidden), "{change}: {hidden}");
+            }
             assert_eq!(view.state.questions_used, 1);
             assert_eq!(view.turns.len(), 1);
         }

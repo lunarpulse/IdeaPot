@@ -122,6 +122,7 @@ impl ModelPort for ClarifyModel {
         self.requests.lock().expect("model log").push(request);
         Ok(ModelAnswer {
             claim_draft: None,
+            automatic_question: None,
             evidence: vec![if clarify {
                 CLARIFICATION_EVIDENCE.into()
             } else {
@@ -536,11 +537,15 @@ async fn wording_clarification_is_owner_only_and_stays_in_the_owners_session() {
         "the non-related owner keeps every question"
     );
 
-    // The owner's request: one model call and one atomic batch of three events.
+    // The owner's request: one admission, followed by one linked result.
     let owner_request = request(&session.session_id, topic_version, wording_version);
     let suggested = support::job::settled(&suggest(Some(owner), owner_request.clone()).await)
         .expect("owner suggestion");
-    assert_eq!(store.event_count(), events + 3, "answer, evidence, debit");
+    assert_eq!(
+        store.event_count(),
+        events + 4,
+        "admission, answer, evidence, call link"
+    );
     let requests = model.requests();
     assert_eq!(requests.len(), calls + 1);
     assert_eq!(requests[calls].purpose, WORDING_CLARIFICATION_PURPOSE);
@@ -683,7 +688,7 @@ async fn wording_clarification_is_owner_only_and_stays_in_the_owners_session() {
     let replayed = support::job::settled(&suggest(Some(owner), owner_request).await)
         .expect("replayed suggestion");
     assert_eq!(replayed, suggested);
-    assert_eq!(store.event_count(), events + 3);
+    assert_eq!(store.event_count(), events + 4);
     assert_eq!(model.requests().len(), calls + 1);
 
     // The owner's S-03 read carries the suggestion; the other members' S-03
@@ -777,7 +782,7 @@ async fn wording_clarification_is_owner_only_and_stays_in_the_owners_session() {
     assert_eq!(reuse(output_id).await, None);
     assert_eq!(
         store.event_count(),
-        events + 3,
+        events + 4,
         "reads, previews and reuse write nothing"
     );
 }

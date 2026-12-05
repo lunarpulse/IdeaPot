@@ -53,6 +53,7 @@ impl ModelPort for Model {
         self.0.lock().push(request.prompt);
         Ok(ModelAnswer {
             claim_draft: None,
+            automatic_question: None,
             evidence: vec!["evidence".into()],
             hypotheses: vec![],
             unknowns: vec![],

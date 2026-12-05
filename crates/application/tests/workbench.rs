@@ -1097,6 +1097,7 @@ impl ModelPort for CaptureModel {
         self.0.lock().push(request);
         Ok(ModelAnswer {
             claim_draft: None,
+            automatic_question: None,
             evidence: Vec::new(),
             hypotheses: vec!["A hypothesis".into()],
             unknowns: vec!["Still unknown".into()],
@@ -4642,8 +4643,10 @@ async fn private_source_changes_do_not_conflict_but_visible_ai_dependencies_stay
                         usize::from(!conflicts || at_read == 2),
                         "{summary:?} {at_read} {change:?} {audience} {owned}"
                     );
-                    if conflicts {
+                    if conflicts && at_read == 1 {
                         assert_eq!(result, Err(AiSessionCommandError::Conflict));
+                    } else if conflicts {
+                        assert_eq!(result, Err(AiSessionCommandError::CallConflict));
                     } else {
                         assert!(result.is_ok(), "{result:?}");
                         assert!(!model.0.lock()[0]
@@ -4659,7 +4662,7 @@ async fn private_source_changes_do_not_conflict_but_visible_ai_dependencies_stay
                             .unwrap()
                             .0
                             .questions_used,
-                        questions_used + u32::from(!conflicts)
+                        questions_used + u32::from(!conflicts || at_read == 2)
                     );
                 }
             }
@@ -4765,7 +4768,7 @@ async fn hidden_only_me_revisions_do_not_conflict_at_ai_commit_but_owner_depende
             let before_commit = f.store.event_count();
             hold.release();
             let result = pending.await.unwrap();
-            assert_eq!(model.0.lock().len(), 1);
+            assert_eq!(model.0.lock().len(), usize::from(hidden));
             if hidden {
                 assert!(result.is_ok(), "{result:?}");
             } else {
@@ -4872,10 +4875,15 @@ async fn material_share_revocation_remains_guarded_before_after_inference_and_at
                     at_read,
                     reads: AtomicU64::new(0),
                 };
+                let expected = if at_read == 1 {
+                    AiSessionCommandError::Conflict
+                } else {
+                    AiSessionCommandError::CallConflict
+                };
                 assert_eq!(
                     path.execute(&f, &workbench, model.as_ref(), f.ids.as_ref(), session)
                         .await,
-                    Err(AiSessionCommandError::Conflict)
+                    Err(expected)
                 );
                 assert_eq!(workbench.reads.load(Ordering::SeqCst), at_read + 1);
                 assert_eq!(model.0.lock().len(), usize::from(at_read == 2));
@@ -4913,7 +4921,7 @@ async fn material_share_revocation_remains_guarded_before_after_inference_and_at
                 let after_revocation = f.store.event_count();
                 hold.release();
                 assert_eq!(pending.await.unwrap(), Err(AiSessionCommandError::Conflict));
-                assert_eq!(model.0.lock().len(), 1);
+                assert_eq!(model.0.lock().len(), 0);
                 assert_eq!(f.store.event_count(), after_revocation);
             }
             assert_eq!(
@@ -4924,7 +4932,7 @@ async fn material_share_revocation_remains_guarded_before_after_inference_and_at
                     .unwrap()
                     .0
                     .questions_used,
-                questions_used
+                questions_used + u32::from(at_read == Some(2))
             );
         }
     }

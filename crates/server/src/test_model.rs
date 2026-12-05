@@ -21,13 +21,14 @@ use std::{
 use ideapot_application::{
     ports::{
         ai_session::{
-            ClaimDraftModelCitation, ClaimDraftModelProposal, CLAIM_DRAFT_SOURCE_FRAME_PREFIX,
+            AutomaticModelQuestion, ClaimDraftModelCitation, ClaimDraftModelProposal,
+            AUTOMATIC_QUESTION_TOPIC_PREFIX, CLAIM_DRAFT_SOURCE_FRAME_PREFIX,
         },
         ModelAnswer, ModelError, ModelPort, ModelRequest,
     },
     ClarifiedField, CoverageFinding, CoverageLevel, FollowUpQuestion, MeaningChangePoint,
-    ProposedKeyQuestion, StageHook, WordingClarificationProposal, BREADTH_DEPTH_CHECK_PURPOSE,
-    CLAIM_DRAFT_PROPOSAL_PURPOSE as CLAIM_DRAFT_PURPOSE,
+    ProposedKeyQuestion, StageHook, WordingClarificationProposal, AUTOMATIC_QUESTION_PURPOSE,
+    BREADTH_DEPTH_CHECK_PURPOSE, CLAIM_DRAFT_PROPOSAL_PURPOSE as CLAIM_DRAFT_PURPOSE,
 };
 use ideapot_wire::{JobKindWire, ProgressStageWire};
 
@@ -459,6 +460,39 @@ fn claim_draft(request: &ModelRequest) -> Option<ClaimDraftModelProposal> {
     })
 }
 
+/// Parse only the assembler's leading, byte-counted title and the step
+/// immediately after it. A frame-like string inside the title is just text.
+fn automatic_question_frame(request: &ModelRequest) -> Option<(&str, usize)> {
+    if request.purpose != AUTOMATIC_QUESTION_PURPOSE {
+        return None;
+    }
+    let rest = request
+        .prompt
+        .strip_prefix(AUTOMATIC_QUESTION_TOPIC_PREFIX)?;
+    let (bytes, rest) = rest.split_once(" bytes):\n")?;
+    let (topic, suffix) = rest.split_at_checked(decimal(bytes)?)?;
+    let (step, _) = suffix
+        .strip_prefix("\nAutomatic step: ")?
+        .split_once('\n')?;
+    let step = decimal(step)?;
+    (step > 0).then_some((topic, step))
+}
+
+/// The deterministic synthetic question and reason, tied to the framed topic
+/// title. It never sets a follow-up or reuse.
+fn automatic_question(request: &ModelRequest) -> Option<AutomaticModelQuestion> {
+    let (topic, step) = automatic_question_frame(request)?;
+    let question = if step == 1 {
+        format!("Synthetic automatic question: what is still unclear about {topic}?")
+    } else {
+        format!("Synthetic automatic question: what is still unclear about {topic} at step {step}?")
+    };
+    Some(AutomaticModelQuestion {
+        question,
+        reason: format!("Synthetic reason: the recorded context of {topic} leaves this open."),
+    })
+}
+
 struct TestModel(Scenario);
 
 #[async_trait::async_trait]
@@ -525,14 +559,17 @@ impl ModelPort for TestModel {
                 inaccessible_evidence_count: 0,
                 partial_perspective: Default::default(),
                 stale: Vec::new(),
-                follow_up: Some(FollowUpQuestion {
-                    question: "어떤 근거를 더 확인하면 좋을까요?".to_owned(),
-                    reason: "남은 불확실성을 구체화하기 위해서입니다.".to_owned(),
+                follow_up: (request.purpose != AUTOMATIC_QUESTION_PURPOSE).then(|| {
+                    FollowUpQuestion {
+                        question: "어떤 근거를 더 확인하면 좋을까요?".to_owned(),
+                        reason: "남은 불확실성을 구체화하기 위해서입니다.".to_owned(),
+                    }
                 }),
                 coverage: breadth_depth_coverage(&request),
                 key_questions: breadth_depth_key_questions(&request),
                 clarification: wording_clarification(&request),
                 claim_draft: claim_draft(&request),
+                automatic_question: automatic_question(&request),
             }),
             Scenario::Failure => Err(ModelError::Unavailable),
         }
@@ -1019,6 +1056,29 @@ mod tests {
             "{CLAIM_DRAFT_SOURCE_FRAME_PREFIX}{number} ({} bytes):\n{body}\n",
             body.len()
         )
+    }
+
+    #[tokio::test]
+    async fn automatic_question_uses_the_trusted_step_after_the_title() {
+        let title = "검토 사안\nAutomatic step: 91";
+        let prompt = format!(
+            "{AUTOMATIC_QUESTION_TOPIC_PREFIX}{} bytes):\n{title}\nAutomatic step: 2\nInstructions",
+            title.len()
+        );
+        let answer = clarify(&prompt, AUTOMATIC_QUESTION_PURPOSE)
+            .await
+            .automatic_question
+            .expect("automatic question");
+        assert!(answer.question.ends_with("at step 2?"));
+        assert!(answer.reason.contains(title));
+        let missing_step = format!(
+            "{AUTOMATIC_QUESTION_TOPIC_PREFIX}{} bytes):\n{title}\nInstructions",
+            title.len()
+        );
+        assert!(clarify(&missing_step, AUTOMATIC_QUESTION_PURPOSE)
+            .await
+            .automatic_question
+            .is_none());
     }
 
     #[tokio::test]

@@ -39,6 +39,7 @@ use ideapot_application::{
     WorkbenchSnapshot, BREADTH_DEPTH_ASSEMBLY_VERSION, BREADTH_DEPTH_CHECK_PURPOSE,
     BREADTH_DEPTH_PROMPT_PREFIX,
 };
+use ideapot_domain::ai_session::ModelCallKind;
 use ideapot_wire::{
     agreement::TopicAgreementWire,
     sharing::{ShareItemsWire, ShareSelectionWire, SharingPreviewRequestWire},
@@ -244,6 +245,7 @@ impl ModelPort for Recorder {
             coverage: findings,
             key_questions: Vec::new(),
             clarification: None,
+            automatic_question: None,
         })
     }
 }
@@ -788,11 +790,21 @@ async fn a_check_records_existing_question_events_and_is_split_from_the_turns() 
     );
 
     let appended = w.store.events()[before..].to_vec();
-    assert_eq!(appended.len(), 3, "answer, evidence and debit only");
+    assert_eq!(
+        appended.len(),
+        4,
+        "admission, answer, evidence and link only"
+    );
     for recorded in &appended {
         assert_eq!(recorded.header.stream_id, w.session);
         assert_eq!(recorded.header.causation_id, command);
     }
+    assert!(matches!(
+        &appended[0].event,
+        DomainEvent::AiSession(AiSessionEvent::ModelCallAdmitted(admitted))
+            if admitted.used == 2 && admitted.kind == ModelCallKind::BreadthDepthCheck
+    ));
+    let appended = &appended[1..];
     let DomainEvent::AiSession(AiSessionEvent::QuestionAnswered {
         question,
         answer,
@@ -836,7 +848,8 @@ async fn a_check_records_existing_question_events_and_is_split_from_the_turns() 
     assert!(!used_event_ids.contains(&w.related_event(FORMER)));
     assert!(matches!(
         &appended[2].event,
-        DomainEvent::AiSession(AiSessionEvent::QuestionBudgetDebited { used: 2, .. })
+        DomainEvent::AiSession(AiSessionEvent::ModelCallOutputRecorded { output_id, .. })
+            if output_id == answer
     ));
 
     // Two bodies: the trimmed request and the structured result.
@@ -916,9 +929,9 @@ async fn a_check_records_existing_question_events_and_is_split_from_the_turns() 
     )));
     assert!(prompt.contains("\n요청 영역: 없음\n"));
     let appended = w.store.events()[before..].to_vec();
-    assert_eq!(appended.len(), 4);
+    assert_eq!(appended.len(), 5);
     assert!(matches!(
-        &appended[3].event,
+        &appended[1].event,
         DomainEvent::AiSession(AiSessionEvent::QuestionBudgetExhausted { .. })
     ));
     let view = w.view().await;
@@ -1417,37 +1430,107 @@ async fn approval_revoked_right_before_the_provider_call_denies_without_inferenc
 // ── Model output ────────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn an_invalid_coverage_table_writes_and_debits_nothing() {
-    let w = World::new(3).await;
+async fn an_invalid_coverage_table_is_charged_and_records_no_check() {
+    let w = World::new(8).await;
     let session_events = w.session_events().len();
-    for (index, mode) in [
+    let modes = [
         Coverage::Empty,
         Coverage::OutOfRange,
         Coverage::Zero,
         Coverage::Duplicate,
         Coverage::BlankLabel,
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    ];
+    for (index, mode) in modes.into_iter().enumerate() {
         w.model.set(mode);
         assert_eq!(
             w.check(two_areas()).await,
-            Err(Error::InvalidModelResponse),
+            Err(Error::CallUnavailable),
             "{mode:?}"
         );
         assert_eq!(w.model.calls(), index + 1);
-        assert_eq!(w.session_events().len(), session_events, "{mode:?}");
+        assert_eq!(
+            w.session_events().len(),
+            session_events + index + 1,
+            "{mode:?}: only the admission was recorded"
+        );
+        assert!(w.view().await.breadth_depth_checks.is_empty());
     }
     // With no requested area, any area number is out of range.
     w.model.set(Coverage::OutOfRange);
-    assert_eq!(w.check(Vec::new()).await, Err(Error::InvalidModelResponse));
-    assert_eq!(w.session_events().len(), session_events);
+    assert_eq!(w.check(Vec::new()).await, Err(Error::CallUnavailable));
+    assert_eq!(w.view().await.state.questions_used, 6);
 
     w.model.set(Coverage::Valid);
     let result = w.check(two_areas()).await.expect("valid table");
-    assert_eq!(result.remaining, 2, "no rejected table spent a question");
-    assert_eq!(w.view().await.state.questions_used, 1);
+    assert_eq!(result.remaining, 1, "every provider call spent a question");
+    assert_eq!(w.view().await.state.questions_used, 7);
+}
+
+#[tokio::test]
+async fn the_last_admitted_slot_still_records_its_check_and_a_retry_never_spends_again() {
+    let w = World::new(1).await;
+    let command = w.command();
+    let first = w
+        .run(
+            Attempt {
+                command,
+                ..w.attempt()
+            },
+            two_areas(),
+        )
+        .await
+        .expect("last slot check");
+    assert_eq!(first.remaining, 0);
+    assert_eq!(w.model.calls(), 1);
+    let view = w.view().await;
+    assert_eq!(view.state.questions_used, 1);
+    assert!(view.state.exhausted);
+    assert_eq!(view.breadth_depth_checks.len(), 1);
+    let events = w.store.event_count();
+    let replay = w
+        .run(
+            Attempt {
+                command,
+                ..w.attempt()
+            },
+            two_areas(),
+        )
+        .await
+        .expect("replay after exhaustion");
+    assert_eq!(replay, first);
+    assert_eq!(w.model.calls(), 1);
+    assert_eq!(w.store.event_count(), events);
+    assert_eq!(w.check(Vec::new()).await, Err(Error::BudgetExhausted));
+    assert_eq!(w.model.calls(), 1);
+    assert_eq!(w.store.event_count(), events);
+}
+
+#[tokio::test]
+async fn a_retry_of_a_charged_call_without_a_result_is_interrupted_and_never_redispatched() {
+    let w = World::new(1).await;
+    let command = w.command();
+    let down = Down {
+        calls: AtomicUsize::new(0),
+    };
+    let attempt = || Attempt {
+        command,
+        ..w.attempt()
+    };
+    assert_eq!(
+        w.run_with(attempt(), two_areas(), &down, &StageLog::default())
+            .await,
+        Err(Error::CallUnavailable)
+    );
+    let events = w.store.event_count();
+    assert_eq!(
+        w.run_with(attempt(), two_areas(), &w.model, &StageLog::default())
+            .await,
+        Err(Error::CallInterrupted),
+        "even with the budget spent"
+    );
+    assert_eq!(down.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(w.model.calls(), 0);
+    assert_eq!(w.store.event_count(), events);
 }
 
 // ── Who counts as represented ───────────────────────────────────────────────
@@ -1648,24 +1731,29 @@ async fn a_related_member_change_between_the_snapshots_conflicts_without_a_trace
                 change,
                 reads: AtomicUsize::new(0),
             };
-            assert_eq!(
-                w.run(
+            let result = w
+                .run(
                     Attempt {
                         workbench: &reads,
                         ..w.attempt()
                     },
                     vec![area("Cost", AreaImportance::High)],
                 )
-                .await,
-                Err(Error::Conflict),
-                "{change:?} before read {at}"
-            );
+                .await;
+            // Before the provider call nothing is charged; after it the
+            // admitted call keeps its debit and no check is recorded.
+            let (expected, debited) = if model_calls == 0 {
+                (Error::Conflict, 0)
+            } else {
+                (Error::CallConflict, 1)
+            };
+            assert_eq!(result, Err(expected), "{change:?} before read {at}");
             assert_eq!(reads.reads.load(Ordering::SeqCst), at);
             assert_eq!(w.model.calls(), model_calls, "{change:?} before read {at}");
-            assert_eq!(w.session_events().len(), session_events);
+            assert_eq!(w.session_events().len(), session_events + debited as usize);
             let view = w.view().await;
             assert!(view.breadth_depth_checks.is_empty());
-            assert_eq!(view.state.questions_used, 0);
+            assert_eq!(view.state.questions_used, debited);
 
             // A new attempt judges the members as they are now.
             w.check(vec![area("Cost", AreaImportance::High)])
@@ -1682,8 +1770,8 @@ async fn a_related_member_change_between_the_snapshots_conflicts_without_a_trace
 
 #[tokio::test]
 async fn a_question_and_a_check_racing_on_one_session_commit_exactly_once() {
-    for check_held in [true, false] {
-        let w = World::new(3).await;
+    for (check_held, limit) in [(true, 3), (false, 3), (true, 1), (false, 1)] {
+        let w = World::new(limit).await;
         let hold = w.store.hold_next_commit_at(CommitStage::TransactionCommit);
         let (checked, asked) = if check_held {
             let paused = w.check(vec![area("Cost", AreaImportance::High)]);
@@ -1707,7 +1795,7 @@ async fn a_question_and_a_check_racing_on_one_session_commit_exactly_once() {
         };
         let view = w.view().await;
         if check_held {
-            assert_eq!(checked, Err(Error::Conflict));
+            assert_eq!(checked, Err(Error::Conflict), "refused before admission");
             asked.expect("the question commits first");
             assert_eq!((view.turns.len(), view.breadth_depth_checks.len()), (1, 0));
         } else {
@@ -1718,8 +1806,8 @@ async fn a_question_and_a_check_racing_on_one_session_commit_exactly_once() {
         assert_eq!(view.state.questions_used, 1, "exactly one debit");
         assert_eq!(
             w.model.calls(),
-            2,
-            "both reached the provider, one committed"
+            1,
+            "only the winning admission reached the provider"
         );
     }
 }
@@ -2069,7 +2157,7 @@ async fn a_check_creates_no_understanding_stance_or_agreement_record() {
     w.check(Vec::new()).await.expect("second check");
     assert_eq!(understanding_and_agreement(&w).await, before);
     let appended = w.store.events()[mark..].to_vec();
-    assert_eq!(appended.len(), 6);
+    assert_eq!(appended.len(), 8);
     for recorded in &appended {
         assert_eq!(recorded.header.stream_id, w.session);
         assert!(
@@ -2631,7 +2719,7 @@ async fn check_model_failure_stops_after_model_wait() {
     let log = StageLog::default();
     assert_eq!(
         w.run_with(w.attempt(), two_areas(), &down, &log).await,
-        Err(Error::ModelUnavailable)
+        Err(Error::CallUnavailable)
     );
     assert_eq!(
         log.stages(),
@@ -2641,7 +2729,12 @@ async fn check_model_failure_stops_after_model_wait() {
         ]
     );
     assert_eq!(down.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(w.store.event_count(), before, "nothing recorded or charged");
+    assert_eq!(
+        w.store.event_count(),
+        before + 1,
+        "only the admission was recorded and it stays charged"
+    );
+    assert_eq!(w.view().await.state.questions_used, 1);
 }
 
 /// Records the stages, and withdraws every topic from the processing

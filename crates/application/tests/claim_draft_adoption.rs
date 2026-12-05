@@ -246,6 +246,21 @@ impl Fixture {
         for event in &events {
             domain::evolve(&mut state, event);
         }
+        // The ledger's own admission: the debit precedes the recorded output.
+        let admission_events = domain::decide_admit_model_call(
+            state.as_ref().unwrap(),
+            self.owner,
+            Uuid::from_u128(0xca11),
+            proposal_id,
+            domain::ModelCallKind::ClaimDraftProposal,
+            None,
+        )
+        .unwrap();
+        for event in &admission_events {
+            domain::evolve(&mut state, event);
+        }
+        let admitted = domain::AdmittedModelCall::from_events(&admission_events).unwrap();
+        events.extend(admission_events);
         let asked = domain::decide_claim_draft(
             state.as_ref().unwrap(),
             domain::AskQuestion {
@@ -262,6 +277,7 @@ impl Fixture {
                 excluded_reason: String::new(),
                 facilitation_mode: None,
             },
+            &admitted,
         )
         .unwrap();
         events.extend(asked);

@@ -132,8 +132,10 @@ pub use services::impact::{ImpactChange, ImpactCurrent, ImpactReview, ImpactRevi
 
 // Re-export determinism port traits (adapters and composition root depend on application).
 pub use ideapot_domain::ai_session::{
-    BREADTH_DEPTH_CHECK_PURPOSE, CLAIM_DRAFT_PROPOSAL_PURPOSE, WORDING_CLARIFICATION_PURPOSE,
+    AUTOMATIC_QUESTION_PURPOSE, BREADTH_DEPTH_CHECK_PURPOSE, CLAIM_DRAFT_PROPOSAL_PURPOSE,
+    WORDING_CLARIFICATION_PURPOSE,
 };
+pub use ideapot_domain::automatic_questions::AutomaticRunStatus;
 pub use ideapot_domain::delivery::{
     decide_confirm_delivery, decide_export, decide_redelivery_link, delivery_stream_id,
     ConfirmDelivery, DeliveryError, DeliveryEvent, DeliveryState, ExportHandoff, ExportInput,
@@ -159,10 +161,12 @@ pub use ports::ai_session::{
     WordingClarificationProposal, WordingClarificationRequest,
 };
 pub use ports::ai_session::{
-    split_claim_drafts, ClaimDraftModelCitation, ClaimDraftModelProposal,
+    split_automatic_question_outputs, split_claim_drafts, AutomaticModelQuestion,
+    ClaimDraftModelCitation, ClaimDraftModelProposal, AUTOMATIC_QUESTION_TOPIC_PREFIX,
     CLAIM_DRAFT_SOURCE_FRAME_PREFIX,
 };
 pub use ports::anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort};
+pub use ports::automatic_questions::{AutomaticQuestionView, AutomaticRunView};
 pub use ports::blob_store::{BlobStoreError, BlobStorePort};
 pub use ports::connector::{
     secret_forms, ConnectorCredentialPort, ConnectorFetchPort, ConnectorSecret, CredentialProblem,

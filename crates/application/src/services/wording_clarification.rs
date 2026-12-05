@@ -13,10 +13,11 @@ use super::context_assembler::{
     missing_perspective_counts, ClarificationPremise, ContextAssembler, WordingClarificationInput,
     WORDING_CLARIFICATION_ASSEMBLY_VERSION,
 };
+use super::model_admission::{call_model, charged, ModelCallSlot};
 use crate::{
     ports::{
         AccessReadPort, CommitBatch, ContentWrite, ExpectedStreamVersion, IdempotencyKey,
-        IdempotencyRecord, JobProgress, ModelRequest, NoProgress,
+        IdempotencyRecord, JobProgress, ModelRequest, NoProgress, TopicSnapshotGuard,
     },
     ActorKind, AiSessionView, AskQuestion, ContentRef, DataProcessingApproved, DomainEvent,
     EventId, EvidenceCandidate, MeaningChangePoint, MissingPerspective, ModelAnswer,
@@ -24,7 +25,7 @@ use crate::{
     WordingClarificationRequest, WorkbenchSnapshot, WORDING_CLARIFICATION_PURPOSE,
 };
 use ideapot_domain::agreement::{self, decision_stream_id, DecisionState, DecisionVersion};
-use ideapot_domain::ai_session::{budget_block, BudgetBlock};
+use ideapot_domain::ai_session::{budget_block, BudgetBlock, ModelCallKind};
 use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_wire::{AiStaleReasonWire, JobKindWire, PerspectiveOmissionsWire, ProgressStageWire};
 
@@ -210,7 +211,7 @@ pub async fn suggest_wording_clarification_with_progress(
         reader,
         workbench,
         content,
-        model,
+        model: _,
         ids,
         clock,
     } = *ports;
@@ -236,6 +237,10 @@ pub async fn suggest_wording_clarification_with_progress(
         key: command_id,
     };
     let digest = request_digest(session_id, topic_version, wording_version);
+    let admission_key = IdempotencyKey {
+        command_type: "WordingClarificationModelCall".into(),
+        ..key.clone()
+    };
     // Held across lookup, provider I/O and the atomic commit so only one
     // concurrent request can invoke the model.
     let _command_guard = commit
@@ -274,6 +279,7 @@ pub async fn suggest_wording_clarification_with_progress(
             receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
         );
     }
+    super::model_admission::ensure_not_admitted(commit, &admission_key, digest).await?;
     let input_budget = input_budget
         .filter(|budget| *budget > 0)
         .ok_or(AiSessionCommandError::Denied)?;
@@ -483,166 +489,218 @@ pub async fn suggest_wording_clarification_with_progress(
         return Err(AiSessionCommandError::Denied);
     }
     let approval_position = approval_position.max(refreshed_approval_position);
-    let mut answer: ModelAnswer = model
-        .answer(ModelRequest {
+    let admission_versions: Vec<ExpectedStreamVersion> = stream_versions
+        .iter()
+        .map(|(stream_id, version)| ExpectedStreamVersion {
+            stream_id: *stream_id,
+            version: *version,
+        })
+        .collect();
+    // From here on the call is admitted and charged once: every failure
+    // below keeps the debit and is reported as a charged failure.
+    let (admission, mut answer): (_, ModelAnswer) = call_model(
+        ports,
+        principal,
+        ModelCallSlot {
+            key: &admission_key,
+            request_digest: digest,
+            state: &view.state,
+            session_version: view.version,
+            kind: ModelCallKind::WordingClarification,
+            run_id: None,
+            guard: TopicSnapshotGuard::approval_only(topic_id, approval_position),
+            expected_versions: admission_versions,
+            before_admission: Vec::new(),
+        },
+        ModelRequest {
             model_id: model_id.to_owned(),
             prompt: context.prompt,
             purpose: WORDING_CLARIFICATION_PURPOSE.to_owned(),
             topic_id,
-        })
-        .await
-        .map_err(super::breadth_depth::model_error)?;
-    progress
-        .entered(
-            JobKindWire::WordingClarification,
-            ProgressStageWire::Recording,
-        )
-        .await;
-
-    // The suggestion stored is the one both snapshots agree on.
-    let s2 = workbench
-        .workbench_snapshot(topic_id)
-        .await
-        .map_err(map_commit)?
-        .ok_or(AiSessionCommandError::Conflict)?;
-    let s2_fold = super::workbench::Fold::from_snapshot(&s2);
-    if clarification_stream_versions(&s2, &s2_fold, topic_id, &decision.premises) != stream_versions
-    {
-        return Err(AiSessionCommandError::Conflict);
-    }
-    let (proposal, unchanged) = normalize_clarification(
-        answer.clarification.take(),
-        [&wording_text, &conditions_text, &uncertainty_text],
-    )?;
-    answer.clarification = Some(proposal);
-    answer.inaccessible_evidence_count = context.excluded_count;
-    answer.partial_perspective = PartialPerspective {
-        input_budget: Some(input_budget),
-        missing: omitted_perspectives,
-    };
-    answer.stale.clear();
-    answer.coverage.clear();
-    answer.key_questions.clear();
-    answer.claim_draft = None;
-    let to_u32 = |count: usize| u32::try_from(count).map_err(|_| AiSessionCommandError::Storage);
-    let output = serde_json::to_string(&WordingClarificationOutput {
-        answer,
-        topic_version,
-        wording_version,
-        unchanged,
-        premises_used: to_u32(assembled.premises_used)?,
-        premises_omitted: to_u32(assembled.premises_omitted)?,
-    })
-    .map_err(|_| AiSessionCommandError::InvalidModelResponse)?;
-    let request_body = serde_json::to_string(&WordingClarificationRequest {
-        topic_version,
-        wording_version,
-    })
-    .map_err(|_| AiSessionCommandError::Storage)?;
-    let request_ref = ContentRef {
-        content_id: ids.next_uuid(),
-        version: 1,
-    };
-    let answer_ref = ContentRef {
-        content_id: ids.next_uuid(),
-        version: 1,
-    };
-    let question_event_id = ids.next_event_id();
-    let command = AskQuestion {
-        session_id,
-        owner_id: owner,
-        question: request_ref.clone(),
-        answer: answer_ref.clone(),
-        used_content: context.used_content,
-        used_event_ids: context.used_event_ids,
-        model_id: model_id.to_owned(),
-        assembly_version: WORDING_CLARIFICATION_ASSEMBLY_VERSION.to_owned(),
-        authorization_position: i64::try_from(
-            topic_access.authorization_position.max(approval_position),
-        )
-        .map_err(|_| AiSessionCommandError::Storage)?,
-        excluded_count: context.excluded_count,
-        excluded_reason: context.excluded_reason,
-        facilitation_mode: None,
-    };
-    let events = ideapot_domain::ai_session::decide_wording_clarification(&view.state, command)
-        .map_err(|_| AiSessionCommandError::BudgetExhausted)?;
-    let recorded = events
-        .into_iter()
-        .map(|event| {
-            if matches!(&event, crate::AiSessionEvent::QuestionAnswered { .. }) {
-                record_with_id(
-                    DomainEvent::AiSession(event),
-                    principal,
-                    session_id,
-                    question_event_id,
-                    clock,
-                    key.key,
-                )
-            } else {
-                record(
-                    DomainEvent::AiSession(event),
-                    principal,
-                    session_id,
-                    ids,
-                    clock,
-                    key.key,
-                )
-            }
-        })
-        .collect();
-    let result = AiSessionResult {
-        session_id,
-        topic_id,
-        remaining: view
-            .state
-            .question_limit
-            .saturating_sub(view.state.questions_used + 1),
-        answer: None,
-        facilitation_mode: None,
-        cursor: String::new(),
-    };
-    let result_bytes = serde_json::to_vec(&result).map_err(|_| AiSessionCommandError::Storage)?;
-    let mut expected_versions: Vec<_> = stream_versions
-        .into_iter()
-        .map(|(stream_id, version)| ExpectedStreamVersion { stream_id, version })
-        .collect();
-    expected_versions.push(ExpectedStreamVersion {
-        stream_id: session_id,
-        version: view.version,
-    });
-    let receipt = commit
-        .commit(CommitBatch {
-            // No topic guard (4.9): other members' statements, alignments and
-            // material activity neither conflict with this request nor are
-            // blocked by it. Every declared stream is visible to the requester.
-            topic_guard: None,
-            expected_versions,
-            events: recorded,
-            content_writes: vec![
-                ContentWrite {
-                    reference: request_ref,
-                    body: request_body,
-                },
-                ContentWrite {
-                    reference: answer_ref,
-                    body: output,
-                },
-            ],
-            attachment_writes: vec![],
-            reservation_judged_at_micros: None,
-            idempotency: IdempotencyRecord {
-                key,
-                request_digest: digest,
-                result_bytes,
-            },
-        })
-        .await
-        .map_err(map_commit)?;
-    decode_result(
-        receipt.result_bytes,
-        receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
+        },
     )
+    .await?;
+    let recording = async {
+        progress
+            .entered(
+                JobKindWire::WordingClarification,
+                ProgressStageWire::Recording,
+            )
+            .await;
+
+        // The suggestion stored is the one both snapshots agree on.
+        let s2 = workbench
+            .workbench_snapshot(topic_id)
+            .await
+            .map_err(map_commit)?
+            .ok_or(AiSessionCommandError::Conflict)?;
+        let s2_fold = super::workbench::Fold::from_snapshot(&s2);
+        if clarification_stream_versions(&s2, &s2_fold, topic_id, &decision.premises)
+            != stream_versions
+        {
+            return Err(AiSessionCommandError::Conflict);
+        }
+        let (proposal, unchanged) = normalize_clarification(
+            answer.clarification.take(),
+            [&wording_text, &conditions_text, &uncertainty_text],
+        )?;
+        answer.clarification = Some(proposal);
+        answer.inaccessible_evidence_count = context.excluded_count;
+        answer.partial_perspective = PartialPerspective {
+            input_budget: Some(input_budget),
+            missing: omitted_perspectives,
+        };
+        answer.stale.clear();
+        answer.coverage.clear();
+        answer.key_questions.clear();
+        answer.claim_draft = None;
+        answer.automatic_question = None;
+        let to_u32 =
+            |count: usize| u32::try_from(count).map_err(|_| AiSessionCommandError::Storage);
+        let output = serde_json::to_string(&WordingClarificationOutput {
+            answer,
+            topic_version,
+            wording_version,
+            unchanged,
+            premises_used: to_u32(assembled.premises_used)?,
+            premises_omitted: to_u32(assembled.premises_omitted)?,
+        })
+        .map_err(|_| AiSessionCommandError::InvalidModelResponse)?;
+        let request_body = serde_json::to_string(&WordingClarificationRequest {
+            topic_version,
+            wording_version,
+        })
+        .map_err(|_| AiSessionCommandError::Storage)?;
+        // The approval is judged again right before the output is recorded,
+        // and the commit is guarded at that position.
+        let (final_approval, final_approval_position) = reader
+            .current_data_processing()
+            .await
+            .map_err(map_commit)?
+            .ok_or(AiSessionCommandError::Denied)?;
+        if !final_approval.permits("openai", model_id, "demo", topic_id) {
+            return Err(AiSessionCommandError::Denied);
+        }
+        let (fresh_state, fresh_version) = reader
+            .session_facts(session_id)
+            .await
+            .map_err(map_commit)?
+            .ok_or(AiSessionCommandError::NotFound)?;
+        let request_ref = ContentRef {
+            content_id: ids.next_uuid(),
+            version: 1,
+        };
+        let answer_ref = ContentRef {
+            content_id: ids.next_uuid(),
+            version: 1,
+        };
+        let question_event_id = ids.next_event_id();
+        let command = AskQuestion {
+            session_id,
+            owner_id: owner,
+            question: request_ref.clone(),
+            answer: answer_ref.clone(),
+            used_content: context.used_content,
+            used_event_ids: context.used_event_ids,
+            model_id: model_id.to_owned(),
+            assembly_version: WORDING_CLARIFICATION_ASSEMBLY_VERSION.to_owned(),
+            authorization_position: i64::try_from(
+                topic_access.authorization_position.max(approval_position),
+            )
+            .map_err(|_| AiSessionCommandError::Storage)?,
+            excluded_count: context.excluded_count,
+            excluded_reason: context.excluded_reason,
+            facilitation_mode: None,
+        };
+        let events = ideapot_domain::ai_session::decide_wording_clarification(
+            &fresh_state,
+            command,
+            &admission,
+        )
+        .map_err(|_| AiSessionCommandError::BudgetExhausted)?;
+        let recorded = events
+            .into_iter()
+            .map(|event| {
+                if matches!(&event, crate::AiSessionEvent::QuestionAnswered { .. }) {
+                    record_with_id(
+                        DomainEvent::AiSession(event),
+                        principal,
+                        session_id,
+                        question_event_id,
+                        clock,
+                        key.key,
+                    )
+                } else {
+                    record(
+                        DomainEvent::AiSession(event),
+                        principal,
+                        session_id,
+                        ids,
+                        clock,
+                        key.key,
+                    )
+                }
+            })
+            .collect();
+        let result = AiSessionResult {
+            session_id,
+            topic_id,
+            remaining: fresh_state
+                .question_limit
+                .saturating_sub(fresh_state.questions_used),
+            answer: None,
+            facilitation_mode: None,
+            cursor: String::new(),
+        };
+        let result_bytes =
+            serde_json::to_vec(&result).map_err(|_| AiSessionCommandError::Storage)?;
+        let mut expected_versions: Vec<_> = stream_versions
+            .into_iter()
+            .map(|(stream_id, version)| ExpectedStreamVersion { stream_id, version })
+            .collect();
+        expected_versions.push(ExpectedStreamVersion {
+            stream_id: session_id,
+            version: fresh_version,
+        });
+        let receipt = commit
+            .commit(CommitBatch {
+                // Only the approval is guarded (4.9): other members'
+                // statements, alignments and material activity neither
+                // conflict with this request nor are blocked by it. Every
+                // declared stream is visible to the requester.
+                topic_guard: Some(TopicSnapshotGuard::approval_only(
+                    topic_id,
+                    final_approval_position,
+                )),
+                expected_versions,
+                events: recorded,
+                content_writes: vec![
+                    ContentWrite {
+                        reference: request_ref,
+                        body: request_body,
+                    },
+                    ContentWrite {
+                        reference: answer_ref,
+                        body: output,
+                    },
+                ],
+                attachment_writes: vec![],
+                reservation_judged_at_micros: None,
+                idempotency: IdempotencyRecord {
+                    key,
+                    request_digest: digest,
+                    result_bytes,
+                },
+            })
+            .await
+            .map_err(map_commit)?;
+        decode_result(
+            receipt.result_bytes,
+            receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
+        )
+    }
+    .await;
+    recording.map_err(charged)
 }
 
 /// One stored suggestion, ready to render. Carries no ids.

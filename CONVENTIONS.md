@@ -437,8 +437,11 @@ attachment and the shape, which fails the run.
   refusals are its `Completed` frame (a refusal a screen tells apart by
   sentence gets its own `JobFailureWire` code, turned back into that sentence
   by the client), a stream that ends without `Completed` is an unknown
-  outcome the same command confirms (AD-13), and the job is charged only
-  after it succeeds (AD-10). A new job adds its kind and stages to the
+  outcome the same command confirms (AD-13), and the job's one model call is
+  charged when it is admitted, right before it starts: a started call keeps
+  its charge and a refusal before admission is free (AD-10;
+  `services::model_admission::call_model` is the one path into a provider).
+  A new job adds its kind and stages to the
   registry in `progress.rs`, its sentences to `stage_text` and its
   `JobProgress::entered` calls to its service; the test-kit hook is
   `StageHook::after_stage(job, stage, probe)`. The breadth and depth results
@@ -761,7 +764,10 @@ attachment and the shape, which fails the run.
   without a second upload), and a refusal that says the stored original is gone
   drops only the reference. A request that was refused for good frees its
   command id (`FormSpec::forgets_refused`; the online registration) while an
-  unreachable topic, an unknown outcome and a conflict keep it. A material form
+  unreachable topic, an unknown outcome and a conflict keep it, except that an
+  AI request whose admitted call settled without a result (a charged conflict,
+  denial or unavailable model) frees it, so the next attempt is new work; an
+  interrupted call keeps it. A material form
   is drawn for an action while the read allows it **or** while its request is in
   flight or unconfirmed (`form::action_offered`; the S-07 and S-08 forms use it
   for what is offered: an unconfirmed first decision wording stays offered even

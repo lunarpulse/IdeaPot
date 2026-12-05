@@ -185,6 +185,7 @@ enum Extra {
     Check,
     Clarification,
     ClaimDraft,
+    Automatic,
 }
 
 /// The exact request body for `prompt`, with the given extra schema
@@ -255,6 +256,23 @@ fn expected_body(body: &str, extra: Extra) -> String {
             "unknowns",
             "follow_up",
             "claim_draft"
+        ]);
+    }
+    if let Extra::Automatic = extra {
+        properties["automatic_question"] = serde_json::json!({
+            "type": "object", "additionalProperties": false,
+            "properties": {
+                "question": {"type": "string"},
+                "reason": {"type": "string"}
+            },
+            "required": ["question", "reason"]
+        });
+        required = serde_json::json!([
+            "evidence",
+            "hypotheses",
+            "unknowns",
+            "follow_up",
+            "automatic_question"
         ]);
     }
     if let Extra::Check = extra {
@@ -471,5 +489,46 @@ async fn only_the_claim_draft_proposal_asks_for_and_parses_a_claim_draft() {
         assert!(!body.contains("claim_draft"), "{purpose}");
         assert!(!body.contains("citations"), "{purpose}");
         assert_eq!(answer.claim_draft, None, "{purpose}");
+    }
+}
+
+#[tokio::test]
+async fn only_the_automatic_question_asks_for_and_parses_a_question() {
+    use ideapot_application::{
+        AutomaticModelQuestion, AUTOMATIC_QUESTION_PURPOSE, BREADTH_DEPTH_CHECK_PURPOSE,
+        CLAIM_DRAFT_PROPOSAL_PURPOSE, WORDING_CLARIFICATION_PURPOSE,
+    };
+
+    let plain = r#"{"evidence":["e"],"hypotheses":[],"unknowns":[],"follow_up":null}"#;
+    let automatic = r#"{"evidence":["e"],"hypotheses":[],"unknowns":[],"follow_up":null,"automatic_question":{"question":"Q","reason":"R"}}"#;
+
+    let (endpoint, server) = serve_once(automatic).await;
+    let answer = ask(endpoint, AUTOMATIC_QUESTION_PURPOSE).await;
+    let body = server.await.expect("mock server");
+    assert_eq!(body, expected_body(&body, Extra::Automatic));
+    assert_eq!(
+        answer.automatic_question,
+        Some(AutomaticModelQuestion {
+            question: "Q".into(),
+            reason: "R".into(),
+        })
+    );
+    assert!(answer.follow_up.is_none());
+
+    // Every other purpose keeps its exact body and never asks for the field.
+    for (purpose, extra) in [
+        (BREADTH_DEPTH_CHECK_PURPOSE, Extra::Check),
+        (WORDING_CLARIFICATION_PURPOSE, Extra::Clarification),
+        (CLAIM_DRAFT_PROPOSAL_PURPOSE, Extra::ClaimDraft),
+        ("private-question", Extra::Plain),
+        ("share-summary", Extra::Plain),
+        ("expert-request", Extra::Plain),
+    ] {
+        let (endpoint, server) = serve_once(plain).await;
+        let answer = ask(endpoint, purpose).await;
+        let body = server.await.expect("mock server");
+        assert_eq!(body, expected_body(&body, extra), "{purpose}");
+        assert!(!body.contains("automatic_question"), "{purpose}");
+        assert_eq!(answer.automatic_question, None);
     }
 }

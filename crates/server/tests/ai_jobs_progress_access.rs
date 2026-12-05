@@ -41,7 +41,8 @@ use ideapot_web::{
     agreement::{read_topic_agreement_reflected, submit_agreement},
     app_state::{init_app_state, AppState},
     routes::{
-        ask_topic_ai, check_topic_breadth_depth, open_topic_ai_session, propose_claim_draft_job,
+        ask_topic_ai, check_topic_breadth_depth, open_topic_ai_session,
+        propose_automatic_questions_job, propose_claim_draft_job,
     },
     sharing::generate_sharing_summary,
     wording_clarification::suggest_wording_clarification,
@@ -52,8 +53,9 @@ use ideapot_wire::{
     encode_frame, AiSessionWire, AreaImportanceWire, AskTopicAiRequestWire,
     BreadthDepthCheckRequestWire, CheckAreaRequestWire, ClaimDraftRequestWire, JobFailureWire,
     JobKindWire, JobOutcomeWire, MaterialCitationWire, ProgressDecoder, ProgressFrameWire,
-    ProgressStageWire, ReflectedReadWire, WordingClarificationRequestWire, WorkbenchActionWire,
-    WorkbenchCommandWire, PROGRESS_MAGIC, WIRE_SCHEMA_VERSION,
+    ProgressStageWire, ReflectedReadWire, StartAutomaticQuestionsWire,
+    WordingClarificationRequestWire, WorkbenchActionWire, WorkbenchCommandWire, PROGRESS_MAGIC,
+    WIRE_SCHEMA_VERSION,
 };
 use std::{
     collections::HashMap,
@@ -130,6 +132,12 @@ impl ModelPort for Model {
                     source: 1,
                     excerpt: source,
                 }],
+            }),
+            automatic_question: (request.purpose == "automatic-question").then(|| {
+                AutomaticModelQuestion {
+                    question: "Automatic question sentinel?".into(),
+                    reason: "Automatic reason sentinel".into(),
+                }
             }),
         })
     }
@@ -420,9 +428,16 @@ enum Kind {
     Check,
     Wording,
     ClaimDraft,
+    Automatic,
 }
 
-const KINDS: [Kind; 4] = [Kind::Summary, Kind::Check, Kind::Wording, Kind::ClaimDraft];
+const KINDS: [Kind; 5] = [
+    Kind::Summary,
+    Kind::Check,
+    Kind::Wording,
+    Kind::ClaimDraft,
+    Kind::Automatic,
+];
 
 impl Kind {
     fn wire(self) -> JobKindWire {
@@ -431,6 +446,7 @@ impl Kind {
             Self::Check => JobKindWire::BreadthDepthCheck,
             Self::Wording => JobKindWire::WordingClarification,
             Self::ClaimDraft => JobKindWire::ClaimDraftProposal,
+            Self::Automatic => JobKindWire::AutomaticQuestions,
         }
     }
 
@@ -441,6 +457,7 @@ impl Kind {
             Self::Check => "BreadthDepthCheck",
             Self::Wording => "WordingClarification",
             Self::ClaimDraft => "ClaimDraftProposal",
+            Self::Automatic => "AutomaticQuestions",
         }
     }
 
@@ -451,6 +468,11 @@ impl Kind {
             Self::Check => session.breadth_depth_checks.len(),
             Self::Wording => session.wording_clarifications.len(),
             Self::ClaimDraft => session.claim_drafts.len(),
+            Self::Automatic => session
+                .automatic_runs
+                .iter()
+                .map(|run| run.questions.len())
+                .sum(),
         }
     }
 
@@ -494,7 +516,7 @@ impl Prepared {
                 let asked = ask(who, &opened.session_id, text).await;
                 turn_id = asked.turns.last().expect("the chosen Q&A").turn_id.clone();
             }
-            Kind::Check => {}
+            Kind::Check | Kind::Automatic => {}
             Kind::ClaimDraft => {
                 // The requester's own material, whose body is `text`: a
                 // private draft source the requester may read.
@@ -617,6 +639,16 @@ impl Prepared {
                 )
                 .await
             }
+            Kind::Automatic => {
+                with_request_principal(
+                    principal,
+                    propose_automatic_questions_job(StartAutomaticQuestionsWire {
+                        session_id: Uuid::parse_str(&self.session_id).expect("session id"),
+                        command_id: Uuid::parse_str(&command_id).expect("command id"),
+                    }),
+                )
+                .await
+            }
         };
         stream.expect("a stream, refusals included")
     }
@@ -697,6 +729,24 @@ impl Prepared {
                         session_id,
                         command_id,
                         materials: self.materials.clone(),
+                        model_id: "test-model",
+                        input_budget: Some(BUDGET),
+                    },
+                    &NoProgress,
+                )
+                .await
+            }
+            Kind::Automatic => {
+                let (_writer, ledger) = make_in_memory_ledger();
+                ideapot_application::services::automatic_questions::start_automatic_questions_with_progress(
+                    &ideapot_application::services::automatic_questions::AutomaticQuestionPorts {
+                        model: ports,
+                        ledger: &ledger,
+                    },
+                    &principal,
+                    ideapot_application::services::automatic_questions::StartAutomaticQuestionsRequest {
+                        session_id,
+                        command_id,
                         model_id: "test-model",
                         input_budget: Some(BUDGET),
                     },
@@ -1173,7 +1223,7 @@ async fn a_recorded_job_whose_session_cannot_be_read_back_is_an_unknown_outcome(
 }
 
 #[tokio::test]
-async fn a_model_failure_completes_as_ai_unavailable_with_nothing_recorded() {
+async fn a_provider_failure_after_admission_completes_as_call_unavailable_with_one_debit() {
     let _serial = SERIAL.lock().await;
     let w = world().await;
     for kind in KINDS {
@@ -1194,15 +1244,18 @@ async fn a_model_failure_completes_as_ai_unavailable_with_nothing_recorded() {
             ],
             "{kind:?}"
         );
+        // The call was admitted and charged, then the provider failed: the
+        // outcome says so (never a free "AI unavailable" retry), nothing but
+        // the debit is recorded, and no result is.
         assert_eq!(
             outcome(&frames),
-            &JobOutcomeWire::Refused(JobFailureWire::AiUnavailable),
+            &JobOutcomeWire::Refused(JobFailureWire::CallUnavailable),
             "{kind:?}"
         );
-        assert_eq!(w.store.event_count(), events, "{kind:?}");
+        assert!(w.store.event_count() > events, "{kind:?} debit recorded");
         let reopened = job.reopened().await;
         assert_eq!(kind.recorded(&reopened), kind.recorded(&before), "{kind:?}");
-        assert_eq!(reopened.remaining, before.remaining, "{kind:?}");
+        assert_eq!(reopened.remaining, before.remaining - 1, "{kind:?}");
     }
 }
 

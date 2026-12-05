@@ -103,6 +103,7 @@ impl ModelPort for CheckModel {
         };
         Ok(ModelAnswer {
             claim_draft: None,
+            automatic_question: None,
             evidence: vec![if check {
                 "Check answer sentinel".into()
             } else {
@@ -381,10 +382,14 @@ async fn breadth_depth_check_is_owner_only_and_stays_in_the_owners_panel() {
         "refused checks call no model"
     );
 
-    // The owner's check: one model call and one atomic batch of three events.
+    // The owner's check: one admission, followed by one linked result.
     let checked = support::job::settled(&check(Some(owner), request(&session.session_id)).await)
         .expect("owner check");
-    assert_eq!(store.event_count(), events + 3, "answer, evidence, debit");
+    assert_eq!(
+        store.event_count(),
+        events + 4,
+        "admission, answer, evidence, call link"
+    );
     let requests = model.requests();
     assert_eq!(requests.len(), calls + 1);
     let prompt = &requests[calls].prompt;
@@ -636,7 +641,7 @@ async fn breadth_depth_check_is_owner_only_and_stays_in_the_owners_panel() {
     assert_eq!(reuse(check_id).await, None);
     assert_eq!(
         store.event_count(),
-        events + 3,
+        events + 4,
         "reads, previews and reuse write nothing"
     );
 }

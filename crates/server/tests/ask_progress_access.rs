@@ -77,6 +77,7 @@ impl ModelPort for Model {
         }
         Ok(ModelAnswer {
             claim_draft: None,
+            automatic_question: None,
             evidence: vec!["Private answer sentinel".into()],
             hypotheses: Vec::new(),
             unknowns: Vec::new(),
@@ -757,7 +758,7 @@ async fn a_recorded_question_whose_session_cannot_be_read_back_is_an_unknown_out
 }
 
 #[tokio::test]
-async fn a_model_failure_completes_as_ai_unavailable_with_nothing_recorded() {
+async fn a_model_failure_debits_once_without_recording_an_answer() {
     let _serial = SERIAL.lock().await;
     let w = world().await;
     let topic = topic(w, &[]).await;
@@ -776,12 +777,12 @@ async fn a_model_failure_completes_as_ai_unavailable_with_nothing_recorded() {
     );
     assert_eq!(
         outcome(&frames),
-        &JobOutcomeWire::Refused(JobFailureWire::AiUnavailable)
+        &JobOutcomeWire::Refused(JobFailureWire::CallUnavailable)
     );
-    assert_eq!(w.store.event_count(), events);
+    assert_eq!(w.store.event_count(), events + 1);
     let reopened = session(OWNER, topic).await;
     assert!(reopened.turns.is_empty());
-    assert_eq!(reopened.remaining, opened.remaining);
+    assert_eq!(reopened.remaining, opened.remaining - 1);
 }
 
 /// The ledger count compares the streamed question with the same question

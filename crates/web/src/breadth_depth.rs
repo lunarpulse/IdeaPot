@@ -343,7 +343,12 @@ pub(crate) fn BreadthFormView(
     #[props(default)] onsubmit: EventHandler<()>,
 ) -> Element {
     let t = use_text();
-    let refused = matches!(status, Some(FormStatus::Rejected(_)));
+    let refused = match &status {
+        Some(FormStatus::Rejected(sentence)) => {
+            Some(crate::machine_text::model_call_failure(sentence).unwrap_or(Msg::CheckNotRun))
+        }
+        _ => None,
+    };
     let below_submit = blocked_reason.is_none().then(|| {
         rsx! {
             crate::job_progress::ProgressLine { base: base.clone(), progress, waited }
@@ -356,7 +361,7 @@ pub(crate) fn BreadthFormView(
             submit: t.get(Msg::RunCheck).into_owned(),
             working: t.get(Msg::AskWorking).into_owned(),
             busy,
-            status: if refused { None } else { status },
+            status: if refused.is_some() { None } else { status },
             blocked_reason: blocked_reason.map(|reason| t.get(reason).into_owned()),
             onsubmit,
             below_submit,
@@ -420,11 +425,11 @@ pub(crate) fn BreadthFormView(
                 }
             }
             p { class: "type-meta", "{t.get(Msg::AreasNote)}" }
-            if refused {
+            if let Some(refused) = refused {
                 FeedbackMessage {
                     id: "{base}-status",
                     tone: Tone::Error,
-                    text: t.get(Msg::CheckNotRun).into_owned(),
+                    text: t.get(refused).into_owned(),
                 }
             }
         }
@@ -1137,6 +1142,19 @@ mod tests {
             "{refused}"
         );
         assert!(!refused.contains("request denied"), "{refused}");
+        let charged = render_view(
+            drafts(&["Cost"]),
+            Issues::none(),
+            Some(FormStatus::Rejected(
+                crate::machine_text::MODEL_CALL_INTERRUPTED.into(),
+            )),
+            None,
+        );
+        assert!(
+            charged.contains(&*crate::i18n::Text::english().get(Msg::ModelCallInterrupted)),
+            "{charged}"
+        );
+        assert!(!charged.contains("could not be run"), "{charged}");
         assert!(refused.contains("role=\"alert\""), "{refused}");
         // The unknown outcome and the rest keep the shared sentences.
         let unknown = render_view(
@@ -1408,6 +1426,7 @@ mod tests {
 
     fn session(checks: Vec<BreadthDepthCheckWire>, remaining: u32) -> AiSessionWire {
         AiSessionWire {
+            automatic_runs: Vec::new(),
             claim_drafts: Vec::new(),
             session_id: id(7).to_string(),
             topic_id: id(8).to_string(),

@@ -70,7 +70,7 @@ fn cmd_conformance() -> i32 {
         return 1;
     }
     let result = (|| -> Result<(), String> {
-        let mut reports: Vec<(&str, Vec<u8>)> = Vec::new();
+        let mut reports: Vec<(&str, std::path::PathBuf)> = Vec::new();
         for (backend, args) in [
             (
                 "memory",
@@ -124,33 +124,39 @@ fn cmd_conformance() -> i32 {
             print!("{}", String::from_utf8_lossy(&output.stdout));
             eprint!("{}", String::from_utf8_lossy(&output.stderr));
             assert_status(&output, backend)?;
-            reports.push((
-                backend,
-                std::fs::read(&report)
-                    .map_err(|error| format!("{backend}: missing transcript: {error}"))?,
-            ));
+            reports.push((backend, report));
         }
         // The memory fake is the reference transcript every backend must
-        // reproduce byte for byte.
-        for (backend, report) in &reports[1..] {
-            if &reports[0].1 != report {
-                let reference = String::from_utf8_lossy(&reports[0].1);
-                let candidate = String::from_utf8_lossy(report);
-                let left: Vec<_> = reference.lines().collect();
-                let right: Vec<_> = candidate.lines().collect();
-                for index in 0..left.len().max(right.len()) {
-                    let memory = left.get(index).copied().unwrap_or("<missing>");
-                    let other = right.get(index).copied().unwrap_or("<missing>");
-                    if memory != other {
-                        return Err(format!(
-                            "first differing scenario at line {}: memory={memory:?}; {backend}={other:?}",
-                            index + 1
-                        ));
+        // reproduce byte for byte. The model-admission contract runs as its
+        // own test and writes a sibling transcript, compared the same way.
+        for suffix in ["", ".model-admission"] {
+            let transcripts = reports
+                .iter()
+                .map(|(backend, report)| {
+                    std::fs::read(report.with_file_name(format!("{backend}{suffix}.txt")))
+                        .map_err(|error| format!("{backend}: missing transcript: {error}"))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            for ((backend, _), report) in reports.iter().zip(&transcripts[1..]) {
+                if transcripts[0] != *report {
+                    let reference = String::from_utf8_lossy(&transcripts[0]);
+                    let candidate = String::from_utf8_lossy(report);
+                    let left: Vec<_> = reference.lines().collect();
+                    let right: Vec<_> = candidate.lines().collect();
+                    for index in 0..left.len().max(right.len()) {
+                        let memory = left.get(index).copied().unwrap_or("<missing>");
+                        let other = right.get(index).copied().unwrap_or("<missing>");
+                        if memory != other {
+                            return Err(format!(
+                                "first differing scenario at line {}: memory={memory:?}; {backend}={other:?}",
+                                index + 1
+                            ));
+                        }
                     }
+                    return Err(format!(
+                        "{backend}: transcript bytes differ from memory (line endings or trailing bytes)"
+                    ));
                 }
-                return Err(format!(
-                    "{backend}: transcript bytes differ from memory (line endings or trailing bytes)"
-                ));
             }
         }
         println!(

@@ -15,7 +15,7 @@ const OBSERVER = "tracer_observer";
 const passwords: Record<string, string | undefined> = { [OWNER]: process.env.TRACER_OWNER_PASSWORD, [OBSERVER]: process.env.TRACER_OBSERVER_PASSWORD };
 const questionLimit = Number(process.env.IDEAPOT_QUESTION_LIMIT ?? "10");
 if (!process.env.IDEAPOT_CLI || Object.values(passwords).some(value => !value)) throw new Error("Set IDEAPOT_CLI and the TRACER owner and observer passwords");
-if (!Number.isSafeInteger(questionLimit) || questionLimit < 5) throw new Error("IDEAPOT_QUESTION_LIMIT must be an integer of at least 5");
+if (!Number.isSafeInteger(questionLimit) || questionLimit < 7) throw new Error("IDEAPOT_QUESTION_LIMIT must be an integer of at least 7");
 
 // The test-kit server (AI_TEST_SCENARIO=fixed-answer) holds each stage of a question carrying this marker for 1.2 s (crates/server/src/test_model.rs).
 const SLOW_STAGES = "[ip-test:slow-stages]";
@@ -23,10 +23,10 @@ const SLOW_STAGES = "[ip-test:slow-stages]";
 const stages = ["Gathering the topic context", "Waiting for the AI model", "Checking and saving the answer"];
 const working = "Working…";
 const seconds = /^\d+ s$/;
-// The test-kit model fails a question carrying this marker in its own text as unavailable after 3 s (crates/server/src/test_model.rs).
+// The test-kit model fails a question carrying this marker in its own text as unavailable after 3 s (crates/server/src/test_model.rs); the admitted call uses one question.
 const MODEL_TIMEOUT = "[ip-test:model-timeout]";
-// The refusal a failed model call ends in (`AskFailUnavailable`, crates/web/src/i18n/en.rs).
-const aiUnavailable = "The AI model did not return a usable answer. No question was used; your question is still here to try again.";
+// The refusal an admitted model call that gave no usable result ends in (`ModelCallUnavailable`, crates/web/src/i18n/en.rs).
+const aiUnavailable = "The AI call did not produce a usable result. One question was used. Your input is kept.";
 // The wire's codes (crates/wire/src/progress.rs); the saving stage's is quoted, as a frame carries it, since `Recording…` is an ordinary busy label.
 const codes = ["ContextAssembly", "ModelWait", '"Recording"', "PrivateQuestion", "elapsed_s"];
 const uuid = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
@@ -55,7 +55,7 @@ const english: Speech = {
   article: qaArticle, stages, working, seconds, wideSeconds: /^\d{3} s$/, aiUnavailable,
 };
 // The same in Korean (crates/web/src/i18n/ko.rs): the panel `개인 질문 · AI 퍼실리테이터`, `비공개로 질문하기`, `질문`, `남은 질문: N`, the stage
-// sentences, `처리 중…`, `N초` and `AskFailUnavailable`.
+// sentences, `처리 중…`, `N초` and `ModelCallUnavailable`.
 const koreanPanel = (page: Page) => page.getByRole("region", { name: "개인 질문 · AI 퍼실리테이터", exact: true });
 const korean: Speech = {
   panel: koreanPanel,
@@ -69,7 +69,7 @@ const korean: Speech = {
   working: "처리 중…",
   seconds: /^\d+초$/,
   wideSeconds: /^\d{3}초$/,
-  aiUnavailable: "AI 모델이 쓸 수 있는 답을 주지 않았습니다. 질문 예산은 줄지 않았고, 질문은 그대로 있으니 다시 시도하세요.",
+  aiUnavailable: "AI 호출에서 쓸 수 있는 결과를 받지 못했습니다. 질문 한 회를 사용했습니다. 입력은 그대로 있습니다.",
 };
 
 /**
@@ -186,10 +186,10 @@ async function askAndMeasure(page: Page, speech: Speech, question: string, left:
 }
 
 /**
- * Asks `question`, which carries both markers: its model wait lasts about four seconds (held 1.2 s, then the model fails after 3 s) and uses no
+ * Asks `question`, which carries both markers: its model wait lasts about four seconds (held 1.2 s, then the model fails after 3 s) and uses one
  * question. While the model is awaited the page's clock runs two minutes on, so the line's own one-second tick counts the seconds to three digits
  * (the server's stage and seconds are untouched); that reading keeps the row (`rowHolds`). Then the refusal shows, the question stays and `left`
- * is still the remaining questions.
+ * is the remaining questions after the used one.
  */
 async function askWideAndMeasure(page: Page, speech: Speech, question: string, left: number, testInfo: TestInfo, window: string): Promise<void> {
   const viewportBox = { x: 0, y: 0, ...page.viewportSize()! };
@@ -211,7 +211,7 @@ async function askWideAndMeasure(page: Page, speech: Speech, question: string, l
   console.log(`[layout] ${window} ${JSON.stringify(measured)}`);
   rowHolds(wide!, before, speech, waiting, viewportBox, `${window} ${waiting} ${wide!.elapsed}`);
 
-  // The model then fails: the refusal, the line empty, the question kept and nothing used.
+  // The model then fails: the refusal, the line empty, the question kept and one question used.
   await expect(speech.panel(page).getByRole("alert")).toHaveText(speech.aiUnavailable);
   await expect(progressStatus(page, speech.form(page))).toHaveText("");
   await expect(progressElapsed(page, speech.form(page))).toHaveCount(0);
@@ -236,7 +236,7 @@ test("the private ask shows its stages beside Ask privately without moving it, i
 
     // 320×568, the narrowest window, with the seconds at three digits beside the longest wait.
     await page.setViewportSize({ width: 320, height: 568 });
-    await askWideAndMeasure(page, english, `Which stage counts a long wait in ${SLOW_STAGES} ${MODEL_TIMEOUT} ${fixture.unique}?`, questionLimit - 2, testInfo, "320x568-wide");
+    await askWideAndMeasure(page, english, `Which stage counts a long wait in ${SLOW_STAGES} ${MODEL_TIMEOUT} ${fixture.unique}?`, questionLimit - 3, testInfo, "320x568-wide");
 
     // The same member in Korean, switched with the navigation's own control on a page of its own: the three Korean stage sentences at each size.
     const ko = await fixture.member(OWNER, { width: 1280, height: 900 }, true);
@@ -247,12 +247,12 @@ test("the private ask shows its stages beside Ask privately without moving it, i
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
     await expect(korean.panel(ko)).toBeVisible();
-    await askAndMeasure(ko, korean, `넓은 창의 단계 질문 ${SLOW_STAGES} ${fixture.unique}`, questionLimit - 3, testInfo, "ko-1280x900");
+    await askAndMeasure(ko, korean, `넓은 창의 단계 질문 ${SLOW_STAGES} ${fixture.unique}`, questionLimit - 4, testInfo, "ko-1280x900");
     await ko.setViewportSize({ width: 390, height: 844 });
-    await askAndMeasure(ko, korean, `좁은 창의 단계 질문 ${SLOW_STAGES} ${fixture.unique}`, questionLimit - 4, testInfo, "ko-390x844");
+    await askAndMeasure(ko, korean, `좁은 창의 단계 질문 ${SLOW_STAGES} ${fixture.unique}`, questionLimit - 5, testInfo, "ko-390x844");
     await ko.setViewportSize({ width: 320, height: 568 });
-    await askAndMeasure(ko, korean, `가장 좁은 창의 단계 질문 ${SLOW_STAGES} ${fixture.unique}`, questionLimit - 5, testInfo, "ko-320x568");
-    await askWideAndMeasure(ko, korean, `오래 기다리는 단계 질문 ${SLOW_STAGES} ${MODEL_TIMEOUT} ${fixture.unique}`, questionLimit - 5, testInfo, "ko-320x568-wide");
+    await askAndMeasure(ko, korean, `가장 좁은 창의 단계 질문 ${SLOW_STAGES} ${fixture.unique}`, questionLimit - 6, testInfo, "ko-320x568");
+    await askWideAndMeasure(ko, korean, `오래 기다리는 단계 질문 ${SLOW_STAGES} ${MODEL_TIMEOUT} ${fixture.unique}`, questionLimit - 7, testInfo, "ko-320x568-wide");
   } finally {
     await fixture.close();
   }
@@ -369,10 +369,10 @@ test("a model timeout ends the progress as an error with the question kept, and 
     expect((await failed).ok()).toBe(true);
     await expect(questionInput(page)).toHaveValue(question);
     await expect(askButton(page)).toBeEnabled();
-    await expect(remaining(page)).toHaveText(`Remaining questions: ${questionLimit}`);
+    await expect(remaining(page)).toHaveText(`Remaining questions: ${questionLimit - 1}`);
     await expect(privatePanel(page).getByRole("article")).toHaveCount(0);
 
-    // The kept question without the marker, from the same form: answered, and it uses one.
+    // The kept question without the marker, from the same form: answered, and it uses one more.
     const again = question.replace(` ${MODEL_TIMEOUT}`, "");
     await questionInput(page).fill(again);
     const answered = page.waitForResponse(isAsk);
@@ -381,8 +381,8 @@ test("a model timeout ends the progress as an error with the question kept, and 
     await expect(qaArticle(page, again)).toBeVisible();
     await expect(alert).toHaveCount(0);
     await expect(questionInput(page)).toHaveValue("");
-    await expect(remaining(page)).toHaveText(`Remaining questions: ${questionLimit - 1}`);
-    expect(session.remaining).toBe(questionLimit - 1);
+    await expect(remaining(page)).toHaveText(`Remaining questions: ${questionLimit - 2}`);
+    expect(session.remaining).toBe(questionLimit - 2);
     expect(session.turns.map(turn => turn.question)).toEqual([again]);
   } finally {
     await fixture.close();

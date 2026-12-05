@@ -101,6 +101,21 @@ impl AiImpact {
                 .then_some(*id)
             })
             .collect();
+        // Materials once shared with the viewer whose share has stopped and
+        // that the viewer cannot read now: an automatic question that rested
+        // on one keeps no readable text (hidden as unavailable), while the
+        // ordinary outputs keep their existing visibility contract.
+        let lost_materials: BTreeSet<Uuid> = shares
+            .iter()
+            .filter(|state| state.stopped)
+            .filter_map(|state| state.share.as_ref())
+            .filter(|share| share.recipients.contains(&viewer))
+            .filter_map(|share| match &share.item {
+                ideapot_domain::sharing::SharedItem::Material { material_id } => Some(*material_id),
+                _ => None,
+            })
+            .filter(|id| !visible_materials.contains(id))
+            .collect();
         let mut result = Self {
             visible_materials,
             ..Self::default()
@@ -191,6 +206,17 @@ impl AiImpact {
                         )
                     },
                 ))
+                // A private automatic question and its reason depend on the
+                // records its prompt carried, like any other output. They are
+                // never a turn, so no other output depends on them.
+                .chain(session.automatic_question_outputs.iter().map(|output| {
+                    (
+                        &output.answer_ref,
+                        output.provenance.as_ref(),
+                        &[][..],
+                        &[][..],
+                    )
+                }))
                 .chain(session.summaries.iter().map(|summary| {
                     (
                         &summary.output,
@@ -271,6 +297,15 @@ impl AiImpact {
                     dependencies.outputs.insert(turn.answer_ref.content_id);
                 }
             }
+            // A later automatic question rests on the earlier ones its prompt
+            // carried; losing an earlier source reaches its descendants.
+            for earlier in &session.automatic_question_outputs {
+                if earlier.answer_ref != *output
+                    && provenance.used_content.contains(&earlier.question_ref)
+                {
+                    dependencies.outputs.insert(earlier.answer_ref.content_id);
+                }
+            }
             let mut reasons = Vec::new();
             if !dependencies.corrected_claims.is_empty() {
                 reasons.push(AiStaleReasonWire::ClaimCorrected);
@@ -280,6 +315,12 @@ impl AiImpact {
             }
             for citation in &dependencies.materials {
                 if !result.visible_materials.contains(&citation.material_id) {
+                    if provenance.purpose == ideapot_domain::ai_session::AUTOMATIC_QUESTION_PURPOSE
+                        && lost_materials.contains(&citation.material_id)
+                        && !reasons.contains(&AiStaleReasonWire::OriginalLocationUnavailable)
+                    {
+                        reasons.push(AiStaleReasonWire::OriginalLocationUnavailable);
+                    }
                     continue;
                 }
                 for record in &snapshot.events {

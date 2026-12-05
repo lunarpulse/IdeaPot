@@ -144,6 +144,104 @@ impl ideapot_application::WorkbenchReadPort for ReadFixture {
     }
 }
 
+/// The fixture's static session overlaid with what `commit` has recorded on
+/// that stream since: the debits and stream version a read of the live
+/// session shows. Everything else is the fixture's.
+struct Live<'a, R: ?Sized> {
+    inner: &'a R,
+    commit: &'a MemoryCommitPort,
+}
+impl<'a, R: ?Sized> Live<'a, R> {
+    fn new(inner: &'a R, commit: &'a MemoryCommitPort) -> Self {
+        Self { inner, commit }
+    }
+    /// Applies the debits and exhaustion recorded on the session stream to
+    /// `state`; returns the stream's version.
+    fn overlay(&self, state: &mut AiSessionState) -> u64 {
+        let mut version = 0;
+        for event in self.commit.events() {
+            if event.header.stream_id != state.session_id {
+                continue;
+            }
+            version += 1;
+            if let DomainEvent::AiSession(event) = &event.event {
+                match event {
+                    AiSessionEvent::ModelCallAdmitted(_) => state.questions_used += 1,
+                    AiSessionEvent::QuestionBudgetExhausted { .. } => state.exhausted = true,
+                    _ => {}
+                }
+            }
+        }
+        version
+    }
+}
+#[async_trait]
+impl<R: AiSessionReadPort + ?Sized> AiSessionReadPort for Live<'_, R> {
+    async fn session_content(&self, session_id: Uuid) -> Result<Option<AiSessionView>, PortError> {
+        let Some(mut view) = self.inner.session_content(session_id).await? else {
+            return Ok(None);
+        };
+        view.version = self.overlay(&mut view.state);
+        Ok(Some(view))
+    }
+    async fn session_facts_for_topic(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Vec<(Uuid, Uuid)>, PortError> {
+        self.inner.session_facts_for_topic(topic_id).await
+    }
+    async fn session_facts(
+        &self,
+        session_id: Uuid,
+    ) -> Result<Option<(AiSessionState, u64)>, PortError> {
+        let Some((mut state, _)) = self.inner.session_facts(session_id).await? else {
+            return Ok(None);
+        };
+        let version = self.overlay(&mut state);
+        Ok(Some((state, version)))
+    }
+    async fn topic_content(&self, topic_id: Uuid) -> Result<Option<TopicAiContext>, PortError> {
+        self.inner.topic_content(topic_id).await
+    }
+    async fn current_data_processing(
+        &self,
+    ) -> Result<Option<(DataProcessingApproved, ideapot_application::LedgerPosition)>, PortError>
+    {
+        self.inner.current_data_processing().await
+    }
+    async fn expert_request_recipient(
+        &self,
+        session_id: Uuid,
+        request_id: Uuid,
+    ) -> Result<Option<Uuid>, PortError> {
+        self.inner
+            .expert_request_recipient(session_id, request_id)
+            .await
+    }
+    async fn expert_exchanges_for(
+        &self,
+        topic_id: Uuid,
+        recipient: Uuid,
+    ) -> Result<ideapot_application::ParticipantExpertExchanges, PortError> {
+        self.inner.expert_exchanges_for(topic_id, recipient).await
+    }
+}
+#[async_trait]
+impl<R: AiSessionReadPort + ?Sized> ideapot_application::AccessReadPort for Live<'_, R> {
+    async fn topic_access_snapshot(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<ideapot_application::TopicAccessSnapshot>, PortError> {
+        self.inner.topic_access_snapshot(topic_id).await
+    }
+    async fn topic_access_snapshots(
+        &self,
+        principal: Uuid,
+    ) -> Result<Vec<ideapot_application::TopicAccessSnapshot>, PortError> {
+        self.inner.topic_access_snapshots(principal).await
+    }
+}
+
 struct RemovalAwareReader {
     inner: ReadFixture,
     commit: Arc<MemoryCommitPort>,
@@ -653,6 +751,7 @@ impl ModelPort for Model {
         }
         Ok(ModelAnswer {
             claim_draft: None,
+            automatic_question: None,
             evidence: vec!["evidence".into()],
             hypotheses: vec!["hypothesis".into()],
             unknowns: vec!["unknown".into()],
@@ -683,6 +782,7 @@ impl ModelPort for BlockingFirstModel {
         }
         Ok(ModelAnswer {
             claim_draft: None,
+            automatic_question: None,
             evidence: vec!["evidence".into()],
             hypotheses: vec!["hypothesis".into()],
             unknowns: vec!["unknown".into()],
@@ -705,6 +805,8 @@ fn content_ref(id: u128) -> ContentRef {
 fn state(owner: Uuid, topic: Uuid, used: u32, limit: u32, exhausted: bool) -> AiSessionView {
     AiSessionView {
         claim_drafts: Vec::new(),
+        automatic_question_outputs: Vec::new(),
+        automatic_runs: Vec::new(),
         state: AiSessionState {
             session_id: Uuid::from_u128(10),
             topic_id: topic,
@@ -1050,6 +1152,7 @@ async fn summary_uses_selected_turn_only_and_debits_once_on_retry() {
             question: text.into(),
             answer: serde_json::to_string(&ModelAnswer {
                 claim_draft: None,
+                automatic_question: None,
                 evidence: vec![text.into()],
                 hypotheses: vec![],
                 unknowns: vec![],
@@ -1085,7 +1188,7 @@ async fn summary_uses_selected_turn_only_and_debits_once_on_retry() {
         let result = ideapot_application::compose_summary(
             &ideapot_application::AiSessionModelPorts {
                 commit: &commit,
-                reader: &reader,
+                reader: &Live::new(&reader, &commit),
                 workbench: &reader,
                 content: &Content,
                 model: &model,
@@ -1107,7 +1210,7 @@ async fn summary_uses_selected_turn_only_and_debits_once_on_retry() {
         assert_eq!(result.remaining, 0);
     }
     assert_eq!(model.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(commit.event_count(), 4);
+    assert_eq!(commit.event_count(), 5);
     let events = commit.events();
     let used = events
         .iter()
@@ -1147,7 +1250,7 @@ async fn summary_rejects_unknown_material_before_model_or_commit() {
     let result = ideapot_application::compose_summary(
         &ideapot_application::AiSessionModelPorts {
             commit: &commit,
-            reader: &reader,
+            reader: &Live::new(&reader, &commit),
             workbench: &reader,
             content: &Content,
             model: &model,
@@ -1233,7 +1336,7 @@ async fn summary_sends_selected_material_title_and_body_to_model_but_excludes_un
     let result = ideapot_application::compose_summary(
         &ideapot_application::AiSessionModelPorts {
             commit: store.as_ref(),
-            reader: &reader,
+            reader: &Live::new(&reader, store.as_ref()),
             workbench: store.as_ref(),
             content: &content,
             model: &model,
@@ -1303,8 +1406,9 @@ async fn summary_sends_selected_material_title_and_body_to_model_but_excludes_un
         committed
             .iter()
             .filter(|record| matches!(
-                record.event,
-                DomainEvent::AiSession(AiSessionEvent::QuestionBudgetDebited { used: 1, .. })
+                &record.event,
+                DomainEvent::AiSession(AiSessionEvent::ModelCallAdmitted(admitted))
+                    if admitted.used == 1
             ))
             .count(),
         1
@@ -1335,7 +1439,7 @@ async fn summary_rejects_existing_private_material_before_protected_reads_model_
     let result = ideapot_application::compose_summary(
         &ideapot_application::AiSessionModelPorts {
             commit: store.as_ref(),
-            reader: &reader,
+            reader: &Live::new(&reader, store.as_ref()),
             workbench: store.as_ref(),
             content: &content,
             model: &model,
@@ -1466,7 +1570,7 @@ async fn summary_with_pdf_versions(
     let result = ideapot_application::compose_summary(
         &ideapot_application::AiSessionModelPorts {
             commit: store.as_ref(),
-            reader: &reader,
+            reader: &Live::new(&reader, store.as_ref()),
             workbench: store.as_ref(),
             content: &content,
             model: &model,
@@ -1574,7 +1678,7 @@ async fn summary_with_offline_record(
     let result = ideapot_application::compose_summary(
         &ideapot_application::AiSessionModelPorts {
             commit: store.as_ref(),
-            reader: &reader,
+            reader: &Live::new(&reader, store.as_ref()),
             workbench: store.as_ref(),
             content: &content,
             model: &model,
@@ -1689,7 +1793,7 @@ async fn summary_with_online_material(
     let result = ideapot_application::compose_summary(
         &ideapot_application::AiSessionModelPorts {
             commit: store.as_ref(),
-            reader: &reader,
+            reader: &Live::new(&reader, store.as_ref()),
             workbench: store.as_ref(),
             content: &content,
             model: &model,
@@ -1766,7 +1870,7 @@ async fn summary_share_revocation_during_material_read_prevents_inference_and_co
         ideapot_application::compose_summary(
             &ideapot_application::AiSessionModelPorts {
                 commit: task_store.as_ref(),
-                reader: &reader,
+                reader: &Live::new(&reader, task_store.as_ref()),
                 workbench: task_store.as_ref(),
                 content: task_content.as_ref(),
                 model: task_model.as_ref(),
@@ -1846,7 +1950,7 @@ async fn command_retry_is_idempotent_and_digest_mismatch_conflicts_without_recal
     let result = ask_question(
         &ideapot_application::AiSessionModelPorts {
             commit: &commit,
-            reader: &reader,
+            reader: &Live::new(&reader, &commit),
             workbench: &reader,
             content: &Content,
             model: &model,
@@ -1869,7 +1973,7 @@ async fn command_retry_is_idempotent_and_digest_mismatch_conflicts_without_recal
     let retry = ask_question(
         &ideapot_application::AiSessionModelPorts {
             commit: &commit,
-            reader: &reader,
+            reader: &Live::new(&reader, &commit),
             workbench: &reader,
             content: &Content,
             model: &model,
@@ -1891,7 +1995,7 @@ async fn command_retry_is_idempotent_and_digest_mismatch_conflicts_without_recal
     .expect("retry");
     assert_eq!(result.session_id, retry.session_id);
     assert_eq!(model.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(commit.event_count(), 3);
+    assert_eq!(commit.event_count(), 4);
     let events = commit.events();
     let evidence = events
         .iter()
@@ -1922,7 +2026,7 @@ async fn command_retry_is_idempotent_and_digest_mismatch_conflicts_without_recal
         ask_question(
             &ideapot_application::AiSessionModelPorts {
                 commit: &commit,
-                reader: &reader,
+                reader: &Live::new(&reader, &commit),
                 workbench: &reader,
                 content: &Content,
                 model: &model,
@@ -1975,7 +2079,7 @@ async fn missing_limit_and_foreign_session_fail_without_model_invocation() {
         ask_question(
             &ideapot_application::AiSessionModelPorts {
                 commit: &commit,
-                reader: &read,
+                reader: &Live::new(&read, &commit),
                 workbench: &read,
                 content: &Content,
                 model: &model,
@@ -2024,7 +2128,7 @@ async fn out_of_scope_and_model_failure_leave_the_batch_uncommitted() {
         ask_question(
             &ideapot_application::AiSessionModelPorts {
                 commit: &commit,
-                reader: &out_of_scope,
+                reader: &Live::new(&out_of_scope, &commit),
                 workbench: &out_of_scope,
                 content: &Content,
                 model: &model,
@@ -2058,7 +2162,7 @@ async fn out_of_scope_and_model_failure_leave_the_batch_uncommitted() {
         ask_question(
             &ideapot_application::AiSessionModelPorts {
                 commit: &commit,
-                reader: &allowed,
+                reader: &Live::new(&allowed, &commit),
                 workbench: &allowed,
                 content: &Content,
                 model: &failing,
@@ -2077,10 +2181,10 @@ async fn out_of_scope_and_model_failure_leave_the_batch_uncommitted() {
             },
         )
         .await,
-        Err(AiSessionCommandError::ModelUnavailable)
+        Err(AiSessionCommandError::CallUnavailable)
     );
     assert_eq!(failing.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(commit.event_count(), 0);
+    assert_eq!(commit.event_count(), 1, "the admitted call is charged");
 }
 
 #[tokio::test]
@@ -2137,7 +2241,7 @@ async fn every_processing_policy_mismatch_and_missing_approval_denies_before_pro
         let result = ask_question(
             &ideapot_application::AiSessionModelPorts {
                 commit: &commit,
-                reader: &reader,
+                reader: &Live::new(&reader, &commit),
                 workbench: &reader,
                 content: &Content,
                 model: &model,
@@ -2170,14 +2274,49 @@ async fn every_processing_policy_mismatch_and_missing_approval_denies_before_pro
     }
 }
 
+struct EmptyModel {
+    calls: AtomicUsize,
+}
+#[async_trait]
+impl ModelPort for EmptyModel {
+    async fn answer(&self, _request: ModelRequest) -> Result<ModelAnswer, ModelError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(ModelAnswer {
+            claim_draft: None,
+            automatic_question: None,
+            evidence: Vec::new(),
+            hypotheses: Vec::new(),
+            unknowns: Vec::new(),
+            inaccessible_evidence_count: 0,
+            partial_perspective: ideapot_application::PartialPerspective::default(),
+            follow_up: None,
+            stale: Vec::new(),
+            coverage: Vec::new(),
+            key_questions: Vec::new(),
+            clarification: None,
+        })
+    }
+}
+fn retry_question(command: u128) -> ideapot_application::AskQuestionRequest<'static> {
+    ideapot_application::AskQuestionRequest {
+        session_id: Uuid::from_u128(10),
+        command_id: Uuid::from_u128(command),
+        question: "retryable question".into(),
+        objection_id: None,
+        facilitation_mode: None,
+        model_id: "gpt-6-luna",
+        input_budget: Some(12000),
+    }
+}
+
 #[tokio::test]
-async fn failed_provider_attempt_releases_command_guard_for_same_command_retry() {
+async fn failed_provider_attempt_stays_charged_and_same_command_retry_never_redispatches() {
     let owner = Uuid::from_u128(30);
     let topic = Uuid::from_u128(20);
     let reader = ReadFixture {
         owner,
         topic,
-        session: Some(state(owner, topic, 0, 2, false)),
+        session: Some(state(owner, topic, 0, 1, false)),
         approval: Some((approval(topic), ideapot_application::LedgerPosition(50))),
     };
     let commit = MemoryCommitPort::default();
@@ -2192,7 +2331,7 @@ async fn failed_provider_attempt_releases_command_guard_for_same_command_retry()
         ask_question(
             &ideapot_application::AiSessionModelPorts {
                 commit: &commit,
-                reader: &reader,
+                reader: &Live::new(&reader, &commit),
                 workbench: &reader,
                 content: &Content,
                 model: &failing,
@@ -2200,51 +2339,101 @@ async fn failed_provider_attempt_releases_command_guard_for_same_command_retry()
                 clock: &clock,
             },
             &owner_principal,
-            ideapot_application::AskQuestionRequest {
-                session_id: Uuid::from_u128(10),
-                command_id: Uuid::from_u128(88),
-                question: "retryable question".into(),
-                objection_id: None,
-                facilitation_mode: None,
-                model_id: "gpt-6-luna",
-                input_budget: Some(12000),
-            },
+            retry_question(88),
         )
         .await,
-        Err(AiSessionCommandError::ModelUnavailable)
+        Err(AiSessionCommandError::CallUnavailable)
     );
     assert_eq!(failing.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(commit.event_count(), 0);
+    // The debit and the exhaustion it caused are durable; nothing else is.
+    assert_eq!(commit.event_count(), 2);
+    assert!(matches!(
+        commit.events()[0].event,
+        DomainEvent::AiSession(AiSessionEvent::ModelCallAdmitted(_))
+    ));
+    assert!(matches!(
+        commit.events()[1].event,
+        DomainEvent::AiSession(AiSessionEvent::QuestionBudgetExhausted { .. })
+    ));
 
+    // The session now reads as spent. The exact retry is answered from the
+    // admission, never redispatched and never reported as plain exhaustion;
+    // a new command is an ordinary free refusal.
+    let spent = ReadFixture {
+        owner,
+        topic,
+        session: Some(state(owner, topic, 1, 1, true)),
+        approval: Some((approval(topic), ideapot_application::LedgerPosition(50))),
+    };
     let succeeding = Model {
         calls: AtomicUsize::new(0),
         fail: false,
     };
-    assert!(ask_question(
-        &ideapot_application::AiSessionModelPorts {
-            commit: &commit,
-            reader: &reader,
-            workbench: &reader,
-            content: &Content,
-            model: &succeeding,
-            ids: &ids,
-            clock: &clock,
-        },
-        &owner_principal,
-        ideapot_application::AskQuestionRequest {
-            session_id: Uuid::from_u128(10),
-            command_id: Uuid::from_u128(88),
-            question: "retryable question".into(),
-            objection_id: None,
-            facilitation_mode: None,
-            model_id: "gpt-6-luna",
-            input_budget: Some(12000),
-        },
-    )
-    .await
-    .is_ok());
-    assert_eq!(succeeding.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(commit.event_count(), 3);
+    let spent_ports = ideapot_application::AiSessionModelPorts {
+        commit: &commit,
+        reader: &spent,
+        workbench: &spent,
+        content: &Content,
+        model: &succeeding,
+        ids: &ids,
+        clock: &clock,
+    };
+    assert_eq!(
+        ask_question(&spent_ports, &owner_principal, retry_question(88)).await,
+        Err(AiSessionCommandError::CallInterrupted)
+    );
+    assert_eq!(
+        ask_question(&spent_ports, &owner_principal, retry_question(89)).await,
+        Err(AiSessionCommandError::BudgetExhausted)
+    );
+    assert_eq!(succeeding.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(commit.event_count(), 2);
+}
+
+#[tokio::test]
+async fn malformed_provider_output_stays_charged_and_exact_retry_never_redispatches() {
+    let owner = Uuid::from_u128(30);
+    let topic = Uuid::from_u128(20);
+    let reader = ReadFixture {
+        owner,
+        topic,
+        session: Some(state(owner, topic, 0, 2, false)),
+        approval: Some((approval(topic), ideapot_application::LedgerPosition(50))),
+    };
+    let commit = MemoryCommitPort::default();
+    let ids = FakeId::new(100, 200);
+    let clock = FakeClock::new(1);
+    let owner_principal = principal(owner);
+    let malformed = EmptyModel {
+        calls: AtomicUsize::new(0),
+    };
+    for attempt in 0..2 {
+        let expected = if attempt == 0 {
+            AiSessionCommandError::CallUnavailable
+        } else {
+            AiSessionCommandError::CallInterrupted
+        };
+        assert_eq!(
+            ask_question(
+                &ideapot_application::AiSessionModelPorts {
+                    commit: &commit,
+                    reader: &Live::new(&reader, &commit),
+                    workbench: &reader,
+                    content: &Content,
+                    model: &malformed,
+                    ids: &ids,
+                    clock: &clock,
+                },
+                &owner_principal,
+                retry_question(90),
+            )
+            .await,
+            Err(expected),
+            "attempt {attempt}"
+        );
+        assert_eq!(malformed.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(commit.event_count(), 1, "one debit, no output");
+    }
 }
 
 #[tokio::test]
@@ -2371,7 +2560,7 @@ async fn overlapping_identical_commands_invoke_provider_once_and_commit_once() {
         let content = Content;
         let ports = ideapot_application::AiSessionModelPorts {
             commit: task_commit.as_ref(),
-            reader: reader.as_ref(),
+            reader: &Live::new(reader.as_ref(), task_commit.as_ref()),
             workbench: reader.as_ref(),
             content: &content,
             model: task_model.as_ref(),
@@ -2413,7 +2602,7 @@ async fn overlapping_identical_commands_invoke_provider_once_and_commit_once() {
     let (first, second) = task.await.expect("concurrent questions");
     assert_eq!(first, second);
     assert_eq!(model.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(commit.event_count(), 3);
+    assert_eq!(commit.event_count(), 4);
 }
 
 #[tokio::test]
@@ -2443,7 +2632,7 @@ async fn membership_removal_during_content_reads_conflicts_before_model_call() {
     let result = ask_question(
         &ideapot_application::AiSessionModelPorts {
             commit: commit.as_ref(),
-            reader: &reader,
+            reader: &Live::new(&reader, commit.as_ref()),
             workbench: &reader,
             content: &content,
             model: &model,
@@ -2502,7 +2691,7 @@ async fn membership_change_during_model_call_conflicts_before_answer_or_debit_co
         ask_question(
             &ideapot_application::AiSessionModelPorts {
                 commit: task_commit.as_ref(),
-                reader: task_reader.as_ref(),
+                reader: &Live::new(task_reader.as_ref(), task_commit.as_ref()),
                 workbench: task_reader.as_ref(),
                 content: &Content,
                 model: task_model.as_ref(),
@@ -2574,17 +2763,25 @@ async fn membership_change_during_model_call_conflicts_before_answer_or_debit_co
     assert_eq!(folded.facts.version, 1);
     assert_eq!(
         folded.authorization_position,
-        ideapot_application::LedgerPosition(1)
+        ideapot_application::LedgerPosition(2)
     );
     release.send(()).expect("release provider");
     assert_eq!(
         question.await.expect("question task"),
-        Err(AiSessionCommandError::Conflict)
+        Err(AiSessionCommandError::CallConflict)
     );
     assert_eq!(model.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(commit.event_count(), 1);
+    assert_eq!(
+        commit.event_count(),
+        2,
+        "the admission and the removal are recorded"
+    );
     assert!(matches!(
         commit.events()[0].event,
+        DomainEvent::AiSession(AiSessionEvent::ModelCallAdmitted(_))
+    ));
+    assert!(matches!(
+        commit.events()[1].event,
         DomainEvent::TopicMemberRemoved(_)
     ));
 }
@@ -2665,61 +2862,65 @@ async fn simultaneous_last_slot_requests_commit_exactly_one_debit() {
     let ids = FakeId::new(100, 200);
     let clock = FakeClock::new(1);
     let owner_principal = principal(owner);
+    let live = Live::new(&reader, &commit);
     let ports = ideapot_application::AiSessionModelPorts {
         commit: &commit,
-        reader: &reader,
+        reader: &live,
         workbench: &reader,
         content: &Content,
         model: &model,
         ids: &ids,
         clock: &clock,
     };
-    let (first, second) = tokio::join!(
-        ask_question(
-            &ports,
-            &owner_principal,
-            ideapot_application::AskQuestionRequest {
-                session_id: Uuid::from_u128(10),
-                command_id: Uuid::from_u128(82),
-                question: "first".into(),
-                objection_id: None,
-                facilitation_mode: None,
-                model_id: "gpt-6-luna",
-                input_budget: Some(12000),
-            },
-        ),
-        ask_question(
-            &ports,
-            &owner_principal,
-            ideapot_application::AskQuestionRequest {
-                session_id: Uuid::from_u128(10),
-                command_id: Uuid::from_u128(83),
-                question: "second".into(),
-                objection_id: None,
-                facilitation_mode: None,
-                model_id: "gpt-6-luna",
-                input_budget: Some(12000),
-            },
-        ),
+    let request = |command: u128, question: &str| ideapot_application::AskQuestionRequest {
+        session_id: Uuid::from_u128(10),
+        command_id: Uuid::from_u128(command),
+        question: question.into(),
+        objection_id: None,
+        facilitation_mode: None,
+        model_id: "gpt-6-luna",
+        input_budget: Some(12000),
+    };
+    // The first request passes every preflight and parks at its admission
+    // commit, holding the only remaining slot unspent.
+    let hold = commit.hold_next_commit_at(
+        ideapot_application::testkit::conformance::persistence::CommitStage::TransactionCommit,
+    );
+    let first = ask_question(&ports, &owner_principal, request(82, "first"));
+    tokio::pin!(first);
+    tokio::select! {
+        () = hold.wait_held() => {}
+        result = &mut first => panic!("first request finished before its admission: {result:?}"),
+    }
+    // The second request sees the same unspent slot, is admitted first and
+    // records its answer; its debit exhausts the session.
+    let second = ask_question(&ports, &owner_principal, request(83, "second"))
+        .await
+        .expect("second request takes the last slot");
+    assert_eq!(second.remaining, 0);
+    hold.release();
+    assert_eq!(
+        first.await,
+        Err(AiSessionCommandError::Conflict),
+        "the parked admission is refused: no debit, no provider call"
     );
     assert_eq!(
-        (if first.is_ok() { 1 } else { 0 }) + (if second.is_ok() { 1 } else { 0 }),
-        1
+        model.calls.load(Ordering::SeqCst),
+        1,
+        "the loser is refused at admission, before any provider call"
     );
     assert_eq!(
-        (if first == Err(AiSessionCommandError::Conflict) {
-            1
-        } else {
-            0
-        }) + (if second == Err(AiSessionCommandError::Conflict) {
-            1
-        } else {
-            0
-        }),
+        commit
+            .events()
+            .iter()
+            .filter(|record| matches!(
+                record.event,
+                DomainEvent::AiSession(AiSessionEvent::ModelCallAdmitted(_))
+            ))
+            .count(),
         1
     );
-    assert_eq!(model.calls.load(Ordering::SeqCst), 2);
-    assert_eq!(commit.event_count(), 4);
+    assert_eq!(commit.event_count(), 5);
 }
 #[tokio::test]
 async fn successful_question_limit_raise_retry_returns_original_success() {
@@ -2835,7 +3036,7 @@ async fn exhausted_summary_budget_never_calls_model() {
     let result = ideapot_application::compose_summary(
         &ideapot_application::AiSessionModelPorts {
             commit: &commit,
-            reader: &reader,
+            reader: &Live::new(&reader, &commit),
             workbench: &reader,
             content: &Content,
             model: &model,
@@ -2879,7 +3080,7 @@ async fn approval_withdrawn_during_content_reads_denies_before_provider_call() {
     let result = ask_question(
         &ideapot_application::AiSessionModelPorts {
             commit: &commit,
-            reader: &reader,
+            reader: &Live::new(&reader, &commit),
             workbench: &reader,
             content: &Content,
             model: &model,
@@ -2925,7 +3126,7 @@ async fn approval_withdrawn_during_final_snapshot_denies_before_provider_call() 
     let result = ask_question(
         &ideapot_application::AiSessionModelPorts {
             commit: &commit,
-            reader: &reader,
+            reader: &Live::new(&reader, &commit),
             workbench: &reader,
             content: &Content,
             model: &model,
@@ -2979,7 +3180,7 @@ async fn summary_approval_withdrawn_before_provider_call_denies_without_inferenc
     let result = ideapot_application::compose_summary(
         &ideapot_application::AiSessionModelPorts {
             commit: &commit,
-            reader: &reader,
+            reader: &Live::new(&reader, &commit),
             workbench: &reader,
             content: &Content,
             model: &model,
@@ -3024,7 +3225,7 @@ async fn claim_reviewed_after_context_assembly_conflicts_before_inference() {
     let result = ask_question(
         &ideapot_application::AiSessionModelPorts {
             commit: &commit,
-            reader: &reader,
+            reader: &Live::new(&reader, &commit),
             workbench: &reader,
             content: &Content,
             model: &model,
@@ -3115,7 +3316,7 @@ async fn withdrawn_and_lost_material_are_denied_before_reads_but_citing_claims_r
         let denied = ideapot_application::compose_summary(
             &ideapot_application::AiSessionModelPorts {
                 commit: store.as_ref(),
-                reader: &reader,
+                reader: &Live::new(&reader, store.as_ref()),
                 workbench: store.as_ref(),
                 content: &content,
                 model: &model,
@@ -3140,7 +3341,7 @@ async fn withdrawn_and_lost_material_are_denied_before_reads_but_citing_claims_r
         ideapot_application::compose_summary(
             &ideapot_application::AiSessionModelPorts {
                 commit: store.as_ref(),
-                reader: &reader,
+                reader: &Live::new(&reader, store.as_ref()),
                 workbench: store.as_ref(),
                 content: &content,
                 model: &model,
@@ -3498,8 +3699,9 @@ fn progress_question(
 }
 
 fn progress_ports<'a>(
-    commit: &'a dyn CommitPort,
-    reader: &'a ReadFixture,
+    commit: &'a MemoryCommitPort,
+    reader: &'a dyn AiSessionReadPort,
+    workbench: &'a ReadFixture,
     model: &'a dyn ModelPort,
     ids: &'a FakeId,
     clock: &'a FakeClock,
@@ -3507,7 +3709,7 @@ fn progress_ports<'a>(
     ideapot_application::AiSessionModelPorts {
         commit,
         reader,
-        workbench: reader,
+        workbench,
         content: &Content,
         model,
         ids,
@@ -3544,7 +3746,14 @@ async fn the_question_passes_three_stages_in_order() {
     let clock = FakeClock::new(1);
     let log = StageLog::default();
     let result = ask_question_with_progress(
-        &progress_ports(&commit, &reader, &model, &ids, &clock),
+        &progress_ports(
+            &commit,
+            &Live::new(&reader, &commit),
+            &reader,
+            &model,
+            &ids,
+            &clock,
+        ),
         &principal(owner),
         progress_question(77, "which stages does this pass?"),
         &log,
@@ -3555,7 +3764,7 @@ async fn the_question_passes_three_stages_in_order() {
     assert_eq!(log.stages(), ALL_STAGES);
     assert_eq!(log.stages(), stages_of(JobKindWire::PrivateQuestion));
     assert_eq!(model.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(commit.event_count(), 3);
+    assert_eq!(commit.event_count(), 4);
 }
 
 #[tokio::test]
@@ -3641,6 +3850,7 @@ async fn refusals_before_authorization_enter_no_stage() {
         let result = ask_question_with_progress(
             &progress_ports(
                 &commit,
+                &Live::new(&reader, &commit),
                 &reader,
                 &model,
                 &FakeId::new(100, 200),
@@ -3675,7 +3885,14 @@ async fn a_replayed_command_enters_no_stage() {
     let clock = FakeClock::new(1);
     let first_log = StageLog::default();
     let first = ask_question_with_progress(
-        &progress_ports(&commit, &reader, &model, &ids, &clock),
+        &progress_ports(
+            &commit,
+            &Live::new(&reader, &commit),
+            &reader,
+            &model,
+            &ids,
+            &clock,
+        ),
         &principal(owner),
         progress_question(79, "asked once"),
         &first_log,
@@ -3685,7 +3902,14 @@ async fn a_replayed_command_enters_no_stage() {
     assert_eq!(first_log.stages(), ALL_STAGES);
     let replay_log = StageLog::default();
     let replay = ask_question_with_progress(
-        &progress_ports(&commit, &reader, &model, &ids, &clock),
+        &progress_ports(
+            &commit,
+            &Live::new(&reader, &commit),
+            &reader,
+            &model,
+            &ids,
+            &clock,
+        ),
         &principal(owner),
         progress_question(79, "asked once"),
         &replay_log,
@@ -3697,7 +3921,7 @@ async fn a_replayed_command_enters_no_stage() {
     assert_eq!(replay.answer, first.answer);
     assert!(replay_log.stages().is_empty());
     assert_eq!(model.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(commit.event_count(), 3);
+    assert_eq!(commit.event_count(), 4);
 }
 
 #[tokio::test]
@@ -3714,6 +3938,7 @@ async fn a_model_failure_stops_after_model_wait() {
     let result = ask_question_with_progress(
         &progress_ports(
             &commit,
+            &Live::new(&reader, &commit),
             &reader,
             &model,
             &FakeId::new(100, 200),
@@ -3724,7 +3949,7 @@ async fn a_model_failure_stops_after_model_wait() {
         &log,
     )
     .await;
-    assert_eq!(result, Err(AiSessionCommandError::ModelUnavailable));
+    assert_eq!(result, Err(AiSessionCommandError::CallUnavailable));
     assert_eq!(
         log.stages(),
         [
@@ -3733,7 +3958,11 @@ async fn a_model_failure_stops_after_model_wait() {
         ]
     );
     assert_eq!(model.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(commit.event_count(), 0, "nothing recorded, nothing charged");
+    assert_eq!(
+        commit.event_count(),
+        1,
+        "the admitted call stays charged; nothing else is recorded"
+    );
 }
 
 /// Answers after removing the asker from the topic, so the topic changes
@@ -3815,6 +4044,7 @@ async fn a_late_conflict_stops_after_recording() {
     let result = ask_question_with_progress(
         &progress_ports(
             commit.as_ref(),
+            &Live::new(&reader, commit.as_ref()),
             &reader,
             &model,
             &FakeId::new(100, 200),
@@ -3825,11 +4055,19 @@ async fn a_late_conflict_stops_after_recording() {
         &log,
     )
     .await;
-    assert_eq!(result, Err(AiSessionCommandError::Conflict));
+    assert_eq!(result, Err(AiSessionCommandError::CallConflict));
     assert_eq!(log.stages(), ALL_STAGES);
-    assert_eq!(commit.event_count(), 1, "only the removal is recorded");
+    assert_eq!(
+        commit.event_count(),
+        2,
+        "the admission and the removal are recorded"
+    );
     assert!(matches!(
         commit.events()[0].event,
+        DomainEvent::AiSession(AiSessionEvent::ModelCallAdmitted(_))
+    ));
+    assert!(matches!(
+        commit.events()[1].event,
         DomainEvent::TopicMemberRemoved(_)
     ));
 }
@@ -3994,6 +4232,7 @@ async fn progress_adds_no_ledger_event() {
     let plain = ask_question(
         &progress_ports(
             &plain_store,
+            &Live::new(&reader, &plain_store),
             &reader,
             &model,
             &FakeId::new(100, 200),
@@ -4009,6 +4248,7 @@ async fn progress_adds_no_ledger_event() {
     let traced = ask_question_with_progress(
         &progress_ports(
             &traced_store,
+            &Live::new(&reader, &traced_store),
             &reader,
             &model,
             &FakeId::new(100, 200),
@@ -4230,7 +4470,7 @@ async fn a_topic_change_during_the_model_call_stops_after_recording() {
         &log,
     )
     .await;
-    assert_eq!(result, Err(AiSessionCommandError::Conflict));
+    assert_eq!(result, Err(AiSessionCommandError::CallConflict));
     assert_eq!(log.stages(), ALL_STAGES);
     assert_eq!(model.inner.calls.load(Ordering::SeqCst), 1);
     let recorded = store.events();
@@ -4240,11 +4480,16 @@ async fn a_topic_change_during_the_model_call_stops_after_recording() {
             .any(|record| matches!(record.event, DomainEvent::ClaimRecorded(_))),
         "the claim was recorded meanwhile"
     );
+    let ai: Vec<_> = recorded[before..]
+        .iter()
+        .filter_map(|record| match &record.event {
+            DomainEvent::AiSession(event) => Some(event),
+            _ => None,
+        })
+        .collect();
     assert!(
-        recorded[before..]
-            .iter()
-            .all(|record| !matches!(record.event, DomainEvent::AiSession(_))),
-        "the question is neither recorded nor charged"
+        matches!(ai.as_slice(), [AiSessionEvent::ModelCallAdmitted(_)]),
+        "the question is charged but its answer is not recorded"
     );
 }
 
@@ -4322,6 +4567,7 @@ async fn summary_passes_three_stages_in_order() {
     let result = compose_summary_with_progress(
         &progress_ports(
             &commit,
+            &Live::new(&reader, &commit),
             &reader,
             &model,
             &FakeId::new(100, 200),
@@ -4464,6 +4710,7 @@ async fn summary_refusals_before_authorization_enter_no_stage() {
             case,
             &progress_ports(
                 &commit,
+                &Live::new(&reader, &commit),
                 &reader,
                 &model,
                 &FakeId::new(100, 200),
@@ -4515,7 +4762,7 @@ async fn summary_refusals_before_authorization_enter_no_stage() {
             case,
             &ideapot_application::AiSessionModelPorts {
                 commit: store.as_ref(),
-                reader: &reader,
+                reader: &Live::new(&reader, store.as_ref()),
                 workbench: store.as_ref(),
                 content: store.as_ref(),
                 model: &model,
@@ -4624,7 +4871,14 @@ async fn summary_replayed_command_enters_no_stage() {
     let clock = FakeClock::new(1);
     let first_log = StageLog::default();
     let first = compose_summary_with_progress(
-        &progress_ports(&commit, &reader, &model, &ids, &clock),
+        &progress_ports(
+            &commit,
+            &Live::new(&reader, &commit),
+            &reader,
+            &model,
+            &ids,
+            &clock,
+        ),
         &principal(owner),
         progress_summary(95),
         &first_log,
@@ -4635,7 +4889,14 @@ async fn summary_replayed_command_enters_no_stage() {
     let events = commit.event_count();
     let replay_log = StageLog::default();
     let replay = compose_summary_with_progress(
-        &progress_ports(&commit, &reader, &model, &ids, &clock),
+        &progress_ports(
+            &commit,
+            &Live::new(&reader, &commit),
+            &reader,
+            &model,
+            &ids,
+            &clock,
+        ),
         &principal(owner),
         progress_summary(95),
         &replay_log,
@@ -4662,6 +4923,7 @@ async fn summary_model_failure_stops_after_model_wait() {
     let result = compose_summary_with_progress(
         &progress_ports(
             &commit,
+            &Live::new(&reader, &commit),
             &reader,
             &model,
             &FakeId::new(100, 200),
@@ -4672,7 +4934,7 @@ async fn summary_model_failure_stops_after_model_wait() {
         &log,
     )
     .await;
-    assert_eq!(result, Err(AiSessionCommandError::ModelUnavailable));
+    assert_eq!(result, Err(AiSessionCommandError::CallUnavailable));
     assert_eq!(
         log.stages_by(JobKindWire::ShareSummary),
         [
@@ -4681,7 +4943,11 @@ async fn summary_model_failure_stops_after_model_wait() {
         ]
     );
     assert_eq!(model.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(commit.event_count(), 0, "nothing recorded, nothing charged");
+    assert_eq!(
+        commit.event_count(),
+        1,
+        "the admitted call stays charged; nothing else is recorded"
+    );
 }
 
 /// An approval withdrawn while the summary's model wait is reported is
@@ -4762,6 +5028,7 @@ async fn summary_progress_adds_no_ledger_event() {
     let plain = ideapot_application::compose_summary(
         &progress_ports(
             &plain_store,
+            &Live::new(&reader, &plain_store),
             &reader,
             &model,
             &FakeId::new(100, 200),
@@ -4777,6 +5044,7 @@ async fn summary_progress_adds_no_ledger_event() {
     let traced = compose_summary_with_progress(
         &progress_ports(
             &traced_store,
+            &Live::new(&reader, &traced_store),
             &reader,
             &model,
             &FakeId::new(100, 200),
@@ -4839,7 +5107,14 @@ async fn every_model_call_runs_under_model_wait() {
     let ids = FakeId::new(100, 200);
     let clock = FakeClock::new(1);
     ask_question_with_progress(
-        &progress_ports(&question_store, &question_reader, &model, &ids, &clock),
+        &progress_ports(
+            &question_store,
+            &Live::new(&question_reader, &question_store),
+            &question_reader,
+            &model,
+            &ids,
+            &clock,
+        ),
         &principal(owner),
         progress_question(100, "asked under the model wait"),
         log.as_ref(),
@@ -4847,7 +5122,14 @@ async fn every_model_call_runs_under_model_wait() {
     .await
     .expect("answered");
     compose_summary_with_progress(
-        &progress_ports(&summary_store, &summary_reader, &model, &ids, &clock),
+        &progress_ports(
+            &summary_store,
+            &Live::new(&summary_reader, &summary_store),
+            &summary_reader,
+            &model,
+            &ids,
+            &clock,
+        ),
         &principal(owner),
         progress_summary(101),
         log.as_ref(),

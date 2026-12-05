@@ -15,6 +15,7 @@ pub mod agreement;
 pub mod ai_session;
 pub mod alignment;
 pub mod artifact;
+pub mod automatic_questions;
 pub mod cause;
 pub mod claim;
 pub mod client_relay;

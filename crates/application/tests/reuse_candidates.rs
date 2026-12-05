@@ -55,6 +55,7 @@ impl ModelPort for Model {
         self.0.fetch_add(1, Ordering::SeqCst);
         Ok(ModelAnswer {
             claim_draft: None,
+            automatic_question: None,
             evidence: vec!["Review the accessible evidence with a person".into()],
             hypotheses: Vec::new(),
             unknowns: vec!["The decision remains the member's".into()],
@@ -729,6 +730,64 @@ async fn shared_stored_stale_is_cleared_and_reuse_recomputes_it_for_the_recipien
 }
 
 #[tokio::test]
+async fn automatic_answer_ref_is_owner_only_exact_mode_none_and_draws_nothing() {
+    let f = Fixture::new().await;
+    let turn = f.ask(QUESTION, None).await;
+    f.ask("A different review question?", None).await;
+    f.ask(QUESTION, Some("clarification")).await;
+    let model = f.model.0.load(Ordering::SeqCst);
+    f.share(&turn, vec![f.asker]).await;
+    let events = f.store.events();
+    let current = |owner: Uuid, question: &str| {
+        let service = f.service();
+        let question = question.to_owned();
+        async move {
+            service
+                .current_automatic_answer_ref(owner, f.topic, &question)
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(
+        current(f.author, "  what SHOULD we review  ").await,
+        Some(turn.answer_ref.clone())
+    );
+    assert!(current(f.author, "What else?").await.is_none());
+    assert!(current(f.author, "ab").await.is_none());
+    // Sharing never lets another member's draw cover the owner's candidate.
+    assert!(current(f.asker, QUESTION).await.is_none());
+    assert!(current(f.third, QUESTION).await.is_none());
+    assert_eq!(f.store.events(), events, "lookup must append nothing");
+    assert_eq!(f.model.0.load(Ordering::SeqCst), model);
+}
+
+#[tokio::test]
+async fn automatic_answer_ref_never_covers_a_stale_or_revoked_candidate() {
+    let f = Fixture::new().await;
+    let material = f.material("Topic members").await;
+    f.claim(material).await;
+    let turn = f.ask(QUESTION, None).await;
+    assert_eq!(
+        f.service()
+            .current_automatic_answer_ref(f.author, f.topic, QUESTION)
+            .await
+            .unwrap(),
+        Some(turn.answer_ref.clone())
+    );
+    f.revise(material).await;
+    let stale = AiImpact::evaluate(f.author, &f.snapshot().await, &f.view().await)
+        .is_stale(turn.answer_ref.content_id);
+    let covered = f
+        .service()
+        .current_automatic_answer_ref(f.author, f.topic, QUESTION)
+        .await
+        .unwrap();
+    assert_eq!(covered.is_none(), stale);
+    // Same judgement as the visible candidate list; never more permissive.
+    assert_eq!(covered.is_some(), !f.find(f.author, &[]).await.is_empty());
+}
+
+#[tokio::test]
 async fn hidden_material_changes_leave_offer_and_reasons_identical_in_paired_worlds() {
     let f = Fixture::new().await;
     let private = f.material("Only me").await;
@@ -974,7 +1033,7 @@ async fn listing_and_use_leave_ledger_budget_and_model_calls_unchanged_but_askin
             .iter()
             .filter(|record| matches!(
                 record.event,
-                DomainEvent::AiSession(AiSessionEvent::QuestionBudgetDebited { .. })
+                DomainEvent::AiSession(AiSessionEvent::ModelCallAdmitted(_))
             ))
             .count(),
         2
@@ -1782,6 +1841,45 @@ async fn expert_answer_reasons_are_common_visible_changes_after_the_answer() {
             Some(candidates[0].clone())
         );
     }
+}
+
+#[tokio::test]
+async fn automatic_answer_ref_covers_a_current_expert_answer_only_until_context_changes() {
+    let f = Fixture::new().await;
+    let request = f.answered_expert_request().await;
+    let events = f.store.events();
+    let model = f.model.0.load(Ordering::SeqCst);
+    let current = |owner: Uuid| {
+        let service = f.service();
+        async move {
+            service
+                .current_automatic_answer_ref(owner, f.topic, QUESTION)
+                .await
+                .unwrap()
+        }
+    };
+    // The requester and the answering expert each cover their own question;
+    // a third member sees nothing, and no event or model call is added.
+    let requester = current(f.author).await;
+    let expert = current(f.asker).await;
+    assert!(requester.is_some());
+    assert_eq!(requester, expert);
+    assert!(current(f.third).await.is_none());
+    assert!(f
+        .expert_read(f.author, &[f.author], request)
+        .await
+        .is_some());
+    assert_eq!(f.store.events(), events);
+    assert_eq!(f.model.0.load(Ordering::SeqCst), model);
+    // A later visible context change is a reason for the 4.3 display and an
+    // exclusion for automation.
+    let later = f.material("Topic members").await;
+    f.claim(later).await;
+    assert!(!f.expert_find(f.author, &[f.author]).await[0]
+        .changed_context
+        .is_empty());
+    assert!(current(f.author).await.is_none());
+    assert!(current(f.asker).await.is_none());
 }
 
 #[tokio::test]

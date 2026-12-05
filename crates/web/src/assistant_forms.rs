@@ -247,6 +247,9 @@ impl FormSpec for AskSpec {
 /// other refusal the general one. The retained command is the form's, as
 /// before.
 pub(crate) fn ask_failure(sentence: &str) -> Msg {
+    if let Some(charged) = crate::machine_text::model_call_failure(sentence) {
+        return charged;
+    }
     match sentence {
         crate::machine_text::REQUEST_CONFLICT => Msg::AskFailConflict,
         crate::machine_text::REQUEST_DENIED => Msg::AskFailDenied,
@@ -988,6 +991,15 @@ pub(crate) fn SummaryFormView(
             crate::job_progress::ProgressLine { base: base.clone(), progress, waited }
         }
     });
+    let status = match status {
+        Some(FormStatus::Rejected(sentence)) => {
+            match crate::machine_text::model_call_failure(&sentence) {
+                Some(charged) => Some(FormStatus::Refused(charged)),
+                None => Some(FormStatus::Rejected(sentence)),
+            }
+        }
+        other => other,
+    };
     rsx! {
         FormShell {
             base: base.clone(),
@@ -1506,6 +1518,29 @@ mod tests {
                     assert!(!html.contains(other_english), "{sentence}: {html}");
                 }
             }
+        }
+        // A charged call says its closed copy and keeps the exact command.
+        for (sentence, msg) in [
+            (
+                crate::machine_text::MODEL_CALL_INTERRUPTED,
+                Msg::ModelCallInterrupted,
+            ),
+            (
+                crate::machine_text::MODEL_CALL_CONFLICT,
+                Msg::ModelCallConflict,
+            ),
+            (crate::machine_text::MODEL_CALL_DENIED, Msg::ModelCallDenied),
+            (
+                crate::machine_text::MODEL_CALL_UNAVAILABLE,
+                Msg::ModelCallUnavailable,
+            ),
+        ] {
+            assert_eq!(ask_failure(sentence), msg, "{sentence}");
+            let html = render_ask(Some(FormStatus::Rejected(sentence.to_owned())));
+            assert!(
+                html.contains(&*crate::i18n::Text::english().get(msg)),
+                "{sentence}: {html}"
+            );
         }
         // The same input asked again after a refusal is the same command.
         let mut model = typed("What matters?", "");

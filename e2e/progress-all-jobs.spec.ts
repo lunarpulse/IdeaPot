@@ -409,9 +409,8 @@ const everyStage = [...new Set(Object.values(english.stages).flat())];
 // The test-kit model fails a job carrying this marker in its requester's own text as unavailable after 3 s (crates/server/src/test_model.rs):
 // a check's area names, a wording suggestion's decision wording (written by whoever proposed it).
 const MODEL_TIMEOUT = "[ip-test:model-timeout]";
-// Each job's own sentence for a model that did not answer (crates/web/src/i18n/en.rs `CheckNotRun`, `WordingFailUnavailable`).
-const checkNotRun = "The check could not be run. Your areas are kept; try again.";
-const wordingUnavailable = "The suggestion could not be made. No question was used; try again.";
+// Every job's own sentence for an admitted model call that gave no usable result (crates/web/src/i18n/en.rs `ModelCallUnavailable`): one question was used.
+const modelCallUnavailable = "The AI call did not produce a usable result. One question was used. Your input is kept.";
 // The private question's stages (crates/web/src/i18n/en.rs).
 const questionStages = ["Gathering the topic context", "Waiting for the AI model", "Checking and saving the answer"];
 /** The part of the private session these tests read. */
@@ -589,7 +588,7 @@ test("a model timeout ends each job's progress as that job's own error with the 
     const failedCheck = owner.waitForResponse(isJob("check_topic_breadth_depth"));
     await checkForm.getByRole("button", { name: english.check.run, exact: true }).click();
     await expect(progressStatus(owner, privatePanel(owner), "breadth-depth")).toHaveText(english.stages.check[1]);
-    await expect(checkForm.getByRole("alert")).toHaveText(checkNotRun);
+    await expect(checkForm.getByRole("alert")).toHaveText(modelCallUnavailable);
     await expect(progressStatus(owner, privatePanel(owner), "breadth-depth")).toHaveText("");
     await expect(progressElapsed(owner, privatePanel(owner), "breadth-depth")).toHaveCount(0);
     expect([[english.stages.check[0], english.stages.check[1], ""], [english.stages.check[1], ""]]).toContainEqual(await checkLog());
@@ -597,6 +596,7 @@ test("a model timeout ends each job's progress as that job's own error with the 
     expect((await failedCheck).ok()).toBe(true);
     await expect(areaBox).toHaveValue(late);
     await expect(checkForm.getByRole("button", { name: english.check.run, exact: true })).toBeEnabled();
+    left -= 1;
     await expect(privatePanel(owner).getByText(english.remainingText(left), { exact: true })).toBeVisible();
     await expect(privatePanel(owner).getByRole("heading", { name: "Breadth and depth check 1", exact: true })).toHaveCount(0);
     // The kept area without the markers, from the same form: the check is made and uses one.
@@ -607,23 +607,24 @@ test("a model timeout ends each job's progress as that job's own error with the 
     await expect(formOutcome(owner, "breadth-depth")).toHaveText(english.check.made(1));
     await expect(privatePanel(owner).getByText(english.remainingText(left), { exact: true })).toBeVisible();
 
-    // The wording suggestion: the same, with its own refusal in its region; the request can be sent again and uses nothing.
+    // The wording suggestion: the same, with its own refusal in its region; the failed request used one, and the request can be sent again.
     const region = wordingClarification(owner);
     const wordingLog = await progressLog(owner, "wording-clarification");
     const request = region.getByRole("button", { name: english.wording.request, exact: true });
     const failedWording = owner.waitForResponse(isJob("suggest_wording_clarification"));
     await request.click();
     await expect(progressStatus(owner, region, "wording-clarification")).toHaveText(english.stages.wording[1]);
-    await expect(wordingError(owner)).toHaveText(wordingUnavailable);
+    await expect(wordingError(owner)).toHaveText(modelCallUnavailable);
     await expect(wordingError(owner)).toHaveAttribute("role", "alert");
     await expect(progressStatus(owner, region, "wording-clarification")).toHaveText("");
     await expect(progressElapsed(owner, region, "wording-clarification")).toHaveCount(0);
     expect([[english.stages.wording[0], english.stages.wording[1], ""], [english.stages.wording[1], ""]]).toContainEqual(await wordingLog());
     expect((await failedWording).ok()).toBe(true);
     await expect(request).not.toHaveAttribute("aria-disabled", "true");
+    left -= 1;
     await expect(region.getByText(english.wording.left(left), { exact: true })).toBeVisible();
     await expect(region.locator("#wording-clarifications > li")).toHaveCount(0);
-    // The marker is the decision wording's: revised without it, the request for the new version is answered and uses one.
+    // The marker is the decision wording's: revised without it, the request for the new version is answered and uses one more.
     const revise = await form(decisionPanel(owner), "Revise wording");
     await revise.getByLabel("Decision wording", { exact: true }).fill(`Officialize a bounded pilot ${fixture.unique}`);
     await revise.getByLabel("Reason for revision", { exact: true }).fill(`Drop the late marker ${fixture.unique}`);

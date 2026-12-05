@@ -1,6 +1,7 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Private AI session command handlers.
 
+use super::model_admission::{call_model, charged, ensure_not_admitted, ModelCallSlot};
 use crate::{
     canonicalize,
     ports::{
@@ -12,6 +13,7 @@ use crate::{
     IdPort, ModelAnswer, OpenAiSession, Principal, RaiseQuestionLimit, RecordedDomainEvent,
     ResumeAiSession,
 };
+use ideapot_domain::ai_session::ModelCallKind;
 use ideapot_kernel::{
     hashchain::{EventHeader, EventId},
     sha2::{Digest, Sha256},
@@ -40,6 +42,14 @@ pub enum AiSessionCommandError {
     Storage,
     ModelUnavailable,
     InvalidModelResponse,
+    /// Admission may already have spent budget; only exact confirmation is safe.
+    CallInterrupted,
+    /// The call spent budget but the judged context changed before recording.
+    CallConflict,
+    /// The call spent budget but access or processing approval was lost.
+    CallDenied,
+    /// The admitted provider call did not produce a usable output.
+    CallUnavailable,
     Invalid(String),
 }
 impl core::fmt::Display for AiSessionCommandError {
@@ -53,6 +63,10 @@ impl core::fmt::Display for AiSessionCommandError {
             Self::Storage => "storage unavailable",
             Self::ModelUnavailable => "model unavailable",
             Self::InvalidModelResponse => "invalid model response",
+            Self::CallInterrupted => "admitted model call has no confirmed result",
+            Self::CallConflict => "admitted model call conflicted before recording",
+            Self::CallDenied => "admitted model call lost permission before recording",
+            Self::CallUnavailable => "admitted model call did not return a usable result",
             Self::Invalid(reason) => reason,
         })
     }
@@ -329,9 +343,9 @@ pub async fn ask_question_with_progress(
         reader,
         workbench,
         content,
-        model,
         ids,
         clock,
+        ..
     } = *ports;
     let AskQuestionRequest {
         session_id,
@@ -413,6 +427,8 @@ pub async fn ask_question_with_progress(
     if !topic_access.allowed {
         return Err(AiSessionCommandError::NotFound);
     }
+    let admission_key = admission_key(&key);
+    ensure_not_admitted(commit, &admission_key, digest).await?;
     let mut view = reader
         .session_content(session_id)
         .await
@@ -657,158 +673,195 @@ pub async fn ask_question_with_progress(
         return Err(AiSessionCommandError::Denied);
     }
     let approval_position = approval_position.max(refreshed_approval_position);
-    let mut answer = model
-        .answer(ModelRequest {
+    let topic_guard = |position| match objection_id {
+        Some(id) => crate::TopicSnapshotGuard::material_grants(
+            view.state.topic_id,
+            workbench_snapshot.access.authorization_position,
+            owner,
+            super::context_assembler::ContextAssembler::objection_grant_materials(
+                &workbench_snapshot,
+                id,
+            ),
+        )
+        .with_approval(position),
+        None => crate::TopicSnapshotGuard::approval_only(view.state.topic_id, position),
+    };
+    let (admitted, mut answer) = call_model(
+        ports,
+        principal,
+        ModelCallSlot {
+            key: &admission_key,
+            request_digest: digest,
+            state: &view.state,
+            session_version: view.version,
+            kind: ModelCallKind::PrivateQuestion,
+            run_id: None,
+            guard: topic_guard(approval_position),
+            expected_versions: stream_pins(&context_versions),
+            before_admission: Vec::new(),
+        },
+        ModelRequest {
             model_id: model_id.to_owned(),
             prompt: context.prompt,
             purpose: "private-question".to_owned(),
             topic_id: view.state.topic_id,
-        })
-        .await
-        .map_err(|error| match error {
-            crate::ModelError::Unavailable => AiSessionCommandError::ModelUnavailable,
-            crate::ModelError::InvalidResponse => AiSessionCommandError::InvalidModelResponse,
-        })?;
-    progress
-        .entered(JobKindWire::PrivateQuestion, ProgressStageWire::Recording)
-        .await;
-    let refreshed_workbench = workbench
-        .workbench_snapshot(view.state.topic_id)
-        .await
-        .map_err(map_commit)?
-        .ok_or(AiSessionCommandError::Conflict)?;
-    if super::context_assembler::ContextAssembler::private_context_stream_versions(
-        &refreshed_workbench,
-        owner,
-        &history_materials,
-        objection_id,
-    ) != context_versions
-    {
-        return Err(AiSessionCommandError::Conflict);
-    }
-    let reasoned_follow_up = objection_id.is_some()
-        && answer.follow_up.as_ref().is_some_and(|follow_up| {
-            !follow_up.question.trim().is_empty() && !follow_up.reason.trim().is_empty()
+        },
+    )
+    .await?;
+    let receipt = async {
+        progress
+            .entered(JobKindWire::PrivateQuestion, ProgressStageWire::Recording)
+            .await;
+        let refreshed_workbench = workbench
+            .workbench_snapshot(view.state.topic_id)
+            .await
+            .map_err(map_commit)?
+            .ok_or(AiSessionCommandError::Conflict)?;
+        if super::context_assembler::ContextAssembler::private_context_stream_versions(
+            &refreshed_workbench,
+            owner,
+            &history_materials,
+            objection_id,
+        ) != context_versions
+        {
+            return Err(AiSessionCommandError::Conflict);
+        }
+        let reasoned_follow_up = objection_id.is_some()
+            && answer.follow_up.as_ref().is_some_and(|follow_up| {
+                !follow_up.question.trim().is_empty() && !follow_up.reason.trim().is_empty()
+            });
+        if answer.evidence.is_empty()
+            && answer.hypotheses.is_empty()
+            && answer.unknowns.is_empty()
+            && !reasoned_follow_up
+        {
+            return Err(AiSessionCommandError::InvalidModelResponse);
+        }
+        answer.inaccessible_evidence_count = context.excluded_count;
+        answer.partial_perspective = context.partial_perspective;
+        answer.stale.clear();
+        answer.coverage.clear();
+        answer.key_questions.clear();
+        answer.clarification = None;
+        answer.claim_draft = None;
+        answer.automatic_question = None;
+        let output = serde_json::to_string(&answer)
+            .map_err(|_| AiSessionCommandError::InvalidModelResponse)?;
+        let (fresh_state, fresh_version) = reader
+            .session_facts(session_id)
+            .await
+            .map_err(map_commit)?
+            .ok_or(AiSessionCommandError::NotFound)?;
+        if fresh_version != view.version + 1 + u64::from(admitted.used == view.state.question_limit)
+        {
+            return Err(AiSessionCommandError::Conflict);
+        }
+        let (final_approval, final_position) = reader
+            .current_data_processing()
+            .await
+            .map_err(map_commit)?
+            .ok_or(AiSessionCommandError::Denied)?;
+        if !final_approval.permits("openai", model_id, "demo", view.state.topic_id) {
+            return Err(AiSessionCommandError::Denied);
+        }
+        let result_approval_position = approval_position.max(final_position);
+        let command = AskQuestion {
+            session_id,
+            owner_id: owner,
+            question: question_ref.clone(),
+            answer: answer_ref.clone(),
+            used_content: context.used_content,
+            used_event_ids: context.used_event_ids,
+            model_id: model_id.to_owned(),
+            assembly_version: super::context_assembler::PRIVATE_QUESTION_ASSEMBLY_VERSION
+                .to_owned(),
+            authorization_position: i64::try_from(
+                topic_access.authorization_position.max(approval_position),
+            )
+            .map_err(|_| AiSessionCommandError::Storage)?,
+            excluded_count: context.excluded_count,
+            excluded_reason: context.excluded_reason,
+            facilitation_mode: facilitation_mode.clone(),
+        };
+        let events = ideapot_domain::ai_session::decide_ask(&fresh_state, command, &admitted)
+            .map_err(|_| AiSessionCommandError::Denied)?;
+        let recorded = events
+            .into_iter()
+            .map(|event| {
+                if matches!(&event, AiSessionEvent::QuestionAnswered { .. }) {
+                    record_with_id(
+                        DomainEvent::AiSession(event),
+                        principal,
+                        session_id,
+                        question_event_id,
+                        clock,
+                        key.key,
+                    )
+                } else {
+                    record(
+                        DomainEvent::AiSession(event),
+                        principal,
+                        session_id,
+                        ids,
+                        clock,
+                        key.key,
+                    )
+                }
+            })
+            .collect();
+        let result = AiSessionResult {
+            session_id,
+            topic_id: view.state.topic_id,
+            remaining: fresh_state
+                .question_limit
+                .saturating_sub(fresh_state.questions_used),
+            answer: Some(answer),
+            facilitation_mode,
+            cursor: String::new(),
+        };
+        let result_bytes =
+            serde_json::to_vec(&result).map_err(|_| AiSessionCommandError::Storage)?;
+        let mut expected_versions = stream_pins(&context_versions);
+        expected_versions.push(ExpectedStreamVersion {
+            stream_id: session_id,
+            version: fresh_version,
         });
-    if answer.evidence.is_empty()
-        && answer.hypotheses.is_empty()
-        && answer.unknowns.is_empty()
-        && !reasoned_follow_up
-    {
-        return Err(AiSessionCommandError::InvalidModelResponse);
+        commit
+            .commit(CommitBatch {
+                topic_guard: Some(topic_guard(result_approval_position)),
+                expected_versions,
+                events: recorded,
+                content_writes: vec![
+                    ContentWrite {
+                        reference: question_ref,
+                        body: question,
+                    },
+                    ContentWrite {
+                        reference: answer_ref,
+                        body: output,
+                    },
+                ],
+                attachment_writes: vec![],
+                reservation_judged_at_micros: None,
+                idempotency: IdempotencyRecord {
+                    key,
+                    request_digest: digest,
+                    result_bytes,
+                },
+            })
+            .await
+            .map_err(map_commit)
     }
-    answer.inaccessible_evidence_count = context.excluded_count;
-    answer.partial_perspective = context.partial_perspective;
-    answer.stale.clear();
-    answer.coverage.clear();
-    answer.key_questions.clear();
-    answer.clarification = None;
-    answer.claim_draft = None;
-    let output =
-        serde_json::to_string(&answer).map_err(|_| AiSessionCommandError::InvalidModelResponse)?;
-    let command = AskQuestion {
-        session_id,
-        owner_id: owner,
-        question: question_ref.clone(),
-        answer: answer_ref.clone(),
-        used_content: context.used_content,
-        used_event_ids: context.used_event_ids,
-        model_id: model_id.to_owned(),
-        assembly_version: super::context_assembler::PRIVATE_QUESTION_ASSEMBLY_VERSION.to_owned(),
-        authorization_position: i64::try_from(
-            topic_access.authorization_position.max(approval_position),
-        )
-        .map_err(|_| AiSessionCommandError::Storage)?,
-        excluded_count: context.excluded_count,
-        excluded_reason: context.excluded_reason,
-        facilitation_mode: facilitation_mode.clone(),
-    };
-    let events = ideapot_domain::ai_session::decide_ask(&view.state, command)
-        .map_err(|_| AiSessionCommandError::BudgetExhausted)?;
-    let recorded = events
-        .into_iter()
-        .map(|event| {
-            if matches!(&event, AiSessionEvent::QuestionAnswered { .. }) {
-                record_with_id(
-                    DomainEvent::AiSession(event),
-                    principal,
-                    session_id,
-                    question_event_id,
-                    clock,
-                    key.key,
-                )
-            } else {
-                record(
-                    DomainEvent::AiSession(event),
-                    principal,
-                    session_id,
-                    ids,
-                    clock,
-                    key.key,
-                )
-            }
-        })
-        .collect();
-    let result = AiSessionResult {
-        session_id,
-        topic_id: view.state.topic_id,
-        remaining: view
-            .state
-            .question_limit
-            .saturating_sub(view.state.questions_used + 1),
-        answer: Some(answer),
-        facilitation_mode,
-        cursor: String::new(),
-    };
-    let result_bytes = serde_json::to_vec(&result).map_err(|_| AiSessionCommandError::Storage)?;
-    let mut expected_versions: Vec<_> = context_versions
-        .into_iter()
-        .map(|(stream_id, version)| ExpectedStreamVersion { stream_id, version })
-        .collect();
-    expected_versions.push(ExpectedStreamVersion {
-        stream_id: session_id,
-        version: view.version,
-    });
-    let receipt = commit
-        .commit(CommitBatch {
-            topic_guard: objection_id.map(|id| {
-                crate::TopicSnapshotGuard::material_grants(
-                    view.state.topic_id,
-                    workbench_snapshot.access.authorization_position,
-                    owner,
-                    super::context_assembler::ContextAssembler::objection_grant_materials(
-                        &workbench_snapshot,
-                        id,
-                    ),
-                )
-            }),
-            expected_versions,
-            events: recorded,
-            content_writes: vec![
-                ContentWrite {
-                    reference: question_ref,
-                    body: question,
-                },
-                ContentWrite {
-                    reference: answer_ref,
-                    body: output,
-                },
-            ],
-            attachment_writes: vec![],
-            reservation_judged_at_micros: None,
-            idempotency: IdempotencyRecord {
-                key,
-                request_digest: digest,
-                result_bytes,
-            },
-        })
-        .await
-        .map_err(map_commit)?;
+    .await
+    .map_err(charged)?;
     let result = decode_result(
         receipt.result_bytes,
         receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
-    )?;
-    present_result(reader, workbench, owner, command_id, result).await
+    )
+    .map_err(committed)?;
+    present_result(reader, workbench, owner, command_id, result)
+        .await
+        .map_err(committed)
 }
 
 pub async fn record_insight(
@@ -962,9 +1015,9 @@ pub async fn compose_summary_with_progress(
         reader,
         workbench,
         content,
-        model,
         ids,
         clock,
+        ..
     } = *ports;
     let ComposeSummaryRequest {
         session_id,
@@ -1028,6 +1081,8 @@ pub async fn compose_summary_with_progress(
     if !access.allowed {
         return Err(AiSessionCommandError::NotFound);
     }
+    let admission_key = admission_key(&key);
+    ensure_not_admitted(commit, &admission_key, digest).await?;
     let view = reader
         .session_content(session_id)
         .await
@@ -1212,145 +1267,194 @@ pub async fn compose_summary_with_progress(
         return Err(AiSessionCommandError::Denied);
     }
     let approval_position = approval_position.max(refreshed_approval_position);
-    let mut answer = model
-        .answer(ModelRequest {
+    let (admitted, mut answer) = call_model(
+        ports,
+        principal,
+        ModelCallSlot {
+            key: &admission_key,
+            request_digest: digest,
+            state: &view.state,
+            session_version: view.version,
+            kind: ModelCallKind::ShareSummary,
+            run_id: None,
+            guard: crate::TopicSnapshotGuard::approval_only(state.topic_id, approval_position),
+            expected_versions: stream_pins(&context_versions),
+            before_admission: Vec::new(),
+        },
+        ModelRequest {
             model_id: model_id.to_owned(),
             prompt: context.prompt,
             purpose: "share-summary".into(),
             topic_id: state.topic_id,
-        })
-        .await
-        .map_err(|error| match error {
-            crate::ModelError::Unavailable => AiSessionCommandError::ModelUnavailable,
-            crate::ModelError::InvalidResponse => AiSessionCommandError::InvalidModelResponse,
-        })?;
-    progress
-        .entered(JobKindWire::ShareSummary, ProgressStageWire::Recording)
-        .await;
-    let refreshed = workbench
-        .workbench_snapshot(state.topic_id)
-        .await
-        .map_err(map_commit)?
-        .ok_or(AiSessionCommandError::Conflict)?;
-    if super::context_assembler::ContextAssembler::context_stream_versions(
-        &refreshed,
-        owner,
-        &guard_materials,
-    ) != context_versions
-        || !super::access::AccessService::<dyn AccessReadPort>::session_decision(
-            owner,
-            &refreshed.access,
-            state.owner_id,
-        )
-        .allowed
-        || materials.iter().any(|material| {
-            !super::access::AccessService::<dyn AccessReadPort>::material_visible(
-                owner,
-                &refreshed,
-                &material.registration,
-            )
-        })
-    {
-        return Err(AiSessionCommandError::Conflict);
-    }
-    if answer.evidence.is_empty() && answer.hypotheses.is_empty() && answer.unknowns.is_empty() {
-        return Err(AiSessionCommandError::InvalidModelResponse);
-    }
-    answer.partial_perspective = context.partial_perspective;
-    answer.inaccessible_evidence_count = context.excluded_count;
-    answer.stale.clear();
-    answer.coverage.clear();
-    answer.key_questions.clear();
-    answer.clarification = None;
-    answer.claim_draft = None;
-    let output = crate::ContentRef {
-        content_id: ids.next_uuid(),
-        version: 1,
-    };
-    let events = ideapot_domain::ai_session::decide_compose_summary(
-        &view.state,
-        ideapot_domain::ai_session::ComposeSummary {
-            session_id,
-            owner_id: owner,
-            summary_id: output.content_id,
-            turns,
-            materials: citations,
-            generation: AskQuestion {
-                session_id,
-                owner_id: owner,
-                question: output.clone(),
-                answer: output.clone(),
-                used_content: context.used_content,
-                used_event_ids: context.used_event_ids,
-                model_id: model_id.into(),
-                assembly_version: super::context_assembler::SHARE_SUMMARY_ASSEMBLY_VERSION.into(),
-                authorization_position: i64::try_from(
-                    access.authorization_position.max(approval_position),
-                )
-                .map_err(|_| AiSessionCommandError::Storage)?,
-                excluded_count: context.excluded_count,
-                excluded_reason: context.excluded_reason,
-                facilitation_mode: None,
-            },
         },
     )
-    .map_err(|_| AiSessionCommandError::BudgetExhausted)?;
-    let mut expected_versions: Vec<_> = context_versions
-        .into_iter()
-        .map(|(stream_id, version)| ExpectedStreamVersion { stream_id, version })
-        .collect();
-    expected_versions.push(ExpectedStreamVersion {
-        stream_id: session_id,
-        version: view.version,
-    });
-    let result = AiSessionResult {
-        session_id,
-        topic_id: state.topic_id,
-        remaining: view
-            .state
-            .question_limit
-            .saturating_sub(view.state.questions_used + 1),
-        answer: Some(answer.clone()),
-        facilitation_mode: None,
-        cursor: String::new(),
-    };
-    let receipt = commit
-        .commit(CommitBatch {
-            topic_guard: None,
-            expected_versions,
-            events: events
-                .into_iter()
-                .map(|event| {
-                    record(
-                        DomainEvent::AiSession(event),
-                        principal,
-                        session_id,
-                        ids,
-                        clock,
-                        key.key,
+    .await?;
+    let receipt = async {
+        progress
+            .entered(JobKindWire::ShareSummary, ProgressStageWire::Recording)
+            .await;
+        let refreshed = workbench
+            .workbench_snapshot(state.topic_id)
+            .await
+            .map_err(map_commit)?
+            .ok_or(AiSessionCommandError::Conflict)?;
+        if super::context_assembler::ContextAssembler::context_stream_versions(
+            &refreshed,
+            owner,
+            &guard_materials,
+        ) != context_versions
+            || !super::access::AccessService::<dyn AccessReadPort>::session_decision(
+                owner,
+                &refreshed.access,
+                state.owner_id,
+            )
+            .allowed
+            || materials.iter().any(|material| {
+                !super::access::AccessService::<dyn AccessReadPort>::material_visible(
+                    owner,
+                    &refreshed,
+                    &material.registration,
+                )
+            })
+        {
+            return Err(AiSessionCommandError::Conflict);
+        }
+        if answer.evidence.is_empty() && answer.hypotheses.is_empty() && answer.unknowns.is_empty()
+        {
+            return Err(AiSessionCommandError::InvalidModelResponse);
+        }
+        answer.partial_perspective = context.partial_perspective;
+        answer.inaccessible_evidence_count = context.excluded_count;
+        answer.stale.clear();
+        answer.coverage.clear();
+        answer.key_questions.clear();
+        answer.clarification = None;
+        answer.claim_draft = None;
+        answer.automatic_question = None;
+        let (fresh_state, fresh_version) = reader
+            .session_facts(session_id)
+            .await
+            .map_err(map_commit)?
+            .ok_or(AiSessionCommandError::NotFound)?;
+        if fresh_version != view.version + 1 + u64::from(admitted.used == view.state.question_limit)
+        {
+            return Err(AiSessionCommandError::Conflict);
+        }
+        let (final_approval, final_position) = reader
+            .current_data_processing()
+            .await
+            .map_err(map_commit)?
+            .ok_or(AiSessionCommandError::Denied)?;
+        if !final_approval.permits("openai", model_id, "demo", state.topic_id) {
+            return Err(AiSessionCommandError::Denied);
+        }
+        let result_approval_position = approval_position.max(final_position);
+        let output = crate::ContentRef {
+            content_id: ids.next_uuid(),
+            version: 1,
+        };
+        let events = ideapot_domain::ai_session::decide_compose_summary(
+            &fresh_state,
+            ideapot_domain::ai_session::ComposeSummary {
+                session_id,
+                owner_id: owner,
+                summary_id: output.content_id,
+                turns,
+                materials: citations,
+                generation: AskQuestion {
+                    session_id,
+                    owner_id: owner,
+                    question: output.clone(),
+                    answer: output.clone(),
+                    used_content: context.used_content,
+                    used_event_ids: context.used_event_ids,
+                    model_id: model_id.into(),
+                    assembly_version: super::context_assembler::SHARE_SUMMARY_ASSEMBLY_VERSION
+                        .into(),
+                    authorization_position: i64::try_from(
+                        access.authorization_position.max(approval_position),
                     )
-                })
-                .collect(),
-            content_writes: vec![ContentWrite {
-                reference: output,
-                body: serde_json::to_string(&answer).map_err(|_| AiSessionCommandError::Storage)?,
-            }],
-            attachment_writes: vec![],
-            reservation_judged_at_micros: None,
-            idempotency: IdempotencyRecord {
-                key,
-                request_digest: digest,
-                result_bytes: serde_json::to_vec(&result)
                     .map_err(|_| AiSessionCommandError::Storage)?,
+                    excluded_count: context.excluded_count,
+                    excluded_reason: context.excluded_reason,
+                    facilitation_mode: None,
+                },
             },
-        })
-        .await
-        .map_err(map_commit)?;
+            &admitted,
+        )
+        .map_err(|_| AiSessionCommandError::Denied)?;
+        let mut expected_versions = stream_pins(&context_versions);
+        expected_versions.push(ExpectedStreamVersion {
+            stream_id: session_id,
+            version: fresh_version,
+        });
+        let result = AiSessionResult {
+            session_id,
+            topic_id: state.topic_id,
+            remaining: fresh_state
+                .question_limit
+                .saturating_sub(fresh_state.questions_used),
+            answer: Some(answer.clone()),
+            facilitation_mode: None,
+            cursor: String::new(),
+        };
+        commit
+            .commit(CommitBatch {
+                topic_guard: Some(crate::TopicSnapshotGuard::approval_only(
+                    state.topic_id,
+                    result_approval_position,
+                )),
+                expected_versions,
+                events: events
+                    .into_iter()
+                    .map(|event| {
+                        record(
+                            DomainEvent::AiSession(event),
+                            principal,
+                            session_id,
+                            ids,
+                            clock,
+                            key.key,
+                        )
+                    })
+                    .collect(),
+                content_writes: vec![ContentWrite {
+                    reference: output,
+                    body: serde_json::to_string(&answer)
+                        .map_err(|_| AiSessionCommandError::Storage)?,
+                }],
+                attachment_writes: vec![],
+                reservation_judged_at_micros: None,
+                idempotency: IdempotencyRecord {
+                    key,
+                    request_digest: digest,
+                    result_bytes: serde_json::to_vec(&result)
+                        .map_err(|_| AiSessionCommandError::Storage)?,
+                },
+            })
+            .await
+            .map_err(map_commit)
+    }
+    .await
+    .map_err(charged)?;
     let result = decode_result(
         receipt.result_bytes,
         receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
-    )?;
-    present_result(reader, workbench, owner, command_id, result).await
+    )
+    .map_err(committed)?;
+    present_result(reader, workbench, owner, command_id, result)
+        .await
+        .map_err(committed)
+}
+
+/// The result of a command whose commit succeeded: a failed read-back cannot
+/// undo it, so a transient storage failure is an interrupted call. A closed
+/// access decision (`NotFound`) and every policy refusal stay as they are.
+fn committed(error: AiSessionCommandError) -> AiSessionCommandError {
+    match error {
+        AiSessionCommandError::Storage => AiSessionCommandError::CallInterrupted,
+        other => other,
+    }
 }
 
 pub async fn raise_question_limit(
@@ -1569,6 +1673,23 @@ pub(super) fn principal_id(principal: &Principal) -> Result<Uuid, AiSessionComma
 }
 pub(super) fn hash(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
+}
+/// The admission key of a root command: same principal, scope and client id
+/// under a distinct command type, so root replay and admission never collide.
+fn admission_key(key: &IdempotencyKey) -> IdempotencyKey {
+    IdempotencyKey {
+        command_type: format!("{}ModelCall", key.command_type),
+        ..key.clone()
+    }
+}
+fn stream_pins(versions: &std::collections::BTreeMap<Uuid, u64>) -> Vec<ExpectedStreamVersion> {
+    versions
+        .iter()
+        .map(|(stream_id, version)| ExpectedStreamVersion {
+            stream_id: *stream_id,
+            version: *version,
+        })
+        .collect()
 }
 pub(super) fn map_commit(error: PortError) -> AiSessionCommandError {
     match error {

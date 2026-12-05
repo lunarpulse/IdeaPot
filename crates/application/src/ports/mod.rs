@@ -6,6 +6,7 @@ pub mod acquisition;
 pub mod ai_session;
 pub mod anchoring;
 pub mod authorization_filter;
+pub mod automatic_questions;
 pub mod blob_store;
 pub mod change_feed;
 pub mod connector;
@@ -34,9 +35,10 @@ pub use access::{
 };
 pub use acquisition::{AcquiredContent, AcquisitionError, AcquisitionPort, AcquisitionRequest};
 pub use ai_session::{
-    AiSessionReadPort, AiSessionView, ExpertExchangeEntry, ExpertExchangeRecord, FollowUpQuestion,
-    MissingPerspective, ModelAnswer, ModelError, ModelPort, ModelRequest, PartialPerspective,
-    ParticipantExpertExchanges, PerspectiveKind, PerspectiveTarget, SessionTurn, TopicAiContext,
+    AiSessionReadPort, AiSessionView, AutomaticModelQuestion, ExpertExchangeEntry,
+    ExpertExchangeRecord, FollowUpQuestion, MissingPerspective, ModelAnswer, ModelError, ModelPort,
+    ModelRequest, PartialPerspective, ParticipantExpertExchanges, PerspectiveKind,
+    PerspectiveTarget, SessionTurn, TopicAiContext, AUTOMATIC_QUESTION_TOPIC_PREFIX,
 };
 pub use anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort};
 pub use authorization_filter::{AuthorizationFilterError, AuthorizationFilterPort};

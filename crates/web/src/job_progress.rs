@@ -51,6 +51,10 @@ pub(crate) fn refusal_error(code: JobFailureWire) -> ServerFnError {
         JobFailureWire::EvidenceChanged => crate::machine_text::EVIDENCE_CHANGED,
         JobFailureWire::NotRelated => crate::machine_text::NOT_RELATED,
         JobFailureWire::NoWording => crate::machine_text::NO_WORDING,
+        JobFailureWire::CallInterrupted => crate::machine_text::MODEL_CALL_INTERRUPTED,
+        JobFailureWire::CallConflict => crate::machine_text::MODEL_CALL_CONFLICT,
+        JobFailureWire::CallDenied => crate::machine_text::MODEL_CALL_DENIED,
+        JobFailureWire::CallUnavailable => crate::machine_text::MODEL_CALL_UNAVAILABLE,
         JobFailureWire::Unavailable | JobFailureWire::Unknown => {
             crate::machine_text::SESSION_UNAVAILABLE
         }
@@ -106,6 +110,9 @@ pub(crate) fn stage_text(job: JobKindWire, stage: ProgressStageWire) -> Msg {
         (JobKindWire::BreadthDepthCheck, ProgressStageWire::Recording) => Msg::ProgressCheckSaving,
         (JobKindWire::WordingClarification, ProgressStageWire::Recording) => {
             Msg::ProgressWordingSaving
+        }
+        (JobKindWire::AutomaticQuestions, ProgressStageWire::Recording) => {
+            Msg::ProgressAutomaticQuestionRecording
         }
         (_, ProgressStageWire::Unknown) => Msg::AskWorking,
     }
@@ -270,6 +277,10 @@ mod server {
     use futures_channel::mpsc::{unbounded, UnboundedSender};
     use ideapot_application::ports::identity::with_request_principal;
     use ideapot_application::ports::ClockPort;
+    use ideapot_application::services::automatic_questions::{
+        answer_automatic_question_with_progress, start_automatic_questions_with_progress,
+        AnswerAutomaticQuestionRequest, AutomaticQuestionPorts, StartAutomaticQuestionsRequest,
+    };
     use ideapot_application::{
         ask_question_with_progress, check_breadth_depth_with_progress,
         compose_summary_with_progress, suggest_claim_draft_with_progress,
@@ -308,6 +319,10 @@ mod server {
             crate::machine_text::EVIDENCE_CHANGED => JobFailureWire::EvidenceChanged,
             crate::machine_text::NOT_RELATED => JobFailureWire::NotRelated,
             crate::machine_text::NO_WORDING => JobFailureWire::NoWording,
+            crate::machine_text::MODEL_CALL_INTERRUPTED => JobFailureWire::CallInterrupted,
+            crate::machine_text::MODEL_CALL_CONFLICT => JobFailureWire::CallConflict,
+            crate::machine_text::MODEL_CALL_DENIED => JobFailureWire::CallDenied,
+            crate::machine_text::MODEL_CALL_UNAVAILABLE => JobFailureWire::CallUnavailable,
             crate::machine_text::SERVICE_UNAVAILABLE
             | crate::machine_text::TOPIC_WORKBENCH_UNAVAILABLE => return None,
             _ => JobFailureWire::Unavailable,
@@ -330,6 +345,10 @@ mod server {
             E::Conflict => JobFailureWire::Conflict,
             E::Storage => JobFailureWire::Unavailable,
             E::ModelUnavailable | E::InvalidModelResponse => JobFailureWire::AiUnavailable,
+            E::CallInterrupted => JobFailureWire::CallInterrupted,
+            E::CallConflict => JobFailureWire::CallConflict,
+            E::CallDenied => JobFailureWire::CallDenied,
+            E::CallUnavailable => JobFailureWire::CallUnavailable,
             E::Invalid(reason) => match reason.as_str() {
                 crate::machine_text::EVIDENCE_CHANGED => JobFailureWire::EvidenceChanged,
                 crate::machine_text::NOT_RELATED => JobFailureWire::NotRelated,
@@ -348,7 +367,8 @@ mod server {
             JobKindWire::PrivateQuestion
             | JobKindWire::BreadthDepthCheck
             | JobKindWire::WordingClarification
-            | JobKindWire::ClaimDraftProposal => crate::machine_text::SESSION_UNAVAILABLE,
+            | JobKindWire::ClaimDraftProposal
+            | JobKindWire::AutomaticQuestions => crate::machine_text::SESSION_UNAVAILABLE,
         };
         served_failure(&ServerFnError::new(sentence))
     }
@@ -420,16 +440,25 @@ mod server {
         ClaimDraft {
             materials: Vec<MaterialCitationWire>,
         },
+        AutomaticStart,
+        AutomaticAnswer {
+            run_id: Uuid,
+            question_id: Uuid,
+            answer: String,
+        },
     }
 
     impl JobWork {
-        fn kind(&self) -> JobKindWire {
+        pub(super) fn kind(&self) -> JobKindWire {
             match self {
                 Self::Question { .. } => JobKindWire::PrivateQuestion,
                 Self::Summary { .. } => JobKindWire::ShareSummary,
                 Self::Check { .. } => JobKindWire::BreadthDepthCheck,
                 Self::Wording { .. } => JobKindWire::WordingClarification,
                 Self::ClaimDraft { .. } => JobKindWire::ClaimDraftProposal,
+                Self::AutomaticStart | Self::AutomaticAnswer { .. } => {
+                    JobKindWire::AutomaticQuestions
+                }
             }
         }
     }
@@ -636,6 +665,47 @@ mod server {
                 )
                 .await
             }
+            JobWork::AutomaticStart => {
+                start_automatic_questions_with_progress(
+                    &AutomaticQuestionPorts {
+                        model: ports,
+                        ledger: state.ledger_reader.as_ref(),
+                    },
+                    principal,
+                    StartAutomaticQuestionsRequest {
+                        session_id,
+                        command_id,
+                        model_id,
+                        input_budget,
+                    },
+                    sink,
+                )
+                .await
+            }
+            JobWork::AutomaticAnswer {
+                run_id,
+                question_id,
+                answer,
+            } => {
+                answer_automatic_question_with_progress(
+                    &AutomaticQuestionPorts {
+                        model: ports,
+                        ledger: state.ledger_reader.as_ref(),
+                    },
+                    principal,
+                    AnswerAutomaticQuestionRequest {
+                        session_id,
+                        run_id,
+                        question_id,
+                        command_id,
+                        answer,
+                        model_id,
+                        input_budget,
+                    },
+                    sink,
+                )
+                .await
+            }
         };
         if let Err(error) = result {
             return Some(JobOutcomeWire::Refused(failure_code(error)));
@@ -803,15 +873,16 @@ mod tests {
     use ideapot_application::AiSessionCommandError;
     use ideapot_wire::{encode_frame, PROGRESS_MAGIC};
 
-    const JOBS: [JobKindWire; 5] = [
+    const JOBS: [JobKindWire; 6] = [
         JobKindWire::PrivateQuestion,
         JobKindWire::ShareSummary,
         JobKindWire::BreadthDepthCheck,
         JobKindWire::WordingClarification,
         JobKindWire::ClaimDraftProposal,
+        JobKindWire::AutomaticQuestions,
     ];
 
-    const CODES: [JobFailureWire; 12] = [
+    const CODES: [JobFailureWire; 16] = [
         JobFailureWire::NotFound,
         JobFailureWire::Unauthenticated,
         JobFailureWire::Denied,
@@ -823,6 +894,10 @@ mod tests {
         JobFailureWire::EvidenceChanged,
         JobFailureWire::NotRelated,
         JobFailureWire::NoWording,
+        JobFailureWire::CallInterrupted,
+        JobFailureWire::CallConflict,
+        JobFailureWire::CallDenied,
+        JobFailureWire::CallUnavailable,
         JobFailureWire::Unknown,
     ];
 
@@ -856,6 +931,7 @@ mod tests {
             JobKindWire::ClaimDraftProposal => {
                 format!("{:?}", crate::claim_drafts::draft_failure(error))
             }
+            JobKindWire::AutomaticQuestions => format!("{:?}", said(error)),
         }
     }
 
@@ -872,6 +948,10 @@ mod tests {
             E::Storage,
             E::ModelUnavailable,
             E::InvalidModelResponse,
+            E::CallInterrupted,
+            E::CallConflict,
+            E::CallDenied,
+            E::CallUnavailable,
         ];
         let invalid: &[&str] = match job {
             JobKindWire::PrivateQuestion => &["unknown facilitation mode"],
@@ -891,6 +971,7 @@ mod tests {
             JobKindWire::ClaimDraftProposal => {
                 &["Select at least one material for the claim draft."]
             }
+            JobKindWire::AutomaticQuestions => &[],
         };
         errors.extend(invalid.iter().map(|reason| E::Invalid((*reason).into())));
         errors
@@ -940,6 +1021,12 @@ mod tests {
     #[test]
     fn every_refusal_code_says_what_its_sentence_said() {
         for code in CODES {
+            // A charged call keeps its own sentence, never a pre-charge one.
+            if let ServerFnError::ServerError { message, .. } = refusal_error(code) {
+                if crate::machine_text::model_call_failure(&message).is_some() {
+                    continue;
+                }
+            }
             let expected = match code {
                 JobFailureWire::Denied => Msg::AskFailDenied,
                 JobFailureWire::BudgetExhausted => Msg::BudgetExhausted,
@@ -952,6 +1039,10 @@ mod tests {
                 | JobFailureWire::EvidenceChanged
                 | JobFailureWire::NotRelated
                 | JobFailureWire::NoWording
+                | JobFailureWire::CallInterrupted
+                | JobFailureWire::CallConflict
+                | JobFailureWire::CallDenied
+                | JobFailureWire::CallUnavailable
                 | JobFailureWire::Unknown => Msg::AskNotAnswered,
             };
             assert_eq!(said(&refusal_error(code)), Ok(expected), "{code:?}");
@@ -1229,6 +1320,7 @@ mod tests {
             JobKindWire::BreadthDepthCheck => "breadth-depth",
             JobKindWire::WordingClarification => "wording-clarification",
             JobKindWire::ClaimDraftProposal => "claim-draft",
+            JobKindWire::AutomaticQuestions => "automatic-questions",
         }
     }
 
@@ -1356,6 +1448,11 @@ mod tests {
                 "Checking citations and saving the private draft",
                 "인용을 확인하고 비공개 초안을 저장하는 중",
             ),
+            JobKindWire::AutomaticQuestions => (
+                Msg::ProgressAutomaticQuestionRecording,
+                "Checking and saving the automatic question",
+                "자동 질문을 확인하고 저장하는 중",
+            ),
         };
         for job in JOBS {
             let (recording, english, korean) = saving(job);
@@ -1419,6 +1516,62 @@ mod tests {
                     assert!(!html.contains(done), "{job:?} {stage:?}: {html}");
                 }
             }
+        }
+    }
+
+    /// The job registry: every job words every stage it reports, each work of
+    /// the automatic questions is that one job, and the four charged-call
+    /// codes are distinct from each other and from every pre-charge refusal,
+    /// in both directions (application error, code, sentence), so a charged
+    /// call is never told as a free retry.
+    #[test]
+    fn the_job_registry_covers_every_stage_work_and_charged_code() {
+        use AiSessionCommandError as E;
+        for job in JOBS {
+            for stage in ideapot_wire::stages_of(job) {
+                assert_ne!(
+                    stage_text(job, *stage),
+                    Msg::AskWorking,
+                    "{job:?} {stage:?}"
+                );
+            }
+        }
+        for work in [
+            server::JobWork::AutomaticStart,
+            server::JobWork::AutomaticAnswer {
+                run_id: ideapot_kernel::Uuid::nil(),
+                question_id: ideapot_kernel::Uuid::nil(),
+                answer: String::new(),
+            },
+        ] {
+            assert_eq!(work.kind(), JobKindWire::AutomaticQuestions);
+        }
+        let sentence = |error: ServerFnError| match error {
+            ServerFnError::ServerError { message, .. } => message,
+            other => panic!("{other:?}"),
+        };
+        let mut charged = Vec::new();
+        for (code, error) in [
+            (JobFailureWire::CallInterrupted, E::CallInterrupted),
+            (JobFailureWire::CallConflict, E::CallConflict),
+            (JobFailureWire::CallDenied, E::CallDenied),
+            (JobFailureWire::CallUnavailable, E::CallUnavailable),
+        ] {
+            let said = sentence(refusal_error(code));
+            assert_eq!(server::failure_code(error.clone()), code);
+            assert_eq!(
+                server::served_failure(&ServerFnError::new(&said)),
+                Some(code)
+            );
+            assert_eq!(sentence(crate::routes::ai_session_failure(error)), said);
+            assert!(crate::machine_text::model_call_failure(&said).is_some());
+            assert!(!charged.contains(&said), "{said}");
+            charged.push(said);
+        }
+        for code in CODES {
+            let said = sentence(refusal_error(code));
+            let is_charged = crate::machine_text::model_call_failure(&said).is_some();
+            assert_eq!(is_charged, charged.contains(&said), "{code:?}");
         }
     }
 

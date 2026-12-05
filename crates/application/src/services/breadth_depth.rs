@@ -9,17 +9,18 @@ use super::ai_session::{
     decode_result, map_commit, principal_id, record, record_with_id, AiSessionCommandError,
     AiSessionModelPorts, AiSessionResult,
 };
+use super::model_admission::{call_model, charged, ModelCallSlot};
 use super::LineProblem;
 use crate::{
     ports::{
         AccessReadPort, CommitBatch, ContentWrite, ExpectedStreamVersion, IdempotencyKey,
-        IdempotencyRecord, JobProgress, ModelRequest, NoProgress,
+        IdempotencyRecord, JobProgress, ModelRequest, NoProgress, TopicSnapshotGuard,
     },
     AiSessionView, AreaImportance, AskQuestion, BreadthDepthCheckOutput, BreadthDepthCheckRequest,
     CheckArea, CoverageLevel, DataProcessingApproved, DomainEvent, EventId, EvidenceCandidate,
     ModelAnswer, Principal, RecordsUsed, Uuid, WorkbenchSnapshot, BREADTH_DEPTH_CHECK_PURPOSE,
 };
-use ideapot_domain::ai_session::expert_recipient_eligible;
+use ideapot_domain::ai_session::{expert_recipient_eligible, ModelCallKind};
 use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_wire::{JobKindWire, ProgressStageWire};
 
@@ -164,13 +165,6 @@ fn normalize_proposals(answer: &mut ModelAnswer) -> bool {
     true
 }
 
-pub(super) fn model_error(error: crate::ModelError) -> AiSessionCommandError {
-    match error {
-        crate::ModelError::Unavailable => AiSessionCommandError::ModelUnavailable,
-        crate::ModelError::InvalidResponse => AiSessionCommandError::InvalidModelResponse,
-    }
-}
-
 /// One breadth and depth check: the session, the command id, the requested
 /// areas and the model settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,7 +203,7 @@ pub async fn check_breadth_depth_with_progress(
         reader,
         workbench,
         content,
-        model,
+        model: _,
         ids,
         clock,
     } = *ports;
@@ -229,6 +223,10 @@ pub async fn check_breadth_depth_with_progress(
         key: command_id,
     };
     let digest = request_digest(session_id, &areas);
+    let admission_key = IdempotencyKey {
+        command_type: "BreadthDepthCheckModelCall".into(),
+        ..key.clone()
+    };
     // Held across lookup, provider I/O and the atomic commit so only one
     // concurrent request can invoke the model.
     let _command_guard = commit
@@ -286,6 +284,7 @@ pub async fn check_breadth_depth_with_progress(
     if !topic_access.allowed {
         return Err(AiSessionCommandError::NotFound);
     }
+    super::model_admission::ensure_not_admitted(commit, &admission_key, digest).await?;
     let view: AiSessionView = reader
         .session_content(session_id)
         .await
@@ -580,151 +579,201 @@ pub async fn check_breadth_depth_with_progress(
         return Err(AiSessionCommandError::Denied);
     }
     let approval_position = approval_position.max(refreshed_approval_position);
-    let mut answer = model
-        .answer(ModelRequest {
+    let admission_versions: Vec<ExpectedStreamVersion> = context_versions
+        .iter()
+        .map(|(stream_id, version)| ExpectedStreamVersion {
+            stream_id: *stream_id,
+            version: *version,
+        })
+        .collect();
+    // From here on the call is admitted and charged once: every failure
+    // below keeps the debit and is reported as a charged failure.
+    let (admission, mut answer) = call_model(
+        ports,
+        principal,
+        ModelCallSlot {
+            key: &admission_key,
+            request_digest: digest,
+            state: &view.state,
+            session_version: view.version,
+            kind: ModelCallKind::BreadthDepthCheck,
+            run_id: None,
+            guard: TopicSnapshotGuard::approval_only(view.state.topic_id, approval_position),
+            expected_versions: admission_versions,
+            before_admission: Vec::new(),
+        },
+        ModelRequest {
             model_id: model_id.to_owned(),
             prompt: context.prompt,
             purpose: BREADTH_DEPTH_CHECK_PURPOSE.to_owned(),
             topic_id: view.state.topic_id,
-        })
-        .await
-        .map_err(model_error)?;
-    progress
-        .entered(JobKindWire::BreadthDepthCheck, ProgressStageWire::Recording)
-        .await;
-
-    // The member result stored is the one both snapshots agree on.
-    let s2 = workbench
-        .workbench_snapshot(view.state.topic_id)
-        .await
-        .map_err(map_commit)?
-        .ok_or(AiSessionCommandError::Conflict)?;
-    if super::context_assembler::ContextAssembler::context_stream_versions(
-        &s2,
-        owner,
-        &material_ids,
-    ) != context_versions
-        || members_of(owner, &s2) != (considered.clone(), unrepresented.clone())
-    {
-        return Err(AiSessionCommandError::Conflict);
-    }
-    if !coverage_valid(&answer, areas.len()) {
-        return Err(AiSessionCommandError::InvalidModelResponse);
-    }
-    if !normalize_proposals(&mut answer) {
-        return Err(AiSessionCommandError::InvalidModelResponse);
-    }
-    answer.inaccessible_evidence_count = context.excluded_count;
-    answer.partial_perspective = context.partial_perspective;
-    answer.stale.clear();
-    answer.clarification = None;
-    answer.claim_draft = None;
-    let to_u32 = |count: usize| u32::try_from(count).map_err(|_| AiSessionCommandError::Storage);
-    let output = serde_json::to_string(&BreadthDepthCheckOutput {
-        answer,
-        considered_members: considered.clone(),
-        unrepresented_members: unrepresented,
-        records_used: RecordsUsed {
-            perspective_records: to_u32(perspective_records_used)?,
-            materials: to_u32(materials.len())?,
-            related_reasons: to_u32(members.len())?,
         },
-    })
-    .map_err(|_| AiSessionCommandError::InvalidModelResponse)?;
-    let request_body = serde_json::to_string(&BreadthDepthCheckRequest { areas })
-        .map_err(|_| AiSessionCommandError::Storage)?;
-    let command = AskQuestion {
-        session_id,
-        owner_id: owner,
-        question: request_ref.clone(),
-        answer: answer_ref.clone(),
-        used_content: context.used_content,
-        used_event_ids: context.used_event_ids,
-        model_id: model_id.to_owned(),
-        assembly_version: super::context_assembler::BREADTH_DEPTH_ASSEMBLY_VERSION.to_owned(),
-        authorization_position: i64::try_from(
-            topic_access.authorization_position.max(approval_position),
-        )
-        .map_err(|_| AiSessionCommandError::Storage)?,
-        excluded_count: context.excluded_count,
-        excluded_reason: context.excluded_reason,
-        facilitation_mode: None,
-    };
-    let events = ideapot_domain::ai_session::decide_breadth_depth_check(&view.state, command)
-        .map_err(|_| AiSessionCommandError::BudgetExhausted)?;
-    let recorded = events
-        .into_iter()
-        .map(|event| {
-            if matches!(&event, crate::AiSessionEvent::QuestionAnswered { .. }) {
-                record_with_id(
-                    DomainEvent::AiSession(event),
-                    principal,
-                    session_id,
-                    question_event_id,
-                    clock,
-                    key.key,
-                )
-            } else {
-                record(
-                    DomainEvent::AiSession(event),
-                    principal,
-                    session_id,
-                    ids,
-                    clock,
-                    key.key,
-                )
-            }
-        })
-        .collect();
-    let result = AiSessionResult {
-        session_id,
-        topic_id: view.state.topic_id,
-        remaining: view
-            .state
-            .question_limit
-            .saturating_sub(view.state.questions_used + 1),
-        answer: None,
-        facilitation_mode: None,
-        cursor: String::new(),
-    };
-    let result_bytes = serde_json::to_vec(&result).map_err(|_| AiSessionCommandError::Storage)?;
-    let mut expected_versions: Vec<_> = context_versions
-        .into_iter()
-        .map(|(stream_id, version)| ExpectedStreamVersion { stream_id, version })
-        .collect();
-    expected_versions.push(ExpectedStreamVersion {
-        stream_id: session_id,
-        version: view.version,
-    });
-    let receipt = commit
-        .commit(CommitBatch {
-            topic_guard: None,
-            expected_versions,
-            events: recorded,
-            content_writes: vec![
-                ContentWrite {
-                    reference: request_ref,
-                    body: request_body,
-                },
-                ContentWrite {
-                    reference: answer_ref,
-                    body: output,
-                },
-            ],
-            attachment_writes: vec![],
-            reservation_judged_at_micros: None,
-            idempotency: IdempotencyRecord {
-                key,
-                request_digest: digest,
-                result_bytes,
+    )
+    .await?;
+    let recording = async {
+        progress
+            .entered(JobKindWire::BreadthDepthCheck, ProgressStageWire::Recording)
+            .await;
+
+        // The member result stored is the one both snapshots agree on.
+        let s2 = workbench
+            .workbench_snapshot(view.state.topic_id)
+            .await
+            .map_err(map_commit)?
+            .ok_or(AiSessionCommandError::Conflict)?;
+        if super::context_assembler::ContextAssembler::context_stream_versions(
+            &s2,
+            owner,
+            &material_ids,
+        ) != context_versions
+            || members_of(owner, &s2) != (considered.clone(), unrepresented.clone())
+        {
+            return Err(AiSessionCommandError::Conflict);
+        }
+        if !coverage_valid(&answer, areas.len()) {
+            return Err(AiSessionCommandError::InvalidModelResponse);
+        }
+        if !normalize_proposals(&mut answer) {
+            return Err(AiSessionCommandError::InvalidModelResponse);
+        }
+        answer.inaccessible_evidence_count = context.excluded_count;
+        answer.partial_perspective = context.partial_perspective;
+        answer.stale.clear();
+        answer.clarification = None;
+        answer.claim_draft = None;
+        answer.automatic_question = None;
+        let to_u32 =
+            |count: usize| u32::try_from(count).map_err(|_| AiSessionCommandError::Storage);
+        let output = serde_json::to_string(&BreadthDepthCheckOutput {
+            answer,
+            considered_members: considered.clone(),
+            unrepresented_members: unrepresented,
+            records_used: RecordsUsed {
+                perspective_records: to_u32(perspective_records_used)?,
+                materials: to_u32(materials.len())?,
+                related_reasons: to_u32(members.len())?,
             },
         })
-        .await
-        .map_err(map_commit)?;
-    decode_result(
-        receipt.result_bytes,
-        receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
-    )
+        .map_err(|_| AiSessionCommandError::InvalidModelResponse)?;
+        let request_body = serde_json::to_string(&BreadthDepthCheckRequest { areas })
+            .map_err(|_| AiSessionCommandError::Storage)?;
+        // The approval is judged again right before the output is recorded,
+        // and the commit is guarded at that position.
+        let (final_approval, final_approval_position) = reader
+            .current_data_processing()
+            .await
+            .map_err(map_commit)?
+            .ok_or(AiSessionCommandError::Denied)?;
+        if !final_approval.permits("openai", model_id, "demo", view.state.topic_id) {
+            return Err(AiSessionCommandError::Denied);
+        }
+        let (fresh_state, fresh_version) = reader
+            .session_facts(session_id)
+            .await
+            .map_err(map_commit)?
+            .ok_or(AiSessionCommandError::NotFound)?;
+        let command = AskQuestion {
+            session_id,
+            owner_id: owner,
+            question: request_ref.clone(),
+            answer: answer_ref.clone(),
+            used_content: context.used_content,
+            used_event_ids: context.used_event_ids,
+            model_id: model_id.to_owned(),
+            assembly_version: super::context_assembler::BREADTH_DEPTH_ASSEMBLY_VERSION.to_owned(),
+            authorization_position: i64::try_from(
+                topic_access.authorization_position.max(approval_position),
+            )
+            .map_err(|_| AiSessionCommandError::Storage)?,
+            excluded_count: context.excluded_count,
+            excluded_reason: context.excluded_reason,
+            facilitation_mode: None,
+        };
+        let events = ideapot_domain::ai_session::decide_breadth_depth_check(
+            &fresh_state,
+            command,
+            &admission,
+        )
+        .map_err(|_| AiSessionCommandError::BudgetExhausted)?;
+        let recorded = events
+            .into_iter()
+            .map(|event| {
+                if matches!(&event, crate::AiSessionEvent::QuestionAnswered { .. }) {
+                    record_with_id(
+                        DomainEvent::AiSession(event),
+                        principal,
+                        session_id,
+                        question_event_id,
+                        clock,
+                        key.key,
+                    )
+                } else {
+                    record(
+                        DomainEvent::AiSession(event),
+                        principal,
+                        session_id,
+                        ids,
+                        clock,
+                        key.key,
+                    )
+                }
+            })
+            .collect();
+        let result = AiSessionResult {
+            session_id,
+            topic_id: view.state.topic_id,
+            remaining: fresh_state
+                .question_limit
+                .saturating_sub(fresh_state.questions_used),
+            answer: None,
+            facilitation_mode: None,
+            cursor: String::new(),
+        };
+        let result_bytes =
+            serde_json::to_vec(&result).map_err(|_| AiSessionCommandError::Storage)?;
+        let mut expected_versions: Vec<_> = context_versions
+            .into_iter()
+            .map(|(stream_id, version)| ExpectedStreamVersion { stream_id, version })
+            .collect();
+        expected_versions.push(ExpectedStreamVersion {
+            stream_id: session_id,
+            version: fresh_version,
+        });
+        let receipt = commit
+            .commit(CommitBatch {
+                topic_guard: Some(TopicSnapshotGuard::approval_only(
+                    view.state.topic_id,
+                    final_approval_position,
+                )),
+                expected_versions,
+                events: recorded,
+                content_writes: vec![
+                    ContentWrite {
+                        reference: request_ref,
+                        body: request_body,
+                    },
+                    ContentWrite {
+                        reference: answer_ref,
+                        body: output,
+                    },
+                ],
+                attachment_writes: vec![],
+                reservation_judged_at_micros: None,
+                idempotency: IdempotencyRecord {
+                    key,
+                    request_digest: digest,
+                    result_bytes,
+                },
+            })
+            .await
+            .map_err(map_commit)?;
+        decode_result(
+            receipt.result_bytes,
+            receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
+        )
+    }
+    .await;
+    recording.map_err(charged)
 }
 
 /// One area row of a stored check, ready to render.

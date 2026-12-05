@@ -134,6 +134,8 @@ pub(crate) struct AssistantState {
     pub(crate) checks: crate::breadth_depth::CheckForms,
     /// The claim draft request and the sources chosen for it.
     pub(crate) claim_drafts: crate::claim_drafts::ClaimDraftState,
+    /// The owner's automatic question requests and the answer being typed.
+    pub(crate) automatic: crate::automatic_questions::AutomaticState,
     generation: Signal<u64>,
     open_session: Callback<(String, Option<AskAfterOpen>)>,
     resume_session: Callback<()>,
@@ -146,6 +148,7 @@ pub(crate) fn use_assistant_state() -> AssistantState {
     let forms = use_assistant_forms(session_revision);
     let checks = crate::breadth_depth::use_check_forms(session_revision);
     let claim_drafts = crate::claim_drafts::use_claim_draft_state(session);
+    let automatic = crate::automatic_questions::use_automatic_state(session, session_revision);
     let opening = use_signal(SessionAction::default);
     let resuming = use_signal(SessionAction::default);
     let pending = use_signal(|| false);
@@ -154,6 +157,7 @@ pub(crate) fn use_assistant_state() -> AssistantState {
         let busy = forms.busy()
             || checks.busy()
             || claim_drafts.busy()
+            || automatic.busy()
             || opening().busy
             || resuming().busy;
         let mut pending = pending;
@@ -254,6 +258,7 @@ pub(crate) fn use_assistant_state() -> AssistantState {
         pending,
         checks,
         claim_drafts,
+        automatic,
         generation,
         open_session,
         resume_session,
@@ -291,6 +296,7 @@ impl AssistantState {
         resuming.set(SessionAction::default());
         self.checks.reset();
         self.claim_drafts.reset();
+        self.automatic.reset();
         let mut pending = self.pending;
         pending.set(false);
     }
@@ -460,6 +466,7 @@ pub(crate) fn PrivateFacilitator(topic_id: String, topic_title: String) -> Eleme
                     }
                 }
                 crate::claim_drafts::ClaimDrafts { topic_id: topic_id.clone() }
+                crate::automatic_questions::AutomaticQuestions { topic_id: topic_id.clone() }
                 DetailDisclosure {
                     id: "private-tools",
                     summary: t.get(Msg::MoreTools).into_owned(),
@@ -858,6 +865,7 @@ mod tests {
             breadth_depth_checks: vec![],
             wording_clarifications: vec![],
             claim_drafts: vec![],
+            automatic_runs: vec![],
         };
         assert!(!private_question_input_disabled(Some(&session), false));
         assert!(private_question_input_disabled(Some(&session), true));

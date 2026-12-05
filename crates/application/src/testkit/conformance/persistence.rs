@@ -17,6 +17,8 @@ use ideapot_kernel::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
+    future::Future,
+    pin::Pin,
     sync::Arc,
 };
 
@@ -37,6 +39,7 @@ mod connector_failures;
 mod delivery;
 mod delivery_export;
 mod execution;
+mod model_admission_guard;
 mod notification_policy;
 mod officialization;
 mod online_material;
@@ -58,6 +61,7 @@ use concept::{concept, concept_correction, concept_relations};
 use delivery::delivery;
 use delivery_export::{delivery_export, delivery_redelivery};
 use execution::{execution_freeze, execution_records};
+use model_admission_guard::model_admission_guard;
 use notification_policy::notification_policy_snapshot;
 use officialization::{
     decision_officialization, decision_premise_change, decision_reconsideration,
@@ -215,8 +219,34 @@ async fn assert_empty(p: &PersistencePorts, b: &CommitBatch, scenario: &str) {
     );
 }
 
+/// Independently runnable approval-race and private automatic-run contract.
+pub async fn run_model_admission(h: &impl PersistenceHarness) -> String {
+    let mut transcript = String::new();
+    model_admission_guard(h, h.fixture_principals()[0], &mut transcript).await;
+    transcript
+}
+
+/// Where [`run_model_admission`] writes its transcript beside the suite's.
+/// `IDEAPOT_CONFORMANCE_REPORT` names the suite's file; the contract runs as
+/// its own test (inlined into the suite, the combined future overflowed the
+/// Turso runner's stack), and `cargo xtask conformance` compares this sibling
+/// the same way.
+pub fn model_admission_report(suite_report: &std::ffi::OsStr) -> std::path::PathBuf {
+    let mut path = std::path::PathBuf::from(suite_report);
+    path.set_extension("model-admission.txt");
+    path
+}
+
 /// Executes every scenario against fresh stores and returns deterministic evidence.
-pub async fn run(h: &impl PersistenceHarness) -> String {
+///
+/// The suite's future is too large for the margin a test thread's stack
+/// leaves for polling it on Turso, so it is built and boxed inside this
+/// frame, off the caller's stack.
+pub fn run(h: &impl PersistenceHarness) -> Pin<Box<dyn Future<Output = String> + Send + '_>> {
+    Box::pin(scenarios(h))
+}
+
+async fn scenarios(h: &impl PersistenceHarness) -> String {
     let owner = h.fixture_principals()[0];
     let a = Uuid::from_u128(100);
     let b = Uuid::from_u128(101);

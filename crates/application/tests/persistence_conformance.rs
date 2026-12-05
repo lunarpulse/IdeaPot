@@ -15,3 +15,14 @@ async fn persistence_conformance() {
     }
     println!("{transcript}");
 }
+
+#[allow(clippy::disallowed_methods)]
+#[tokio::test]
+async fn model_admission_conformance() {
+    let transcript = persistence::run_model_admission(&MemoryPersistenceHarness::default()).await;
+    if let Some(path) = std::env::var_os("IDEAPOT_CONFORMANCE_REPORT") {
+        std::fs::write(persistence::model_admission_report(&path), &transcript)
+            .expect("write memory model-admission transcript");
+    }
+    println!("{transcript}");
+}

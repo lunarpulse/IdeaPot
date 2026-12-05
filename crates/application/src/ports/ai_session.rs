@@ -55,6 +55,12 @@ pub struct ModelAnswer {
     /// path; `None` is not serialized, so existing answers keep their bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim_draft: Option<ClaimDraftModelProposal>,
+    /// Only an automatic-question call fills this: the one next question the
+    /// AI proposes to the owner. The model selects no owner, recipient, scope
+    /// or state. Cleared on every other path; `None` is not serialized, so
+    /// existing answers keep their bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automatic_question: Option<AutomaticModelQuestion>,
 }
 
 /// Prefix of each source frame header the assembler writes in a claim draft
@@ -75,6 +81,18 @@ pub struct ClaimDraftModelProposal {
 pub struct ClaimDraftModelCitation {
     pub source: u32,
     pub excerpt: String,
+}
+
+/// Byte-0 prefix of an automatic-question prompt's assembler-owned topic
+/// frame: `Automatic question topic (<utf8_byte_count> bytes):\n`, then
+/// exactly that many bytes of topic text, then the rest of the prompt.
+pub const AUTOMATIC_QUESTION_TOPIC_PREFIX: &str = "Automatic question topic (";
+
+/// The question and reason an automatic-question call proposes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomaticModelQuestion {
+    pub question: String,
+    pub reason: String,
 }
 
 /// The AI's clearer decision wording, conditions and uncertainty, and every
@@ -459,6 +477,11 @@ pub struct AiSessionView {
     /// Private claim draft proposals, split out of `turns` by
     /// `split_claim_drafts`: question = request JSON, answer = output JSON.
     pub claim_drafts: Vec<SessionTurn>,
+    /// Raw automatic-question outputs, split out of `turns` by
+    /// `split_automatic_question_outputs`. Owner-only; never shared metadata.
+    pub automatic_question_outputs: Vec<SessionTurn>,
+    /// Owner-wide automatic-run projection, folded from the session stream.
+    pub automatic_runs: Vec<crate::AutomaticRunView>,
     pub insights: Vec<SessionInsight>,
     pub summaries: Vec<SessionSummary>,
     /// Private key-question sets the owner adopted, in ledger order.
@@ -494,6 +517,17 @@ pub fn split_claim_drafts(turns: &mut Vec<SessionTurn>) -> Vec<SessionTurn> {
     split_purpose(
         turns,
         ideapot_domain::ai_session::CLAIM_DRAFT_PROPOSAL_PURPOSE,
+    )
+}
+
+/// Moves every raw automatic-question output out of `turns`, keeping order,
+/// so no turn consumer (Q&A list, reuse, sharing, prompt history) sees one.
+/// Every backend calls this beside the other splits. A turn without
+/// provenance stays.
+pub fn split_automatic_question_outputs(turns: &mut Vec<SessionTurn>) -> Vec<SessionTurn> {
+    split_purpose(
+        turns,
+        ideapot_domain::ai_session::AUTOMATIC_QUESTION_PURPOSE,
     )
 }
 
