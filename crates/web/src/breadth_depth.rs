@@ -1408,6 +1408,7 @@ mod tests {
 
     fn session(checks: Vec<BreadthDepthCheckWire>, remaining: u32) -> AiSessionWire {
         AiSessionWire {
+            claim_drafts: Vec::new(),
             session_id: id(7).to_string(),
             topic_id: id(8).to_string(),
             question_limit: 3,

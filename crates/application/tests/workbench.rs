@@ -1096,6 +1096,7 @@ impl ModelPort for CaptureModel {
     async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
         self.0.lock().push(request);
         Ok(ModelAnswer {
+            claim_draft: None,
             evidence: Vec::new(),
             hypotheses: vec!["A hypothesis".into()],
             unknowns: vec!["Still unknown".into()],

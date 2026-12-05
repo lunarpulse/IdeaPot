@@ -46,6 +46,7 @@ impl ModelPort for Model {
     async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
         self.0.lock().push(request);
         Ok(ModelAnswer {
+            claim_draft: None,
             evidence: Vec::new(),
             hypotheses: vec!["Recorded hypothesis".into()],
             unknowns: Vec::new(),
@@ -1146,6 +1147,7 @@ impl ModelPort for FollowUpOnlyModel {
     async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
         self.0.lock().push(request);
         Ok(ModelAnswer {
+            claim_draft: None,
             evidence: Vec::new(),
             hypotheses: Vec::new(),
             unknowns: Vec::new(),

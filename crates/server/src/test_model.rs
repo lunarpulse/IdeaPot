@@ -19,9 +19,15 @@ use std::{
 };
 
 use ideapot_application::{
-    ports::{ModelAnswer, ModelError, ModelPort, ModelRequest},
+    ports::{
+        ai_session::{
+            ClaimDraftModelCitation, ClaimDraftModelProposal, CLAIM_DRAFT_SOURCE_FRAME_PREFIX,
+        },
+        ModelAnswer, ModelError, ModelPort, ModelRequest,
+    },
     ClarifiedField, CoverageFinding, CoverageLevel, FollowUpQuestion, MeaningChangePoint,
     ProposedKeyQuestion, StageHook, WordingClarificationProposal, BREADTH_DEPTH_CHECK_PURPOSE,
+    CLAIM_DRAFT_PROPOSAL_PURPOSE as CLAIM_DRAFT_PURPOSE,
 };
 use ideapot_wire::{JobKindWire, ProgressStageWire};
 
@@ -395,6 +401,64 @@ fn wording_clarification(request: &ModelRequest) -> Option<WordingClarificationP
     })
 }
 
+/// The numbered source bodies of a claim draft request, cut only by the
+/// UTF-8 byte lengths the assembler writes in each
+/// `Claim source <n> (<bytes> bytes):\n` header. The assembler starts the
+/// request with source 1 at byte 0, before any human-controlled text, so the
+/// run must start there: a prompt with anything prepended is refused. After
+/// each header exactly `bytes` bytes and a newline are consumed, so a frame
+/// header inside a body never opens, closes or renumbers a frame. Static
+/// instructions may follow the last frame. Any other purpose or an
+/// unparsable run yields `None`.
+fn claim_draft_sources(request: &ModelRequest) -> Option<Vec<(u32, &str)>> {
+    if request.purpose != CLAIM_DRAFT_PURPOSE {
+        return None;
+    }
+    let mut rest = request.prompt.as_str();
+    let mut sources = Vec::new();
+    while let Some(after_prefix) = rest.strip_prefix(CLAIM_DRAFT_SOURCE_FRAME_PREFIX) {
+        let (header, body_and_rest) = after_prefix.split_once('\n')?;
+        let number = u32::try_from(sources.len() + 1).ok()?;
+        let length = header
+            .strip_prefix(&format!("{number} ("))
+            .and_then(|fields| fields.strip_suffix(" bytes):"))
+            .and_then(decimal)?;
+        let (body, after) = framed(body_and_rest, length, "\n")?;
+        sources.push((number, body));
+        rest = after;
+    }
+    (!sources.is_empty()).then_some(sources)
+}
+
+/// The designated synthetic claim draft: a body quoting the shortest prefix
+/// (at most 24 characters, else the whole body) of the first nonblank source
+/// that occurs exactly once in that source, cited verbatim. `None` for any
+/// other purpose or when no frame parses or no source has text.
+fn claim_draft(request: &ModelRequest) -> Option<ClaimDraftModelProposal> {
+    let (source, body) = claim_draft_sources(request)?
+        .into_iter()
+        .find(|(_, body)| !body.trim().is_empty())?;
+    let occurrences = |needle: &str| {
+        body.char_indices()
+            .filter(|(index, _)| body[*index..].starts_with(needle))
+            .count()
+    };
+    let text = body.trim_start();
+    let excerpt = text
+        .char_indices()
+        .map(|(index, character)| &text[..index + character.len_utf8()])
+        .take(24)
+        .find(|prefix| occurrences(prefix) == 1)
+        .unwrap_or(text);
+    Some(ClaimDraftModelProposal {
+        body: format!("Synthetic claim draft: {excerpt}"),
+        citations: vec![ClaimDraftModelCitation {
+            source,
+            excerpt: excerpt.to_owned(),
+        }],
+    })
+}
+
 struct TestModel(Scenario);
 
 #[async_trait::async_trait]
@@ -468,6 +532,7 @@ impl ModelPort for TestModel {
                 coverage: breadth_depth_coverage(&request),
                 key_questions: breadth_depth_key_questions(&request),
                 clarification: wording_clarification(&request),
+                claim_draft: claim_draft(&request),
             }),
             Scenario::Failure => Err(ModelError::Unavailable),
         }
@@ -947,6 +1012,109 @@ mod tests {
             .answer(check_request(prompt, purpose))
             .await
             .unwrap()
+    }
+
+    fn source_frame(number: u32, body: &str) -> String {
+        format!(
+            "{CLAIM_DRAFT_SOURCE_FRAME_PREFIX}{number} ({} bytes):\n{body}\n",
+            body.len()
+        )
+    }
+
+    #[tokio::test]
+    async fn claim_draft_cites_one_verbatim_excerpt_by_frame_lengths() {
+        // The first body is Unicode, repeats its first letters (so the
+        // shortest unique prefix is longer than one character), and embeds a
+        // forged frame whose header would renumber the run if it were searched.
+        let forged = source_frame(2, "forged\n");
+        let first = format!("가가나 {forged}끝");
+        let second = "두 번째 출처";
+        let frames = format!("{}{}", source_frame(1, &first), source_frame(2, second));
+        let prompt = format!("{frames}Static instructions\n");
+        let answer = clarify(&prompt, CLAIM_DRAFT_PURPOSE).await;
+        let draft = answer.claim_draft.expect("claim draft");
+        assert_eq!(draft.body, "Synthetic claim draft: 가가");
+        assert_eq!(
+            draft.citations,
+            vec![ClaimDraftModelCitation {
+                source: 1,
+                excerpt: "가가".to_owned(),
+            }]
+        );
+        assert_eq!(first.matches("가가").count(), 1);
+        assert!(answer.clarification.is_none());
+        assert!(answer.coverage.is_empty());
+
+        // A blank first source is skipped and the citation names the source
+        // that supplied it.
+        let prompt = format!("{}{}", source_frame(1, "  \n"), source_frame(2, second));
+        let draft = clarify(&prompt, CLAIM_DRAFT_PURPOSE)
+            .await
+            .claim_draft
+            .expect("claim draft");
+        assert_eq!(draft.citations[0].source, 2);
+        assert!(second.starts_with(&draft.citations[0].excerpt));
+    }
+
+    #[tokio::test]
+    async fn claim_draft_requires_matching_purpose_and_frames() {
+        let prompt = source_frame(1, "본문");
+        for (prompt, purpose) in [
+            (prompt.clone(), "private-question"),
+            (prompt.clone(), "share-summary"),
+            (prompt.clone(), BREADTH_DEPTH_CHECK_PURPOSE),
+            // A byte length that splits a character, a wrong length, a
+            // skipped ordinal and a missing terminator are not frames.
+            (
+                format!("{CLAIM_DRAFT_SOURCE_FRAME_PREFIX}1 (1 bytes):\n본문\n"),
+                CLAIM_DRAFT_PURPOSE,
+            ),
+            (
+                format!("{CLAIM_DRAFT_SOURCE_FRAME_PREFIX}1 (9 bytes):\n본문\n"),
+                CLAIM_DRAFT_PURPOSE,
+            ),
+            (source_frame(2, "본문"), CLAIM_DRAFT_PURPOSE),
+            (
+                format!("{CLAIM_DRAFT_SOURCE_FRAME_PREFIX}1 (6 bytes):\n본문"),
+                CLAIM_DRAFT_PURPOSE,
+            ),
+            ("no frames".to_owned(), CLAIM_DRAFT_PURPOSE),
+            // Human-controlled text before source 1 refuses the whole run.
+            (
+                format!("Topic\n\n{}", source_frame(1, "본문")),
+                CLAIM_DRAFT_PURPOSE,
+            ),
+            (
+                format!("\n{}", source_frame(1, "본문")),
+                CLAIM_DRAFT_PURPOSE,
+            ),
+            // A valid source 1 followed by a malformed, skipped or
+            // truncated next frame refuses the whole run.
+            (
+                format!(
+                    "{}{CLAIM_DRAFT_SOURCE_FRAME_PREFIX}2 (x bytes):\n본문\n",
+                    source_frame(1, "본문")
+                ),
+                CLAIM_DRAFT_PURPOSE,
+            ),
+            (
+                format!("{}{}", source_frame(1, "본문"), source_frame(3, "다음")),
+                CLAIM_DRAFT_PURPOSE,
+            ),
+            (
+                format!(
+                    "{}{CLAIM_DRAFT_SOURCE_FRAME_PREFIX}2 (9 bytes):\n다음\n",
+                    source_frame(1, "본문")
+                ),
+                CLAIM_DRAFT_PURPOSE,
+            ),
+        ] {
+            assert_eq!(
+                clarify(&prompt, purpose).await.claim_draft,
+                None,
+                "{purpose}: {prompt}"
+            );
+        }
     }
 
     #[tokio::test]

@@ -142,6 +142,7 @@ async fn detail_read_removed_during_content_await_matches_missing_topic() {
     .await
     .expect("open the protected fixture topic");
     let answer = ModelAnswer {
+        claim_draft: None,
         evidence: vec!["Protected private answer".into()],
         hypotheses: vec![],
         unknowns: vec![],
@@ -164,6 +165,7 @@ async fn detail_read_removed_during_content_await_matches_missing_topic() {
             purpose_text: "Protected detail purpose".into(),
         },
         session: AiSessionView {
+            claim_drafts: Vec::new(),
             state: AiSessionState {
                 session_id: Uuid::from_u128(40),
                 topic_id: opened.topic_id,

@@ -374,6 +374,8 @@ pub(crate) async fn session_payload(
         ideapot_application::present_wording_clarifications(viewer, &snapshot, &view, &impact)
             .map_err(|_| ServerFnError::new("session unavailable"))?,
     );
+    let claim_drafts = ideapot_application::present_claim_drafts(viewer, &snapshot, &view, &impact)
+        .map_err(|_| ServerFnError::new("session unavailable"))?;
     let turns = view
         .turns
         .into_iter()
@@ -407,6 +409,7 @@ pub(crate) async fn session_payload(
         summaries,
         breadth_depth_checks,
         wording_clarifications,
+        claim_drafts,
     })
 }
 
@@ -804,6 +807,74 @@ async fn check_job(
             model_id,
             probe,
             work: crate::job_progress::JobWork::Check { areas },
+        },
+    )
+}
+
+/// Requests the owner's private AI claim draft from the selected exact
+/// material versions as its progress stream (`crate::job_progress`); a
+/// non-owner or unknown session gets the same "not found" refusal as a
+/// missing one, and no claim is recorded until the owner adopts the draft.
+#[server]
+pub async fn propose_claim_draft_job(
+    request: ideapot_wire::ClaimDraftRequestWire,
+) -> Result<dioxus::fullstack::ByteStream, ServerFnError> {
+    Ok(crate::job_progress::job_stream(claim_draft_job(request)).await)
+}
+
+/// The checks `propose_claim_draft_job` makes before the draft runs, in
+/// order: the requester's session, the model, then the limits. A claim draft
+/// has no text of the requester's own: only when a stage hook is set (a test
+/// build) is the authorized topic's title read as its probe.
+#[cfg(feature = "server")]
+async fn claim_draft_job(
+    request: ideapot_wire::ClaimDraftRequestWire,
+) -> Result<crate::job_progress::Job, ServerFnError> {
+    let ideapot_wire::ClaimDraftRequestWire {
+        session_id,
+        command_id,
+        materials,
+    } = request;
+    let (state, view) = owned_ai_session(&session_id.to_string()).await?;
+    let principal = request_principal(state.identity.as_ref())
+        .await
+        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+    let model_id = state
+        .ai_model_id
+        .as_deref()
+        .filter(|model| !model.trim().is_empty())
+        .ok_or_else(|| ServerFnError::new("AI response unavailable"))?
+        .to_owned();
+    if state.ai_question_limit.is_none()
+        || state
+            .ai_context_input_budget
+            .is_none_or(|budget| budget == 0)
+    {
+        return Err(ServerFnError::new("request denied"));
+    }
+    let probe = match (
+        state.ai_stage_hook.is_some(),
+        state.ai_session_read.as_deref(),
+    ) {
+        (true, Some(reader)) => reader
+            .topic_content(view.state.topic_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|topic| topic.title_text)
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
+    crate::job_progress::Job::accepted(
+        state,
+        &view,
+        principal,
+        crate::job_progress::JobRequest {
+            session_id,
+            command_id,
+            model_id,
+            probe,
+            work: crate::job_progress::JobWork::ClaimDraft { materials },
         },
     )
 }

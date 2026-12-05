@@ -712,6 +712,7 @@ pub(super) async fn decision_premise_change(
     })
     .collect();
     let claim = |claim_id: Uuid, body: ContentRef| crate::ClaimRecorded {
+        proposal_origin: None,
         schema_version: 1,
         claim_id,
         topic_id: TOPIC,

@@ -652,6 +652,7 @@ impl ModelPort for Model {
             return Err(ModelError::Unavailable);
         }
         Ok(ModelAnswer {
+            claim_draft: None,
             evidence: vec!["evidence".into()],
             hypotheses: vec!["hypothesis".into()],
             unknowns: vec!["unknown".into()],
@@ -681,6 +682,7 @@ impl ModelPort for BlockingFirstModel {
             }
         }
         Ok(ModelAnswer {
+            claim_draft: None,
             evidence: vec!["evidence".into()],
             hypotheses: vec!["hypothesis".into()],
             unknowns: vec!["unknown".into()],
@@ -702,6 +704,7 @@ fn content_ref(id: u128) -> ContentRef {
 }
 fn state(owner: Uuid, topic: Uuid, used: u32, limit: u32, exhausted: bool) -> AiSessionView {
     AiSessionView {
+        claim_drafts: Vec::new(),
         state: AiSessionState {
             session_id: Uuid::from_u128(10),
             topic_id: topic,
@@ -1046,6 +1049,7 @@ async fn summary_uses_selected_turn_only_and_debits_once_on_retry() {
         session.turns.push(SessionTurn {
             question: text.into(),
             answer: serde_json::to_string(&ModelAnswer {
+                claim_draft: None,
                 evidence: vec![text.into()],
                 hypotheses: vec![],
                 unknowns: vec![],

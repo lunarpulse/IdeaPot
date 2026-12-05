@@ -584,6 +584,7 @@ async fn derivative_requires_each_input_grant_and_disappears_when_source_stops()
     )
     .await;
     let answer = ModelAnswer {
+        claim_draft: None,
         evidence: vec!["Derived protected output".into()],
         hypotheses: vec![],
         unknowns: vec![],
@@ -621,6 +622,7 @@ async fn derivative_requires_each_input_grant_and_disappears_when_source_stops()
     let sessions = Arc::new(Sessions(
         store.clone(),
         Some(AiSessionView {
+            claim_drafts: Vec::new(),
             state: state.unwrap(),
             version: 2,
             authorization_position: LedgerPosition(1),
@@ -1162,6 +1164,7 @@ async fn share_summary_of(
     let sessions = Arc::new(Sessions(
         store.clone(),
         Some(AiSessionView {
+            claim_drafts: Vec::new(),
             state: state.unwrap(),
             version: 2,
             authorization_position: LedgerPosition(1),
@@ -1541,6 +1544,7 @@ impl StaleSharingFixture {
             store.as_ref(),
             &ids,
             DomainEvent::ClaimRecorded(ClaimRecorded {
+                proposal_origin: None,
                 schema_version: 1,
                 claim_id,
                 topic_id: topic,
@@ -1573,6 +1577,7 @@ impl StaleSharingFixture {
             .event_id;
         let session = Uuid::from_u128(320);
         let answer = serde_json::to_string(&ModelAnswer {
+            claim_draft: None,
             evidence: vec!["Historical generated output".into()],
             hypotheses: vec![],
             unknowns: vec![],

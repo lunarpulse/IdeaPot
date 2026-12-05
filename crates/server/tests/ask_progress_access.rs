@@ -76,6 +76,7 @@ impl ModelPort for Model {
             return Err(ModelError::Unavailable);
         }
         Ok(ModelAnswer {
+            claim_draft: None,
             evidence: vec!["Private answer sentinel".into()],
             hypotheses: Vec::new(),
             unknowns: Vec::new(),

@@ -310,6 +310,7 @@ async fn seed(p: &PersistencePorts, owner: Uuid, member: Uuid) {
                  condition: Option<ContentRef>,
                  evidence: Vec<crate::MaterialCitation>| {
         DomainEvent::ClaimRecorded(crate::ClaimRecorded {
+            proposal_origin: None,
             schema_version: 1,
             claim_id,
             topic_id: TOPIC,
@@ -1076,6 +1077,7 @@ pub(super) async fn artifact_impact(
             )),
             DomainEvent::ClaimRecorded(crate::ClaimRecorded {
                 schema_version: 1,
+                proposal_origin: None,
                 claim_id: CLAIM_R,
                 topic_id: TOPIC,
                 body: reference(45),

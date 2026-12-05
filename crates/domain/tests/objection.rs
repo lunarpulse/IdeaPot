@@ -20,6 +20,7 @@ fn reference(n: u128) -> ContentRef {
 fn claim() -> ClaimState {
     ClaimState {
         claim: Some(ClaimRecorded {
+            proposal_origin: None,
             schema_version: 1,
             claim_id: id(2),
             topic_id: id(1),

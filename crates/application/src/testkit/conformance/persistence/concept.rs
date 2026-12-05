@@ -2296,6 +2296,7 @@ async fn seed_relations_with(
     };
     let claim = |claim_id: Uuid, body: u128, state, condition: Option<u128>| {
         DomainEvent::ClaimRecorded(crate::ClaimRecorded {
+            proposal_origin: None,
             schema_version: 1,
             claim_id,
             topic_id: TOPIC,
@@ -2435,6 +2436,7 @@ async fn compete_with_claim(p: &PersistencePorts, owner: Uuid, identity: u128) {
         &mut raw,
         vec![DomainEvent::ClaimRecorded(crate::ClaimRecorded {
             schema_version: 1,
+            proposal_origin: None,
             claim_id: claim,
             topic_id: TOPIC,
             body: reference(0x80 + identity - 0x8A1B0),

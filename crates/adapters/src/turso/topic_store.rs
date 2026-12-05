@@ -1182,6 +1182,7 @@ impl AiSessionReadPort for TursoTopicStore {
             let breadth_depth_checks = ideapot_application::split_breadth_depth_checks(&mut turns);
             let wording_clarifications =
                 ideapot_application::split_wording_clarifications(&mut turns);
+            let claim_drafts = ideapot_application::split_claim_drafts(&mut turns);
             Ok(Some(AiSessionView {
                 state,
                 version,
@@ -1190,6 +1191,7 @@ impl AiSessionReadPort for TursoTopicStore {
                 turns,
                 breadth_depth_checks,
                 wording_clarifications,
+                claim_drafts,
                 insights,
                 summaries,
                 key_question_sets,

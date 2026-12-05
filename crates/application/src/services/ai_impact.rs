@@ -148,34 +148,57 @@ impl AiImpact {
                 .or_default()
                 .insert(correction.header.event_id, index);
         }
-        let nodes = session
-            .turns
+        // A claim draft depends on every material pin the provider received,
+        // read from its stored request: cited or not. An unreadable request
+        // has unknown dependencies, like a legacy output.
+        let draft_materials: Vec<Vec<MaterialCitation>> = session
+            .claim_drafts
             .iter()
-            .map(|turn| (&turn.answer_ref, turn.provenance.as_ref(), &[][..], &[][..]))
-            .chain(session.breadth_depth_checks.iter().map(|check| {
-                (
-                    &check.answer_ref,
-                    check.provenance.as_ref(),
-                    &[][..],
-                    &[][..],
-                )
-            }))
-            .chain(session.wording_clarifications.iter().map(|clarification| {
-                (
-                    &clarification.answer_ref,
-                    clarification.provenance.as_ref(),
-                    &[][..],
-                    &[][..],
-                )
-            }))
-            .chain(session.summaries.iter().map(|summary| {
-                (
-                    &summary.output,
-                    summary.provenance.as_ref(),
-                    summary.materials.as_slice(),
-                    summary.turns.as_slice(),
-                )
-            }));
+            .map(|draft| {
+                serde_json::from_str::<super::claim_drafts::ClaimDraftRequest>(&draft.question)
+                    .map(|request| request.materials)
+                    .unwrap_or_default()
+            })
+            .collect();
+        let nodes =
+            session
+                .turns
+                .iter()
+                .map(|turn| (&turn.answer_ref, turn.provenance.as_ref(), &[][..], &[][..]))
+                .chain(session.breadth_depth_checks.iter().map(|check| {
+                    (
+                        &check.answer_ref,
+                        check.provenance.as_ref(),
+                        &[][..],
+                        &[][..],
+                    )
+                }))
+                .chain(session.wording_clarifications.iter().map(|clarification| {
+                    (
+                        &clarification.answer_ref,
+                        clarification.provenance.as_ref(),
+                        &[][..],
+                        &[][..],
+                    )
+                }))
+                .chain(session.claim_drafts.iter().zip(&draft_materials).map(
+                    |(draft, materials)| {
+                        (
+                            &draft.answer_ref,
+                            draft.provenance.as_ref(),
+                            materials.as_slice(),
+                            &[][..],
+                        )
+                    },
+                ))
+                .chain(session.summaries.iter().map(|summary| {
+                    (
+                        &summary.output,
+                        summary.provenance.as_ref(),
+                        summary.materials.as_slice(),
+                        summary.turns.as_slice(),
+                    )
+                }));
         for (output, provenance, materials, turns) in nodes {
             // Legacy outputs have unknown dependencies, not an invented stale state.
             let Some(provenance) = provenance else {

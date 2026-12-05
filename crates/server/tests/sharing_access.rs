@@ -231,6 +231,7 @@ impl ModelPort for Model {
             "Private answer sentinel"
         };
         Ok(ModelAnswer {
+            claim_draft: None,
             evidence: vec![evidence.into()],
             hypotheses: Vec::new(),
             unknowns: Vec::new(),

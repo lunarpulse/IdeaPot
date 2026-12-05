@@ -897,6 +897,7 @@ mod tests {
 
     fn session(clarifications: Vec<WordingClarificationWire>, remaining: u32) -> AiSessionWire {
         AiSessionWire {
+            claim_drafts: Vec::new(),
             session_id: Uuid::from_u128(9).to_string(),
             topic_id: "topic".into(),
             question_limit: 3,

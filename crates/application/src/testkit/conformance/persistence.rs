@@ -1144,6 +1144,7 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     ai_session_provenance(h, owner, &mut transcript).await;
     breadth_depth_check_partition(h, owner, &mut transcript).await;
     wording_clarification_partition(h, owner, &mut transcript).await;
+    claim_draft_partition(h, owner, &mut transcript).await;
     key_question_set_fold(h, owner, second_principal, &mut transcript).await;
     only_me_revision(h, owner, second_principal, &mut transcript).await;
     material_grant_guard(h, owner, second_principal, &mut transcript).await;
@@ -1940,6 +1941,10 @@ async fn wording_clarification_partition(
     // wording_clarification: both clarifications, ledger order, bodies,
     // references and provenance.
     assert_eq!(view.wording_clarifications.len(), 2);
+    assert!(
+        view.claim_drafts.is_empty(),
+        "a session without claim drafts reads an empty list"
+    );
     for (clarification, (question_ref, answer_ref, question, answer, event_id, content, ids)) in
         view.wording_clarifications.iter().zip([
             (
@@ -1989,6 +1994,222 @@ async fn wording_clarification_partition(
     transcript.push_str(
         "wording_clarification_partition: turns breadth_depth wording_clarification legacy\n",
     );
+}
+
+/// A private claim draft proposal is recorded with the question events; every
+/// backend must move it from `turns` into `claim_drafts` by the recorded
+/// `EvidenceUsed.purpose`, keeping ledger order, bodies and provenance, and
+/// never leak it into ordinary turns, checks or wording clarifications.
+async fn claim_draft_partition(h: &impl PersistenceHarness, owner: Uuid, transcript: &mut String) {
+    use crate::{
+        AiSessionEvent, SessionProvenance, BREADTH_DEPTH_CHECK_PURPOSE,
+        CLAIM_DRAFT_PROPOSAL_PURPOSE, WORDING_CLARIFICATION_PURPOSE,
+    };
+
+    let p = h.fresh().await;
+    let session_id = Uuid::from_u128(6560);
+    let topic_id = Uuid::from_u128(6561);
+    let reference = |id, version| ContentRef {
+        content_id: Uuid::from_u128(id),
+        version,
+    };
+    let first_request = reference(6562, 1);
+    let first_output = reference(6563, 1);
+    let wording_request = reference(6564, 1);
+    let wording_output = reference(6565, 1);
+    let check_request = reference(6566, 1);
+    let check_output = reference(6567, 1);
+    let question = reference(6568, 1);
+    let answer = reference(6569, 1);
+    let second_request = reference(6570, 1);
+    let second_output = reference(6571, 1);
+    let legacy_question = reference(6572, 1);
+    let legacy_answer = reference(6573, 1);
+    let first_content = vec![reference(6574, 1), reference(6575, 2)];
+    let first_events = vec![fixture_uuid(6576)];
+    let second_content = vec![reference(6577, 3)];
+    let second_events = vec![fixture_uuid(6578)];
+    let evidence =
+        |output_id: ContentRef, purpose: &str, content, event_ids| AiSessionEvent::EvidenceUsed {
+            output_id,
+            purpose: purpose.into(),
+            facilitation_mode: None,
+            recipient_id: owner,
+            model_id: "fixture".into(),
+            assembly_version: "fixture".into(),
+            used_content: content,
+            used_event_ids: event_ids,
+            authorization_position: 0,
+            excluded_count: 0,
+            excluded_reason: String::new(),
+        };
+    let asked = |question: &ContentRef, answer: &ContentRef| AiSessionEvent::QuestionAnswered {
+        session_id,
+        owner_id: owner,
+        question: question.clone(),
+        answer: answer.clone(),
+    };
+    // Ledger order: draft 1, wording, check, question, legacy, draft 2.
+    let events = vec![
+        AiSessionEvent::SessionOpened {
+            session_id,
+            topic_id,
+            owner_id: owner,
+            title: legacy_question.clone(),
+            purpose: legacy_question.clone(),
+            question_limit: 10,
+        },
+        asked(&first_request, &first_output),
+        evidence(
+            first_output.clone(),
+            CLAIM_DRAFT_PROPOSAL_PURPOSE,
+            first_content.clone(),
+            first_events.clone(),
+        ),
+        asked(&wording_request, &wording_output),
+        evidence(
+            wording_output.clone(),
+            WORDING_CLARIFICATION_PURPOSE,
+            Vec::new(),
+            Vec::new(),
+        ),
+        asked(&check_request, &check_output),
+        evidence(
+            check_output.clone(),
+            BREADTH_DEPTH_CHECK_PURPOSE,
+            Vec::new(),
+            Vec::new(),
+        ),
+        asked(&question, &answer),
+        evidence(answer.clone(), "private-question", Vec::new(), Vec::new()),
+        asked(&legacy_question, &legacy_answer),
+        asked(&second_request, &second_output),
+        evidence(
+            second_output.clone(),
+            CLAIM_DRAFT_PROPOSAL_PURPOSE,
+            second_content.clone(),
+            second_events.clone(),
+        ),
+    ];
+    let mut candidate = batch(owner, 6560, &[(session_id, 0, events.len())]);
+    for (recorded, event) in candidate.events.iter_mut().zip(events) {
+        let event = DomainEvent::AiSession(event);
+        recorded.header.payload = canonicalize(&event);
+        recorded.event = event;
+    }
+    let command_id = candidate.events[0].header.causation_id;
+    let first_event_id = candidate.events[1].header.event_id;
+    let wording_event_id = candidate.events[3].header.event_id;
+    let check_event_id = candidate.events[5].header.event_id;
+    let question_event_id = candidate.events[7].header.event_id;
+    let legacy_event_id = candidate.events[9].header.event_id;
+    let second_event_id = candidate.events[10].header.event_id;
+    let bodies = [
+        (first_request.clone(), "draft request 1"),
+        (first_output.clone(), "draft output 1"),
+        (wording_request.clone(), "wording request"),
+        (wording_output.clone(), "wording output"),
+        (check_request.clone(), "check request"),
+        (check_output.clone(), "check output"),
+        (question.clone(), "asked question"),
+        (answer.clone(), "asked answer"),
+        (legacy_question.clone(), "legacy question"),
+        (legacy_answer.clone(), "legacy answer"),
+        (second_request.clone(), "draft request 2"),
+        (second_output.clone(), "draft output 2"),
+    ];
+    candidate.content_writes = bodies
+        .iter()
+        .map(|(reference, body)| ContentWrite {
+            reference: reference.clone(),
+            body: (*body).into(),
+        })
+        .collect();
+    p.commit
+        .commit(candidate)
+        .await
+        .expect("claim draft commit");
+    let view = p
+        .sessions
+        .session_content(session_id)
+        .await
+        .expect("claim draft read")
+        .expect("session exists");
+
+    assert_eq!(
+        view.turns
+            .iter()
+            .map(|turn| (turn.question.as_str(), turn.answer.as_str(), turn.event_id))
+            .collect::<Vec<_>>(),
+        vec![
+            ("asked question", "asked answer", question_event_id),
+            ("legacy question", "legacy answer", legacy_event_id),
+        ],
+        "claim drafts never appear among the Q&A turns"
+    );
+    assert_eq!(
+        view.breadth_depth_checks
+            .iter()
+            .map(|check| check.event_id)
+            .collect::<Vec<_>>(),
+        vec![check_event_id]
+    );
+    assert_eq!(
+        view.wording_clarifications
+            .iter()
+            .map(|clarification| clarification.event_id)
+            .collect::<Vec<_>>(),
+        vec![wording_event_id]
+    );
+
+    assert_eq!(view.claim_drafts.len(), 2);
+    for (draft, (question_ref, answer_ref, question, answer, event_id, content, ids)) in
+        view.claim_drafts.iter().zip([
+            (
+                &first_request,
+                &first_output,
+                "draft request 1",
+                "draft output 1",
+                first_event_id,
+                &first_content,
+                &first_events,
+            ),
+            (
+                &second_request,
+                &second_output,
+                "draft request 2",
+                "draft output 2",
+                second_event_id,
+                &second_content,
+                &second_events,
+            ),
+        ])
+    {
+        assert_eq!(draft.question, question);
+        assert_eq!(draft.answer, answer);
+        assert_eq!(draft.event_id, event_id);
+        assert_eq!(&draft.question_ref, question_ref);
+        assert_eq!(&draft.answer_ref, answer_ref);
+        assert_eq!(
+            draft.provenance,
+            Some(SessionProvenance {
+                output_id: answer_ref.clone(),
+                command_id,
+                used_content: content.clone(),
+                used_event_ids: ids.clone(),
+                facilitation_mode: None,
+                purpose: CLAIM_DRAFT_PROPOSAL_PURPOSE.into(),
+            })
+        );
+    }
+
+    // Repeated reads retain identical facts, drafts included.
+    assert_eq!(
+        p.sessions.session_content(session_id).await.unwrap(),
+        Some(view),
+        "repeated verified reads retain identical facts"
+    );
+    transcript.push_str("claim_draft_partition: turns checks wording claim_drafts order legacy\n");
 }
 
 /// Private key-question sets fold identically on every backend: ledger
@@ -3345,6 +3566,7 @@ async fn objection_correction(h: &impl PersistenceHarness, owner: Uuid, transcri
                     review_result: None,
                     contributor: owner,
                     interprets: None,
+                    proposal_origin: None,
                 }),
                 DomainEvent::ObjectionRaised(crate::ObjectionRaised {
                     schema_version: 1,

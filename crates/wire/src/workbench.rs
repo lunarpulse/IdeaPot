@@ -94,6 +94,14 @@ pub enum WorkbenchActionWire {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         interprets: Vec<ClientStatementCitationWire>,
     },
+    /// The owner's explicit human adoption of one private AI claim draft. The
+    /// payload is what the human reviewed and may have edited; form and state
+    /// are the human's own choices, never inferred from the draft.
+    AdoptClaimDraft {
+        session_id: Uuid,
+        proposal_id: Uuid,
+        claim: ClaimDraftReviewWire,
+    },
     ReviewClaim {
         claim_id: Uuid,
         version: u64,
@@ -133,6 +141,21 @@ pub enum WorkbenchActionWire {
         related_claim_id: Uuid,
         kind: String,
     },
+}
+/// The human record input of an adopted claim draft; the same fields as
+/// [`WorkbenchActionWire::RecordClaim`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimDraftReviewWire {
+    pub body: String,
+    pub form: String,
+    pub state: String,
+    pub evidence: Vec<MaterialCitationWire>,
+    pub condition: Option<String>,
+    pub scope: Option<String>,
+    pub review_result: Option<String>,
+    /// The client statements this claim interprets; omitted when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interprets: Vec<ClientStatementCitationWire>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MaterialCitationWire {
@@ -495,6 +518,13 @@ pub struct ClaimWire {
     /// same for every current member: links are shared topic content.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub meaning_corrections: Vec<ClaimMeaningCorrectionWire>,
+    /// The claim was adopted from an AI draft. Only this marker is public:
+    /// never the session, proposal or content reference. Omitted when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ai_proposed: bool,
+}
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 /// One concept meaning a claim is linked to at an earlier version than the
 /// meaning has now, public numbers only.
@@ -669,6 +699,7 @@ mod tests {
             objections: Vec::new(),
             interprets: Vec::new(),
             meaning_corrections: Vec::new(),
+            ai_proposed: false,
         }
     }
 

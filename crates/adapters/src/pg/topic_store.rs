@@ -1064,6 +1064,7 @@ impl AiSessionReadPort for PgTopicStore {
         tx.commit().await.map_err(database_error)?;
         let breadth_depth_checks = ideapot_application::split_breadth_depth_checks(&mut turns);
         let wording_clarifications = ideapot_application::split_wording_clarifications(&mut turns);
+        let claim_drafts = ideapot_application::split_claim_drafts(&mut turns);
         Ok(Some(ideapot_application::AiSessionView {
             state,
             version: u64::try_from(version).map_err(storage_error)?,
@@ -1072,6 +1073,7 @@ impl AiSessionReadPort for PgTopicStore {
             turns,
             breadth_depth_checks,
             wording_clarifications,
+            claim_drafts,
             insights,
             summaries,
             key_question_sets,

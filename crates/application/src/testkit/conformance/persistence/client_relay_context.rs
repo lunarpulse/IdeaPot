@@ -451,6 +451,7 @@ pub(super) async fn client_relay_context(
         })
         .collect();
         let claim = |claim_id: Uuid, body: ContentRef| crate::ClaimRecorded {
+            proposal_origin: None,
             schema_version: 1,
             claim_id,
             topic_id: TOPIC,

@@ -54,6 +54,7 @@ impl ModelPort for Model {
     async fn answer(&self, _: ModelRequest) -> Result<ModelAnswer, ModelError> {
         self.0.fetch_add(1, Ordering::SeqCst);
         Ok(ModelAnswer {
+            claim_draft: None,
             evidence: vec!["Review the accessible evidence with a person".into()],
             hypotheses: Vec::new(),
             unknowns: vec!["The decision remains the member's".into()],

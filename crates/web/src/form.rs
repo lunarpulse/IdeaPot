@@ -1138,7 +1138,7 @@ impl Landing {
 pub(crate) fn landing_of(action: &WorkbenchActionWire, recorded: Uuid) -> Option<Landing> {
     use WorkbenchActionWire as Action;
     Some(match action {
-        Action::RecordClaim { .. } => Landing::Claim {
+        Action::RecordClaim { .. } | Action::AdoptClaimDraft { .. } => Landing::Claim {
             id: recorded,
             past: None,
         },
@@ -3748,6 +3748,7 @@ pub(crate) mod tests {
             stale: vec![],
         };
         AiSessionWire {
+            claim_drafts: Vec::new(),
             session_id: id(7).to_string(),
             topic_id: id(8).to_string(),
             question_limit: 5,
@@ -7100,6 +7101,7 @@ pub(crate) mod tests {
 
         pub(crate) fn claim(id: u128, version: u64) -> ClaimWire {
             ClaimWire {
+                ai_proposed: false,
                 claim_id: Uuid::from_u128(id),
                 version,
                 body: format!("Claim {id}"),

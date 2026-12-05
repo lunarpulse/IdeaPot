@@ -4057,6 +4057,7 @@ fn world_events() -> Vec<SequencedEvent> {
             reason: reference.clone(),
         })),
         world_fact(DomainEvent::ClaimRecorded(ClaimRecorded {
+            proposal_origin: None,
             schema_version: 1,
             claim_id: Uuid::from_u128(7001),
             topic_id: topic,

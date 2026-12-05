@@ -131,7 +131,9 @@ pub use ideapot_kernel::{EpistemicTier, LedgerPosition, Uuid};
 pub use services::impact::{ImpactChange, ImpactCurrent, ImpactReview, ImpactReviewService};
 
 // Re-export determinism port traits (adapters and composition root depend on application).
-pub use ideapot_domain::ai_session::{BREADTH_DEPTH_CHECK_PURPOSE, WORDING_CLARIFICATION_PURPOSE};
+pub use ideapot_domain::ai_session::{
+    BREADTH_DEPTH_CHECK_PURPOSE, CLAIM_DRAFT_PROPOSAL_PURPOSE, WORDING_CLARIFICATION_PURPOSE,
+};
 pub use ideapot_domain::delivery::{
     decide_confirm_delivery, decide_export, decide_redelivery_link, delivery_stream_id,
     ConfirmDelivery, DeliveryError, DeliveryEvent, DeliveryState, ExportHandoff, ExportInput,
@@ -155,6 +157,10 @@ pub use ports::ai_session::{
     PerspectiveKind, PerspectiveTarget, ProposedKeyQuestion, RecordsUsed, SessionInsight,
     SessionProvenance, SessionSummary, SessionTurn, TopicAiContext, WordingClarificationOutput,
     WordingClarificationProposal, WordingClarificationRequest,
+};
+pub use ports::ai_session::{
+    split_claim_drafts, ClaimDraftModelCitation, ClaimDraftModelProposal,
+    CLAIM_DRAFT_SOURCE_FRAME_PREFIX,
 };
 pub use ports::anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort};
 pub use ports::blob_store::{BlobStoreError, BlobStorePort};
@@ -359,6 +365,9 @@ pub use ideapot_domain::topic::{
 pub use ideapot_kernel::blob::{BlobKey, BlobRef, ContentDigest};
 pub use ports::workbench::{WorkbenchReadPort, WorkbenchSnapshot};
 pub use services::agreement::{handle_agreement, TopicAgreementService};
+pub use services::claim_drafts::{
+    present_claim_drafts, suggest_claim_draft_with_progress, SuggestClaimDraftRequest,
+};
 pub use services::sharing::{
     handle_share_items, handle_stop_sharing, ShareItemsPorts, SharingError, SharingService,
     StopSharingPorts,

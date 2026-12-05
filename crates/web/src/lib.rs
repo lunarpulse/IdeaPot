@@ -11,6 +11,7 @@ pub mod artifacts;
 pub(crate) mod assistant_forms;
 pub mod attention;
 pub mod breadth_depth;
+pub(crate) mod claim_drafts;
 pub(crate) mod claim_form;
 pub(crate) mod claim_record;
 pub(crate) mod client_ready;

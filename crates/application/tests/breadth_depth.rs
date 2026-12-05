@@ -233,6 +233,7 @@ impl ModelPort for Recorder {
         };
         self.requests.lock().push(request);
         Ok(ModelAnswer {
+            claim_draft: None,
             evidence: vec!["Recorded evidence".into()],
             hypotheses: vec!["A hypothesis".into()],
             unknowns: vec!["An unknown".into()],

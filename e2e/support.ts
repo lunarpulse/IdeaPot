@@ -3793,6 +3793,78 @@ export async function suggestWording(page: Page): Promise<{ payload: WordingClar
   return { payload: response.request().postDataJSON() as WordingClarificationPayload, response, request: response.request() };
 }
 
+// Private AI claim drafts (14.4; crates/web/src/claim_drafts.rs, crates/wire/src/lib.rs `ClaimDraftProposalWire`).
+export type ClaimDraftCitation = { material: { material_id: string; version: number }; start_byte: number; end_byte: number; excerpt: string };
+export type ClaimDraftRead = {
+  proposal_id: string; status: string; text: string | null; citations: ClaimDraftCitation[]; inputs_used: number;
+  perspective_omissions?: Record<string, number>; topic_recordable: boolean;
+};
+/** The request the app sends to `propose_claim_draft_job`; the DTO may be wrapped in `request`. */
+export type ClaimDraftPayload = { request?: ClaimDraftRequest } & Partial<ClaimDraftRequest>;
+export type ClaimDraftRequest = { session_id: string; command_id: string; materials: { material_id: string; version: number }[] };
+/** The request DTO of a sent claim draft payload. */
+export const claimDraftRequestOf = (payload: ClaimDraftPayload): ClaimDraftRequest => (payload.request ?? payload) as ClaimDraftRequest;
+/** `payload` with `request` replaced by `next` (same wrapping the app used). */
+export const withClaimDraftRequest = (payload: ClaimDraftPayload, next: ClaimDraftRequest): ClaimDraftPayload => (payload.request ? { request: next } : next);
+
+export const claimDrafts = (page: Page) => page.locator('section#claim-drafts[data-component="claim-drafts"]');
+export const claimDraftRequestButton = (page: Page) => claimDrafts(page).locator("#claim-draft-request");
+export const claimDraftReady = (page: Page) => claimDrafts(page).locator("#claim-draft-ready");
+export const claimDraftItem = (page: Page, proposal: string) => claimDrafts(page).locator(`li#claim-draft-${recordTail(proposal)}`);
+export const claimDraftItems = (page: Page) => claimDrafts(page).locator('li[data-component="claim-draft"]');
+/** The source checkbox of the material `title` at `version` in the claim draft request. */
+export const claimDraftSource = (page: Page, title: string, version = 1) =>
+  claimDrafts(page).locator("#claim-draft-materials").getByRole("checkbox", { name: `${title} v${version}`, exact: true });
+
+/** Sends one explicit claim draft request for the checked sources and captures the app's actual transport. */
+export async function requestClaimDraft(page: Page): Promise<{ payload: ClaimDraftPayload; response: Response; request: Request }> {
+  const [response] = await Promise.all([
+    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("propose_claim_draft_job")),
+    claimDraftRequestButton(page).click(),
+  ]);
+  return { payload: response.request().postDataJSON() as ClaimDraftPayload, response, request: response.request() };
+}
+
+/** The session after the draft `response` answered: the request is no longer under way and its draft is said to be ready (`jobSession`). */
+export async function claimDraftSession<S>(page: Page, response: Response): Promise<S> {
+  return jobSession<S>(page, response, async () => {
+    await expect(claimDraftRequestButton(page)).not.toHaveAttribute("aria-busy", "true");
+    await expect(claimDraftReady(page)).toBeVisible();
+  });
+}
+
+/** The topic workbench as the member of `page` reads it (the app's own `read_topic_workbench_reflected`, no session question used). */
+export async function workbenchValue<T = { claims: { claim_id: string; body: string; form: string; state: string; contributor: string; ai_proposed?: boolean; evidence: unknown[] }[] } & Record<string, unknown>>(page: Page, topic: string): Promise<{ value: T; text: string }> {
+  const address = await page.evaluate(() => performance.getEntriesByType("resource").map(entry => entry.name).find(name => name.includes("read_topic_workbench_reflected")) ?? null);
+  if (!address) throw new Error(`workbenchValue: ${page.url()} has not read its workbench`);
+  const response = await page.request.post(address, {
+    headers: { Origin: new URL(page.url()).origin, "Content-Type": "application/json" },
+    data: JSON.stringify({ topic_id: topic, minimum: null }),
+  });
+  const text = await response.text();
+  expect(response.ok(), text).toBe(true);
+  const read = JSON.parse(text);
+  expect(read.status, text).toBe("ready");
+  return { value: read.value as T, text };
+}
+
+export const claimDraftReviewButton = (page: Page, proposal: string) => claimDraftItem(page, proposal).locator(`#claim-draft-review-${recordTail(proposal)}`);
+export const claimDraftProvenance = (page: Page, proposal: string) => draftProvenance(claimDraftItem(page, proposal));
+export const claimDraftNotAdoptable = (page: Page, proposal: string) => claimDraftItem(page, proposal).locator(`#claim-draft-private-${recordTail(proposal)}`);
+export const claimDraftCitationRows = (page: Page, proposal: string) => claimDraftItem(page, proposal).locator('ul[data-component="claim-draft-citations"] > li');
+export const claimDraftText = (page: Page, proposal: string) => claimDraftItem(page, proposal).locator('p[data-component="claim-draft-text"]');
+/** The existing claim form (`Record claim`) with the AI draft's notice that appears while a draft is loaded in it. */
+export const claimFormElement = (page: Page) => page.locator("#record-claim-form-element");
+export const claimAdoptionNotice = (page: Page) => claimFormElement(page).locator('[data-component="claim-draft-adoption"]');
+/** The owner's drafts whose source was withdrawn or can no longer be read (their text is not shown). */
+export const claimDraftsRevoked = (page: Page) => claimDraftItems(page).and(page.locator('[data-claim-draft-status="revoked"]'));
+/** The claim editor's recovery shell after its AI draft's source went away: only the blocked alert and the way out remain. */
+export const claimDraftBlocked = (page: Page) => claimFormElement(page).locator("#claim-draft-adoption-blocked");
+export const claimDraftDetach = (page: Page) => claimFormElement(page).getByRole("button", { name: "Discard AI draft and start a blank claim", exact: true });
+export const claimDraftDiscardConfirm = (page: Page) => claimFormElement(page).getByRole("button", { name: "Discard and start blank", exact: true });
+/** The public claim record's AI-origin line for the claim `claim` (absent for a claim not adopted from a draft). */
+export const claimAiOrigin = (page: Page, claim: string) => page.locator(`[id="${recordAnchor("claim", claim)}"]`).locator('p[data-component="claim-ai-origin"]');
+
 // Artifact links (3.13; shared by invariant impact and impact review).
 export type ArtifactImport = { artifact_id: string; artifact_version: number };
 export type ArtifactLink = { artifact_id: string; artifact_version: number; topic_id: string; event_ids: string[] };

@@ -703,6 +703,7 @@ pub async fn ask_question_with_progress(
     answer.coverage.clear();
     answer.key_questions.clear();
     answer.clarification = None;
+    answer.claim_draft = None;
     let output =
         serde_json::to_string(&answer).map_err(|_| AiSessionCommandError::InvalidModelResponse)?;
     let command = AskQuestion {
@@ -1261,6 +1262,7 @@ pub async fn compose_summary_with_progress(
     answer.coverage.clear();
     answer.key_questions.clear();
     answer.clarification = None;
+    answer.claim_draft = None;
     let output = crate::ContentRef {
         content_id: ids.next_uuid(),
         version: 1,

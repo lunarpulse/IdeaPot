@@ -926,6 +926,7 @@ impl crate::AiSessionReadPort for MemoryCommitPort {
         }
         let breadth_depth_checks = crate::split_breadth_depth_checks(&mut turns);
         let wording_clarifications = crate::split_wording_clarifications(&mut turns);
+        let claim_drafts = crate::split_claim_drafts(&mut turns);
         Ok(Some(crate::AiSessionView {
             state: session,
             version,
@@ -936,6 +937,7 @@ impl crate::AiSessionReadPort for MemoryCommitPort {
             turns,
             breadth_depth_checks,
             wording_clarifications,
+            claim_drafts,
             insights,
             summaries,
             key_question_sets,

@@ -1,8 +1,8 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! S-02 orchestration: reference-only decisions, atomic commands, authorized read models.
 use crate::{
-    AccessReadPort, AccessService, AttachmentWrite, BlobKey, BlobRef, BlobStoreError,
-    BlobStorePort, ClaimRecorded, ClaimRelated, ClockPort, CommitBatch, CommitPort,
+    AccessReadPort, AccessService, AiSessionReadPort, AttachmentWrite, BlobKey, BlobRef,
+    BlobStoreError, BlobStorePort, ClaimRecorded, ClaimRelated, ClockPort, CommitBatch, CommitPort,
     ConnectorSource, ContentRef, ContentStorePort, ContentWrite, ContributionForm, DomainEvent,
     EpistemicState, ExpectedStreamVersion, ExtractionOutcome, ExtractionPort, ExtractionState,
     IdPort, IdempotencyKey, IdempotencyRecord, InputChannel, MaterialAttachment, MaterialAudience,
@@ -1178,6 +1178,7 @@ impl TopicWorkbenchService {
                 scope: self.optional_body(current.scope.as_ref()).await?,
                 review_history,
                 objections: Vec::new(),
+                ai_proposed: current.proposal_origin.is_some(),
                 meaning_corrections: concept
                     .stale_for(*id)
                     .iter()
@@ -2045,8 +2046,31 @@ pub struct WorkbenchCommandPorts<'a> {
 }
 
 /// Executes one authenticated command. The receipt is checked before reading mutable state.
+/// A claim draft adoption is refused here: it needs the private session reader of
+/// [`handle_workbench_with_adoption`], and never falls back to a plain claim.
 pub async fn handle_workbench(
     ports: WorkbenchCommandPorts<'_>,
+    principal: &Principal,
+    request: WorkbenchCommandWire,
+) -> Result<WorkbenchResultWire, WorkbenchError> {
+    handle_workbench_routed(ports, None, principal, request).await
+}
+
+/// [`handle_workbench`] for the production server, which also supplies the
+/// private AI session reader an explicit claim draft adoption is verified with.
+/// Without one, an adoption is `Unavailable`; it never becomes a plain claim.
+pub async fn handle_workbench_with_adoption(
+    ports: WorkbenchCommandPorts<'_>,
+    session_reader: Option<&dyn AiSessionReadPort>,
+    principal: &Principal,
+    request: WorkbenchCommandWire,
+) -> Result<WorkbenchResultWire, WorkbenchError> {
+    handle_workbench_routed(ports, session_reader, principal, request).await
+}
+
+async fn handle_workbench_routed(
+    ports: WorkbenchCommandPorts<'_>,
+    session_reader: Option<&dyn AiSessionReadPort>,
     principal: &Principal,
     request: WorkbenchCommandWire,
 ) -> Result<WorkbenchResultWire, WorkbenchError> {
@@ -2059,6 +2083,7 @@ pub async fn handle_workbench(
         WorkbenchActionWire::WithdrawMaterial { .. } => "WithdrawMaterial",
         WorkbenchActionWire::ReportMaterialAccessLost { .. } => "ReportMaterialAccessLost",
         WorkbenchActionWire::RecordClaim { .. } => "RecordClaim",
+        WorkbenchActionWire::AdoptClaimDraft { .. } => "AdoptClaimDraft",
         WorkbenchActionWire::ReviewClaim { .. } => "ReviewClaim",
         WorkbenchActionWire::RelateClaim { .. } => "RelateClaim",
         WorkbenchActionWire::RaiseObjection { .. } => "RaiseObjection",
@@ -2070,13 +2095,14 @@ pub async fn handle_workbench(
         "workbench",
         command_type,
         topic_id,
-        handle_workbench_inner(ports, principal, request, command_type),
+        handle_workbench_inner(ports, session_reader, principal, request, command_type),
     )
     .await
 }
 
 async fn handle_workbench_inner(
     ports: WorkbenchCommandPorts<'_>,
+    session_reader: Option<&dyn AiSessionReadPort>,
     principal: &Principal,
     request: WorkbenchCommandWire,
     command_type: &'static str,
@@ -2092,6 +2118,13 @@ async fn handle_workbench_inner(
         clock,
     } = ports;
     use ideapot_domain::{claim, source, topic};
+    if matches!(request.action, WorkbenchActionWire::AdoptClaimDraft { .. })
+        && principal.actor.kind != ideapot_kernel::hashchain::ActorKind::Human
+    {
+        return Err(WorkbenchError::Invalid(
+            "Only a person can adopt a claim draft".into(),
+        ));
+    }
     let principal_id = principal
         .actor
         .id
@@ -2133,6 +2166,41 @@ async fn handle_workbench_inner(
     let fold = Fold::from_snapshot(&snapshot);
     let allowed = allowed_materials(principal_id, &snapshot, &fold);
     let mut expected = BTreeMap::from([(request.topic_id, snapshot.access.facts.version)]);
+    // The explicit adoption of a private claim draft: the server verifies the
+    // owner's exact proposal and its inputs, then records it as an ordinary
+    // human claim whose ledger event carries the private origin.
+    let mut proposal_origin = None;
+    let action = match request.action {
+        WorkbenchActionWire::AdoptClaimDraft {
+            session_id,
+            proposal_id,
+            claim,
+        } => {
+            let reader = session_reader.ok_or(WorkbenchError::Unavailable)?;
+            let (origin, pins) = super::claim_drafts::claim_draft_adoption_origin(
+                reader,
+                principal_id,
+                &snapshot,
+                &fold,
+                session_id,
+                proposal_id,
+            )
+            .await?;
+            expected.extend(pins);
+            proposal_origin = Some(origin);
+            WorkbenchActionWire::RecordClaim {
+                body: claim.body,
+                form: claim.form,
+                state: claim.state,
+                evidence: claim.evidence,
+                condition: claim.condition,
+                scope: claim.scope,
+                review_result: claim.review_result,
+                interprets: claim.interprets,
+            }
+        }
+        other => other,
+    };
     let mut writes = Vec::new();
     let mut attachment_writes = Vec::new();
     let mut additional_events = Vec::new();
@@ -2151,7 +2219,7 @@ async fn handle_workbench_inner(
     // judge it on the s1 graph and declare what they read, whether or not
     // they trigger.
     let premise_graph = matches!(
-        request.action,
+        action,
         WorkbenchActionWire::ReviewClaim { .. }
             | WorkbenchActionWire::ResolveObjection { .. }
             | WorkbenchActionWire::ReviseMaterial { .. }
@@ -2164,7 +2232,7 @@ async fn handle_workbench_inner(
         .map(crate::PremiseGraph::target_claims)
         .unwrap_or_default();
     let mut premise_source = None;
-    let (target_id, event) = match request.action {
+    let (target_id, event) = match action {
         WorkbenchActionWire::RevisePurpose {
             purpose_version,
             purpose,
@@ -2659,6 +2727,7 @@ async fn handle_workbench_inner(
                     scope: optional_content(&mut writes, ids, scope),
                     review_result: optional_content(&mut writes, ids, review_result),
                     contributor: principal_id,
+                    proposal_origin: proposal_origin.take(),
                 },
             )
             .map_err(domain_error)?;
@@ -2958,6 +3027,9 @@ async fn handle_workbench_inner(
                 (objection_id, DomainEvent::ObjectionResolved(resolution))
             }
         }
+        // Normalized to `RecordClaim` above; an adoption never reaches here
+        // unverified, and never becomes any other command.
+        WorkbenchActionWire::AdoptClaimDraft { .. } => return Err(WorkbenchError::Unavailable),
     };
     let receipt = Box::pin(commit_workbench_batch(WorkbenchBatch {
         commit,
@@ -3309,6 +3381,8 @@ pub(crate) async fn commit_workbench_batch(
         },
         cursor: String::new(),
     };
+    let adopted_claim =
+        matches!(&event, DomainEvent::ClaimRecorded(claim) if claim.proposal_origin.is_some());
     additional_events.insert(0, (target_id, event));
     let recorded_at = clock.now_micros();
     let events = additional_events
@@ -3346,6 +3420,7 @@ pub(crate) async fn commit_workbench_batch(
         .commit(CommitBatch {
             topic_guard: if objection_command
                 || revised_invariant.is_some()
+                || adopted_claim
                 || changed_material.is_some_and(|(_, _, kind)| {
                     kind != ideapot_domain::cause::ChangeCauseKind::MaterialRevised
                         || fold.materials[&target_id].registration.audience

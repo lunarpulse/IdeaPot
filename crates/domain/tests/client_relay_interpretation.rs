@@ -108,6 +108,7 @@ fn golden_opinion() -> ClientStatementRecorded {
 /// The `workbench_claim_recorded` golden claim with the given citations.
 fn golden_claim(interprets: Option<Vec<ClientStatementCitation>>) -> ClaimRecorded {
     ClaimRecorded {
+        proposal_origin: None,
         schema_version: 1,
         topic_id: id(1),
         claim_id: id(14),
@@ -810,6 +811,7 @@ fn cite_errors_have_their_fixed_wording_without_identifiers() {
 
 fn record(state: EpistemicState, interprets: Vec<ClientStatementCitation>) -> RecordClaim {
     RecordClaim {
+        proposal_origin: None,
         claim_id: id(3),
         topic_id: TOPIC,
         body: r(4, 1),

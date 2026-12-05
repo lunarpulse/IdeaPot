@@ -90,6 +90,15 @@ fn unframed_error(body: &[u8]) -> ServerFnError {
 /// says the general `Working…`. A new job names its stages here.
 pub(crate) fn stage_text(job: JobKindWire, stage: ProgressStageWire) -> Msg {
     match (job, stage) {
+        (JobKindWire::ClaimDraftProposal, ProgressStageWire::ContextAssembly) => {
+            Msg::ProgressClaimDraftContext
+        }
+        (JobKindWire::ClaimDraftProposal, ProgressStageWire::ModelWait) => {
+            Msg::ProgressClaimDraftModel
+        }
+        (JobKindWire::ClaimDraftProposal, ProgressStageWire::Recording) => {
+            Msg::ProgressClaimDraftRecording
+        }
         (_, ProgressStageWire::ContextAssembly) => Msg::ProgressContext,
         (_, ProgressStageWire::ModelWait) => Msg::ProgressModel,
         (JobKindWire::PrivateQuestion, ProgressStageWire::Recording) => Msg::ProgressAskSaving,
@@ -263,15 +272,17 @@ mod server {
     use ideapot_application::ports::ClockPort;
     use ideapot_application::{
         ask_question_with_progress, check_breadth_depth_with_progress,
-        compose_summary_with_progress, suggest_wording_clarification_with_progress, AccessReadPort,
-        AccessService, AiSessionCommandError, AiSessionModelPorts, AiSessionView,
-        AskQuestionRequest, CheckArea, CheckBreadthDepthRequest, ComposeSummaryRequest,
-        JobProgress, Principal, StageHook, SuggestWordingClarificationRequest,
+        compose_summary_with_progress, suggest_claim_draft_with_progress,
+        suggest_wording_clarification_with_progress, AccessReadPort, AccessService,
+        AiSessionCommandError, AiSessionModelPorts, AiSessionView, AskQuestionRequest, CheckArea,
+        CheckBreadthDepthRequest, ComposeSummaryRequest, JobProgress, Principal, StageHook,
+        SuggestClaimDraftRequest, SuggestWordingClarificationRequest,
     };
     use ideapot_kernel::Uuid;
     use ideapot_wire::{
         encode_frame, AiSessionWire, JobFailureWire, JobKindWire, JobOutcomeWire,
-        ProgressFrameWire, ProgressStageWire, PROGRESS_MAGIC, WIRE_SCHEMA_VERSION,
+        MaterialCitationWire, ProgressFrameWire, ProgressStageWire, PROGRESS_MAGIC,
+        WIRE_SCHEMA_VERSION,
     };
 
     use crate::app_state::{app_state, AppState};
@@ -336,7 +347,8 @@ mod server {
             JobKindWire::ShareSummary => crate::machine_text::SERVICE_UNAVAILABLE,
             JobKindWire::PrivateQuestion
             | JobKindWire::BreadthDepthCheck
-            | JobKindWire::WordingClarification => crate::machine_text::SESSION_UNAVAILABLE,
+            | JobKindWire::WordingClarification
+            | JobKindWire::ClaimDraftProposal => crate::machine_text::SESSION_UNAVAILABLE,
         };
         served_failure(&ServerFnError::new(sentence))
     }
@@ -405,6 +417,9 @@ mod server {
             topic_version: u64,
             wording_version: u64,
         },
+        ClaimDraft {
+            materials: Vec<MaterialCitationWire>,
+        },
     }
 
     impl JobWork {
@@ -414,6 +429,7 @@ mod server {
                 Self::Summary { .. } => JobKindWire::ShareSummary,
                 Self::Check { .. } => JobKindWire::BreadthDepthCheck,
                 Self::Wording { .. } => JobKindWire::WordingClarification,
+                Self::ClaimDraft { .. } => JobKindWire::ClaimDraftProposal,
             }
         }
     }
@@ -605,6 +621,21 @@ mod server {
                 )
                 .await
             }
+            JobWork::ClaimDraft { materials } => {
+                suggest_claim_draft_with_progress(
+                    &ports,
+                    principal,
+                    SuggestClaimDraftRequest {
+                        session_id,
+                        command_id,
+                        materials,
+                        model_id,
+                        input_budget,
+                    },
+                    sink,
+                )
+                .await
+            }
         };
         if let Err(error) = result {
             return Some(JobOutcomeWire::Refused(failure_code(error)));
@@ -772,11 +803,12 @@ mod tests {
     use ideapot_application::AiSessionCommandError;
     use ideapot_wire::{encode_frame, PROGRESS_MAGIC};
 
-    const JOBS: [JobKindWire; 4] = [
+    const JOBS: [JobKindWire; 5] = [
         JobKindWire::PrivateQuestion,
         JobKindWire::ShareSummary,
         JobKindWire::BreadthDepthCheck,
         JobKindWire::WordingClarification,
+        JobKindWire::ClaimDraftProposal,
     ];
 
     const CODES: [JobFailureWire; 12] = [
@@ -821,6 +853,9 @@ mod tests {
                 clarification_failure(error),
                 failure_resets_request(error)
             ),
+            JobKindWire::ClaimDraftProposal => {
+                format!("{:?}", crate::claim_drafts::draft_failure(error))
+            }
         }
     }
 
@@ -853,6 +888,9 @@ mod tests {
                 crate::machine_text::NOT_RELATED,
                 crate::machine_text::NO_WORDING,
             ],
+            JobKindWire::ClaimDraftProposal => {
+                &["Select at least one material for the claim draft."]
+            }
         };
         errors.extend(invalid.iter().map(|reason| E::Invalid((*reason).into())));
         errors
@@ -864,6 +902,21 @@ mod tests {
     fn every_job_reads_a_streamed_refusal_as_it_read_the_sentence() {
         for job in JOBS {
             for error in refusals(job) {
+                // The claim draft has no unframed path: it only ever reads
+                // the framed code, and a definite refusal of its request is
+                // `ClaimDraftFailRequest`.
+                if job == JobKindWire::ClaimDraftProposal
+                    && matches!(error, AiSessionCommandError::Invalid(_))
+                {
+                    let code = server::failure_code(error.clone());
+                    assert_eq!(code, JobFailureWire::InvalidRequest, "{error:?}");
+                    assert_eq!(
+                        shown(job, &refusal_error(code)),
+                        format!("{:?}", Msg::ClaimDraftFailRequest),
+                        "{error:?}"
+                    );
+                    continue;
+                }
                 let before = shown(job, &crate::routes::ai_session_failure(error.clone()));
                 let streamed = shown(job, &refusal_error(server::failure_code(error.clone())));
                 assert_eq!(streamed, before, "{job:?} {error:?}");
@@ -1175,6 +1228,7 @@ mod tests {
             JobKindWire::ShareSummary => "sharing-summary",
             JobKindWire::BreadthDepthCheck => "breadth-depth",
             JobKindWire::WordingClarification => "wording-clarification",
+            JobKindWire::ClaimDraftProposal => "claim-draft",
         }
     }
 
@@ -1237,6 +1291,11 @@ mod tests {
     fn only_the_stage_is_announced() {
         for job in JOBS {
             let base = base(job);
+            let waiting = if job == JobKindWire::ClaimDraftProposal {
+                "Waiting for the AI to draft a claim"
+            } else {
+                "Waiting for the AI model"
+            };
             let html = line(
                 job,
                 stage_shown(job, ProgressStageWire::ModelWait, 7),
@@ -1246,7 +1305,7 @@ mod tests {
             assert_eq!(
                 html,
                 format!(
-                    "<p id=\"{base}-progress-line\" class=\"form-progress\"><span id=\"{base}-progress\" role=\"status\">Waiting for the AI model</span><span class=\"form-progress__elapsed\">9 s</span></p>"
+                    "<p id=\"{base}-progress-line\" class=\"form-progress\"><span id=\"{base}-progress\" role=\"status\">{waiting}</span><span class=\"form-progress__elapsed\">9 s</span></p>"
                 ),
                 "{job:?}"
             );
@@ -1292,22 +1351,46 @@ mod tests {
                 "Checking and saving the suggestion",
                 "제안을 확인하고 저장하는 중",
             ),
+            JobKindWire::ClaimDraftProposal => (
+                Msg::ProgressClaimDraftRecording,
+                "Checking citations and saving the private draft",
+                "인용을 확인하고 비공개 초안을 저장하는 중",
+            ),
         };
         for job in JOBS {
             let (recording, english, korean) = saving(job);
+            let draft = job == JobKindWire::ClaimDraftProposal;
             for (stage, msg, english, korean) in [
-                (
-                    ProgressStageWire::ContextAssembly,
-                    Msg::ProgressContext,
-                    "Gathering the topic context",
-                    "사안 맥락을 모으는 중",
-                ),
-                (
-                    ProgressStageWire::ModelWait,
-                    Msg::ProgressModel,
-                    "Waiting for the AI model",
-                    "AI 모델의 답을 기다리는 중",
-                ),
+                if draft {
+                    (
+                        ProgressStageWire::ContextAssembly,
+                        Msg::ProgressClaimDraftContext,
+                        "Checking the selected sources",
+                        "선택한 자료를 확인하는 중",
+                    )
+                } else {
+                    (
+                        ProgressStageWire::ContextAssembly,
+                        Msg::ProgressContext,
+                        "Gathering the topic context",
+                        "사안 맥락을 모으는 중",
+                    )
+                },
+                if draft {
+                    (
+                        ProgressStageWire::ModelWait,
+                        Msg::ProgressClaimDraftModel,
+                        "Waiting for the AI to draft a claim",
+                        "AI가 주장 초안을 작성하는 중",
+                    )
+                } else {
+                    (
+                        ProgressStageWire::ModelWait,
+                        Msg::ProgressModel,
+                        "Waiting for the AI model",
+                        "AI 모델의 답을 기다리는 중",
+                    )
+                },
                 (ProgressStageWire::Recording, recording, english, korean),
                 (
                     ProgressStageWire::Unknown,

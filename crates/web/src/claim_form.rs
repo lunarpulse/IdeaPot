@@ -11,11 +11,12 @@ use std::collections::BTreeMap;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::workbench::{
-    ClientStatementCandidateWire, ClientStatementCitationWire, MaterialCitationWire, MaterialWire,
-    WorkbenchActionWire, WorkbenchCommandWire,
+    ClaimDraftReviewWire, ClientStatementCandidateWire, ClientStatementCitationWire,
+    MaterialCitationWire, MaterialWire, WorkbenchActionWire, WorkbenchCommandWire,
 };
 
 use crate::claim_record::statement_kind;
+use crate::command::Retry;
 use crate::controls::{
     ActionControl, ActionKind, CheckOption, ChoiceGroup, InputControl, SelectControl,
 };
@@ -94,6 +95,32 @@ pub(crate) struct ClaimDraft {
     pub(crate) evidence: Vec<MaterialCitationWire>,
     /// The cited client statements by number, each at the wording chosen.
     pub(crate) citations: BTreeMap<u64, u64>,
+    /// The AI draft this text began as, when the member reviewed one.
+    pub(crate) adoption: Option<ClaimAdoption>,
+}
+
+/// The private AI draft an editor's text began as: the owner's session and
+/// its proposal, and the draft's own words (kept only to tell them from the
+/// member's, and cleared when the draft's source is revoked). It only says
+/// where a record came from; the form and state stay the member's choices.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ClaimAdoption {
+    pub(crate) session_id: Uuid,
+    pub(crate) proposal_id: Uuid,
+    pub(crate) proposed: String,
+}
+
+/// What reviewing an AI draft does to the claim editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReviewStep {
+    /// Fill the editor with the draft.
+    Load,
+    /// The draft is already in the editor: only open it.
+    Reopen,
+    /// The editor holds the member's own text: ask before replacing it.
+    Confirm,
+    /// A submission of the editor has no confirmed result: leave it alone.
+    Blocked,
 }
 
 /// One change of the draft.
@@ -115,11 +142,18 @@ pub(crate) enum ClaimEdit {
         version: u64,
         on: bool,
     },
+    /// The member discards the AI draft and everything in the editor: a blank
+    /// claim starts, which is never the draft's text under an ordinary record.
+    DetachAdoption,
 }
 
 /// Applies the edit and says which field it changed.
 pub(crate) fn apply_edit(draft: &mut ClaimDraft, edit: ClaimEdit) -> ClaimField {
     match edit {
+        ClaimEdit::DetachAdoption => {
+            *draft = ClaimDraft::default();
+            ClaimField::Body
+        }
         ClaimEdit::Body(text) => {
             draft.body = text;
             ClaimField::Body
@@ -248,6 +282,42 @@ pub(crate) fn record_claim_action(draft: &ClaimDraft) -> WorkbenchActionWire {
             .iter()
             .map(|(&statement, &version)| ClientStatementCitationWire { statement, version })
             .collect(),
+    }
+}
+
+/// The request of a draft that passed [`validate`] as the member's decision:
+/// an ordinary record, or, for a draft that began as the owner's AI draft,
+/// its explicit adoption with the very fields the member reviewed. Form and
+/// state are always the member's own.
+pub(crate) fn claim_action(draft: &ClaimDraft) -> WorkbenchActionWire {
+    match (&draft.adoption, record_claim_action(draft)) {
+        (
+            Some(adoption),
+            WorkbenchActionWire::RecordClaim {
+                body,
+                form,
+                state,
+                evidence,
+                condition,
+                scope,
+                review_result,
+                interprets,
+            },
+        ) => WorkbenchActionWire::AdoptClaimDraft {
+            session_id: adoption.session_id,
+            proposal_id: adoption.proposal_id,
+            claim: ClaimDraftReviewWire {
+                body,
+                form,
+                state,
+                evidence,
+                condition,
+                scope,
+                review_result,
+                interprets,
+            },
+        },
+        (_, action) => action,
     }
 }
 
@@ -431,6 +501,12 @@ pub(crate) fn RecordClaimFormView(
     statements: Vec<ClientStatementCandidateWire>,
     #[props(default)] onedit: EventHandler<ClaimEdit>,
     #[props(default)] onsubmit: EventHandler<()>,
+    #[props(default)] adoption_blocked: Option<Msg>,
+    #[props(default)] ondetach: EventHandler<()>,
+    #[props(default)] shell: bool,
+    #[props(default)] can_discard: bool,
+    #[props(default)] confirming_discard: bool,
+    #[props(default)] onconfirm: EventHandler<bool>,
 ) -> Element {
     let t = use_text();
     let error = |field: ClaimField| {
@@ -462,8 +538,28 @@ pub(crate) fn RecordClaimFormView(
                 event.prevent_default();
                 onsubmit.call(());
             },
+            if shell {
+                div { class: "form-fields",
+                    AdoptionBlock {
+                        blocked: adoption_blocked.clone(),
+                        can_discard,
+                        confirming: confirming_discard,
+                        ondetach,
+                        onconfirm,
+                    }
+                }
+            } else {
             fieldset { class: "form-fields", disabled: busy,
                 p { class: "type-meta", "{t.get(Msg::ClaimAudienceNote)}" }
+                if draft.adoption.is_some() {
+                    AdoptionBlock {
+                        blocked: adoption_blocked.clone(),
+                        can_discard,
+                        confirming: confirming_discard,
+                        ondetach,
+                        onconfirm,
+                    }
+                }
                 InputControl {
                     id: ClaimField::Body.id(),
                     label: t.get(Msg::ClaimBodyLabel).into_owned(),
@@ -533,6 +629,8 @@ pub(crate) fn RecordClaimFormView(
                     }
                 }
             }
+            }
+            if !shell || !can_discard {
             div { class: "action-row",
                 ActionControl {
                     id: "record-claim-submit",
@@ -541,9 +639,81 @@ pub(crate) fn RecordClaimFormView(
                     submit: true,
                     busy,
                     busy_label: t.get(Msg::RecordClaimWorking).into_owned(),
+                    blocked_reason: adoption_blocked
+                        .clone()
+                        .filter(|_| can_discard)
+                        .map(|reason| t.get(reason).into_owned()),
                 }
             }
+            }
             FormStatusLine { id: "record-claim-status".to_string(), status: status.clone() }
+        }
+    }
+}
+
+/// The AI draft's notice of the claim editor: the mark that an AI wrote the
+/// text, what it means, why the draft cannot be recorded (when it cannot) and
+/// the one way out of that, which discards everything and starts a blank
+/// claim after a confirmation. It never turns the draft into an ordinary
+/// claim.
+#[component]
+fn AdoptionBlock(
+    blocked: Option<Msg>,
+    can_discard: bool,
+    confirming: bool,
+    ondetach: EventHandler<()>,
+    onconfirm: EventHandler<bool>,
+) -> Element {
+    let t = use_text();
+    let blocked = blocked.map(|reason| t.get(reason).into_owned());
+    rsx! {
+        div { "data-component": "claim-draft-adoption", class: "stack-tight",
+            crate::ai_output::DraftProvenance {
+                kind: "claim-adoption",
+                marker: Msg::AiGeneratedNotAgreement,
+                marker_component: "claim-draft-adoption-marker",
+                notes: vec![t.get(Msg::ClaimDraftAdoptionNote).into_owned()],
+            }
+            if let Some(reason) = &blocked {
+                p { id: "claim-draft-adoption-blocked", role: "alert", "{reason}" }
+                if can_discard {
+                    if confirming {
+                        p {
+                            role: "alert",
+                            tabindex: "-1",
+                            onmounted: move |event| {
+                                spawn(async move {
+                                    let _ = event.set_focus(true).await;
+                                });
+                            },
+                            "{t.get(Msg::ClaimDraftDiscardNotice)}"
+                        }
+                        div { class: "action-row",
+                            ActionControl {
+                                id: "claim-draft-discard-confirm",
+                                label: t.get(Msg::ClaimDraftDiscardConfirm).into_owned(),
+                                kind: ActionKind::Primary,
+                                onclick: move |_| onconfirm.call(true),
+                            }
+                            ActionControl {
+                                id: "claim-draft-discard-keep",
+                                label: t.get(Msg::ClaimDraftDiscardKeep).into_owned(),
+                                kind: ActionKind::Secondary,
+                                onclick: move |_| onconfirm.call(false),
+                            }
+                        }
+                    } else {
+                        div { class: "action-row",
+                            ActionControl {
+                                id: "claim-draft-detach",
+                                label: t.get(Msg::ClaimDraftDetach).into_owned(),
+                                kind: ActionKind::Secondary,
+                                onclick: move |_| ondetach.call(()),
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -578,7 +748,7 @@ impl FormSpec for RecordClaimSpec {
     }
 
     fn request(topic_id: Uuid, draft: &ClaimDraft) -> WorkbenchCommandWire {
-        workbench_request(topic_id, record_claim_action(draft))
+        workbench_request(topic_id, claim_action(draft))
     }
 
     fn field_id(field: ClaimField, _base: &str) -> String {
@@ -629,6 +799,70 @@ impl ClaimFormState {
     pub(crate) fn reset(self) {
         self.store.reset();
     }
+
+    /// What reviewing the draft `proposal_id` would do to the editor. The
+    /// draft already loaded is only shown again; an unsettled submission is
+    /// never replaced; the member's own text is replaced only once they
+    /// confirm.
+    pub(crate) fn review_step(self, proposal_id: Uuid, confirmed: bool) -> ReviewStep {
+        let model = self.model.peek();
+        if model
+            .draft
+            .adoption
+            .as_ref()
+            .is_some_and(|adoption| adoption.proposal_id == proposal_id)
+        {
+            ReviewStep::Reopen
+        } else if model.unsettled() {
+            ReviewStep::Blocked
+        } else if model.holds_input() && !confirmed {
+            ReviewStep::Confirm
+        } else {
+            ReviewStep::Load
+        }
+    }
+
+    /// Fills the editor with a draft and opens it. Only the text and the
+    /// materials the draft cites are filled: the contribution form and the
+    /// verification state stay empty for the member to choose, and nothing is
+    /// sent.
+    pub(crate) fn load_review(self, adoption: ClaimAdoption, evidence: Vec<MaterialCitationWire>) {
+        let mut model = self.model;
+        model.with_mut(|model| {
+            model.draft = ClaimDraft {
+                body: adoption.proposed.clone(),
+                evidence,
+                adoption: Some(adoption),
+                ..ClaimDraft::default()
+            };
+            model.following = false;
+            model.issues = Issues::none();
+            model.status = None;
+            model.retry = Retry::new();
+        });
+        self.reopen();
+    }
+
+    /// Opens the editor as it is.
+    pub(crate) fn reopen(self) {
+        let mut on_demand = self.on_demand;
+        on_demand.with_mut(OnDemand::opened);
+    }
+
+    /// A revoked source clears the protected draft: the body (the draft's
+    /// words and anything mixed into them), the cited evidence and the text
+    /// kept to recognise the draft are all discarded, never partly kept.
+    pub(crate) fn clear_protected_draft(self) {
+        let mut model = self.model;
+        model.with_mut(|model| {
+            let Some(adoption) = model.draft.adoption.as_mut() else {
+                return;
+            };
+            adoption.proposed.clear();
+            model.draft.body.clear();
+            model.draft.evidence.clear();
+        });
+    }
 }
 
 /// The record-claim form on the frame's state. It is hidden by its section,
@@ -649,7 +883,45 @@ pub(crate) fn RecordClaimForm(
         reload_generation,
     );
     let (draft, issues, status, busy) = form.shown(&());
+    // What the private session now says of the AI draft the editor holds:
+    // the client short-circuits one that is history, revoked or private, and
+    // the server stays the authority on all of them. An unsettled submission
+    // is never short-circuited: only the exact retained request confirms it.
+    let frame = try_use_context::<crate::topic_frame::TopicFrameState>();
+    let standing = draft.adoption.as_ref().and_then(|adoption| {
+        let frame = frame.as_ref()?;
+        let session = frame.assistant.session.read();
+        Some(crate::claim_drafts::adoption_standing(
+            (*session).as_ref(),
+            &materials,
+            adoption,
+        ))
+    });
+    let unsettled = state.model.read().unsettled();
+    let adoption_blocked = if unsettled {
+        None
+    } else {
+        standing.and_then(crate::claim_drafts::standing_refusal)
+    };
+    let revoked = standing == Some(crate::claim_drafts::Standing::Revoked);
+    use_effect(use_reactive!(|revoked, unsettled| {
+        if revoked && !unsettled {
+            state.clear_protected_draft();
+        }
+    }));
+    // A revoked source's draft is never drawn: the editor is a shell from
+    // this very render (not from an effect), whatever the model still holds
+    // for an unsettled request's exact retry.
+    let shell = revoked;
+    let refused = adoption_blocked.is_some();
+    let notice = if shell && unsettled {
+        Some(Msg::ClaimDraftAdoptRevokedPending)
+    } else {
+        adoption_blocked
+    };
+    let mut confirming = use_signal(|| false);
     let editing = form.clone();
+    let discarding = form.clone();
     rsx! {
         RecordClaimFormView {
             draft,
@@ -658,8 +930,26 @@ pub(crate) fn RecordClaimForm(
             busy,
             materials,
             statements,
+            adoption_blocked: notice,
+            shell,
+            can_discard: !unsettled,
+            confirming_discard: confirming() && !unsettled,
             onedit: move |edit| editing.edit(&(), edit),
-            onsubmit: move |_| form.submit(&()),
+            ondetach: move |_| confirming.set(true),
+            onconfirm: move |discard: bool| {
+                confirming.set(false);
+                if discard {
+                    discarding.edit(&(), ClaimEdit::DetachAdoption);
+                    crate::section_scroll::focus_element_when_settled(ClaimField::Body.id());
+                } else {
+                    crate::section_scroll::focus_element_when_settled("claim-draft-detach");
+                }
+            },
+            onsubmit: move |_| {
+                if !refused && (!shell || unsettled) {
+                    form.submit(&());
+                }
+            },
         }
     }
 }

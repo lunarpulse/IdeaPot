@@ -1601,6 +1601,7 @@ mod client_statement_tests {
             Uuid::from_u128(claim_id.as_u128() + 100),
             claim_id,
             DomainEvent::ClaimRecorded(ClaimRecorded {
+                proposal_origin: None,
                 schema_version: 1,
                 claim_id,
                 topic_id: id(1),

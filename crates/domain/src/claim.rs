@@ -108,6 +108,10 @@ pub struct ClaimRecorded {
     /// empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interprets: Option<Vec<ClientStatementCitation>>,
+    /// The private AI proposal an adopted claim came from. `None` = not an
+    /// AI-draft adoption (absent from the canonical bytes and serde).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal_origin: Option<ContentRef>,
 }
 
 impl CanonicalEncode for ClaimRecorded {
@@ -120,6 +124,7 @@ impl CanonicalEncode for ClaimRecorded {
         enc.field("evidence", &self.evidence);
         enc.field("form", &self.form);
         enc.field("interprets", &self.interprets);
+        enc.field("proposal_origin", &self.proposal_origin);
         enc.field("review_result", &self.review_result);
         enc.field("schema_version", &self.schema_version);
         enc.field("scope", &self.scope);
@@ -143,6 +148,9 @@ pub struct RecordClaim {
     pub contributor: Uuid,
     /// The cited client statements; empty when the claim interprets none.
     pub interprets: Vec<ClientStatementCitation>,
+    /// Server-internal lineage of an adopted AI claim draft; set only by the
+    /// trusted application command, never by a client.
+    pub proposal_origin: Option<ContentRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -306,6 +314,10 @@ pub fn decide_record(
     if command.body.version == 0
         || command.scope.as_ref().is_some_and(|r| r.version == 0)
         || command.interprets.iter().any(|c| c.version == 0)
+        || command
+            .proposal_origin
+            .as_ref()
+            .is_some_and(|r| r.version == 0)
     {
         return Err(ClaimError::InvalidContentReference);
     }
@@ -322,6 +334,7 @@ pub fn decide_record(
         review_result: command.review_result,
         contributor: command.contributor,
         interprets: Some(command.interprets).filter(|cited| !cited.is_empty()),
+        proposal_origin: command.proposal_origin,
     })
 }
 

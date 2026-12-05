@@ -231,6 +231,14 @@ pub(crate) fn ClaimRecord(
                 p { class: "claim-record__row",
                     {t.get(Msg::ClaimMeta { state: claim.state.clone(), form: claim.form.clone(), contributor: claim.contributor.clone() }).into_owned()}
                 }
+                if claim.ai_proposed {
+                    p {
+                        id: format!("{}-ai-origin", record_anchor("claim", &claim.claim_id)),
+                        class: "claim-record__row",
+                        "data-component": "claim-ai-origin",
+                        {t.get(Msg::ClaimAiOrigin { contributor: claim.contributor.clone() }).into_owned()}
+                    }
+                }
                 if claim.state == machine_if_premise {
                     p { class: "claim-record__row", "{t.get(Msg::ClaimNotAdopted)}" }
                 }

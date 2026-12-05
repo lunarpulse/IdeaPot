@@ -554,6 +554,49 @@ pub struct AiSessionWire {
     /// The owner's AI wording suggestions for the topic's decision; never shared.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wording_clarifications: Vec<WordingClarificationWire>,
+    /// The owner's private AI claim drafts from selected materials; never
+    /// shared, and no human claim until the owner adopts one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub claim_drafts: Vec<ClaimDraftProposalWire>,
+}
+
+/// Explicit request for an AI claim draft from the owner's selected exact
+/// material versions. The ids are the owner's own session and command ids.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClaimDraftRequestWire {
+    pub session_id: Uuid,
+    pub command_id: Uuid,
+    pub materials: Vec<MaterialCitationWire>,
+}
+
+/// One stored AI claim draft as its owner sees it. `proposal_id` is the
+/// owner's own handle for adopting it; no other id crosses this boundary.
+/// A revoked draft carries `text: None` and no citations.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClaimDraftProposalWire {
+    pub proposal_id: Uuid,
+    pub status: ProposalStatusWire,
+    pub text: Option<String>,
+    pub citations: Vec<ClaimDraftCitationWire>,
+    /// How many selected materials the AI was given.
+    pub inputs_used: u32,
+    /// Visible perspective records the AI was not given, by kind. Absent when
+    /// not captured, which says nothing about full coverage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub perspective_omissions: Option<PerspectiveOmissionsWire>,
+    /// Whether every material the AI was given is readable by the whole topic,
+    /// so the draft may become a shared claim.
+    pub topic_recordable: bool,
+}
+
+/// One server-verified citation of a claim draft: the exact material version
+/// and the UTF-8 byte range of the excerpt within it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClaimDraftCitationWire {
+    pub material: MaterialCitationWire,
+    pub start_byte: u64,
+    pub end_byte: u64,
+    pub excerpt: String,
 }
 
 /// Explicit request for an AI wording suggestion on the stored decision

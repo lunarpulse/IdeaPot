@@ -50,6 +50,31 @@ pub struct ModelAnswer {
     /// `None` is not serialized, so existing answers keep their bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clarification: Option<WordingClarificationProposal>,
+    /// Only a claim draft proposal fills this: the private claim text and
+    /// its source excerpts, for the requester only. Cleared on every other
+    /// path; `None` is not serialized, so existing answers keep their bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim_draft: Option<ClaimDraftModelProposal>,
+}
+
+/// Prefix of each source frame header the assembler writes in a claim draft
+/// prompt: `Claim source <source> (<utf8_byte_count> bytes):\n`, then exactly
+/// that many UTF-8 bytes of the source body and `\n`.
+pub const CLAIM_DRAFT_SOURCE_FRAME_PREFIX: &str = "Claim source ";
+
+/// The model's proposed claim text with verbatim source excerpts. It names
+/// no domain identifier: `source` is the assembler's 1-based ordinal, and
+/// `excerpt` is a nonempty exact substring of that source's body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimDraftModelProposal {
+    pub body: String,
+    pub citations: Vec<ClaimDraftModelCitation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimDraftModelCitation {
+    pub source: u32,
+    pub excerpt: String,
 }
 
 /// The AI's clearer decision wording, conditions and uncertainty, and every
@@ -431,6 +456,9 @@ pub struct AiSessionView {
     /// Wording clarifications, split out of `turns` by
     /// `split_wording_clarifications`: question = request JSON, answer = output JSON.
     pub wording_clarifications: Vec<SessionTurn>,
+    /// Private claim draft proposals, split out of `turns` by
+    /// `split_claim_drafts`: question = request JSON, answer = output JSON.
+    pub claim_drafts: Vec<SessionTurn>,
     pub insights: Vec<SessionInsight>,
     pub summaries: Vec<SessionSummary>,
     /// Private key-question sets the owner adopted, in ledger order.
@@ -456,6 +484,16 @@ pub fn split_wording_clarifications(turns: &mut Vec<SessionTurn>) -> Vec<Session
     split_purpose(
         turns,
         ideapot_domain::ai_session::WORDING_CLARIFICATION_PURPOSE,
+    )
+}
+
+/// Moves every claim draft proposal out of `turns`, keeping order. Every
+/// backend calls this right beside `split_wording_clarifications`, so no turn
+/// consumer sees a private draft. A turn without provenance stays.
+pub fn split_claim_drafts(turns: &mut Vec<SessionTurn>) -> Vec<SessionTurn> {
+    split_purpose(
+        turns,
+        ideapot_domain::ai_session::CLAIM_DRAFT_PROPOSAL_PURPOSE,
     )
 }
 

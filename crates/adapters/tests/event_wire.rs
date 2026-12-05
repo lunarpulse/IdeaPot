@@ -2376,6 +2376,7 @@ fn client_opinion_and_claim_interpretations_roundtrip_with_canonical_payload_key
     // replacing review and a clearing review (present-empty) carry the key
     // in both the payload and the canonical map.
     let claim = ClaimRecorded {
+        proposal_origin: None,
         schema_version: 1,
         topic_id: id(1),
         claim_id: id(14),

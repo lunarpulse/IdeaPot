@@ -53,6 +53,7 @@ struct AnswerModel;
 impl ModelPort for AnswerModel {
     async fn answer(&self, _: ModelRequest) -> Result<ModelAnswer, ModelError> {
         Ok(ModelAnswer {
+            claim_draft: None,
             evidence: vec!["Evidence".into()],
             hypotheses: vec![],
             unknowns: vec![],
@@ -85,6 +86,7 @@ impl ModelPort for BlockingFirstModel {
             }
         }
         Ok(ModelAnswer {
+            claim_draft: None,
             evidence: vec!["Evidence".into()],
             hypotheses: vec![],
             unknowns: vec![],

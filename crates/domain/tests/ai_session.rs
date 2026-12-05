@@ -257,6 +257,39 @@ fn wording_clarification_records_question_events_with_its_own_purpose_and_no_mod
 }
 
 #[test]
+fn claim_draft_records_one_debit_with_its_own_purpose_and_no_mode() {
+    let initial = AiSessionState {
+        question_limit: 2,
+        ..state()
+    };
+    assert_eq!(
+        ai_session::CLAIM_DRAFT_PROPOSAL_PURPOSE,
+        "claim-draft-proposal"
+    );
+    let plain = ai_session::decide_claim_draft(&initial, question(None));
+    let forced = ai_session::decide_claim_draft(&initial, question(Some("clarification".into())));
+    assert_eq!(plain, forced);
+    assert!(matches!(
+        plain.as_deref(),
+        Ok([
+            AiSessionEvent::QuestionAnswered { .. },
+            AiSessionEvent::EvidenceUsed {
+                purpose,
+                facilitation_mode: None,
+                ..
+            },
+            AiSessionEvent::QuestionBudgetDebited { used: 1, .. },
+        ]) if purpose == ai_session::CLAIM_DRAFT_PROPOSAL_PURPOSE
+    ));
+    let mut other = question(None);
+    other.owner_id = Uuid::from_u128(99);
+    assert_eq!(
+        ai_session::decide_claim_draft(&initial, other),
+        Err(AiSessionError::OwnerMismatch)
+    );
+}
+
+#[test]
 fn wording_clarification_rejects_other_owner_spent_budget_and_paused_session() {
     let mut other = question(None);
     other.owner_id = Uuid::from_u128(99);

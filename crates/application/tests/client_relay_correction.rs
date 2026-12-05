@@ -650,6 +650,7 @@ impl ModelPort for Model {
     async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
         self.prompts.lock().push(request.prompt);
         Ok(ModelAnswer {
+            claim_draft: None,
             evidence: Vec::new(),
             hypotheses: vec!["Recorded hypothesis".into()],
             unknowns: Vec::new(),

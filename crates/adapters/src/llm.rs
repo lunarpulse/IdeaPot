@@ -214,6 +214,33 @@ impl OpenAiModel {
                 "clarification"
             ]);
         }
+        if request.purpose == ideapot_application::CLAIM_DRAFT_PROPOSAL_PURPOSE {
+            schema["properties"]["claim_draft"] = serde_json::json!({
+                "type": "object", "additionalProperties": false,
+                "properties": {
+                    "body": {"type": "string"},
+                    "citations": {
+                        "type": "array",
+                        "items": {
+                            "type": "object", "additionalProperties": false,
+                            "properties": {
+                                "source": {"type": "integer"},
+                                "excerpt": {"type": "string"}
+                            },
+                            "required": ["source", "excerpt"]
+                        }
+                    }
+                },
+                "required": ["body", "citations"]
+            });
+            schema["required"] = serde_json::json!([
+                "evidence",
+                "hypotheses",
+                "unknowns",
+                "follow_up",
+                "claim_draft"
+            ]);
+        }
         let body = serde_json::json!({
             "model": request.model_id,
             "store": false,

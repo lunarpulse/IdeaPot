@@ -40,7 +40,9 @@ use ideapot_kernel::{
 use ideapot_web::{
     agreement::{read_topic_agreement_reflected, submit_agreement},
     app_state::{init_app_state, AppState},
-    routes::{ask_topic_ai, check_topic_breadth_depth, open_topic_ai_session},
+    routes::{
+        ask_topic_ai, check_topic_breadth_depth, open_topic_ai_session, propose_claim_draft_job,
+    },
     sharing::generate_sharing_summary,
     wording_clarification::suggest_wording_clarification,
     workbench::submit_workbench,
@@ -48,10 +50,10 @@ use ideapot_web::{
 use ideapot_wire::{
     agreement::{AgreementActionWire, AgreementCommandWire},
     encode_frame, AiSessionWire, AreaImportanceWire, AskTopicAiRequestWire,
-    BreadthDepthCheckRequestWire, CheckAreaRequestWire, JobFailureWire, JobKindWire,
-    JobOutcomeWire, MaterialCitationWire, ProgressDecoder, ProgressFrameWire, ProgressStageWire,
-    ReflectedReadWire, WordingClarificationRequestWire, WorkbenchActionWire, WorkbenchCommandWire,
-    PROGRESS_MAGIC, WIRE_SCHEMA_VERSION,
+    BreadthDepthCheckRequestWire, CheckAreaRequestWire, ClaimDraftRequestWire, JobFailureWire,
+    JobKindWire, JobOutcomeWire, MaterialCitationWire, ProgressDecoder, ProgressFrameWire,
+    ProgressStageWire, ReflectedReadWire, WordingClarificationRequestWire, WorkbenchActionWire,
+    WorkbenchCommandWire, PROGRESS_MAGIC, WIRE_SCHEMA_VERSION,
 };
 use std::{
     collections::HashMap,
@@ -91,6 +93,9 @@ impl ModelPort for Model {
         }
         let check = request.purpose == BREADTH_DEPTH_CHECK_PURPOSE;
         let wording = request.purpose == WORDING_CLARIFICATION_PURPOSE;
+        let claim_draft = (request.purpose == CLAIM_DRAFT_PROPOSAL_PURPOSE)
+            .then(|| claim_source(&request.prompt))
+            .flatten();
         Ok(ModelAnswer {
             evidence: vec!["Answer sentinel".into()],
             hypotheses: Vec::new(),
@@ -119,8 +124,24 @@ impl ModelPort for Model {
                     point: "Change point sentinel".into(),
                 }],
             }),
+            claim_draft: claim_draft.map(|source| ClaimDraftModelProposal {
+                body: "Claim draft sentinel".into(),
+                citations: vec![ClaimDraftModelCitation {
+                    source: 1,
+                    excerpt: source,
+                }],
+            }),
         })
     }
+}
+
+/// The first claim source's body in a claim draft prompt: the bytes its frame
+/// header (`Claim source 1 (<n> bytes):`) counts.
+fn claim_source(prompt: &str) -> Option<String> {
+    let header = prompt.split_once("Claim source 1 (")?.1;
+    let (count, rest) = header.split_once(" bytes):\n")?;
+    let count = count.parse::<usize>().ok()?;
+    String::from_utf8(rest.as_bytes().get(..count)?.to_vec()).ok()
 }
 
 /// What the stage hook does for one job, keyed by the job's probe.
@@ -398,9 +419,10 @@ enum Kind {
     Summary,
     Check,
     Wording,
+    ClaimDraft,
 }
 
-const KINDS: [Kind; 3] = [Kind::Summary, Kind::Check, Kind::Wording];
+const KINDS: [Kind; 4] = [Kind::Summary, Kind::Check, Kind::Wording, Kind::ClaimDraft];
 
 impl Kind {
     fn wire(self) -> JobKindWire {
@@ -408,6 +430,7 @@ impl Kind {
             Self::Summary => JobKindWire::ShareSummary,
             Self::Check => JobKindWire::BreadthDepthCheck,
             Self::Wording => JobKindWire::WordingClarification,
+            Self::ClaimDraft => JobKindWire::ClaimDraftProposal,
         }
     }
 
@@ -417,6 +440,7 @@ impl Kind {
             Self::Summary => "ShareSummary",
             Self::Check => "BreadthDepthCheck",
             Self::Wording => "WordingClarification",
+            Self::ClaimDraft => "ClaimDraftProposal",
         }
     }
 
@@ -426,6 +450,7 @@ impl Kind {
             Self::Summary => session.summaries.len(),
             Self::Check => session.breadth_depth_checks.len(),
             Self::Wording => session.wording_clarifications.len(),
+            Self::ClaimDraft => session.claim_drafts.len(),
         }
     }
 
@@ -455,6 +480,7 @@ struct Prepared {
     text: String,
     turn_id: String,
     versions: (u64, u64),
+    materials: Vec<MaterialCitationWire>,
 }
 
 impl Prepared {
@@ -462,12 +488,44 @@ impl Prepared {
         let opened = session(who, topic).await;
         let mut turn_id = String::new();
         let mut versions = (0, 0);
+        let mut materials = Vec::new();
         match kind {
             Kind::Summary => {
                 let asked = ask(who, &opened.session_id, text).await;
                 turn_id = asked.turns.last().expect("the chosen Q&A").turn_id.clone();
             }
             Kind::Check => {}
+            Kind::ClaimDraft => {
+                // The requester's own material, whose body is `text`: a
+                // private draft source the requester may read.
+                let material = with_request_principal(
+                    Some(actor(who)),
+                    submit_workbench(WorkbenchCommandWire {
+                        command_id: Uuid::now_v7(),
+                        topic_id: topic,
+                        action: WorkbenchActionWire::RegisterMaterial {
+                            filename: "source.md".into(),
+                            title: "Claim draft source".into(),
+                            body: text.into(),
+                            audience: "Only me".into(),
+                            original_location: None,
+                            source_revision: None,
+                            authored_at_micros: None,
+                            attachment: None,
+                            interpretation: None,
+                            position: None,
+                            offline: None,
+                        },
+                    }),
+                )
+                .await
+                .expect("draft source")
+                .target_id;
+                materials = vec![MaterialCitationWire {
+                    material_id: material,
+                    version: 1,
+                }];
+            }
             Kind::Wording => {
                 // One decision per topic: the first job proposes it, a later
                 // one on the same topic requests on it as it stands.
@@ -501,6 +559,7 @@ impl Prepared {
             text: text.to_owned(),
             turn_id,
             versions,
+            materials,
         }
     }
 
@@ -543,6 +602,17 @@ impl Prepared {
                         command_id,
                         topic_version: self.versions.0,
                         wording_version: self.versions.1,
+                    }),
+                )
+                .await
+            }
+            Kind::ClaimDraft => {
+                with_request_principal(
+                    principal,
+                    propose_claim_draft_job(ClaimDraftRequestWire {
+                        session_id: Uuid::parse_str(&self.session_id).expect("session id"),
+                        command_id: Uuid::parse_str(&command_id).expect("command id"),
+                        materials: self.materials.clone(),
                     }),
                 )
                 .await
@@ -616,6 +686,21 @@ impl Prepared {
                         model_id: "test-model",
                         input_budget: Some(BUDGET),
                     },
+                )
+                .await
+            }
+            Kind::ClaimDraft => {
+                suggest_claim_draft_with_progress(
+                    &ports,
+                    &principal,
+                    SuggestClaimDraftRequest {
+                        session_id,
+                        command_id,
+                        materials: self.materials.clone(),
+                        model_id: "test-model",
+                        input_budget: Some(BUDGET),
+                    },
+                    &NoProgress,
                 )
                 .await
             }

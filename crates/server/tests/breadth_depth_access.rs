@@ -102,6 +102,7 @@ impl ModelPort for CheckModel {
             Vec::new()
         };
         Ok(ModelAnswer {
+            claim_draft: None,
             evidence: vec![if check {
                 "Check answer sentinel".into()
             } else {

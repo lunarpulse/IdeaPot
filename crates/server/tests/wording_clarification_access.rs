@@ -121,6 +121,7 @@ impl ModelPort for ClarifyModel {
         let clarify = request.purpose == WORDING_CLARIFICATION_PURPOSE;
         self.requests.lock().expect("model log").push(request);
         Ok(ModelAnswer {
+            claim_draft: None,
             evidence: vec![if clarify {
                 CLARIFICATION_EVIDENCE.into()
             } else {

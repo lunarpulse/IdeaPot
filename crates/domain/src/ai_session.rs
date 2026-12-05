@@ -505,6 +505,16 @@ pub fn decide_wording_clarification(
     decide_session_output(state, command, WORDING_CLARIFICATION_PURPOSE)
 }
 
+/// `EvidenceUsed.purpose` of a private AI claim draft proposal.
+pub const CLAIM_DRAFT_PROPOSAL_PURPOSE: &str = "claim-draft-proposal";
+
+pub fn decide_claim_draft(
+    state: &AiSessionState,
+    command: AskQuestion,
+) -> Result<Vec<AiSessionEvent>, AiSessionError> {
+    decide_session_output(state, command, CLAIM_DRAFT_PROPOSAL_PURPOSE)
+}
+
 /// The question events of a modeless session output recorded under its own
 /// `EvidenceUsed.purpose`.
 fn decide_session_output(

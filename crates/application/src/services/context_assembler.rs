@@ -1,10 +1,11 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Product-owned private-question assembly, authorization and input budgeting.
+use crate::ports::ai_session::CLAIM_DRAFT_SOURCE_FRAME_PREFIX;
 use crate::{
     AiSessionView, AreaImportance, CheckArea, ClaimRecorded, ContentRef, DataProcessingApproved,
     DomainEvent, EpistemicState, EventId, EvidenceCandidate, EvidenceFilterResult,
-    MissingPerspective, ModelAnswer, PartialPerspective, PerspectiveKind, PerspectiveTarget,
-    RelationKind, Uuid, WorkbenchSnapshot,
+    MaterialCitation, MissingPerspective, ModelAnswer, PartialPerspective, PerspectiveKind,
+    PerspectiveTarget, RelationKind, Uuid, WorkbenchSnapshot,
 };
 
 pub const PRIVATE_QUESTION_ASSEMBLY_VERSION: &str = "private-question-v7";
@@ -19,6 +20,14 @@ pub const WORDING_CLARIFICATION_ASSEMBLY_VERSION: &str = "wording-clarification-
 pub const WORDING_CLARIFICATION_PROMPT_PREFIX: &str = "IdeaPot wording clarification: ";
 /// Assembler-owned; never derived from participant text.
 pub const WORDING_CLARIFICATION_INSTRUCTIONS: &str = "Using only the text provided below, suggest clearer official wording, conditions and uncertainty for the decision. Keep the recorded meaning, scope and conditions. List as a point every place where the clearer text could change the meaning, scope, conditions or uncertainty, because any difference requires every related member to state on the decision again. Do not add facts, do not judge or imply who agrees, do not judge people, and do not treat the premises as verified: each premise is a recorded claim with a review status.";
+pub const CLAIM_DRAFT_ASSEMBLY_VERSION: &str = "claim-draft-v1";
+/// Assembler-owned; follows every source frame and never carries participant text.
+pub const CLAIM_DRAFT_PROMPT_PREFIX: &str = "IdeaPot claim draft: ";
+/// Assembler-owned; never derived from participant text.
+pub const CLAIM_DRAFT_INSTRUCTIONS: &str = "Using only the numbered claim sources above, propose one claim as a body, and cite each place it rests on by the source ordinal and a nonempty excerpt copied exactly from that source's body that occurs exactly once in it. Do not add facts, do not judge people or imply who agrees, and do not choose a contribution form or an epistemic state: a person decides those.";
+const CLAIM_DRAFT_NO_SOURCE: &str = "Select at least one material for the claim draft.";
+const CLAIM_DRAFT_TOO_LARGE: &str =
+    "The selected materials are too large for one claim draft; select fewer or smaller ones.";
 /// The leading byte-length frame is assembler-owned; field text cannot open or
 /// close it. The test-kit reads this frame rather than searching user content.
 pub const OBJECTION_PROMPT_FRAME_PREFIX: &str = "IdeaPot objection frame: ";
@@ -487,6 +496,79 @@ pub(crate) struct ClarificationContext {
     pub context: AssembledContext,
     pub premises_used: usize,
     pub premises_omitted: usize,
+}
+
+/// One pinned material the claim draft prompt carries: the exact version, the
+/// reference and the text of the body that version holds.
+pub(crate) struct ClaimDraftSource<'a> {
+    pub material: MaterialCitation,
+    pub topic_id: Uuid,
+    pub body_ref: ContentRef,
+    /// The event that recorded this exact version.
+    pub event_id: EventId,
+    pub body: &'a str,
+}
+
+/// Inputs of one claim draft assembly, in frame order.
+pub(crate) struct ClaimDraftInput<'a> {
+    pub sources: &'a [ClaimDraftSource<'a>],
+    pub input_budget: u32,
+    pub approval: &'a DataProcessingApproved,
+    pub model_id: &'a str,
+}
+
+/// One model citation located in a source body the provider received.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LocatedClaimCitation {
+    pub material: MaterialCitation,
+    pub start_byte: u64,
+    pub end_byte: u64,
+    pub excerpt: String,
+}
+
+/// An assembled claim draft prompt and the pins its frames carry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ClaimDraftContext {
+    pub context: AssembledContext,
+    /// Per frame, in ordinal order.
+    pins: Vec<MaterialCitation>,
+}
+
+impl ClaimDraftContext {
+    /// The pins the prompt carries, in frame order.
+    pub(crate) fn inputs(&self) -> Vec<MaterialCitation> {
+        self.pins.clone()
+    }
+
+    /// Maps a model citation (assembler ordinal, nonempty verbatim excerpt) to
+    /// the pinned material version and the excerpt's UTF-8 byte range inside
+    /// that version's body. `bodies` are the exact texts framed, in frame
+    /// order. `None` when the ordinal is unknown, the excerpt is empty, or it
+    /// does not occur exactly once (overlaps count) in that body.
+    pub(crate) fn locate(
+        &self,
+        bodies: &[String],
+        source: u32,
+        excerpt: &str,
+    ) -> Option<LocatedClaimCitation> {
+        let index = usize::try_from(source.checked_sub(1)?).ok()?;
+        let pin = self.pins.get(index)?;
+        let body = bodies.get(index)?;
+        if excerpt.is_empty() {
+            return None;
+        }
+        let start = body.find(excerpt)?;
+        let after_first = start + body[start..].chars().next()?.len_utf8();
+        if body[after_first..].contains(excerpt) {
+            return None;
+        }
+        Some(LocatedClaimCitation {
+            material: pin.clone(),
+            start_byte: u64::try_from(start).ok()?,
+            end_byte: u64::try_from(start + excerpt.len()).ok()?,
+            excerpt: excerpt.to_owned(),
+        })
+    }
 }
 
 /// Whether the viewer may read the topic's shared evidence at all.
@@ -1047,6 +1129,17 @@ impl ContextAssembler {
         selected_materials: &[Uuid],
     ) -> std::collections::BTreeMap<Uuid, u64> {
         let fold = super::workbench::Fold::from_snapshot(snapshot);
+        Self::context_stream_versions_with_fold(snapshot, &fold, viewer, selected_materials)
+    }
+
+    /// [`Self::context_stream_versions`] over a fold the caller already built
+    /// from `snapshot`.
+    pub(crate) fn context_stream_versions_with_fold(
+        snapshot: &WorkbenchSnapshot,
+        fold: &super::workbench::Fold,
+        viewer: Uuid,
+        selected_materials: &[Uuid],
+    ) -> std::collections::BTreeMap<Uuid, u64> {
         let shares =
             super::access::AccessService::<dyn crate::AccessReadPort>::sharing_states(snapshot);
         let mut materials: std::collections::BTreeSet<_> = fold
@@ -1436,6 +1529,77 @@ impl ContextAssembler {
             premises_omitted,
         })
     }
+
+    /// The claim draft prompt. The first source frame starts at byte 0, before
+    /// any other text, so no participant text can precede or forge it; the
+    /// assembler-owned instruction follows every frame. Each frame is
+    /// `Claim source <1-based ordinal> (<UTF-8 byte length> bytes):\n`, exactly
+    /// that many raw body bytes, then `\n`. The pinned materials were judged
+    /// by the caller; the assembler judges the processing approval and the
+    /// input budget, which counts every frame in full: a selection that does
+    /// not fit is refused whole, never truncated or sent in part. The request
+    /// is recorded with the exact body references and nothing else.
+    pub(crate) fn claim_draft(
+        input: ClaimDraftInput<'_>,
+    ) -> Result<ClaimDraftContext, super::ai_session::AiSessionCommandError> {
+        use std::fmt::Write as _;
+        let ClaimDraftInput {
+            sources,
+            input_budget,
+            approval,
+            model_id,
+        } = input;
+        if sources.is_empty() {
+            return Err(super::ai_session::AiSessionCommandError::Invalid(
+                CLAIM_DRAFT_NO_SOURCE.into(),
+            ));
+        }
+        if sources
+            .iter()
+            .any(|source| !approval.permits("openai", model_id, "demo", source.topic_id))
+        {
+            return Err(super::ai_session::AiSessionCommandError::Denied);
+        }
+        let mut result = AssembledContext {
+            prompt: String::new(),
+            used_content: Vec::new(),
+            used_event_ids: Vec::new(),
+            excluded_count: 0,
+            excluded_reason: "none".into(),
+            partial_perspective: PartialPerspective {
+                input_budget: Some(input_budget),
+                missing: Vec::new(),
+            },
+        };
+        let mut pins = Vec::with_capacity(sources.len());
+        let mut cost = 0usize;
+        for (index, source) in sources.iter().enumerate() {
+            let start_of_frame = result.prompt.len();
+            let _ = write!(
+                result.prompt,
+                "{CLAIM_DRAFT_SOURCE_FRAME_PREFIX}{} ({} bytes):\n",
+                index + 1,
+                source.body.len()
+            );
+            result.prompt.push_str(source.body);
+            result.prompt.push('\n');
+            cost = cost.saturating_add(result.prompt[start_of_frame..].chars().count());
+            pins.push(source.material.clone());
+            include(&source.body_ref, Some(source.event_id), &mut result);
+        }
+        if cost > input_budget as usize {
+            return Err(super::ai_session::AiSessionCommandError::Invalid(
+                CLAIM_DRAFT_TOO_LARGE.into(),
+            ));
+        }
+        result.prompt.push_str(CLAIM_DRAFT_PROMPT_PREFIX);
+        result.prompt.push_str(CLAIM_DRAFT_INSTRUCTIONS);
+        result.prompt.push('\n');
+        Ok(ClaimDraftContext {
+            context: result,
+            pins,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1467,6 +1631,7 @@ mod tests {
             turns: Vec::new(),
             breadth_depth_checks: Vec::new(),
             wording_clarifications: Vec::new(),
+            claim_drafts: Vec::new(),
             insights: Vec::new(),
             summaries: Vec::new(),
             expert_requests: Vec::new(),

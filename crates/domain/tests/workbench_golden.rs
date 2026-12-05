@@ -300,6 +300,7 @@ fn workbench_events_replay_static_canonical_goldens() {
         (
             "workbench_claim_recorded",
             DomainEvent::ClaimRecorded(ClaimRecorded {
+                proposal_origin: None,
                 schema_version: 1,
                 topic_id: id(1),
                 claim_id: id(14),

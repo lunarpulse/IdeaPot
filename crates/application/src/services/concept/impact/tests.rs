@@ -58,6 +58,7 @@ impl Ledger {
         self.on(
             id(n),
             DomainEvent::ClaimRecorded(ClaimRecorded {
+                proposal_origin: None,
                 schema_version: 1,
                 claim_id: id(n),
                 topic_id: id(TOPIC),

@@ -163,7 +163,7 @@ pub async fn submit_workbench(
 ) -> Result<WorkbenchResultWire, ServerFnError> {
     let actor = principal().await?;
     let state = crate::app_state::app_state();
-    ideapot_application::services::workbench::handle_workbench(
+    ideapot_application::services::workbench::handle_workbench_with_adoption(
         ideapot_application::WorkbenchCommandPorts {
             commit: state
                 .topic_commit
@@ -192,6 +192,7 @@ pub async fn submit_workbench(
             ids: state.id_port.as_ref(),
             clock: state.clock_port.as_ref(),
         },
+        state.ai_session_read.as_deref(),
         &actor,
         request,
     )
@@ -1378,6 +1379,7 @@ mod objection_tests {
             private_material_revisions: vec![],
             interprets: vec![],
             meaning_corrections: vec![],
+            ai_proposed: false,
             objections: vec![ObjectionWire {
                 objection_id: Uuid::from_u128(2),
                 version: 3,
@@ -1581,6 +1583,7 @@ mod interpretation_tests {
             objections: vec![],
             interprets,
             meaning_corrections: vec![],
+            ai_proposed: false,
         }
     }
 

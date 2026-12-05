@@ -618,6 +618,7 @@ pub async fn check_breadth_depth_with_progress(
     answer.partial_perspective = context.partial_perspective;
     answer.stale.clear();
     answer.clarification = None;
+    answer.claim_draft = None;
     let to_u32 = |count: usize| u32::try_from(count).map_err(|_| AiSessionCommandError::Storage);
     let output = serde_json::to_string(&BreadthDepthCheckOutput {
         answer,

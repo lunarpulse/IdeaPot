@@ -73,6 +73,7 @@ impl ModelPort for Model {
             assert!(!request.prompt.contains("일부 관점이 빠짐"));
         }
         Ok(ModelAnswer {
+            claim_draft: None,
             evidence: vec!["Evidence".into()],
             hypotheses: vec![],
             unknowns: vec![],

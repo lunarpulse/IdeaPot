@@ -729,6 +729,7 @@ fn ai_session(checks: Vec<ideapot_wire::BreadthDepthCheckWire>) -> ideapot_wire:
         summaries: Vec::new(),
         breadth_depth_checks: checks,
         wording_clarifications: Vec::new(),
+        claim_drafts: Vec::new(),
     }
 }
 
@@ -7362,6 +7363,7 @@ fn a_claim_with_a_linked_meaning_correction_adds_only_its_key_and_ranks_last() {
         objections: Vec::new(),
         interprets: Vec::new(),
         meaning_corrections: Vec::new(),
+        ai_proposed: false,
     };
     let before = keys(&claim);
     assert!(!before.contains(&"meaning_corrections".to_string()));
@@ -7384,6 +7386,138 @@ fn a_claim_with_a_linked_meaning_correction_adds_only_its_key_and_ranks_last() {
         "{text}"
     );
     assert_eq!(serde_json::from_str::<ClaimWire>(&text).unwrap(), corrected);
+}
+
+#[test]
+fn claim_drafts_and_ai_origin_add_only_their_keys_and_expose_no_private_reference() {
+    use ideapot_wire::{
+        AiSessionWire, ClaimDraftCitationWire, ClaimDraftProposalWire, ClaimDraftRequestWire,
+        ClaimDraftReviewWire, ClaimWire, MaterialCitationWire, ProposalStatusWire,
+        WorkbenchActionWire,
+    };
+    let cite = MaterialCitationWire {
+        material_id: Uuid::from_u128(7),
+        version: 2,
+    };
+
+    // A session with no drafts keeps its earlier bytes and reads old payloads.
+    let without = ai_session(Vec::new());
+    let text = serde_json::to_string(&without).unwrap();
+    assert!(!text.contains("claim_drafts"), "{text}");
+    assert_eq!(
+        serde_json::from_str::<AiSessionWire>(&text).unwrap(),
+        without
+    );
+
+    let draft = ClaimDraftProposalWire {
+        proposal_id: Uuid::from_u128(9),
+        status: ProposalStatusWire::Current,
+        text: Some("Pilots reduce rework".into()),
+        citations: vec![ClaimDraftCitationWire {
+            material: cite.clone(),
+            start_byte: 4,
+            end_byte: 11,
+            excerpt: "reduce ".into(),
+        }],
+        inputs_used: 1,
+        perspective_omissions: None,
+        topic_recordable: true,
+    };
+    assert_eq!(
+        keys(&draft),
+        [
+            "citations",
+            "inputs_used",
+            "proposal_id",
+            "status",
+            "text",
+            "topic_recordable"
+        ]
+    );
+    let with = AiSessionWire {
+        claim_drafts: vec![draft.clone()],
+        ..ai_session(Vec::new())
+    };
+    let mut expected = keys(&without);
+    expected.push("claim_drafts".into());
+    expected.sort_unstable();
+    assert_eq!(keys(&with), expected);
+    let text = serde_json::to_string(&with).unwrap();
+    assert_eq!(serde_json::from_str::<AiSessionWire>(&text).unwrap(), with);
+
+    // A revoked draft keeps no protected text or citation.
+    let revoked = ClaimDraftProposalWire {
+        status: ProposalStatusWire::Revoked,
+        text: None,
+        citations: Vec::new(),
+        ..draft
+    };
+    let text = serde_json::to_string(&revoked).unwrap();
+    assert!(
+        text.contains(r#""text":null"#) && text.contains(r#""citations":[]"#),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Pilots") && !text.contains("excerpt"),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<ClaimDraftProposalWire>(&text).unwrap(),
+        revoked
+    );
+
+    let request = ClaimDraftRequestWire {
+        session_id: Uuid::from_u128(1),
+        command_id: Uuid::from_u128(2),
+        materials: vec![cite.clone()],
+    };
+    assert_eq!(keys(&request), ["command_id", "materials", "session_id"]);
+
+    // The ordinary RecordClaim bytes are untouched; adoption is its own action
+    // and its claim payload omits empty citations.
+    let adopt = WorkbenchActionWire::AdoptClaimDraft {
+        session_id: Uuid::from_u128(1),
+        proposal_id: Uuid::from_u128(9),
+        claim: ClaimDraftReviewWire {
+            body: "B".into(),
+            form: "Claim".into(),
+            state: "Uncertainty".into(),
+            evidence: vec![cite],
+            condition: None,
+            scope: None,
+            review_result: None,
+            interprets: Vec::new(),
+        },
+    };
+    let text = serde_json::to_string(&adopt).unwrap();
+    assert!(
+        text.starts_with(r#"{"AdoptClaimDraft":{"session_id":""#),
+        "{text}"
+    );
+    assert!(!text.contains("interprets"), "{text}");
+    assert_eq!(
+        serde_json::from_str::<WorkbenchActionWire>(&text).unwrap(),
+        adopt
+    );
+
+    // A shared claim read: ai_proposed is a bare marker, omitted when false.
+    let legacy = r#"{"claim_id":"00000000-0000-0000-0000-000000000001","version":1,"body":"Claim","form":"Claim","state":"Uncertainty","contributor":"owner","evidence":[],"inaccessible_evidence_count":0,"condition":null,"scope":null,"review_history":[],"evidence_unavailable_count":0}"#;
+    let claim: ClaimWire = serde_json::from_str(legacy).unwrap();
+    assert!(!claim.ai_proposed);
+    assert_eq!(serde_json::to_string(&claim).unwrap(), legacy);
+    let proposed = ClaimWire {
+        ai_proposed: true,
+        ..claim
+    };
+    let text = serde_json::to_string(&proposed).unwrap();
+    assert!(
+        text.ends_with(r#""evidence_unavailable_count":0,"ai_proposed":true}"#),
+        "{text}"
+    );
+    for private in ["session", "proposal", "origin", "content"] {
+        assert!(!text.contains(private), "{text}");
+    }
+    assert_eq!(serde_json::from_str::<ClaimWire>(&text).unwrap(), proposed);
 }
 
 #[test]

@@ -18,6 +18,7 @@ fn r(n: u128, version: u64) -> ContentRef {
 }
 fn record(state: EpistemicState) -> RecordClaim {
     RecordClaim {
+        proposal_origin: None,
         claim_id: id(3),
         topic_id: id(1),
         body: r(4, 1),

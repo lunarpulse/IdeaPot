@@ -184,6 +184,7 @@ enum Extra {
     Plain,
     Check,
     Clarification,
+    ClaimDraft,
 }
 
 /// The exact request body for `prompt`, with the given extra schema
@@ -227,6 +228,33 @@ fn expected_body(body: &str, extra: Extra) -> String {
             "unknowns",
             "follow_up",
             "clarification"
+        ]);
+    }
+    if let Extra::ClaimDraft = extra {
+        properties["claim_draft"] = serde_json::json!({
+            "type": "object", "additionalProperties": false,
+            "properties": {
+                "body": {"type": "string"},
+                "citations": {
+                    "type": "array",
+                    "items": {
+                        "type": "object", "additionalProperties": false,
+                        "properties": {
+                            "source": {"type": "integer"},
+                            "excerpt": {"type": "string"}
+                        },
+                        "required": ["source", "excerpt"]
+                    }
+                }
+            },
+            "required": ["body", "citations"]
+        });
+        required = serde_json::json!([
+            "evidence",
+            "hypotheses",
+            "unknowns",
+            "follow_up",
+            "claim_draft"
         ]);
     }
     if let Extra::Check = extra {
@@ -387,5 +415,61 @@ async fn only_the_wording_clarification_asks_for_and_parses_a_clarification() {
         assert!(!body.contains("clarification"), "{purpose}");
         assert!(!body.contains("change_points"), "{purpose}");
         assert_eq!(answer.clarification, None);
+    }
+}
+
+#[tokio::test]
+async fn only_the_claim_draft_proposal_asks_for_and_parses_a_claim_draft() {
+    use ideapot_application::ports::ai_session::{
+        ClaimDraftModelCitation, ClaimDraftModelProposal,
+    };
+    use ideapot_application::{
+        BREADTH_DEPTH_CHECK_PURPOSE, CLAIM_DRAFT_PROPOSAL_PURPOSE as CLAIM_DRAFT,
+        WORDING_CLARIFICATION_PURPOSE,
+    };
+
+    assert_eq!(CLAIM_DRAFT, "claim-draft-proposal");
+    let plain = r#"{"evidence":["e"],"hypotheses":[],"unknowns":[],"follow_up":null}"#;
+    let drafted = r#"{"evidence":["e"],"hypotheses":[],"unknowns":[],"follow_up":null,"claim_draft":{"body":"B 한글","citations":[{"source":2,"excerpt":"x\ny"}]}}"#;
+
+    let (endpoint, server) = serve_once(drafted).await;
+    let answer = ask(endpoint, CLAIM_DRAFT).await;
+    let body = server.await.expect("mock server");
+    assert_eq!(body, expected_body(&body, Extra::ClaimDraft));
+    assert!(!body.contains("coverage"));
+    assert!(!body.contains("clarification"));
+    assert_eq!(
+        answer.claim_draft,
+        Some(ClaimDraftModelProposal {
+            body: "B 한글".into(),
+            citations: vec![ClaimDraftModelCitation {
+                source: 2,
+                excerpt: "x\ny".into(),
+            }],
+        })
+    );
+
+    // A response without the object still parses; the service rejects it.
+    let (endpoint, server) = serve_once(plain).await;
+    let answer = ask(endpoint, CLAIM_DRAFT).await;
+    server.await.expect("mock server");
+    assert_eq!(answer.claim_draft, None);
+
+    // Every other purpose sends its previous body byte for byte, and its
+    // answer never carries a claim draft.
+    for (purpose, extra) in [
+        ("private-question", Extra::Plain),
+        ("share-summary", Extra::Plain),
+        ("expert-request", Extra::Plain),
+        (BREADTH_DEPTH_CHECK_PURPOSE, Extra::Check),
+        (WORDING_CLARIFICATION_PURPOSE, Extra::Clarification),
+    ] {
+        let (endpoint, server) = serve_once(plain).await;
+        let answer = ask(endpoint, purpose).await;
+        let body = server.await.expect("mock server");
+        assert_eq!(body, expected_body(&body, extra), "{purpose}");
+        assert!(!body.contains("claim_draft"), "{purpose}");
+        assert!(!body.contains("citations"), "{purpose}");
+        assert_eq!(answer.claim_draft, None, "{purpose}");
     }
 }

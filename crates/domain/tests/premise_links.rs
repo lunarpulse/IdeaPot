@@ -53,6 +53,7 @@ fn citations(materials: &[u128]) -> Vec<MaterialCitation> {
 }
 fn claim_in(topic: u128, n: u128, materials: &[u128]) -> DomainEvent {
     DomainEvent::ClaimRecorded(ClaimRecorded {
+        proposal_origin: None,
         schema_version: 1,
         claim_id: id(n),
         topic_id: id(topic),

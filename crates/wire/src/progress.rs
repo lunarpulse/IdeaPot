@@ -21,6 +21,7 @@
 //! | `ShareSummary` | The summary of the selected Q&A and materials |
 //! | `BreadthDepthCheck` | The breadth and depth check with its key-question proposals |
 //! | `WordingClarification` | The suggested clearer wording of the current decision wording |
+//! | `ClaimDraftProposal` | The private claim draft from the selected materials, with its citations |
 //!
 //! # Elapsed time
 //!
@@ -75,6 +76,8 @@ pub enum JobKindWire {
     BreadthDepthCheck,
     /// One suggestion of clearer decision wording.
     WordingClarification,
+    /// One private claim draft from selected materials.
+    ClaimDraftProposal,
 }
 
 /// A closed stage code; the stage a job has entered.
@@ -94,7 +97,8 @@ pub fn stages_of(job: JobKindWire) -> &'static [ProgressStageWire] {
         JobKindWire::PrivateQuestion
         | JobKindWire::ShareSummary
         | JobKindWire::BreadthDepthCheck
-        | JobKindWire::WordingClarification => &[
+        | JobKindWire::WordingClarification
+        | JobKindWire::ClaimDraftProposal => &[
             ProgressStageWire::ContextAssembly,
             ProgressStageWire::ModelWait,
             ProgressStageWire::Recording,
@@ -297,6 +301,7 @@ mod tests {
             summaries: Vec::new(),
             breadth_depth_checks: Vec::new(),
             wording_clarifications: Vec::new(),
+            claim_drafts: Vec::new(),
         }
     }
 
@@ -323,6 +328,7 @@ mod tests {
         JobKindWire::ShareSummary,
         JobKindWire::BreadthDepthCheck,
         JobKindWire::WordingClarification,
+        JobKindWire::ClaimDraftProposal,
     ];
 
     fn keys(json: &str) -> Vec<String> {
@@ -396,6 +402,15 @@ mod tests {
                     elapsed_s: 61,
                 },
                 r#"{"frame":"Progress","schema_version":1,"job":"WordingClarification","stage":"Recording","elapsed_s":61}"#,
+            ),
+            (
+                ProgressFrameWire::Progress {
+                    schema_version: WIRE_SCHEMA_VERSION,
+                    job: JobKindWire::ClaimDraftProposal,
+                    stage: ProgressStageWire::ModelWait,
+                    elapsed_s: 4,
+                },
+                r#"{"frame":"Progress","schema_version":1,"job":"ClaimDraftProposal","stage":"ModelWait","elapsed_s":4}"#,
             ),
             (
                 completed(JobOutcomeWire::Refused(JobFailureWire::EvidenceChanged)),
@@ -615,7 +630,8 @@ mod tests {
                 JobKindWire::PrivateQuestion
                 | JobKindWire::ShareSummary
                 | JobKindWire::BreadthDepthCheck
-                | JobKindWire::WordingClarification => &[
+                | JobKindWire::WordingClarification
+                | JobKindWire::ClaimDraftProposal => &[
                     ProgressStageWire::ContextAssembly,
                     ProgressStageWire::ModelWait,
                     ProgressStageWire::Recording,

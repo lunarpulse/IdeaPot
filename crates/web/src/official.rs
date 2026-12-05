@@ -501,6 +501,7 @@ pub(crate) mod tests {
 
     fn claim(id: u128, state: &str) -> ClaimWire {
         ClaimWire {
+            ai_proposed: false,
             claim_id: Uuid::from_u128(id),
             version: 1,
             body: format!("Claim {id}"),

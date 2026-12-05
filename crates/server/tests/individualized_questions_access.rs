@@ -110,6 +110,7 @@ impl ModelPort for ProposalModel {
             (Vec::new(), Vec::new())
         };
         Ok(ModelAnswer {
+            claim_draft: None,
             evidence: vec!["Check answer sentinel".into()],
             hypotheses: Vec::new(),
             unknowns: vec!["An uncertainty is not a point to mark".into()],
