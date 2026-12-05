@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Locator, Page, Request } from "@playwright/test";
 import {
-  adoptKeyQuestions, checkForm, checkOpener as opener, disagree, endsBreadthDepthCheck, events, expectTopicVersion, expectTopicVersionOf, form, goToArea, keyQuestions, kinds,
+  adoptKeyQuestions, checkForm, checkOpener as opener, disagree, draftProvenance, endsBreadthDepthCheck, events, expectTopicVersion, expectTopicVersionOf, form, goToArea, keyQuestions, kinds,
   latestCheck, noLeaks, openPrivatePanel, openReview, openSession, openUnderstanding, privateBlock, probe, proposalsOf, readAgainReflected, readyUnderstanding as readyAll, recordAnchor, remaining, replay,
   reviewForm, run, runBreadthDepthCheck, signIn, submitForm, submitUnderstanding, topicCommit, topicVersion, understand, understanding, registerMaterial, workbench,
 } from "./support";
@@ -117,6 +117,15 @@ test("each member adds their own reviewed private key questions; another member 
     await expect(block.getByRole("heading", { name: "Proposed key questions for you", exact: true })).toBeVisible();
     await expect(block.getByText(currentProposals, { exact: true })).toBeVisible();
     await expect(block.getByText(generated, { exact: true })).toBeVisible();
+    // Origin and freshness are one block that precedes the questions to review, as for wording suggestions.
+    const provenance = draftProvenance(block);
+    await expect(provenance).toHaveCount(1);
+    await expect(provenance.getByText(generated, { exact: true })).toBeVisible();
+    await expect(provenance.getByText(currentProposals, { exact: true })).toBeVisible();
+    await expect(provenance.getByText(/^Records used — perspective records:/)).toBeVisible();
+    const provenanceBox = await provenance.boundingBox();
+    const listBox = await block.locator(":scope > ol").boundingBox();
+    expect(provenanceBox!.y).toBeLessThan(listBox!.y);
     const items = block.locator(":scope > ol > li");
     await expect(items).toHaveCount(2);
     await expect(items.nth(0).locator(":scope > p").first()).toHaveText(areaQuestion);
@@ -129,6 +138,7 @@ test("each member adds their own reviewed private key questions; another member 
     await expect(block.getByRole("alert")).toHaveCount(0);
 
     // The review keeps every question by default; browser-side refusals send nothing.
+    const writes = observeAdoptions(owner);
     const review = await openReview(block, "Review proposed questions");
     await expect(review.getByText(reviewIntro, { exact: true })).toBeVisible();
     await expect(review.getByText(holdRule, { exact: true })).toBeVisible();
@@ -141,7 +151,6 @@ test("each member adds their own reviewed private key questions; another member 
       await expect(group.getByText(reviewPoints, { exact: true })).toBeVisible();
       await expect(group.locator("ul > li")).toHaveText(proposal.misunderstandings);
     }
-    const writes = observeAdoptions(owner);
     const submitReview = () => review.getByRole("button", { name: "Add to my understanding check", exact: true }).click();
     for (const number of [1, 2]) await review.getByRole("checkbox", { name: `Include question ${number}`, exact: true }).uncheck();
     await submitReview();
@@ -160,10 +169,16 @@ test("each member adds their own reviewed private key questions; another member 
     await expect(firstQuestion).toBeFocused();
     await expect(firstProposal).not.toHaveAttribute("aria-invalid", "true");
     expect(writes.requests).toEqual([]);
-    writes.stop();
-
     const ownerQuestion = `Owner question ${unique}`;
     await review.getByLabel("Question 1", { exact: true }).fill(ownerQuestion);
+    // Opening and editing the review is not a write: no adoption was sent, and the owner's applied read still has no private set.
+    expect(writes.requests).toEqual([]);
+    const beforeSubmit = await reloadUnderstanding(owner);
+    expect(beforeSubmit.my_key_questions).toBeUndefined();
+    expect(JSON.stringify(beforeSubmit)).not.toContain(ownerQuestion);
+    await expect(review.getByLabel("Question 1", { exact: true })).toHaveValue(ownerQuestion);
+    expect(writes.requests).toEqual([]);
+    writes.stop();
     const adoption = await adopt(owner, review);
     expect(Object.keys(adoption.payload.request).sort()).toEqual(adoptKeys);
     expect(adoption.payload.request.session_id).toBe(checked.session_id);

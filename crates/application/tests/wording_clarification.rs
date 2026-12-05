@@ -36,14 +36,15 @@ use ideapot_application::{
     CommitReceipt, ContentRef, CoverageFinding, CoverageLevel, DataProcessingApproved, DomainEvent,
     ExpectedStreamVersion, IdempotencyKey, JobProgress, LedgerPosition, MeaningChangePoint,
     MembershipAction, MembershipRequest, ModelAnswer, ModelError, ModelPort, ModelRequest,
-    OpenTopicRequest, PartialPerspective, ParticipantExpertExchanges, PortError, Principal,
-    ProposedKeyQuestion, RecordedDomainEvent, ReuseCandidates, SessionProvenance, SessionTurn,
-    SharingError, SharingService, SuggestWordingClarificationRequest, TopicAccessSnapshot,
-    TopicAgreementService, TopicAiContext, TopicUnderstandingService, UnderstandingReads, Uuid,
-    WordingClarificationOutput, WordingClarificationProposal, WordingClarificationRequest,
-    WordingClarificationView, WorkbenchReadPort, WorkbenchSnapshot, BREADTH_DEPTH_CHECK_PURPOSE,
-    WORDING_CLARIFICATION_ASSEMBLY_VERSION, WORDING_CLARIFICATION_INSTRUCTIONS,
-    WORDING_CLARIFICATION_PROMPT_PREFIX, WORDING_CLARIFICATION_PURPOSE,
+    OpenTopicRequest, PartialPerspective, ParticipantExpertExchanges, PerspectiveKind, PortError,
+    Principal, ProposedKeyQuestion, RecordedDomainEvent, ReuseCandidates, SessionProvenance,
+    SessionTurn, SharingError, SharingService, SuggestWordingClarificationRequest,
+    TopicAccessSnapshot, TopicAgreementService, TopicAiContext, TopicUnderstandingService,
+    UnderstandingReads, Uuid, WordingClarificationOutput, WordingClarificationProposal,
+    WordingClarificationRequest, WordingClarificationView, WorkbenchReadPort, WorkbenchSnapshot,
+    BREADTH_DEPTH_CHECK_PURPOSE, WORDING_CLARIFICATION_ASSEMBLY_VERSION,
+    WORDING_CLARIFICATION_INSTRUCTIONS, WORDING_CLARIFICATION_PROMPT_PREFIX,
+    WORDING_CLARIFICATION_PURPOSE,
 };
 use ideapot_wire::{
     agreement::{AgreementActionWire, AgreementCommandWire, TopicAgreementWire},
@@ -54,7 +55,7 @@ use ideapot_wire::{
         UnderstandingCommandWire,
     },
     workbench::{MaterialCitationWire, WorkbenchActionWire, WorkbenchCommandWire},
-    AiStaleReasonWire, JobKindWire, ProgressStageWire,
+    AiStaleReasonWire, JobKindWire, PerspectiveOmissionsWire, ProgressStageWire,
 };
 use parking_lot::Mutex;
 
@@ -94,6 +95,13 @@ const WORDING_POINT: &str =
 const CONDITIONS_POINT: &str =
     "Synthetic point: the clarified conditions may change when the decision applies.";
 const LEAK: &str = "LEAKED-CLARIFICATION-SENTINEL";
+/// The world's one visible perspective record that is not a premise.
+const UNREACHED_UNCERTAINTY: PerspectiveOmissionsWire = PerspectiveOmissionsWire {
+    unresolved_dissent: 0,
+    condition: 0,
+    uncertainty: 1,
+    objection: 0,
+};
 
 fn id(n: u128) -> Uuid {
     Uuid::from_u128(n)
@@ -1095,8 +1103,10 @@ impl World {
 
     async fn present(&self) -> Vec<WordingClarificationView> {
         let view = self.view().await;
-        let impact = AiImpact::evaluate(id(REQUESTER), &self.snapshot().await, &view);
-        present_wording_clarifications(&view, &impact).expect("stored suggestions")
+        let snapshot = self.snapshot().await;
+        let impact = AiImpact::evaluate(id(REQUESTER), &snapshot, &view);
+        present_wording_clarifications(id(REQUESTER), &snapshot, &view, &impact)
+            .expect("stored suggestions")
     }
 }
 
@@ -1291,9 +1301,13 @@ async fn a_suggestion_records_question_events_in_one_exact_batch_and_is_split_of
         ))
     );
     assert_eq!(stored.answer.inaccessible_evidence_count, 0);
+    // The only visible perspective record that is not a premise reached
+    // the AI as an omission, captured with the input budget.
+    assert_eq!(stored.answer.partial_perspective.input_budget, Some(BUDGET));
+    assert_eq!(stored.answer.partial_perspective.missing.len(), 1);
     assert_eq!(
-        stored.answer.partial_perspective,
-        PartialPerspective::default()
+        stored.answer.partial_perspective.missing[0].kind,
+        PerspectiveKind::Uncertainty
     );
     assert!(stored.answer.stale.is_empty());
     assert!(stored.answer.coverage.is_empty());
@@ -2272,6 +2286,7 @@ async fn presentation_numbers_suggestions_in_ledger_order_without_ids() {
                 ],
                 premises_used: 1,
                 premises_omitted: 0,
+                perspective_omissions: Some(UNREACHED_UNCERTAINTY),
                 stale: Vec::new(),
             },
             WordingClarificationView {
@@ -2285,6 +2300,7 @@ async fn presentation_numbers_suggestions_in_ledger_order_without_ids() {
                 change_points: Vec::new(),
                 premises_used: 1,
                 premises_omitted: 0,
+                perspective_omissions: Some(UNREACHED_UNCERTAINTY),
                 stale: Vec::new(),
             },
         ]
@@ -2316,6 +2332,238 @@ async fn correcting_a_premise_or_revising_its_cited_material_marks_the_suggestio
     );
     // The stored output itself is untouched.
     assert!(w.output(&w.only_suggestion().await).answer.stale.is_empty());
+}
+
+#[tokio::test]
+async fn presentation_counts_actual_omissions_by_kind_and_never_backfills_a_legacy_suggestion() {
+    let w = World::new(3).await;
+    w.suggest().await.expect("suggestion");
+    // The premise was supplied; the unrelated uncertainty was not.
+    assert_eq!(
+        w.present().await[0].perspective_omissions,
+        Some(UNREACHED_UNCERTAINTY)
+    );
+
+    // A suggestion stored before omissions were captured says nothing.
+    let mut view = w.view().await;
+    let mut output = w.output(&view.wording_clarifications[0]);
+    output.answer.partial_perspective = PartialPerspective::default();
+    view.wording_clarifications[0].answer = serde_json::to_string(&output).unwrap();
+    let snapshot = w.snapshot().await;
+    let impact = AiImpact::evaluate(id(REQUESTER), &snapshot, &view);
+    let legacy = present_wording_clarifications(id(REQUESTER), &snapshot, &view, &impact)
+        .expect("legacy suggestion");
+    assert_eq!(legacy[0].perspective_omissions, None);
+    assert_eq!(legacy[0].premises_used, 1);
+}
+
+#[tokio::test]
+async fn an_omission_that_the_owner_can_no_longer_see_is_not_counted() {
+    let w = World::new(3).await;
+    w.suggest().await.expect("suggestion");
+    // An unrecorded target never contributes, whatever was stored.
+    let mut view = w.view().await;
+    let mut output = w.output(&view.wording_clarifications[0]);
+    output.answer.partial_perspective.missing[0].target =
+        ideapot_application::PerspectiveTarget::Claim { id: id(0xDEAD) };
+    view.wording_clarifications[0].answer = serde_json::to_string(&output).unwrap();
+    let snapshot = w.snapshot().await;
+    let impact = AiImpact::evaluate(id(REQUESTER), &snapshot, &view);
+    let presented = present_wording_clarifications(id(REQUESTER), &snapshot, &view, &impact)
+        .expect("stored suggestion");
+    assert_eq!(
+        presented[0].perspective_omissions,
+        Some(PerspectiveOmissionsWire::default())
+    );
+}
+
+#[tokio::test]
+async fn a_reclassified_target_keeps_its_capture_time_kind_and_new_captures_use_the_current_one() {
+    let w = World::new(4).await;
+    w.suggest().await.expect("first suggestion");
+    let view = w.view().await;
+    let output = w.output(&view.wording_clarifications[0]);
+    let ideapot_application::PerspectiveTarget::Claim { id: unrelated } =
+        output.answer.partial_perspective.missing[0].target.clone()
+    else {
+        unreachable!("the unrelated uncertainty is a claim");
+    };
+    assert_eq!(
+        w.present().await[0].perspective_omissions,
+        Some(UNREACHED_UNCERTAINTY)
+    );
+
+    // The same claim, still visible, is now a condition.
+    w.wb(
+        OWNER,
+        WorkbenchActionWire::ReviewClaim {
+            claim_id: unrelated,
+            version: 1,
+            condition: Some("Only while the pilot is funded".into()),
+            state: "Conditional assumption".into(),
+            evidence: Vec::new(),
+            result: "Reclassified after review".into(),
+            interprets: None,
+        },
+    )
+    .await;
+    w.model.set(Reply::Same);
+    w.suggest().await.expect("second suggestion");
+
+    let presented = w.present().await;
+    // Read time keeps what the first suggestion captured: one uncertainty.
+    assert_eq!(
+        presented[0].perspective_omissions,
+        Some(UNREACHED_UNCERTAINTY)
+    );
+    // A later capture sees the claim as the condition it now is.
+    assert_eq!(
+        presented[1].perspective_omissions,
+        Some(PerspectiveOmissionsWire {
+            unresolved_dissent: 0,
+            condition: 1,
+            uncertainty: 0,
+            objection: 0,
+        })
+    );
+
+    // Once it is an accessible verified fact it is no longer a perspective
+    // record, yet the captured omissions of both suggestions stay readable.
+    w.wb(
+        OWNER,
+        WorkbenchActionWire::ReviewClaim {
+            claim_id: unrelated,
+            version: 2,
+            condition: None,
+            state: "Verified fact".into(),
+            evidence: vec![cite(w.material)],
+            result: "Verified against the pilot log".into(),
+            interprets: None,
+        },
+    )
+    .await;
+    let presented = w.present().await;
+    assert_eq!(
+        presented[0].perspective_omissions,
+        Some(UNREACHED_UNCERTAINTY)
+    );
+    assert_eq!(
+        presented[1].perspective_omissions,
+        Some(PerspectiveOmissionsWire {
+            unresolved_dissent: 0,
+            condition: 1,
+            uncertainty: 0,
+            objection: 0,
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_verified_premise_with_revised_evidence_counts_as_omitted_since_the_prompt_never_said_so()
+{
+    let w = World::build(3, true).await;
+    let verified = w
+        .wb(
+            OWNER,
+            WorkbenchActionWire::RecordClaim {
+                body: "Verified pilot figure".into(),
+                form: "Claim".into(),
+                state: "Verified fact".into(),
+                evidence: vec![cite(w.material)],
+                condition: None,
+                scope: None,
+                review_result: Some("Checked against the pilot log".into()),
+                interprets: Vec::new(),
+            },
+        )
+        .await;
+    w.propose(WORDING, CONDITIONS, UNCERTAINTY, vec![verified])
+        .await;
+    w.revise_material(1).await;
+    w.suggest().await.expect("suggestion");
+
+    let shown = &w.present().await[0];
+    assert_eq!(shown.premises_used, 1);
+    // The unrelated uncertainty and the verified premise (whose revised
+    // citation the prompt carried no word of) are omitted; the unrelated
+    // conditional claim is a condition.
+    assert_eq!(
+        shown.perspective_omissions,
+        Some(PerspectiveOmissionsWire {
+            unresolved_dissent: 0,
+            condition: 1,
+            uncertainty: 2,
+            objection: 0,
+        })
+    );
+}
+
+#[tokio::test]
+async fn an_authorized_objection_is_an_omission_at_capture_and_stays_counted_on_read() {
+    let w = World::new(3).await;
+    w.wb(
+        OWNER,
+        WorkbenchActionWire::RaiseObjection {
+            claim_id: w.p,
+            version: w.claim_version(),
+            cited_evidence: None,
+            reason: "The pilot ignores unwritten decisions".into(),
+        },
+    )
+    .await;
+    w.suggest().await.expect("suggestion");
+    let stored = w.output(&w.only_suggestion().await);
+    assert_eq!(
+        stored
+            .answer
+            .partial_perspective
+            .missing
+            .iter()
+            .filter(|missing| missing.kind == PerspectiveKind::Objection)
+            .count(),
+        1
+    );
+    // The objection reason never reached the prompt.
+    assert!(!w.model.last().prompt.contains("unwritten decisions"));
+    assert_eq!(
+        w.present().await[0].perspective_omissions,
+        Some(PerspectiveOmissionsWire {
+            unresolved_dissent: 0,
+            condition: 0,
+            uncertainty: 1,
+            objection: 1,
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_withdrawn_source_leaves_no_proposal_text_or_disclosure_on_the_read_path() {
+    let w = World::new(3).await;
+    w.suggest().await.expect("suggestion");
+    w.wb(
+        OWNER,
+        WorkbenchActionWire::WithdrawMaterial {
+            material_id: w.material,
+            reason: "No longer valid".into(),
+        },
+    )
+    .await;
+    let presented = w.present().await;
+    let shown = &presented[0];
+    assert!(shown.wording.is_empty());
+    assert_eq!(shown.conditions, None);
+    assert_eq!(shown.uncertainty, None);
+    assert!(shown.change_points.is_empty());
+    assert_eq!(shown.perspective_omissions, None);
+    assert_eq!((shown.premises_used, shown.premises_omitted), (0, 0));
+    assert!(
+        shown.stale.iter().any(|reason| matches!(
+            reason,
+            AiStaleReasonWire::SourceWithdrawn | AiStaleReasonWire::OriginalLocationUnavailable
+        )),
+        "{:?}",
+        shown.stale
+    );
 }
 
 #[tokio::test]

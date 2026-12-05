@@ -117,6 +117,7 @@ pub(crate) fn clarification_wires(
                 .collect(),
             premises_used: view.premises_used,
             premises_omitted: view.premises_omitted,
+            perspective_omissions: view.perspective_omissions,
             stale: view.stale,
         })
         .collect()

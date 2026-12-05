@@ -2295,5 +2295,14 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::ProgressCheckSaving => "Checking and saving the check".into(),
         Msg::ProgressWordingSaving => "Checking and saving the suggestion".into(),
         // </14.2>
+        // <14.3>
+        Msg::WordingScopeLine => "Given to the AI: only this decision wording, its conditions and uncertainty, and the premises linked to it.".into(),
+        Msg::WordingPerspectivesOmitted { summary } => format!("Perspective records you can see but the AI was not given: {summary}.").into(),
+        Msg::WordingPerspectivesComplete => "No omitted perspectives are available to show.".into(),
+        Msg::WordingPerspectivesUnrecorded => "This suggestion was made before left-out perspectives were recorded, so it cannot say which were missing. Do not read it as covering every perspective.".into(),
+        Msg::WordingSourceRevoked => "The source of this suggestion is no longer available, so its text is not shown.".into(),
+        Msg::WordingEvidenceLink => "Open the topic evidence".into(),
+        Msg::WordingGuardStale => "This refinement was filled from a suggestion that is out of date or whose source is no longer available. Nothing was saved. Discard it and start from the current wording, or request a new suggestion.".into(),
+        // </14.3>
     }
 }

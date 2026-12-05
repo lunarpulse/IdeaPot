@@ -3752,6 +3752,8 @@ export type WordingClarificationPayload = {
   request: { session_id: string; command_id: string; topic_version: number; wording_version: number };
 };
 export const wordingClarification = (page: Page) => page.locator('[data-component="wording-clarification"]');
+/** The shared draft provenance head (origin mark, then source-use and scope notes) inside a private AI draft `scope`. */
+export const draftProvenance = (scope: Locator) => scope.locator("[data-component='draft-provenance']");
 /** The region's request button (`aria-disabled` while the last request's outcome is unknown or the session is spent or paused). */
 export const wordingRequest = (page: Page) => wordingClarification(page).locator("#wording-clarification-request");
 /** The button that sends the retained request again to confirm an unknown outcome, and the region's error line. */

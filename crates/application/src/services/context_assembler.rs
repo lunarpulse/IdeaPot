@@ -108,6 +108,19 @@ enum Shape {
     Objection(ObjectionLayout),
 }
 
+impl Shape {
+    /// A cited source was revised, withdrawn or lost behind a claim shown here.
+    fn evidence_changed(&self) -> bool {
+        let changed = |claim: &ClaimLayout| claim.evidence_unavailable || claim.evidence_revised;
+        match self {
+            Shape::Claim(claim) => changed(claim),
+            Shape::Invariant => false,
+            Shape::Disputes(from, to) => changed(from) || changed(to),
+            Shape::Objection(objection) => changed(&objection.claim),
+        }
+    }
+}
+
 pub(crate) struct PerspectiveRecord {
     pub missing: MissingPerspective,
     pub candidates: Vec<EvidenceCandidate>,
@@ -302,7 +315,7 @@ fn endpoint_label(state: EpistemicState) -> &'static str {
     }
 }
 
-fn missing_perspective_counts(missing: &[MissingPerspective]) -> [usize; 4] {
+pub(crate) fn missing_perspective_counts(missing: &[MissingPerspective]) -> [usize; 4] {
     let mut counts = [0; 4];
     for record in missing {
         let index = match record.kind {
@@ -476,6 +489,94 @@ pub(crate) struct ClarificationContext {
     pub premises_omitted: usize,
 }
 
+/// Whether the viewer may read the topic's shared evidence at all.
+fn topic_evidence_readable(snapshot: &WorkbenchSnapshot, viewer: Uuid) -> bool {
+    use ideapot_domain::access::{decide_access, AccessDecision, AccessTarget};
+    decide_access(
+        viewer,
+        AccessTarget::SharedEvidence {
+            topic: &snapshot.access.facts,
+            private_owner: None,
+            shared_recipients: &Default::default(),
+        },
+    ) == AccessDecision::Allow
+}
+
+/// The captured perspective targets one viewer can still read, built from one
+/// snapshot and its fold. It asks the recorded claims, invariants, disputes
+/// and objections directly, not the current perspective classification: a
+/// claim that became an accessible verified fact is still readable. Unknown or
+/// hidden targets fail closed. Objections are indexed from the raising event
+/// and its readable claim alone: a cited material the viewer cannot read
+/// redacts that evidence, not the objection.
+pub(crate) struct ReadableTargets {
+    claims: std::collections::BTreeSet<Uuid>,
+    invariants: std::collections::BTreeSet<Uuid>,
+    disputes: std::collections::BTreeSet<(Uuid, Uuid)>,
+    objections: std::collections::BTreeSet<Uuid>,
+}
+
+impl ReadableTargets {
+    pub(crate) fn new(
+        snapshot: &WorkbenchSnapshot,
+        viewer: Uuid,
+        fold: &super::workbench::Fold,
+    ) -> Self {
+        let topic_id = snapshot.access.facts.topic_id;
+        let allowed = topic_evidence_readable(snapshot, viewer);
+        let mut index = Self {
+            claims: Default::default(),
+            invariants: Default::default(),
+            disputes: Default::default(),
+            objections: Default::default(),
+        };
+        if !allowed {
+            return index;
+        }
+        index.claims = fold
+            .claims
+            .iter()
+            .filter(|(_, claim)| claim.current.topic_id == topic_id)
+            .map(|(id, _)| *id)
+            .collect();
+        for recorded in &snapshot.events {
+            match &recorded.event {
+                DomainEvent::TopicInvariantProposed(created)
+                    if created.topic_id == topic_id
+                        && fold.invariants.contains_key(&created.invariant_id) =>
+                {
+                    index.invariants.insert(created.invariant_id);
+                }
+                DomainEvent::ClaimRelated(relation)
+                    if relation.kind == RelationKind::Disputes
+                        && index.claims.contains(&relation.claim_id)
+                        && index.claims.contains(&relation.related_claim_id) =>
+                {
+                    index
+                        .disputes
+                        .insert((relation.claim_id, relation.related_claim_id));
+                }
+                DomainEvent::ObjectionRaised(raised)
+                    if raised.topic_id == topic_id && index.claims.contains(&raised.claim_id) =>
+                {
+                    index.objections.insert(raised.objection_id);
+                }
+                _ => {}
+            }
+        }
+        index
+    }
+
+    pub(crate) fn contains(&self, target: &PerspectiveTarget) -> bool {
+        match target {
+            PerspectiveTarget::Claim { id } => self.claims.contains(id),
+            PerspectiveTarget::Invariant { id } => self.invariants.contains(id),
+            PerspectiveTarget::Disputes { from, to } => self.disputes.contains(&(*from, *to)),
+            PerspectiveTarget::Objection { id } => self.objections.contains(id),
+        }
+    }
+}
+
 pub struct ContextAssembler;
 impl ContextAssembler {
     pub(crate) fn share_summary(input: ShareSummaryInput<'_>) -> AssembledContext {
@@ -532,7 +633,16 @@ impl ContextAssembler {
         viewer: Uuid,
     ) -> Vec<PerspectiveRecord> {
         let fold = super::workbench::Fold::from_snapshot(snapshot);
-        let changes = visible_evidence_changes(snapshot, viewer, &fold);
+        Self::perspectives_with_fold(snapshot, viewer, &fold)
+    }
+
+    /// `perspectives` over a fold the caller already built from `snapshot`.
+    pub(crate) fn perspectives_with_fold(
+        snapshot: &WorkbenchSnapshot,
+        viewer: Uuid,
+        fold: &super::workbench::Fold,
+    ) -> Vec<PerspectiveRecord> {
+        let changes = visible_evidence_changes(snapshot, viewer, fold);
         let mut records = Vec::new();
         for recorded in &snapshot.events {
             let record = match &recorded.event {
@@ -673,6 +783,87 @@ impl ContextAssembler {
             records.push(record);
         }
         records
+    }
+
+    /// Enumerates the topics' perspective records that the viewer can read,
+    /// without reading their bodies or adding them to a provider request.
+    fn visible_perspective_records<'a>(
+        snapshot: &'a WorkbenchSnapshot,
+        viewer: Uuid,
+        fold: &super::workbench::Fold,
+    ) -> impl Iterator<Item = PerspectiveRecord> + 'a {
+        use ideapot_domain::access::{decide_access, AccessDecision, AccessTarget};
+        Self::perspectives_with_fold(snapshot, viewer, fold)
+            .into_iter()
+            .filter(move |record| {
+                record.candidates.iter().all(|candidate| {
+                    candidate.topic_id == snapshot.access.facts.topic_id
+                        && decide_access(
+                            viewer,
+                            AccessTarget::SharedEvidence {
+                                topic: &snapshot.access.facts,
+                                private_owner: candidate.private_owner,
+                                shared_recipients: &candidate.shared_recipients,
+                            },
+                        ) == AccessDecision::Allow
+                })
+            })
+    }
+
+    /// Compare against the assembled evidence, not just premise IDs: the same
+    /// claim may have a scope or a dispute that the wording input did not use.
+    /// Recorded lineage events of a citation change are not a qualification
+    /// the prompt showed, so a record carrying one is always omitted.
+    pub(crate) fn omitted_perspectives(
+        snapshot: &WorkbenchSnapshot,
+        viewer: Uuid,
+        fold: &super::workbench::Fold,
+        context: &AssembledContext,
+    ) -> Vec<MissingPerspective> {
+        let objection_events = if topic_evidence_readable(snapshot, viewer) {
+            snapshot.events.as_slice()
+        } else {
+            &[]
+        };
+        Self::visible_perspective_records(snapshot, viewer, fold)
+            .filter(|record| {
+                record.shape.evidence_changed()
+                    || !record.candidates.iter().all(|candidate| {
+                        context.used_content.contains(&candidate.reference)
+                            && candidate
+                                .event_id
+                                .is_none_or(|event| context.used_event_ids.contains(&event))
+                    })
+                    || !record
+                        .state_events
+                        .iter()
+                        .all(|event| context.used_event_ids.contains(event))
+            })
+            .map(|record| record.missing)
+            .chain(
+                // The wording prompt never carries an objection, so every
+                // readable one is omitted. Metadata only: a cited material
+                // the viewer cannot read redacts evidence, not the objection.
+                objection_events
+                    .iter()
+                    .filter_map(|recorded| match &recorded.event {
+                        DomainEvent::ObjectionRaised(raised)
+                            if raised.topic_id == snapshot.access.facts.topic_id
+                                && fold.claims.get(&raised.claim_id).is_some_and(|claim| {
+                                    claim.current.topic_id == raised.topic_id
+                                }) =>
+                        {
+                            Some(MissingPerspective {
+                                kind: PerspectiveKind::Objection,
+                                target: PerspectiveTarget::Objection {
+                                    id: raised.objection_id,
+                                },
+                            })
+                        }
+                        _ => None,
+                    }),
+            )
+            .collect()
     }
 
     /// Use the same viewer-scoped projection and snapshot as the question's

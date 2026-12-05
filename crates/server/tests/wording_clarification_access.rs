@@ -592,6 +592,7 @@ async fn wording_clarification_is_owner_only_and_stays_in_the_owners_session() {
             "change_points",
             "conditions",
             "number",
+            "perspective_omissions",
             "premises_omitted",
             "premises_used",
             "topic_version",
@@ -630,6 +631,12 @@ async fn wording_clarification_is_owner_only_and_stays_in_the_owners_session() {
     assert_eq!(
         (clarification.premises_used, clarification.premises_omitted),
         (1, 0)
+    );
+    // The only visible perspective record was the premise itself, so nothing
+    // was left out; the disclosure is typed counts, never a target.
+    assert_eq!(
+        clarification.perspective_omissions,
+        Some(ideapot_wire::PerspectiveOmissionsWire::default())
     );
     assert!(clarification.stale.is_empty());
     // The suggestion names no identifier at all; the whole response names only

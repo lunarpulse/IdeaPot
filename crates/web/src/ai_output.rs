@@ -154,6 +154,29 @@ pub(crate) fn StaleNotice(reasons: Vec<AiStaleReasonWire>) -> Element {
     }
 }
 
+/// The shared head of a private AI draft (key questions, wording): the mark
+/// that an AI generated it, then what it was made from and what it was not
+/// given, always before any editable review. The caller says each note.
+#[component]
+pub(crate) fn DraftProvenance(
+    kind: &'static str,
+    marker: Msg,
+    marker_component: &'static str,
+    notes: Vec<String>,
+) -> Element {
+    let marker = use_text().get(marker);
+    rsx! {
+        div { "data-component": "draft-provenance", "data-draft": "{kind}", class: "stack-tight",
+            p { "data-component": "{marker_component}", class: "ai-generated-notice",
+                "{marker}"
+            }
+            for (index, note) in notes.iter().enumerate() {
+                p { key: "{index}", class: "type-meta", "{note}" }
+            }
+        }
+    }
+}
+
 /// An answer: current, or history (reasons first, the answer folded away).
 #[component]
 pub(crate) fn SharingAnswer(answer: AiAnswerWire, onfollow: EventHandler<String>) -> Element {

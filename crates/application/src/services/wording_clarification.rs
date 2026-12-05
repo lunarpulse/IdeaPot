@@ -10,7 +10,7 @@ use super::ai_session::{
     AiSessionModelPorts, AiSessionResult,
 };
 use super::context_assembler::{
-    ClarificationPremise, ContextAssembler, WordingClarificationInput,
+    missing_perspective_counts, ClarificationPremise, ContextAssembler, WordingClarificationInput,
     WORDING_CLARIFICATION_ASSEMBLY_VERSION,
 };
 use crate::{
@@ -19,14 +19,14 @@ use crate::{
         IdempotencyRecord, JobProgress, ModelRequest, NoProgress,
     },
     ActorKind, AiSessionView, AskQuestion, ContentRef, DataProcessingApproved, DomainEvent,
-    EventId, EvidenceCandidate, MeaningChangePoint, ModelAnswer, PartialPerspective, Principal,
-    Uuid, WordingClarificationOutput, WordingClarificationProposal, WordingClarificationRequest,
-    WorkbenchSnapshot, WORDING_CLARIFICATION_PURPOSE,
+    EventId, EvidenceCandidate, MeaningChangePoint, MissingPerspective, ModelAnswer,
+    PartialPerspective, Principal, Uuid, WordingClarificationOutput, WordingClarificationProposal,
+    WordingClarificationRequest, WorkbenchSnapshot, WORDING_CLARIFICATION_PURPOSE,
 };
 use ideapot_domain::agreement::{self, decision_stream_id, DecisionState, DecisionVersion};
 use ideapot_domain::ai_session::{budget_block, BudgetBlock};
 use ideapot_kernel::sha2::{Digest, Sha256};
-use ideapot_wire::{AiStaleReasonWire, JobKindWire, ProgressStageWire};
+use ideapot_wire::{AiStaleReasonWire, JobKindWire, PerspectiveOmissionsWire, ProgressStageWire};
 
 const NOT_A_PERSON: &str = "Only a person can request an AI wording suggestion.";
 const NO_WORDING: &str = "There is no decision wording to clarify.";
@@ -91,10 +91,10 @@ fn current_wording(
 /// citations). Sorted by stream id. Every one is a record the requester sees.
 fn clarification_stream_versions(
     snapshot: &WorkbenchSnapshot,
+    fold: &super::workbench::Fold,
     topic_id: Uuid,
     premises: &[Uuid],
 ) -> Vec<(Uuid, u64)> {
-    let fold = super::workbench::Fold::from_snapshot(snapshot);
     let version = |stream: &Uuid| fold.versions.get(stream).copied().unwrap_or_default();
     let decision = decision_stream_id(topic_id);
     let mut versions = vec![
@@ -421,7 +421,7 @@ pub async fn suggest_wording_clarification_with_progress(
             },
         )
         .collect();
-    let stream_versions = clarification_stream_versions(&s1, topic_id, &decision.premises);
+    let stream_versions = clarification_stream_versions(&s1, &fold, topic_id, &decision.premises);
     let assembled = ContextAssembler::wording_clarification(WordingClarificationInput {
         wording_version,
         wording: &wording_text,
@@ -436,6 +436,7 @@ pub async fn suggest_wording_clarification_with_progress(
         model_id,
     })?;
     let context = assembled.context;
+    let omitted_perspectives = ContextAssembler::omitted_perspectives(&s1, owner, &fold, &context);
 
     // Report the model wait before the last checks, never between them and
     // the provider call (see `ask_question_with_progress`).
@@ -467,7 +468,9 @@ pub async fn suggest_wording_clarification_with_progress(
         .await
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::Conflict)?;
-    if clarification_stream_versions(&before_model, topic_id, &decision.premises) != stream_versions
+    let before_fold = super::workbench::Fold::from_snapshot(&before_model);
+    if clarification_stream_versions(&before_model, &before_fold, topic_id, &decision.premises)
+        != stream_versions
     {
         return Err(AiSessionCommandError::Conflict);
     }
@@ -502,7 +505,9 @@ pub async fn suggest_wording_clarification_with_progress(
         .await
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::Conflict)?;
-    if clarification_stream_versions(&s2, topic_id, &decision.premises) != stream_versions {
+    let s2_fold = super::workbench::Fold::from_snapshot(&s2);
+    if clarification_stream_versions(&s2, &s2_fold, topic_id, &decision.premises) != stream_versions
+    {
         return Err(AiSessionCommandError::Conflict);
     }
     let (proposal, unchanged) = normalize_clarification(
@@ -511,7 +516,10 @@ pub async fn suggest_wording_clarification_with_progress(
     )?;
     answer.clarification = Some(proposal);
     answer.inaccessible_evidence_count = context.excluded_count;
-    answer.partial_perspective = PartialPerspective::default();
+    answer.partial_perspective = PartialPerspective {
+        input_budget: Some(input_budget),
+        missing: omitted_perspectives,
+    };
     answer.stale.clear();
     answer.coverage.clear();
     answer.key_questions.clear();
@@ -650,16 +658,33 @@ pub struct WordingClarificationView {
     pub change_points: Vec<MeaningChangePoint>,
     pub premises_used: u32,
     pub premises_omitted: u32,
+    /// Visible perspective records the AI was not given, by kind. `None` for
+    /// a suggestion made before this was captured (no backfill), and once the
+    /// source is revoked.
+    pub perspective_omissions: Option<PerspectiveOmissionsWire>,
     /// Current evidence reasons (`AiImpact`). Version changes are compared
-    /// by the screen against the current S-08 versions.
+    /// by the screen against the current S-08 versions. A revoked source
+    /// always carries `SourceWithdrawn` or `OriginalLocationUnavailable`.
     pub stale: Vec<AiStaleReasonWire>,
 }
 
-/// Presents the viewer's stored suggestions from their own session view.
+/// Presents the viewer's stored suggestions from the snapshot they already
+/// took. A suggestion whose source was withdrawn or is no longer readable
+/// keeps only its numbers and reasons: the proposed text, its change points
+/// and everything disclosed about its input are dropped before it is
+/// serialized.
 pub fn present_wording_clarifications(
+    viewer: Uuid,
+    snapshot: &WorkbenchSnapshot,
     view: &AiSessionView,
     impact: &super::ai_impact::AiImpact,
 ) -> Result<Vec<WordingClarificationView>, AiSessionCommandError> {
+    if view.wording_clarifications.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (lost, fold) = super::key_questions::LostTitles::of(viewer, snapshot);
+    // Built once, and only when a stored suggestion captured omissions.
+    let mut readable: Option<super::context_assembler::ReadableTargets> = None;
     view.wording_clarifications
         .iter()
         .enumerate()
@@ -670,9 +695,63 @@ pub fn present_wording_clarifications(
                 .answer
                 .clarification
                 .ok_or(AiSessionCommandError::Storage)?;
+            let number = u32::try_from(index + 1).map_err(|_| AiSessionCommandError::Storage)?;
+            let mut stale = impact.stale(turn.answer_ref.content_id);
+            let revoked = super::key_questions::source_state(&lost, impact, turn)
+                == super::key_questions::ProposalSource::Revoked;
+            if revoked {
+                if !stale.iter().any(|reason| {
+                    matches!(
+                        reason,
+                        AiStaleReasonWire::SourceWithdrawn
+                            | AiStaleReasonWire::OriginalLocationUnavailable
+                    )
+                }) {
+                    stale.push(AiStaleReasonWire::SourceWithdrawn);
+                }
+                return Ok(WordingClarificationView {
+                    number,
+                    topic_version: output.topic_version,
+                    wording_version: output.wording_version,
+                    unchanged: false,
+                    wording: String::new(),
+                    conditions: None,
+                    uncertainty: None,
+                    change_points: Vec::new(),
+                    premises_used: 0,
+                    premises_omitted: 0,
+                    perspective_omissions: None,
+                    stale,
+                });
+            }
             let optional = |text: String| (!text.is_empty()).then_some(text);
+            let captured = output.answer.partial_perspective;
+            let perspective_omissions = captured.input_budget.map(|_| {
+                // The capture-time kind stays; only a target still readable counts.
+                let still_visible: Vec<MissingPerspective> = captured
+                    .missing
+                    .into_iter()
+                    .filter(|missing| {
+                        readable
+                            .get_or_insert_with(|| {
+                                super::context_assembler::ReadableTargets::new(
+                                    snapshot, viewer, &fold,
+                                )
+                            })
+                            .contains(&missing.target)
+                    })
+                    .collect();
+                let counts = missing_perspective_counts(&still_visible);
+                let count = |index: usize| u32::try_from(counts[index]).unwrap_or(u32::MAX);
+                PerspectiveOmissionsWire {
+                    unresolved_dissent: count(0),
+                    condition: count(1),
+                    uncertainty: count(2),
+                    objection: count(3),
+                }
+            });
             Ok(WordingClarificationView {
-                number: u32::try_from(index + 1).map_err(|_| AiSessionCommandError::Storage)?,
+                number,
                 topic_version: output.topic_version,
                 wording_version: output.wording_version,
                 unchanged: output.unchanged,
@@ -682,7 +761,8 @@ pub fn present_wording_clarifications(
                 change_points: proposal.change_points,
                 premises_used: output.premises_used,
                 premises_omitted: output.premises_omitted,
-                stale: impact.stale(turn.answer_ref.content_id),
+                perspective_omissions,
+                stale,
             })
         })
         .collect()

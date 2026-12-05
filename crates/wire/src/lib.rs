@@ -596,8 +596,24 @@ pub struct WordingClarificationWire {
     pub change_points: Vec<MeaningChangePointWire>,
     pub premises_used: u32,
     pub premises_omitted: u32,
+    /// Visible perspective records the AI was not given, by kind, as captured
+    /// when the suggestion was made and checked against what the owner may
+    /// see now. Absent for a suggestion made before this was captured, which
+    /// says nothing about full coverage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub perspective_omissions: Option<PerspectiveOmissionsWire>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stale: Vec<AiStaleReasonWire>,
+}
+
+/// Counts of omitted perspective records by kind. Never a target, source or
+/// record identifier.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PerspectiveOmissionsWire {
+    pub unresolved_dissent: u32,
+    pub condition: u32,
+    pub uncertainty: u32,
+    pub objection: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

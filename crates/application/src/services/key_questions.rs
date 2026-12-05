@@ -107,10 +107,10 @@ pub struct ProposalsView {
 
 /// Titles of materials the owner can no longer read or that are no longer
 /// available, from the facts the owner may see.
-struct LostTitles(Vec<ContentRef>);
+pub(crate) struct LostTitles(Vec<ContentRef>);
 
 impl LostTitles {
-    fn of(owner: Uuid, snapshot: &WorkbenchSnapshot) -> (Self, super::workbench::Fold) {
+    pub(crate) fn of(owner: Uuid, snapshot: &WorkbenchSnapshot) -> (Self, super::workbench::Fold) {
         let fold = super::workbench::Fold::from_snapshot(snapshot);
         let allowed = super::workbench::allowed_materials(owner, snapshot, &fold);
         let lost = fold
@@ -132,7 +132,11 @@ impl LostTitles {
     }
 }
 
-fn source_state(lost: &LostTitles, impact: &AiImpact, check: &SessionTurn) -> ProposalSource {
+pub(crate) fn source_state(
+    lost: &LostTitles,
+    impact: &AiImpact,
+    check: &SessionTurn,
+) -> ProposalSource {
     let revoked = impact
         .stale(check.answer_ref.content_id)
         .iter()

@@ -16,7 +16,8 @@ use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::agreement::DecisionWordingWire;
 use ideapot_wire::{
-    AiSessionWire, ClarifiedFieldWire, WordingClarificationRequestWire, WordingClarificationWire,
+    AiSessionWire, AiStaleReasonWire, ClarifiedFieldWire, PerspectiveOmissionsWire,
+    WordingClarificationRequestWire, WordingClarificationWire,
 };
 
 use crate::controls::{ActionControl, ActionKind, FeedbackMessage, Tone};
@@ -354,6 +355,111 @@ fn is_current(
         && clarification.stale.is_empty()
 }
 
+/// Whether the source of a suggestion was withdrawn or can no longer be read.
+/// The server has already dropped such a suggestion's text and disclosure.
+pub(crate) fn is_revoked(clarification: &WordingClarificationWire) -> bool {
+    clarification.stale.iter().any(|reason| {
+        matches!(
+            reason,
+            AiStaleReasonWire::SourceWithdrawn | AiStaleReasonWire::OriginalLocationUnavailable
+        )
+    })
+}
+
+/// The standing of the suggestion that filled an editor, if the last
+/// authorized session read knows it. Recovery of a previously sent command
+/// is handled separately from starting a new submission.
+pub(crate) fn adopted_source_status(
+    session: &AiSessionWire,
+    number: u32,
+    topic_version: u64,
+    wording_version: u64,
+) -> Option<ideapot_wire::ProposalStatusWire> {
+    use ideapot_wire::ProposalStatusWire;
+    session
+        .wording_clarifications
+        .iter()
+        .find(|item| item.number == number)
+        .map(|item| {
+            if is_revoked(item) {
+                ProposalStatusWire::Revoked
+            } else if is_current(item, topic_version, wording_version) {
+                ProposalStatusWire::Current
+            } else {
+                ProposalStatusWire::Stale
+            }
+        })
+}
+
+pub(crate) fn adopted_source_unusable(
+    session: &AiSessionWire,
+    number: u32,
+    topic_version: u64,
+    wording_version: u64,
+) -> bool {
+    adopted_source_status(session, number, topic_version, wording_version)
+        .is_some_and(|status| status != ideapot_wire::ProposalStatusWire::Current)
+}
+
+/// What the perspective records left out of the AI's input come to, in the
+/// words the answers use: `None` while nothing was left out.
+fn omission_summary(omissions: &PerspectiveOmissionsWire, t: Text) -> Option<String> {
+    let parts: Vec<String> = [
+        (omissions.unresolved_dissent, 0),
+        (omissions.condition, 1),
+        (omissions.uncertainty, 2),
+        (omissions.objection, 3),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, kind)| {
+        let count = count as usize;
+        t.get(match kind {
+            0 => Msg::PartialCountDissent { count },
+            1 => Msg::PartialCountCondition { count },
+            2 => Msg::PartialCountUncertainty { count },
+            _ => Msg::PartialCountObjection { count },
+        })
+        .into_owned()
+    })
+    .collect();
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+/// What the suggestion was and was not given, one sentence each: the inputs,
+/// premises over the budget, the scope, and the visible perspective records
+/// left out (or that it cannot say, for a suggestion that never captured it).
+fn provenance_notes(clarification: &WordingClarificationWire, t: Text) -> Vec<String> {
+    let mut notes = vec![t
+        .get(Msg::WordingInputs {
+            w: clarification.wording_version,
+            premises: clarification.premises_used as usize,
+        })
+        .into_owned()];
+    if clarification.premises_omitted > 0 {
+        notes.push(
+            t.get(Msg::WordingOmitted {
+                n: clarification.premises_omitted as usize,
+            })
+            .into_owned(),
+        );
+    }
+    notes.push(t.get(Msg::WordingScopeLine).into_owned());
+    let omissions_note = match &clarification.perspective_omissions {
+        None => t.get(Msg::WordingPerspectivesUnrecorded).into_owned(),
+        Some(omissions) => match omission_summary(omissions, t) {
+            Some(summary) => {
+                notes.push(t.get(Msg::PartialMissing).into_owned());
+                t.get(Msg::WordingPerspectivesOmitted { summary })
+                    .into_owned()
+            }
+            None => t.get(Msg::WordingPerspectivesComplete).into_owned(),
+        },
+    };
+    notes.push(omissions_note);
+    notes
+}
+
 /// A suggestion can fill the editor only while it is current, differs from the
 /// wording and the viewer can submit a revision.
 pub(crate) fn adoptable(
@@ -614,49 +720,81 @@ fn ClarificationItem(
     let w = clarification.wording_version;
     let topic = clarification.topic_version;
     let status = if stale.is_empty() { "current" } else { "stale" };
+    let revoked = is_revoked(&clarification);
+    let notes = if revoked {
+        Vec::new()
+    } else {
+        provenance_notes(&clarification, t)
+    };
+    // Where the evidence this suggestion rests on can be read; only inside a
+    // topic frame, and never a record of its own.
+    let evidence_href = try_use_context::<crate::topic_links::AnchorScope>().map(|scope| {
+        crate::topic_links::area_path(&scope.topic_id, crate::workspace_nav::Area::Evidence)
+    });
     rsx! {
         li { id: "wording-clarification-{n}", "data-clarification-status": status, class: "wording-suggestions__item",
             h4 { id: heading_id(n), tabindex: "-1", class: "focus-target",
                 {t.get(Msg::WordingItemHeading { n, w, t: topic }).into_owned()}
             }
-            p { "data-component": "ai-generated-not-agreement", class: "ai-generated-notice", "{t.get(Msg::AiGeneratedNotAgreement)}" }
-            for line in stale.iter() { p { "{line}" } }
-            if clarification.unchanged {
-                p { "{t.get(Msg::WordingUnchanged)}" }
+            if revoked {
+                p { "data-component": "wording-clarification-revoked", "{t.get(Msg::WordingSourceRevoked)}" }
             } else {
-                h5 { "{t.get(Msg::SuggestedWording)}" }
-                p { class: "pre-wrap", "{clarification.wording}" }
-                h5 { "{t.get(Msg::SuggestedConditions)}" }
-                p { class: "pre-wrap",
-                    if let Some(conditions) = &clarification.conditions {
-                        "{conditions}"
-                    } else {
-                        "{t.get(Msg::NoneStated)}"
-                    }
+                // Origin, inputs and what was left out come before any text to review.
+                crate::ai_output::DraftProvenance {
+                    kind: "wording",
+                    marker: Msg::AiGeneratedNotAgreement,
+                    marker_component: "ai-generated-not-agreement",
+                    notes,
                 }
-                h5 { "{t.get(Msg::SuggestedUncertainty)}" }
-                p { class: "pre-wrap",
-                    if let Some(uncertainty) = &clarification.uncertainty {
-                        "{uncertainty}"
-                    } else {
-                        "{t.get(Msg::NoneStated)}"
+            }
+            if !revoked {
+                for line in stale.iter() { p { "{line}" } }
+            }
+            if !revoked {
+                if clarification.unchanged {
+                    p { "{t.get(Msg::WordingUnchanged)}" }
+                } else {
+                    h5 { "{t.get(Msg::SuggestedWording)}" }
+                    p { class: "pre-wrap", "{clarification.wording}" }
+                    h5 { "{t.get(Msg::SuggestedConditions)}" }
+                    p { class: "pre-wrap",
+                        if let Some(conditions) = &clarification.conditions {
+                            "{conditions}"
+                        } else {
+                            "{t.get(Msg::NoneStated)}"
+                        }
                     }
-                }
-                h5 { "{t.get(Msg::SuggestedChangePoints)}" }
-                ul { class: "stack-tight",
-                    for point in clarification.change_points.iter() {
-                        li {
-                            {t.get(Msg::ChangePointLine {
-                                field: t.get(field_label(point.field)).into_owned(),
-                                point: point.point.clone(),
-                            }).into_owned()}
+                    h5 { "{t.get(Msg::SuggestedUncertainty)}" }
+                    p { class: "pre-wrap",
+                        if let Some(uncertainty) = &clarification.uncertainty {
+                            "{uncertainty}"
+                        } else {
+                            "{t.get(Msg::NoneStated)}"
+                        }
+                    }
+                    h5 { "{t.get(Msg::SuggestedChangePoints)}" }
+                    ul { class: "stack-tight",
+                        for point in clarification.change_points.iter() {
+                            li {
+                                {t.get(Msg::ChangePointLine {
+                                    field: t.get(field_label(point.field)).into_owned(),
+                                    point: point.point.clone(),
+                                }).into_owned()}
+                            }
                         }
                     }
                 }
             }
-            p { {t.get(Msg::WordingInputs { w, premises: clarification.premises_used as usize }).into_owned()} }
-            if clarification.premises_omitted > 0 {
-                p { {t.get(Msg::WordingOmitted { n: clarification.premises_omitted as usize }).into_owned()} }
+            if let Some(href) = evidence_href.filter(|_| !revoked) {
+                a {
+                    class: "link-control",
+                    href: "{href}",
+                    onclick: {
+                        let target = href.clone();
+                        move |event: MouseEvent| crate::topic_links::follow_in_app(&event, &target)
+                    },
+                    "{t.get(Msg::WordingEvidenceLink)}"
+                }
             }
             if can_use {
                 p { id: "wording-clarification-use-help-{n}", "{t.get(Msg::WordingUseHelp)}" }
@@ -752,6 +890,7 @@ mod tests {
             ],
             premises_used: 1,
             premises_omitted: 0,
+            perspective_omissions: Some(PerspectiveOmissionsWire::default()),
             stale: vec![],
         }
     }
@@ -1283,6 +1422,85 @@ mod tests {
             "Stale: the topic context is now Topic v8. This suggestion was made at Topic v7."
         ));
         assert!(!html.contains("wording-clarification-use-1"));
+    }
+
+    #[test]
+    fn provenance_and_omissions_come_before_the_text_to_review() {
+        let mut counted = clarification(1);
+        counted.perspective_omissions = Some(PerspectiveOmissionsWire {
+            unresolved_dissent: 1,
+            condition: 0,
+            uncertainty: 2,
+            objection: 0,
+        });
+        let mut legacy = clarification(2);
+        legacy.perspective_omissions = None;
+        let html = render(props(Some(session(vec![counted, legacy], 1)), true));
+        let scope = ">Given to the AI: only this decision wording, its conditions and uncertainty, and the premises linked to it.<";
+        assert_eq!(html.matches(scope).count(), 2, "{html}");
+        let omitted = ">Perspective records you can see but the AI was not given: 1 unresolved dissent, 2 uncertainties.<";
+        let unrecorded = ">This suggestion was made before left-out perspectives were recorded, so it cannot say which were missing. Do not read it as covering every perspective.<";
+        let first_text = html.find(">Suggested wording<").unwrap();
+        assert!(html.find(omitted).unwrap() < first_text, "{html}");
+        assert!(html.find(unrecorded).unwrap() > first_text, "{html}");
+        assert!(!html.contains("No omitted perspectives are available to show"));
+        // Every suggestion's origin comes before its text.
+        assert!(html.find("ai-generated-not-agreement").unwrap() < first_text);
+    }
+
+    #[test]
+    fn a_captured_empty_disclosure_does_not_claim_current_coverage() {
+        let html = render(props(Some(session(vec![clarification(1)], 1)), true));
+        assert!(
+            html.contains(">No omitted perspectives are available to show.<"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn a_revoked_suggestion_shows_no_text_disclosure_or_use() {
+        let mut revoked = clarification(1);
+        revoked.stale = vec![AiStaleReasonWire::SourceWithdrawn];
+        revoked.wording = String::new();
+        revoked.conditions = None;
+        revoked.change_points.clear();
+        revoked.perspective_omissions = None;
+        revoked.premises_used = 0;
+        let html = render(props(Some(session(vec![revoked.clone()], 1)), true));
+        assert!(is_revoked(&revoked));
+        assert!(html.contains(
+            ">The source of this suggestion is no longer available, so its text is not shown.<"
+        ));
+        assert!(html.contains("data-clarification-status=\"stale\""));
+        for gone in [
+            "Suggested wording",
+            "Points where meaning",
+            "Inputs used",
+            ">AI generated (not agreement)<",
+            "Perspective records you can see",
+            "Given to the AI",
+            "wording-clarification-use-1",
+        ] {
+            assert!(!html.contains(gone), "{gone}\n{html}");
+        }
+        assert!(html.contains(">Request a new suggestion for the current wording to use one.<"));
+    }
+
+    #[test]
+    fn a_filled_editor_is_unusable_only_for_a_known_stale_or_revoked_source() {
+        let mut changed = clarification(2);
+        changed.stale = vec![AiStaleReasonWire::EvidenceRevised];
+        let mut revoked = clarification(3);
+        revoked.stale = vec![AiStaleReasonWire::OriginalLocationUnavailable];
+        let read = session(vec![clarification(1), changed, revoked], 1);
+        assert!(!adopted_source_unusable(&read, 1, 7, 1));
+        assert!(adopted_source_unusable(&read, 2, 7, 1));
+        assert!(adopted_source_unusable(&read, 3, 7, 1));
+        // The decision or topic moved on since the suggestion was made.
+        assert!(adopted_source_unusable(&read, 1, 8, 1));
+        assert!(adopted_source_unusable(&read, 1, 7, 2));
+        // A suggestion this read does not hold is not known to be unusable.
+        assert!(!adopted_source_unusable(&read, 9, 7, 1));
     }
 
     #[test]

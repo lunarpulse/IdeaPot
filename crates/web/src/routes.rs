@@ -371,7 +371,7 @@ pub(crate) async fn session_payload(
             })
             .collect();
     let wording_clarifications = crate::wording_clarification::clarification_wires(
-        ideapot_application::present_wording_clarifications(&view, &impact)
+        ideapot_application::present_wording_clarifications(viewer, &snapshot, &view, &impact)
             .map_err(|_| ServerFnError::new("session unavailable"))?,
     );
     let turns = view

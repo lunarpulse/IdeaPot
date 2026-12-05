@@ -15,10 +15,11 @@ use crate::reconsideration_records::ReconsiderationPanel;
 use crate::topic_frame::{AgreementSnapshot, TopicFrameState, UnderstandingSnapshot};
 use crate::understanding_forms::UnderstandingStep;
 use crate::wording_refinement::{
-    Refinement, RefinementBase, RefinementEditor, WordingChangeSection,
+    Refinement, RefinementBase, RefinementEditor, RefinementNote, WordingChangeSection,
 };
 use crate::wording_suggestions::{
-    adoptable, adopted_refinement, adoption_step, next_request, AdoptionStep, WordingClarifications,
+    adoptable, adopted_refinement, adopted_source_status, adopted_source_unusable, adoption_step,
+    next_request, AdoptionStep, WordingClarifications,
 };
 use crate::workbench::utc;
 use dioxus::prelude::*;
@@ -692,12 +693,42 @@ fn AgreementBody(
                         // open remounts it with the suggestion's fields.
                         for generation in [editor_generation()] {
                             RefinementEditor {
+                                source_status: refinement.read().as_ref().and_then(|state| {
+                                    let number = state.adopted_from?;
+                                    let current = private_session.as_ref()?.read();
+                                    let session = current.as_ref()?;
+                                    let wording_version = data.decision.as_ref()?.wording_version;
+                                    adopted_source_status(session, number, data.topic_version, wording_version)
+                                }),
                                 key: "{generation}",
                                 refinement,
                                 onsubmit: {
                                     let topic_id = data.topic_id;
+                                    let topic_version = data.topic_version;
+                                    let wording_version = data.decision.as_ref().map_or(0, |decision| decision.wording_version);
                                     move |_| {
                                         if let Some(state) = refinement() {
+                                            // A new submit of a filled editor waits for a source that is
+                                            // known to be usable; only the retained exact command of an
+                                            // unknown outcome is always resent.
+                                            let source_unusable = !state.unknown
+                                                && state.adopted_from.is_some_and(|number| {
+                                                    private_session.as_ref().is_some_and(|session| {
+                                                        session.peek().as_ref().is_some_and(|current| {
+                                                            adopted_source_unusable(current, number, topic_version, wording_version)
+                                                        })
+                                                    })
+                                                });
+                                            if source_unusable {
+                                                let mut editor = refinement;
+                                                if let Some(open) = editor.write().as_mut() {
+                                                    open.error = Some(RefinementNote {
+                                                        message: Msg::WordingGuardStale,
+                                                        warning: true,
+                                                    });
+                                                }
+                                                return;
+                                            }
                                             let request = if state.unknown {
                                                 state.retry.clone()
                                             } else {
@@ -712,13 +743,25 @@ fn AgreementBody(
                                 ondiscard: {
                                     let valid_preview = opener_versions;
                                     let viewer_can_refine = data.viewer_related && consensus;
+                                    let topic_version = data.topic_version;
+                                    let wording_version = data.decision.as_ref().map_or(0, |decision| decision.wording_version);
                                     move |_| {
                                         let adopted_from = refinement.peek().as_ref().and_then(|state| state.adopted_from);
                                         let mut editor = refinement;
                                         editor.set(None);
                                         if let Some(number) = adopted_from {
                                             refinement_restore_focus.set(false);
-                                            crate::workbench::restore_focus(&format!("wording-clarification-use-{number}"));
+                                            let source_unusable = private_session.as_ref().is_some_and(|session| {
+                                                session.peek().as_ref().is_some_and(|current| {
+                                                    adopted_source_unusable(current, number, topic_version, wording_version)
+                                                })
+                                            });
+                                            let target = if source_unusable {
+                                                crate::wording_suggestions::heading_id(number)
+                                            } else {
+                                                format!("wording-clarification-use-{number}")
+                                            };
+                                            crate::workbench::restore_focus(&target);
                                             return;
                                         }
                                         let current = official.peek();

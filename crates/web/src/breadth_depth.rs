@@ -563,6 +563,17 @@ pub(crate) fn BreadthDepthResult(
         Some(scope) => scope.href(anchor),
         None => format!("#{anchor}"),
     };
+    let evidence_use = t
+        .get(Msg::RecordsUsed {
+            perspective: check.records_used.perspective_records,
+            materials: check.records_used.materials,
+            reasons: check.records_used.related_reasons,
+        })
+        .into_owned();
+    let has_visible_proposals = check
+        .proposals
+        .as_ref()
+        .is_some_and(|p| !p.questions.is_empty());
     rsx! {
         section {
             "aria-labelledby": "{anchor}",
@@ -630,17 +641,14 @@ pub(crate) fn BreadthDepthResult(
                     p { "{t.get(Msg::MembersChanged)}" }
                 }
             }
-            p { class: "type-meta",
-                {t.get(Msg::RecordsUsed {
-                    perspective: check.records_used.perspective_records,
-                    materials: check.records_used.materials,
-                    reasons: check.records_used.related_reasons,
-                }).into_owned()}
+            if !has_visible_proposals {
+                p { class: "type-meta", "{evidence_use}" }
             }
             KeyQuestionProposals {
                 number,
                 check_id: check.check_id.clone(),
                 proposals: check.proposals.clone(),
+                evidence_use: has_visible_proposals.then_some(evidence_use),
             }
         }
     }

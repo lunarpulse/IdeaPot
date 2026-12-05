@@ -488,6 +488,7 @@ pub(crate) fn WordingChangeSection(data: TopicAgreementWire) -> Element {
 #[component]
 pub(crate) fn RefinementEditor(
     mut refinement: Signal<Option<Refinement>>,
+    #[props(default)] source_status: Option<ideapot_wire::ProposalStatusWire>,
     onsubmit: EventHandler<()>,
     ondiscard: EventHandler<()>,
 ) -> Element {
@@ -495,6 +496,45 @@ pub(crate) fn RefinementEditor(
     let Some(state) = refinement() else {
         return rsx! {};
     };
+    if source_status == Some(ideapot_wire::ProposalStatusWire::Revoked) {
+        return rsx! {
+            section {
+                id: "wording-refinement",
+                "data-component": "wording-refinement",
+                "aria-labelledby": "wording-refinement-heading",
+                tabindex: "-1",
+                class: "stack",
+                onmounted: move |event| {
+                    if crate::workbench::focus_was_lost() {
+                        spawn(async move { let _ = event.set_focus(true).await; });
+                    }
+                },
+                h3 { id: "wording-refinement-heading", class: "type-label", "{t.get(Msg::RefineHeading)}" }
+                FeedbackMessage {
+                    id: "wording-refinement-error",
+                    tone: Tone::Warning,
+                    text: t.get(if state.pending { Msg::FormSubmitting } else if state.unknown { Msg::RefinementUnknown } else { Msg::WordingGuardStale }).into_owned(),
+                }
+                if state.unknown && !state.pending {
+                    ActionControl {
+                        id: "wording-refinement-recovery",
+                        label: t.get(Msg::RefineRecover).into_owned(),
+                        kind: ActionKind::Secondary,
+                        busy: false,
+                        onclick: move |_| onsubmit.call(()),
+                    }
+                } else if !state.pending {
+                    ActionControl {
+                        id: "wording-refinement-discard",
+                        label: t.get(Msg::RefineDiscard).into_owned(),
+                        kind: ActionKind::Secondary,
+                        onclick: move |_| ondiscard.call(()),
+                    }
+                }
+            }
+        };
+    }
+    let stale_source = source_status == Some(ideapot_wire::ProposalStatusWire::Stale);
     let w = state.base.wording_version;
     let topic = state.base.topic_version;
     let changes = field_changes(&state.base.snapshot, &state.fields);
@@ -548,7 +588,13 @@ pub(crate) fn RefinementEditor(
                     }
                 }
             }
-            if let Some(note) = note {
+            if stale_source && !locked {
+                FeedbackMessage {
+                    id: "wording-refinement-error",
+                    tone: Tone::Warning,
+                    text: t.get(Msg::WordingGuardStale).into_owned(),
+                }
+            } else if let Some(note) = note {
                 FeedbackMessage {
                     id: "wording-refinement-error",
                     tone: if note.warning { Tone::Warning } else { Tone::Error },
@@ -631,6 +677,8 @@ pub(crate) fn RefinementEditor(
                             label: t.get(Msg::RefineSubmit).into_owned(),
                             kind: ActionKind::Primary,
                             submit: true,
+                            blocked: stale_source,
+                            described_by: stale_source.then(|| "wording-refinement-error".to_owned()),
                             busy: state.pending,
                             busy_label: t.get(Msg::FormSubmitting).into_owned(),
                         }
@@ -1011,6 +1059,18 @@ mod tests {
         let refinement = use_signal(|| Some(state));
         rsx! { RefinementEditor { refinement, onsubmit: move |_| {}, ondiscard: move |_| {} } }
     }
+    #[component]
+    fn RevokedHarness(state: Refinement) -> Element {
+        let refinement = use_signal(|| Some(state));
+        rsx! {
+            RefinementEditor {
+                refinement,
+                source_status: Some(ideapot_wire::ProposalStatusWire::Revoked),
+                onsubmit: move |_| {},
+                ondiscard: move |_| {},
+            }
+        }
+    }
     fn render_editor(state: Refinement) -> String {
         let mut dom = VirtualDom::new_with_props(EditorHarness, EditorHarnessProps { state });
         dom.rebuild_in_place();
@@ -1117,5 +1177,29 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn revoked_source_distinguishes_in_flight_from_unknown_outcome() {
+        let value = data();
+        let base = RefinementBase::from_decision(7, value.decision.as_ref().unwrap());
+        let render = |pending: bool, unknown: bool| {
+            let mut state = Refinement::start(base.clone());
+            state.pending = pending;
+            state.unknown = unknown;
+            let mut dom = VirtualDom::new_with_props(RevokedHarness, RevokedHarnessProps { state });
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        };
+        let in_flight = render(true, true);
+        assert!(in_flight.contains("Submitting…"));
+        assert!(!in_flight.contains("wording-refinement-recovery"));
+        assert!(!in_flight.contains("wording-refinement-discard"));
+        let in_flight = render(true, false);
+        assert!(in_flight.contains("Submitting…"));
+        assert!(!in_flight.contains("wording-refinement-recovery"));
+        let unknown = render(false, true);
+        assert!(unknown.contains("wording-refinement-recovery"));
+        assert!(!unknown.contains("Submitting…"));
     }
 }

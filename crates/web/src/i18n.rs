@@ -3794,6 +3794,17 @@ pub(crate) enum Msg {
     ProgressCheckSaving,
     ProgressWordingSaving,
     // </14.2>
+    // <14.3>
+    WordingScopeLine,
+    WordingPerspectivesOmitted {
+        summary: String,
+    },
+    WordingPerspectivesComplete,
+    WordingPerspectivesUnrecorded,
+    WordingSourceRevoked,
+    WordingEvidenceLink,
+    WordingGuardStale,
+    // </14.3>
 }
 
 impl Msg {
@@ -7139,6 +7150,17 @@ impl Msg {
         Msg::ProgressCheckSaving,
         Msg::ProgressWordingSaving,
         // </14.2>
+        // <14.3>
+        Msg::WordingScopeLine,
+        Msg::WordingPerspectivesOmitted {
+            summary: String::new(),
+        },
+        Msg::WordingPerspectivesComplete,
+        Msg::WordingPerspectivesUnrecorded,
+        Msg::WordingSourceRevoked,
+        Msg::WordingEvidenceLink,
+        Msg::WordingGuardStale,
+        // </14.3>
     ];
 }
 
@@ -9360,6 +9382,15 @@ fn example_index(msg: &Msg) -> usize {
         Msg::ProgressCheckSaving => 2119,
         Msg::ProgressWordingSaving => 2120,
         // </14.2>
+        // <14.3>
+        Msg::WordingScopeLine => 2121,
+        Msg::WordingPerspectivesOmitted { .. } => 2122,
+        Msg::WordingPerspectivesComplete => 2123,
+        Msg::WordingPerspectivesUnrecorded => 2124,
+        Msg::WordingSourceRevoked => 2125,
+        Msg::WordingEvidenceLink => 2126,
+        Msg::WordingGuardStale => 2127,
+        // </14.3>
     }
 }
 

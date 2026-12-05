@@ -939,6 +939,7 @@ fn wording_clarification() -> ideapot_wire::WordingClarificationWire {
         }],
         premises_used: 1,
         premises_omitted: 2,
+        perspective_omissions: None,
         stale: Vec::new(),
     }
 }
@@ -1039,6 +1040,49 @@ fn wording_clarification_round_trips_with_exact_keys_and_snake_case_fields() {
     assert_eq!(
         serde_json::from_str::<WordingClarificationWire>(&text).unwrap(),
         stale
+    );
+}
+
+#[test]
+fn wording_perspective_omissions_are_optional_typed_counts_without_ids() {
+    use ideapot_wire::{PerspectiveOmissionsWire, WordingClarificationWire};
+    // A legacy payload has no such key and still decodes, without a backfill.
+    let legacy = serde_json::to_string(&wording_clarification()).unwrap();
+    assert!(!legacy.contains("perspective_omissions"), "{legacy}");
+    assert_eq!(
+        serde_json::from_str::<WordingClarificationWire>(&legacy)
+            .unwrap()
+            .perspective_omissions,
+        None
+    );
+    let captured = WordingClarificationWire {
+        perspective_omissions: Some(PerspectiveOmissionsWire {
+            unresolved_dissent: 1,
+            condition: 0,
+            uncertainty: 2,
+            objection: 0,
+        }),
+        ..wording_clarification()
+    };
+    let text = serde_json::to_string(&captured).unwrap();
+    assert!(
+        text.contains(
+            "\"perspective_omissions\":{\"unresolved_dissent\":1,\"condition\":0,\"uncertainty\":2,\"objection\":0}"
+        ),
+        "{text}"
+    );
+    assert_eq!(
+        keys(&captured.perspective_omissions.unwrap()),
+        [
+            "condition",
+            "objection",
+            "uncertainty",
+            "unresolved_dissent"
+        ]
+    );
+    assert_eq!(
+        serde_json::from_str::<WordingClarificationWire>(&text).unwrap(),
+        captured
     );
 }
 

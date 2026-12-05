@@ -2278,5 +2278,14 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::ProgressCheckSaving => "점검 결과를 확인하고 저장하는 중".into(),
         Msg::ProgressWordingSaving => "제안을 확인하고 저장하는 중".into(),
         // </14.2>
+        // <14.3>
+        Msg::WordingScopeLine => "AI에 준 것: 이 결정 문구, 그 조건과 불확실성, 연결된 전제뿐입니다.".into(),
+        Msg::WordingPerspectivesOmitted { summary } => format!("볼 수 있지만 AI에 주지 않은 관점 기록: {summary}.").into(),
+        Msg::WordingPerspectivesComplete => "표시할 수 있는 누락 관점이 없습니다.".into(),
+        Msg::WordingPerspectivesUnrecorded => "이 제안은 빠진 관점을 기록하기 전에 만들어져 어떤 관점이 빠졌는지 알려 줄 수 없습니다. 모든 관점을 다룬 것으로 읽지 마세요.".into(),
+        Msg::WordingSourceRevoked => "이 제안의 출처를 더 이상 쓸 수 없어 제안 내용을 보여 주지 않습니다.".into(),
+        Msg::WordingEvidenceLink => "사안 근거 보기".into(),
+        Msg::WordingGuardStale => "이 보완은 오래되었거나 출처를 더 이상 쓸 수 없는 제안으로 채워졌습니다. 아무것도 저장하지 않았습니다. 버리고 현재 문구에서 시작하거나 새 제안을 요청하세요.".into(),
+        // </14.3>
     }
 }

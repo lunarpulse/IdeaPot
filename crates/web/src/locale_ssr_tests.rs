@@ -2504,6 +2504,7 @@ fn ExpertSurfacesScreen() -> Element {
         }],
         premises_used: 1,
         premises_omitted: 2,
+        perspective_omissions: None,
         stale: vec![ideapot_wire::AiStaleReasonWire::EvidenceRevised],
     };
     let suggestion_session = {
