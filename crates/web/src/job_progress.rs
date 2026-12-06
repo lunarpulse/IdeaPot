@@ -114,6 +114,12 @@ pub(crate) fn stage_text(job: JobKindWire, stage: ProgressStageWire) -> Msg {
         (JobKindWire::AutomaticQuestions, ProgressStageWire::Recording) => {
             Msg::ProgressAutomaticQuestionRecording
         }
+        (JobKindWire::AutomaticAnswerReview, ProgressStageWire::Recording) => {
+            Msg::ProgressAutomaticAnswerReviewRecording
+        }
+        (JobKindWire::AutomaticContextCheck, ProgressStageWire::Recording) => {
+            Msg::ProgressAutomaticContextCheckRecording
+        }
         (_, ProgressStageWire::Unknown) => Msg::AskWorking,
     }
 }
@@ -368,7 +374,9 @@ mod server {
             | JobKindWire::BreadthDepthCheck
             | JobKindWire::WordingClarification
             | JobKindWire::ClaimDraftProposal
-            | JobKindWire::AutomaticQuestions => crate::machine_text::SESSION_UNAVAILABLE,
+            | JobKindWire::AutomaticQuestions
+            | JobKindWire::AutomaticAnswerReview
+            | JobKindWire::AutomaticContextCheck => crate::machine_text::SESSION_UNAVAILABLE,
         };
         served_failure(&ServerFnError::new(sentence))
     }
@@ -873,13 +881,15 @@ mod tests {
     use ideapot_application::AiSessionCommandError;
     use ideapot_wire::{encode_frame, PROGRESS_MAGIC};
 
-    const JOBS: [JobKindWire; 6] = [
+    const JOBS: [JobKindWire; 8] = [
         JobKindWire::PrivateQuestion,
         JobKindWire::ShareSummary,
         JobKindWire::BreadthDepthCheck,
         JobKindWire::WordingClarification,
         JobKindWire::ClaimDraftProposal,
         JobKindWire::AutomaticQuestions,
+        JobKindWire::AutomaticAnswerReview,
+        JobKindWire::AutomaticContextCheck,
     ];
 
     const CODES: [JobFailureWire; 16] = [
@@ -931,7 +941,9 @@ mod tests {
             JobKindWire::ClaimDraftProposal => {
                 format!("{:?}", crate::claim_drafts::draft_failure(error))
             }
-            JobKindWire::AutomaticQuestions => format!("{:?}", said(error)),
+            JobKindWire::AutomaticQuestions
+            | JobKindWire::AutomaticAnswerReview
+            | JobKindWire::AutomaticContextCheck => format!("{:?}", said(error)),
         }
     }
 
@@ -971,7 +983,9 @@ mod tests {
             JobKindWire::ClaimDraftProposal => {
                 &["Select at least one material for the claim draft."]
             }
-            JobKindWire::AutomaticQuestions => &[],
+            JobKindWire::AutomaticQuestions
+            | JobKindWire::AutomaticAnswerReview
+            | JobKindWire::AutomaticContextCheck => &[],
         };
         errors.extend(invalid.iter().map(|reason| E::Invalid((*reason).into())));
         errors
@@ -1320,7 +1334,9 @@ mod tests {
             JobKindWire::BreadthDepthCheck => "breadth-depth",
             JobKindWire::WordingClarification => "wording-clarification",
             JobKindWire::ClaimDraftProposal => "claim-draft",
-            JobKindWire::AutomaticQuestions => "automatic-questions",
+            JobKindWire::AutomaticQuestions
+            | JobKindWire::AutomaticAnswerReview
+            | JobKindWire::AutomaticContextCheck => "automatic-questions",
         }
     }
 
@@ -1422,6 +1438,27 @@ mod tests {
     /// that anything is done.
     #[test]
     fn each_stage_says_its_catalog_sentence_in_both_locales() {
+        // The two step jobs' sentences are the catalog's own; the loop below
+        // asserts each differs from the general `Working…`.
+        let catalog = |locale: ideapot_wire::UiLocale, msg: Msg| {
+            crate::i18n::Text::new(locale).get(msg).into_owned()
+        };
+        let review_en = catalog(
+            ideapot_wire::UiLocale::En,
+            Msg::ProgressAutomaticAnswerReviewRecording,
+        );
+        let review_ko = catalog(
+            ideapot_wire::UiLocale::Ko,
+            Msg::ProgressAutomaticAnswerReviewRecording,
+        );
+        let check_en = catalog(
+            ideapot_wire::UiLocale::En,
+            Msg::ProgressAutomaticContextCheckRecording,
+        );
+        let check_ko = catalog(
+            ideapot_wire::UiLocale::Ko,
+            Msg::ProgressAutomaticContextCheckRecording,
+        );
         let saving = |job: JobKindWire| match job {
             JobKindWire::PrivateQuestion => (
                 Msg::ProgressAskSaving,
@@ -1452,6 +1489,16 @@ mod tests {
                 Msg::ProgressAutomaticQuestionRecording,
                 "Checking and saving the automatic question",
                 "자동 질문을 확인하고 저장하는 중",
+            ),
+            JobKindWire::AutomaticAnswerReview => (
+                Msg::ProgressAutomaticAnswerReviewRecording,
+                review_en.as_str(),
+                review_ko.as_str(),
+            ),
+            JobKindWire::AutomaticContextCheck => (
+                Msg::ProgressAutomaticContextCheckRecording,
+                check_en.as_str(),
+                check_ko.as_str(),
             ),
         };
         for job in JOBS {
@@ -1573,6 +1620,89 @@ mod tests {
             let is_charged = crate::machine_text::model_call_failure(&said).is_some();
             assert_eq!(is_charged, charged.contains(&said), "{code:?}");
         }
+    }
+
+    /// One start or answer job's stream changes `job` between its steps: the
+    /// reader tells each frame's job and stage as it came, and the screen's
+    /// shown stage and counted seconds follow each frame's job and stage (a
+    /// frame of another job is another stage, so its seconds start again).
+    #[tokio::test]
+    async fn a_stream_may_change_its_job_between_the_steps_of_one_command() {
+        let steps = [
+            (
+                JobKindWire::AutomaticAnswerReview,
+                ProgressStageWire::ContextAssembly,
+                0,
+            ),
+            (
+                JobKindWire::AutomaticAnswerReview,
+                ProgressStageWire::Recording,
+                1,
+            ),
+            (
+                JobKindWire::AutomaticContextCheck,
+                ProgressStageWire::ContextAssembly,
+                1,
+            ),
+            (
+                JobKindWire::AutomaticContextCheck,
+                ProgressStageWire::Recording,
+                2,
+            ),
+            (
+                JobKindWire::AutomaticQuestions,
+                ProgressStageWire::ContextAssembly,
+                2,
+            ),
+            (
+                JobKindWire::AutomaticQuestions,
+                ProgressStageWire::Recording,
+                3,
+            ),
+        ];
+        let mut body = PROGRESS_MAGIC.to_vec();
+        for (job, stage, elapsed_s) in steps {
+            body.extend(frame(&ProgressFrameWire::Progress {
+                schema_version: WIRE_SCHEMA_VERSION,
+                job,
+                stage,
+                elapsed_s,
+            }));
+        }
+        body.extend(frame(&ProgressFrameWire::Completed {
+            schema_version: WIRE_SCHEMA_VERSION,
+            outcome: JobOutcomeWire::Refused(JobFailureWire::BudgetExhausted),
+        }));
+        let mut shown = Vec::new();
+        let error = read_job_reporting(stream(vec![body]), |progress| shown.push(progress))
+            .await
+            .expect_err("refused");
+        assert_eq!(said(&error), Ok(Msg::BudgetExhausted));
+        assert_eq!(
+            shown,
+            steps.map(|(job, stage, elapsed_s)| ProgressShown {
+                job,
+                stage,
+                elapsed_s
+            })
+        );
+        // The same stage of the next step's job is not the stage counted.
+        let review = Some(shown[0]);
+        let check = Some(shown[2]);
+        assert_eq!(waited_since(review, (review, 3)), 3);
+        assert_eq!(waited_since(check, (review, 3)), 0);
+        assert_eq!(
+            stage_text(shown[1].job, shown[1].stage),
+            Msg::ProgressAutomaticAnswerReviewRecording
+        );
+        assert_eq!(
+            stage_text(shown[3].job, shown[3].stage),
+            Msg::ProgressAutomaticContextCheckRecording
+        );
+        assert_eq!(
+            stage_text(shown[5].job, shown[5].stage),
+            Msg::ProgressAutomaticQuestionRecording
+        );
     }
 
     /// The seconds a tick counted belong to the stage on screen only: a new

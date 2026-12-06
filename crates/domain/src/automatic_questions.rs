@@ -33,6 +33,24 @@ impl CanonicalEncode for AutomaticRunEnd {
     }
 }
 
+/// A step of the automatic pipeline, in the order the server runs them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CheckStep {
+    AnswerReview,
+    ContextCheck,
+    NextQuestion,
+}
+
+impl CanonicalEncode for CheckStep {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.encode_enum_tag(match self {
+            Self::AnswerReview => "AnswerReview",
+            Self::ContextCheck => "ContextCheck",
+            Self::NextQuestion => "NextQuestion",
+        });
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AutomaticRunEvent {
     Started {
@@ -63,6 +81,34 @@ pub enum AutomaticRunEvent {
         question_id: Uuid,
         source: ContentRef,
     },
+    /// One finished `AnswerReview` or `ContextCheck` of a question, with the
+    /// admitted call and the output it produced. `NextQuestion` is recorded by
+    /// `QuestionProposed`, never here.
+    StepRecorded {
+        session_id: Uuid,
+        run_id: Uuid,
+        question_id: Uuid,
+        step: CheckStep,
+        call_id: Uuid,
+        output: ContentRef,
+    },
+    /// The step the budget did not allow; always followed by
+    /// `Ended(Exhausted)` in the same commit.
+    CheckTargetRecorded {
+        session_id: Uuid,
+        run_id: Uuid,
+        question_id: Uuid,
+        step: CheckStep,
+    },
+    /// The run takes over the previous exhausted run's check target. Only
+    /// directly after `Started`, in the same commit.
+    Continued {
+        session_id: Uuid,
+        run_id: Uuid,
+        previous_run_id: Uuid,
+        question_id: Uuid,
+        step: CheckStep,
+    },
     Ended {
         session_id: Uuid,
         run_id: Uuid,
@@ -77,6 +123,9 @@ impl AutomaticRunEvent {
             | Self::QuestionProposed { session_id, .. }
             | Self::AnswerRecorded { session_id, .. }
             | Self::AnswerReused { session_id, .. }
+            | Self::StepRecorded { session_id, .. }
+            | Self::CheckTargetRecorded { session_id, .. }
+            | Self::Continued { session_id, .. }
             | Self::Ended { session_id, .. } => *session_id,
         }
     }
@@ -87,6 +136,9 @@ impl AutomaticRunEvent {
             | Self::QuestionProposed { run_id, .. }
             | Self::AnswerRecorded { run_id, .. }
             | Self::AnswerReused { run_id, .. }
+            | Self::StepRecorded { run_id, .. }
+            | Self::CheckTargetRecorded { run_id, .. }
+            | Self::Continued { run_id, .. }
             | Self::Ended { run_id, .. } => *run_id,
         }
     }
@@ -150,6 +202,48 @@ impl CanonicalEncode for AutomaticRunEvent {
                 enc.field("session_id", session_id);
                 enc.field("source", source);
             }
+            Self::StepRecorded {
+                session_id,
+                run_id,
+                question_id,
+                step,
+                call_id,
+                output,
+            } => {
+                enc.field("call_id", call_id);
+                enc.field("event_type", "AutomaticStepRecorded");
+                enc.field("output", output);
+                enc.field("question_id", question_id);
+                enc.field("run_id", run_id);
+                enc.field("session_id", session_id);
+                enc.field("step", step);
+            }
+            Self::CheckTargetRecorded {
+                session_id,
+                run_id,
+                question_id,
+                step,
+            } => {
+                enc.field("event_type", "AutomaticCheckTargetRecorded");
+                enc.field("question_id", question_id);
+                enc.field("run_id", run_id);
+                enc.field("session_id", session_id);
+                enc.field("step", step);
+            }
+            Self::Continued {
+                session_id,
+                run_id,
+                previous_run_id,
+                question_id,
+                step,
+            } => {
+                enc.field("event_type", "AutomaticRunContinued");
+                enc.field("previous_run_id", previous_run_id);
+                enc.field("question_id", question_id);
+                enc.field("run_id", run_id);
+                enc.field("session_id", session_id);
+                enc.field("step", step);
+            }
             Self::Ended {
                 session_id,
                 run_id,
@@ -197,6 +291,33 @@ pub struct AutomaticQuestionState {
     pub question: ContentRef,
     pub reason: ContentRef,
     pub answer: Option<AutomaticAnswer>,
+    /// The steps finished for this question, in the order they finished. The
+    /// review and scope check come from `StepRecorded`; `NextQuestion` is added
+    /// when the question that follows it is proposed.
+    pub steps: Vec<CheckStep>,
+}
+
+/// The step an exhausted run could not afford: the first unfinished step of
+/// the question it names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CheckTarget {
+    pub question_id: Uuid,
+    pub step: CheckStep,
+}
+
+/// The question a run took over from the exhausted run before it. The run
+/// holds references only and does not list the question among its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Continued {
+    pub previous_run_id: Uuid,
+    pub question_id: Uuid,
+    pub question: ContentRef,
+    pub answer: ContentRef,
+    /// The first step still to run.
+    pub step: CheckStep,
+    /// The carried question's steps finished so far: those the previous run
+    /// finished, then the ones this run records.
+    pub steps: Vec<CheckStep>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -208,12 +329,63 @@ pub struct AutomaticRunState {
     pub topic_version: u64,
     pub status: AutomaticRunStatus,
     pub questions: Vec<AutomaticQuestionState>,
+    /// The step skipped for lack of budget; kept on the ended run as history.
+    pub next_check: Option<CheckTarget>,
+    /// Set when the run took over the exhausted run before it.
+    pub continued: Option<Continued>,
 }
 
 impl AutomaticRunState {
     /// The one question still waiting for its answer, if any.
     pub fn pending(&self) -> Option<&AutomaticQuestionState> {
         self.questions.iter().find(|q| q.answer.is_none())
+    }
+
+    /// An answered question of this run or the one it carried: its question,
+    /// its answer and its finished steps.
+    fn answered_question(
+        &self,
+        question_id: Uuid,
+    ) -> Option<(&ContentRef, &ContentRef, &[CheckStep])> {
+        if let Some(q) = self.questions.iter().find(|q| q.question_id == question_id) {
+            return match q.answer.as_ref()? {
+                AutomaticAnswer::Recorded(answer) | AutomaticAnswer::Reused(answer) => {
+                    Some((&q.question, answer, q.steps.as_slice()))
+                }
+            };
+        }
+        self.continued
+            .as_ref()
+            .filter(|c| c.question_id == question_id)
+            .map(|c| (&c.question, &c.answer, c.steps.as_slice()))
+    }
+
+    /// The finished steps of an answered question of this run or the carried one.
+    fn answered_steps(&self, question_id: Uuid) -> Result<&[CheckStep], AutomaticRunError> {
+        if let Some(q) = self.questions.iter().find(|q| q.question_id == question_id) {
+            return match q.answer {
+                Some(_) => Ok(q.steps.as_slice()),
+                None => Err(AutomaticRunError::QuestionPending),
+            };
+        }
+        self.continued
+            .as_ref()
+            .filter(|c| c.question_id == question_id)
+            .map(|c| c.steps.as_slice())
+            .ok_or(AutomaticRunError::QuestionMissing)
+    }
+
+    /// The question the steps run for now: the run's last question (it must be
+    /// answered), or the carried one while the run has no question of its own.
+    fn last_answered_steps(&self) -> Result<(Uuid, &[CheckStep]), AutomaticRunError> {
+        match self.questions.last() {
+            Some(q) => Ok((q.question_id, self.answered_steps(q.question_id)?)),
+            None => self
+                .continued
+                .as_ref()
+                .map(|c| (c.question_id, c.steps.as_slice()))
+                .ok_or(AutomaticRunError::QuestionMissing),
+        }
     }
 }
 
@@ -232,6 +404,18 @@ pub enum AutomaticRunError {
     QuestionMissing,
     QuestionAlreadyAnswered,
     DuplicateQuestion,
+    /// The step is not one a `StepRecorded` may carry now.
+    StepInvalid,
+    /// This step of the question is already recorded.
+    StepAlreadyRecorded,
+    /// The target is not the first unfinished step of the run's last or carried question.
+    CheckTargetInvalid,
+    /// The run already has its check target.
+    CheckTargetAlreadyRecorded,
+    /// The run holds a check target: it accepts only its exhausted end.
+    CheckTargetRecorded,
+    /// The run cannot take over that question and step from the previous run.
+    ContinuationInvalid,
 }
 
 /// All automatic runs of one session, keyed by run id.
@@ -301,6 +485,10 @@ impl AutomaticRunsState {
                     // No new question after Exhausted or any other end.
                     _ => return Err(AutomaticRunError::RunNotActive),
                 }
+                // A recorded check target leaves only the exhausted end.
+                if run.next_check.is_some() {
+                    return Err(AutomaticRunError::CheckTargetRecorded);
+                }
                 if run
                     .questions
                     .iter()
@@ -328,6 +516,9 @@ impl AutomaticRunsState {
                 if !run.status.is_active() && run.status != AutomaticRunStatus::Exhausted {
                     return Err(AutomaticRunError::RunNotActive);
                 }
+                if run.status.is_active() && run.next_check.is_some() {
+                    return Err(AutomaticRunError::CheckTargetRecorded);
+                }
                 let question = run
                     .questions
                     .iter()
@@ -335,6 +526,93 @@ impl AutomaticRunsState {
                     .ok_or(AutomaticRunError::QuestionMissing)?;
                 if question.answer.is_some() {
                     return Err(AutomaticRunError::QuestionAlreadyAnswered);
+                }
+                Ok(())
+            }
+            AutomaticRunEvent::StepRecorded {
+                session_id,
+                run_id,
+                question_id,
+                step,
+                ..
+            } => {
+                let run = self.run_in_session(*session_id, *run_id)?;
+                if !run.status.is_active() {
+                    return Err(AutomaticRunError::RunNotActive);
+                }
+                if run.next_check.is_some() {
+                    return Err(AutomaticRunError::CheckTargetRecorded);
+                }
+                // The next question is recorded by `QuestionProposed`, never here.
+                if *step == CheckStep::NextQuestion {
+                    return Err(AutomaticRunError::StepInvalid);
+                }
+                let steps = run.answered_steps(*question_id)?;
+                if steps.contains(step) {
+                    return Err(AutomaticRunError::StepAlreadyRecorded);
+                }
+                if *step == CheckStep::ContextCheck && !steps.contains(&CheckStep::AnswerReview) {
+                    return Err(AutomaticRunError::StepInvalid);
+                }
+                Ok(())
+            }
+            AutomaticRunEvent::CheckTargetRecorded {
+                session_id,
+                run_id,
+                question_id,
+                step,
+            } => {
+                let run = self.run_in_session(*session_id, *run_id)?;
+                if !run.status.is_active() {
+                    return Err(AutomaticRunError::RunNotActive);
+                }
+                if run.next_check.is_some() {
+                    return Err(AutomaticRunError::CheckTargetAlreadyRecorded);
+                }
+                let (target_id, steps) = run.last_answered_steps()?;
+                if target_id != *question_id {
+                    return Err(AutomaticRunError::CheckTargetInvalid);
+                }
+                // The first unfinished step: the review while it is not
+                // recorded, then the scope check or the next question.
+                let valid = !steps.contains(step)
+                    && (*step == CheckStep::AnswerReview
+                        || steps.contains(&CheckStep::AnswerReview));
+                if !valid {
+                    return Err(AutomaticRunError::CheckTargetInvalid);
+                }
+                Ok(())
+            }
+            AutomaticRunEvent::Continued {
+                session_id,
+                run_id,
+                previous_run_id,
+                question_id,
+                step,
+            } => {
+                let run = self.run_in_session(*session_id, *run_id)?;
+                if !run.status.is_active() {
+                    return Err(AutomaticRunError::RunNotActive);
+                }
+                // Only directly after `Started`: no question, nothing carried yet.
+                if run.status != AutomaticRunStatus::Generating
+                    || !run.questions.is_empty()
+                    || run.continued.is_some()
+                    || run.next_check.is_some()
+                    || previous_run_id == run_id
+                {
+                    return Err(AutomaticRunError::ContinuationInvalid);
+                }
+                let previous = self.run_in_session(*session_id, *previous_run_id)?;
+                let target = CheckTarget {
+                    question_id: *question_id,
+                    step: *step,
+                };
+                if previous.status != AutomaticRunStatus::Exhausted
+                    || previous.next_check != Some(target)
+                    || previous.answered_question(*question_id).is_none()
+                {
+                    return Err(AutomaticRunError::ContinuationInvalid);
                 }
                 Ok(())
             }
@@ -346,6 +624,9 @@ impl AutomaticRunsState {
                 let run = self.run_in_session(*session_id, *run_id)?;
                 if !run.status.is_active() {
                     return Err(AutomaticRunError::RunNotActive);
+                }
+                if run.next_check.is_some() && *status != AutomaticRunEnd::Exhausted {
+                    return Err(AutomaticRunError::CheckTargetRecorded);
                 }
                 if *status == AutomaticRunEnd::Completed && run.pending().is_some() {
                     return Err(AutomaticRunError::QuestionPending);
@@ -376,6 +657,8 @@ impl AutomaticRunsState {
                         topic_version: *topic_version,
                         status: AutomaticRunStatus::Generating,
                         questions: Vec::new(),
+                        next_check: None,
+                        continued: None,
                     },
                 );
             }
@@ -391,12 +674,24 @@ impl AutomaticRunsState {
                     .runs
                     .get_mut(run_id)
                     .ok_or(AutomaticRunError::RunMissing)?;
+                // The question it follows (the last one, or the carried one)
+                // has finished its steps with this proposal.
+                let previous = match run.questions.last_mut() {
+                    Some(q) => Some(&mut q.steps),
+                    None => run.continued.as_mut().map(|c| &mut c.steps),
+                };
+                if let Some(steps) = previous {
+                    if !steps.contains(&CheckStep::NextQuestion) {
+                        steps.push(CheckStep::NextQuestion);
+                    }
+                }
                 run.questions.push(AutomaticQuestionState {
                     question_id: *question_id,
                     call_id: *call_id,
                     question: question.clone(),
                     reason: reason.clone(),
                     answer: None,
+                    steps: Vec::new(),
                 });
                 run.status = AutomaticRunStatus::WaitingForAnswer;
             }
@@ -420,6 +715,72 @@ impl AutomaticRunsState {
                 *question_id,
                 AutomaticAnswer::Reused(source.clone()),
             )?,
+            AutomaticRunEvent::StepRecorded {
+                run_id,
+                question_id,
+                step,
+                ..
+            } => {
+                let run = self
+                    .runs
+                    .get_mut(run_id)
+                    .ok_or(AutomaticRunError::RunMissing)?;
+                let steps = match run
+                    .questions
+                    .iter_mut()
+                    .find(|q| q.question_id == *question_id)
+                {
+                    Some(q) => &mut q.steps,
+                    None => match run.continued.as_mut() {
+                        Some(c) if c.question_id == *question_id => &mut c.steps,
+                        _ => return Err(AutomaticRunError::QuestionMissing),
+                    },
+                };
+                steps.push(*step);
+            }
+            AutomaticRunEvent::CheckTargetRecorded {
+                run_id,
+                question_id,
+                step,
+                ..
+            } => {
+                let run = self
+                    .runs
+                    .get_mut(run_id)
+                    .ok_or(AutomaticRunError::RunMissing)?;
+                run.next_check = Some(CheckTarget {
+                    question_id: *question_id,
+                    step: *step,
+                });
+            }
+            AutomaticRunEvent::Continued {
+                run_id,
+                previous_run_id,
+                question_id,
+                step,
+                ..
+            } => {
+                let (question, answer, steps) = self
+                    .runs
+                    .get(previous_run_id)
+                    .and_then(|previous| previous.answered_question(*question_id))
+                    .map(|(question, answer, steps)| {
+                        (question.clone(), answer.clone(), steps.to_vec())
+                    })
+                    .ok_or(AutomaticRunError::ContinuationInvalid)?;
+                let run = self
+                    .runs
+                    .get_mut(run_id)
+                    .ok_or(AutomaticRunError::RunMissing)?;
+                run.continued = Some(Continued {
+                    previous_run_id: *previous_run_id,
+                    question_id: *question_id,
+                    question,
+                    answer,
+                    step: *step,
+                    steps,
+                });
+            }
             AutomaticRunEvent::Ended { run_id, status, .. } => {
                 let run = self
                     .runs
@@ -616,6 +977,86 @@ pub fn decide_end(
             session_id,
             run_id,
             status,
+        },
+    )
+}
+
+/// Record one finished `AnswerReview` or `ContextCheck` of an answered
+/// question (or the carried one) with its admitted call and output. Each step
+/// is recorded once; `ContextCheck` only after its `AnswerReview`.
+#[allow(clippy::too_many_arguments)]
+pub fn decide_record_step(
+    state: &AutomaticRunsState,
+    session_id: Uuid,
+    run_id: Uuid,
+    owner_id: Uuid,
+    topic_version: u64,
+    question_id: Uuid,
+    step: CheckStep,
+    call_id: Uuid,
+    output: ContentRef,
+) -> Result<Vec<AutomaticRunEvent>, AutomaticRunError> {
+    owned_run(state, session_id, run_id, owner_id, Some(topic_version))?;
+    checked(
+        state,
+        AutomaticRunEvent::StepRecorded {
+            session_id,
+            run_id,
+            question_id,
+            step,
+            call_id,
+            output,
+        },
+    )
+}
+
+/// Record the step the budget did not allow: the first unfinished step of the
+/// run's last question or of the carried question, once. Emit
+/// `decide_end(.., Exhausted)` after it in the same batch; the run accepts
+/// nothing else afterwards.
+pub fn decide_record_check_target(
+    state: &AutomaticRunsState,
+    session_id: Uuid,
+    run_id: Uuid,
+    owner_id: Uuid,
+    topic_version: u64,
+    question_id: Uuid,
+    step: CheckStep,
+) -> Result<Vec<AutomaticRunEvent>, AutomaticRunError> {
+    owned_run(state, session_id, run_id, owner_id, Some(topic_version))?;
+    checked(
+        state,
+        AutomaticRunEvent::CheckTargetRecorded {
+            session_id,
+            run_id,
+            question_id,
+            step,
+        },
+    )
+}
+
+/// The just started run takes over the previous exhausted run's check target
+/// (same session and owner, exactly that `next_check`). Emit it directly after
+/// `decide_start`'s `Started`, in the same commit.
+pub fn decide_continue(
+    state: &AutomaticRunsState,
+    session_id: Uuid,
+    run_id: Uuid,
+    owner_id: Uuid,
+    previous_run_id: Uuid,
+    question_id: Uuid,
+    step: CheckStep,
+) -> Result<Vec<AutomaticRunEvent>, AutomaticRunError> {
+    owned_run(state, session_id, run_id, owner_id, None)?;
+    owned_run(state, session_id, previous_run_id, owner_id, None)?;
+    checked(
+        state,
+        AutomaticRunEvent::Continued {
+            session_id,
+            run_id,
+            previous_run_id,
+            question_id,
+            step,
         },
     )
 }

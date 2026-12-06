@@ -441,6 +441,12 @@ attachment and the shape, which fails the run.
   charged when it is admitted, right before it starts: a started call keeps
   its charge and a refusal before admission is free (AD-10;
   `services::model_admission::call_model` is the one path into a provider).
+  The automatic questions pipeline spends the same way: each owner answer
+  may run up to three admitted calls in a fixed order (answer review, at most
+  one context check when the review opens a scope, next question), one unit
+  each; when the limit runs out the skipped step is recorded as the run's
+  next check target, and a new explicit start continues from it while a
+  session resume alone never does.
   A new job adds its kind and stages to the
   registry in `progress.rs`, its sentences to `stage_text` and its
   `JobProgress::entered` calls to its service; the test-kit hook is

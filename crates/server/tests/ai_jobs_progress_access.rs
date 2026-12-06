@@ -41,8 +41,8 @@ use ideapot_web::{
     agreement::{read_topic_agreement_reflected, submit_agreement},
     app_state::{init_app_state, AppState},
     routes::{
-        ask_topic_ai, check_topic_breadth_depth, open_topic_ai_session,
-        propose_automatic_questions_job, propose_claim_draft_job,
+        answer_automatic_question_job, ask_topic_ai, check_topic_breadth_depth,
+        open_topic_ai_session, propose_automatic_questions_job, propose_claim_draft_job,
     },
     sharing::generate_sharing_summary,
     wording_clarification::suggest_wording_clarification,
@@ -50,12 +50,12 @@ use ideapot_web::{
 };
 use ideapot_wire::{
     agreement::{AgreementActionWire, AgreementCommandWire},
-    encode_frame, AiSessionWire, AreaImportanceWire, AskTopicAiRequestWire,
-    BreadthDepthCheckRequestWire, CheckAreaRequestWire, ClaimDraftRequestWire, JobFailureWire,
-    JobKindWire, JobOutcomeWire, MaterialCitationWire, ProgressDecoder, ProgressFrameWire,
-    ProgressStageWire, ReflectedReadWire, StartAutomaticQuestionsWire,
-    WordingClarificationRequestWire, WorkbenchActionWire, WorkbenchCommandWire, PROGRESS_MAGIC,
-    WIRE_SCHEMA_VERSION,
+    encode_frame, AiSessionWire, AnswerAutomaticQuestionWire, AreaImportanceWire,
+    AskTopicAiRequestWire, BreadthDepthCheckRequestWire, CheckAreaRequestWire,
+    ClaimDraftRequestWire, JobFailureWire, JobKindWire, JobOutcomeWire, MaterialCitationWire,
+    ProgressDecoder, ProgressFrameWire, ProgressStageWire, ReflectedReadWire,
+    StartAutomaticQuestionsWire, WordingClarificationRequestWire, WorkbenchActionWire,
+    WorkbenchCommandWire, PROGRESS_MAGIC, WIRE_SCHEMA_VERSION,
 };
 use std::{
     collections::HashMap,
@@ -73,7 +73,12 @@ const CONSULTANT: Uuid = Uuid::from_u128(3);
 /// A job whose prompt holds this fails as unavailable (a private question
 /// never does, so a summary's Q&A can carry it).
 const FAILING: &str = "Failing model sentinel";
-const QUESTION_LIMIT: u32 = 3;
+/// A start (one call) and an answer that opens a scope (a review, a context
+/// check and the next question) fit one session.
+const QUESTION_LIMIT: u32 = 8;
+/// An answer holding this marker makes the model's answer review leave one
+/// scope open, so the pipeline runs the context check.
+const OPEN_SCOPE: &str = "[ip-test:open-scope]";
 const BUDGET: u32 = 1500;
 
 fn actor(id: Uuid) -> Principal {
@@ -137,6 +142,21 @@ impl ModelPort for Model {
                 AutomaticModelQuestion {
                     question: "Automatic question sentinel?".into(),
                     reason: "Automatic reason sentinel".into(),
+                }
+            }),
+            automatic_review: (request.purpose == "automatic-answer-review").then(|| {
+                AutomaticAnswerReview {
+                    settled: vec!["Settled sentinel".into()],
+                    open: if request.prompt.contains(OPEN_SCOPE) {
+                        vec!["Open scope sentinel".into()]
+                    } else {
+                        Vec::new()
+                    },
+                }
+            }),
+            automatic_context_check: (request.purpose == "automatic-context-check").then(|| {
+                AutomaticContextCheck {
+                    findings: vec!["Finding sentinel".into()],
                 }
             }),
         })
@@ -1529,4 +1549,174 @@ async fn a_summary_of_a_qa_outside_the_session_is_refused_the_same_way_after_con
         ))
     );
     assert_eq!(w.store.event_count(), events);
+}
+
+/// The job and stage of each `Progress` frame, in order.
+fn job_stages(frames: &[ProgressFrameWire]) -> Vec<(JobKindWire, ProgressStageWire)> {
+    progress(frames)
+        .into_iter()
+        .map(|(job, stage, _)| (job, stage))
+        .collect()
+}
+
+/// The three stages of one step's job: gathering the context, waiting for the
+/// model and recording.
+fn step(job: JobKindWire) -> [(JobKindWire, ProgressStageWire); 3] {
+    [
+        (job, ProgressStageWire::ContextAssembly),
+        (job, ProgressStageWire::ModelWait),
+        (job, ProgressStageWire::Recording),
+    ]
+}
+
+/// The owner's answer to the pending question of the run `session` holds,
+/// sent as the answer job for `command_id` by `who`.
+async fn send_answer(
+    who: Uuid,
+    session: &AiSessionWire,
+    answer: &str,
+    command_id: Uuid,
+) -> Vec<u8> {
+    let run = session.automatic_runs.last().expect("a run");
+    let question = run
+        .questions
+        .iter()
+        .find(|question| question.answerable)
+        .expect("a pending question");
+    support::job::body(
+        with_request_principal(
+            Some(actor(who)),
+            answer_automatic_question_job(AnswerAutomaticQuestionWire {
+                session_id: Uuid::parse_str(&session.session_id).expect("session id"),
+                run_id: run.run_id,
+                question_id: question.question_id,
+                command_id,
+                answer: answer.to_owned(),
+            }),
+        )
+        .await
+        .expect("a stream, refusals included"),
+    )
+    .await
+}
+
+/// A start on a fresh topic titled `text`, then the owner's `answer`: the
+/// session after the start, the start's and the answer's frames.
+async fn start_then_answer(
+    w: &World,
+    text: &str,
+    answer: &str,
+) -> (
+    AiSessionWire,
+    Vec<ProgressFrameWire>,
+    Vec<ProgressFrameWire>,
+) {
+    let topic = topic(w, text, &[MEMBER]).await;
+    approve(w, vec![topic]).await;
+    let job = Prepared::new(Kind::Automatic, OWNER, topic, text).await;
+    let start = support::job::frames(&job.run(Uuid::now_v7()).await);
+    let JobOutcomeWire::Answered { session } = outcome(&start).clone() else {
+        panic!("the start was answered: {start:?}");
+    };
+    let answered = send_answer(OWNER, &session, answer, Uuid::now_v7()).await;
+    let answered = support::job::frames(&answered);
+    (session, start, answered)
+}
+
+#[tokio::test]
+async fn a_start_and_an_answer_report_each_steps_job_in_order() {
+    let _serial = SERIAL.lock().await;
+    let w = world().await;
+
+    // The owner's answer opens a scope: the review, the scope check, then the
+    // next question, each step's three stages under its own job kind.
+    let open_answer = format!("Pipeline open answer sentinel {OPEN_SCOPE}");
+    let (_, start, answered) =
+        start_then_answer(w, "Pipeline open title sentinel", &open_answer).await;
+    assert_eq!(
+        job_stages(&start),
+        step(JobKindWire::AutomaticQuestions),
+        "a start runs only the next question"
+    );
+    let expected: Vec<_> = [
+        JobKindWire::AutomaticAnswerReview,
+        JobKindWire::AutomaticContextCheck,
+        JobKindWire::AutomaticQuestions,
+    ]
+    .into_iter()
+    .flat_map(step)
+    .collect();
+    assert_eq!(job_stages(&answered), expected);
+    assert!(
+        matches!(outcome(&answered), JobOutcomeWire::Answered { .. }),
+        "the answer was answered: {answered:?}"
+    );
+    // The stage hook was handed each step's own job kind and the owner's
+    // answer as the probe.
+    for job in [
+        JobKindWire::AutomaticAnswerReview,
+        JobKindWire::AutomaticContextCheck,
+        JobKindWire::AutomaticQuestions,
+    ] {
+        assert!(
+            w.hook.seen().contains(&(job, open_answer.clone())),
+            "{job:?}: {:?}",
+            w.hook.seen()
+        );
+    }
+    // The seconds never run backwards across the steps.
+    let seconds: Vec<u32> = progress(&answered).iter().map(|(_, _, s)| *s).collect();
+    assert!(
+        seconds.windows(2).all(|pair| pair[0] <= pair[1]),
+        "{seconds:?}"
+    );
+
+    // Without the marker no scope is open: the review, then the next question.
+    let (_, _, answered) = start_then_answer(
+        w,
+        "Pipeline plain title sentinel",
+        "Pipeline plain answer sentinel",
+    )
+    .await;
+    let expected: Vec<_> = [
+        JobKindWire::AutomaticAnswerReview,
+        JobKindWire::AutomaticQuestions,
+    ]
+    .into_iter()
+    .flat_map(step)
+    .collect();
+    assert_eq!(job_stages(&answered), expected);
+}
+
+#[tokio::test]
+async fn another_member_receives_no_step_of_the_owners_stream() {
+    let _serial = SERIAL.lock().await;
+    let w = world().await;
+    let text = "Pipeline foreign title sentinel";
+    let topic = topic(w, text, &[MEMBER]).await;
+    approve(w, vec![topic]).await;
+    let job = Prepared::new(Kind::Automatic, OWNER, topic, text).await;
+    let start = support::job::frames(&job.run(Uuid::now_v7()).await);
+    let JobOutcomeWire::Answered { session } = outcome(&start).clone() else {
+        panic!("the start was answered: {start:?}");
+    };
+    let events = w.store.event_count();
+
+    // The member sends the owner's session and run: one refusal, no stage of
+    // any job, nothing recorded, for the answer as for a start.
+    let answer = format!("Foreign answer sentinel {OPEN_SCOPE}");
+    assert_eq!(
+        send_answer(MEMBER, &session, &answer, Uuid::now_v7()).await,
+        refusal(JobFailureWire::NotFound)
+    );
+    let stolen = Prepared { who: MEMBER, ..job };
+    assert_eq!(
+        stolen.run(Uuid::now_v7()).await,
+        refusal(JobFailureWire::NotFound)
+    );
+    assert_eq!(w.store.event_count(), events);
+    assert!(
+        w.hook.seen().iter().all(|(_, probe)| probe != &answer),
+        "no step ran for the member's answer"
+    );
 }

@@ -18,7 +18,8 @@ use ideapot_application::services::automatic_questions::{
     StopAutomaticQuestionsRequest,
 };
 use ideapot_application::{
-    approve_data_processing, handle_membership, handle_open_topic, open_ai_session,
+    approve_data_processing, ask_question_with_progress, handle_membership, handle_open_topic,
+    open_ai_session, raise_question_limit, resume_ai_session,
     services::ai_impact::AiImpact,
     testkit::{
         blob_memory::MemoryBlobStore,
@@ -28,15 +29,18 @@ use ideapot_application::{
     },
     Actor, ActorKind, AiSessionCommandError as Error, AiSessionCommandPorts, AiSessionEvent,
     AiSessionModelPorts, AiSessionReadPort, AiSessionResult, AiSessionView, ApproveDataProcessing,
+    AskQuestionRequest, AutomaticAnswerReview, AutomaticContextCheck, AutomaticRunView,
     CommandExecutionGuard, CommitBatch, CommitPort, CommitReceipt, DomainEvent, IdempotencyKey,
     MembershipAction, MembershipRequest, ModelAnswer, ModelError, ModelPort, ModelRequest,
-    NoProgress, OpenTopicRequest, PartialPerspective, PortError, Principal, Uuid,
-    WorkbenchReadPort,
+    NoProgress, OpenTopicRequest, PartialPerspective, PortError, Principal,
+    RaiseQuestionLimitRequest, Uuid, WorkbenchReadPort, AUTOMATIC_ANSWER_REVIEW_PREFIX,
+    AUTOMATIC_CONTEXT_CHECK_PREFIX,
 };
-use ideapot_domain::automatic_questions::{AutomaticRunEvent, AutomaticRunStatus};
+use ideapot_domain::automatic_questions::{AutomaticRunEvent, AutomaticRunStatus, CheckStep};
 use ideapot_wire::{
     sharing::{ShareItemsWire, ShareSelectionWire, StopSharingWire},
     workbench::{MaterialCitationWire, WorkbenchActionWire, WorkbenchCommandWire},
+    AiStaleReasonWire, CheckStepWire,
 };
 use parking_lot::Mutex;
 
@@ -75,6 +79,10 @@ struct Recorder {
     mode: Mutex<Mode>,
     /// When set, a call announces itself on `entered` and waits for `release`.
     held: Mutex<bool>,
+    /// When set, a call of this purpose fails at the provider.
+    fail_purpose: Mutex<Option<&'static str>>,
+    /// When set, the scope check finds nothing for the open items.
+    empty_findings: Mutex<bool>,
     entered: tokio::sync::Notify,
     release: tokio::sync::Notify,
 }
@@ -82,6 +90,14 @@ struct Recorder {
 impl Recorder {
     fn calls(&self) -> usize {
         self.requests.lock().len()
+    }
+
+    fn purposes(&self) -> Vec<String> {
+        self.requests
+            .lock()
+            .iter()
+            .map(|request| request.purpose.clone())
+            .collect()
     }
 }
 
@@ -97,17 +113,33 @@ fn step_of(prompt: &str) -> Option<u32> {
         .ok()
 }
 
+/// The bytes the assembler framed after `prefix`: `<prefix><n> bytes):\n` and
+/// then exactly `n` bytes.
+fn frame_body<'a>(prompt: &'a str, prefix: &str) -> Option<&'a str> {
+    let rest = prompt.strip_prefix(prefix)?;
+    let (bytes, rest) = rest.split_once(" bytes):\n")?;
+    rest.get(..bytes.parse::<usize>().ok()?)
+}
+
+/// The answer text that makes the fake review leave a scope open.
+const MARKER: &str = "[ip-test:open-scope]";
+
 #[async_trait]
 impl ModelPort for Recorder {
     async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
         let step = step_of(&request.prompt).unwrap_or(0);
+        let purpose = request.purpose.clone();
+        let open_scope = frame_body(&request.prompt, AUTOMATIC_ANSWER_REVIEW_PREFIX)
+            .is_some_and(|body| body.contains(MARKER));
         self.requests.lock().push(request);
         let mode = *self.mode.lock();
+        let failing = *self.fail_purpose.lock() == Some(purpose.as_str());
+        let empty_findings = *self.empty_findings.lock();
         if *self.held.lock() {
             self.entered.notify_one();
             self.release.notified().await;
         }
-        if mode == Mode::Fail {
+        if mode == Mode::Fail || failing {
             return Err(ModelError::Unavailable);
         }
         Ok(ModelAnswer {
@@ -122,14 +154,37 @@ impl ModelPort for Recorder {
             key_questions: Vec::new(),
             clarification: None,
             claim_draft: None,
-            automatic_question: (mode != Mode::Empty).then(|| {
-                ideapot_application::AutomaticModelQuestion {
+            automatic_question: (mode != Mode::Empty && purpose == "automatic-question").then(
+                || ideapot_application::AutomaticModelQuestion {
                     question: if mode == Mode::Same {
                         "What is still unclear?".into()
                     } else {
                         format!("What is unclear at step {step}?")
                     },
                     reason: format!("Reason for step {step}"),
+                },
+            ),
+            automatic_review: (purpose == "automatic-answer-review").then(|| {
+                AutomaticAnswerReview {
+                    settled: if open_scope {
+                        vec!["SETTLED-WITH-OPEN".into()]
+                    } else {
+                        vec!["SETTLED-SENTINEL".into()]
+                    },
+                    open: if open_scope {
+                        vec!["OPEN-SCOPE-ITEM".into()]
+                    } else {
+                        Vec::new()
+                    },
+                }
+            }),
+            automatic_context_check: (purpose == "automatic-context-check").then(|| {
+                AutomaticContextCheck {
+                    findings: if empty_findings {
+                        Vec::new()
+                    } else {
+                        vec!["SCOPE-FINDING".into()]
+                    },
                 }
             }),
         })
@@ -197,6 +252,8 @@ impl World {
                 requests: Mutex::new(Vec::new()),
                 mode: Mutex::new(Mode::Distinct),
                 held: Mutex::new(false),
+                fail_purpose: Mutex::new(None),
+                empty_findings: Mutex::new(false),
                 entered: tokio::sync::Notify::new(),
                 release: tokio::sync::Notify::new(),
             },
@@ -337,6 +394,18 @@ impl World {
         question: Uuid,
         text: &str,
     ) -> Result<AiSessionResult, Error> {
+        self.answer_with_budget(command, run, question, text, BUDGET)
+            .await
+    }
+
+    async fn answer_with_budget(
+        &self,
+        command: Uuid,
+        run: Uuid,
+        question: Uuid,
+        text: &str,
+        input_budget: u32,
+    ) -> Result<AiSessionResult, Error> {
         answer_automatic_question_with_progress(
             &self.ports(),
             &human(OWNER),
@@ -347,7 +416,7 @@ impl World {
                 command_id: command,
                 answer: text.into(),
                 model_id: MODEL,
-                input_budget: Some(BUDGET),
+                input_budget: Some(input_budget),
             },
             &NoProgress,
         )
@@ -412,6 +481,239 @@ impl World {
                 _ => None,
             })
             .collect()
+    }
+}
+
+/// OTHER's private material, shared with OWNER only, cited by a claim the
+/// question's prompt carries. Returns the material and the share ids.
+async fn plant_shared_claim(w: &World) -> (Uuid, Vec<Uuid>) {
+    plant_shared_claim_with_body(w, "Demand is unknown").await
+}
+
+/// `plant_shared_claim` with a claim body of the caller's choice.
+async fn plant_shared_claim_with_body(w: &World, body: &str) -> (Uuid, Vec<Uuid>) {
+    let material = w
+        .wb(
+            OTHER,
+            WorkbenchActionWire::RegisterMaterial {
+                filename: "private.md".into(),
+                title: "Private".into(),
+                body: "PRIVATE-SOURCE-SENTINEL".into(),
+                audience: "Only me".into(),
+                original_location: None,
+                source_revision: None,
+                authored_at_micros: None,
+                attachment: None,
+                interpretation: None,
+                position: None,
+                offline: None,
+            },
+        )
+        .await;
+    let sharing = ideapot_application::SharingService::new(
+        w.store.clone(),
+        w.store.clone() as Arc<dyn AiSessionReadPort>,
+        w.store.clone(),
+    );
+    let items = vec![ShareSelectionWire::Material {
+        material_id: material,
+    }];
+    let preview = sharing
+        .preview(
+            id(OTHER),
+            ideapot_wire::sharing::SharingPreviewRequestWire {
+                topic_id: w.topic,
+                items: items.clone(),
+                recipients: vec![id(OWNER)],
+            },
+        )
+        .await
+        .expect("preview");
+    let shares = ideapot_application::handle_share_items(
+        ideapot_application::ShareItemsPorts {
+            commit: w.store.as_ref(),
+            reads: w.store.clone(),
+            sessions: w.store.clone(),
+            content: w.store.clone(),
+            ids: &w.ids,
+            clock: w.clock.as_ref(),
+        },
+        &human(OTHER),
+        ShareItemsWire {
+            command_id: w.command(),
+            topic_id: w.topic,
+            items,
+            recipients: vec![id(OWNER)],
+            expected_versions: preview.expected_versions,
+        },
+    )
+    .await
+    .expect("share");
+    w.wb(
+        OTHER,
+        WorkbenchActionWire::RecordClaim {
+            body: body.into(),
+            form: "Claim".into(),
+            state: "Uncertainty".into(),
+            evidence: vec![MaterialCitationWire {
+                material_id: material,
+                version: 1,
+            }],
+            condition: None,
+            scope: None,
+            review_result: None,
+            interprets: Vec::new(),
+        },
+    )
+    .await;
+    (material, shares)
+}
+
+/// The material is withdrawn and its share stopped.
+async fn withdraw_and_unshare(w: &World, material: Uuid, shares: &[Uuid]) {
+    w.wb(
+        OTHER,
+        WorkbenchActionWire::WithdrawMaterial {
+            material_id: material,
+            reason: "Retracted".into(),
+        },
+    )
+    .await;
+    ideapot_application::handle_stop_sharing(
+        ideapot_application::StopSharingPorts {
+            commit: w.store.as_ref(),
+            reads: w.store.clone(),
+            ids: &w.ids,
+            clock: w.clock.as_ref(),
+        },
+        &human(OTHER),
+        StopSharingWire {
+            command_id: w.command(),
+            topic_id: w.topic,
+            share_id: shares[0],
+        },
+    )
+    .await
+    .expect("stop sharing");
+}
+
+impl World {
+    /// One manual question: exactly one model call.
+    async fn manual(&self, text: &str) -> Result<AiSessionResult, Error> {
+        let ports = self.ports();
+        ask_question_with_progress(
+            &ports.model,
+            &human(OWNER),
+            AskQuestionRequest {
+                session_id: self.session,
+                command_id: self.command(),
+                question: text.into(),
+                objection_id: None,
+                facilitation_mode: None,
+                model_id: MODEL,
+                input_budget: Some(BUDGET),
+            },
+            &NoProgress,
+        )
+        .await
+    }
+
+    /// The owner raises the limit and resumes the paused session; nothing
+    /// else happens.
+    async fn raise_and_resume(&self, new_limit: u32) {
+        raise_question_limit(
+            &AiSessionCommandPorts {
+                commit: &self.commit,
+                reader: self.store.as_ref(),
+                ids: &self.ids,
+                clock: self.clock.as_ref(),
+            },
+            &human(OWNER),
+            RaiseQuestionLimitRequest {
+                session_id: self.session,
+                new_limit,
+                command_id: self.command(),
+            },
+        )
+        .await
+        .expect("raise");
+        resume_ai_session(
+            &self.commit,
+            self.store.as_ref(),
+            &self.ids,
+            self.clock.as_ref(),
+            &human(OWNER),
+            self.session,
+            self.command(),
+        )
+        .await
+        .expect("resume");
+    }
+
+    /// The runs as the owner's screen gets them.
+    async fn present(&self) -> Vec<ideapot_wire::AutomaticRunWire> {
+        let view = self.view().await;
+        let snapshot = self
+            .store
+            .workbench_snapshot(self.topic)
+            .await
+            .unwrap()
+            .expect("topic");
+        let impact = AiImpact::evaluate(id(OWNER), &snapshot, &view);
+        present_automatic_runs(id(OWNER), &snapshot, &view, &impact)
+    }
+
+    /// Admitted model calls so far, as their `ModelCallAdmitted` events.
+    fn admitted_calls(&self) -> usize {
+        self.store
+            .events()
+            .iter()
+            .filter(|recorded| {
+                matches!(
+                    recorded.event,
+                    DomainEvent::AiSession(AiSessionEvent::ModelCallAdmitted(_))
+                )
+            })
+            .count()
+    }
+
+    /// The command type of every batch that admitted a call, in order.
+    fn admission_keys(&self) -> Vec<String> {
+        self.commit
+            .batches
+            .lock()
+            .iter()
+            .filter(|batch| {
+                batch.events.iter().any(|recorded| {
+                    matches!(
+                        recorded.event,
+                        DomainEvent::AiSession(AiSessionEvent::ModelCallAdmitted(_))
+                    )
+                })
+            })
+            .map(|batch| batch.idempotency.key.command_type.clone())
+            .collect()
+    }
+
+    /// The latest run ended exhausted at `step` of `question`, which is
+    /// answered and keeps the steps already `done`, and nothing was proposed
+    /// after the target.
+    async fn assert_exhausted_at(&self, question: Uuid, step: CheckStep, done: &[CheckStep]) {
+        let view = self.view().await;
+        let run = view.automatic_runs.last().expect("run");
+        assert_eq!(run.state.status, AutomaticRunStatus::Exhausted);
+        let target = run.state.next_check.expect("next check");
+        assert_eq!((target.question_id, target.step), (question, step));
+        assert_eq!(run.state.questions.len(), 1, "no later question");
+        assert!(run.state.questions[0].answer.is_some(), "answer stays");
+        assert_eq!(run.state.questions[0].steps, done);
+        let events = self.run_events();
+        let last = events.len() - 1;
+        assert!(matches!(
+            events[last - 1],
+            AutomaticRunEvent::CheckTargetRecorded { .. }
+        ));
+        assert!(matches!(events[last], AutomaticRunEvent::Ended { .. }));
     }
 }
 
@@ -542,15 +844,29 @@ async fn an_answer_asks_the_next_question_with_the_next_step_and_charges_once() 
     w.answer_with(w.command(), run, question, "서울 ANSWER-SENTINEL")
         .await
         .expect("answer");
-    assert_eq!(w.model.calls(), 2);
-    assert_eq!(w.used().await, 2);
-    let second = w.model.requests.lock()[1].clone();
-    assert_eq!(step_of(&second.prompt), Some(2));
-    assert!(second.prompt.contains("서울 ANSWER-SENTINEL"));
-    assert!(second.prompt.contains("What is unclear at step 1?"));
+    // Without an open scope: the review and the next question, one debit each.
+    assert_eq!(w.model.calls(), 3);
+    assert_eq!(w.used().await, 3);
+    assert_eq!(
+        w.model.purposes(),
+        [
+            "automatic-question",
+            "automatic-answer-review",
+            "automatic-question"
+        ]
+    );
+    let next = w.model.requests.lock()[2].clone();
+    assert_eq!(step_of(&next.prompt), Some(2));
+    assert!(next.prompt.contains("서울 ANSWER-SENTINEL"));
+    assert!(next.prompt.contains("What is unclear at step 1?"));
+    assert!(next.prompt.contains("SETTLED-SENTINEL"), "the review note");
     let view = w.view().await;
     let run = &view.automatic_runs[0];
     assert_eq!(run.state.questions.len(), 2);
+    assert_eq!(
+        run.state.questions[0].steps,
+        [CheckStep::AnswerReview, CheckStep::NextQuestion]
+    );
     assert_eq!(
         run.questions[0].answer.as_deref(),
         Some("서울 ANSWER-SENTINEL")
@@ -576,6 +892,503 @@ async fn an_answer_asks_the_next_question_with_the_next_step_and_charges_once() 
             .await,
         Err(Error::NotFound)
     );
+}
+
+#[tokio::test]
+async fn an_answer_runs_review_scope_check_and_next_question_with_one_debit_each() {
+    let w = World::new(true, 5).await;
+    w.start().await.expect("start");
+    let (run, question, _) = w.run().await;
+    let answer = format!("서울 answer {MARKER}");
+    w.answer_with(w.command(), run, question, &answer)
+        .await
+        .expect("answer");
+    // The review left a scope open: the scope check is the one extra call.
+    assert_eq!(
+        w.model.purposes(),
+        [
+            "automatic-question",
+            "automatic-answer-review",
+            "automatic-context-check",
+            "automatic-question"
+        ]
+    );
+    assert_eq!(w.used().await, 4);
+    assert_eq!(w.admitted_calls(), 4, "questions_used equals admissions");
+    assert!(w.used().await <= 5, "never over the limit");
+    assert_eq!(
+        w.admission_keys(),
+        [
+            "AutomaticQuestionsStartModelCall",
+            "AutomaticQuestionAnswerModelCallAnswerReview",
+            "AutomaticQuestionAnswerModelCallContextCheck",
+            "AutomaticQuestionAnswerModelCall"
+        ],
+        "each step has its own admission key"
+    );
+    let requests = w.model.requests.lock().clone();
+    assert!(requests[1].prompt.starts_with(&format!(
+        "{AUTOMATIC_ANSWER_REVIEW_PREFIX}{} bytes):\n{answer}\n",
+        answer.len()
+    )));
+    assert!(requests[2].prompt.starts_with(&format!(
+        "{AUTOMATIC_CONTEXT_CHECK_PREFIX}{} bytes):\nOPEN-SCOPE-ITEM\n",
+        "OPEN-SCOPE-ITEM".len()
+    )));
+    assert!(requests[3].prompt.contains("OPEN-SCOPE-ITEM"));
+    assert!(requests[3].prompt.contains("SCOPE-FINDING"));
+    let view = w.view().await;
+    assert_eq!(
+        view.automatic_runs[0].state.questions[0].steps,
+        [
+            CheckStep::AnswerReview,
+            CheckStep::ContextCheck,
+            CheckStep::NextQuestion
+        ]
+    );
+    // Step outputs are private records: no turn and no run text shows them.
+    assert!(view.turns.is_empty());
+    assert_eq!(view.automatic_step_outputs.len(), 2);
+    let review: AutomaticAnswerReview =
+        serde_json::from_str(&view.automatic_step_outputs[0].answer).expect("review output");
+    assert_eq!(review.open, ["OPEN-SCOPE-ITEM"]);
+    let shown = w.present().await;
+    assert_eq!(
+        shown[0].questions[0].steps,
+        [
+            CheckStepWire::AnswerReview,
+            CheckStepWire::ContextCheck,
+            CheckStepWire::NextQuestion
+        ]
+    );
+}
+
+#[tokio::test]
+async fn exhaustion_before_the_review_records_it_as_the_next_check() {
+    let w = World::new(true, 2).await;
+    w.start().await.expect("start");
+    let (run, question, _) = w.run().await;
+    // A manual question takes the last unit before the answer arrives.
+    w.manual("manual question").await.expect("manual");
+    let calls = w.model.calls();
+    let result = w
+        .answer_with(w.command(), run, question, "kept answer")
+        .await
+        .expect("the saved state is the normal result");
+    assert_eq!(result.remaining, 0);
+    assert_eq!(w.model.calls(), calls, "no provider call");
+    assert_eq!(w.used().await, 2, "nothing is charged");
+    w.assert_exhausted_at(question, CheckStep::AnswerReview, &[])
+        .await;
+    let view = w.view().await;
+    assert_eq!(
+        view.automatic_runs[0].questions[0].answer.as_deref(),
+        Some("kept answer")
+    );
+}
+
+#[tokio::test]
+async fn exhaustion_before_the_scope_check_records_it_as_the_next_check() {
+    let w = World::new(true, 2).await;
+    w.start().await.expect("start");
+    let (run, question, _) = w.run().await;
+    let command = w.command();
+    let answer = format!("answer {MARKER}");
+    let first = w
+        .answer_with(command, run, question, &answer)
+        .await
+        .expect("the saved state is the normal result");
+    assert_eq!(first.remaining, 0);
+    assert_eq!(
+        w.model.purposes(),
+        ["automatic-question", "automatic-answer-review"],
+        "the scope check never reached the provider"
+    );
+    assert_eq!(w.used().await, 2);
+    assert_eq!(w.admitted_calls(), 2);
+    w.assert_exhausted_at(
+        question,
+        CheckStep::ContextCheck,
+        &[CheckStep::AnswerReview],
+    )
+    .await;
+    // The exact retry of the root command is served from its receipt.
+    let retry = w
+        .answer_with(command, run, question, &answer)
+        .await
+        .expect("retry");
+    assert_eq!(retry, first);
+    assert_eq!(w.model.calls(), 2);
+    assert_eq!(w.used().await, 2);
+    let shown = w.present().await;
+    assert_eq!(shown[0].next_check, Some(CheckStepWire::ContextCheck));
+    assert_eq!(shown[0].continued, None);
+    assert_eq!(shown[0].questions[0].steps, [CheckStepWire::AnswerReview]);
+}
+
+#[tokio::test]
+async fn exhaustion_before_the_next_question_records_it_as_the_next_check() {
+    let w = World::new(true, 2).await;
+    w.start().await.expect("start");
+    let (run, question, _) = w.run().await;
+    w.answer_with(w.command(), run, question, "plain answer")
+        .await
+        .expect("the saved state is the normal result");
+    assert_eq!(
+        w.model.purposes(),
+        ["automatic-question", "automatic-answer-review"]
+    );
+    assert_eq!(w.used().await, 2);
+    w.assert_exhausted_at(
+        question,
+        CheckStep::NextQuestion,
+        &[CheckStep::AnswerReview],
+    )
+    .await;
+    let shown = w.present().await;
+    assert_eq!(shown[0].next_check, Some(CheckStepWire::NextQuestion));
+    assert_eq!(
+        shown[0].status,
+        ideapot_wire::AutomaticRunStatusWire::Exhausted
+    );
+}
+
+#[tokio::test]
+async fn an_exact_retry_after_an_unknown_scope_check_outcome_redispatches_nothing() {
+    let w = World::new(true, 6).await;
+    w.start().await.expect("start");
+    let (run, question, _) = w.run().await;
+    let command = w.command();
+    let answer = format!("answer {MARKER}");
+    // The scope check is admitted and then its outcome is lost: the command
+    // never finishes.
+    *w.model.held.lock() = true;
+    let first = w.answer_with(command, run, question, &answer);
+    let lost = async {
+        w.model.entered.notified().await;
+        w.model.release.notify_one();
+        w.model.entered.notified().await;
+    };
+    tokio::select! {
+        _ = first => panic!("the held scope check cannot finish"),
+        () = lost => {}
+    }
+    *w.model.held.lock() = false;
+    assert_eq!(w.model.calls(), 3, "start, review and the held scope check");
+    assert_eq!(w.used().await, 3);
+    let (_, _, status) = w.run().await;
+    assert_eq!(status, AutomaticRunStatus::Generating);
+    let retry = w.answer_with(command, run, question, &answer).await;
+    assert_eq!(retry, Err(Error::CallInterrupted));
+    assert_eq!(w.model.calls(), 3, "no recorded step is sent again");
+    assert_eq!(w.used().await, 3, "nothing more is debited");
+    assert_eq!(w.admitted_calls(), 3);
+    let (_, _, status) = w.run().await;
+    assert_eq!(status, AutomaticRunStatus::Interrupted);
+    let view = w.view().await;
+    assert_eq!(
+        view.automatic_runs[0].state.questions[0].steps,
+        [CheckStep::AnswerReview],
+        "the recorded review stays"
+    );
+}
+
+#[tokio::test]
+async fn with_one_unit_left_the_automatic_step_admits_and_the_manual_question_is_refused() {
+    let w = World::new(true, 2).await;
+    w.start().await.expect("start");
+    let (run, question, _) = w.run().await;
+    *w.model.held.lock() = true;
+    let automatic = w.answer_with(w.command(), run, question, "answer words");
+    let manual = async {
+        w.model.entered.notified().await;
+        // The review holds the last unit inside the provider.
+        let refused = w.manual("manual question").await;
+        *w.model.held.lock() = false;
+        w.model.release.notify_one();
+        refused
+    };
+    let (automatic, manual) = tokio::join!(automatic, manual);
+    assert_eq!(manual, Err(Error::BudgetExhausted));
+    automatic.expect("the automatic command ends with the saved state");
+    assert_eq!(
+        w.model.purposes(),
+        ["automatic-question", "automatic-answer-review"],
+        "the loser made no provider call"
+    );
+    assert_eq!(w.used().await, 2, "exactly one admission took the unit");
+    assert_eq!(w.admitted_calls(), 2);
+    w.assert_exhausted_at(
+        question,
+        CheckStep::NextQuestion,
+        &[CheckStep::AnswerReview],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn with_one_unit_left_the_manual_question_admits_and_the_automatic_step_is_refused() {
+    let w = World::new(true, 2).await;
+    w.start().await.expect("start");
+    let (run, question, _) = w.run().await;
+    *w.model.held.lock() = true;
+    let manual = w.manual("manual question");
+    let automatic = async {
+        w.model.entered.notified().await;
+        // The manual call holds the last unit inside the provider.
+        let result = w
+            .answer_with(w.command(), run, question, "answer words")
+            .await;
+        *w.model.held.lock() = false;
+        w.model.release.notify_one();
+        result
+    };
+    let (manual, automatic) = tokio::join!(manual, automatic);
+    // The automatic command recorded the owner's answer while the manual call
+    // was in flight: a session change between admission and recording
+    // conflicts and keeps the charge (the rule for a started manual call).
+    assert_eq!(manual, Err(Error::CallConflict));
+    automatic.expect("the automatic command ends with the saved state");
+    assert_eq!(
+        w.model.purposes(),
+        ["automatic-question", "private-question"],
+        "the loser made no provider call"
+    );
+    assert_eq!(w.used().await, 2, "exactly one admission took the unit");
+    assert_eq!(w.admitted_calls(), 2);
+    w.assert_exhausted_at(question, CheckStep::AnswerReview, &[])
+        .await;
+}
+
+#[tokio::test]
+async fn raise_and_resume_make_no_call_and_leave_the_run_ended() {
+    let w = World::new(true, 2).await;
+    w.start().await.expect("start");
+    let (run, question, _) = w.run().await;
+    w.answer_with(w.command(), run, question, "plain answer")
+        .await
+        .expect("answer");
+    let calls = w.model.calls();
+    let before: Vec<AutomaticRunView> = w.view().await.automatic_runs;
+    w.raise_and_resume(6).await;
+    assert_eq!(w.model.calls(), calls, "no provider call");
+    assert_eq!(w.used().await, 2);
+    let after = w.view().await;
+    assert_eq!(after.automatic_runs, before, "the run is untouched");
+    assert_eq!(
+        after.automatic_runs[0].state.status,
+        AutomaticRunStatus::Exhausted
+    );
+    assert_eq!(
+        after.automatic_runs[0].state.next_check.map(|t| t.step),
+        Some(CheckStep::NextQuestion)
+    );
+}
+
+#[tokio::test]
+async fn a_new_start_continues_at_the_next_question_with_the_earlier_question_and_answer() {
+    let w = World::new(true, 2).await;
+    w.start().await.expect("start");
+    let (run, question, _) = w.run().await;
+    w.answer_with(w.command(), run, question, "서울 ANSWER-SENTINEL")
+        .await
+        .expect("answer");
+    w.raise_and_resume(6).await;
+    let old = w.view().await.automatic_runs[0].clone();
+    let calls = w.model.calls();
+    w.start().await.expect("new explicit start");
+    assert_eq!(w.model.calls(), calls + 1, "the target is the first call");
+    let first = w.model.requests.lock()[calls].clone();
+    assert_eq!(first.purpose, "automatic-question");
+    assert!(first.prompt.contains("서울 ANSWER-SENTINEL"));
+    assert!(first.prompt.contains("What is unclear at step 1?"));
+    assert!(first.prompt.contains("SETTLED-SENTINEL"));
+    assert_eq!(w.used().await, 3);
+    assert_eq!(
+        w.admission_keys().last().map(String::as_str),
+        Some("AutomaticQuestionsStartModelCall")
+    );
+    let view = w.view().await;
+    assert_eq!(view.automatic_runs.len(), 2);
+    assert_eq!(view.automatic_runs[0], old, "the ended run is untouched");
+    let new = &view.automatic_runs[1].state;
+    let carried = new.continued.as_ref().expect("continued");
+    assert_eq!(carried.previous_run_id, old.state.run_id);
+    assert_eq!(carried.question_id, question);
+    assert_eq!(carried.step, CheckStep::NextQuestion);
+    assert_eq!(new.questions.len(), 1);
+}
+
+#[tokio::test]
+async fn a_new_start_continues_at_the_scope_check_and_then_asks_the_next_question() {
+    let w = World::new(true, 2).await;
+    w.start().await.expect("start");
+    let (run, question, _) = w.run().await;
+    let answer = format!("answer {MARKER}");
+    w.answer_with(w.command(), run, question, &answer)
+        .await
+        .expect("answer");
+    w.raise_and_resume(6).await;
+    let calls = w.model.calls();
+    w.start().await.expect("new explicit start");
+    let purposes = w.model.purposes();
+    assert_eq!(
+        purposes[calls..],
+        ["automatic-context-check", "automatic-question"],
+        "the scope check is the first admitted call, the review is not repeated"
+    );
+    let requests = w.model.requests.lock().clone();
+    assert!(requests[calls].prompt.starts_with(&format!(
+        "{AUTOMATIC_CONTEXT_CHECK_PREFIX}{} bytes):\nOPEN-SCOPE-ITEM\n",
+        "OPEN-SCOPE-ITEM".len()
+    )));
+    assert!(requests[calls + 1].prompt.contains(&answer));
+    assert!(requests[calls + 1].prompt.contains("SCOPE-FINDING"));
+    assert_eq!(
+        step_of(&requests[calls + 1].prompt),
+        Some(2),
+        "the question carried from the ended run counts"
+    );
+    assert_eq!(
+        &w.admission_keys()[calls..],
+        [
+            "AutomaticQuestionsStartModelCallContextCheck",
+            "AutomaticQuestionsStartModelCall"
+        ]
+    );
+    assert_eq!(w.used().await, 4);
+    let shown = w.present().await;
+    assert_eq!(shown.len(), 2);
+    assert_eq!(shown[0].next_check, Some(CheckStepWire::ContextCheck));
+    assert_eq!(shown[1].continued, Some(CheckStepWire::ContextCheck));
+    assert_eq!(shown[1].next_check, None);
+    assert_eq!(shown[1].questions.len(), 1);
+}
+
+#[tokio::test]
+async fn a_new_start_begins_at_the_next_question_when_the_target_answer_is_no_longer_current() {
+    let w = World::new(true, 2).await;
+    let (material, shares) = plant_shared_claim(&w).await;
+    w.start().await.expect("start");
+    let (run, question, _) = w.run().await;
+    w.answer_with(w.command(), run, question, "서울 ANSWER-SENTINEL")
+        .await
+        .expect("answer");
+    // The question rested on the shared claim; its source is withdrawn.
+    withdraw_and_unshare(&w, material, &shares).await;
+    w.raise_and_resume(6).await;
+    let calls = w.model.calls();
+    w.start().await.expect("new explicit start");
+    assert_eq!(w.model.calls(), calls + 1);
+    let first = w.model.requests.lock()[calls].clone();
+    assert_eq!(first.purpose, "automatic-question");
+    assert!(!first.prompt.contains("ANSWER-SENTINEL"));
+    assert_eq!(step_of(&first.prompt), Some(1));
+    let view = w.view().await;
+    assert_eq!(view.automatic_runs.len(), 2);
+    assert!(view.automatic_runs[1].state.continued.is_none());
+    assert_eq!(
+        view.automatic_runs[0].state.next_check.map(|t| t.step),
+        Some(CheckStep::NextQuestion),
+        "the ended run keeps its target"
+    );
+}
+
+#[tokio::test]
+async fn a_stop_during_a_step_runs_no_later_step_and_the_charge_stays() {
+    let w = World::new(true, 6).await;
+    w.start().await.expect("start");
+    let (run, question, _) = w.run().await;
+    *w.model.held.lock() = true;
+    let answer = format!("answer {MARKER}");
+    let automatic = w.answer_with(w.command(), run, question, &answer);
+    let stopping = async {
+        w.model.entered.notified().await;
+        // The review is admitted and held inside the provider.
+        w.stop(run, w.command()).await.expect("stop");
+        *w.model.held.lock() = false;
+        w.model.release.notify_one();
+    };
+    let (automatic, ()) = tokio::join!(automatic, stopping);
+    assert!(
+        matches!(automatic, Err(Error::CallConflict)),
+        "the step cannot be recorded in a stopped run: {automatic:?}"
+    );
+    assert_eq!(
+        w.model.purposes(),
+        ["automatic-question", "automatic-answer-review"],
+        "no later step ran"
+    );
+    assert_eq!(w.used().await, 2, "the admitted review stays charged");
+    let (_, _, status) = w.run().await;
+    assert_eq!(status, AutomaticRunStatus::Stopped);
+    assert!(w.view().await.automatic_runs[0].state.questions[0]
+        .steps
+        .is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_step_closes_the_run_and_runs_no_later_step() {
+    let w = World::new(true, 6).await;
+    w.start().await.expect("start");
+    let (run, question, _) = w.run().await;
+    *w.model.fail_purpose.lock() = Some("automatic-answer-review");
+    let answer = format!("answer {MARKER}");
+    assert_eq!(
+        w.answer_with(w.command(), run, question, &answer).await,
+        Err(Error::CallUnavailable)
+    );
+    assert_eq!(
+        w.model.purposes(),
+        ["automatic-question", "automatic-answer-review"],
+        "no scope check and no next question"
+    );
+    assert_eq!(w.used().await, 2, "the failed call stays charged");
+    let (_, _, status) = w.run().await;
+    assert_eq!(status, AutomaticRunStatus::Interrupted);
+    let view = w.view().await;
+    assert_eq!(view.automatic_runs[0].state.questions.len(), 1);
+    assert!(view.automatic_runs[0].state.questions[0].steps.is_empty());
+    assert_eq!(
+        view.automatic_runs[0].questions[0].answer.as_deref(),
+        Some(answer.as_str()),
+        "the answer stays"
+    );
+}
+
+#[tokio::test]
+async fn a_manual_question_still_makes_exactly_one_call() {
+    let w = World::new(true, 5).await;
+    w.manual("manual question").await.expect("manual");
+    assert_eq!(w.model.purposes(), ["private-question"]);
+    assert_eq!(w.used().await, 1);
+    assert_eq!(w.admitted_calls(), 1);
+    assert!(w.view().await.automatic_runs.is_empty());
+}
+
+#[tokio::test]
+async fn presentation_names_the_next_check_the_continued_step_and_each_questions_steps() {
+    let w = World::new(true, 2).await;
+    w.start().await.expect("start");
+    let shown = w.present().await;
+    assert_eq!(shown[0].next_check, None);
+    assert_eq!(shown[0].continued, None);
+    assert!(shown[0].questions[0].steps.is_empty());
+    let (run, question, _) = w.run().await;
+    let answer = format!("answer {MARKER}");
+    w.answer_with(w.command(), run, question, &answer)
+        .await
+        .expect("answer");
+    let shown = w.present().await;
+    assert_eq!(shown[0].next_check, Some(CheckStepWire::ContextCheck));
+    assert_eq!(shown[0].questions[0].steps, [CheckStepWire::AnswerReview]);
+    w.raise_and_resume(6).await;
+    w.start().await.expect("new explicit start");
+    let shown = w.present().await;
+    assert_eq!(shown[0].next_check, Some(CheckStepWire::ContextCheck));
+    assert_eq!(shown[1].continued, Some(CheckStepWire::ContextCheck));
+    assert_eq!(shown[1].next_check, None);
+    assert!(shown[1].questions[0].steps.is_empty());
 }
 
 #[tokio::test]
@@ -619,13 +1432,13 @@ async fn a_refusal_for_good_before_the_next_call_ends_the_continuing_run_as_inte
 
 #[tokio::test]
 async fn the_last_slot_proposes_then_exhausts_and_the_open_question_stays_answerable() {
-    let w = World::new(true, 2).await;
+    let w = World::new(true, 3).await;
     w.start().await.expect("start");
     let (run, question, _) = w.run().await;
     w.answer_with(w.command(), run, question, "first")
         .await
         .expect("answer");
-    assert_eq!(w.used().await, 2);
+    assert_eq!(w.used().await, 3);
     let (run, question, status) = w.run().await;
     assert_eq!(status, AutomaticRunStatus::Exhausted);
     let view = w.view().await;
@@ -652,7 +1465,7 @@ async fn the_last_slot_proposes_then_exhausts_and_the_open_question_stays_answer
         .await
         .expect("answer exhausted");
     assert_eq!(w.model.calls(), calls);
-    assert_eq!(w.used().await, 2);
+    assert_eq!(w.used().await, 3);
     let (_, _, status) = w.run().await;
     assert_eq!(status, AutomaticRunStatus::Exhausted, "never restarts");
     // A new start is refused by the shared budget before any call.
@@ -740,7 +1553,7 @@ async fn a_repeated_question_in_the_run_is_covered_by_its_earlier_answer() {
     );
     assert_eq!(
         w.used().await,
-        2,
+        3,
         "the call was already made and stays charged"
     );
 }
@@ -794,14 +1607,15 @@ async fn the_same_words_under_another_command_never_admit_a_second_call() {
         let refused = w
             .answer_with(second_command, run, question, "same words")
             .await;
+        *w.model.held.lock() = false;
         w.model.release.notify_one();
         refused
     };
     let (first, second) = tokio::join!(first, second);
     first.expect("first command completes");
     assert_eq!(second, Err(Error::Conflict));
-    assert_eq!(w.model.calls(), 2, "one start call and one answer call");
-    assert_eq!(w.used().await, 2);
+    assert_eq!(w.model.calls(), 3, "start, review and next question");
+    assert_eq!(w.used().await, 3);
 }
 
 #[tokio::test]
@@ -826,82 +1640,7 @@ async fn presentation_is_owner_only_and_hides_nothing_current() {
 #[tokio::test]
 async fn a_question_resting_on_a_withdrawn_and_unshared_source_stays_hidden() {
     let w = World::new(true, 5).await;
-    // OTHER's private material, shared with OWNER only, cited by a claim the
-    // question's prompt carries.
-    let material = w
-        .wb(
-            OTHER,
-            WorkbenchActionWire::RegisterMaterial {
-                filename: "private.md".into(),
-                title: "Private".into(),
-                body: "PRIVATE-SOURCE-SENTINEL".into(),
-                audience: "Only me".into(),
-                original_location: None,
-                source_revision: None,
-                authored_at_micros: None,
-                attachment: None,
-                interpretation: None,
-                position: None,
-                offline: None,
-            },
-        )
-        .await;
-    let sharing = ideapot_application::SharingService::new(
-        w.store.clone(),
-        w.store.clone() as Arc<dyn AiSessionReadPort>,
-        w.store.clone(),
-    );
-    let items = vec![ShareSelectionWire::Material {
-        material_id: material,
-    }];
-    let preview = sharing
-        .preview(
-            id(OTHER),
-            ideapot_wire::sharing::SharingPreviewRequestWire {
-                topic_id: w.topic,
-                items: items.clone(),
-                recipients: vec![id(OWNER)],
-            },
-        )
-        .await
-        .expect("preview");
-    let shares = ideapot_application::handle_share_items(
-        ideapot_application::ShareItemsPorts {
-            commit: w.store.as_ref(),
-            reads: w.store.clone(),
-            sessions: w.store.clone(),
-            content: w.store.clone(),
-            ids: &w.ids,
-            clock: w.clock.as_ref(),
-        },
-        &human(OTHER),
-        ShareItemsWire {
-            command_id: w.command(),
-            topic_id: w.topic,
-            items,
-            recipients: vec![id(OWNER)],
-            expected_versions: preview.expected_versions,
-        },
-    )
-    .await
-    .expect("share");
-    w.wb(
-        OTHER,
-        WorkbenchActionWire::RecordClaim {
-            body: "Demand is unknown".into(),
-            form: "Claim".into(),
-            state: "Uncertainty".into(),
-            evidence: vec![MaterialCitationWire {
-                material_id: material,
-                version: 1,
-            }],
-            condition: None,
-            scope: None,
-            review_result: None,
-            interprets: Vec::new(),
-        },
-    )
-    .await;
+    let (material, shares) = plant_shared_claim(&w).await;
     w.start().await.expect("start");
     async fn present(w: &World) -> Vec<ideapot_wire::AutomaticRunWire> {
         let view = w.view().await;
@@ -920,30 +1659,7 @@ async fn a_question_resting_on_a_withdrawn_and_unshared_source_stays_hidden() {
         "readable while shared"
     );
 
-    w.wb(
-        OTHER,
-        WorkbenchActionWire::WithdrawMaterial {
-            material_id: material,
-            reason: "Retracted".into(),
-        },
-    )
-    .await;
-    ideapot_application::handle_stop_sharing(
-        ideapot_application::StopSharingPorts {
-            commit: w.store.as_ref(),
-            reads: w.store.clone(),
-            ids: &w.ids,
-            clock: w.clock.as_ref(),
-        },
-        &human(OTHER),
-        StopSharingWire {
-            command_id: w.command(),
-            topic_id: w.topic,
-            share_id: shares[0],
-        },
-    )
-    .await
-    .expect("stop sharing");
+    withdraw_and_unshare(&w, material, &shares).await;
     for _ in 0..2 {
         let after = present(&w).await;
         let question = &after[0].questions[0];
@@ -960,4 +1676,194 @@ async fn a_question_resting_on_a_withdrawn_and_unshared_source_stays_hidden() {
         w.answer_with(w.command(), run, question, "late").await,
         Err(Error::NotFound)
     );
+}
+
+#[tokio::test]
+async fn the_scope_check_prompt_carries_the_records_it_compares_the_open_items_with() {
+    let w = World::new(true, 6).await;
+    plant_shared_claim(&w).await;
+    w.start().await.expect("start");
+    assert!(
+        w.model.requests.lock()[0]
+            .prompt
+            .contains("Demand is unknown"),
+        "the question rested on the perspective record"
+    );
+    let (run, question, _) = w.run().await;
+    let answer = format!("ANSWER-TEXT {MARKER}");
+    w.answer_with(w.command(), run, question, &answer)
+        .await
+        .expect("answer");
+    let requests = w.model.requests.lock().clone();
+    let check = &requests[2].prompt;
+    assert_eq!(requests[2].purpose, "automatic-context-check");
+    let at = |needle: &str| {
+        check
+            .find(needle)
+            .unwrap_or_else(|| panic!("{needle} missing"))
+    };
+    let order = [
+        at("The question the member answered: What is unclear at step 1?\n"),
+        at(&format!("The member's answer: {answer}\n")),
+        at("What the review settled: SETTLED-WITH-OPEN\n"),
+        at("사안: 서울 TITLE-SENTINEL\n사안 목적: PURPOSE-SENTINEL\n"),
+        at("관점 기록:\n"),
+    ];
+    assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
+    assert!(check.contains("Demand is unknown"));
+    // The review reads the question, the topic and the perspective too.
+    let review = &requests[1].prompt;
+    assert!(review.contains("The question the member answered: What is unclear at step 1?"));
+    assert!(review.contains("사안: 서울 TITLE-SENTINEL"));
+    assert!(review.contains("Demand is unknown"));
+}
+
+#[tokio::test]
+async fn a_continued_scope_check_prompt_carries_the_earlier_question_answer_settled_items_and_perspective(
+) {
+    let w = World::new(true, 2).await;
+    plant_shared_claim(&w).await;
+    w.start().await.expect("start");
+    let (run, question, _) = w.run().await;
+    let answer = format!("answer {MARKER}");
+    w.answer_with(w.command(), run, question, &answer)
+        .await
+        .expect("answer");
+    w.raise_and_resume(6).await;
+    let calls = w.model.calls();
+    w.start().await.expect("new explicit start");
+    let requests = w.model.requests.lock().clone();
+    assert_eq!(requests[calls].purpose, "automatic-context-check");
+    let check = &requests[calls].prompt;
+    assert!(check.contains("The question the member answered: What is unclear at step 1?"));
+    assert!(check.contains(&format!("The member's answer: {answer}\n")));
+    assert!(check.contains("What the review settled: SETTLED-WITH-OPEN\n"));
+    assert!(check.contains("Demand is unknown"));
+}
+
+#[tokio::test]
+async fn a_scope_check_without_findings_is_recorded_and_the_next_question_follows() {
+    let w = World::new(true, 5).await;
+    *w.model.empty_findings.lock() = true;
+    w.start().await.expect("start");
+    let (run, question, _) = w.run().await;
+    w.answer_with(w.command(), run, question, &format!("answer {MARKER}"))
+        .await
+        .expect("an empty finding list is a valid check");
+    assert_eq!(
+        w.model.purposes(),
+        [
+            "automatic-question",
+            "automatic-answer-review",
+            "automatic-context-check",
+            "automatic-question"
+        ]
+    );
+    assert_eq!(w.used().await, 4);
+    let view = w.view().await;
+    let state = &view.automatic_runs[0].state;
+    assert_eq!(state.status, AutomaticRunStatus::WaitingForAnswer);
+    assert_eq!(
+        state.questions[0].steps,
+        [
+            CheckStep::AnswerReview,
+            CheckStep::ContextCheck,
+            CheckStep::NextQuestion
+        ]
+    );
+    let check: AutomaticContextCheck =
+        serde_json::from_str(&view.automatic_step_outputs[1].answer).expect("check output");
+    assert!(check.findings.is_empty());
+    assert!(w.model.requests.lock()[3].prompt.contains("Findings: none"));
+}
+
+#[tokio::test]
+async fn the_next_question_records_the_step_outputs_its_notes_came_from() {
+    let w = World::new(true, 5).await;
+    w.start().await.expect("start");
+    let (run, question, _) = w.run().await;
+    w.answer_with(w.command(), run, question, &format!("answer {MARKER}"))
+        .await
+        .expect("answer");
+    let view = w.view().await;
+    assert_eq!(view.automatic_step_outputs.len(), 2);
+    let next = view
+        .automatic_question_outputs
+        .last()
+        .expect("the next question");
+    let used = &next.provenance.as_ref().expect("provenance").used_content;
+    for step_output in &view.automatic_step_outputs {
+        assert!(
+            used.contains(&step_output.answer_ref),
+            "the memo's source is a dependency of the next question"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_next_question_that_carried_only_the_notes_is_stale_once_its_step_outputs_are() {
+    let w = World::new(true, 5).await;
+    let (material, shares) = plant_shared_claim_with_body(&w, &"long claim ".repeat(40)).await;
+    w.start().await.expect("start");
+    let (run, question, _) = w.run().await;
+    // The budget is too small for the next question's prompt to carry the
+    // long claim record or the question-and-answer exchange. The review notes
+    // still fit, so the next question rests on the step outputs alone.
+    let answer = format!("{} {MARKER}", "long answer ".repeat(30));
+    w.answer_with_budget(w.command(), run, question, &answer, 300)
+        .await
+        .expect("answer");
+    let requests = w.model.requests.lock().clone();
+    assert_eq!(requests[3].purpose, "automatic-question");
+    let next = &requests[3].prompt;
+    assert!(!next.contains("long claim"));
+    assert!(!next.contains(&answer));
+    assert!(next.contains("Note (Answer review): "));
+    assert!(next.contains("Note (Context check): "));
+
+    // The claim's source goes away: the step outputs are no longer current,
+    // and the next question that read them is not either.
+    withdraw_and_unshare(&w, material, &shares).await;
+    let view = w.view().await;
+    let snapshot = w
+        .store
+        .workbench_snapshot(w.topic)
+        .await
+        .unwrap()
+        .expect("topic");
+    let impact = AiImpact::evaluate(id(OWNER), &snapshot, &view);
+    assert_eq!(view.automatic_step_outputs.len(), 2);
+    for step in &view.automatic_step_outputs {
+        assert!(impact.is_stale(step.answer_ref.content_id));
+    }
+    let last = view
+        .automatic_question_outputs
+        .last()
+        .expect("the next question");
+    assert!(
+        impact
+            .stale(last.answer_ref.content_id)
+            .contains(&AiStaleReasonWire::DependsOnStaleAnswer),
+        "losing the step outputs reaches the question that read them"
+    );
+}
+
+#[tokio::test]
+async fn a_continued_run_reuses_the_carried_question_when_the_next_one_repeats_it() {
+    let w = World::new(true, 2).await;
+    *w.model.mode.lock() = Mode::Same;
+    w.start().await.expect("start");
+    let (run, question, _) = w.run().await;
+    w.answer_with(w.command(), run, question, &format!("answer {MARKER}"))
+        .await
+        .expect("answer");
+    w.raise_and_resume(6).await;
+    w.start().await.expect("new explicit start");
+    let view = w.view().await;
+    let new = &view.automatic_runs[1];
+    assert!(new.state.continued.is_some());
+    assert_eq!(new.state.questions.len(), 1);
+    assert!(new.questions[0].reused, "the carried answer covers it");
+    assert_eq!(new.state.status, AutomaticRunStatus::Completed);
+    assert!(new.state.pending().is_none(), "nothing left pending");
 }

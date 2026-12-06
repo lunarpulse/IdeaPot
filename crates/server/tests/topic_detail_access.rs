@@ -144,6 +144,8 @@ async fn detail_read_removed_during_content_await_matches_missing_topic() {
     let answer = ModelAnswer {
         claim_draft: None,
         automatic_question: None,
+        automatic_review: None,
+        automatic_context_check: None,
         evidence: vec!["Protected private answer".into()],
         hypotheses: vec![],
         unknowns: vec![],
@@ -168,6 +170,7 @@ async fn detail_read_removed_during_content_await_matches_missing_topic() {
         session: AiSessionView {
             claim_drafts: Vec::new(),
             automatic_question_outputs: Vec::new(),
+            automatic_step_outputs: Vec::new(),
             automatic_runs: Vec::new(),
             state: AiSessionState {
                 session_id: Uuid::from_u128(40),

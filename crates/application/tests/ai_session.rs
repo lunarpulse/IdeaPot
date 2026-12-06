@@ -752,6 +752,8 @@ impl ModelPort for Model {
         Ok(ModelAnswer {
             claim_draft: None,
             automatic_question: None,
+            automatic_review: None,
+            automatic_context_check: None,
             evidence: vec!["evidence".into()],
             hypotheses: vec!["hypothesis".into()],
             unknowns: vec!["unknown".into()],
@@ -783,6 +785,8 @@ impl ModelPort for BlockingFirstModel {
         Ok(ModelAnswer {
             claim_draft: None,
             automatic_question: None,
+            automatic_review: None,
+            automatic_context_check: None,
             evidence: vec!["evidence".into()],
             hypotheses: vec!["hypothesis".into()],
             unknowns: vec!["unknown".into()],
@@ -806,6 +810,7 @@ fn state(owner: Uuid, topic: Uuid, used: u32, limit: u32, exhausted: bool) -> Ai
     AiSessionView {
         claim_drafts: Vec::new(),
         automatic_question_outputs: Vec::new(),
+        automatic_step_outputs: Vec::new(),
         automatic_runs: Vec::new(),
         state: AiSessionState {
             session_id: Uuid::from_u128(10),
@@ -1153,6 +1158,8 @@ async fn summary_uses_selected_turn_only_and_debits_once_on_retry() {
             answer: serde_json::to_string(&ModelAnswer {
                 claim_draft: None,
                 automatic_question: None,
+                automatic_review: None,
+                automatic_context_check: None,
                 evidence: vec![text.into()],
                 hypotheses: vec![],
                 unknowns: vec![],
@@ -2284,6 +2291,8 @@ impl ModelPort for EmptyModel {
         Ok(ModelAnswer {
             claim_draft: None,
             automatic_question: None,
+            automatic_review: None,
+            automatic_context_check: None,
             evidence: Vec::new(),
             hypotheses: Vec::new(),
             unknowns: Vec::new(),

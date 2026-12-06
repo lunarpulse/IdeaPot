@@ -104,6 +104,8 @@ impl ModelPort for CheckModel {
         Ok(ModelAnswer {
             claim_draft: None,
             automatic_question: None,
+            automatic_review: None,
+            automatic_context_check: None,
             evidence: vec![if check {
                 "Check answer sentinel".into()
             } else {

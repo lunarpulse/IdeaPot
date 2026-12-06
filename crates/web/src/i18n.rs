@@ -3926,6 +3926,20 @@ pub(crate) enum Msg {
         answer: String,
     },
     AutomaticLeave,
+    ProgressAutomaticAnswerReviewRecording,
+    ProgressAutomaticContextCheckRecording,
+    AutomaticStepAnswerReview,
+    AutomaticStepContextCheck,
+    AutomaticStepNextQuestion,
+    AutomaticNextCheck {
+        step: String,
+    },
+    AutomaticContinued {
+        step: String,
+    },
+    AutomaticStepsRun {
+        steps: String,
+    },
 }
 
 impl Msg {
@@ -7393,6 +7407,20 @@ impl Msg {
             answer: String::new(),
         },
         Msg::AutomaticLeave,
+        Msg::ProgressAutomaticAnswerReviewRecording,
+        Msg::ProgressAutomaticContextCheckRecording,
+        Msg::AutomaticStepAnswerReview,
+        Msg::AutomaticStepContextCheck,
+        Msg::AutomaticStepNextQuestion,
+        Msg::AutomaticNextCheck {
+            step: String::new(),
+        },
+        Msg::AutomaticContinued {
+            step: String::new(),
+        },
+        Msg::AutomaticStepsRun {
+            steps: String::new(),
+        },
     ];
 }
 
@@ -9720,6 +9748,14 @@ fn example_index(msg: &Msg) -> usize {
         Msg::AutomaticReason { .. } => 2220,
         Msg::AutomaticAnswerShown { .. } => 2221,
         Msg::AutomaticLeave => 2222,
+        Msg::ProgressAutomaticAnswerReviewRecording => 2223,
+        Msg::ProgressAutomaticContextCheckRecording => 2224,
+        Msg::AutomaticStepAnswerReview => 2225,
+        Msg::AutomaticStepContextCheck => 2226,
+        Msg::AutomaticStepNextQuestion => 2227,
+        Msg::AutomaticNextCheck { .. } => 2228,
+        Msg::AutomaticContinued { .. } => 2229,
+        Msg::AutomaticStepsRun { .. } => 2230,
     }
 }
 

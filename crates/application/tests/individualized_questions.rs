@@ -378,6 +378,8 @@ impl ModelPort for Recorder {
         Ok(ModelAnswer {
             claim_draft: None,
             automatic_question: None,
+            automatic_review: None,
+            automatic_context_check: None,
             evidence: vec!["Recorded evidence".into()],
             hypotheses: vec!["A hypothesis".into()],
             unknowns: vec![UNKNOWN.into()],

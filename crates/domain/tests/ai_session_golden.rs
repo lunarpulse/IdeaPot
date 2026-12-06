@@ -351,3 +351,118 @@ fn model_call_events_encode_deterministically_and_bind_every_field() {
         })
     );
 }
+
+// An independent writer of the frozen canonical form (version byte, tagged
+// values, 8-byte big-endian lengths, sorted map keys): the bytes of events that
+// existed before the review and scope-check steps must not move.
+fn ref_len(n: usize) -> Vec<u8> {
+    (n as u64).to_be_bytes().to_vec()
+}
+
+fn ref_tagged(tag: u8, text: &str) -> Vec<u8> {
+    let mut out = vec![1, tag];
+    out.extend(ref_len(text.len()));
+    out.extend(text.as_bytes());
+    out
+}
+
+fn ref_uuid(n: u128) -> Vec<u8> {
+    ref_tagged(b's', &Uuid::from_u128(n).hyphenated().to_string())
+}
+
+fn ref_u64(n: u64) -> Vec<u8> {
+    ref_tagged(b'u', &n.to_string())
+}
+
+fn ref_content(n: u128) -> Vec<u8> {
+    ref_map(vec![("content_id", ref_uuid(n)), ("version", ref_u64(1))])
+}
+
+fn ref_map(mut fields: Vec<(&str, Vec<u8>)>) -> Vec<u8> {
+    fields.sort_by(|a, b| a.0.cmp(b.0));
+    let mut out = vec![1, b'm'];
+    out.extend(ref_len(fields.len()));
+    for (key, value) in fields {
+        out.extend(ref_len(key.len()));
+        out.extend(key.as_bytes());
+        out.extend(ref_len(value.len()));
+        out.extend(value);
+    }
+    out
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[test]
+fn existing_model_call_and_automatic_run_events_keep_their_canonical_bytes() {
+    use ideapot_domain::{
+        ai_session::{AdmittedModelCall, ModelCallKind},
+        automatic_questions::{AutomaticRunEnd, AutomaticRunEvent},
+    };
+    for (kind, tag) in [
+        (ModelCallKind::PrivateQuestion, "PrivateQuestion"),
+        (ModelCallKind::ShareSummary, "ShareSummary"),
+        (ModelCallKind::BreadthDepthCheck, "BreadthDepthCheck"),
+        (ModelCallKind::WordingClarification, "WordingClarification"),
+        (ModelCallKind::ClaimDraftProposal, "ClaimDraftProposal"),
+        (ModelCallKind::AutomaticQuestions, "AutomaticQuestions"),
+    ] {
+        for run_id in [Some(Uuid::from_u128(52)), None] {
+            let mut fields = vec![
+                ("call_id", ref_uuid(50)),
+                ("command_id", ref_uuid(51)),
+                ("event_type", ref_tagged(b's', "ModelCallAdmitted")),
+                ("kind", ref_tagged(b'e', tag)),
+                ("session_id", ref_uuid(1)),
+                ("used", ref_u64(1)),
+            ];
+            if run_id.is_some() {
+                fields.push(("run_id", ref_uuid(52)));
+            }
+            assert_eq!(
+                encode_hex(&AiSessionEvent::ModelCallAdmitted(AdmittedModelCall {
+                    session_id: Uuid::from_u128(1),
+                    call_id: Uuid::from_u128(50),
+                    command_id: Uuid::from_u128(51),
+                    kind,
+                    run_id,
+                    used: 1,
+                })),
+                hex(&ref_map(fields))
+            );
+        }
+    }
+    assert_eq!(
+        encode_hex(&AiSessionEvent::ModelCallOutputRecorded {
+            session_id: Uuid::from_u128(1),
+            call_id: Uuid::from_u128(50),
+            output_id: ContentRef {
+                content_id: Uuid::from_u128(7),
+                version: 1,
+            },
+        }),
+        hex(&ref_map(vec![
+            ("call_id", ref_uuid(50)),
+            ("event_type", ref_tagged(b's', "ModelCallOutputRecorded")),
+            ("output_id", ref_content(7)),
+            ("session_id", ref_uuid(1)),
+        ]))
+    );
+    // A run event wrapped in a session event encodes as the run event itself.
+    let ended = AutomaticRunEvent::Ended {
+        session_id: Uuid::from_u128(1),
+        run_id: Uuid::from_u128(2),
+        status: AutomaticRunEnd::Exhausted,
+    };
+    assert_eq!(
+        encode_hex(&AiSessionEvent::AutomaticRun(ended)),
+        hex(&ref_map(vec![
+            ("event_type", ref_tagged(b's', "AutomaticRunEnded")),
+            ("run_id", ref_uuid(2)),
+            ("session_id", ref_uuid(1)),
+            ("status", ref_tagged(b'e', "Exhausted")),
+        ]))
+    );
+}

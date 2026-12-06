@@ -186,6 +186,8 @@ enum Extra {
     Clarification,
     ClaimDraft,
     Automatic,
+    AutomaticReview,
+    AutomaticContextCheck,
 }
 
 /// The exact request body for `prompt`, with the given extra schema
@@ -273,6 +275,39 @@ fn expected_body(body: &str, extra: Extra) -> String {
             "unknowns",
             "follow_up",
             "automatic_question"
+        ]);
+    }
+    if let Extra::AutomaticReview = extra {
+        properties["automatic_review"] = serde_json::json!({
+            "type": "object", "additionalProperties": false,
+            "properties": {
+                "settled": {"type": "array", "items": {"type": "string"}},
+                "open": {"type": "array", "items": {"type": "string"}}
+            },
+            "required": ["settled", "open"]
+        });
+        required = serde_json::json!([
+            "evidence",
+            "hypotheses",
+            "unknowns",
+            "follow_up",
+            "automatic_review"
+        ]);
+    }
+    if let Extra::AutomaticContextCheck = extra {
+        properties["automatic_context_check"] = serde_json::json!({
+            "type": "object", "additionalProperties": false,
+            "properties": {
+                "findings": {"type": "array", "items": {"type": "string"}}
+            },
+            "required": ["findings"]
+        });
+        required = serde_json::json!([
+            "evidence",
+            "hypotheses",
+            "unknowns",
+            "follow_up",
+            "automatic_context_check"
         ]);
     }
     if let Extra::Check = extra {
@@ -530,5 +565,101 @@ async fn only_the_automatic_question_asks_for_and_parses_a_question() {
         assert_eq!(body, expected_body(&body, extra), "{purpose}");
         assert!(!body.contains("automatic_question"), "{purpose}");
         assert_eq!(answer.automatic_question, None);
+    }
+}
+
+#[tokio::test]
+async fn only_the_automatic_answer_review_asks_for_and_parses_a_review() {
+    use ideapot_application::{
+        AutomaticAnswerReview, AUTOMATIC_ANSWER_REVIEW_PURPOSE, AUTOMATIC_CONTEXT_CHECK_PURPOSE,
+        AUTOMATIC_QUESTION_PURPOSE, BREADTH_DEPTH_CHECK_PURPOSE, CLAIM_DRAFT_PROPOSAL_PURPOSE,
+        WORDING_CLARIFICATION_PURPOSE,
+    };
+
+    let plain = r#"{"evidence":["e"],"hypotheses":[],"unknowns":[],"follow_up":null}"#;
+    let reviewed = r#"{"evidence":["e"],"hypotheses":[],"unknowns":[],"follow_up":null,"automatic_review":{"settled":["S 한글"],"open":["O1","O2"]}}"#;
+
+    let (endpoint, server) = serve_once(reviewed).await;
+    let answer = ask(endpoint, AUTOMATIC_ANSWER_REVIEW_PURPOSE).await;
+    let body = server.await.expect("mock server");
+    assert_eq!(body, expected_body(&body, Extra::AutomaticReview));
+    assert_eq!(
+        answer.automatic_review,
+        Some(AutomaticAnswerReview {
+            settled: vec!["S 한글".into()],
+            open: vec!["O1".into(), "O2".into()],
+        })
+    );
+    assert!(answer.automatic_context_check.is_none());
+    assert!(answer.automatic_question.is_none());
+    assert!(answer.follow_up.is_none());
+
+    // Every other purpose keeps its exact body and never asks for the field.
+    for (purpose, extra) in [
+        (AUTOMATIC_QUESTION_PURPOSE, Extra::Automatic),
+        (
+            AUTOMATIC_CONTEXT_CHECK_PURPOSE,
+            Extra::AutomaticContextCheck,
+        ),
+        (BREADTH_DEPTH_CHECK_PURPOSE, Extra::Check),
+        (WORDING_CLARIFICATION_PURPOSE, Extra::Clarification),
+        (CLAIM_DRAFT_PROPOSAL_PURPOSE, Extra::ClaimDraft),
+        ("private-question", Extra::Plain),
+        ("share-summary", Extra::Plain),
+        ("expert-request", Extra::Plain),
+    ] {
+        let (endpoint, server) = serve_once(plain).await;
+        let answer = ask(endpoint, purpose).await;
+        let body = server.await.expect("mock server");
+        assert_eq!(body, expected_body(&body, extra), "{purpose}");
+        assert!(!body.contains("automatic_review"), "{purpose}");
+        assert!(!body.contains("settled"), "{purpose}");
+        assert_eq!(answer.automatic_review, None, "{purpose}");
+    }
+}
+
+#[tokio::test]
+async fn only_the_automatic_context_check_asks_for_and_parses_findings() {
+    use ideapot_application::{
+        AutomaticContextCheck, AUTOMATIC_ANSWER_REVIEW_PURPOSE, AUTOMATIC_CONTEXT_CHECK_PURPOSE,
+        AUTOMATIC_QUESTION_PURPOSE, BREADTH_DEPTH_CHECK_PURPOSE, CLAIM_DRAFT_PROPOSAL_PURPOSE,
+        WORDING_CLARIFICATION_PURPOSE,
+    };
+
+    let plain = r#"{"evidence":["e"],"hypotheses":[],"unknowns":[],"follow_up":null}"#;
+    let checked = r#"{"evidence":["e"],"hypotheses":[],"unknowns":[],"follow_up":null,"automatic_context_check":{"findings":["F1 한글","F2"]}}"#;
+
+    let (endpoint, server) = serve_once(checked).await;
+    let answer = ask(endpoint, AUTOMATIC_CONTEXT_CHECK_PURPOSE).await;
+    let body = server.await.expect("mock server");
+    assert_eq!(body, expected_body(&body, Extra::AutomaticContextCheck));
+    assert_eq!(
+        answer.automatic_context_check,
+        Some(AutomaticContextCheck {
+            findings: vec!["F1 한글".into(), "F2".into()],
+        })
+    );
+    assert!(answer.automatic_review.is_none());
+    assert!(answer.automatic_question.is_none());
+    assert!(answer.follow_up.is_none());
+
+    // Every other purpose keeps its exact body and never asks for the field.
+    for (purpose, extra) in [
+        (AUTOMATIC_QUESTION_PURPOSE, Extra::Automatic),
+        (AUTOMATIC_ANSWER_REVIEW_PURPOSE, Extra::AutomaticReview),
+        (BREADTH_DEPTH_CHECK_PURPOSE, Extra::Check),
+        (WORDING_CLARIFICATION_PURPOSE, Extra::Clarification),
+        (CLAIM_DRAFT_PROPOSAL_PURPOSE, Extra::ClaimDraft),
+        ("private-question", Extra::Plain),
+        ("share-summary", Extra::Plain),
+        ("expert-request", Extra::Plain),
+    ] {
+        let (endpoint, server) = serve_once(plain).await;
+        let answer = ask(endpoint, purpose).await;
+        let body = server.await.expect("mock server");
+        assert_eq!(body, expected_body(&body, extra), "{purpose}");
+        assert!(!body.contains("automatic_context_check"), "{purpose}");
+        assert!(!body.contains("findings"), "{purpose}");
+        assert_eq!(answer.automatic_context_check, None, "{purpose}");
     }
 }

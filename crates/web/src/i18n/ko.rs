@@ -2383,5 +2383,13 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::AutomaticReason { reason } => format!("질문한 이유: {reason}").into(),
         Msg::AutomaticAnswerShown { answer } => format!("내 답변: {answer}").into(),
         Msg::AutomaticLeave => "이 요청 확인 그만하기".into(),
+        Msg::ProgressAutomaticAnswerReviewRecording => "답 검토를 확인하고 저장하는 중".into(),
+        Msg::ProgressAutomaticContextCheckRecording => "범위 확인을 검토하고 저장하는 중".into(),
+        Msg::AutomaticStepAnswerReview => "답 검토".into(),
+        Msg::AutomaticStepContextCheck => "범위 확인".into(),
+        Msg::AutomaticStepNextQuestion => "다음 질문".into(),
+        Msg::AutomaticNextCheck { step } => format!("질문이 없어 여기서 멈췄습니다: {step}을(를) 실행하지 않았습니다.").into(),
+        Msg::AutomaticContinued { step } => format!("이전 run에서 이어서 계속합니다: {step}.").into(),
+        Msg::AutomaticStepsRun { steps } => format!("실행한 AI 단계: {steps}.").into(),
     }
 }

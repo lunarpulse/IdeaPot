@@ -55,6 +55,8 @@ impl ModelPort for AnswerModel {
         Ok(ModelAnswer {
             claim_draft: None,
             automatic_question: None,
+            automatic_review: None,
+            automatic_context_check: None,
             evidence: vec!["Evidence".into()],
             hypotheses: vec![],
             unknowns: vec![],
@@ -89,6 +91,8 @@ impl ModelPort for BlockingFirstModel {
         Ok(ModelAnswer {
             claim_draft: None,
             automatic_question: None,
+            automatic_review: None,
+            automatic_context_check: None,
             evidence: vec!["Evidence".into()],
             hypotheses: vec![],
             unknowns: vec![],

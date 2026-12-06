@@ -123,6 +123,8 @@ impl ModelPort for ClarifyModel {
         Ok(ModelAnswer {
             claim_draft: None,
             automatic_question: None,
+            automatic_review: None,
+            automatic_context_check: None,
             evidence: vec![if clarify {
                 CLARIFICATION_EVIDENCE.into()
             } else {

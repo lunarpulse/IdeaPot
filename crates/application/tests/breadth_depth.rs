@@ -246,6 +246,8 @@ impl ModelPort for Recorder {
             key_questions: Vec::new(),
             clarification: None,
             automatic_question: None,
+            automatic_review: None,
+            automatic_context_check: None,
         })
     }
 }

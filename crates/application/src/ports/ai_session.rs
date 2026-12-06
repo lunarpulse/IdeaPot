@@ -61,6 +61,16 @@ pub struct ModelAnswer {
     /// existing answers keep their bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automatic_question: Option<AutomaticModelQuestion>,
+    /// Only an automatic answer-review call fills this: what the owner's
+    /// answer settled and what it leaves open. Cleared on every other path;
+    /// `None` is not serialized, so existing answers keep their bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automatic_review: Option<AutomaticAnswerReview>,
+    /// Only an automatic context-check call fills this: findings about the
+    /// open scope. Cleared on every other path; `None` is not serialized, so
+    /// existing answers keep their bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automatic_context_check: Option<AutomaticContextCheck>,
 }
 
 /// Prefix of each source frame header the assembler writes in a claim draft
@@ -93,6 +103,29 @@ pub const AUTOMATIC_QUESTION_TOPIC_PREFIX: &str = "Automatic question topic (";
 pub struct AutomaticModelQuestion {
     pub question: String,
     pub reason: String,
+}
+
+/// Byte-0 prefix of an automatic answer-review prompt's assembler-owned
+/// answer frame: `Automatic answer review (<utf8_byte_count> bytes):\n`, then
+/// exactly that many bytes of the owner's answer text, then `\n`.
+pub const AUTOMATIC_ANSWER_REVIEW_PREFIX: &str = "Automatic answer review (";
+
+/// Byte-0 prefix of an automatic context-check prompt's assembler-owned
+/// frame: `Automatic context check (<utf8_byte_count> bytes):\n`, then exactly
+/// that many bytes of the open items joined by `\n`, then `\n`.
+pub const AUTOMATIC_CONTEXT_CHECK_PREFIX: &str = "Automatic context check (";
+
+/// What an automatic answer-review call found settled and still open.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomaticAnswerReview {
+    pub settled: Vec<String>,
+    pub open: Vec<String>,
+}
+
+/// What an automatic context-check call found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomaticContextCheck {
+    pub findings: Vec<String>,
 }
 
 /// The AI's clearer decision wording, conditions and uncertainty, and every
@@ -480,6 +513,9 @@ pub struct AiSessionView {
     /// Raw automatic-question outputs, split out of `turns` by
     /// `split_automatic_question_outputs`. Owner-only; never shared metadata.
     pub automatic_question_outputs: Vec<SessionTurn>,
+    /// Raw automatic answer-review and context-check outputs, split out of
+    /// `turns` by `split_automatic_step_outputs`. Owner-only.
+    pub automatic_step_outputs: Vec<SessionTurn>,
     /// Owner-wide automatic-run projection, folded from the session stream.
     pub automatic_runs: Vec<crate::AutomaticRunView>,
     pub insights: Vec<SessionInsight>,
@@ -531,12 +567,34 @@ pub fn split_automatic_question_outputs(turns: &mut Vec<SessionTurn>) -> Vec<Ses
     )
 }
 
+/// Moves every raw automatic answer-review and context-check output out of
+/// `turns`, keeping their ledger order, so no turn consumer sees one. Every
+/// backend calls this right after `split_automatic_question_outputs`. A turn
+/// without provenance stays.
+pub fn split_automatic_step_outputs(turns: &mut Vec<SessionTurn>) -> Vec<SessionTurn> {
+    let is_step = |purpose: &str| {
+        purpose == ideapot_domain::ai_session::AUTOMATIC_ANSWER_REVIEW_PURPOSE
+            || purpose == ideapot_domain::ai_session::AUTOMATIC_CONTEXT_CHECK_PURPOSE
+    };
+    split_where(turns, |turn| {
+        turn.provenance
+            .as_ref()
+            .is_some_and(|provenance| is_step(&provenance.purpose))
+    })
+}
+
 fn split_purpose(turns: &mut Vec<SessionTurn>, purpose: &str) -> Vec<SessionTurn> {
-    let matches = |turn: &SessionTurn| {
+    split_where(turns, |turn| {
         turn.provenance
             .as_ref()
             .is_some_and(|provenance| provenance.purpose == purpose)
-    };
+    })
+}
+
+fn split_where(
+    turns: &mut Vec<SessionTurn>,
+    matches: impl Fn(&SessionTurn) -> bool,
+) -> Vec<SessionTurn> {
     let mut split = Vec::new();
     let mut kept = Vec::with_capacity(turns.len());
     for turn in std::mem::take(turns) {

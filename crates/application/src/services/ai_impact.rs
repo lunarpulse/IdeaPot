@@ -217,6 +217,15 @@ impl AiImpact {
                         &[][..],
                     )
                 }))
+                // Review and context-check outputs are dependency nodes too.
+                .chain(session.automatic_step_outputs.iter().map(|output| {
+                    (
+                        &output.answer_ref,
+                        output.provenance.as_ref(),
+                        &[][..],
+                        &[][..],
+                    )
+                }))
                 .chain(session.summaries.iter().map(|summary| {
                     (
                         &summary.output,
@@ -304,6 +313,17 @@ impl AiImpact {
                     && provenance.used_content.contains(&earlier.question_ref)
                 {
                     dependencies.outputs.insert(earlier.answer_ref.content_id);
+                }
+            }
+            // A review, a context check or a later question that carried a
+            // step output's answer depends on that step output.
+            if provenance.purpose.starts_with("automatic-") {
+                for step in &session.automatic_step_outputs {
+                    if step.answer_ref != *output
+                        && provenance.used_content.contains(&step.answer_ref)
+                    {
+                        dependencies.outputs.insert(step.answer_ref.content_id);
+                    }
                 }
             }
             let mut reasons = Vec::new();

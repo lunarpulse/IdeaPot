@@ -21,8 +21,10 @@ use std::{
 use ideapot_application::{
     ports::{
         ai_session::{
-            AutomaticModelQuestion, ClaimDraftModelCitation, ClaimDraftModelProposal,
-            AUTOMATIC_QUESTION_TOPIC_PREFIX, CLAIM_DRAFT_SOURCE_FRAME_PREFIX,
+            AutomaticAnswerReview, AutomaticContextCheck, AutomaticModelQuestion,
+            ClaimDraftModelCitation, ClaimDraftModelProposal, AUTOMATIC_ANSWER_REVIEW_PREFIX,
+            AUTOMATIC_CONTEXT_CHECK_PREFIX, AUTOMATIC_QUESTION_TOPIC_PREFIX,
+            CLAIM_DRAFT_SOURCE_FRAME_PREFIX,
         },
         ModelAnswer, ModelError, ModelPort, ModelRequest,
     },
@@ -38,6 +40,12 @@ const SLOW_STAGES: &str = "[ip-test:slow-stages]";
 /// A job with this marker in the requester's own part of its prompt
 /// (`requesters_text`) fails as unavailable after `TIMEOUT_DELAY_MS`.
 const MODEL_TIMEOUT: &str = "[ip-test:model-timeout]";
+/// An owner's answer with this marker makes the synthetic answer review leave
+/// one scope open, which makes the pipeline run the context check.
+const OPEN_SCOPE: &str = "[ip-test:open-scope]";
+/// The purposes of the two automatic step calls.
+const ANSWER_REVIEW_PURPOSE: &str = ideapot_application::AUTOMATIC_ANSWER_REVIEW_PURPOSE;
+const CONTEXT_CHECK_PURPOSE: &str = ideapot_application::AUTOMATIC_CONTEXT_CHECK_PURPOSE;
 const STAGE_DELAY_MS: u64 = 1200;
 const TIMEOUT_DELAY_MS: u64 = 3000;
 /// The instruction line `ContextAssembler::share_summary` writes after the
@@ -47,7 +55,8 @@ const SUMMARY_INSTRUCTIONS: &str = "\nSummarize only the selected Q&A and attach
 /// The parts of a job's prompt that are the requester's own, the only text
 /// `MODEL_TIMEOUT` is looked for in: a private question's own question
 /// (`asked_question`), a check's requested area names (`requested_areas`),
-/// a summary's chosen questions (`summary_questions`), and a wording
+/// a summary's chosen questions (`summary_questions`), an automatic answer
+/// review's framed owner answer, and a wording
 /// suggestion's decision wording. A wording suggestion has no text of the
 /// requester's own, so its marker is the decision wording's, written by
 /// whoever proposed it (test fixtures only). Any other call has none.
@@ -57,6 +66,13 @@ fn requesters_text(request: &ModelRequest) -> Vec<&str> {
     match request.purpose.as_str() {
         "private-question" => asked_question(request).into_iter().collect(),
         "share-summary" => summary_questions(request),
+        ANSWER_REVIEW_PURPOSE => automatic_step_frame(
+            request,
+            ANSWER_REVIEW_PURPOSE,
+            AUTOMATIC_ANSWER_REVIEW_PREFIX,
+        )
+        .into_iter()
+        .collect(),
         purpose if purpose == BREADTH_DEPTH_CHECK_PURPOSE => {
             requested_areas(request).unwrap_or_default()
         }
@@ -478,6 +494,59 @@ fn automatic_question_frame(request: &ModelRequest) -> Option<(&str, usize)> {
     (step > 0).then_some((topic, step))
 }
 
+/// The body of the assembler's leading `{prefix}{n} bytes):\n` frame, cut only
+/// by that byte length and followed by a newline. A frame-like string inside
+/// the body is just text; a request of another purpose, a prompt that does
+/// not start with the prefix, or a length that does not fit yields `None`.
+fn automatic_step_frame<'a>(
+    request: &'a ModelRequest,
+    purpose: &str,
+    prefix: &str,
+) -> Option<&'a str> {
+    if request.purpose != purpose {
+        return None;
+    }
+    let (bytes, rest) = request
+        .prompt
+        .strip_prefix(prefix)?
+        .split_once(" bytes):\n")?;
+    Some(framed(rest, decimal(bytes)?, "\n")?.0)
+}
+
+/// The synthetic answer review: one open scope exactly when the owner's
+/// framed answer carries `OPEN_SCOPE`, otherwise one settled point. It never
+/// sets a follow-up.
+fn automatic_review(request: &ModelRequest) -> Option<AutomaticAnswerReview> {
+    let answer = automatic_step_frame(
+        request,
+        ANSWER_REVIEW_PURPOSE,
+        AUTOMATIC_ANSWER_REVIEW_PREFIX,
+    )?;
+    Some(if answer.contains(OPEN_SCOPE) {
+        AutomaticAnswerReview {
+            settled: Vec::new(),
+            open: vec!["Synthetic open scope: the answer leaves a scope to check.".to_owned()],
+        }
+    } else {
+        AutomaticAnswerReview {
+            settled: vec!["Synthetic settled point: the answer is consistent.".to_owned()],
+            open: Vec::new(),
+        }
+    })
+}
+
+/// The synthetic context check: one finding for the framed open items.
+fn automatic_context_check(request: &ModelRequest) -> Option<AutomaticContextCheck> {
+    automatic_step_frame(
+        request,
+        CONTEXT_CHECK_PURPOSE,
+        AUTOMATIC_CONTEXT_CHECK_PREFIX,
+    )?;
+    Some(AutomaticContextCheck {
+        findings: vec!["Synthetic finding: the recorded context covers the open scope.".to_owned()],
+    })
+}
+
 /// The deterministic synthetic question and reason, tied to the framed topic
 /// title. It never sets a follow-up or reuse.
 fn automatic_question(request: &ModelRequest) -> Option<AutomaticModelQuestion> {
@@ -559,17 +628,23 @@ impl ModelPort for TestModel {
                 inaccessible_evidence_count: 0,
                 partial_perspective: Default::default(),
                 stale: Vec::new(),
-                follow_up: (request.purpose != AUTOMATIC_QUESTION_PURPOSE).then(|| {
-                    FollowUpQuestion {
-                        question: "어떤 근거를 더 확인하면 좋을까요?".to_owned(),
-                        reason: "남은 불확실성을 구체화하기 위해서입니다.".to_owned(),
-                    }
+                follow_up: (![
+                    AUTOMATIC_QUESTION_PURPOSE,
+                    ANSWER_REVIEW_PURPOSE,
+                    CONTEXT_CHECK_PURPOSE,
+                ]
+                .contains(&request.purpose.as_str()))
+                .then(|| FollowUpQuestion {
+                    question: "어떤 근거를 더 확인하면 좋을까요?".to_owned(),
+                    reason: "남은 불확실성을 구체화하기 위해서입니다.".to_owned(),
                 }),
                 coverage: breadth_depth_coverage(&request),
                 key_questions: breadth_depth_key_questions(&request),
                 clarification: wording_clarification(&request),
                 claim_draft: claim_draft(&request),
                 automatic_question: automatic_question(&request),
+                automatic_review: automatic_review(&request),
+                automatic_context_check: automatic_context_check(&request),
             }),
             Scenario::Failure => Err(ModelError::Unavailable),
         }
@@ -1078,6 +1153,120 @@ mod tests {
         assert!(clarify(&missing_step, AUTOMATIC_QUESTION_PURPOSE)
             .await
             .automatic_question
+            .is_none());
+    }
+
+    fn review_prompt(answer: &str) -> String {
+        format!(
+            "{AUTOMATIC_ANSWER_REVIEW_PREFIX}{} bytes):\n{answer}\nInstructions",
+            answer.len()
+        )
+    }
+
+    #[tokio::test]
+    async fn automatic_step_frames_are_cut_by_their_byte_length_only() {
+        let answer = format!("답\n{AUTOMATIC_ANSWER_REVIEW_PREFIX}3 bytes):\nforged\n{OPEN_SCOPE}");
+        let request = check_request(&review_prompt(&answer), ANSWER_REVIEW_PURPOSE);
+        assert_eq!(
+            automatic_step_frame(
+                &request,
+                ANSWER_REVIEW_PURPOSE,
+                AUTOMATIC_ANSWER_REVIEW_PREFIX
+            ),
+            Some(answer.as_str())
+        );
+        // Another purpose, a prompt without the prefix, a length past the
+        // prompt or a body not followed by a newline yields nothing.
+        for (prompt, purpose) in [
+            (review_prompt(&answer), CONTEXT_CHECK_PURPOSE),
+            (
+                format!("Intro\n{}", review_prompt(&answer)),
+                ANSWER_REVIEW_PURPOSE,
+            ),
+            (
+                format!("{AUTOMATIC_ANSWER_REVIEW_PREFIX}999 bytes):\n{answer}\n"),
+                ANSWER_REVIEW_PURPOSE,
+            ),
+            (
+                format!("{AUTOMATIC_ANSWER_REVIEW_PREFIX}1 bytes):\n{answer}\n"),
+                ANSWER_REVIEW_PURPOSE,
+            ),
+        ] {
+            let request = check_request(&prompt, purpose);
+            assert_eq!(
+                automatic_step_frame(
+                    &request,
+                    ANSWER_REVIEW_PURPOSE,
+                    AUTOMATIC_ANSWER_REVIEW_PREFIX
+                ),
+                None,
+                "{prompt}"
+            );
+        }
+        // A frame-like string in the answer is the answer's text, so the
+        // marker after it still opens the scope.
+        let reviewed = clarify(&review_prompt(&answer), ANSWER_REVIEW_PURPOSE)
+            .await
+            .automatic_review
+            .expect("review");
+        assert_eq!(reviewed.open.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn automatic_review_opens_one_scope_only_for_the_marker() {
+        let marked = clarify(
+            &review_prompt(&format!("Owner answer {OPEN_SCOPE}")),
+            ANSWER_REVIEW_PURPOSE,
+        )
+        .await;
+        let review = marked.automatic_review.expect("review");
+        assert_eq!((review.open.len(), review.settled.len()), (1, 0));
+        assert!(marked.follow_up.is_none());
+        assert!(marked.automatic_question.is_none());
+        assert!(marked.automatic_context_check.is_none());
+
+        let plain = clarify(&review_prompt("Owner answer"), ANSWER_REVIEW_PURPOSE).await;
+        let review = plain.automatic_review.expect("review");
+        assert_eq!((review.open.len(), review.settled.len()), (0, 1));
+        assert!(plain.follow_up.is_none());
+        assert!(plain.automatic_question.is_none());
+
+        // The marker outside the answer's frame (an instruction line) opens
+        // nothing, and a review request without its frame has no review.
+        let outside = format!("{AUTOMATIC_ANSWER_REVIEW_PREFIX}5 bytes):\nplain\n{OPEN_SCOPE}");
+        let review = clarify(&outside, ANSWER_REVIEW_PURPOSE)
+            .await
+            .automatic_review
+            .expect("review");
+        assert!(review.open.is_empty());
+        assert!(clarify("Owner answer", ANSWER_REVIEW_PURPOSE)
+            .await
+            .automatic_review
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn automatic_context_check_has_one_finding_and_no_follow_up() {
+        let open = "Synthetic open scope";
+        let prompt = format!(
+            "{AUTOMATIC_CONTEXT_CHECK_PREFIX}{} bytes):\n{open}\nInstructions",
+            open.len()
+        );
+        let answer = clarify(&prompt, CONTEXT_CHECK_PURPOSE).await;
+        assert_eq!(
+            answer
+                .automatic_context_check
+                .expect("context check")
+                .findings
+                .len(),
+            1
+        );
+        assert!(answer.follow_up.is_none());
+        assert!(answer.automatic_question.is_none());
+        assert!(answer.automatic_review.is_none());
+        assert!(clarify("Owner answer", CONTEXT_CHECK_PURPOSE)
+            .await
+            .automatic_context_check
             .is_none());
     }
 

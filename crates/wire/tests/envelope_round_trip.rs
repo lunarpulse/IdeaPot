@@ -7458,7 +7458,10 @@ fn claim_drafts_and_ai_origin_add_only_their_keys_and_expose_no_private_referenc
             answer: None,
             reused: false,
             answerable: true,
+            steps: Vec::new(),
         }],
+        next_check: None,
+        continued: None,
     };
     let with_run = AiSessionWire {
         automatic_runs: vec![run],
@@ -7492,6 +7495,54 @@ fn claim_drafts_and_ai_origin_add_only_their_keys_and_expose_no_private_referenc
             format!("\"{name}\"")
         );
     }
+
+    // Step fields are omitted while empty, so a run without steps keeps its
+    // old bytes; once present they are closed snake_case codes and round trip.
+    for absent in ["steps", "next_check", "continued"] {
+        assert!(!text.contains(absent), "{absent} in {text}");
+    }
+    let stepped = ideapot_wire::AutomaticRunWire {
+        run_id: Uuid::from_u128(7),
+        status: ideapot_wire::AutomaticRunStatusWire::Exhausted,
+        topic_version: 3,
+        questions: vec![ideapot_wire::AutomaticQuestionWire {
+            question_id: Uuid::from_u128(8),
+            question: Some("Why?".into()),
+            reason: None,
+            answer: Some("Because".into()),
+            reused: false,
+            answerable: false,
+            steps: vec![
+                ideapot_wire::CheckStepWire::AnswerReview,
+                ideapot_wire::CheckStepWire::ContextCheck,
+            ],
+        }],
+        next_check: Some(ideapot_wire::CheckStepWire::NextQuestion),
+        continued: Some(ideapot_wire::CheckStepWire::ContextCheck),
+    };
+    let stepped_text = serde_json::to_string(&stepped).unwrap();
+    assert!(
+        stepped_text.contains(r#""steps":["answer_review","context_check"]"#),
+        "{stepped_text}"
+    );
+    assert!(
+        stepped_text.contains(r#""next_check":"next_question""#),
+        "{stepped_text}"
+    );
+    assert!(
+        stepped_text.contains(r#""continued":"context_check""#),
+        "{stepped_text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<ideapot_wire::AutomaticRunWire>(&stepped_text).unwrap(),
+        stepped
+    );
+    // A payload written before the step fields still reads, with them empty.
+    let older = r#"{"run_id":"00000000-0000-0000-0000-000000000007","status":"exhausted","topic_version":3,"questions":[{"question_id":"00000000-0000-0000-0000-000000000008","question":null,"reason":null,"answer":null,"reused":false,"answerable":false}]}"#;
+    let read = serde_json::from_str::<ideapot_wire::AutomaticRunWire>(older).unwrap();
+    assert_eq!(read.next_check, None);
+    assert_eq!(read.continued, None);
+    assert!(read.questions[0].steps.is_empty());
 
     // A revoked draft keeps no protected text or citation.
     let revoked = ClaimDraftProposalWire {

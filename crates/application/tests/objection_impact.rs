@@ -48,6 +48,8 @@ impl ModelPort for Model {
         Ok(ModelAnswer {
             claim_draft: None,
             automatic_question: None,
+            automatic_review: None,
+            automatic_context_check: None,
             evidence: Vec::new(),
             hypotheses: vec!["Recorded hypothesis".into()],
             unknowns: Vec::new(),
@@ -1150,6 +1152,8 @@ impl ModelPort for FollowUpOnlyModel {
         Ok(ModelAnswer {
             claim_draft: None,
             automatic_question: None,
+            automatic_review: None,
+            automatic_context_check: None,
             evidence: Vec::new(),
             hypotheses: Vec::new(),
             unknowns: Vec::new(),

@@ -11,11 +11,16 @@
 //! `EvidenceUsed.purpose = AUTOMATIC_QUESTION_PURPOSE`: the question content is
 //! the displayed question and the answer content is the generated reason (and
 //! the evidence output). The same batch carries the run's `QuestionProposed`.
+//! An answer review or a context check is recorded the same way under its own
+//! purpose, with the run's `StepRecorded`.
 //! A run's `Started` (and a human answer's events) are committed with, or
-//! before, the call's single atomic admission; every error after a positive
-//! admission keeps the debit and is a typed charged error. A charged failure
-//! closes a still-generating run as interrupted, so only a new explicit start
-//! can ask again.
+//! before, the first call's atomic admission; each later step of the same
+//! command is admitted on its own and debited one unit before it starts.
+//! Every error after a positive admission keeps the debit and is a typed
+//! charged error. A charged failure closes a still-generating run as
+//! interrupted, so only a new explicit start can ask again. A step refused
+//! for the budget is recorded as the run's next check and ends the run
+//! exhausted; a new explicit start continues from that step.
 
 use std::collections::BTreeSet;
 
@@ -26,12 +31,14 @@ use super::ai_session::{
     AiSessionModelPorts, AiSessionResult,
 };
 use super::context_assembler::{
-    AutomaticExchange, AutomaticQuestionInput, ContextAssembler,
-    AUTOMATIC_QUESTION_ASSEMBLY_VERSION,
+    AutomaticAnswerReviewInput, AutomaticContextCheckInput, AutomaticExchange, AutomaticNote,
+    AutomaticQuestionInput, ContextAssembler, AUTOMATIC_ANSWER_REVIEW_ASSEMBLY_VERSION,
+    AUTOMATIC_CONTEXT_CHECK_ASSEMBLY_VERSION, AUTOMATIC_QUESTION_ASSEMBLY_VERSION,
 };
 use super::model_admission::{call_model, charged, ModelCallSlot};
 use super::reuse_candidates::{normalize_question, ReuseCandidates};
 use super::workbench::Fold;
+use crate::ports::ai_session::{AutomaticAnswerReview, AutomaticContextCheck};
 use crate::{
     ports::{
         AccessReadPort, AiSessionReadPort, CommitBatch, ContentWrite, ExpectedStreamVersion,
@@ -42,18 +49,20 @@ use crate::{
     TopicAccessSnapshot, Uuid, WorkbenchSnapshot,
 };
 use ideapot_domain::ai_session::{
-    budget_block, decide_automatic_question_output, AdmittedModelCall, BudgetBlock, ModelCallKind,
-    AUTOMATIC_QUESTION_PURPOSE,
+    budget_block, decide_automatic_answer_review_output, decide_automatic_context_check_output,
+    decide_automatic_question_output, AdmittedModelCall, BudgetBlock, ModelCallKind,
+    AUTOMATIC_ANSWER_REVIEW_PURPOSE, AUTOMATIC_CONTEXT_CHECK_PURPOSE, AUTOMATIC_QUESTION_PURPOSE,
 };
 use ideapot_domain::automatic_questions::{
-    decide_end, decide_propose_question, decide_record_answer, decide_reuse_answer, decide_start,
-    decide_stop, AutomaticAnswer, AutomaticRunEnd, AutomaticRunError, AutomaticRunEvent,
-    AutomaticRunState, AutomaticRunStatus, AutomaticRunsState,
+    decide_continue, decide_end, decide_propose_question, decide_record_answer,
+    decide_record_check_target, decide_record_step, decide_reuse_answer, decide_start, decide_stop,
+    AutomaticAnswer, AutomaticQuestionState, AutomaticRunEnd, AutomaticRunError, AutomaticRunEvent,
+    AutomaticRunState, AutomaticRunStatus, AutomaticRunsState, CheckStep, CheckTarget,
 };
 use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_wire::{
     AiStaleReasonWire, AutomaticQuestionWire, AutomaticRunStatusWire, AutomaticRunWire,
-    JobKindWire, ProgressStageWire,
+    CheckStepWire, JobKindWire, ProgressStageWire,
 };
 
 const NOT_A_PERSON: &str = "Only a person can run automatic questions.";
@@ -64,6 +73,10 @@ const MAX_ANSWER_CHARS: usize = 4000;
 const MAX_QUESTION_CHARS: usize = 1000;
 /// Longest generated reason, in characters.
 const MAX_REASON_CHARS: usize = 2000;
+/// Longest settled, open or finding item of a step output, in characters.
+const MAX_ITEM_CHARS: usize = 500;
+/// Most items kept per list of a step output.
+const MAX_ITEMS: usize = 8;
 
 /// Ports of one automatic run command: the model-calling ports and the ledger
 /// the 4.3 reuse judgment reads.
@@ -113,7 +126,13 @@ fn run_error(error: AutomaticRunError) -> AiSessionCommandError {
         | AutomaticRunError::RunNotActive
         | AutomaticRunError::QuestionPending
         | AutomaticRunError::QuestionAlreadyAnswered
-        | AutomaticRunError::DuplicateQuestion => AiSessionCommandError::Conflict,
+        | AutomaticRunError::DuplicateQuestion
+        | AutomaticRunError::StepInvalid
+        | AutomaticRunError::StepAlreadyRecorded
+        | AutomaticRunError::CheckTargetInvalid
+        | AutomaticRunError::CheckTargetAlreadyRecorded
+        | AutomaticRunError::CheckTargetRecorded
+        | AutomaticRunError::ContinuationInvalid => AiSessionCommandError::Conflict,
     }
 }
 
@@ -307,34 +326,120 @@ async fn interrupt_run(
         .await;
 }
 
-/// Fails closed when this call was already admitted: it was charged and its
-/// provider outcome is unknown, so it is never re-sent. An exact retry also
+/// The admission key of one step of a root command: the next question keeps
+/// the root call key, every other step appends its name to the command type.
+fn step_call_key(root: &IdempotencyKey, step: CheckStep) -> IdempotencyKey {
+    match step {
+        CheckStep::NextQuestion => root.clone(),
+        CheckStep::AnswerReview | CheckStep::ContextCheck => IdempotencyKey {
+            command_type: format!("{}{}", root.command_type, step_name(step)),
+            ..root.clone()
+        },
+    }
+}
+
+/// The key under which a review or scope check commits its recorded output;
+/// its receipt is what says that the step is recorded in full.
+fn step_record_key(root: &IdempotencyKey, step: CheckStep) -> IdempotencyKey {
+    let call = step_call_key(root, step);
+    IdempotencyKey {
+        command_type: format!("{}Record", call.command_type),
+        ..call
+    }
+}
+
+fn step_name(step: CheckStep) -> &'static str {
+    match step {
+        CheckStep::AnswerReview => "AnswerReview",
+        CheckStep::ContextCheck => "ContextCheck",
+        CheckStep::NextQuestion => "NextQuestion",
+    }
+}
+
+fn step_job(step: CheckStep) -> JobKindWire {
+    match step {
+        CheckStep::AnswerReview => JobKindWire::AutomaticAnswerReview,
+        CheckStep::ContextCheck => JobKindWire::AutomaticContextCheck,
+        CheckStep::NextQuestion => JobKindWire::AutomaticQuestions,
+    }
+}
+
+fn step_kind(step: CheckStep) -> ModelCallKind {
+    match step {
+        CheckStep::AnswerReview => ModelCallKind::AutomaticAnswerReview,
+        CheckStep::ContextCheck => ModelCallKind::AutomaticContextCheck,
+        CheckStep::NextQuestion => ModelCallKind::AutomaticQuestions,
+    }
+}
+
+fn step_purpose(step: CheckStep) -> &'static str {
+    match step {
+        CheckStep::AnswerReview => AUTOMATIC_ANSWER_REVIEW_PURPOSE,
+        CheckStep::ContextCheck => AUTOMATIC_CONTEXT_CHECK_PURPOSE,
+        CheckStep::NextQuestion => AUTOMATIC_QUESTION_PURPOSE,
+    }
+}
+
+fn step_assembly_version(step: CheckStep) -> &'static str {
+    match step {
+        CheckStep::AnswerReview => AUTOMATIC_ANSWER_REVIEW_ASSEMBLY_VERSION,
+        CheckStep::ContextCheck => AUTOMATIC_CONTEXT_CHECK_ASSEMBLY_VERSION,
+        CheckStep::NextQuestion => AUTOMATIC_QUESTION_ASSEMBLY_VERSION,
+    }
+}
+
+/// Fails closed when a call of this command was already admitted: it was
+/// charged and its provider outcome is unknown, so it is never re-sent. The
+/// next-question call, and a review or scope check whose recorded step is
+/// missing, count; a step recorded in full is only skipped. An exact retry also
 /// closes the run it belonged to when that run is still waiting for a result.
+/// Returns the run of a fully recorded earlier step, so a retried start takes
+/// up its own run again.
 async fn refuse_if_admitted(
     ports: &AiSessionModelPorts<'_>,
     principal: &Principal,
     owner: Uuid,
-    call_key: &IdempotencyKey,
+    root_call_key: &IdempotencyKey,
     request_digest: [u8; 32],
     session_id: Uuid,
     run_hint: Option<Uuid>,
-) -> Result<(), AiSessionCommandError> {
-    let Some(receipt) = ports
-        .commit
-        .lookup_idempotent(call_key, request_digest)
-        .await
-        .map_err(map_commit)?
-    else {
-        return Ok(());
-    };
-    let run = serde_json::from_slice::<AdmittedModelCall>(&receipt.result_bytes)
-        .ok()
-        .and_then(|admitted| admitted.run_id)
-        .or(run_hint);
-    if let Some(run_id) = run {
-        interrupt_run(ports, principal, owner, session_id, run_id, call_key.key).await;
+) -> Result<Option<Uuid>, AiSessionCommandError> {
+    let mut resumed = None;
+    for step in [
+        CheckStep::AnswerReview,
+        CheckStep::ContextCheck,
+        CheckStep::NextQuestion,
+    ] {
+        let call_key = step_call_key(root_call_key, step);
+        let Some(receipt) = ports
+            .commit
+            .lookup_idempotent(&call_key, request_digest)
+            .await
+            .map_err(map_commit)?
+        else {
+            continue;
+        };
+        let run = serde_json::from_slice::<AdmittedModelCall>(&receipt.result_bytes)
+            .ok()
+            .and_then(|admitted| admitted.run_id)
+            .or(run_hint);
+        if step != CheckStep::NextQuestion
+            && ports
+                .commit
+                .lookup_idempotent(&step_record_key(root_call_key, step), request_digest)
+                .await
+                .map_err(map_commit)?
+                .is_some()
+        {
+            resumed = run.or(resumed);
+            continue;
+        }
+        if let Some(run_id) = run {
+            interrupt_run(ports, principal, owner, session_id, run_id, call_key.key).await;
+        }
+        return Err(AiSessionCommandError::CallInterrupted);
     }
-    Err(AiSessionCommandError::CallInterrupted)
+    Ok(resumed)
 }
 
 #[derive(Clone, Copy)]
@@ -398,7 +503,7 @@ pub async fn start_automatic_questions_with_progress(
             receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
         );
     }
-    refuse_if_admitted(
+    let resumed = refuse_if_admitted(
         &ports.model,
         principal,
         owner,
@@ -423,7 +528,7 @@ pub async fn start_automatic_questions_with_progress(
             key,
             call_key,
             digest: request_digest,
-            kind: RunKind::Start,
+            kind: resumed.map_or(RunKind::Start, RunKind::Continue),
             auth,
         },
         progress,
@@ -611,6 +716,23 @@ pub async fn answer_automatic_question_with_progress(
             let mut after = runs.clone();
             for event in &events {
                 after.apply(event).map_err(run_error)?;
+            }
+            if status == AutomaticRunEnd::Exhausted {
+                // The review is the step the budget did not allow.
+                let target = decide_record_check_target(
+                    &after,
+                    session_id,
+                    run_id,
+                    owner,
+                    run.topic_version,
+                    question_id,
+                    CheckStep::AnswerReview,
+                )
+                .map_err(run_error)?;
+                for event in &target {
+                    after.apply(event).map_err(run_error)?;
+                }
+                events.extend(target);
             }
             events
                 .extend(decide_end(&after, session_id, run_id, owner, status).map_err(run_error)?);
@@ -847,11 +969,307 @@ fn earlier_answers(
         .collect()
 }
 
-/// One model call of a run step and the recording of its question, under the
-/// rule for a run that continues: when the next call is refused for good
-/// before admission, nothing is in flight and the owner's client drops the
-/// command, so the run ends as interrupted (the recorded answer stays)
-/// instead of saying that it prepares a question.
+/// The answered question the steps of a run work on: the run's last question,
+/// or the one it took over from the exhausted run before it.
+struct Subject {
+    question_id: Uuid,
+    question_ref: ContentRef,
+    answer_ref: ContentRef,
+    question: String,
+    answer: String,
+    steps: Vec<CheckStep>,
+}
+
+fn content_key(reference: &ContentRef) -> (Uuid, u64) {
+    (reference.content_id, reference.version)
+}
+
+/// A question of any run of the session, with its shown texts.
+fn find_question(
+    view: &AiSessionView,
+    question_id: Uuid,
+) -> Option<(&AutomaticQuestionState, &crate::AutomaticQuestionView)> {
+    view.automatic_runs.iter().find_map(|run| {
+        run.state
+            .questions
+            .iter()
+            .zip(&run.questions)
+            .find(|(state, _)| state.question_id == question_id)
+    })
+}
+
+/// The answered question the run's steps work on, with readable texts.
+fn subject_of(view: &AiSessionView, run: &AutomaticRunState) -> Option<Subject> {
+    let (question_id, question_ref, answer_ref, steps) = match run.questions.last() {
+        Some(last) => {
+            let Some(AutomaticAnswer::Recorded(answer)) = &last.answer else {
+                return None;
+            };
+            (
+                last.question_id,
+                last.question.clone(),
+                answer.clone(),
+                last.steps.clone(),
+            )
+        }
+        None => {
+            let carried = run.continued.as_ref()?;
+            (
+                carried.question_id,
+                carried.question.clone(),
+                carried.answer.clone(),
+                carried.steps.clone(),
+            )
+        }
+    };
+    let (_, shown) = find_question(view, question_id)?;
+    Some(Subject {
+        question_id,
+        question_ref,
+        answer_ref,
+        question: shown.question.clone()?,
+        answer: shown.answer.clone()?,
+        steps,
+    })
+}
+
+fn question_output<'v>(
+    view: &'v AiSessionView,
+    question_ref: &ContentRef,
+) -> Option<&'v crate::SessionTurn> {
+    view.automatic_question_outputs
+        .iter()
+        .find(|output| output.question_ref == *question_ref)
+}
+
+fn step_output<'v>(
+    view: &'v AiSessionView,
+    question_ref: &ContentRef,
+    purpose: &str,
+) -> Option<&'v crate::SessionTurn> {
+    view.automatic_step_outputs.iter().rev().find(|turn| {
+        turn.question_ref == *question_ref
+            && turn
+                .provenance
+                .as_ref()
+                .is_some_and(|provenance| provenance.purpose == purpose)
+    })
+}
+
+fn stored_review(view: &AiSessionView, question_ref: &ContentRef) -> Option<AutomaticAnswerReview> {
+    let turn = step_output(view, question_ref, AUTOMATIC_ANSWER_REVIEW_PURPOSE)?;
+    serde_json::from_str(&turn.answer).ok()
+}
+
+fn stored_check(view: &AiSessionView, question_ref: &ContentRef) -> Option<AutomaticContextCheck> {
+    let turn = step_output(view, question_ref, AUTOMATIC_CONTEXT_CHECK_PURPOSE)?;
+    serde_json::from_str(&turn.answer).ok()
+}
+
+/// Whether the question's generated output is still current for the owner:
+/// not stale under `AiImpact` and not resting on a lost source.
+fn question_current(
+    view: &AiSessionView,
+    impact: &AiImpact,
+    revoked: &BTreeSet<(Uuid, u64)>,
+    question_ref: &ContentRef,
+) -> bool {
+    question_output(view, question_ref)
+        .is_some_and(|output| !impact.is_stale(output.answer_ref.content_id))
+        && !revoked.contains(&content_key(question_ref))
+}
+
+/// The first step of the fixed list the question has not finished: the
+/// review, then the scope check only when the review left something open,
+/// then the next question.
+fn next_step(steps: &[CheckStep], review_open: bool) -> CheckStep {
+    if !steps.contains(&CheckStep::AnswerReview) {
+        CheckStep::AnswerReview
+    } else if review_open && !steps.contains(&CheckStep::ContextCheck) {
+        CheckStep::ContextCheck
+    } else {
+        CheckStep::NextQuestion
+    }
+}
+
+/// The subject and the next step of a run that exists. A run with no question
+/// at all is a first start: it asks the next question.
+fn plan_of(
+    view: &AiSessionView,
+    run: &AutomaticRunState,
+) -> Result<(Option<Subject>, CheckStep), AiSessionCommandError> {
+    if run.questions.is_empty() && run.continued.is_none() {
+        return Ok((None, CheckStep::NextQuestion));
+    }
+    let subject = subject_of(view, run).ok_or(AiSessionCommandError::Conflict)?;
+    let open =
+        stored_review(view, &subject.question_ref).is_some_and(|review| !review.open.is_empty());
+    let step = next_step(&subject.steps, open);
+    Ok((Some(subject), step))
+}
+
+/// The exhausted run a new explicit start continues, with its target: the
+/// session's latest exhausted run, when it holds a target nobody took over yet,
+/// the target question's recorded answer is readable and current and, for a
+/// scope check, its review output is readable.
+fn continuation_of(
+    view: &AiSessionView,
+    impact: &AiImpact,
+    revoked: &BTreeSet<(Uuid, u64)>,
+) -> Option<(Uuid, CheckTarget)> {
+    let previous = view
+        .automatic_runs
+        .iter()
+        .rev()
+        .find(|run| run.state.status == AutomaticRunStatus::Exhausted)?;
+    let target = previous.state.next_check?;
+    let taken = view.automatic_runs.iter().any(|run| {
+        run.state
+            .continued
+            .as_ref()
+            .is_some_and(|carried| carried.previous_run_id == previous.state.run_id)
+    });
+    if taken {
+        return None;
+    }
+    let (state, shown) = find_question(view, target.question_id)?;
+    let Some(AutomaticAnswer::Recorded(_)) = &state.answer else {
+        return None;
+    };
+    shown.question.as_ref()?;
+    shown.answer.as_ref()?;
+    if !question_current(view, impact, revoked, &state.question) {
+        return None;
+    }
+    if target.step == CheckStep::ContextCheck && stored_review(view, &state.question).is_none() {
+        return None;
+    }
+    Some((previous.state.run_id, target))
+}
+
+/// The exchange a run took over from the exhausted run before it, when its
+/// texts are readable and its output is still current.
+fn carried_exchange(
+    view: &AiSessionView,
+    run: &AutomaticRunState,
+    impact: &AiImpact,
+) -> Option<Earlier> {
+    let carried = run.continued.as_ref()?;
+    let (_, shown) = find_question(view, carried.question_id)?;
+    let (question, answer) = (shown.question.clone()?, shown.answer.clone()?);
+    let output = question_output(view, &carried.question)?;
+    if impact.is_stale(output.answer_ref.content_id) {
+        return None;
+    }
+    Some(Earlier {
+        question_ref: carried.question.clone(),
+        answer_ref: carried.answer.clone(),
+        question,
+        answer,
+    })
+}
+
+/// The exchanges the next question's prompt carries: the carried one first,
+/// then the run's own answered questions in the order asked.
+fn run_exchanges(view: &AiSessionView, run: &AutomaticRunState, impact: &AiImpact) -> Vec<Earlier> {
+    let mut exchanges: Vec<Earlier> = carried_exchange(view, run, impact).into_iter().collect();
+    exchanges.extend(earlier_answers(view, run, impact));
+    exchanges
+}
+
+/// The review and scope-check notes of the subject question, as the next
+/// question's prompt reads them, each with the stored output it renders; only
+/// outputs that are still current.
+fn step_notes(
+    view: &AiSessionView,
+    impact: &AiImpact,
+    revoked: &BTreeSet<(Uuid, u64)>,
+    subject: &Subject,
+) -> Vec<(ContentRef, &'static str, String)> {
+    let mut notes = Vec::new();
+    if revoked.contains(&content_key(&subject.question_ref)) {
+        return notes;
+    }
+    let current = |purpose: &str| {
+        step_output(view, &subject.question_ref, purpose)
+            .filter(|turn| !impact.is_stale(turn.answer_ref.content_id))
+            .map(|turn| turn.answer_ref.clone())
+    };
+    if let Some(reference) = current(AUTOMATIC_ANSWER_REVIEW_PURPOSE) {
+        if let Some(review) = stored_review(view, &subject.question_ref) {
+            notes.push((
+                reference,
+                "Answer review",
+                format!(
+                    "Settled: {}\nStill open: {}",
+                    review.settled.join("; "),
+                    review.open.join("; ")
+                ),
+            ));
+        }
+    }
+    if let Some(reference) = current(AUTOMATIC_CONTEXT_CHECK_PURPOSE) {
+        if let Some(check) = stored_check(view, &subject.question_ref) {
+            let findings = if check.findings.is_empty() {
+                "none".to_owned()
+            } else {
+                check.findings.join("; ")
+            };
+            notes.push((reference, "Context check", format!("Findings: {findings}")));
+        }
+    }
+    notes
+}
+
+fn clean_items(items: &[String]) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|item| clean_text(item, MAX_ITEM_CHARS))
+        .take(MAX_ITEMS)
+        .collect()
+}
+
+/// The stored review: cleaned items, at least one of them.
+fn clean_review(review: &AutomaticAnswerReview) -> Option<AutomaticAnswerReview> {
+    let settled = clean_items(&review.settled);
+    let open = clean_items(&review.open);
+    (!settled.is_empty() || !open.is_empty()).then_some(AutomaticAnswerReview { settled, open })
+}
+
+/// The stored scope check: cleaned findings. No findings is a valid check:
+/// the provided records support none of the open items.
+fn clean_check(check: &AutomaticContextCheck) -> AutomaticContextCheck {
+    AutomaticContextCheck {
+        findings: clean_items(&check.findings),
+    }
+}
+
+/// What one step of the pipeline leaves behind: a recorded review or scope
+/// check (more steps follow), or the end of the command.
+enum Stepped {
+    Recorded(Uuid),
+    Finished(Box<AiSessionResult>),
+}
+
+struct StepContext<'a> {
+    session_id: Uuid,
+    command_id: Uuid,
+    model_id: &'a str,
+    input_budget: u32,
+    key: &'a IdempotencyKey,
+    call_key: &'a IdempotencyKey,
+    digest: [u8; 32],
+    run_id: Option<Uuid>,
+    auth: Authorized,
+}
+
+/// The steps of one root command (start or answer) in their fixed order, each
+/// with its own admission, under the rule for a run that continues: when a
+/// call is refused for good before admission, nothing is in flight and the
+/// owner's client drops the command, so the run ends as interrupted (the
+/// recorded answer and the recorded steps stay) instead of saying that it
+/// prepares a question. A budget refusal is not such a refusal: it records
+/// the skipped step as the run's next check and ends the run exhausted.
 async fn generate(
     ports: &AutomaticQuestionPorts<'_>,
     principal: &Principal,
@@ -860,12 +1278,12 @@ async fn generate(
     progress: &dyn JobProgress,
 ) -> Result<AiSessionResult, AiSessionCommandError> {
     let (session_id, command_id) = (generation.session_id, generation.command_id);
-    let continuing = match generation.kind {
+    let mut live = match generation.kind {
         RunKind::Continue(run_id) => Some(run_id),
         RunKind::Start => None,
     };
-    let outcome = generate_step(ports, principal, owner, generation, progress).await;
-    if let (Some(run_id), Err(error)) = (continuing, &outcome) {
+    let outcome = generate_step(ports, principal, owner, generation, progress, &mut live).await;
+    if let (Some(run_id), Err(error)) = (live, &outcome) {
         if settles_run(error) {
             interrupt_run(
                 &ports.model,
@@ -895,26 +1313,16 @@ fn settles_run(error: &AiSessionCommandError) -> bool {
     )
 }
 
-/// The one model call of a run step and the recording of its question. All
-/// pre-admission refusals are uncharged; every error after a positive
-/// admission is a charged variant and closes a still-generating run.
+/// Runs the steps of the command one after the other until the next question
+/// is recorded or the run ends. `live` holds the run once it exists.
 async fn generate_step(
     ports: &AutomaticQuestionPorts<'_>,
     principal: &Principal,
     owner: Uuid,
     generation: Generation<'_>,
     progress: &dyn JobProgress,
+    live: &mut Option<Uuid>,
 ) -> Result<AiSessionResult, AiSessionCommandError> {
-    let model_ports = &ports.model;
-    let AiSessionModelPorts {
-        commit,
-        reader,
-        workbench,
-        content,
-        ids,
-        clock,
-        ..
-    } = *model_ports;
     let Generation {
         session_id,
         command_id,
@@ -926,6 +1334,209 @@ async fn generate_step(
         kind,
         auth,
     } = generation;
+    let mut run_id = match kind {
+        RunKind::Start => None,
+        RunKind::Continue(run_id) => Some(run_id),
+    };
+    let mut first_auth = Some(auth);
+    loop {
+        let auth = match first_auth.take() {
+            Some(auth) => auth,
+            None => authorize(ports.model.reader, owner, session_id).await?,
+        };
+        let stepped = run_step(
+            ports,
+            principal,
+            owner,
+            StepContext {
+                session_id,
+                command_id,
+                model_id,
+                input_budget,
+                key: &key,
+                call_key: &call_key,
+                digest: request_digest,
+                run_id,
+                auth,
+            },
+            progress,
+            live,
+        )
+        .await?;
+        match stepped {
+            Stepped::Recorded(id) => run_id = Some(id),
+            Stepped::Finished(result) => return Ok(*result),
+        }
+    }
+}
+
+/// Ends a run whose next step the budget refused (free): the skipped step is
+/// recorded as the run's next check and the run ends exhausted, in one
+/// commit under the root command's receipt. Nothing is charged and the
+/// recorded answer and earlier steps stay.
+#[allow(clippy::too_many_arguments)]
+async fn end_exhausted(
+    ports: &AiSessionModelPorts<'_>,
+    principal: &Principal,
+    owner: Uuid,
+    view: &AiSessionView,
+    topic_version: u64,
+    run_id: Uuid,
+    question_id: Uuid,
+    step: CheckStep,
+    key: &IdempotencyKey,
+    request_digest: [u8; 32],
+    command_id: Uuid,
+) -> Result<Stepped, AiSessionCommandError> {
+    let session_id = view.state.session_id;
+    let runs = runs_state(view);
+    let run = runs
+        .run(run_id)
+        .filter(|run| run.owner_id == owner)
+        .ok_or(AiSessionCommandError::NotFound)?;
+    if run.status != AutomaticRunStatus::Generating {
+        return Err(AiSessionCommandError::Conflict);
+    }
+    let mut events = decide_record_check_target(
+        &runs,
+        session_id,
+        run_id,
+        owner,
+        run.topic_version,
+        question_id,
+        step,
+    )
+    .map_err(run_error)?;
+    let mut after = runs.clone();
+    for event in &events {
+        after.apply(event).map_err(run_error)?;
+    }
+    events.extend(
+        decide_end(
+            &after,
+            session_id,
+            run_id,
+            owner,
+            AutomaticRunEnd::Exhausted,
+        )
+        .map_err(run_error)?,
+    );
+    let result = result_of(&view.state, view.state.questions_used);
+    let result_bytes = serde_json::to_vec(&result).map_err(|_| AiSessionCommandError::Storage)?;
+    let recorded = events
+        .into_iter()
+        .map(|event| {
+            record(
+                DomainEvent::AiSession(AiSessionEvent::AutomaticRun(event)),
+                principal,
+                session_id,
+                ports.ids,
+                ports.clock,
+                command_id,
+            )
+        })
+        .collect();
+    let receipt = ports
+        .commit
+        .commit(CommitBatch {
+            topic_guard: None,
+            expected_versions: vec![
+                ExpectedStreamVersion {
+                    stream_id: session_id,
+                    version: view.version,
+                },
+                ExpectedStreamVersion {
+                    stream_id: view.state.topic_id,
+                    version: topic_version,
+                },
+            ],
+            events: recorded,
+            content_writes: vec![],
+            attachment_writes: vec![],
+            reservation_judged_at_micros: None,
+            idempotency: IdempotencyRecord {
+                key: key.clone(),
+                request_digest,
+                result_bytes,
+            },
+        })
+        .await
+        .map_err(map_commit)?;
+    Ok(Stepped::Finished(Box::new(decode_result(
+        receipt.result_bytes,
+        receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
+    )?)))
+}
+
+/// The refusal of a step for the budget before any admission: a run that
+/// exists and has a subject ends exhausted at that step; otherwise (a first
+/// start has no run yet) the refusal is the plain free one.
+#[allow(clippy::too_many_arguments)]
+async fn budget_refused(
+    ports: &AiSessionModelPorts<'_>,
+    principal: &Principal,
+    owner: Uuid,
+    view: &AiSessionView,
+    topic_version: u64,
+    run_id: Option<Uuid>,
+    plan: Option<&(Option<Subject>, CheckStep)>,
+    key: &IdempotencyKey,
+    request_digest: [u8; 32],
+    command_id: Uuid,
+) -> Result<Stepped, AiSessionCommandError> {
+    match (run_id, plan) {
+        (Some(run_id), Some((Some(subject), step))) => {
+            end_exhausted(
+                ports,
+                principal,
+                owner,
+                view,
+                topic_version,
+                run_id,
+                subject.question_id,
+                *step,
+                key,
+                request_digest,
+                command_id,
+            )
+            .await
+        }
+        _ => Err(AiSessionCommandError::BudgetExhausted),
+    }
+}
+
+/// One step: its own admission and provider call and the recording of its
+/// output. All pre-admission refusals are uncharged; every error after a
+/// positive admission is a charged variant and closes a still-generating run.
+async fn run_step(
+    ports: &AutomaticQuestionPorts<'_>,
+    principal: &Principal,
+    owner: Uuid,
+    context: StepContext<'_>,
+    progress: &dyn JobProgress,
+    live: &mut Option<Uuid>,
+) -> Result<Stepped, AiSessionCommandError> {
+    let model_ports = &ports.model;
+    let AiSessionModelPorts {
+        commit,
+        reader,
+        workbench,
+        content,
+        ids,
+        clock,
+        ..
+    } = *model_ports;
+    let StepContext {
+        session_id,
+        command_id,
+        model_id,
+        input_budget,
+        key,
+        call_key: root_call_key,
+        digest: request_digest,
+        run_id: existing_run,
+        auth,
+    } = context;
     let Authorized {
         topic_snapshot,
         access: topic_access,
@@ -940,52 +1551,44 @@ async fn generate_step(
     }
     let topic_id = view.state.topic_id;
     let runs = runs_state(&view);
-    let (run_id, before_admission, continuing) = match kind {
-        RunKind::Start => {
-            let run_id = ids.next_uuid();
-            let started = decide_start(
-                &runs,
+    // A run that exists plans its step from the view alone.
+    let mut planned: Option<(Option<Subject>, CheckStep)> = None;
+    if let Some(run_id) = existing_run {
+        let run = runs
+            .run(run_id)
+            .filter(|run| run.owner_id == owner)
+            .ok_or(AiSessionCommandError::NotFound)?;
+        if run.status != AutomaticRunStatus::Generating {
+            return Err(AiSessionCommandError::Conflict);
+        }
+        if run.topic_version != topic_snapshot.facts.version {
+            interrupt_run(
+                model_ports,
+                principal,
+                owner,
                 session_id,
                 run_id,
-                owner,
-                topic_id,
-                topic_snapshot.facts.version,
+                command_id,
             )
-            .map_err(run_error)?;
-            (
-                run_id,
-                started
-                    .into_iter()
-                    .map(AiSessionEvent::AutomaticRun)
-                    .collect::<Vec<_>>(),
-                None,
-            )
+            .await;
+            return Err(AiSessionCommandError::Conflict);
         }
-        RunKind::Continue(run_id) => {
-            let run = runs
-                .run(run_id)
-                .filter(|run| run.owner_id == owner)
-                .ok_or(AiSessionCommandError::NotFound)?;
-            if run.status != AutomaticRunStatus::Generating {
-                return Err(AiSessionCommandError::Conflict);
-            }
-            if run.topic_version != topic_snapshot.facts.version {
-                interrupt_run(
-                    model_ports,
-                    principal,
-                    owner,
-                    session_id,
-                    run_id,
-                    command_id,
-                )
-                .await;
-                return Err(AiSessionCommandError::Conflict);
-            }
-            (run_id, Vec::new(), Some(run.clone()))
-        }
-    };
+        planned = Some(plan_of(&view, run)?);
+    }
     if budget_block(&view.state) == Some(BudgetBlock::QuestionLimit) {
-        return Err(AiSessionCommandError::BudgetExhausted);
+        return budget_refused(
+            model_ports,
+            principal,
+            owner,
+            &view,
+            topic_snapshot.facts.version,
+            existing_run,
+            planned.as_ref(),
+            key,
+            request_digest,
+            command_id,
+        )
+        .await;
     }
     let (approval, approval_position): (DataProcessingApproved, crate::LedgerPosition) = reader
         .current_data_processing()
@@ -996,14 +1599,20 @@ async fn generate_step(
         return Err(AiSessionCommandError::Denied);
     }
     if budget_block(&view.state) == Some(BudgetBlock::SessionPaused) {
-        return Err(AiSessionCommandError::BudgetExhausted);
-    }
-    progress
-        .entered(
-            JobKindWire::AutomaticQuestions,
-            ProgressStageWire::ContextAssembly,
+        return budget_refused(
+            model_ports,
+            principal,
+            owner,
+            &view,
+            topic_snapshot.facts.version,
+            existing_run,
+            planned.as_ref(),
+            key,
+            request_digest,
+            command_id,
         )
         .await;
+    }
     let topic = reader
         .topic_content(topic_id)
         .await
@@ -1019,29 +1628,129 @@ async fn generate_step(
     }
     let fold = Fold::from_snapshot(&s1);
     let impact = AiImpact::evaluate(owner, &s1, &view);
-    let earlier = continuing
-        .as_ref()
-        .map(|run| earlier_answers(&view, run, &impact))
-        .unwrap_or_default();
-    let step = u32::try_from(continuing.as_ref().map_or(0, |run| run.questions.len()) + 1)
-        .map_err(|_| AiSessionCommandError::Storage)?;
-    let history_outputs: Vec<Uuid> = view
-        .automatic_question_outputs
-        .iter()
-        .filter(|output| {
-            earlier
-                .iter()
-                .any(|e| e.question_ref == output.question_ref)
-        })
-        .map(|output| output.answer_ref.content_id)
-        .collect();
+    let revoked = revoked_questions(&view, &impact);
+    let (run_id, run_now, before_admission, (subject, step)) = match existing_run {
+        Some(run_id) => {
+            let run = runs
+                .run(run_id)
+                .ok_or(AiSessionCommandError::NotFound)?
+                .clone();
+            let plan = planned.take().ok_or(AiSessionCommandError::Storage)?;
+            (run_id, run, Vec::new(), plan)
+        }
+        None => {
+            let run_id = ids.next_uuid();
+            let mut events = decide_start(
+                &runs,
+                session_id,
+                run_id,
+                owner,
+                topic_id,
+                topic_snapshot.facts.version,
+            )
+            .map_err(run_error)?;
+            let mut prospective = runs.clone();
+            for event in &events {
+                prospective.apply(event).map_err(run_error)?;
+            }
+            // A new explicit start takes over the exhausted run's target when
+            // it is still valid; the takeover joins the first admission.
+            if let Some((previous, target)) = continuation_of(&view, &impact, &revoked) {
+                let carried = decide_continue(
+                    &prospective,
+                    session_id,
+                    run_id,
+                    owner,
+                    previous,
+                    target.question_id,
+                    target.step,
+                )
+                .map_err(run_error)?;
+                for event in &carried {
+                    prospective.apply(event).map_err(run_error)?;
+                }
+                events.extend(carried);
+            }
+            let run = prospective
+                .run(run_id)
+                .ok_or(AiSessionCommandError::Storage)?
+                .clone();
+            let plan = plan_of(&view, &run)?;
+            (
+                run_id,
+                run,
+                events
+                    .into_iter()
+                    .map(AiSessionEvent::AutomaticRun)
+                    .collect::<Vec<_>>(),
+                plan,
+            )
+        }
+    };
+    if step != CheckStep::NextQuestion {
+        let current = subject.as_ref().is_some_and(|subject| {
+            question_current(&view, &impact, &revoked, &subject.question_ref)
+        });
+        if !current {
+            return Err(AiSessionCommandError::Conflict);
+        }
+    }
+    let review = if step == CheckStep::ContextCheck {
+        let subject = subject.as_ref().ok_or(AiSessionCommandError::Conflict)?;
+        Some((
+            step_output(
+                &view,
+                &subject.question_ref,
+                AUTOMATIC_ANSWER_REVIEW_PURPOSE,
+            )
+            .ok_or(AiSessionCommandError::Conflict)?,
+            stored_review(&view, &subject.question_ref).ok_or(AiSessionCommandError::Conflict)?,
+        ))
+    } else {
+        None
+    };
+    progress
+        .entered(step_job(step), ProgressStageWire::ContextAssembly)
+        .await;
+    let earlier = run_exchanges(&view, &run_now, &impact);
+    // The question carried from the ended run counts: the next question of a
+    // continued run is not the first one the member was asked.
+    let question_number =
+        u32::try_from(run_now.questions.len() + usize::from(run_now.continued.is_some()) + 1)
+            .map_err(|_| AiSessionCommandError::Storage)?;
+    let note_texts = match (step, &subject) {
+        (CheckStep::NextQuestion, Some(subject)) => step_notes(&view, &impact, &revoked, subject),
+        _ => Vec::new(),
+    };
+    let history_outputs: Vec<Uuid> = match (step, &subject) {
+        (CheckStep::NextQuestion, _) | (_, None) => view
+            .automatic_question_outputs
+            .iter()
+            .filter(|output| {
+                earlier
+                    .iter()
+                    .any(|e| e.question_ref == output.question_ref)
+            })
+            .map(|output| output.answer_ref.content_id)
+            .chain(
+                note_texts
+                    .iter()
+                    .map(|(reference, _, _)| reference.content_id),
+            )
+            .collect(),
+        (_, Some(subject)) => question_output(&view, &subject.question_ref)
+            .map(|output| output.answer_ref.content_id)
+            .into_iter()
+            .chain(review.as_ref().map(|(turn, _)| turn.answer_ref.content_id))
+            .collect(),
+    };
     let history_materials = impact.material_dependencies_for(&history_outputs);
     let context_versions =
         ContextAssembler::context_stream_versions_with_fold(&s1, &fold, owner, &history_materials);
     let perspective_records = ContextAssembler::perspectives_with_fold(&s1, owner, &fold);
-    let mut candidates = Vec::with_capacity(2 + earlier.len() * 2);
+    let mut pool = Vec::with_capacity(2 + earlier.len() * 2);
     for reference in [&topic.title, &topic.purpose] {
-        candidates.push(crate::EvidenceCandidate {
+        pool.push(crate::EvidenceCandidate {
             reference: reference.clone(),
             topic_id,
             private_owner: None,
@@ -1051,7 +1760,7 @@ async fn generate_step(
     }
     for exchange in &earlier {
         for reference in [&exchange.question_ref, &exchange.answer_ref] {
-            candidates.push(crate::EvidenceCandidate {
+            pool.push(crate::EvidenceCandidate {
                 reference: reference.clone(),
                 topic_id,
                 private_owner: Some(owner),
@@ -1060,9 +1769,55 @@ async fn generate_step(
             });
         }
     }
-    for record in &perspective_records {
-        candidates.extend(record.candidates.iter().cloned());
+    for (reference, _, _) in &note_texts {
+        pool.push(crate::EvidenceCandidate {
+            reference: reference.clone(),
+            topic_id,
+            private_owner: Some(owner),
+            shared_recipients: Default::default(),
+            event_id: None,
+        });
     }
+    for record in &perspective_records {
+        pool.extend(record.candidates.iter().cloned());
+    }
+    // A review or scope check rests on the question and the owner's answer
+    // (and the review output), plus the references the question itself rested
+    // on, each only while the access service still allows it.
+    let candidates = match (step, &subject) {
+        (CheckStep::NextQuestion, _) | (_, None) => pool,
+        (_, Some(subject)) => {
+            let rested = question_output(&view, &subject.question_ref)
+                .and_then(|output| output.provenance.as_ref())
+                .map(|provenance| provenance.used_content.clone())
+                .unwrap_or_default();
+            let owned = |reference: &ContentRef| crate::EvidenceCandidate {
+                reference: reference.clone(),
+                topic_id,
+                private_owner: Some(owner),
+                shared_recipients: Default::default(),
+                event_id: None,
+            };
+            let mut list = vec![owned(&subject.question_ref), owned(&subject.answer_ref)];
+            if let Some((turn, _)) = &review {
+                list.push(owned(&turn.answer_ref));
+            }
+            for candidate in pool {
+                if rested.contains(&candidate.reference)
+                    && !list
+                        .iter()
+                        .any(|listed| listed.reference == candidate.reference)
+                {
+                    list.push(candidate);
+                }
+            }
+            list
+        }
+    };
+    let step_fixed: Vec<ContentRef> = candidates
+        .iter()
+        .map(|candidate| candidate.reference.clone())
+        .collect();
     let evidence = AccessService::<dyn AccessReadPort>::filter_evidence_snapshot(
         owner,
         candidates,
@@ -1075,22 +1830,26 @@ async fn generate_step(
             .any(|candidate| candidate.reference == *reference)
     };
     let title = if allowed(&topic.title) {
-        content
-            .get(&topic.title)
-            .await
-            .map_err(map_commit)?
-            .ok_or(AiSessionCommandError::Storage)?
+        Some(
+            content
+                .get(&topic.title)
+                .await
+                .map_err(map_commit)?
+                .ok_or(AiSessionCommandError::Storage)?,
+        )
     } else {
-        String::new()
+        None
     };
     let purpose = if allowed(&topic.purpose) {
-        content
-            .get(&topic.purpose)
-            .await
-            .map_err(map_commit)?
-            .ok_or(AiSessionCommandError::Storage)?
+        Some(
+            content
+                .get(&topic.purpose)
+                .await
+                .map_err(map_commit)?
+                .ok_or(AiSessionCommandError::Storage)?,
+        )
     } else {
-        String::new()
+        None
     };
     let mut perspectives = Vec::new();
     for record in perspective_records {
@@ -1116,36 +1875,75 @@ async fn generate_step(
         }
         perspectives.push((record, bodies));
     }
-    let exchanges: Vec<AutomaticExchange<'_>> = earlier
-        .iter()
-        .map(|exchange| AutomaticExchange {
-            question_ref: exchange.question_ref.clone(),
-            answer_ref: exchange.answer_ref.clone(),
-            question: &exchange.question,
-            answer: &exchange.answer,
-        })
-        .collect();
-    let mut context = ContextAssembler::automatic_question(AutomaticQuestionInput {
-        title: &title,
-        purpose: &purpose,
-        evidence,
-        fixed: &[topic.title.clone(), topic.purpose.clone()],
-        perspectives,
-        step,
-        exchanges: &exchanges,
-        input_budget,
-        approval: &approval,
-        model_id,
-    })?;
-    drop(exchanges);
-
+    let mut context = match step {
+        CheckStep::NextQuestion => {
+            let exchanges: Vec<AutomaticExchange<'_>> = earlier
+                .iter()
+                .map(|exchange| AutomaticExchange {
+                    question_ref: exchange.question_ref.clone(),
+                    answer_ref: exchange.answer_ref.clone(),
+                    question: &exchange.question,
+                    answer: &exchange.answer,
+                })
+                .collect();
+            let notes: Vec<AutomaticNote<'_>> = note_texts
+                .iter()
+                .map(|(reference, label, text)| AutomaticNote {
+                    reference: reference.clone(),
+                    label,
+                    text: text.as_str(),
+                })
+                .collect();
+            ContextAssembler::automatic_question(AutomaticQuestionInput {
+                title: title.as_deref().unwrap_or_default(),
+                purpose: purpose.as_deref().unwrap_or_default(),
+                evidence,
+                fixed: &[topic.title.clone(), topic.purpose.clone()],
+                perspectives,
+                step: question_number,
+                exchanges: &exchanges,
+                notes: &notes,
+                input_budget,
+                approval: &approval,
+                model_id,
+            })?
+        }
+        CheckStep::AnswerReview => {
+            let subject = subject.as_ref().ok_or(AiSessionCommandError::Conflict)?;
+            ContextAssembler::automatic_answer_review(AutomaticAnswerReviewInput {
+                question: &subject.question,
+                answer: &subject.answer,
+                topic: title.as_deref().zip(purpose.as_deref()),
+                perspectives,
+                evidence,
+                fixed: &step_fixed,
+                input_budget,
+                approval: &approval,
+                model_id,
+            })?
+        }
+        CheckStep::ContextCheck => {
+            let subject = subject.as_ref().ok_or(AiSessionCommandError::Conflict)?;
+            let (_, stored) = review.as_ref().ok_or(AiSessionCommandError::Conflict)?;
+            ContextAssembler::automatic_context_check(AutomaticContextCheckInput {
+                open: &stored.open,
+                question: &subject.question,
+                answer: &subject.answer,
+                settled: &stored.settled,
+                topic: title.as_deref().zip(purpose.as_deref()),
+                perspectives,
+                evidence,
+                fixed: &step_fixed,
+                input_budget,
+                approval: &approval,
+                model_id,
+            })?
+        }
+    };
     // Report the model wait before the last checks, never between them and
     // the provider call.
     progress
-        .entered(
-            JobKindWire::AutomaticQuestions,
-            ProgressStageWire::ModelWait,
-        )
+        .entered(step_job(step), ProgressStageWire::ModelWait)
         .await;
     let refreshed_topic = reader
         .topic_access_snapshot(topic_id)
@@ -1195,6 +1993,7 @@ async fn generate_step(
             })
             .collect::<Vec<_>>()
     };
+    let call_key = step_call_key(root_call_key, step);
     let admitted = call_model(
         model_ports,
         principal,
@@ -1203,7 +2002,7 @@ async fn generate_step(
             request_digest,
             state: &view.state,
             session_version: view.version,
-            kind: ModelCallKind::AutomaticQuestions,
+            kind: step_kind(step),
             run_id: Some(run_id),
             guard: TopicSnapshotGuard::approval_only(topic_id, approval_position),
             expected_versions: expected_versions(&context_versions),
@@ -1212,7 +2011,7 @@ async fn generate_step(
         ModelRequest {
             model_id: model_id.to_owned(),
             prompt: std::mem::take(&mut context.prompt),
-            purpose: AUTOMATIC_QUESTION_PURPOSE.to_owned(),
+            purpose: step_purpose(step).to_owned(),
             topic_id,
         },
     )
@@ -1230,18 +2029,40 @@ async fn generate_step(
                     command_id,
                 )
                 .await;
+            } else if error == AiSessionCommandError::BudgetExhausted && existing_run.is_some() {
+                // The slot went to another command first: the refusal is
+                // free, and the skipped step becomes the run's next check.
+                if let Some(subject) = &subject {
+                    let fresh = reader
+                        .session_content(session_id)
+                        .await
+                        .map_err(map_commit)?
+                        .ok_or(AiSessionCommandError::NotFound)?;
+                    return end_exhausted(
+                        model_ports,
+                        principal,
+                        owner,
+                        &fresh,
+                        topic_snapshot.facts.version,
+                        run_id,
+                        subject.question_id,
+                        step,
+                        key,
+                        request_digest,
+                        command_id,
+                    )
+                    .await;
+                }
             }
             return Err(error);
         }
     };
+    *live = Some(run_id);
 
     // The call is charged: every failure from here on keeps the debit.
     let outcome = async {
         progress
-            .entered(
-                JobKindWire::AutomaticQuestions,
-                ProgressStageWire::Recording,
-            )
+            .entered(step_job(step), ProgressStageWire::Recording)
             .await;
         let s2 = workbench
             .workbench_snapshot(topic_id)
@@ -1279,121 +2100,23 @@ async fn generate_step(
             .await
             .map_err(map_commit)?
             .ok_or(AiSessionCommandError::NotFound)?;
-        let proposal = answer
-            .automatic_question
-            .ok_or(AiSessionCommandError::InvalidModelResponse)?;
-        let question = clean_text(&proposal.question, MAX_QUESTION_CHARS)
-            .ok_or(AiSessionCommandError::InvalidModelResponse)?;
-        let reason = clean_text(&proposal.reason, MAX_REASON_CHARS)
-            .ok_or(AiSessionCommandError::InvalidModelResponse)?;
-        let mut run_state = runs_state(&output_view);
-        let output_impact = AiImpact::evaluate(owner, &s2, &output_view);
-        // The same question already answered in this run is covered by that
-        // answer while it is still current; otherwise an exact 4.3 match of
-        // the owner's own fresh answer covers it. Judged right before the
-        // recording, never before the call.
-        let normalized = normalize_question(&question);
-        let covered_in_run = run_state.run(run_id).and_then(|run| {
-            earlier_answers(&output_view, run, &output_impact)
-                .into_iter()
-                .find(|earlier| normalize_question(&earlier.question) == normalized)
-                .map(|earlier| earlier.answer_ref)
-        });
-        let reuse = match covered_in_run {
-            Some(source) => Some(source),
-            None => ReuseCandidates::new(reader, workbench, ports.ledger)
-                .current_automatic_answer_ref(owner, topic_id, &question)
-                .await
-                .map_err(map_commit)?,
-        };
-        let question_ref = ContentRef {
-            content_id: ids.next_uuid(),
-            version: 1,
-        };
-        let answer_ref = ContentRef {
-            content_id: ids.next_uuid(),
-            version: 1,
-        };
-        let question_id = ids.next_uuid();
-        let command = AskQuestion {
+        let authorization_position =
+            i64::try_from(topic_access.authorization_position.max(approval_position))
+                .map_err(|_| AiSessionCommandError::Storage)?;
+        let build = |question: ContentRef, answer: ContentRef| AskQuestion {
             session_id,
             owner_id: owner,
-            question: question_ref.clone(),
-            answer: answer_ref.clone(),
-            used_content: context.used_content,
-            used_event_ids: context.used_event_ids,
+            question,
+            answer,
+            used_content: context.used_content.clone(),
+            used_event_ids: context.used_event_ids.clone(),
             model_id: model_id.to_owned(),
-            assembly_version: AUTOMATIC_QUESTION_ASSEMBLY_VERSION.to_owned(),
-            authorization_position: i64::try_from(
-                topic_access.authorization_position.max(approval_position),
-            )
-            .map_err(|_| AiSessionCommandError::Storage)?,
+            assembly_version: step_assembly_version(step).to_owned(),
+            authorization_position,
             excluded_count: context.excluded_count,
-            excluded_reason: context.excluded_reason,
+            excluded_reason: context.excluded_reason.clone(),
             facilitation_mode: None,
         };
-        let mut events: Vec<AiSessionEvent> =
-            decide_automatic_question_output(&output_view.state, command, &admission)
-                .map_err(|_| AiSessionCommandError::Denied)?;
-        let mut run_events: Vec<AutomaticRunEvent> = decide_propose_question(
-            &run_state,
-            session_id,
-            run_id,
-            owner,
-            s2.access.facts.version,
-            question_id,
-            admission.call_id,
-            question_ref.clone(),
-            answer_ref.clone(),
-        )
-        .map_err(run_error)?;
-        for event in &run_events {
-            run_state.apply(event).map_err(run_error)?;
-        }
-        if let Some(source) = reuse.clone() {
-            let reused = decide_reuse_answer(
-                &run_state,
-                session_id,
-                run_id,
-                owner,
-                s2.access.facts.version,
-                question_id,
-                source,
-            )
-            .map_err(run_error)?;
-            for event in &reused {
-                run_state.apply(event).map_err(run_error)?;
-            }
-            run_events.extend(reused);
-        }
-        // The admitted call may have used the last slot; the proposal is then
-        // recorded first and the run ends exhausted, its question still open.
-        let end = if output_view.state.questions_used >= output_view.state.question_limit {
-            Some(AutomaticRunEnd::Exhausted)
-        } else if reuse.is_some() {
-            Some(AutomaticRunEnd::Completed)
-        } else {
-            None
-        };
-        if let Some(status) = end {
-            run_events.extend(
-                decide_end(&run_state, session_id, run_id, owner, status).map_err(run_error)?,
-            );
-        }
-        events.extend(run_events.into_iter().map(AiSessionEvent::AutomaticRun));
-        let recorded = events
-            .into_iter()
-            .map(|event| {
-                record(
-                    DomainEvent::AiSession(event),
-                    principal,
-                    session_id,
-                    ids,
-                    clock,
-                    key.key,
-                )
-            })
-            .collect();
         let result = result_of(&output_view.state, output_view.state.questions_used);
         let result_bytes =
             serde_json::to_vec(&result).map_err(|_| AiSessionCommandError::Storage)?;
@@ -1402,42 +2125,226 @@ async fn generate_step(
             stream_id: session_id,
             version: output_view.version,
         });
-        let receipt = commit
-            .commit(CommitBatch {
-                topic_guard: Some(TopicSnapshotGuard::approval_only(
-                    topic_id,
-                    result_approval_position,
-                )),
-                expected_versions: versions,
-                events: recorded,
-                content_writes: vec![
-                    ContentWrite {
-                        reference: question_ref,
-                        body: question,
-                    },
-                    ContentWrite {
-                        reference: answer_ref,
-                        body: reason,
-                    },
-                ],
-                attachment_writes: vec![],
-                reservation_judged_at_micros: None,
-                idempotency: IdempotencyRecord {
-                    key: key.clone(),
-                    request_digest,
-                    result_bytes,
-                },
-            })
-            .await
-            .map_err(map_commit)?;
-        decode_result(
-            receipt.result_bytes,
-            receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
-        )
+        let topic_guard = Some(TopicSnapshotGuard::approval_only(
+            topic_id,
+            result_approval_position,
+        ));
+        match step {
+            CheckStep::AnswerReview | CheckStep::ContextCheck => {
+                let subject = subject.as_ref().ok_or(AiSessionCommandError::Storage)?;
+                let body = if step == CheckStep::AnswerReview {
+                    let review = answer
+                        .automatic_review
+                        .as_ref()
+                        .and_then(clean_review)
+                        .ok_or(AiSessionCommandError::InvalidModelResponse)?;
+                    serde_json::to_string(&review)
+                } else {
+                    let check = answer
+                        .automatic_context_check
+                        .as_ref()
+                        .map(clean_check)
+                        .ok_or(AiSessionCommandError::InvalidModelResponse)?;
+                    serde_json::to_string(&check)
+                }
+                .map_err(|_| AiSessionCommandError::Storage)?;
+                let output_ref = ContentRef {
+                    content_id: ids.next_uuid(),
+                    version: 1,
+                };
+                let command = build(subject.question_ref.clone(), output_ref.clone());
+                let mut events: Vec<AiSessionEvent> = if step == CheckStep::AnswerReview {
+                    decide_automatic_answer_review_output(&output_view.state, command, &admission)
+                } else {
+                    decide_automatic_context_check_output(&output_view.state, command, &admission)
+                }
+                .map_err(|_| AiSessionCommandError::Denied)?;
+                let run_state = runs_state(&output_view);
+                let run_events = decide_record_step(
+                    &run_state,
+                    session_id,
+                    run_id,
+                    owner,
+                    s2.access.facts.version,
+                    subject.question_id,
+                    step,
+                    admission.call_id,
+                    output_ref.clone(),
+                )
+                .map_err(run_error)?;
+                events.extend(run_events.into_iter().map(AiSessionEvent::AutomaticRun));
+                let recorded = events
+                    .into_iter()
+                    .map(|event| {
+                        record(
+                            DomainEvent::AiSession(event),
+                            principal,
+                            session_id,
+                            ids,
+                            clock,
+                            key.key,
+                        )
+                    })
+                    .collect();
+                commit
+                    .commit(CommitBatch {
+                        topic_guard,
+                        expected_versions: versions,
+                        events: recorded,
+                        content_writes: vec![ContentWrite {
+                            reference: output_ref,
+                            body,
+                        }],
+                        attachment_writes: vec![],
+                        reservation_judged_at_micros: None,
+                        idempotency: IdempotencyRecord {
+                            key: step_record_key(root_call_key, step),
+                            request_digest,
+                            result_bytes,
+                        },
+                    })
+                    .await
+                    .map_err(map_commit)?;
+                Ok(Stepped::Recorded(run_id))
+            }
+            CheckStep::NextQuestion => {
+                let proposal = answer
+                    .automatic_question
+                    .ok_or(AiSessionCommandError::InvalidModelResponse)?;
+                let question = clean_text(&proposal.question, MAX_QUESTION_CHARS)
+                    .ok_or(AiSessionCommandError::InvalidModelResponse)?;
+                let reason = clean_text(&proposal.reason, MAX_REASON_CHARS)
+                    .ok_or(AiSessionCommandError::InvalidModelResponse)?;
+                let mut run_state = runs_state(&output_view);
+                let output_impact = AiImpact::evaluate(owner, &s2, &output_view);
+                // The same question already answered in this run, or carried
+                // into it from the exhausted run, is covered by that answer
+                // while it is still current; otherwise an exact
+                // 4.3 match of the owner's own fresh answer covers it. Judged
+                // right before the recording, never before the call.
+                let normalized = normalize_question(&question);
+                let covered_in_run = run_state.run(run_id).and_then(|run| {
+                    run_exchanges(&output_view, run, &output_impact)
+                        .into_iter()
+                        .find(|earlier| normalize_question(&earlier.question) == normalized)
+                        .map(|earlier| earlier.answer_ref)
+                });
+                let reuse = match covered_in_run {
+                    Some(source) => Some(source),
+                    None => ReuseCandidates::new(reader, workbench, ports.ledger)
+                        .current_automatic_answer_ref(owner, topic_id, &question)
+                        .await
+                        .map_err(map_commit)?,
+                };
+                let question_ref = ContentRef {
+                    content_id: ids.next_uuid(),
+                    version: 1,
+                };
+                let answer_ref = ContentRef {
+                    content_id: ids.next_uuid(),
+                    version: 1,
+                };
+                let question_id = ids.next_uuid();
+                let command = build(question_ref.clone(), answer_ref.clone());
+                let mut events: Vec<AiSessionEvent> =
+                    decide_automatic_question_output(&output_view.state, command, &admission)
+                        .map_err(|_| AiSessionCommandError::Denied)?;
+                let mut run_events: Vec<AutomaticRunEvent> = decide_propose_question(
+                    &run_state,
+                    session_id,
+                    run_id,
+                    owner,
+                    s2.access.facts.version,
+                    question_id,
+                    admission.call_id,
+                    question_ref.clone(),
+                    answer_ref.clone(),
+                )
+                .map_err(run_error)?;
+                for event in &run_events {
+                    run_state.apply(event).map_err(run_error)?;
+                }
+                if let Some(source) = reuse.clone() {
+                    let reused = decide_reuse_answer(
+                        &run_state,
+                        session_id,
+                        run_id,
+                        owner,
+                        s2.access.facts.version,
+                        question_id,
+                        source,
+                    )
+                    .map_err(run_error)?;
+                    for event in &reused {
+                        run_state.apply(event).map_err(run_error)?;
+                    }
+                    run_events.extend(reused);
+                }
+                // The admitted call may have used the last slot; the proposal
+                // is then recorded first and the run ends exhausted, its
+                // question still open.
+                let end = if output_view.state.questions_used >= output_view.state.question_limit {
+                    Some(AutomaticRunEnd::Exhausted)
+                } else if reuse.is_some() {
+                    Some(AutomaticRunEnd::Completed)
+                } else {
+                    None
+                };
+                if let Some(status) = end {
+                    run_events.extend(
+                        decide_end(&run_state, session_id, run_id, owner, status)
+                            .map_err(run_error)?,
+                    );
+                }
+                events.extend(run_events.into_iter().map(AiSessionEvent::AutomaticRun));
+                let recorded = events
+                    .into_iter()
+                    .map(|event| {
+                        record(
+                            DomainEvent::AiSession(event),
+                            principal,
+                            session_id,
+                            ids,
+                            clock,
+                            key.key,
+                        )
+                    })
+                    .collect();
+                let receipt = commit
+                    .commit(CommitBatch {
+                        topic_guard,
+                        expected_versions: versions,
+                        events: recorded,
+                        content_writes: vec![
+                            ContentWrite {
+                                reference: question_ref,
+                                body: question,
+                            },
+                            ContentWrite {
+                                reference: answer_ref,
+                                body: reason,
+                            },
+                        ],
+                        attachment_writes: vec![],
+                        reservation_judged_at_micros: None,
+                        idempotency: IdempotencyRecord {
+                            key: key.clone(),
+                            request_digest,
+                            result_bytes,
+                        },
+                    })
+                    .await
+                    .map_err(map_commit)?;
+                Ok(Stepped::Finished(Box::new(decode_result(
+                    receipt.result_bytes,
+                    receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
+                )?)))
+            }
+        }
     }
     .await;
     match outcome {
-        Ok(result) => Ok(result),
+        Ok(stepped) => Ok(stepped),
         Err(error) => {
             interrupt_run(
                 model_ports,
@@ -1472,12 +2379,17 @@ fn revoked_questions(view: &AiSessionView, impact: &AiImpact) -> BTreeSet<(Uuid,
     let mut revoked: BTreeSet<(Uuid, u64)> = view
         .automatic_question_outputs
         .iter()
+        .chain(&view.automatic_step_outputs)
         .filter(|output| source_revoked(&impact.stale(output.answer_ref.content_id)))
         .map(|output| key(&output.question_ref))
         .collect();
     loop {
         let before = revoked.len();
-        for output in &view.automatic_question_outputs {
+        for output in view
+            .automatic_question_outputs
+            .iter()
+            .chain(&view.automatic_step_outputs)
+        {
             let inherits = output.provenance.as_ref().is_some_and(|provenance| {
                 provenance
                     .used_content
@@ -1518,6 +2430,11 @@ pub fn present_automatic_runs(
         return Vec::new();
     }
     let revoked = revoked_questions(view, impact);
+    let step_wire = |step: CheckStep| match step {
+        CheckStep::AnswerReview => CheckStepWire::AnswerReview,
+        CheckStep::ContextCheck => CheckStepWire::ContextCheck,
+        CheckStep::NextQuestion => CheckStepWire::NextQuestion,
+    };
     view.automatic_runs
         .iter()
         .map(|run| AutomaticRunWire {
@@ -1531,6 +2448,12 @@ pub fn present_automatic_runs(
                 AutomaticRunStatus::Completed => AutomaticRunStatusWire::Completed,
             },
             topic_version: run.state.topic_version,
+            next_check: run.state.next_check.map(|target| step_wire(target.step)),
+            continued: run
+                .state
+                .continued
+                .as_ref()
+                .map(|carried| step_wire(carried.step)),
             questions: run
                 .state
                 .questions
@@ -1559,6 +2482,7 @@ pub fn present_automatic_runs(
                         answer: if readable { shown.answer.clone() } else { None },
                         reused: shown.reused,
                         answerable,
+                        steps: state.steps.iter().map(|step| step_wire(*step)).collect(),
                     }
                 })
                 .collect(),

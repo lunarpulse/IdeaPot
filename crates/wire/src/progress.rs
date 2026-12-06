@@ -80,6 +80,10 @@ pub enum JobKindWire {
     ClaimDraftProposal,
     /// One run of automatic questions for the owner's topic.
     AutomaticQuestions,
+    /// One automatic review of an owner's recorded answer.
+    AutomaticAnswerReview,
+    /// One automatic check of the context a review opened.
+    AutomaticContextCheck,
 }
 
 /// A closed stage code; the stage a job has entered.
@@ -101,6 +105,8 @@ pub fn stages_of(job: JobKindWire) -> &'static [ProgressStageWire] {
         | JobKindWire::BreadthDepthCheck
         | JobKindWire::WordingClarification
         | JobKindWire::ClaimDraftProposal
+        | JobKindWire::AutomaticAnswerReview
+        | JobKindWire::AutomaticContextCheck
         | JobKindWire::AutomaticQuestions => &[
             ProgressStageWire::ContextAssembly,
             ProgressStageWire::ModelWait,
@@ -350,6 +356,8 @@ mod tests {
         JobKindWire::WordingClarification,
         JobKindWire::ClaimDraftProposal,
         JobKindWire::AutomaticQuestions,
+        JobKindWire::AutomaticAnswerReview,
+        JobKindWire::AutomaticContextCheck,
     ];
 
     fn keys(json: &str) -> Vec<String> {
@@ -453,6 +461,24 @@ mod tests {
                     elapsed_s: 2,
                 },
                 r#"{"frame":"Progress","schema_version":1,"job":"AutomaticQuestions","stage":"ModelWait","elapsed_s":2}"#,
+            ),
+            (
+                ProgressFrameWire::Progress {
+                    schema_version: WIRE_SCHEMA_VERSION,
+                    job: JobKindWire::AutomaticAnswerReview,
+                    stage: ProgressStageWire::ContextAssembly,
+                    elapsed_s: 1,
+                },
+                r#"{"frame":"Progress","schema_version":1,"job":"AutomaticAnswerReview","stage":"ContextAssembly","elapsed_s":1}"#,
+            ),
+            (
+                ProgressFrameWire::Progress {
+                    schema_version: WIRE_SCHEMA_VERSION,
+                    job: JobKindWire::AutomaticContextCheck,
+                    stage: ProgressStageWire::Recording,
+                    elapsed_s: 3,
+                },
+                r#"{"frame":"Progress","schema_version":1,"job":"AutomaticContextCheck","stage":"Recording","elapsed_s":3}"#,
             ),
             (
                 completed(JobOutcomeWire::Refused(JobFailureWire::CallInterrupted)),
@@ -694,7 +720,9 @@ mod tests {
                 | JobKindWire::BreadthDepthCheck
                 | JobKindWire::WordingClarification
                 | JobKindWire::ClaimDraftProposal
-                | JobKindWire::AutomaticQuestions => &[
+                | JobKindWire::AutomaticQuestions
+                | JobKindWire::AutomaticAnswerReview
+                | JobKindWire::AutomaticContextCheck => &[
                     ProgressStageWire::ContextAssembly,
                     ProgressStageWire::ModelWait,
                     ProgressStageWire::Recording,

@@ -745,6 +745,8 @@ pub async fn ask_question_with_progress(
         answer.clarification = None;
         answer.claim_draft = None;
         answer.automatic_question = None;
+        answer.automatic_review = None;
+        answer.automatic_context_check = None;
         let output = serde_json::to_string(&answer)
             .map_err(|_| AiSessionCommandError::InvalidModelResponse)?;
         let (fresh_state, fresh_version) = reader
@@ -1331,6 +1333,8 @@ pub async fn compose_summary_with_progress(
         answer.clarification = None;
         answer.claim_draft = None;
         answer.automatic_question = None;
+        answer.automatic_review = None;
+        answer.automatic_context_check = None;
         let (fresh_state, fresh_version) = reader
             .session_facts(session_id)
             .await

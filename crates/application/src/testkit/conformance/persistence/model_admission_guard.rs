@@ -2,7 +2,18 @@
 //! Model-call admission under the approval-only topic guard.
 
 use super::*;
+use ideapot_domain::ai_session::{
+    decide_admit_model_call, decide_automatic_answer_review_output,
+    decide_automatic_context_check_output, decide_automatic_question_output, decide_raise_limit,
+    decide_resume, evolve, AiSessionState, AskQuestion, RaiseQuestionLimit, ResumeAiSession,
+    AUTOMATIC_ANSWER_REVIEW_PURPOSE, AUTOMATIC_CONTEXT_CHECK_PURPOSE,
+};
 use ideapot_domain::ai_session::{AdmittedModelCall, AiSessionEvent, ModelCallKind};
+use ideapot_domain::automatic_questions::{
+    decide_continue, decide_end, decide_propose_question, decide_record_answer,
+    decide_record_check_target, decide_record_step, decide_start, AutomaticRunEnd,
+    AutomaticRunEvent, AutomaticRunStatus, AutomaticRunsState, CheckStep, CheckTarget,
+};
 
 const LIMIT: u32 = 5;
 
@@ -239,6 +250,826 @@ pub(super) async fn model_admission_guard(
         ));
     }
     automatic_run_read(h, owner, transcript).await;
+    automatic_run_steps(h, owner, transcript).await;
+}
+
+const STEPS_SESSION: Uuid = Uuid::from_u128(0x7F000);
+const STEPS_TOPIC: Uuid = Uuid::from_u128(0x7F001);
+const STEPS_RUN: Uuid = Uuid::from_u128(0x7F002);
+const STEPS_NEW_RUN: Uuid = Uuid::from_u128(0x7F003);
+const STEPS_Q1: Uuid = Uuid::from_u128(0x7F004);
+const STEPS_Q2: Uuid = Uuid::from_u128(0x7F005);
+const STEPS_LIMIT: u32 = 5;
+
+fn steps_ref(id: u128) -> ContentRef {
+    ContentRef {
+        content_id: Uuid::from_u128(id),
+        version: 1,
+    }
+}
+
+fn steps_write(reference: &ContentRef, body: &str) -> ContentWrite {
+    ContentWrite {
+        reference: reference.clone(),
+        body: body.into(),
+    }
+}
+
+/// The session and run folds the scenario drives the domain deciders with,
+/// plus the session stream version after every event built so far. A model
+/// is advanced when a batch is built; the scenario clones it before building
+/// a batch that may not commit.
+#[derive(Clone)]
+struct StepsModel {
+    owner: Uuid,
+    session: Option<AiSessionState>,
+    runs: AutomaticRunsState,
+    version: u64,
+}
+
+impl StepsModel {
+    fn state(&self) -> &AiSessionState {
+        self.session.as_ref().expect("automatic_run_steps: session")
+    }
+
+    fn push_session(&mut self, events: Vec<AiSessionEvent>, out: &mut Vec<DomainEvent>) {
+        for event in events {
+            evolve(&mut self.session, &event);
+            out.push(DomainEvent::AiSession(event));
+        }
+    }
+
+    fn push_run(&mut self, events: Vec<AutomaticRunEvent>, out: &mut Vec<DomainEvent>) {
+        for event in events {
+            self.runs
+                .apply(&event)
+                .expect("automatic_run_steps: run fold");
+            out.push(DomainEvent::AiSession(AiSessionEvent::AutomaticRun(event)));
+        }
+    }
+
+    /// The admission events of one model call: the debit and, on the last
+    /// unit, the exhaustion.
+    fn admit(
+        &mut self,
+        identity: u128,
+        kind: ModelCallKind,
+        run_id: Option<Uuid>,
+        out: &mut Vec<DomainEvent>,
+    ) -> AdmittedModelCall {
+        let events = decide_admit_model_call(
+            self.state(),
+            self.owner,
+            fixture_uuid(identity + 5000),
+            fixture_uuid(identity),
+            kind,
+            run_id,
+        )
+        .expect("automatic_run_steps: admission");
+        let admitted = AdmittedModelCall::from_events(&events).expect("automatic_run_steps");
+        self.push_session(events, out);
+        admitted
+    }
+
+    /// The output events of an admitted call: answer, evidence, call link.
+    fn output(
+        &mut self,
+        kind: ModelCallKind,
+        admitted: &AdmittedModelCall,
+        question: &ContentRef,
+        answer: &ContentRef,
+        out: &mut Vec<DomainEvent>,
+    ) {
+        let command = AskQuestion {
+            session_id: STEPS_SESSION,
+            owner_id: self.owner,
+            question: question.clone(),
+            answer: answer.clone(),
+            used_content: vec![],
+            used_event_ids: vec![],
+            model_id: "fixture".into(),
+            assembly_version: "fixture".into(),
+            authorization_position: 0,
+            excluded_count: 0,
+            excluded_reason: String::new(),
+            facilitation_mode: None,
+        };
+        let state = self.state();
+        let events = match kind {
+            ModelCallKind::AutomaticQuestions => {
+                decide_automatic_question_output(state, command, admitted)
+            }
+            ModelCallKind::AutomaticAnswerReview => {
+                decide_automatic_answer_review_output(state, command, admitted)
+            }
+            ModelCallKind::AutomaticContextCheck => {
+                decide_automatic_context_check_output(state, command, admitted)
+            }
+            other => panic!("automatic_run_steps: no output decision for {other:?}"),
+        }
+        .expect("automatic_run_steps: output");
+        self.push_session(events, out);
+    }
+
+    /// One batch on the session stream at the version built so far.
+    fn seal(
+        &mut self,
+        identity: u128,
+        events: Vec<DomainEvent>,
+        writes: Vec<ContentWrite>,
+    ) -> CommitBatch {
+        let expected = self.version;
+        self.version += events.len() as u64;
+        let mut candidate = with_events(
+            batch(
+                self.owner,
+                identity,
+                &[(STEPS_SESSION, expected, events.len())],
+            ),
+            events,
+        );
+        candidate.content_writes = writes;
+        candidate
+    }
+
+    fn seal_admission(
+        &mut self,
+        identity: u128,
+        events: Vec<DomainEvent>,
+        admitted: &AdmittedModelCall,
+    ) -> CommitBatch {
+        let mut candidate = self.seal(identity, events, vec![]);
+        candidate.idempotency.result_bytes = serde_json::to_vec(admitted).unwrap();
+        candidate
+    }
+}
+
+/// Commit `candidate`, check the session stream against the model (debit and
+/// version) and replay it: the same receipt, nothing new.
+async fn commit_step(
+    p: &PersistencePorts,
+    model: &StepsModel,
+    candidate: CommitBatch,
+    case: &str,
+    label: &str,
+) -> CommitReceipt {
+    let receipt = p
+        .commit
+        .commit(candidate.clone())
+        .await
+        .unwrap_or_else(|error| panic!("{case}: {label}: {error:?}"));
+    let (state, version) = p
+        .sessions
+        .session_facts(STEPS_SESSION)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (state.questions_used, version),
+        (model.state().questions_used, model.version),
+        "{case}: {label}: used and version"
+    );
+    assert_eq!(
+        p.commit.commit(candidate).await,
+        Ok(receipt.clone()),
+        "{case}: {label}: replay receipt"
+    );
+    let (state, replayed) = p
+        .sessions
+        .session_facts(STEPS_SESSION)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (state.questions_used, replayed),
+        (model.state().questions_used, version),
+        "{case}: {label}: replay changed the stream"
+    );
+    receipt
+}
+
+/// The number of model calls admitted on the session stream.
+async fn admitted_calls(p: &PersistencePorts, case: &str) -> u32 {
+    let admitted = p
+        .reader
+        .load_events(STEPS_SESSION)
+        .await
+        .expect(case)
+        .iter()
+        .filter(|recorded| {
+            matches!(
+                recorded.event,
+                DomainEvent::AiSession(AiSessionEvent::ModelCallAdmitted(_))
+            )
+        })
+        .count();
+    u32::try_from(admitted).unwrap()
+}
+
+/// Session of limit 5 and one run, up to the owner's answer of its second
+/// question, with one unit left. Session stream version before and after each
+/// batch: open 0 to 1; start admission and `Started` 1 to 3; question 1
+/// output 3 to 7; its answer 7 to 8; review admission 8 to 9, output 9 to 13;
+/// context check admission 13 to 14, output 14 to 18; next-question admission
+/// 18 to 19, output with question 2 19 to 23; answer of question 2 23 to 24.
+async fn steps_until_last_unit(p: &PersistencePorts, owner: Uuid, case: &str) -> StepsModel {
+    let mut model = StepsModel {
+        owner,
+        session: None,
+        runs: AutomaticRunsState::default(),
+        version: 0,
+    };
+    let (topic_title, q1, reason1, answer1) = (
+        steps_ref(0x7F010),
+        steps_ref(0x7F011),
+        steps_ref(0x7F012),
+        steps_ref(0x7F013),
+    );
+    let (review1, check1) = (steps_ref(0x7F014), steps_ref(0x7F015));
+    let (q2, reason2, answer2) = (steps_ref(0x7F016), steps_ref(0x7F017), steps_ref(0x7F018));
+
+    let mut opened = with_events(
+        batch(owner, 0x7F20, &[(STEPS_TOPIC, 0, 1)]),
+        vec![DomainEvent::TopicOpened(crate::decide_open_topic(
+            crate::OpenTopic {
+                topic_id: STEPS_TOPIC,
+                owner_id: owner,
+                title: topic_title.clone(),
+                purpose: topic_title.clone(),
+            },
+        ))],
+    );
+    opened.content_writes = vec![steps_write(&topic_title, "Topic")];
+    p.commit.commit(opened).await.expect(case);
+
+    let mut out = vec![];
+    model.push_session(
+        vec![AiSessionEvent::SessionOpened {
+            session_id: STEPS_SESSION,
+            topic_id: STEPS_TOPIC,
+            owner_id: owner,
+            title: topic_title.clone(),
+            purpose: topic_title.clone(),
+            question_limit: STEPS_LIMIT,
+        }],
+        &mut out,
+    );
+    let sealed = model.seal(0x7F21, out, vec![]);
+    commit_step(p, &model, sealed, case, "session opened").await;
+
+    // Start: admission and `Started` together.
+    let mut out = vec![];
+    let admitted = model.admit(
+        0x7F22,
+        ModelCallKind::AutomaticQuestions,
+        Some(STEPS_RUN),
+        &mut out,
+    );
+    let events =
+        decide_start(&model.runs, STEPS_SESSION, STEPS_RUN, owner, STEPS_TOPIC, 1).expect(case);
+    model.push_run(events, &mut out);
+    let sealed = model.seal_admission(0x7F22, out, &admitted);
+    commit_step(p, &model, sealed, case, "start admission").await;
+
+    // Question 1 output and proposal.
+    let mut out = vec![];
+    model.output(
+        ModelCallKind::AutomaticQuestions,
+        &admitted,
+        &q1,
+        &reason1,
+        &mut out,
+    );
+    let events = decide_propose_question(
+        &model.runs,
+        STEPS_SESSION,
+        STEPS_RUN,
+        owner,
+        1,
+        STEPS_Q1,
+        admitted.call_id,
+        q1.clone(),
+        reason1.clone(),
+    )
+    .expect(case);
+    model.push_run(events, &mut out);
+    let sealed = model.seal(
+        0x7F23,
+        out,
+        vec![
+            steps_write(&q1, "What is the rollout scope?"),
+            steps_write(&reason1, "The scope is undefined."),
+        ],
+    );
+    commit_step(p, &model, sealed, case, "question 1 output").await;
+
+    // The owner's answer.
+    let mut out = vec![];
+    let events = decide_record_answer(
+        &model.runs,
+        STEPS_SESSION,
+        STEPS_RUN,
+        owner,
+        1,
+        STEPS_Q1,
+        answer1.clone(),
+    )
+    .expect(case);
+    model.push_run(events, &mut out);
+    let sealed = model.seal(
+        0x7F24,
+        out,
+        vec![steps_write(&answer1, "Only the pilot team.")],
+    );
+    commit_step(p, &model, sealed, case, "answer 1").await;
+
+    // Answer review: admission, then output with `StepRecorded`.
+    let mut out = vec![];
+    let admitted = model.admit(
+        0x7F25,
+        ModelCallKind::AutomaticAnswerReview,
+        Some(STEPS_RUN),
+        &mut out,
+    );
+    let sealed = model.seal_admission(0x7F25, out, &admitted);
+    commit_step(p, &model, sealed, case, "review admission").await;
+    let mut out = vec![];
+    model.output(
+        ModelCallKind::AutomaticAnswerReview,
+        &admitted,
+        &q1,
+        &review1,
+        &mut out,
+    );
+    let events = decide_record_step(
+        &model.runs,
+        STEPS_SESSION,
+        STEPS_RUN,
+        owner,
+        1,
+        STEPS_Q1,
+        CheckStep::AnswerReview,
+        admitted.call_id,
+        review1.clone(),
+    )
+    .expect(case);
+    model.push_run(events, &mut out);
+    let sealed = model.seal(
+        0x7F26,
+        out,
+        vec![steps_write(&review1, "Open: pilot scope.")],
+    );
+    commit_step(p, &model, sealed, case, "review output").await;
+
+    // Context check: the review opened a scope.
+    let mut out = vec![];
+    let admitted = model.admit(
+        0x7F27,
+        ModelCallKind::AutomaticContextCheck,
+        Some(STEPS_RUN),
+        &mut out,
+    );
+    let sealed = model.seal_admission(0x7F27, out, &admitted);
+    commit_step(p, &model, sealed, case, "context check admission").await;
+    let mut out = vec![];
+    model.output(
+        ModelCallKind::AutomaticContextCheck,
+        &admitted,
+        &q1,
+        &check1,
+        &mut out,
+    );
+    let events = decide_record_step(
+        &model.runs,
+        STEPS_SESSION,
+        STEPS_RUN,
+        owner,
+        1,
+        STEPS_Q1,
+        CheckStep::ContextCheck,
+        admitted.call_id,
+        check1.clone(),
+    )
+    .expect(case);
+    model.push_run(events, &mut out);
+    let sealed = model.seal(0x7F28, out, vec![steps_write(&check1, "Scope found.")]);
+    commit_step(p, &model, sealed, case, "context check output").await;
+
+    // Next question.
+    let mut out = vec![];
+    let admitted = model.admit(
+        0x7F29,
+        ModelCallKind::AutomaticQuestions,
+        Some(STEPS_RUN),
+        &mut out,
+    );
+    let sealed = model.seal_admission(0x7F29, out, &admitted);
+    commit_step(p, &model, sealed, case, "next question admission").await;
+    let mut out = vec![];
+    model.output(
+        ModelCallKind::AutomaticQuestions,
+        &admitted,
+        &q2,
+        &reason2,
+        &mut out,
+    );
+    let events = decide_propose_question(
+        &model.runs,
+        STEPS_SESSION,
+        STEPS_RUN,
+        owner,
+        1,
+        STEPS_Q2,
+        admitted.call_id,
+        q2.clone(),
+        reason2.clone(),
+    )
+    .expect(case);
+    model.push_run(events, &mut out);
+    let sealed = model.seal(
+        0x7F2A,
+        out,
+        vec![
+            steps_write(&q2, "Who signs off the pilot?"),
+            steps_write(&reason2, "No approver is named."),
+        ],
+    );
+    commit_step(p, &model, sealed, case, "question 2 output").await;
+
+    let mut out = vec![];
+    let events = decide_record_answer(
+        &model.runs,
+        STEPS_SESSION,
+        STEPS_RUN,
+        owner,
+        1,
+        STEPS_Q2,
+        answer2.clone(),
+    )
+    .expect(case);
+    model.push_run(events, &mut out);
+    let sealed = model.seal(0x7F2B, out, vec![steps_write(&answer2, "The pilot lead.")]);
+    commit_step(p, &model, sealed, case, "answer 2").await;
+
+    assert_eq!(
+        admitted_calls(p, case).await,
+        model.state().questions_used,
+        "{case}: debit equals admitted calls"
+    );
+    assert_eq!(
+        (model.state().questions_used, model.version),
+        (4, 24),
+        "{case}: one unit left"
+    );
+    model
+}
+
+/// Steps of one automatic run under one session limit. Every admitted call,
+/// automatic or manual, takes exactly one unit: the debit equals the admitted
+/// calls. With one unit left a manual and an automatic-step admission race on
+/// the same session version and exactly one commits; the other conflicts
+/// without an event, receipt or debit (both orders, fresh stores). The step
+/// the budget did not allow is recorded with the exhausted end; raising the
+/// limit and resuming leave the run ended; a new run continues from the
+/// recorded target. Session stream versions are stated at
+/// `steps_until_last_unit`, and: race admissions 24 to 26; second review
+/// output 26 to 30; check target and end 30 to 32; limit raise 32 to 33;
+/// resume 33 to 34; new run admission, `Started` and `Continued` 34 to 37.
+async fn automatic_run_steps(h: &impl PersistenceHarness, owner: Uuid, transcript: &mut String) {
+    let scenario = "automatic_run_steps";
+    let mut survivor = None;
+    for order in ["manual_first", "automatic_first"] {
+        let case = format!("{scenario}/{order}");
+        let p = h.fresh().await;
+        let mut model = steps_until_last_unit(&p, owner, &case).await;
+
+        // Both admissions are prepared on the version 24 the session was read at.
+        let mut manual_model = model.clone();
+        let mut out = vec![];
+        let manual_admitted =
+            manual_model.admit(0x7F30, ModelCallKind::PrivateQuestion, None, &mut out);
+        let manual = manual_model.seal_admission(0x7F30, out, &manual_admitted);
+        let mut out = vec![];
+        let review_admitted = model.admit(
+            0x7F31,
+            ModelCallKind::AutomaticAnswerReview,
+            Some(STEPS_RUN),
+            &mut out,
+        );
+        let automatic = model.seal_admission(0x7F31, out, &review_admitted);
+        assert_eq!(
+            (
+                manual.expected_versions.clone(),
+                automatic.expected_versions.clone()
+            ),
+            (
+                vec![ExpectedStreamVersion {
+                    stream_id: STEPS_SESSION,
+                    version: 24
+                }],
+                vec![ExpectedStreamVersion {
+                    stream_id: STEPS_SESSION,
+                    version: 24
+                }]
+            ),
+            "{case}: same expected version"
+        );
+
+        let (winner, loser) = if order == "manual_first" {
+            (manual, automatic)
+        } else {
+            (automatic, manual)
+        };
+        let before = replay(&p, &case).await;
+        p.commit.commit(winner).await.expect(&case);
+        let won = replay(&p, &case).await;
+        assert_eq!(won.events.len(), before.events.len() + 2, "{case}: winner");
+        assert_eq!(
+            p.commit.commit(loser.clone()).await,
+            Err(PortError::Conflict),
+            "{case}: loser conflicts"
+        );
+        assert_eq!(replay(&p, &case).await, won, "{case}: loser left an event");
+        assert!(
+            p.commit
+                .lookup_idempotent(&loser.idempotency.key, loser.idempotency.request_digest)
+                .await
+                .expect(&case)
+                .is_none(),
+            "{case}: loser left a receipt"
+        );
+        let (state, version) = p
+            .sessions
+            .session_facts(STEPS_SESSION)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (state.questions_used, state.exhausted, version),
+            (STEPS_LIMIT, true, 26),
+            "{case}: exactly one debit"
+        );
+        assert_eq!(
+            admitted_calls(&p, &case).await,
+            STEPS_LIMIT,
+            "{case}: debit equals admitted calls"
+        );
+        replay(&p, &case).await.validate_gap_free().unwrap();
+        if order == "automatic_first" {
+            survivor = Some((p, model, review_admitted));
+        }
+    }
+    let (p, mut model, review_admitted) = survivor.expect(scenario);
+    let owner_model = model.owner;
+    let (q2, answer2) = (steps_ref(0x7F016), steps_ref(0x7F018));
+    let review2 = steps_ref(0x7F019);
+
+    // The second question's review output; the budget is gone.
+    let mut out = vec![];
+    model.output(
+        ModelCallKind::AutomaticAnswerReview,
+        &review_admitted,
+        &q2,
+        &review2,
+        &mut out,
+    );
+    let events = decide_record_step(
+        &model.runs,
+        STEPS_SESSION,
+        STEPS_RUN,
+        owner_model,
+        1,
+        STEPS_Q2,
+        CheckStep::AnswerReview,
+        review_admitted.call_id,
+        review2.clone(),
+    )
+    .expect(scenario);
+    model.push_run(events, &mut out);
+    let sealed = model.seal(0x7F32, out, vec![steps_write(&review2, "Settled.")]);
+    commit_step(&p, &model, sealed, scenario, "review 2 output").await;
+
+    // The unaffordable next question is the check target; the run ends.
+    let mut out = vec![];
+    let events = decide_record_check_target(
+        &model.runs,
+        STEPS_SESSION,
+        STEPS_RUN,
+        owner_model,
+        1,
+        STEPS_Q2,
+        CheckStep::NextQuestion,
+    )
+    .expect(scenario);
+    model.push_run(events, &mut out);
+    let events = decide_end(
+        &model.runs,
+        STEPS_SESSION,
+        STEPS_RUN,
+        owner_model,
+        AutomaticRunEnd::Exhausted,
+    )
+    .expect(scenario);
+    model.push_run(events, &mut out);
+    let sealed = model.seal(0x7F33, out, vec![]);
+    commit_step(&p, &model, sealed, scenario, "check target and end").await;
+
+    let target = CheckTarget {
+        question_id: STEPS_Q2,
+        step: CheckStep::NextQuestion,
+    };
+    let exhausted = p
+        .sessions
+        .session_content(STEPS_SESSION)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(exhausted.turns.is_empty(), "{scenario}: overlay in turns");
+    assert_eq!(exhausted.automatic_question_outputs.len(), 2, "{scenario}");
+    let purposes: Vec<_> = exhausted
+        .automatic_step_outputs
+        .iter()
+        .map(|turn| turn.provenance.as_ref().map(|p| p.purpose.as_str()))
+        .collect();
+    assert_eq!(
+        purposes,
+        vec![
+            Some(AUTOMATIC_ANSWER_REVIEW_PURPOSE),
+            Some(AUTOMATIC_CONTEXT_CHECK_PURPOSE),
+            Some(AUTOMATIC_ANSWER_REVIEW_PURPOSE)
+        ],
+        "{scenario}: step output purposes"
+    );
+    assert_eq!(exhausted.automatic_runs.len(), 1, "{scenario}");
+    let run = &exhausted.automatic_runs[0].state;
+    assert_eq!(run.status, AutomaticRunStatus::Exhausted, "{scenario}");
+    assert_eq!(run.next_check, Some(target), "{scenario}: next check");
+    assert_eq!(
+        run.questions
+            .iter()
+            .map(|question| question.steps.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            vec![
+                CheckStep::AnswerReview,
+                CheckStep::ContextCheck,
+                CheckStep::NextQuestion
+            ],
+            vec![CheckStep::AnswerReview]
+        ],
+        "{scenario}: finished steps"
+    );
+
+    // Raising the limit and resuming leave the run ended and call nothing.
+    let mut out = vec![];
+    let events = decide_raise_limit(
+        model.state(),
+        RaiseQuestionLimit {
+            session_id: STEPS_SESSION,
+            new_limit: 8,
+        },
+    )
+    .expect(scenario);
+    model.push_session(events, &mut out);
+    let sealed = model.seal(0x7F34, out, vec![]);
+    commit_step(&p, &model, sealed, scenario, "limit raised").await;
+    let mut out = vec![];
+    let events = decide_resume(
+        model.state(),
+        ResumeAiSession {
+            session_id: STEPS_SESSION,
+            owner_id: owner_model,
+        },
+    )
+    .expect(scenario);
+    model.push_session(events, &mut out);
+    let sealed = model.seal(0x7F35, out, vec![]);
+    commit_step(&p, &model, sealed, scenario, "resumed").await;
+    let resumed = p
+        .sessions
+        .session_content(STEPS_SESSION)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            resumed.state.question_limit,
+            resumed.state.questions_used,
+            resumed.state.exhausted,
+            resumed.state.resumed
+        ),
+        (8, 5, false, true),
+        "{scenario}: resumed session"
+    );
+    assert_eq!(
+        resumed.automatic_runs, exhausted.automatic_runs,
+        "{scenario}: resume left the run as it was"
+    );
+    assert_eq!(
+        resumed.automatic_step_outputs, exhausted.automatic_step_outputs,
+        "{scenario}: resume left the step outputs"
+    );
+
+    // A new explicit start continues from the recorded target.
+    let mut out = vec![];
+    let admitted = model.admit(
+        0x7F36,
+        ModelCallKind::AutomaticQuestions,
+        Some(STEPS_NEW_RUN),
+        &mut out,
+    );
+    let events = decide_start(
+        &model.runs,
+        STEPS_SESSION,
+        STEPS_NEW_RUN,
+        owner_model,
+        STEPS_TOPIC,
+        1,
+    )
+    .expect(scenario);
+    model.push_run(events, &mut out);
+    let events = decide_continue(
+        &model.runs,
+        STEPS_SESSION,
+        STEPS_NEW_RUN,
+        owner_model,
+        STEPS_RUN,
+        STEPS_Q2,
+        CheckStep::NextQuestion,
+    )
+    .expect(scenario);
+    model.push_run(events, &mut out);
+    let sealed = model.seal_admission(0x7F36, out, &admitted);
+    commit_step(&p, &model, sealed, scenario, "continued start").await;
+    assert_eq!(
+        (admitted_calls(&p, scenario).await, model.version),
+        (6, 37),
+        "{scenario}: debit equals admitted calls"
+    );
+
+    let continued = p
+        .sessions
+        .session_content(STEPS_SESSION)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(continued.state.questions_used, 6, "{scenario}");
+    assert_eq!(continued.automatic_runs.len(), 2, "{scenario}");
+    let old = continued
+        .automatic_runs
+        .iter()
+        .find(|view| view.state.run_id == STEPS_RUN)
+        .expect(scenario);
+    assert_eq!(
+        old, &exhausted.automatic_runs[0],
+        "{scenario}: old run kept"
+    );
+    let new = continued
+        .automatic_runs
+        .iter()
+        .find(|view| view.state.run_id == STEPS_NEW_RUN)
+        .expect(scenario);
+    assert_eq!(
+        new.state.status,
+        AutomaticRunStatus::Generating,
+        "{scenario}"
+    );
+    assert!(new.state.questions.is_empty(), "{scenario}: carried only");
+    assert_eq!(new.state.next_check, None, "{scenario}");
+    let carried = new.state.continued.as_ref().expect(scenario);
+    assert_eq!(
+        (
+            carried.previous_run_id,
+            carried.question_id,
+            carried.question.clone(),
+            carried.answer.clone(),
+            carried.step,
+            carried.steps.clone()
+        ),
+        (
+            STEPS_RUN,
+            STEPS_Q2,
+            q2,
+            answer2,
+            CheckStep::NextQuestion,
+            vec![CheckStep::AnswerReview]
+        ),
+        "{scenario}: continued target"
+    );
+
+    assert_eq!(
+        p.sessions
+            .session_content(STEPS_SESSION)
+            .await
+            .unwrap()
+            .unwrap(),
+        continued,
+        "{scenario}: rebuild"
+    );
+    replay(&p, scenario).await.validate_gap_free().unwrap();
+    transcript.push_str(
+        "automatic_run_steps: debit_equals_admitted one_winner_last_unit target_kept_after_resume continued gap_free\n",
+    );
 }
 
 /// The last-slot automatic run: admission and `Started` commit together, the

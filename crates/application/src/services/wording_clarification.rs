@@ -555,6 +555,8 @@ pub async fn suggest_wording_clarification_with_progress(
         answer.key_questions.clear();
         answer.claim_draft = None;
         answer.automatic_question = None;
+        answer.automatic_review = None;
+        answer.automatic_context_check = None;
         let to_u32 =
             |count: usize| u32::try_from(count).map_err(|_| AiSessionCommandError::Storage);
         let output = serde_json::to_string(&WordingClarificationOutput {

@@ -6342,8 +6342,9 @@ export async function homeViaNavigation(page: Page): Promise<void> {
 // `li#automatic-run-{tail}` with `data-run-status` (the wire's snake_case status) whose text says `Asked of: You` and `Visible to: Only me`; per
 // question an `li#automatic-question-{tail}` with `data-question-state` (`answered` once recorded) holding its text, reason and `Your answer: …`;
 // the open question holds the answer form (textbox `Your answer`, button `Record answer`).
-export type AutomaticQuestion = { question_id: string; question: string | null; reason: string | null; answer: string | null; reused: boolean };
-export type AutomaticRun = { run_id: string; status: "generating" | "waiting_for_answer" | "exhausted" | "stopped" | "interrupted" | "completed"; topic_version: number; questions: AutomaticQuestion[] };
+export type AutomaticStep = "answer_review" | "context_check" | "next_question";
+export type AutomaticQuestion = { question_id: string; question: string | null; reason: string | null; answer: string | null; reused: boolean; steps?: AutomaticStep[] };
+export type AutomaticRun = { run_id: string; status: "generating" | "waiting_for_answer" | "exhausted" | "stopped" | "interrupted" | "completed"; topic_version: number; questions: AutomaticQuestion[]; next_check?: AutomaticStep; continued?: AutomaticStep };
 /** The part of the owner's private session (`AiSessionWire`) the automatic runs add; absent for a session without a run. */
 export type AutomaticSession = { session_id: string; remaining: number; automatic_runs?: AutomaticRun[] };
 /** The request DTO of a start or an answer, with or without the `request` wrapper the app's job requests use. */
@@ -6362,6 +6363,12 @@ export const automaticField = (item: Locator, field: "text" | "reason" | "answer
 export const automaticAnswerForm = (item: Locator) => item.locator('[data-component="automatic-answer-form"]');
 /** The line an unanswered question carries: `unresolved` while its run waits, `exhausted` once its run ended with it open. */
 export const automaticOpenMark = (item: Locator, mark: "unresolved" | "exhausted") => item.locator(`[data-component="automatic-question-${mark}"]`);
+/** The line a run that ran out of questions carries: the step it stopped before (`data-component="automatic-run-next-check"`). */
+export const automaticNextCheck = (run: Locator) => run.locator('[data-component="automatic-run-next-check"]');
+/** The line a run that took over from an earlier exhausted run carries: the step it continues at (`data-component="automatic-run-continued"`). */
+export const automaticContinued = (run: Locator) => run.locator('[data-component="automatic-run-continued"]');
+/** The line of a question that lists the AI steps run for it, in the order they finished (`data-component="automatic-question-steps"`); never a step's output. */
+export const automaticSteps = (item: Locator) => item.locator('[data-component="automatic-question-steps"]');
 /** The job progress line of the start (`automatic-questions`) or of an answer (`automatic-answer`). */
 export const automaticProgress = (page: Page, base: "automatic-questions" | "automatic-answer") => progressLine(page, automaticQuestions(page), base);
 
@@ -6385,10 +6392,15 @@ export async function answerAutomatic(page: Page, question: string, answer: stri
   return { payload: response.request().postDataJSON() as AutomaticPayload, response, request: response.request() };
 }
 
-/** The session after an automatic job `response` answered: the run list shows `questions` questions in all and no start is under way (`jobSession`). */
-export async function automaticSession(page: Page, response: Response, questions: number): Promise<AutomaticSession> {
+/**
+ * The session after an automatic job `response` answered: the run list shows `questions` questions in all, the balance shows `left` questions
+ * and no start is under way (`jobSession`). The balance is waited on as well because a step that adds no question (an answer review that ran
+ * out before the next question) changes only the balance and the run, so the question count alone could not tell the session read landed.
+ */
+export async function automaticSession(page: Page, response: Response, questions: number, left: number): Promise<AutomaticSession> {
   return jobSession<AutomaticSession>(page, response, async () => {
     await expect(automaticQuestionItems(page)).toHaveCount(questions);
+    await expect(remaining(page)).toHaveText(`Remaining questions: ${left}`);
     await expect(startAutomaticButton(page)).not.toHaveAttribute("aria-busy", "true");
   });
 }

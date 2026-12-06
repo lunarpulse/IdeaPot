@@ -988,3 +988,170 @@ fn key_questions_adopted_roundtrips_through_serde() -> Result<(), serde_json::Er
     assert_eq!(serde_json::from_str::<AiSessionEvent>(&encoded)?, events[0]);
     Ok(())
 }
+
+#[test]
+fn automatic_review_and_check_outputs_have_their_own_kind_and_purpose_and_never_debit() {
+    let initial = AiSessionState {
+        question_limit: 3,
+        ..state()
+    };
+    assert_eq!(
+        ai_session::AUTOMATIC_ANSWER_REVIEW_PURPOSE,
+        "automatic-answer-review"
+    );
+    assert_eq!(
+        ai_session::AUTOMATIC_CONTEXT_CHECK_PURPOSE,
+        "automatic-context-check"
+    );
+    let review = admission(&initial, ModelCallKind::AutomaticAnswerReview);
+    let check = admission(&initial, ModelCallKind::AutomaticContextCheck);
+    let reviewed = ai_session::decide_automatic_answer_review_output(
+        &initial,
+        question(Some("clarification".into())),
+        &review,
+    );
+    assert_eq!(
+        reviewed,
+        Ok(output_events(&initial, "automatic-answer-review", None))
+    );
+    let checked = ai_session::decide_automatic_context_check_output(
+        &initial,
+        question(Some("clarification".into())),
+        &check,
+    );
+    assert_eq!(
+        checked,
+        Ok(output_events(&initial, "automatic-context-check", None))
+    );
+    for events in [reviewed, checked].into_iter().flatten() {
+        assert!(matches!(
+            events.as_slice(),
+            [
+                AiSessionEvent::QuestionAnswered { .. },
+                AiSessionEvent::EvidenceUsed { .. },
+                AiSessionEvent::ModelCallOutputRecorded { .. }
+            ]
+        ));
+    }
+    // Each output is refused under any other feature's admission.
+    for other in [
+        ModelCallKind::PrivateQuestion,
+        ModelCallKind::AutomaticQuestions,
+        ModelCallKind::AutomaticContextCheck,
+    ] {
+        assert_eq!(
+            ai_session::decide_automatic_answer_review_output(
+                &initial,
+                question(None),
+                &admission(&initial, other)
+            ),
+            Err(AiSessionError::AdmissionMismatch)
+        );
+    }
+    for other in [
+        ModelCallKind::PrivateQuestion,
+        ModelCallKind::AutomaticQuestions,
+        ModelCallKind::AutomaticAnswerReview,
+    ] {
+        assert_eq!(
+            ai_session::decide_automatic_context_check_output(
+                &initial,
+                question(None),
+                &admission(&initial, other)
+            ),
+            Err(AiSessionError::AdmissionMismatch)
+        );
+    }
+    // The question pipeline's own output refuses these admissions too.
+    assert_eq!(
+        ai_session::decide_automatic_question_output(&initial, question(None), &review),
+        Err(AiSessionError::AdmissionMismatch)
+    );
+    let mut other = question(None);
+    other.owner_id = Uuid::from_u128(99);
+    assert_eq!(
+        ai_session::decide_automatic_answer_review_output(&initial, other.clone(), &review),
+        Err(AiSessionError::OwnerMismatch)
+    );
+    assert_eq!(
+        ai_session::decide_automatic_context_check_output(&initial, other, &check),
+        Err(AiSessionError::OwnerMismatch)
+    );
+}
+
+#[test]
+fn automatic_review_and_check_admissions_debit_exactly_one_each() {
+    let run = Some(Uuid::from_u128(70));
+    let initial = AiSessionState {
+        question_limit: 2,
+        ..state()
+    };
+    for kind in [
+        ModelCallKind::AutomaticAnswerReview,
+        ModelCallKind::AutomaticContextCheck,
+    ] {
+        let events = admission_events(&initial, kind, run).expect("admitted");
+        assert!(matches!(
+            events.as_slice(),
+            [AiSessionEvent::ModelCallAdmitted(AdmittedModelCall {
+                used: 1,
+                run_id: Some(_),
+                ..
+            })]
+        ));
+        assert_eq!(
+            AdmittedModelCall::from_events(&events).map(|a| a.kind),
+            Some(kind)
+        );
+    }
+    // The last slot is taken and exhausts; nothing is admitted after it.
+    let one = AiSessionState {
+        question_limit: 1,
+        ..state()
+    };
+    let events =
+        admission_events(&one, ModelCallKind::AutomaticAnswerReview, run).expect("admitted");
+    assert!(matches!(
+        events.as_slice(),
+        [
+            AiSessionEvent::ModelCallAdmitted(AdmittedModelCall { used: 1, .. }),
+            AiSessionEvent::QuestionBudgetExhausted { .. }
+        ]
+    ));
+    let mut spent = Some(one);
+    for event in &events {
+        ai_session::evolve(&mut spent, event);
+    }
+    let spent = spent.expect("state");
+    assert_eq!(
+        admission_events(&spent, ModelCallKind::AutomaticContextCheck, run),
+        Err(AiSessionError::BudgetExhausted)
+    );
+}
+
+#[test]
+fn every_model_call_kind_has_its_frozen_canonical_tag() {
+    for (kind, tag) in [
+        (ModelCallKind::PrivateQuestion, "PrivateQuestion"),
+        (ModelCallKind::ShareSummary, "ShareSummary"),
+        (ModelCallKind::BreadthDepthCheck, "BreadthDepthCheck"),
+        (ModelCallKind::WordingClarification, "WordingClarification"),
+        (ModelCallKind::ClaimDraftProposal, "ClaimDraftProposal"),
+        (ModelCallKind::AutomaticQuestions, "AutomaticQuestions"),
+        (
+            ModelCallKind::AutomaticAnswerReview,
+            "AutomaticAnswerReview",
+        ),
+        (
+            ModelCallKind::AutomaticContextCheck,
+            "AutomaticContextCheck",
+        ),
+    ] {
+        let mut encoder = CanonicalEncoder::new();
+        kind.encode(&mut encoder);
+        let mut expected = vec![1, b'e'];
+        expected.extend((tag.len() as u64).to_be_bytes());
+        expected.extend(tag.as_bytes());
+        assert_eq!(encoder.finish().as_bytes(), expected.as_slice());
+    }
+}

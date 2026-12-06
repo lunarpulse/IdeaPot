@@ -148,6 +148,8 @@ impl ModelPort for Recorder {
             clarification: None,
             claim_draft,
             automatic_question: None,
+            automatic_review: None,
+            automatic_context_check: None,
         })
     }
 }

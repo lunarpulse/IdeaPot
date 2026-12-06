@@ -939,6 +939,8 @@ impl crate::AiSessionReadPort for MemoryCommitPort {
         let claim_drafts = crate::split_claim_drafts(&mut turns);
         let automatic_question_outputs =
             crate::ports::ai_session::split_automatic_question_outputs(&mut turns);
+        let automatic_step_outputs =
+            crate::ports::ai_session::split_automatic_step_outputs(&mut turns);
         let mut automatic_answers = BTreeMap::new();
         for reference in automatic_runs.recorded_answer_refs() {
             automatic_answers.insert(
@@ -961,6 +963,7 @@ impl crate::AiSessionReadPort for MemoryCommitPort {
             claim_drafts,
             automatic_runs,
             automatic_question_outputs,
+            automatic_step_outputs,
             insights,
             summaries,
             key_question_sets,

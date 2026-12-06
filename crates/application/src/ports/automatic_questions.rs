@@ -34,6 +34,8 @@ pub struct AutomaticQuestionView {
     /// Body of a human `Recorded` answer; always `None` for a reused one.
     pub answer: Option<String>,
     pub reused: bool,
+    /// The question's finished steps, in the order they finished.
+    pub steps: Vec<ideapot_domain::automatic_questions::CheckStep>,
 }
 
 /// Folds the `AutomaticRun` events of one session in ledger order.
@@ -116,6 +118,7 @@ impl AutomaticRunsFold {
                             reason: reasons.get(&key(&question.reason)).map(|t| (*t).clone()),
                             answer,
                             reused,
+                            steps: question.steps.clone(),
                         }
                     })
                     .collect();

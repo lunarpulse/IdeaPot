@@ -1098,6 +1098,8 @@ impl ModelPort for CaptureModel {
         Ok(ModelAnswer {
             claim_draft: None,
             automatic_question: None,
+            automatic_review: None,
+            automatic_context_check: None,
             evidence: Vec::new(),
             hypotheses: vec!["A hypothesis".into()],
             unknowns: vec!["Still unknown".into()],

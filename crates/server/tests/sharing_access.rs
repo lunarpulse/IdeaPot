@@ -240,6 +240,8 @@ impl ModelPort for Model {
         Ok(ModelAnswer {
             claim_draft: None,
             automatic_question: None,
+            automatic_review: None,
+            automatic_context_check: None,
             evidence: vec![evidence.into()],
             hypotheses: Vec::new(),
             unknowns: Vec::new(),

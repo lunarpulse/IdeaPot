@@ -258,6 +258,39 @@ impl OpenAiModel {
                 "automatic_question"
             ]);
         }
+        if request.purpose == ideapot_application::AUTOMATIC_ANSWER_REVIEW_PURPOSE {
+            schema["properties"]["automatic_review"] = serde_json::json!({
+                "type": "object", "additionalProperties": false,
+                "properties": {
+                    "settled": {"type": "array", "items": {"type": "string"}},
+                    "open": {"type": "array", "items": {"type": "string"}}
+                },
+                "required": ["settled", "open"]
+            });
+            schema["required"] = serde_json::json!([
+                "evidence",
+                "hypotheses",
+                "unknowns",
+                "follow_up",
+                "automatic_review"
+            ]);
+        }
+        if request.purpose == ideapot_application::AUTOMATIC_CONTEXT_CHECK_PURPOSE {
+            schema["properties"]["automatic_context_check"] = serde_json::json!({
+                "type": "object", "additionalProperties": false,
+                "properties": {
+                    "findings": {"type": "array", "items": {"type": "string"}}
+                },
+                "required": ["findings"]
+            });
+            schema["required"] = serde_json::json!([
+                "evidence",
+                "hypotheses",
+                "unknowns",
+                "follow_up",
+                "automatic_context_check"
+            ]);
+        }
         let body = serde_json::json!({
             "model": request.model_id,
             "store": false,

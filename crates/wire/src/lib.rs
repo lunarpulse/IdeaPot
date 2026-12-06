@@ -575,6 +575,15 @@ pub enum AutomaticRunStatusWire {
     Completed,
 }
 
+/// One fixed step of the automatic pipeline; wire values are snake_case.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckStepWire {
+    AnswerReview,
+    ContextCheck,
+    NextQuestion,
+}
+
 /// One private automatic question run. Owner and privacy are implicit: only
 /// the session owner receives it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -583,6 +592,13 @@ pub struct AutomaticRunWire {
     pub status: AutomaticRunStatusWire,
     pub topic_version: u64,
     pub questions: Vec<AutomaticQuestionWire>,
+    /// The step the run could not afford and stopped at; omitted when it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_check: Option<CheckStepWire>,
+    /// The step this run took over from the exhausted run before it; omitted
+    /// when it started from the beginning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continued: Option<CheckStepWire>,
 }
 
 /// One automatic question; text fields are `None` when not readable.
@@ -595,6 +611,11 @@ pub struct AutomaticQuestionWire {
     pub reused: bool,
     /// This owner may record an answer against the current question.
     pub answerable: bool,
+    /// The steps run for this question, in the order they finished; empty (and
+    /// omitted) while none ran. The step output stays in the owner's private
+    /// record and is never part of this payload.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<CheckStepWire>,
 }
 
 /// Explicit start of automatic questions for the owner's session.

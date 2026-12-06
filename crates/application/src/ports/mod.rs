@@ -35,10 +35,12 @@ pub use access::{
 };
 pub use acquisition::{AcquiredContent, AcquisitionError, AcquisitionPort, AcquisitionRequest};
 pub use ai_session::{
-    AiSessionReadPort, AiSessionView, AutomaticModelQuestion, ExpertExchangeEntry,
-    ExpertExchangeRecord, FollowUpQuestion, MissingPerspective, ModelAnswer, ModelError, ModelPort,
-    ModelRequest, PartialPerspective, ParticipantExpertExchanges, PerspectiveKind,
-    PerspectiveTarget, SessionTurn, TopicAiContext, AUTOMATIC_QUESTION_TOPIC_PREFIX,
+    AiSessionReadPort, AiSessionView, AutomaticAnswerReview, AutomaticContextCheck,
+    AutomaticModelQuestion, ExpertExchangeEntry, ExpertExchangeRecord, FollowUpQuestion,
+    MissingPerspective, ModelAnswer, ModelError, ModelPort, ModelRequest, PartialPerspective,
+    ParticipantExpertExchanges, PerspectiveKind, PerspectiveTarget, SessionTurn, TopicAiContext,
+    AUTOMATIC_ANSWER_REVIEW_PREFIX, AUTOMATIC_CONTEXT_CHECK_PREFIX,
+    AUTOMATIC_QUESTION_TOPIC_PREFIX,
 };
 pub use anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort};
 pub use authorization_filter::{AuthorizationFilterError, AuthorizationFilterPort};

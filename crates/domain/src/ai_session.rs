@@ -171,6 +171,8 @@ pub enum ModelCallKind {
     WordingClarification,
     ClaimDraftProposal,
     AutomaticQuestions,
+    AutomaticAnswerReview,
+    AutomaticContextCheck,
 }
 
 impl CanonicalEncode for ModelCallKind {
@@ -182,6 +184,8 @@ impl CanonicalEncode for ModelCallKind {
             Self::WordingClarification => "WordingClarification",
             Self::ClaimDraftProposal => "ClaimDraftProposal",
             Self::AutomaticQuestions => "AutomaticQuestions",
+            Self::AutomaticAnswerReview => "AutomaticAnswerReview",
+            Self::AutomaticContextCheck => "AutomaticContextCheck",
         });
     }
 }
@@ -691,6 +695,45 @@ pub fn decide_automatic_question_output(
         admission,
         ModelCallKind::AutomaticQuestions,
         AUTOMATIC_QUESTION_PURPOSE,
+    )
+}
+
+/// `EvidenceUsed.purpose` of one automatic answer review's generated output.
+/// Private session output, never an ordinary question and answer.
+pub const AUTOMATIC_ANSWER_REVIEW_PURPOSE: &str = "automatic-answer-review";
+
+/// Record an automatic answer review's output under its own admitted call. No
+/// debit: the admission already took the single use.
+pub fn decide_automatic_answer_review_output(
+    state: &AiSessionState,
+    command: AskQuestion,
+    admission: &AdmittedModelCall,
+) -> Result<Vec<AiSessionEvent>, AiSessionError> {
+    decide_session_output(
+        state,
+        command,
+        admission,
+        ModelCallKind::AutomaticAnswerReview,
+        AUTOMATIC_ANSWER_REVIEW_PURPOSE,
+    )
+}
+
+/// `EvidenceUsed.purpose` of one automatic context check's generated output.
+pub const AUTOMATIC_CONTEXT_CHECK_PURPOSE: &str = "automatic-context-check";
+
+/// Record an automatic context check's output under its own admitted call. No
+/// debit: the admission already took the single use.
+pub fn decide_automatic_context_check_output(
+    state: &AiSessionState,
+    command: AskQuestion,
+    admission: &AdmittedModelCall,
+) -> Result<Vec<AiSessionEvent>, AiSessionError> {
+    decide_session_output(
+        state,
+        command,
+        admission,
+        ModelCallKind::AutomaticContextCheck,
+        AUTOMATIC_CONTEXT_CHECK_PURPOSE,
     )
 }
 

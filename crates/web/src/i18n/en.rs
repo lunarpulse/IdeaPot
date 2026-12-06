@@ -2400,5 +2400,13 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::AutomaticReason { reason } => format!("Why this was asked: {reason}").into(),
         Msg::AutomaticAnswerShown { answer } => format!("Your answer: {answer}").into(),
         Msg::AutomaticLeave => "Stop confirming this request".into(),
+        Msg::ProgressAutomaticAnswerReviewRecording => "Checking and saving the answer review".into(),
+        Msg::ProgressAutomaticContextCheckRecording => "Checking and saving the context check".into(),
+        Msg::AutomaticStepAnswerReview => "answer review".into(),
+        Msg::AutomaticStepContextCheck => "context check".into(),
+        Msg::AutomaticStepNextQuestion => "next question".into(),
+        Msg::AutomaticNextCheck { step } => format!("Stopped here, out of questions: {step} was not run.").into(),
+        Msg::AutomaticContinued { step } => format!("Continues from the earlier run at: {step}.").into(),
+        Msg::AutomaticStepsRun { steps } => format!("AI steps run: {steps}.").into(),
     }
 }

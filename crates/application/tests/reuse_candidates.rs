@@ -56,6 +56,8 @@ impl ModelPort for Model {
         Ok(ModelAnswer {
             claim_draft: None,
             automatic_question: None,
+            automatic_review: None,
+            automatic_context_check: None,
             evidence: vec!["Review the accessible evidence with a person".into()],
             hypotheses: Vec::new(),
             unknowns: vec!["The decision remains the member's".into()],

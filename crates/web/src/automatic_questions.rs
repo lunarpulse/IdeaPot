@@ -22,7 +22,7 @@ use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::{
     AiSessionWire, AnswerAutomaticQuestionWire, AutomaticQuestionWire, AutomaticRunStatusWire,
-    AutomaticRunWire, StartAutomaticQuestionsWire, StopAutomaticQuestionsWire,
+    AutomaticRunWire, CheckStepWire, StartAutomaticQuestionsWire, StopAutomaticQuestionsWire,
 };
 
 use crate::controls::{ActionControl, ActionKind, FeedbackMessage, InputControl, Tone};
@@ -470,6 +470,16 @@ fn status_attr(status: AutomaticRunStatusWire) -> &'static str {
     }
 }
 
+/// The catalog word of a pipeline step; the panel says only which step, never
+/// what the step produced.
+fn step_word(step: CheckStepWire) -> Msg {
+    match step {
+        CheckStepWire::AnswerReview => Msg::AutomaticStepAnswerReview,
+        CheckStepWire::ContextCheck => Msg::AutomaticStepContextCheck,
+        CheckStepWire::NextQuestion => Msg::AutomaticStepNextQuestion,
+    }
+}
+
 /// The section of the private panel for automatic questions.
 #[component]
 pub(crate) fn AutomaticQuestions(topic_id: String) -> Element {
@@ -679,6 +689,16 @@ fn AutomaticRunItem(
                 "{t.get(Msg::AutomaticRecipient)} {t.get(Msg::AutomaticScope)} "
                 {t.get(Msg::AutomaticTopicVersion { version: run.topic_version }).into_owned()}
             }
+            if let Some(step) = run.next_check {
+                p { class: "type-meta", "data-component": "automatic-run-next-check",
+                    {t.get(Msg::AutomaticNextCheck { step: t.get(step_word(step)).into_owned() }).into_owned()}
+                }
+            }
+            if let Some(step) = run.continued {
+                p { class: "type-meta", "data-component": "automatic-run-continued",
+                    {t.get(Msg::AutomaticContinued { step: t.get(step_word(step)).into_owned() }).into_owned()}
+                }
+            }
             if run.questions.is_empty() && run.status == AutomaticRunStatusWire::Generating {
                 p { class: "type-meta", "{t.get(Msg::AutomaticStatusGenerating)}" }
             }
@@ -748,6 +768,19 @@ fn AutomaticQuestionItem(
             if question.reused {
                 p { class: "type-meta", "data-component": "automatic-question-reused",
                     "{t.get(Msg::AutomaticReused)}"
+                }
+            }
+            if !question.steps.is_empty() {
+                p { class: "type-meta", "data-component": "automatic-question-steps",
+                    {
+                        let steps = question
+                            .steps
+                            .iter()
+                            .map(|step| t.get(step_word(*step)).into_owned())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        t.get(Msg::AutomaticStepsRun { steps }).into_owned()
+                    }
                 }
             }
             if let Some(answer) = question.answer.clone() {

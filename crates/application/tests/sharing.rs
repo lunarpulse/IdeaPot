@@ -586,6 +586,8 @@ async fn derivative_requires_each_input_grant_and_disappears_when_source_stops()
     let answer = ModelAnswer {
         claim_draft: None,
         automatic_question: None,
+        automatic_review: None,
+        automatic_context_check: None,
         evidence: vec!["Derived protected output".into()],
         hypotheses: vec![],
         unknowns: vec![],
@@ -625,6 +627,7 @@ async fn derivative_requires_each_input_grant_and_disappears_when_source_stops()
         Some(AiSessionView {
             claim_drafts: Vec::new(),
             automatic_question_outputs: Vec::new(),
+            automatic_step_outputs: Vec::new(),
             automatic_runs: Vec::new(),
             state: state.unwrap(),
             version: 2,
@@ -1161,6 +1164,8 @@ async fn share_summary_of(
                 clarification: None,
                 claim_draft: None,
                 automatic_question: None,
+                automatic_review: None,
+                automatic_context_check: None,
             })
             .unwrap(),
         }],
@@ -1171,6 +1176,7 @@ async fn share_summary_of(
         Some(AiSessionView {
             claim_drafts: Vec::new(),
             automatic_question_outputs: Vec::new(),
+            automatic_step_outputs: Vec::new(),
             automatic_runs: Vec::new(),
             state: state.unwrap(),
             version: 2,
@@ -1586,6 +1592,8 @@ impl StaleSharingFixture {
         let answer = serde_json::to_string(&ModelAnswer {
             claim_draft: None,
             automatic_question: None,
+            automatic_review: None,
+            automatic_context_check: None,
             evidence: vec!["Historical generated output".into()],
             hypotheses: vec![],
             unknowns: vec![],

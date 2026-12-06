@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import {
-  answerAutomatic, answeredSession, ask, askButton, automaticField, automaticAnswerForm, automaticOpenMark, automaticQuestionItem, automaticQuestionItems, automaticQuestions, automaticRequestOf,
-  automaticRunItem, automaticRunItems, automaticSession, events, jobDirectly, jobRefusal, noLeaks, noUnderstanding, openEvidence,
-  openMembersFixture, openPrivatePanel, openSession, privateSession, probe, remaining, seedTopicAccounts, signInMembers, startAutomatic, startAutomaticButton,
+  answerAutomatic, answeredSession, ask, askButton, automaticContinued, automaticField, automaticAnswerForm, automaticNextCheck, automaticOpenMark, automaticQuestionItem, automaticQuestionItems, automaticQuestions, automaticRequestOf,
+  automaticRunItem, automaticRunItems, automaticSession, automaticSteps, events, jobDirectly, jobRefusal, noLeaks, noUnderstanding, openEvidence,
+  openMembersFixture, openPrivatePanel, openSession, privatePanel, privateSession, probe, remaining, run as runCli, seedTopicAccounts, signInMembers, startAutomatic, startAutomaticButton,
   workbenchValue,
 } from "./support";
 import type { Page } from "@playwright/test";
@@ -13,7 +13,7 @@ if (!process.env.IDEAPOT_CLI || [process.env.TRACER_OWNER_PASSWORD, process.env.
   throw new Error("Set IDEAPOT_CLI and both TRACER account passwords");
 }
 const questionLimit = Number(process.env.IDEAPOT_QUESTION_LIMIT ?? "10");
-if (!Number.isSafeInteger(questionLimit) || questionLimit < 3) throw new Error("Automatic question scenarios require IDEAPOT_QUESTION_LIMIT >= 3");
+if (!Number.isSafeInteger(questionLimit) || questionLimit < 4) throw new Error("Automatic question scenarios require IDEAPOT_QUESTION_LIMIT >= 4");
 
 // The fake model's designated question and reason (crates/server/src/test_model.rs `automatic_question`); the topic text it names is not asserted.
 const questionText = /^Synthetic automatic question: what is still unclear about /;
@@ -21,6 +21,8 @@ const reasonText = /^Synthetic reason: the recorded context of /;
 const progressKeys = ["elapsed_s", "frame", "job", "schema_version", "stage"];
 /** A human record or a private session the owner's private run must never produce for anyone's notification stream. */
 const humanRecordKinds = /alignment|stance|agreement|consensus|material|claim|key_question|understanding|decision/;
+/** What the owner's step lines say in words and codes; the observer's streams and page carry none of them. */
+const stepWords = /answer_review|context_check|next_question|AI steps run|Stopped here, out of questions|Continues from the earlier run/;
 
 /** The request DTO sent again as a new command (a fresh command id, the same session and content), wrapped as the app wrapped it. */
 const asNewCommand = (payload: AutomaticPayload): AutomaticPayload => {
@@ -81,7 +83,7 @@ test("an explicit owner start spends one unit of the shared balance for one priv
     const started = await startAutomatic(owner);
     const startRequest = automaticRequestOf(started.payload);
     expect(Object.keys(startRequest).sort()).toEqual(["command_id", "session_id"]);
-    const first = await automaticSession(owner, started.response, 1);
+    const first = await automaticSession(owner, started.response, 1, questionLimit - 1);
     expect(startRequest.session_id).toBe(first.session_id);
     expect(first.remaining).toBe(questionLimit - 1);
     const run = runOf(first);
@@ -121,24 +123,26 @@ test("an explicit owner start spends one unit of the shared balance for one priv
     expect(runOf(again).questions.map(question => question.question_id)).toEqual([one.question_id]);
     await expect(remaining(owner)).toHaveText(`Remaining questions: ${questionLimit - 1}`);
 
-    // A manual question draws on the very same balance, whatever the run is waiting for; the open question stays unanswered.
+    // A manual question draws on the very same balance, whatever the run is waiting for; the open question stays unanswered. The balance is left at 3:
+    // an answer carrying the open-scope marker runs all three steps (answer review, context check, next question), one unit each.
     let balance = questionLimit - 1;
-    while (balance > 1) {
+    while (balance > 3) {
       const { session } = await ask<{ remaining: number }>(owner, `Manual question ${balance} ${tag}`);
       expect(session.remaining).toBe(balance - 1);
       balance = session.remaining;
     }
-    await expect(remaining(owner)).toHaveText("Remaining questions: 1");
+    await expect(remaining(owner)).toHaveText("Remaining questions: 3");
     await expect(item).toHaveAttribute("data-question-state", "unresolved");
     await openPrivatePanel(owner);
 
-    // The owner answers: the answer is recorded, and the next question is the last unit's; the answered and the unanswered one stay apart.
-    const firstAnswer = `Owner answer one ${unique}`;
+    // The owner answers: the answer is recorded, its review opens a scope, the scope is checked and the next question follows (three units, the last one
+    // the balance had); the answered and the unanswered one stay apart, and the answered question lists the steps run for it.
+    const firstAnswer = `Owner answer one ${unique} [ip-test:open-scope]`;
     const answered = await answerAutomatic(owner, one.question_id, firstAnswer);
     const answerRequest = automaticRequestOf(answered.payload);
     expect(Object.keys(answerRequest).sort()).toEqual(["answer", "command_id", "question_id", "run_id", "session_id"]);
     expect(answerRequest).toMatchObject({ session_id: first.session_id, run_id: run.run_id, question_id: one.question_id, answer: firstAnswer });
-    const second = await automaticSession(owner, answered.response, 2);
+    const second = await automaticSession(owner, answered.response, 2, 0);
     expect(second.remaining).toBe(0);
     const secondRun = runOf(second);
     expect(secondRun.run_id).toBe(run.run_id);
@@ -161,6 +165,15 @@ test("an explicit owner start spends one unit of the shared balance for one priv
     await expect(automaticField(lastItem, "text")).toHaveText(last.question!);
     await expect(automaticRunItem(owner, run.run_id)).toContainText("Asked of: You");
     await expect(automaticRunItem(owner, run.run_id)).toContainText("Visible to: Only me");
+    // The three steps ran in their fixed order; the panel names them and shows no step output; the run stopped no step, so it names no next check.
+    expect(recorded.steps).toEqual(["answer_review", "context_check", "next_question"]);
+    expect(last.steps ?? []).toEqual([]);
+    expect(secondRun.next_check).toBeUndefined();
+    expect(secondRun.continued).toBeUndefined();
+    await expect(automaticSteps(item)).toHaveText("AI steps run: answer review, context check, next question.");
+    await expect(automaticSteps(lastItem)).toHaveCount(0);
+    await expect(automaticNextCheck(automaticRunItem(owner, run.run_id))).toHaveCount(0);
+    await expect(automaticContinued(automaticRunItem(owner, run.run_id))).toHaveCount(0);
     await expect(automaticAnswerForm(lastItem)).toBeVisible();
 
     // The last unit is spent: answering the last question records it and runs nothing more, the run stays exhausted with its question kept.
@@ -168,7 +181,8 @@ test("an explicit owner start spends one unit of the shared balance for one priv
     const closing = await answerAutomatic(owner, last.question_id, finalAnswer);
     // This answer changes no question count: the recorded answer itself is what has landed.
     await expect(automaticField(lastItem, "answer")).toContainText(finalAnswer);
-    const third = await automaticSession(owner, closing.response, 2);
+    await expect(automaticRunItem(owner, run.run_id)).toHaveAttribute("data-run-status", "exhausted");
+    const third = await automaticSession(owner, closing.response, 2, 0);
     expect(third.remaining).toBe(0);
     const thirdRun = runOf(third);
     expect(thirdRun.status).toBe("exhausted");
@@ -210,6 +224,10 @@ test("an explicit owner start spends one unit of the shared balance for one priv
     expect(own?.automatic_runs ?? []).toHaveLength(0);
     expect(own?.session_id ?? null).not.toBe(first.session_id);
     await noLeaks(observer, [one.question!, one.reason!, one.question_id, last.question_id, run.run_id, first.session_id, firstAnswer, finalAnswer]);
+    await expect(automaticNextCheck(automaticQuestions(observer))).toHaveCount(0);
+    await expect(automaticContinued(automaticQuestions(observer))).toHaveCount(0);
+    await expect(automaticSteps(automaticQuestions(observer))).toHaveCount(0);
+    await noLeaks(observer, ["AI steps run", "Stopped here, out of questions", "Continues from the earlier run"]);
     expect(await jobRefusal(observer, started.request, asNewCommand(started.payload))).toBeTruthy();
     expect(await jobRefusal(observer, closing.request, asNewCommand(closing.payload))).toBeTruthy();
     expect((await privateSession<AutomaticSession>(owner))!.remaining).toBe(0);
@@ -225,11 +243,134 @@ test("an explicit owner start spends one unit of the shared balance for one priv
       for (const entry of received) expect(Object.keys(entry.notification).sort()).toEqual(["cursor", "kind", "schema_version", "topic_id"]);
       const text = JSON.stringify(received);
       for (const secret of [one.question!, last.question!, one.reason!, run.run_id, one.question_id, last.question_id, first.session_id, firstAnswer, finalAnswer]) expect(text).not.toContain(secret);
+      expect(text).not.toMatch(stepWords);
     }
 
     // No human record exists from any of it: the claims are unchanged and the owner has no understanding check, stance or decision.
     expect((await workbenchValue(owner, topic)).value.claims).toEqual(claimsBefore);
     expect((await workbenchValue(observer, topic)).value.claims).toEqual(claimsBefore);
+    await noUnderstanding(owner);
+    await noUnderstanding(observer);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("an answer that runs out between its review and the next question stops at the next check; a resume alone continues nothing, a new explicit start continues from the target for one unit", async ({ browser }) => {
+  test.setTimeout(300_000);
+  const fixture = await openMembersFixture(browser, "automatic-continue");
+  try {
+    const { directory, unique, tag } = fixture;
+    const seeded = seedTopicAccounts(directory, `automatic-continue-${unique}`, {
+      owner: "tracer_owner", title: `Automatic continue ${unique}`, purpose: "Continue the owner's run from its next check", members: ["tracer_observer"],
+      related: [{ handle: "tracer_owner", reason: `Owns the pilot ${unique}` }],
+    });
+    const { topic } = seeded;
+    const ownerAccount = seeded.accountId("tracer_owner");
+    const [owner, observer] = fixture.pages;
+    await signInMembers([owner, observer]);
+    await openEvidence(owner, topic);
+    await openEvidence(observer, topic);
+    await probe(observer);
+    await expect.poll(async () => (await events(observer)).length).toBeGreaterThan(0);
+    await openSession(owner);
+
+    // One explicit start spends one unit; the balance is then spent down to a single unit with manual questions.
+    const started = await startAutomatic(owner);
+    const first = await automaticSession(owner, started.response, 1, questionLimit - 1);
+    const run = runOf(first);
+    const [one] = run.questions;
+    expect(run.status).toBe("waiting_for_answer");
+    let balance = questionLimit - 1;
+    while (balance > 1) {
+      const { session } = await ask<{ remaining: number }>(owner, `Manual question ${balance} ${tag}`);
+      expect(session.remaining).toBe(balance - 1);
+      balance = session.remaining;
+    }
+    await expect(remaining(owner)).toHaveText("Remaining questions: 1");
+    await openPrivatePanel(owner);
+
+    // An answer without the open-scope marker needs two units (review, next question) and the balance has one: the review runs, the next question does not.
+    // No question is added, so the balance and the answer are what the read must show.
+    const answerText = `Owner answer review ${unique}`;
+    const answered = await answerAutomatic(owner, one.question_id, answerText);
+    // The balance can show the spent unit before the run has ended: the ended run is what has landed here.
+    await expect(automaticRunItem(owner, run.run_id)).toHaveAttribute("data-run-status", "exhausted");
+    const stopped = await automaticSession(owner, answered.response, 1, 0);
+    expect(stopped.remaining).toBe(0);
+    const stoppedRun = runOf(stopped);
+    expect(stoppedRun.run_id).toBe(run.run_id);
+    expect(stoppedRun.status).toBe("exhausted");
+    expect(stoppedRun.next_check).toBe("next_question");
+    expect(stoppedRun.continued).toBeUndefined();
+    expect(stoppedRun.questions).toHaveLength(1);
+    expect(stoppedRun.questions[0]).toMatchObject({ question_id: one.question_id, answer: answerText, steps: ["answer_review"] });
+    const runItem = automaticRunItem(owner, run.run_id);
+    const item = automaticQuestionItem(owner, one.question_id);
+    await expect(runItem).toHaveAttribute("data-run-status", "exhausted");
+    await expect(automaticNextCheck(runItem)).toHaveText("Stopped here, out of questions: next question was not run.");
+    await expect(automaticContinued(runItem)).toHaveCount(0);
+    await expect(item).toHaveAttribute("data-question-state", "answered");
+    await expect(automaticField(item, "answer")).toContainText(answerText);
+    await expect(automaticSteps(item)).toHaveText("AI steps run: answer review.");
+    await expect(automaticAnswerForm(item)).toHaveCount(0);
+    await expect(automaticQuestionItems(owner)).toHaveCount(1);
+
+    // Raising the limit and resuming the session alone continues nothing: no call, no new question, the same balance, the same stopped run.
+    runCli(["admin", "session-limit", "--session", first.session_id, "--limit", String(questionLimit + 2), "--actor-id", ownerAccount]);
+    await expect(remaining(owner)).toHaveText("Remaining questions: 2");
+    const resumed = owner.waitForResponse(response => response.request().method() === "POST" && response.url().includes("resume_topic_ai_session"));
+    await privatePanel(owner).getByRole("button", { name: "Resume session", exact: true }).click();
+    expect((await resumed).ok()).toBe(true);
+    await expect(startAutomaticButton(owner)).toBeEnabled();
+    await expect(remaining(owner)).toHaveText("Remaining questions: 2");
+    await expect(automaticQuestionItems(owner)).toHaveCount(1);
+    await expect(automaticRunItems(owner)).toHaveCount(1);
+    await expect(runItem).toHaveAttribute("data-run-status", "exhausted");
+    await expect(automaticNextCheck(runItem)).toHaveText("Stopped here, out of questions: next question was not run.");
+    const resting = (await privateSession<AutomaticSession>(owner))!;
+    expect(resting.remaining).toBe(2);
+    expect(runOf(resting)).toEqual(stoppedRun);
+
+    // A new explicit start continues from the target: a new run that says where it continues, one new question, exactly one unit; the stopped run stays.
+    const restarted = await startAutomatic(owner);
+    expect(Object.keys(automaticRequestOf(restarted.payload)).sort()).toEqual(["command_id", "session_id"]);
+    const continuedSession = await automaticSession(owner, restarted.response, 2, 1);
+    expect(continuedSession.remaining).toBe(1);
+    expect(continuedSession.automatic_runs).toHaveLength(2);
+    const [before, after] = continuedSession.automatic_runs!;
+    expect(before).toEqual(stoppedRun);
+    expect(after.run_id).not.toBe(run.run_id);
+    expect(after.continued).toBe("next_question");
+    expect(after.next_check).toBeUndefined();
+    expect(after.status).toBe("waiting_for_answer");
+    expect(after.questions).toHaveLength(1);
+    expect(after.questions[0].question).toMatch(questionText);
+    expect(after.questions[0].question_id).not.toBe(one.question_id);
+    const continuedItem = automaticRunItem(owner, after.run_id);
+    await expect(automaticContinued(continuedItem)).toHaveText("Continues from the earlier run at: next question.");
+    await expect(automaticNextCheck(continuedItem)).toHaveCount(0);
+    await expect(automaticRunItem(owner, run.run_id)).toHaveAttribute("data-run-status", "exhausted");
+    await expect(automaticNextCheck(automaticRunItem(owner, run.run_id))).toHaveText("Stopped here, out of questions: next question was not run.");
+    await expect(automaticContinued(automaticRunItem(owner, run.run_id))).toHaveCount(0);
+    await expect(remaining(owner)).toHaveText("Remaining questions: 1");
+
+    // The observer sees none of it: no run, no step line, and no step word in the page or in its notification stream.
+    await observer.reload();
+    await probe(observer);
+    await expect.poll(async () => (await events(observer))?.length ?? 0).toBeGreaterThan(0);
+    await openPrivatePanel(observer);
+    await expect(automaticRunItems(observer)).toHaveCount(0);
+    await expect(automaticNextCheck(automaticQuestions(observer))).toHaveCount(0);
+    await expect(automaticContinued(automaticQuestions(observer))).toHaveCount(0);
+    await expect(automaticSteps(automaticQuestions(observer))).toHaveCount(0);
+    await noLeaks(observer, [one.question!, one.question_id, run.run_id, after.run_id, first.session_id, answerText, "AI steps run", "Stopped here, out of questions", "Continues from the earlier run"]);
+    const received = (await events(observer)) ?? [];
+    expect(received.length).toBeGreaterThan(0);
+    for (const entry of received) expect(Object.keys(entry.notification).sort()).toEqual(["cursor", "kind", "schema_version", "topic_id"]);
+    const text = JSON.stringify(received);
+    expect(text).not.toMatch(stepWords);
+    for (const secret of [one.question!, one.question_id, run.run_id, after.run_id, first.session_id, answerText]) expect(text).not.toContain(secret);
     await noUnderstanding(owner);
     await noUnderstanding(observer);
   } finally {
