@@ -1,39 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import {
-  ask, automaticLimitLine, automaticProgressLine, automaticSession, automaticSettingsLink, automationLimitRow, automationPanel, automationPolicyAddress,
-  automationRowLabels, openAutomationPolicy, openEvidence, openMembersFixture, openSession, permissionRow, privateSession, readAutomationPolicyAs, remaining,
+  ask, automaticSession, automaticSettingsLink, automationLimitRow, automationPanel, automationPolicyAddress, expectAutomatic, expectAutomationPanel as expectPanel,
+  openAutomationPolicy, openEvidence, openMembersFixture, openSession, privateSession, readAutomationPolicyAs, remaining,
   routes, seedTopic, seedTopicAccounts, signInMembers, startAutomatic, stopAutomatic,
 } from "./support";
-import type { Page } from "@playwright/test";
-import type { AutomaticProgress, AutomaticSession } from "./support";
+import type { AutomaticSession } from "./support";
 
 if (!process.env.IDEAPOT_CLI || [process.env.TRACER_OWNER_PASSWORD, process.env.TRACER_OBSERVER_PASSWORD, process.env.TRACER_CONSULTANT_PASSWORD].some(value => !value)) {
   throw new Error("Set IDEAPOT_CLI and all three TRACER account passwords");
-}
-
-/** What S-03 draws of the policy and of the automatic progress: the same value S-12 shows, the progress state and the path to S-12's panel. */
-async function expectAutomatic(page: Page, topic: string, progress: AutomaticProgress, limit: number) {
-  await expect(automaticProgressLine(page)).toHaveAttribute("data-automatic-progress", progress);
-  await expect(automaticLimitLine(page)).toHaveAttribute("data-limit", "set");
-  await expect(automaticLimitLine(page)).toHaveAttribute("data-question-limit", String(limit));
-  await expect(automaticLimitLine(page)).toHaveText(`Question limit: ${limit} per session`);
-  await expect(automaticSettingsLink(page)).toBeVisible();
-}
-
-/** S-12's panel: its four read-only rows with the deployment's value, and nothing of anyone's session. */
-async function expectPanel(page: Page, limit: number) {
-  const panel = automationPanel(page);
-  await expect(panel.getByRole("heading", { name: "Automation limit", exact: true })).toBeVisible();
-  await expect(automationLimitRow(page)).toHaveAttribute("data-question-limit", String(limit));
-  await expect(automationLimitRow(page)).toHaveText(`${limit} per session`);
-  await expect(permissionRow(panel, "Applies to")).toContainText("Each member's own private AI session");
-  await expect(permissionRow(panel, "Expert requests")).toContainText("Included: a request to an expert spends one of the session's questions.");
-  await expect(permissionRow(panel, "Resuming")).toContainText("the session's owner resumes it explicitly; nothing resumes by itself.");
-  await expect(panel.locator("dt")).toHaveText([...automationRowLabels]);
-  await expect(panel.locator("form, button, input, select, textarea")).toHaveCount(0);
-  // No one's balance is on S-12: neither the question counter nor a spent or paused session.
-  await expect(page.locator("#settings")).not.toContainText(/remaining|exhausted|paused/i);
 }
 
 test("S-12 and S-03 show the deployment's question limit alike for two members, S-03 tells before start, in progress and exhausted, and S-12 shows no one's balance", async ({ browser }) => {

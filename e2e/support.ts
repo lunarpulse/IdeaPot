@@ -2301,21 +2301,23 @@ export const progressElapsed = (page: Page, within?: Locator, base?: string) => 
 
 /**
  * Records every text the progress status of line `base` takes from now on, a change at a time (the text it has now is not included); the getter
- * returns them in order. A page load ends the record.
+ * returns them in order. A page load ends the record. A line a job draws only while it runs (the automatic questions') is not on the page yet:
+ * `optional` records it from the start, an absent line reading as empty text; the default requires the line to be there.
  */
-export async function progressLog(page: Page, base = "ask-ai"): Promise<() => Promise<string[]>> {
+export async function progressLog(page: Page, base = "ask-ai", presence: "required" | "optional" = "required"): Promise<() => Promise<string[]>> {
   const key = `ipProgressLog${randomUUID().replaceAll("-", "")}`;
-  await page.evaluate(({ key, id }) => {
+  await page.evaluate(({ key, id, optional }) => {
     const read = () => document.getElementById(id)?.textContent ?? null;
     let last = read();
-    if (last === null) throw new Error(`The page has no progress status #${id}`);
+    if (last === null && !optional) throw new Error(`The page has no progress status #${id}`);
+    last ??= "";
     const log: string[] = [];
     new MutationObserver(() => {
       const text = read() ?? "";
       if (text !== last) { log.push(text); last = text; }
     }).observe(document.body, { subtree: true, childList: true, characterData: true });
     Reflect.set(window, key, log);
-  }, { key, id: `${base}-progress` });
+  }, { key, id: `${base}-progress`, optional: presence === "optional" });
   return () => page.evaluate(key => [...Reflect.get(window, key)], key);
 }
 
@@ -6472,4 +6474,132 @@ export async function automaticSession(page: Page, response: Response, questions
     await expect(remaining(page)).toHaveText(`Remaining questions: ${left}`);
     await expect(startAutomaticButton(page)).not.toHaveAttribute("aria-busy", "true");
   });
+}
+
+// The epic's integration suite (14.7; epic-facilitation-initiative.spec.ts): requests that left the app, a live-proven public fence, a job stream's
+// content-free frames, the automatic questions' session read and the limit screens.
+/**
+ * Starts collecting the origin of every request each of `pages` makes (a `data:`, `blob:` or `about:` address is no origin); the getter returns the
+ * origins other than the app's own (`PLAYWRIGHT_BASE_URL`'s, as the Playwright config defaults it), one entry per origin. Call it before the first navigation.
+ */
+export function watchExternalRequests(pages: Page[]): () => string[] {
+  const seen = new Set<string>();
+  for (const page of pages) {
+    page.on("request", request => {
+      const address = new URL(request.url());
+      if (!["data:", "blob:", "about:"].includes(address.protocol)) seen.add(address.origin);
+    });
+  }
+  // The app's origin is the one the run was configured with, never where a page ended up.
+  const own = new URL(baseUrl).origin;
+  return () => [...seen].filter(origin => origin !== own);
+}
+
+/** Starts a notification stream on `page` and waits for its first frame: the stream is live, so what it has not received did not happen to it. */
+export async function probeLive(page: Page): Promise<void> {
+  await probe(page);
+  await expect.poll(async () => (await events(page)).length).toBeGreaterThan(0);
+}
+
+/**
+ * Registers a public material titled `title` through the CLI as the owner and waits until every page of `pages` has received a `material`
+ * notification of `topic` that came after the call and shows the material on its evidence area: whatever was committed before it has been judged
+ * for those pages, so an absence asserted after this is an absence.
+ */
+export async function publicFence(directory: string, topic: string, title: string, pages: Page[]): Promise<void> {
+  const seen = await Promise.all(pages.map(async page => (await events(page)).length));
+  register(directory, topic, title);
+  for (const [index, page] of pages.entries()) {
+    await expect.poll(async () => (await events(page)).slice(seen[index]).some(entry => entry.notification.kind === "material" && entry.notification.topic_id === topic)).toBe(true);
+    await goToArea(page, "evidence");
+    await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
+  }
+}
+
+/**
+ * The frames of a job stream that must carry no content: `stages` as progress frames in order (each exactly `elapsed_s`, `frame`, `job`,
+ * `schema_version` and `stage`, whole seconds that never go back, no secret and no identifier in it) and then exactly one `Completed`, the only
+ * frame holding a result. Returns the `Completed` frame.
+ */
+export function expectContentFreeProgress(frames: JobFrame[], job: string, stages: string[], secrets: string[]): Extract<JobFrame, { frame: "Completed" }> {
+  expect(frames, JSON.stringify(frames)).toHaveLength(stages.length + 1);
+  const progress = frames.slice(0, stages.length).filter((frame): frame is Extract<JobFrame, { frame: "Progress" }> => frame.frame === "Progress");
+  expect(progress.map(frame => frame.stage)).toEqual(stages);
+  let before = 0;
+  for (const frame of progress) {
+    expect(Object.keys(frame).sort()).toEqual(["elapsed_s", "frame", "job", "schema_version", "stage"]);
+    expect(frame).toMatchObject({ schema_version: 1, job });
+    expect(Number.isInteger(frame.elapsed_s), JSON.stringify(frame)).toBe(true);
+    expect(frame.elapsed_s).toBeGreaterThanOrEqual(before);
+    before = frame.elapsed_s;
+    const text = JSON.stringify(frame);
+    for (const secret of secrets) expect(text).not.toContain(secret);
+    expect(text).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+  }
+  const completed = frames[stages.length];
+  if (completed.frame !== "Completed") throw new Error(`The job stream does not end with its outcome: ${JSON.stringify(frames)}`);
+  expect(Object.keys(completed).sort()).toEqual(["frame", "outcome", "schema_version"]);
+  expect(completed.schema_version).toBe(1);
+  return completed;
+}
+
+/** A start of automatic questions sent again as a new command: a fresh command id, the same session, wrapped as the app wrapped it. */
+export function automaticAsNewCommand(payload: AutomaticPayload): AutomaticPayload {
+  const next = { ...automaticRequestOf(payload), command_id: randomUUID() };
+  return payload.request ? { request: next } : next;
+}
+
+/** Presses `Resume session` of the private panel and waits for the app's own `resume_topic_ai_session` request to be answered. */
+export async function resumeAiSession(page: Page): Promise<void> {
+  const resumed = page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("resume_topic_ai_session"));
+  await privatePanel(page).getByRole("button", { name: "Resume session", exact: true }).click();
+  expect((await resumed).ok()).toBe(true);
+}
+
+/** What S-03 draws of the automation limit and of the automatic progress of the open topic (`_topic` names it for the caller): the same value S-12 shows, the progress state and the path to S-12's panel. */
+export async function expectAutomatic(page: Page, _topic: string, progress: AutomaticProgress, limit: number): Promise<void> {
+  await expect(automaticProgressLine(page)).toHaveAttribute("data-automatic-progress", progress);
+  await expect(automaticLimitLine(page)).toHaveAttribute("data-limit", "set");
+  await expect(automaticLimitLine(page)).toHaveAttribute("data-question-limit", String(limit));
+  await expect(automaticLimitLine(page)).toHaveText(`Question limit: ${limit} per session`);
+  await expect(automaticSettingsLink(page)).toBeVisible();
+}
+
+/** S-12's automation panel: its four read-only rows with the deployment's value, and nothing of anyone's session. */
+export async function expectAutomationPanel(page: Page, limit: number): Promise<void> {
+  const panel = automationPanel(page);
+  await expect(panel.getByRole("heading", { name: "Automation limit", exact: true })).toBeVisible();
+  await expect(automationLimitRow(page)).toHaveAttribute("data-question-limit", String(limit));
+  await expect(automationLimitRow(page)).toHaveText(`${limit} per session`);
+  await expect(permissionRow(panel, "Applies to")).toContainText("Each member's own private AI session");
+  await expect(permissionRow(panel, "Expert requests")).toContainText("Included: a request to an expert spends one of the session's questions.");
+  await expect(permissionRow(panel, "Resuming")).toContainText("the session's owner resumes it explicitly; nothing resumes by itself.");
+  await expect(panel.locator("dt")).toHaveText([...automationRowLabels]);
+  await expect(panel.locator("form, button, input, select, textarea")).toHaveCount(0);
+  // No one's balance is on S-12: neither the question counter nor a spent or paused session.
+  await expect(page.locator("#settings")).not.toContainText(/remaining|exhausted|paused/i);
+}
+
+/** The AI-origin lines of the claims `page` shows: one for each claim that began as an AI draft. */
+export const claimAiOrigins = (page: Page) => page.locator('p[data-component="claim-ai-origin"]');
+
+/** The `AdoptClaimDraft` command the browser sent from the claim form: the topic, a command id and the claim as the person chose it. */
+export type ClaimAdoption = { command_id: string; topic_id: string; action: { AdoptClaimDraft: Record<string, unknown> & { claim: Record<string, unknown> } } };
+
+/**
+ * The person's own part of adopting a draft loaded in the claim form (`claimFormElement`): the claim body they write and the contribution form and
+ * verification state they choose (the form never preselects either), then the form's own submit. Returns the app's response and the command it sent.
+ */
+export async function submitClaimDraft(page: Page, claim: { body: string; form: string; state: string }): Promise<{ response: Response; adoption: ClaimAdoption }> {
+  const record = claimFormElement(page);
+  await record.getByLabel("Claim body", { exact: true }).fill(claim.body);
+  await record.getByLabel("Contribution form", { exact: true }).selectOption({ label: claim.form });
+  await record.getByLabel("Verification state", { exact: true }).selectOption({ label: claim.state });
+  const [{ response, text }] = await Promise.all([
+    responseText(page, candidate => candidate.request().method() === "POST" && candidate.url().includes("submit_workbench")),
+    record.locator("#record-claim-submit").click(),
+  ]);
+  expect(response.ok(), text).toBe(true);
+  const sent: { request: ClaimAdoption } = response.request().postDataJSON();
+  return { response, adoption: sent.request };
 }
