@@ -3,7 +3,7 @@ title: '에픽 통합 e2e suite: 진행 상태, 초안 채택, 자동 질문의 
 type: 'feature'
 ticket: '8'
 created: '2026-12-06'
-status: 'built'
+status: done
 baseline_revision: '19e4cfa2cec5e0d3ec333bb41ffee83a833b62cc'
 route: 'full'
 route_source: 'auto'
