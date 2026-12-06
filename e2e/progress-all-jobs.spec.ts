@@ -102,9 +102,10 @@ const korean: Language = {
 
 /**
  * One topic owned by tracer_owner with tracer_observer as a member, processing approved; `prepare` runs its CLI commands before anyone signs in;
- * the owner signs in at 1280×900 on its evidence and claims area.
+ * the owner signs in at 1280×900 on its evidence and claims area. With `clock` the page's timers run on Playwright's clock from its first load
+ * (in real time until a test moves it).
  */
-async function open(browser: Browser, label: string, prepare: (directory: string, topic: string) => void = () => {}) {
+async function open(browser: Browser, label: string, prepare: (directory: string, topic: string) => void = () => {}, options: { clock?: boolean } = {}) {
   const directory = mkdtempSync(join(tmpdir(), `ideapot-progress-jobs-${label}-`));
   const context = await browser.newContext({ viewport: sizes[0] });
   const close = async () => { await context.close(); rmSync(directory, { recursive: true, force: true }); };
@@ -115,6 +116,7 @@ async function open(browser: Browser, label: string, prepare: (directory: string
     });
     prepare(directory, topic);
     const page = await context.newPage();
+    if (options.clock) await page.clock.install();
     await signIn(page, OWNER, passwords[OWNER]!);
     await openEvidence(page, topic);
     return { unique, page, close };
@@ -281,6 +283,46 @@ async function lineSettled(run: Run, before: ProgressLayout, testInfo: TestInfo)
   expect.soft(after.placement, `${run.window} after: the line follows the control's row`).toBe("below");
   expect.soft(settled.lineHeight, `${run.window} after: the idle line takes no height`).toBeLessThanOrEqual(0.5);
   expect.soft(Math.abs(settled.belowRow), `${run.window} after: content below back in place`).toBeLessThanOrEqual(0.5);
+}
+
+// Seconds of the page's own timers run in a moment while a stage lasts: more than a stage held for 1.2 s can show without the page's tick.
+const OWN_TICKS = 7;
+// Real seconds that may also pass between the reading before the timers run and the one right after (the page's clock keeps flowing once it
+// was moved, and a loaded machine is slow to read), with room for rounding; a tick faster than one second adds far more than this.
+const REAL_SLACK = 3;
+
+/**
+ * The line's own one-second tick for the job `control` starts, read where its line stands (`scope`, `base`), on a page whose clock is
+ * Playwright's (`open` or `setupDecisionTopic` with `clock`). The control is pressed and the line is read, stage and seconds in one reading,
+ * until the job has landed (the line is empty again). The first time a stage is seen, `OWN_TICKS` seconds of the page's timers run in a
+ * moment, and the very next reading, when it is still that stage, must show that many seconds more: the server's seconds of a stage do not
+ * change while the stage lasts and it sends no heartbeat, so only the page's own tick adds them, one per second (a dead tick adds none, a
+ * faster one adds far more than `REAL_SLACK` beyond; a real second may pass between the two readings). A stage lasts 1.2 s of real time, which
+ * the page's clock does not hold, so a stage that ended before that reading is no evidence and the next one gets the chance; one stage
+ * showing the count is enough.
+ */
+async function pressAndCountOwnTicks(page: Page, control: Locator, scope: Locator, base: string, job: string): Promise<void> {
+  const seconds = (reading: ProgressLayout) => Number(/\d+/.exec(reading.elapsed ?? "")?.[0]);
+  const run = new Set<string>();
+  const tried: { stage: string; before: number; after: number | null }[] = [];
+  let moved: { stage: string; before: number } | undefined;
+  await control.click();
+  await expect.poll(async () => {
+    const reading = await progressLayout(scope, base);
+    if (!reading.status) return tried.length > 0 || moved !== undefined;
+    if (moved) {
+      tried.push({ ...moved, after: reading.status === moved.stage ? seconds(reading) : null });
+      moved = undefined;
+    }
+    if (!run.has(reading.status)) {
+      run.add(reading.status);
+      moved = { stage: reading.status, before: seconds(reading) };
+      await page.clock.runFor(OWN_TICKS * 1000);
+    }
+    return false;
+  }, { message: `${job}: the job lands`, intervals: [50], timeout: 30_000 }).toBe(true);
+  const counted = tried.some(({ before, after }) => after !== null && after - before >= OWN_TICKS && after - before <= OWN_TICKS + REAL_SLACK);
+  expect(counted, `${job}: the line's own seconds tick (seconds before and after ${OWN_TICKS} s of timers, per stage: ${JSON.stringify(tried)})`).toBe(true);
 }
 
 test("the breadth and depth check shows its stages below Run check without moving it, in English and Korean at 1280×900, 390×844 and 320×568", async ({ browser }, testInfo) => {
@@ -733,6 +775,72 @@ test("an objection question shows the question's stages beside Ask privately", a
     expect(await log()).toEqual([...questionStages, ""]);
     expect(session.remaining).toBe(questionLimit - 1);
     await expect(remaining(page)).toHaveText(`Remaining questions: ${questionLimit - 1}`);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("the breadth and depth check's line counts seconds with its own tick while a stage lasts", async ({ browser }) => {
+  const fixture = await open(browser, "tick-check", () => {}, { clock: true });
+  try {
+    const { page } = fixture;
+    await openSession(page);
+    const checkForm = await openToolForm(page, english, english.check.opener, english.check.name);
+    // The check's probe is its requested area names: one carrying the marker holds each stage.
+    await checkForm.getByRole("button", { name: english.check.addArea, exact: true }).click();
+    await checkForm.getByRole("textbox", { name: english.check.area, exact: true }).fill(`Pilot scope ${SLOW_STAGES}`);
+    await pressAndCountOwnTicks(page, checkForm.getByRole("button", { name: english.check.run, exact: true }), english.panel(page), "breadth-depth", "check");
+    // The check lands as before, one question used; its line is empty again once the form is opened anew.
+    await expect(english.panel(page).getByText(english.remainingText(questionLimit - 1), { exact: true })).toBeVisible();
+    await expect(formOutcome(page, "breadth-depth")).toHaveText(english.check.made(1));
+    await openToolForm(page, english, english.check.opener, english.check.name);
+    await expect(progressElapsed(page, english.panel(page), "breadth-depth")).toHaveCount(0);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("the summary's line counts seconds with its own tick while a stage lasts", async ({ browser }) => {
+  const fixture = await open(browser, "tick-summary", () => {}, { clock: true });
+  try {
+    const { page } = fixture;
+    // The summary's probe is the questions of the Q&A it summarizes: this question carries the marker (and is held at each stage itself).
+    // Asked as `ask` does, without its session read: the page's clock is Playwright's, whose `performance` keeps no resource entries.
+    await openPrivatePanel(page);
+    await expect(askButton(page)).toBeEnabled();
+    await questionInput(page).fill(`Which stage is the summarized question in ${SLOW_STAGES} ${fixture.unique}?`);
+    const answered = page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("ask_topic_ai"));
+    await askButton(page).click();
+    expect((await answered).ok()).toBe(true);
+    await expect(questionInput(page)).toHaveValue("");
+    await expect(remaining(page)).toHaveText(english.remainingText(questionLimit - 1));
+    const summaryForm = await openToolForm(page, english, english.summary.opener, english.summary.name);
+    await summaryForm.getByRole("checkbox", { name: english.summary.include, exact: true }).check();
+    await pressAndCountOwnTicks(page, summaryForm.getByRole("button", { name: english.summary.run, exact: true }), english.panel(page), "sharing-summary", "summary");
+    // The summary lands as before, one question used; its line is empty again once the form is opened anew.
+    await expect(english.panel(page).getByText(english.remainingText(questionLimit - 2), { exact: true })).toBeVisible();
+    await expect(formOutcome(page, "sharing-summary")).toHaveText(english.summary.made);
+    await openToolForm(page, english, english.summary.opener, english.summary.name);
+    await expect(progressElapsed(page, english.panel(page), "sharing-summary")).toHaveCount(0);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("the wording suggestion's line counts seconds with its own tick while a stage lasts", async ({ browser }) => {
+  // The wording suggestion's probe is the topic's title (it has no text of the requester's own): this label puts the marker in it.
+  const fixture = await setupDecisionTopic(browser, `progress-wording-${SLOW_STAGES}`, () => {}, { clock: true });
+  try {
+    const [owner] = fixture.pages;
+    await agreeOnWording(fixture, "Agree");
+    await openSession(owner);
+    const region = wordingClarification(owner);
+    await expect(region.getByText(english.wording.left(questionLimit), { exact: true })).toBeVisible();
+    await pressAndCountOwnTicks(owner, region.getByRole("button", { name: english.wording.request, exact: true }), region, "wording-clarification", "wording");
+    // The next suggestion is ready, one question used, and the line is empty again.
+    await expect(region.getByText(english.wording.made(1), { exact: true })).toBeVisible();
+    await expect(region.getByText(english.wording.left(questionLimit - 1), { exact: true })).toBeVisible();
+    await expect(progressElapsed(owner, region, "wording-clarification")).toHaveCount(0);
   } finally {
     await fixture.close();
   }

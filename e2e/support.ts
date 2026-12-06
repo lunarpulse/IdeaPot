@@ -2211,12 +2211,21 @@ export async function jobRefusal(page: Page, request: Request, body: unknown): P
 /**
  * The private session the member of `page` has on the topic it shows (`null`: none yet), read as the app reads it: through the read that uses no
  * question, `load_topic_ai_reflected`, with the page's cookies, at the address the page itself used (every topic page reads it when it opens).
+ * Not for a page whose clock is Playwright's (`page.clock`): its `performance` keeps no resource entries, so the address is never found.
  */
 export async function privateSession<S>(page: Page): Promise<S | null> {
   const here = topicAreaOf(page);
   if (!here) throw new Error(`privateSession: ${page.url()} is not one of a topic's ten addresses`);
-  const address = await page.evaluate(() => performance.getEntriesByType("resource").map(entry => entry.name).find(name => name.includes("load_topic_ai_reflected")) ?? null);
-  if (!address) throw new Error(`privateSession: ${page.url()} has not read its private session (no load_topic_ai_reflected request)`);
+  // A topic page reads its private session when it opens; under load the page's own record of that request can land a moment after the
+  // caller gets here, so the address is waited for (bounded and positive) instead of read once. No other request replaces it. `expect.poll`
+  // hands nothing back, so the address is kept by the poll itself.
+  const failure = `privateSession: ${page.url()} has not read its private session (no load_topic_ai_reflected request)`;
+  let address: string | null = null;
+  await expect.poll(async () => {
+    address = await page.evaluate(() => performance.getEntriesByType("resource").map(entry => entry.name).find(name => name.includes("load_topic_ai_reflected")) ?? null);
+    return address;
+  }, { message: failure }).not.toBeNull();
+  if (!address) throw new Error(failure);
   const response = await page.request.post(address, {
     headers: { Origin: new URL(page.url()).origin, "Content-Type": "application/json" },
     data: JSON.stringify({ topic_id: here.topic, minimum: null }),
@@ -3540,9 +3549,10 @@ async function decisionsAt(pages: Page[], source: Page): Promise<void> {
 /**
  * Seeds `tracer_owner` and `tracer_observer` as related members and `tracer_consultant` as a member who is not related, runs `prepare`'s
  * CLI commands before anyone signs in, and opens the topic's decision area in three pages (owner, observer, consultant) with the frame's
- * workbench read and the S-08 read applied.
+ * workbench read and the S-08 read applied. With `clock` every page's timers run on Playwright's clock from before its first load (in real
+ * time until a test moves it).
  */
-export async function setupDecisionTopic(browser: Browser, label: string, prepare: (directory: string, topic: string, unique: string) => void, options: { approved?: boolean } = {}): Promise<DecisionFixture> {
+export async function setupDecisionTopic(browser: Browser, label: string, prepare: (directory: string, topic: string, unique: string) => void, options: { approved?: boolean; clock?: boolean } = {}): Promise<DecisionFixture> {
   const passwords = decisionPasswordEnv.map(name => process.env[name]);
   if (passwords.some(value => !value)) throw new Error("Set all three TRACER account passwords");
   const directory = mkdtempSync(join(tmpdir(), `ideapot-officialization-${label}-`));
@@ -3556,6 +3566,7 @@ export async function setupDecisionTopic(browser: Browser, label: string, prepar
     });
     prepare(directory, topic, unique);
     const pages = await Promise.all(contexts.map(context => context.newPage()));
+    if (options.clock) await Promise.all(pages.map(page => page.clock.install()));
     const requests: Request[] = [];
     for (const [index, page] of pages.entries()) {
       await signIn(page, decisionHandles[index], passwords[index]!);
