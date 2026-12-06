@@ -3,7 +3,7 @@ title: '자기 질문·하위 호출의 한도 합산과 다음 확인 대상'
 type: 'feature'
 ticket: '9'
 created: '2026-12-05'
-status: 'built'
+status: done
 baseline_revision: 'c3347d0f2a47ebd3219b91073257b4a0584491f9'
 route: 'full'
 route_source: 'auto'
