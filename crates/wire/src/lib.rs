@@ -1153,3 +1153,13 @@ pub struct IncomingExpertRequestWire {
 pub struct AiSessionErrorWire {
     pub code: String,
 }
+
+/// The deployment's automation limit, read-only: how many questions one
+/// private AI session may spend. `None` serializes as `null` and means the
+/// deployment has no limit configured, so no session can be opened. It is the
+/// value the server applies when it opens a session, never a session's own
+/// (administrator-raised) limit.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AutomationLimitPolicyWire {
+    pub question_limit: Option<u32>,
+}

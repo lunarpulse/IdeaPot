@@ -220,6 +220,7 @@ pub use services::attention::{
     mark_attention_read, read_notification_settings, set_notification_settings,
     AttentionCommandPorts, AttentionError, AttentionReadPorts, AttentionService,
 };
+pub use services::automation_policy::{read_automation_limit_policy, AutomationPolicyError};
 pub use services::breadth_depth::{
     check_breadth_depth, check_breadth_depth_with_progress, present_breadth_depth_checks,
     BreadthDepthAreaView, BreadthDepthCheckView, CheckBreadthDepthRequest, MissingMemberView,

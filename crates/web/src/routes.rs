@@ -2057,6 +2057,11 @@ fn FrameTopic(id: String) -> Element {
     );
     let notifications =
         crate::topic_frame::use_notification_read(settings_revision, read_again, settings_active);
+    // The deployment's automation limit starts once the settings screen or
+    // the private panel's automatic questions first show it.
+    let automation_active = use_signal(|| false);
+    let automation_policy =
+        crate::topic_frame::use_automation_policy_read(id.clone(), read_again, automation_active);
     let understanding_forms =
         crate::understanding_forms::use_understanding_forms(understanding_revision);
     let agreement_forms = crate::agreement_forms::use_agreement_forms(agreement_revision);
@@ -2189,6 +2194,8 @@ fn FrameTopic(id: String) -> Element {
         sharing_policy,
         notifications,
         settings_active,
+        automation_policy,
+        automation_active,
         settings_forms,
         share_material,
     });

@@ -6353,6 +6353,64 @@ export const automaticRequestOf = (payload: AutomaticPayload): Record<string, un
 
 export const automaticQuestions = (page: Page) => privatePanel(page).getByRole("region", { name: "Automatic questions", exact: true });
 export const startAutomaticButton = (page: Page) => automaticQuestions(page).getByRole("button", { name: "Start automatic questions", exact: true });
+export const stopAutomaticButton = (page: Page) => automaticQuestions(page).getByRole("button", { name: "Stop automatic questions", exact: true });
+
+/** Presses `Stop automatic questions` and waits for the app's own `stop_automatic_questions` request to be answered. */
+export async function stopAutomatic(page: Page): Promise<void> {
+  const [{ response, text }] = await Promise.all([
+    responseText(page, candidate => candidate.request().method() === "POST" && candidate.url().includes("stop_automatic_questions")),
+    stopAutomaticButton(page).click(),
+  ]);
+  expect(response.ok(), text).toBe(true);
+}
+
+// The automation limit (S-12's `Automation limit` permission-panel and S-03's automatic questions area; crates/web/src/{automation_policy,
+// settings_area,automatic_questions}.rs). One read-only policy — the deployment's `IDEAPOT_QUESTION_LIMIT` as the server applies it when it opens a
+// session, read by `read_automation_limit_policy` — drawn by both: S-12 as four rows (`Applies to`, `Question limit`, `Expert requests`, `Resuming`),
+// S-03 as a progress line (`data-automatic-progress`), a limit line and the path to S-12's panel. `data-limit` is `set`|`unset`; `data-question-limit`
+// the number, only when set. The expected value comes from the session's own `question_limit`, never from a literal.
+export type AutomaticProgress = "before_start" | "in_progress" | "exhausted";
+export type AutomationPolicy = { question_limit: number | null };
+export const automationPanel = (page: Page) => page.locator('section#settings-automation[data-component="permission-panel"]');
+export const automationLimitRow = (page: Page) => automationPanel(page).locator("#settings-automation-limit");
+/** The panel's four rows' values by their labels, in the panel's order. */
+export const automationRowLabels = ["Applies to", "Question limit", "Expert requests", "Resuming"] as const;
+export const automaticProgressLine = (page: Page) => automaticQuestions(page).locator('[data-component="automatic-progress"]');
+export const automaticLimitLine = (page: Page) => automaticQuestions(page).locator('[data-component="automatic-limit"]');
+/** S-03's path to S-12's panel: a control (the address is never in the private panel's markup), found by its marker and activated by its button name. */
+export const automaticSettingsLink = (page: Page) => automaticQuestions(page).locator('[data-component="automatic-settings-link"]').getByRole("button", { name: "Automation limit settings", exact: true });
+
+/** The address of the policy read the page made (`read_automation_limit_policy`); the page must have drawn S-12 or S-03's automatic questions. */
+export async function automationPolicyAddress(page: Page): Promise<string> {
+  const address = await page.evaluate(() => performance.getEntriesByType("resource").map(entry => entry.name).find(name => name.includes("read_automation_limit_policy")) ?? null);
+  if (!address) throw new Error(`automationPolicyAddress: ${page.url()} has made no read_automation_limit_policy request`);
+  return address;
+}
+
+/** The policy read of `topic` sent at `address` as the person `page` is signed in as: the status and the body the server answered. */
+export async function readAutomationPolicyAs(page: Page, address: string, topic: string): Promise<{ ok: boolean; status: number; text: string }> {
+  const response = await page.request.post(address, {
+    headers: { Origin: new URL(page.url()).origin, "Content-Type": "application/json" },
+    data: JSON.stringify({ topic_id: topic }),
+  });
+  return { ok: response.ok(), status: response.status(), text: await response.text() };
+}
+
+/** Opens S-12 of `topic`, takes the policy read the screen made (its exact keys) and waits for the panel to show it. */
+export async function openAutomationPolicy(page: Page, topic: string, navigate?: () => Promise<unknown>): Promise<AutomationPolicy> {
+  let policy: AutomationPolicy | undefined;
+  const read = page.waitForResponse(async response => {
+    if (!response.url().includes("read_automation_limit_policy") || !response.ok()) return false;
+    policy = await response.json().catch(() => undefined) as AutomationPolicy | undefined;
+    return policy !== undefined;
+  });
+  await openSettings(page, topic, navigate);
+  await read;
+  expect(Object.keys(policy!)).toEqual(["question_limit"]);
+  await expect(automationPanel(page)).toBeVisible();
+  await expect(automationLimitRow(page)).toHaveAttribute("data-limit", policy!.question_limit === null ? "unset" : "set");
+  return policy!;
+}
 export const automaticRunItem = (page: Page, run: string) => automaticQuestions(page).locator(`li[id="automatic-run-${recordTail(run)}"]`);
 export const automaticRunItems = (page: Page) => automaticQuestions(page).locator('li[id^="automatic-run-"]');
 export const automaticQuestionItem = (page: Page, question: string) => automaticQuestions(page).locator(`li[id="automatic-question-${recordTail(question)}"]`);

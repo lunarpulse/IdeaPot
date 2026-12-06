@@ -3940,6 +3940,29 @@ pub(crate) enum Msg {
     AutomaticStepsRun {
         steps: String,
     },
+    AutomationHeading,
+    AutomationUnitRow,
+    AutomationUnitValue,
+    AutomationLimitRow,
+    AutomationLimitValue {
+        limit: u32,
+    },
+    AutomationLimitUnset,
+    AutomationExpertRow,
+    AutomationExpertValue,
+    AutomationResumeRow,
+    AutomationResumeValue,
+    AutomationNote,
+    AutomationLoadFailed,
+    AutomaticProgressBeforeStart,
+    AutomaticProgressInProgress,
+    AutomaticProgressExhausted,
+    AutomaticLimitLine {
+        limit: u32,
+    },
+    AutomaticLimitUnset,
+    AutomaticSettingsLink,
+    AutomationLoading,
 }
 
 impl Msg {
@@ -7421,6 +7444,25 @@ impl Msg {
         Msg::AutomaticStepsRun {
             steps: String::new(),
         },
+        Msg::AutomationHeading,
+        Msg::AutomationUnitRow,
+        Msg::AutomationUnitValue,
+        Msg::AutomationLimitRow,
+        Msg::AutomationLimitValue { limit: 0 },
+        Msg::AutomationLimitUnset,
+        Msg::AutomationExpertRow,
+        Msg::AutomationExpertValue,
+        Msg::AutomationResumeRow,
+        Msg::AutomationResumeValue,
+        Msg::AutomationNote,
+        Msg::AutomationLoadFailed,
+        Msg::AutomaticProgressBeforeStart,
+        Msg::AutomaticProgressInProgress,
+        Msg::AutomaticProgressExhausted,
+        Msg::AutomaticLimitLine { limit: 0 },
+        Msg::AutomaticLimitUnset,
+        Msg::AutomaticSettingsLink,
+        Msg::AutomationLoading,
     ];
 }
 
@@ -9756,6 +9798,25 @@ fn example_index(msg: &Msg) -> usize {
         Msg::AutomaticNextCheck { .. } => 2228,
         Msg::AutomaticContinued { .. } => 2229,
         Msg::AutomaticStepsRun { .. } => 2230,
+        Msg::AutomationHeading => 2231,
+        Msg::AutomationUnitRow => 2232,
+        Msg::AutomationUnitValue => 2233,
+        Msg::AutomationLimitRow => 2234,
+        Msg::AutomationLimitValue { .. } => 2235,
+        Msg::AutomationLimitUnset => 2236,
+        Msg::AutomationExpertRow => 2237,
+        Msg::AutomationExpertValue => 2238,
+        Msg::AutomationResumeRow => 2239,
+        Msg::AutomationResumeValue => 2240,
+        Msg::AutomationNote => 2241,
+        Msg::AutomationLoadFailed => 2242,
+        Msg::AutomaticProgressBeforeStart => 2243,
+        Msg::AutomaticProgressInProgress => 2244,
+        Msg::AutomaticProgressExhausted => 2245,
+        Msg::AutomaticLimitLine { .. } => 2246,
+        Msg::AutomaticLimitUnset => 2247,
+        Msg::AutomaticSettingsLink => 2248,
+        Msg::AutomationLoading => 2249,
     }
 }
 

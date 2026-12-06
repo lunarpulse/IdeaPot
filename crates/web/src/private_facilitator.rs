@@ -1344,10 +1344,11 @@ mod tests {
     }
 
     /// A new member opens the panel: the close button, the question, `Ask
-    /// privately`, the closed facilitation mode and the closed tools — five
-    /// controls; opening the session is one of the tools.
+    /// privately`, the closed facilitation mode, the path to the automation
+    /// limit settings and the closed tools — six controls; opening the
+    /// session is one of the tools.
     #[test]
-    fn on_open_the_panel_shows_five_controls_for_a_new_member() {
+    fn on_open_the_panel_shows_six_controls_for_a_new_member() {
         let html = render(panel_props(None));
         let panel = &html[html
             .find("<section id=\"private-facilitator\"")
@@ -1359,6 +1360,7 @@ mod tests {
                 "private-ai-question",
                 "ask-ai-submit",
                 "summary:ask-ai-options",
+                "automatic-settings",
                 "summary:private-tools",
             ],
             "{html}"

@@ -14,6 +14,12 @@ pub(crate) struct PanelRow {
     pub(crate) label: Msg,
     pub(crate) value: Msg,
     pub(crate) marker: Option<&'static str>,
+    /// The element id of the value, when a surface or a test names the row.
+    pub(crate) id: Option<&'static str>,
+    /// Set on the value row of a numeric limit: `Some(Some(n))` a limit of
+    /// `n`, `Some(None)` no limit configured. It becomes `data-limit` and
+    /// `data-question-limit`.
+    pub(crate) limit: Option<Option<u32>>,
 }
 
 impl PanelRow {
@@ -22,6 +28,8 @@ impl PanelRow {
             label,
             value,
             marker: None,
+            id: None,
+            limit: None,
         }
     }
 
@@ -30,6 +38,24 @@ impl PanelRow {
             label,
             value,
             marker: Some(marker),
+            id: None,
+            limit: None,
+        }
+    }
+
+    /// A row whose value is named by `id` and carries a numeric limit.
+    pub(crate) fn limited(
+        label: Msg,
+        value: Msg,
+        id: &'static str,
+        limit: Option<Option<u32>>,
+    ) -> Self {
+        Self {
+            label,
+            value,
+            marker: None,
+            id: Some(id),
+            limit,
         }
     }
 }
@@ -64,7 +90,13 @@ pub(crate) fn PermissionPanel(
             dl { class: "permission-panel__rows",
                 for (index , row) in rows.iter().enumerate() {
                     dt { key: "{index}", "{t.get(row.label.clone())}" }
-                    dd { "data-component": row.marker, "{t.get(row.value.clone())}" }
+                    dd {
+                        id: row.id,
+                        "data-component": row.marker,
+                        "data-limit": row.limit.map(limit_token),
+                        "data-question-limit": row.limit.flatten().map(|limit| limit.to_string()),
+                        "{t.get(row.value.clone())}"
+                    }
                 }
             }
             if let Some(note) = note {
@@ -72,6 +104,15 @@ pub(crate) fn PermissionPanel(
             }
             {children}
         }
+    }
+}
+
+/// The `data-limit` token of a numeric limit row.
+fn limit_token(limit: Option<u32>) -> &'static str {
+    if limit.is_some() {
+        crate::machine_text::AUTOMATION_LIMIT_SET
+    } else {
+        crate::machine_text::AUTOMATION_LIMIT_UNSET
     }
 }
 

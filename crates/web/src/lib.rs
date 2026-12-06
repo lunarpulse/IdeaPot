@@ -11,6 +11,7 @@ pub mod artifacts;
 pub(crate) mod assistant_forms;
 pub mod attention;
 pub(crate) mod automatic_questions;
+pub mod automation_policy;
 pub mod breadth_depth;
 pub(crate) mod claim_drafts;
 pub(crate) mod claim_form;

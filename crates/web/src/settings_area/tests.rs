@@ -894,3 +894,134 @@ pub(crate) fn render_retained_in(text: Text) -> String {
         ..AreaProps::default()
     })
 }
+
+/// What the frame's automation limit read holds for the panel: not started,
+/// failed, or the deployment's value (a number or none).
+#[derive(Clone, Copy, PartialEq)]
+enum Seen {
+    Unstarted,
+    Failed,
+    Read(Option<u32>),
+}
+
+#[component]
+fn AutomationHarness(seen: Seen, text: Text) -> Element {
+    use_context_provider(|| text.locale());
+    let data = crate::form::tests::fixtures::topic_data(vec![]);
+    crate::test_support::provide_frame_artifacts(
+        &data,
+        crate::test_support::FrameReads {
+            automation_policy: match seen {
+                Seen::Read(limit) => Some(ideapot_wire::AutomationLimitPolicyWire {
+                    question_limit: limit,
+                }),
+                _ => None,
+            },
+            automation_policy_failed: seen == Seen::Failed,
+            ..crate::test_support::FrameReads::default()
+        },
+    );
+    rsx! { AutomationPolicyPanel {} }
+}
+
+fn render_automation(seen: Seen, text: Text) -> String {
+    let mut dom =
+        VirtualDom::new_with_props(AutomationHarness, AutomationHarnessProps { seen, text });
+    crate::test_support::provide_frame_roots(&mut dom);
+    dom.rebuild_in_place();
+    for _ in 0..4 {
+        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+    }
+    dioxus_ssr::render(&dom)
+}
+
+fn limit_read(limit: Option<u32>) -> Seen {
+    Seen::Read(limit)
+}
+
+#[test]
+fn the_automation_panel_shows_four_read_only_rows_with_the_deployment_value() {
+    let html = render_automation(limit_read(Some(7)), Text::english());
+    assert_in_order(
+        &html,
+        &[
+            "id=\"settings-automation\"",
+            "id=\"settings-automation-heading\"",
+            ">Automation limit</h3>",
+            "id=\"settings-automation-unit\"",
+            "private AI session; every model call spends one of it.",
+            "id=\"settings-automation-limit\"",
+            "data-limit=\"set\"",
+            "data-question-limit=\"7\"",
+            "7 per session",
+            "id=\"settings-automation-expert\"",
+            "Included: a request to an expert spends one of the session",
+            "id=\"settings-automation-resume\"",
+            "nothing resumes by itself.",
+            "This is read-only.",
+        ],
+    );
+    // Read only: no form, no button, no input.
+    for control in ["<form", "<button", "<input", "<select", "<textarea"] {
+        assert!(!html.contains(control), "{control}: {html}");
+    }
+    // No other row carries the limit.
+    assert_eq!(html.matches("data-question-limit").count(), 1, "{html}");
+}
+
+#[test]
+fn an_unset_deployment_value_reads_not_set_and_has_no_number() {
+    let html = render_automation(limit_read(None), Text::english());
+    assert!(html.contains("data-limit=\"unset\""), "{html}");
+    assert!(!html.contains("data-question-limit"), "{html}");
+    assert!(
+        html.contains("Not set: a private AI session cannot be opened."),
+        "{html}"
+    );
+    // Positive control: a set value has the number and no such sentence.
+    let set = render_automation(limit_read(Some(10)), Text::english());
+    assert!(set.contains("data-question-limit=\"10\""), "{set}");
+    assert!(!set.contains("Not set:"), "{set}");
+}
+
+#[test]
+fn the_automation_panel_says_it_could_not_read_and_shows_no_value_before_a_read() {
+    // Before the read starts nothing is said and no request is made.
+    let loading = render_automation(Seen::Unstarted, Text::english());
+    assert!(!loading.contains("could not be loaded"), "{loading}");
+    let failed = render_automation(Seen::Failed, Text::english());
+    assert!(
+        failed.contains("id=\"settings-automation-failed\""),
+        "{failed}"
+    );
+    assert!(
+        failed.contains("The automation limit could not be loaded."),
+        "{failed}"
+    );
+    for html in [&loading, &failed] {
+        assert!(
+            html.contains("id=\"settings-automation-heading\""),
+            "{html}"
+        );
+        assert!(!html.contains("settings-automation-limit"), "{html}");
+        assert!(!html.contains("data-limit"), "{html}");
+    }
+}
+
+#[test]
+fn the_screen_draws_the_automation_panel_between_sharing_and_notifications() {
+    let html = render_screen_in(Text::english());
+    assert_in_order(
+        &html,
+        &[
+            "id=\"settings-sharing\"",
+            "id=\"settings-automation\"",
+            "id=\"notification-settings\"",
+        ],
+    );
+    assert!(
+        crate::test_support::repeated_ids(&html).is_empty(),
+        "{:?}",
+        crate::test_support::repeated_ids(&html)
+    );
+}

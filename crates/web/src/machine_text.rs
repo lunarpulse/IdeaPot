@@ -1233,3 +1233,15 @@ pub(crate) const JS_REVEAL_SCRIPT: &str = "window.__ipReveal = (explicit) => { c
 
 pub(crate) const ACCEPT_IMAGE: &str = ".png,.jpg,.jpeg,.webp";
 pub(crate) const REGISTRATION_ACCEPT: &str = ".md,.pdf,.docx,.png,.jpg,.jpeg,.webp";
+
+/// The automation limit's DOM tokens: whether the deployment value is set
+/// (`data-limit`), and the S-03 automatic progress states
+/// (`data-automatic-progress`).
+pub(crate) const AUTOMATION_LIMIT_SET: &str = "set";
+pub(crate) const AUTOMATION_LIMIT_UNSET: &str = "unset";
+pub(crate) const AUTOMATIC_PROGRESS_BEFORE_START: &str = "before_start";
+pub(crate) const AUTOMATIC_PROGRESS_IN_PROGRESS: &str = "in_progress";
+pub(crate) const AUTOMATIC_PROGRESS_EXHAUSTED: &str = "exhausted";
+/// The settings screen's automation limit panel heading, the anchor S-03's
+/// settings path names.
+pub(crate) const AUTOMATION_PANEL_HEADING_ANCHOR: &str = "settings-automation-heading";

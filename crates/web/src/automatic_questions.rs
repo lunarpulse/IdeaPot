@@ -22,7 +22,8 @@ use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::{
     AiSessionWire, AnswerAutomaticQuestionWire, AutomaticQuestionWire, AutomaticRunStatusWire,
-    AutomaticRunWire, CheckStepWire, StartAutomaticQuestionsWire, StopAutomaticQuestionsWire,
+    AutomaticRunWire, AutomationLimitPolicyWire, CheckStepWire, StartAutomaticQuestionsWire,
+    StopAutomaticQuestionsWire,
 };
 
 use crate::controls::{ActionControl, ActionKind, FeedbackMessage, InputControl, Tone};
@@ -148,6 +149,53 @@ fn active_run(session: &AiSessionWire) -> Option<&AutomaticRunWire> {
             AutomaticRunStatusWire::Generating | AutomaticRunStatusWire::WaitingForAnswer
         )
     })
+}
+
+/// Where the automatic questions of a session stand: nothing started, a run
+/// open, or the budget (or the last run) spent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AutomaticProgress {
+    BeforeStart,
+    InProgress,
+    Exhausted,
+}
+
+/// The progress of the session's automatic questions, told from the session
+/// wire alone: an open run is in progress; otherwise a spent or paused budget
+/// or a last run that was exhausted is exhausted; anything else (a stopped,
+/// interrupted or completed last run, or none) does not keep a new explicit
+/// start from being made, so it is before the start.
+pub(crate) fn automatic_progress(session: &AiSessionWire) -> AutomaticProgress {
+    if active_run(session).is_some() {
+        AutomaticProgress::InProgress
+    } else if crate::private_facilitator::budget_stop(session).is_some()
+        || session
+            .automatic_runs
+            .last()
+            .is_some_and(|run| matches!(run.status, AutomaticRunStatusWire::Exhausted))
+    {
+        AutomaticProgress::Exhausted
+    } else {
+        AutomaticProgress::BeforeStart
+    }
+}
+
+impl AutomaticProgress {
+    fn text(self) -> Msg {
+        match self {
+            Self::BeforeStart => Msg::AutomaticProgressBeforeStart,
+            Self::InProgress => Msg::AutomaticProgressInProgress,
+            Self::Exhausted => Msg::AutomaticProgressExhausted,
+        }
+    }
+
+    fn token(self) -> &'static str {
+        match self {
+            Self::BeforeStart => crate::machine_text::AUTOMATIC_PROGRESS_BEFORE_START,
+            Self::InProgress => crate::machine_text::AUTOMATIC_PROGRESS_IN_PROGRESS,
+            Self::Exhausted => crate::machine_text::AUTOMATIC_PROGRESS_EXHAUSTED,
+        }
+    }
 }
 
 /// The run and the question an answer may be recorded for: the readable,
@@ -480,12 +528,92 @@ fn step_word(step: CheckStepWire) -> Msg {
     }
 }
 
+/// The path to the topic's automation limit panel (S-12): a control, not a
+/// link, so the topic's address stays out of the private panel's markup; it
+/// moves through the router to the same address.
+#[component]
+fn AutomaticSettingsLink(topic_id: String) -> Element {
+    let t = use_text();
+    // Built here, outside the markup: the address never reaches the markup.
+    let target = crate::topic_links::record_href(
+        &topic_id,
+        crate::machine_text::AUTOMATION_PANEL_HEADING_ANCHOR,
+    );
+    rsx! {
+        p { class: "type-meta", "data-component": "automatic-settings-link",
+            ActionControl {
+                id: "automatic-settings",
+                label: t.get(Msg::AutomaticSettingsLink).into_owned(),
+                kind: ActionKind::Secondary,
+                onclick: move |_| crate::topic_links::go_in_app(&target),
+            }
+        }
+    }
+}
+
+/// The automatic progress line and, once the deployment's policy is read, the
+/// question limit line (the same value S-12 shows). A policy still being read
+/// or lost draws no limit line: the settings path beside it leads to the
+/// panel that says why.
+#[component]
+fn AutomaticPolicyLines(
+    progress: AutomaticProgress,
+    policy: Option<AutomationLimitPolicyWire>,
+) -> Element {
+    let t = use_text();
+    let limit = policy.map(|policy| {
+        (
+            policy.question_limit,
+            match policy.question_limit {
+                Some(limit) => Msg::AutomaticLimitLine { limit },
+                None => Msg::AutomaticLimitUnset,
+            },
+        )
+    });
+    let token = limit.as_ref().map(|(limit, _)| {
+        if limit.is_some() {
+            crate::machine_text::AUTOMATION_LIMIT_SET
+        } else {
+            crate::machine_text::AUTOMATION_LIMIT_UNSET
+        }
+    });
+    rsx! {
+        p {
+            id: "automatic-progress",
+            class: "type-meta",
+            "data-component": "automatic-progress",
+            "data-automatic-progress": progress.token(),
+            "{t.get(progress.text())}"
+        }
+        if let Some((limit, line)) = limit.clone() {
+            p {
+                id: "automatic-limit",
+                class: "type-meta",
+                "data-component": "automatic-limit",
+                "data-limit": token,
+                "data-question-limit": limit.map(|limit| limit.to_string()),
+                "{t.get(line.clone())}"
+            }
+        }
+    }
+}
+
 /// The section of the private panel for automatic questions.
 #[component]
 pub(crate) fn AutomaticQuestions(topic_id: String) -> Element {
-    let _ = topic_id;
     let t = use_text();
     let frame = use_context::<TopicFrameState>();
+    // The open private panel starts the frame's automation limit read, the
+    // same one the settings screen shows. A closed panel keeps its contents
+    // mounted, so it starts nothing for a screen nobody opened.
+    let panel_open = use_context::<crate::context_header::TopicContext>().assistant;
+    let mut automation_active = frame.automation_active;
+    use_effect(move || {
+        if panel_open() && !*automation_active.peek() {
+            automation_active.set(true);
+        }
+    });
+    let policy = frame.automation_policy.policy();
     let assistant = frame.assistant;
     let state = assistant.automatic;
     let request = (state.request)();
@@ -501,6 +629,7 @@ pub(crate) fn AutomaticQuestions(topic_id: String) -> Element {
                 class: "stack-tight",
                 {heading}
                 p { "{t.get(Msg::AutomaticNeedsSession)}" }
+                AutomaticSettingsLink { topic_id }
             }
         };
     };
@@ -570,6 +699,8 @@ pub(crate) fn AutomaticQuestions(topic_id: String) -> Element {
             "aria-labelledby": "automatic-questions-heading",
             class: "stack-tight",
             {heading}
+            AutomaticPolicyLines { progress: automatic_progress(&session), policy }
+            AutomaticSettingsLink { topic_id: topic_id.clone() }
             p { id: HELP_ID, class: "type-meta", "data-component": "automatic-purpose",
                 "{t.get(Msg::AutomaticHelp)}"
             }
@@ -995,4 +1126,265 @@ fn leave(state: AutomaticState, step: Step) {
             state.draft = None;
         }
     });
+}
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use super::*;
+    use crate::context_header::{ContentView, TopicContext};
+    use crate::form::tests::session_read;
+
+    fn run(status: AutomaticRunStatusWire) -> AutomaticRunWire {
+        AutomaticRunWire {
+            run_id: Uuid::from_u128(30),
+            status,
+            topic_version: 1,
+            questions: Vec::new(),
+            next_check: None,
+            continued: None,
+        }
+    }
+
+    fn session_with(runs: &[AutomaticRunStatusWire], remaining: u32) -> AiSessionWire {
+        let mut session = session_read();
+        session.remaining = remaining;
+        session.automatic_runs = runs.iter().copied().map(run).collect();
+        session
+    }
+
+    #[test]
+    fn progress_is_before_start_in_progress_or_exhausted_from_the_session_alone() {
+        use AutomaticProgress::{BeforeStart, Exhausted, InProgress};
+        use AutomaticRunStatusWire as Status;
+        // Before the start: no run, or a last run that does not keep a new
+        // explicit start from being made.
+        assert_eq!(automatic_progress(&session_with(&[], 4)), BeforeStart);
+        for status in [Status::Stopped, Status::Interrupted, Status::Completed] {
+            assert_eq!(automatic_progress(&session_with(&[status], 4)), BeforeStart);
+        }
+        // An open run is in progress.
+        for status in [Status::Generating, Status::WaitingForAnswer] {
+            assert_eq!(automatic_progress(&session_with(&[status], 4)), InProgress);
+        }
+        assert_eq!(
+            automatic_progress(&session_with(&[Status::Exhausted, Status::Generating], 4)),
+            InProgress
+        );
+        // Exhausted: a last run that was, no questions left, or a pause.
+        assert_eq!(
+            automatic_progress(&session_with(&[Status::Exhausted], 4)),
+            Exhausted
+        );
+        assert_eq!(
+            automatic_progress(&session_with(&[Status::Completed], 0)),
+            Exhausted
+        );
+        assert_eq!(automatic_progress(&session_with(&[], 0)), Exhausted);
+        let mut paused = session_with(&[Status::Stopped], 4);
+        paused.exhausted = true;
+        assert_eq!(automatic_progress(&paused), Exhausted);
+        // Resumed with questions left: a new start is possible again.
+        paused.resumed = true;
+        assert_eq!(automatic_progress(&paused), BeforeStart);
+        // An earlier exhausted run followed by a later one does not count.
+        assert_eq!(
+            automatic_progress(&session_with(&[Status::Exhausted, Status::Completed], 4)),
+            BeforeStart
+        );
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct SectionProps {
+        session: Option<AiSessionWire>,
+        open: bool,
+    }
+
+    #[component]
+    fn SectionHarness(props: SectionProps) -> Element {
+        use_context_provider(|| crate::live_updates::LiveState {
+            notification: Signal::new(None),
+            epoch: Signal::new(0),
+            applied: Signal::new(None),
+        });
+        use_context_provider(|| TopicContext {
+            facts: Signal::new(None),
+            view: Signal::new(ContentView::Exploration),
+            read_again: Signal::new(0),
+            assistant: Signal::new(props.open),
+        });
+        let frame =
+            crate::test_support::provide_frame(&crate::form::tests::fixtures::topic_data(vec![]));
+        use_hook(|| {
+            let mut session = frame.assistant.session;
+            session.set(props.session.clone());
+        });
+        let started = (frame.automation_active)();
+        rsx! {
+            AutomaticQuestions { topic_id: Uuid::from_u128(7).to_string() }
+            p { "automation-started={started}" }
+        }
+    }
+
+    fn render_section(session: Option<AiSessionWire>) -> String {
+        render_section_in(session, true, crate::work_mode::WorkMode::Full)
+    }
+
+    fn render_section_in(
+        session: Option<AiSessionWire>,
+        open: bool,
+        mode: crate::work_mode::WorkMode,
+    ) -> String {
+        let mut dom = VirtualDom::new_with_props(SectionHarness, SectionProps { session, open });
+        crate::test_support::provide_mode_root(&mut dom, mode);
+        dom.rebuild_in_place();
+        for _ in 0..4 {
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        }
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn the_read_starts_only_while_the_private_panel_is_open() {
+        use crate::work_mode::WorkMode;
+        let closed = render_section_in(None, false, WorkMode::Full);
+        assert!(closed.contains("automation-started=false"), "{closed}");
+        let open = render_section_in(None, true, WorkMode::Full);
+        assert!(open.contains("automation-started=true"), "{open}");
+    }
+
+    #[test]
+    fn in_the_simple_view_the_private_panel_keeps_no_settings_control() {
+        use crate::work_mode::WorkMode;
+        // The simple view leaves the private panel only reading and points to
+        // full work: the settings path is a control, so full work brings it
+        // back (`work-mode.spec.ts` pins the panel's controls on the screen).
+        for session in [None, Some(session_with(&[], 4))] {
+            let html = render_section_in(session.clone(), true, WorkMode::Simple);
+            assert!(!html.contains("id=\"automatic-settings\""), "{html}");
+            let full = render_section_in(session, true, WorkMode::Full);
+            assert!(full.contains("id=\"automatic-settings\""), "{full}");
+        }
+    }
+
+    #[component]
+    fn LinesHarness(
+        progress: AutomaticProgress,
+        policy: Option<AutomationLimitPolicyWire>,
+    ) -> Element {
+        rsx! { AutomaticPolicyLines { progress, policy } }
+    }
+
+    fn render_lines(
+        progress: AutomaticProgress,
+        policy: Option<AutomationLimitPolicyWire>,
+    ) -> String {
+        let mut dom =
+            VirtualDom::new_with_props(LinesHarness, LinesHarnessProps { progress, policy });
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn without_a_session_only_the_settings_path_is_shown() {
+        let html = render_section(None);
+        assert!(
+            html.contains("data-component=\"automatic-settings-link\""),
+            "{html}"
+        );
+        assert!(html.contains("id=\"automatic-settings\""), "{html}");
+        assert!(
+            html.contains(">Automation limit settings</button>"),
+            "{html}"
+        );
+        // A control, not a link: no address is in the markup.
+        assert!(!html.contains("sharing-settings"), "{html}");
+        assert!(
+            !html.contains("data-component=\"automatic-progress\""),
+            "{html}"
+        );
+        assert!(
+            !html.contains("data-component=\"automatic-limit\""),
+            "{html}"
+        );
+        assert!(!html.contains("Automatic progress"), "{html}");
+    }
+
+    #[test]
+    fn with_a_session_the_head_has_the_status_line_and_the_settings_path() {
+        use AutomaticRunStatusWire as Status;
+        for (runs, remaining, token, text) in [
+            (vec![], 4, "before_start", "Automatic progress: not started"),
+            (
+                vec![Status::WaitingForAnswer],
+                4,
+                "in_progress",
+                "Automatic progress: in progress",
+            ),
+            (
+                vec![Status::Completed],
+                0,
+                "exhausted",
+                "Automatic progress: exhausted",
+            ),
+        ] {
+            let html = render_section(Some(session_with(&runs, remaining)));
+            assert!(
+                html.contains(&format!("data-automatic-progress=\"{token}\"")),
+                "{html}"
+            );
+            assert!(html.contains(text), "{html}");
+            assert!(html.contains("id=\"automatic-settings\""), "{html}");
+            assert!(!html.contains("sharing-settings"), "{html}");
+            // The head: heading, then progress, then the path, then the help.
+            let at = |needle: &str| {
+                html.find(needle)
+                    .unwrap_or_else(|| panic!("{needle}: {html}"))
+            };
+            assert!(at("id=\"automatic-questions-heading\"") < at("id=\"automatic-progress\""));
+            assert!(
+                at("id=\"automatic-progress\"") < at("data-component=\"automatic-settings-link\"")
+            );
+            assert!(
+                at("data-component=\"automatic-settings-link\"")
+                    < at("id=\"automatic-questions-help\"")
+            );
+            // The start control and the empty-run line are as before.
+            assert!(html.contains("id=\"automatic-start\""), "{html}");
+        }
+    }
+
+    #[test]
+    fn the_limit_line_shows_the_deployment_value_or_that_none_is_set() {
+        use AutomaticProgress::BeforeStart;
+        let set = render_lines(
+            BeforeStart,
+            Some(AutomationLimitPolicyWire {
+                question_limit: Some(7),
+            }),
+        );
+        assert!(set.contains("data-component=\"automatic-limit\""), "{set}");
+        assert!(set.contains("data-limit=\"set\""), "{set}");
+        assert!(set.contains("data-question-limit=\"7\""), "{set}");
+        assert!(set.contains("Question limit: 7 per session"), "{set}");
+        let unset = render_lines(
+            BeforeStart,
+            Some(AutomationLimitPolicyWire {
+                question_limit: None,
+            }),
+        );
+        assert!(unset.contains("data-limit=\"unset\""), "{unset}");
+        assert!(!unset.contains("data-question-limit"), "{unset}");
+        assert!(
+            unset.contains("Question limit: not set; a private AI session cannot be opened."),
+            "{unset}"
+        );
+        // A policy not read (being read or lost) draws no value, and the
+        // progress stays.
+        let html = render_lines(BeforeStart, None);
+        assert!(!html.contains("automatic-limit"), "{html}");
+        assert!(
+            html.contains("data-automatic-progress=\"before_start\""),
+            "{html}"
+        );
+    }
 }

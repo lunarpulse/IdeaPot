@@ -18,6 +18,7 @@ use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::{NotificationDeliveryWire, NotificationSettingsWire, SharingPolicyWire};
 
+use crate::automation_policy::policy_rows;
 use crate::context_header::TopicContext;
 use crate::controls::{ActionControl, ActionKind, FeedbackMessage, Tone};
 use crate::form::SharingScopeKey;
@@ -101,9 +102,13 @@ pub(crate) fn SettingsArea(topic_id: String) -> Element {
     let context = use_context::<TopicContext>();
     let hydrated = use_hydrated();
     let mut active = state.settings_active;
+    let mut automation_active = state.automation_active;
     use_effect(move || {
         if !*active.peek() {
             active.set(true);
+        }
+        if !*automation_active.peek() {
+            automation_active.set(true);
         }
     });
     // A document load or a router move to an address with a fragment (the
@@ -171,6 +176,7 @@ fn SettingsBody(topic_id: Uuid, snapshot: Rc<SharingPolicySnapshot>, stale: bool
                 }
             }
             SharingPanel { topic_id, policy, reload_generation }
+            AutomationPolicyPanel {}
             NotificationsPanel { topic_id, reload_generation }
         }
     }
@@ -203,6 +209,40 @@ pub(crate) fn SharingPanel(
                 scope: SharingScopeKey::Topic,
                 policy: Some(policy.clone()),
                 reload_generation,
+            }
+        }
+    }
+}
+
+/// The automation limit panel: what the limit applies to, its value (or
+/// that none is set), that a request to an expert is included and who
+/// resumes a session, read only. It takes the frame's policy read: still
+/// being read, or failed, it says so instead of rows; a read again that
+/// failed keeps the last read's rows.
+#[component]
+fn AutomationPolicyPanel() -> Element {
+    let t = use_text();
+    let read = use_context::<TopicFrameState>().automation_policy;
+    let policy = read.policy();
+    let status = read.status();
+    let rows = policy.as_ref().map(policy_rows).unwrap_or_default();
+    rsx! {
+        PermissionPanel {
+            id: "settings-automation",
+            heading: Msg::AutomationHeading,
+            rows,
+            note: Some(Msg::AutomationNote),
+            focusable: true,
+            if policy.is_none() {
+                if status.failed {
+                    FeedbackMessage {
+                        id: "settings-automation-failed",
+                        tone: Tone::Error,
+                        text: t.get(Msg::AutomationLoadFailed).into_owned(),
+                    }
+                } else if status.updating {
+                    p { role: "status", class: "type-meta", "{t.get(Msg::AutomationLoading)}" }
+                }
             }
         }
     }

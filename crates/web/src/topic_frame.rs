@@ -29,7 +29,7 @@ use ideapot_wire::execution::ExecutionsWire;
 use ideapot_wire::impact::ImpactReviewWire;
 use ideapot_wire::understanding::TopicUnderstandingWire;
 use ideapot_wire::workbench::TopicWorkbenchWire;
-use ideapot_wire::{NotificationSettingsWire, SharingPolicyWire};
+use ideapot_wire::{AutomationLimitPolicyWire, NotificationSettingsWire, SharingPolicyWire};
 
 use crate::context_header::{RefusedTopic, TopicContext};
 use crate::controls::{ActionControl, ActionKind, FeedbackMessage, Tone};
@@ -1440,6 +1440,104 @@ where
     }
 }
 
+/// The deployment's automation limit, read for the settings screen (S-12)
+/// and the private panel's automatic questions (S-03). Like the person's
+/// notification settings it is outside the frame's latch and refusal (a
+/// failure is said where it is shown), starts the first time either screen
+/// opens (`active`: no request before, so server rendering makes none) and
+/// again with the header's Read again (`reload`). The last successful read
+/// stays through a failed one (see [`ReadState`]).
+#[derive(Clone, Copy)]
+pub(crate) struct AutomationPolicyRead {
+    pub(crate) resource: Resource<ReadResult<AutomationLimitPolicyWire>>,
+    pub(crate) state: Signal<ReadState<AutomationLimitPolicyWire>>,
+    pub(crate) active: Signal<bool>,
+}
+
+impl AutomationPolicyRead {
+    /// The policy of the last successful read; none before one answered or
+    /// while the first one failed.
+    pub(crate) fn policy(&self) -> Option<AutomationLimitPolicyWire> {
+        self.state
+            .read()
+            .view(self.resource.read_unchecked().as_ref(), never_refused)
+            .map(|policy| *policy)
+    }
+
+    /// Whether the latest read failed.
+    pub(crate) fn failed(&self) -> bool {
+        matches!(&*self.resource.read_unchecked(), Some(Err(_)))
+    }
+
+    /// Whether this read failed and whether one is under way; a read that
+    /// has not started is neither.
+    pub(crate) fn status(&self) -> ReadStatus {
+        let started = (self.active)();
+        ReadStatus {
+            failed: started && self.failed(),
+            updating: started && !self.resource.finished(),
+        }
+    }
+}
+
+/// The automation limit read (see [`AutomationPolicyRead`]): started by
+/// `active`, then again by `reload`.
+pub(crate) fn use_automation_policy_read(
+    topic_id: String,
+    reload: Signal<u64>,
+    active: Signal<bool>,
+) -> AutomationPolicyRead {
+    use_automation_policy_read_from(
+        topic_id,
+        reload,
+        active,
+        crate::automation_policy::read_automation_limit_policy,
+    )
+}
+
+/// [`use_automation_policy_read`] with the read it makes (the tests stand
+/// in for the server's).
+pub(crate) fn use_automation_policy_read_from<F, Fut>(
+    topic_id: String,
+    reload: Signal<u64>,
+    active: Signal<bool>,
+    fetch: F,
+) -> AutomationPolicyRead
+where
+    F: Fn(String) -> Fut + Copy + 'static,
+    Fut: Future<Output = Result<AutomationLimitPolicyWire, ServerFnError>> + 'static,
+{
+    let resource = use_resource(move || {
+        let started = active();
+        let _reload = reload();
+        let topic_id = topic_id.clone();
+        async move {
+            // Not started: no request until a screen that shows it opens.
+            if !started {
+                return std::future::pending().await;
+            }
+            fetch(topic_id).await.map(Rc::new)
+        }
+    });
+    let mut state = use_signal(ReadState::default);
+    use_effect(move || {
+        let response = resource.read();
+        let Some(result) = &*response else {
+            return;
+        };
+        let mut next = state.peek().clone();
+        next.apply(result, never_refused);
+        if *state.peek() != next {
+            state.set(next);
+        }
+    });
+    AutomationPolicyRead {
+        resource,
+        state,
+        active,
+    }
+}
+
 /// The client relay, summary and sharing policy reads of a test frame whose
 /// screens never opened: they never start (and so never answer).
 #[cfg(test)]
@@ -1880,6 +1978,11 @@ pub(crate) struct TopicFrameState {
     pub(crate) sharing_policy: PanelRead<SharingPolicySnapshot>,
     pub(crate) notifications: NotificationRead,
     pub(crate) settings_active: Signal<bool>,
+    /// The deployment's automation limit read, shown by the settings screen
+    /// and by the private panel's automatic questions; started the first
+    /// time either opens (`automation_active`).
+    pub(crate) automation_policy: AutomationPolicyRead,
+    pub(crate) automation_active: Signal<bool>,
     /// The S-12 forms: the drafts, retained requests and open forms of the
     /// two sharing defaults and the notification settings, kept beyond the
     /// settings screen; a confirmed save reads the settings again.

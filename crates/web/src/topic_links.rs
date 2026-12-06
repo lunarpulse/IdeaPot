@@ -188,6 +188,14 @@ pub(crate) fn follow_in_app(event: &MouseEvent, target: &str) {
         return;
     }
     event.prevent_default();
+    go_in_app(target);
+}
+
+/// Moves to an in-app address through the router (no document reload, so
+/// the frame's state survives): focus goes to the new screen and the
+/// fragment scrolls into view once it has drawn. A control that leads
+/// somewhere without carrying the address in its markup uses it directly.
+pub(crate) fn go_in_app(target: &str) {
     navigator().push(target.to_owned());
     crate::section_scroll::focus_main_when_settled();
     if let Some(fragment) = fragment_of(target) {

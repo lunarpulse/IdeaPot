@@ -275,6 +275,10 @@ pub(crate) struct FrameReads {
     pub(crate) sharing_policy_failed: bool,
     pub(crate) notifications: Option<ideapot_wire::NotificationSettingsWire>,
     pub(crate) notifications_failed: bool,
+    /// The deployment's automation limit (a failure beside a given policy is
+    /// a read again that failed); given either, its screens have opened.
+    pub(crate) automation_policy: Option<ideapot_wire::AutomationLimitPolicyWire>,
+    pub(crate) automation_policy_failed: bool,
 }
 
 /// [`provide_frame`] with the client relay read (the client relay screen
@@ -360,6 +364,8 @@ pub(crate) fn provide_frame_artifacts(
         sharing_policy_failed,
         notifications,
         notifications_failed,
+        automation_policy,
+        automation_policy_failed,
     } = reads;
     let detail_request = use_signal(|| None::<DetailRequest>);
     let latch = use_signal(FrameLatch::default);
@@ -581,6 +587,19 @@ pub(crate) fn provide_frame_artifacts(
         last: notifications.map(Rc::new),
         refusal: None,
     });
+    let automation_active = use_signal(|| automation_policy.is_some() || automation_policy_failed);
+    let automation_resource: Resource<ReadResult<ideapot_wire::AutomationLimitPolicyWire>> =
+        use_resource(move || async move {
+            match (automation_policy_failed, automation_policy) {
+                (true, _) => Err(ServerFnError::new("offline")),
+                (false, Some(policy)) => Ok(Rc::new(policy)),
+                (false, None) => std::future::pending().await,
+            }
+        });
+    let automation_state = use_signal(move || ReadState {
+        last: automation_policy.map(Rc::new),
+        refusal: None,
+    });
     let settings_revision = use_signal(|| 0_u64);
     let share_material = use_callback(|_: ideapot_kernel::Uuid| {});
     let claim_form = crate::claim_form::use_claim_form_state(workbench_revision);
@@ -705,6 +724,12 @@ pub(crate) fn provide_frame_artifacts(
             active: settings_active,
         },
         settings_active,
+        automation_policy: crate::topic_frame::AutomationPolicyRead {
+            resource: automation_resource,
+            state: automation_state,
+            active: automation_active,
+        },
+        automation_active,
         settings_forms,
         share_material,
     })

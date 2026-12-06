@@ -7743,3 +7743,28 @@ fn a_corrected_meaning_version_adds_only_its_impact_key_and_a_first_version_keep
         assert_eq!(serde_json::to_string(&decision.0).unwrap(), decision.1);
     }
 }
+
+#[test]
+fn automation_limit_policy_round_trips_a_value_and_null() {
+    use ideapot_wire::AutomationLimitPolicyWire;
+    for (policy, text) in [
+        (
+            AutomationLimitPolicyWire {
+                question_limit: Some(7),
+            },
+            r#"{"question_limit":7}"#,
+        ),
+        (
+            AutomationLimitPolicyWire {
+                question_limit: None,
+            },
+            r#"{"question_limit":null}"#,
+        ),
+    ] {
+        assert_eq!(serde_json::to_string(&policy).unwrap(), text);
+        assert_eq!(
+            serde_json::from_str::<AutomationLimitPolicyWire>(text).unwrap(),
+            policy
+        );
+    }
+}
