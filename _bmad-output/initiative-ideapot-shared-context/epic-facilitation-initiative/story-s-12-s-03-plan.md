@@ -3,7 +3,7 @@ title: '한도와 자동화의 설정 표시: S-12의 정책 값, S-03의 자동
 type: 'feature'
 ticket: '6'
 created: '2026-12-06'
-status: 'built'
+status: done
 baseline_revision: 'd3cd1e91fb8f4357a63ff3f4abcc24fecb58990f'
 route: 'full'
 route_source: 'auto'
