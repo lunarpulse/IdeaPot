@@ -399,6 +399,9 @@ Q1 — pre-2.2 PG 데이터 없음(합성 legacy DB 사용), Q2 — Turso spike 
 CI 자체를 면제한 것이 아니라 증거 확보 시점을 미룬 것이다. remote가 생기면
 수정된 conformance job을 실행하고 그 로그를 이 회고에 추가한다.
 
+- 2026-11-30 (13.8): Gitea Actions [CI #3](https://gitea.cosmohub.work/myoungki/IdeaPot/actions/runs/3)의 `2b0bf213cf048e0a51125a22339d283d9768e3dc` conformance job이 대기열에 들어갔다. 통과 로그가 없어 F7은 열린 상태다.
+- 2026-12-01 (13.8): Gitea Actions [CI #5 persistence conformance](https://gitea.cosmohub.work/myoungki/IdeaPot/actions/runs/5/jobs/6)가 `3dbcfc47cc1ba0b27fca7337f4fa160711f86ad8`에서 26분 12초에 통과했다. F7의 hosted conformance 증거이며, 13.8 전체의 통과 증거는 아니다.
+
 ## Open questions
 
 1. **답변됨 (2026-10-27):** pre-2.2 PG 데이터는 유지되지 않는다. 이미 이관된

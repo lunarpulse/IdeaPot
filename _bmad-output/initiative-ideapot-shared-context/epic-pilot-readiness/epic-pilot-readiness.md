@@ -67,7 +67,7 @@ Not: 원문 삭제 완료와 서명된 checkpoint(epic-audit-and-deletion), conn
 - Decision: DF-3 — OIDC와 검색 provider는 파일럿에 두지 않는다. 로컬 계정과 지금의 직접 조회로 하고 파일럿 뒤에 다시 본다. 이 epic에 구현 엔트리를 더하지 않는다 (사용자 결정, 2026-11-12, D82).
 - Decision: 복구 뒤 "현재" 상태의 기준 — 철회·삭제 기록(내용 없이 대상 ID와 시각)을 백업과 따로 보관하고, 복구 뒤 그 기록을 다시 적용한 다음에만 읽기를 연다. 엔트리 3이 이 기준으로 연습한다. 삭제가 백업 사본에 이르는 방식은 epic-audit-and-deletion 인셉션에서 엔트리 3의 절차와 맞춘다 (사용자 결정, 2026-11-12, D81).
 - Decision: OTel span 속성 거부 processor(`authorization`·`cookie`·`url.query`·`url.full`)는 엔트리 11(운영 envelope)에 넣는다 (사용자 결정, 2026-11-12, D81).
-- Decision: hosted CI remote는 GitHub 비공개 저장소와 GitHub Actions다. 지금의 `.github/workflows/ci.yml`·`determinism.yml`을 쓴다. 저장소에는 아직 git remote가 없어 엔트리 8에서 사용자가 만든다 (사용자 결정, 2026-11-12, D81).
+- Decision: 13.8의 hosted CI는 자체 호스팅 Gitea의 `myoungki/IdeaPot`과 Gitea Actions를 사용한다. 기존 `.github/workflows/ci.yml`·`determinism.yml`의 검증 범위는 유지한다. 비공개 GitHub 저장소를 사용한다는 2026-11-12 결정을 대체한다 (사용자 결정, 2026-11-30, D81).
 - Decision: connector 자료는 파일럿에서 AI 맥락에 넣지 않는다. 지금의 제외를 유지하고 "일부 관점이 빠짐"으로 표시하므로 숨은 문자 거절 집합은 정하지 않는다 (사용자 결정, 2026-11-12, D82).
 - Decision: 엔트리 1의 결정 묶음 — HTTPS는 사설망 유지와 내부 CA 인증서, 운영 envelope은 단일 호스트 최소 운영, DF-8은 호스트의 k3d에 설치할 RustFS를 파일럿 배포 때(엔트리 2, 11) 기록, DF-3 승인 주체는 운영자(사용자)이고 최소 기준은 학습 미사용·응답 저장 끔과 호스팅 도구 미사용·abuse 로그 최대 30일 수용·하위 처리자 목록 확인과 기록, 새 승인은 이전 범위를 대체, OQ-1은 운영자를 CLI로 지정, OQ-3은 실제 사안 1건의 참가자 확인표와 진행자 관찰, OQ-4 값은 내부 사용 2회차(14.10)의 소진 기록을 보고 정하고 그때까지 10, OQ-5는 파일럿 자료 표본을 재서 엔트리 11에서 정함, OQ-7은 요청 삭제, UX-1·UX-2는 해당 스토리의 수용 기준. 세부는 open-decisions.md와 decisions.md D81–D82 (사용자 결정, 2026-11-12).
 - Assumption: tracer는 엔트리 2다. 파일럿 프로필 하나를 HTTPS로 띄워 로그인과 사안 열기까지 확인한다. 엔트리 1은 결정(hitl)이라 앞에 둔다. 운영 envelope(설정 주입, 배포·롤백, migration 순서, 관측·alert)은 엔트리 11로 나눴다.
