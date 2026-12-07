@@ -520,7 +520,8 @@ pub async fn suggest_wording_clarification_with_progress(
         },
         ModelRequest {
             model_id: model_id.to_owned(),
-            prompt: context.prompt,
+            instructions: context.instructions,
+            data: context.data,
             purpose: WORDING_CLARIFICATION_PURPOSE.to_owned(),
             topic_id,
         },

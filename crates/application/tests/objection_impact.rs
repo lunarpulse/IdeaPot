@@ -458,7 +458,7 @@ async fn accepted_correction_stales_prior_outputs_and_regeneration_uses_latest_r
         .lock()
         .last()
         .unwrap()
-        .prompt
+        .data
         .contains("OLD_QUESTION_BEFORE_CORRECTION"));
     let current = f.view(session).await;
     let latest = current.turns.last().unwrap();
@@ -932,7 +932,7 @@ async fn selected_objection_records_neutral_facts_and_exact_lineage_for_each_sta
             .await
             .unwrap();
         assert_eq!(first.remaining, 9);
-        let prompt = model.0.lock()[0].prompt.clone();
+        let prompt = model.0.lock()[0].data.clone();
         for fact in [
             "[Objection]",
             &format!("Status: {status}"),
@@ -1017,7 +1017,7 @@ async fn selected_objection_is_prioritized_and_omission_does_not_claim_its_linea
             kind: PerspectiveKind::Objection,
             target: PerspectiveTarget::Objection { id: objection },
         }));
-    assert!(!model.0.lock()[0].prompt.contains("[Objection]"));
+    assert!(!model.0.lock()[0].data.contains("[Objection]"));
     let snapshot = f.snapshot().await;
     let raised = snapshot.events.iter().find(|record| matches!(&record.event, DomainEvent::ObjectionRaised(event) if event.objection_id == objection)).unwrap();
     let DomainEvent::ObjectionRaised(raised_event) = &raised.event else {
@@ -1031,7 +1031,7 @@ async fn selected_objection_is_prioritized_and_omission_does_not_claim_its_linea
     f.ask_objection(&model, session, f.ids.next_uuid(), Some(objection), 12000)
         .await
         .unwrap();
-    let prompt = model.0.lock()[1].prompt.clone();
+    let prompt = model.0.lock()[1].data.clone();
     let block = prompt
         .split_once("[Objection]")
         .unwrap()
@@ -1126,7 +1126,7 @@ async fn hidden_citation_keeps_objection_reason_without_material_identity_or_sou
             excluded_count: 1, excluded_reason, ..
         }) if record.header.stream_id == session && excluded_reason == "private_owner"
     )));
-    let prompt = model.0.lock()[0].prompt.clone();
+    let prompt = model.0.lock()[0].data.clone();
     assert!(prompt.contains("TOPIC_VISIBLE_OBJECTION_REASON"));
     assert!(prompt.contains("1 cited evidence item(s) you cannot access"));
     for hidden in [
@@ -1310,7 +1310,7 @@ async fn foreign_objection_is_not_found_before_inference_and_ordinary_question_i
     f.ask_objection(&model, session, f.ids.next_uuid(), None, 12000)
         .await
         .unwrap();
-    assert!(!model.0.lock()[0].prompt.contains("[Objection]"));
+    assert!(!model.0.lock()[0].data.contains("[Objection]"));
     assert_eq!(
         f.store
             .workbench_snapshot(other)
@@ -1792,7 +1792,7 @@ async fn late_grants_to_objection_or_claim_evidence_conflict_but_hidden_activity
             assert!(view.turns.is_empty());
         } else {
             assert!(result.unwrap().answer.unwrap().stale.is_empty(), "{change}");
-            let prompt = model.0.lock()[0].prompt.clone();
+            let prompt = model.0.lock()[0].data.clone();
             for hidden in [
                 "cited evidence revised; review needed",
                 "Hidden evidence v2",
@@ -1907,7 +1907,7 @@ async fn invariant_revision_stales_actual_lineage_and_regeneration_tracks_multip
         .lock()
         .last()
         .unwrap()
-        .prompt
+        .data
         .contains("OLD_INVARIANT_QUESTION"));
     let current = f.view(session).await;
     let fresh = current.turns.last().unwrap();
@@ -2705,7 +2705,7 @@ async fn all_modes_persist_replay_and_conflict_with_another_selected_mode() {
                 .as_deref(),
             Some(mode)
         );
-        assert!(model.0.lock()[0].prompt.starts_with(
+        assert!(model.0.lock()[0].instructions.starts_with(
             ideapot_application::services::context_assembler::facilitation_mode_prompt(mode)
                 .unwrap()
         ));
@@ -2941,21 +2941,21 @@ async fn clarification_follows_objection_frame_without_changing_lineage_budget_o
             .ask_mode(&model, session, command, Some(objection), mode)
             .await
             .unwrap();
-        let prompt = model.0.lock()[0].prompt.clone();
+        let request = model.0.lock()[0].clone();
+        let prompt = request.data.clone();
         let framed = prompt.strip_prefix(OBJECTION_PROMPT_FRAME_PREFIX).unwrap();
         let (length, body) = framed.split_once('\n').unwrap();
         let (objection_block, after_objection) = body.split_at(length.parse::<usize>().unwrap());
         assert!(objection_block.starts_with("[Objection]"));
         assert!(objection_block.ends_with("[End objection]\n"));
+        assert!(after_objection.starts_with("사안 제목:"));
+        assert!(!prompt.contains(FACILITATION_MODE_PROMPT_LINE));
         if mode.is_some() {
-            assert!(after_objection.starts_with(FACILITATION_MODE_PROMPT_LINE));
-            assert!(after_objection
-                .strip_prefix(FACILITATION_MODE_PROMPT_LINE)
-                .unwrap()
-                .starts_with("사안 제목:"));
+            assert!(request
+                .instructions
+                .starts_with(FACILITATION_MODE_PROMPT_LINE));
         } else {
-            assert!(after_objection.starts_with("사안 제목:"));
-            assert!(!prompt.contains(FACILITATION_MODE_PROMPT_LINE));
+            assert!(request.instructions.is_empty());
         }
         let view = f.view(session).await;
         let provenance = view.turns[0].provenance.as_ref().unwrap().clone();
@@ -2983,10 +2983,7 @@ async fn clarification_follows_objection_frame_without_changing_lineage_budget_o
     }
     let plain = &outcomes[0];
     let selected = &outcomes[1];
-    assert_eq!(
-        selected.0.replacen(FACILITATION_MODE_PROMPT_LINE, "", 1),
-        plain.0
-    );
+    assert_eq!(selected.0, plain.0);
     assert_eq!(selected.1, plain.1);
     assert_eq!(selected.2, plain.2);
     assert_eq!(selected.3, plain.3);
@@ -3014,7 +3011,10 @@ async fn summary_of_clarification_answer_does_not_inherit_private_facilitation_m
         let requests = model.0.lock();
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[1].purpose, "share-summary");
-        assert!(!requests[1].prompt.contains(FACILITATION_MODE_PROMPT_LINE));
+        assert!(!requests[1].data.contains(FACILITATION_MODE_PROMPT_LINE));
+        assert!(!requests[1]
+            .instructions
+            .contains(FACILITATION_MODE_PROMPT_LINE));
     }
     let view = f.view(session).await;
     let provenance = view.summaries[0].provenance.as_ref().unwrap();

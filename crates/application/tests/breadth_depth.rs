@@ -227,7 +227,7 @@ impl Recorder {
 impl ModelPort for Recorder {
     async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
         let findings = if request.purpose == BREADTH_DEPTH_CHECK_PURPOSE {
-            let requested = requested_areas(&request.prompt).expect("assembler-owned check header");
+            let requested = requested_areas(&request.data).expect("assembler-owned check header");
             coverage(*self.coverage.lock(), requested)
         } else {
             coverage(Coverage::Valid, 1)
@@ -946,7 +946,7 @@ async fn a_check_records_existing_question_events_and_is_split_from_the_turns() 
     let before = w.store.event_count();
     let last = w.check(Vec::new()).await.expect("check without areas");
     assert_eq!(last.remaining, 0);
-    let prompt = w.model.last().prompt;
+    let prompt = w.model.last().data;
     assert!(prompt.starts_with(&format!(
         "{BREADTH_DEPTH_PROMPT_PREFIX}0 requested area(s)\n"
     )));
@@ -979,11 +979,13 @@ async fn the_prompt_names_areas_and_visible_related_members_but_no_people_ids_or
     assert_eq!(request.purpose, BREADTH_DEPTH_CHECK_PURPOSE);
     assert_eq!(request.model_id, MODEL);
     assert_eq!(request.topic_id, w.topic);
-    let prompt = request.prompt;
+    let prompt = request.data;
 
     let header = format!("{BREADTH_DEPTH_PROMPT_PREFIX}2 requested area(s)");
     assert_eq!(prompt.lines().next(), Some(header.as_str()));
-    assert!(prompt[header.len() + 1..].starts_with(BREADTH_DEPTH_INSTRUCTIONS));
+    assert!(request.instructions.starts_with(BREADTH_DEPTH_INSTRUCTIONS));
+    assert!(!prompt.contains(BREADTH_DEPTH_INSTRUCTIONS));
+    assert!(prompt[header.len() + 1..].starts_with("사안 제목: Pilot topic\n"));
     assert!(prompt.contains("\n사안 제목: Pilot topic\n사안 목적: Decide the pilot\n"));
     assert!(prompt.contains(
         "요청 영역:\n[요청 영역 1] 중요도: 높음 / Pilot evidence\n[요청 영역 2] 중요도: 보통 / Rollout timeline\n"
@@ -1096,7 +1098,7 @@ async fn invalid_areas_are_rejected_before_any_read_model_call_or_write() {
     let stored: BreadthDepthCheckRequest =
         serde_json::from_str(&w.only_check().await.question).unwrap();
     assert_eq!(stored.areas.len(), 5);
-    assert!(w.model.last().prompt.starts_with(&format!(
+    assert!(w.model.last().data.starts_with(&format!(
         "{BREADTH_DEPTH_PROMPT_PREFIX}5 requested area(s)\n"
     )));
 }
@@ -1600,7 +1602,7 @@ async fn every_visible_contribution_kind_represents_its_author_and_hidden_ones_d
             vec![id(OBSERVER), id(CONSULTANT)]
         };
         assert_eq!(stored.unrepresented_members, expected, "{contribution:?}");
-        let prompt = w.model.last().prompt;
+        let prompt = w.model.last().data;
         assert!(
             prompt.contains(&member_line(1, OBSERVER_REASON, represented)),
             "{contribution:?}"
@@ -1649,7 +1651,7 @@ async fn a_hidden_contribution_changes_neither_the_prompt_nor_the_member_result(
             unreachable!("evidence_for returns EvidenceUsed");
         };
         outcomes.push((
-            w.model.last().prompt,
+            w.model.last().data,
             stored.considered_members,
             stored.unrepresented_members,
             stored.records_used,
@@ -1707,10 +1709,11 @@ async fn budget_omissions_reduce_records_used_but_never_the_member_result() {
         vec![id(CONSULTANT)],
         "an omitted record still represents its author"
     );
-    let prompt = w.model.last().prompt;
+    let prompt = w.model.last().data;
     assert!(!prompt.contains("Long observer record"));
     assert!(prompt.contains("[불확실성] Short\n"));
-    assert!(prompt.contains("일부 관점이 빠짐"));
+    assert!(w.model.last().instructions.contains("일부 관점이 빠짐"));
+    assert!(!prompt.contains("일부 관점이 빠짐"));
     assert!(prompt.contains(&member_line(1, OBSERVER_REASON, true)));
 }
 
@@ -2011,7 +2014,7 @@ async fn a_later_question_never_sees_the_check_and_drops_model_coverage() {
     let request = w.model.last();
     assert_eq!(request.purpose, "private-question");
     assert!(
-        request.prompt.contains("질문: first question\n"),
+        request.data.contains("질문: first question\n"),
         "earlier turns still flow into the question"
     );
     for absent in [
@@ -2022,7 +2025,7 @@ async fn a_later_question_never_sees_the_check_and_drops_model_coverage() {
         "considered_members",
         "requested_area",
     ] {
-        assert!(!request.prompt.contains(absent), "{absent}");
+        assert!(!request.data.contains(absent), "{absent}");
     }
 
     let view = w.view().await;
@@ -2404,7 +2407,7 @@ async fn area_names_with_control_characters_cannot_forge_prompt_lines() {
     w.check(vec![area("  Cost \n", AreaImportance::Normal)])
         .await
         .expect("trimmed");
-    let prompt = w.model.last().prompt;
+    let prompt = w.model.last().data;
     assert!(prompt.contains("[요청 영역 1] 중요도: 보통 / Cost\n"));
     assert!(!prompt.contains("[요청 영역 2]"));
 }
@@ -2503,7 +2506,7 @@ async fn online_material_never_joins_the_check_prompt_even_the_requesters_own() 
         store_online_material(&w, failed).await;
         w.ask("first question").await.expect("first answer");
         w.check(two_areas()).await.expect("check");
-        let prompt = w.model.last().prompt;
+        let prompt = w.model.last().data;
         // The two ordinary materials are still listed; the online one is not.
         assert_eq!(prompt.matches("[자료] ").count(), 2, "failed={failed}");
         for absent in [

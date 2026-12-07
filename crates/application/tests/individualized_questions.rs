@@ -369,7 +369,7 @@ impl Recorder {
 impl ModelPort for Recorder {
     async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
         let (coverage, key_questions) = if request.purpose == BREADTH_DEPTH_CHECK_PURPOSE {
-            let requested = requested_areas(&request.prompt).expect("assembler-owned check header");
+            let requested = requested_areas(&request.data).expect("assembler-owned check header");
             (coverage(requested), proposals(*self.mode.lock()))
         } else {
             (Vec::new(), proposals(Proposals::Two))
@@ -1415,14 +1415,14 @@ async fn the_v2_prompt_adds_the_requester_reason_and_common_questions_without_pe
     w.check(Vec::new())
         .await
         .expect("check without common questions");
-    let first = w.model.last().prompt;
+    let first = w.model.last().data;
     assert!(first.contains(&format!("\n요청자 참여 이유: {OWNER_REASON}\n")));
     assert!(first.contains("\n공통 핵심 질문: 없음\n"));
 
     w.pose(OWNER, COMMON_QUESTION).await;
     w.pose(OBSERVER, SECOND_COMMON).await;
     w.check(vec![area("Pilot scope")]).await.expect("check");
-    let prompt = w.model.last().prompt;
+    let prompt = w.model.last().data;
     let header = format!("{BREADTH_DEPTH_PROMPT_PREFIX}1 requested area(s)");
     assert_eq!(prompt.lines().next(), Some(header.as_str()));
     let parts = [
@@ -1456,7 +1456,7 @@ async fn the_v2_prompt_adds_the_requester_reason_and_common_questions_without_pe
     w.check_as(BYSTANDER, bystander, Vec::new())
         .await
         .expect("bystander check");
-    let unrelated = w.model.last().prompt;
+    let unrelated = w.model.last().data;
     assert!(unrelated.contains("\n요청자 참여 이유: 없음\n"));
     assert!(!unrelated.contains(&format!("요청자 참여 이유: {OWNER_REASON}")));
 }

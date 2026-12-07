@@ -127,9 +127,9 @@ const MARKER: &str = "[ip-test:open-scope]";
 #[async_trait]
 impl ModelPort for Recorder {
     async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
-        let step = step_of(&request.prompt).unwrap_or(0);
+        let step = step_of(&request.data).unwrap_or(0);
         let purpose = request.purpose.clone();
-        let open_scope = frame_body(&request.prompt, AUTOMATIC_ANSWER_REVIEW_PREFIX)
+        let open_scope = frame_body(&request.data, AUTOMATIC_ANSWER_REVIEW_PREFIX)
             .is_some_and(|body| body.contains(MARKER));
         self.requests.lock().push(request);
         let mode = *self.mode.lock();
@@ -729,7 +729,7 @@ async fn an_explicit_start_asks_one_private_question_with_a_framed_prompt() {
         "Automatic question topic ({} bytes):\n{TITLE}\nAutomatic step: 1\n",
         TITLE.len()
     );
-    assert!(request.prompt.starts_with(&framed));
+    assert!(request.data.starts_with(&framed));
     assert_eq!(w.used().await, 1);
 
     let view = w.view().await;
@@ -857,10 +857,10 @@ async fn an_answer_asks_the_next_question_with_the_next_step_and_charges_once() 
         ]
     );
     let next = w.model.requests.lock()[2].clone();
-    assert_eq!(step_of(&next.prompt), Some(2));
-    assert!(next.prompt.contains("서울 ANSWER-SENTINEL"));
-    assert!(next.prompt.contains("What is unclear at step 1?"));
-    assert!(next.prompt.contains("SETTLED-SENTINEL"), "the review note");
+    assert_eq!(step_of(&next.data), Some(2));
+    assert!(next.data.contains("서울 ANSWER-SENTINEL"));
+    assert!(next.data.contains("What is unclear at step 1?"));
+    assert!(next.data.contains("SETTLED-SENTINEL"), "the review note");
     let view = w.view().await;
     let run = &view.automatic_runs[0];
     assert_eq!(run.state.questions.len(), 2);
@@ -928,16 +928,16 @@ async fn an_answer_runs_review_scope_check_and_next_question_with_one_debit_each
         "each step has its own admission key"
     );
     let requests = w.model.requests.lock().clone();
-    assert!(requests[1].prompt.starts_with(&format!(
+    assert!(requests[1].data.starts_with(&format!(
         "{AUTOMATIC_ANSWER_REVIEW_PREFIX}{} bytes):\n{answer}\n",
         answer.len()
     )));
-    assert!(requests[2].prompt.starts_with(&format!(
+    assert!(requests[2].data.starts_with(&format!(
         "{AUTOMATIC_CONTEXT_CHECK_PREFIX}{} bytes):\nOPEN-SCOPE-ITEM\n",
         "OPEN-SCOPE-ITEM".len()
     )));
-    assert!(requests[3].prompt.contains("OPEN-SCOPE-ITEM"));
-    assert!(requests[3].prompt.contains("SCOPE-FINDING"));
+    assert!(requests[3].data.contains("OPEN-SCOPE-ITEM"));
+    assert!(requests[3].data.contains("SCOPE-FINDING"));
     let view = w.view().await;
     assert_eq!(
         view.automatic_runs[0].state.questions[0].steps,
@@ -1201,9 +1201,9 @@ async fn a_new_start_continues_at_the_next_question_with_the_earlier_question_an
     assert_eq!(w.model.calls(), calls + 1, "the target is the first call");
     let first = w.model.requests.lock()[calls].clone();
     assert_eq!(first.purpose, "automatic-question");
-    assert!(first.prompt.contains("서울 ANSWER-SENTINEL"));
-    assert!(first.prompt.contains("What is unclear at step 1?"));
-    assert!(first.prompt.contains("SETTLED-SENTINEL"));
+    assert!(first.data.contains("서울 ANSWER-SENTINEL"));
+    assert!(first.data.contains("What is unclear at step 1?"));
+    assert!(first.data.contains("SETTLED-SENTINEL"));
     assert_eq!(w.used().await, 3);
     assert_eq!(
         w.admission_keys().last().map(String::as_str),
@@ -1239,14 +1239,14 @@ async fn a_new_start_continues_at_the_scope_check_and_then_asks_the_next_questio
         "the scope check is the first admitted call, the review is not repeated"
     );
     let requests = w.model.requests.lock().clone();
-    assert!(requests[calls].prompt.starts_with(&format!(
+    assert!(requests[calls].data.starts_with(&format!(
         "{AUTOMATIC_CONTEXT_CHECK_PREFIX}{} bytes):\nOPEN-SCOPE-ITEM\n",
         "OPEN-SCOPE-ITEM".len()
     )));
-    assert!(requests[calls + 1].prompt.contains(&answer));
-    assert!(requests[calls + 1].prompt.contains("SCOPE-FINDING"));
+    assert!(requests[calls + 1].data.contains(&answer));
+    assert!(requests[calls + 1].data.contains("SCOPE-FINDING"));
     assert_eq!(
-        step_of(&requests[calls + 1].prompt),
+        step_of(&requests[calls + 1].data),
         Some(2),
         "the question carried from the ended run counts"
     );
@@ -1283,8 +1283,8 @@ async fn a_new_start_begins_at_the_next_question_when_the_target_answer_is_no_lo
     assert_eq!(w.model.calls(), calls + 1);
     let first = w.model.requests.lock()[calls].clone();
     assert_eq!(first.purpose, "automatic-question");
-    assert!(!first.prompt.contains("ANSWER-SENTINEL"));
-    assert_eq!(step_of(&first.prompt), Some(1));
+    assert!(!first.data.contains("ANSWER-SENTINEL"));
+    assert_eq!(step_of(&first.data), Some(1));
     let view = w.view().await;
     assert_eq!(view.automatic_runs.len(), 2);
     assert!(view.automatic_runs[1].state.continued.is_none());
@@ -1684,7 +1684,7 @@ async fn the_scope_check_prompt_carries_the_records_it_compares_the_open_items_w
     w.start().await.expect("start");
     assert!(
         w.model.requests.lock()[0]
-            .prompt
+            .data
             .contains("Demand is unknown"),
         "the question rested on the perspective record"
     );
@@ -1694,7 +1694,7 @@ async fn the_scope_check_prompt_carries_the_records_it_compares_the_open_items_w
         .await
         .expect("answer");
     let requests = w.model.requests.lock().clone();
-    let check = &requests[2].prompt;
+    let check = &requests[2].data;
     assert_eq!(requests[2].purpose, "automatic-context-check");
     let at = |needle: &str| {
         check
@@ -1711,7 +1711,7 @@ async fn the_scope_check_prompt_carries_the_records_it_compares_the_open_items_w
     assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
     assert!(check.contains("Demand is unknown"));
     // The review reads the question, the topic and the perspective too.
-    let review = &requests[1].prompt;
+    let review = &requests[1].data;
     assert!(review.contains("The question the member answered: What is unclear at step 1?"));
     assert!(review.contains("사안: 서울 TITLE-SENTINEL"));
     assert!(review.contains("Demand is unknown"));
@@ -1733,7 +1733,7 @@ async fn a_continued_scope_check_prompt_carries_the_earlier_question_answer_sett
     w.start().await.expect("new explicit start");
     let requests = w.model.requests.lock().clone();
     assert_eq!(requests[calls].purpose, "automatic-context-check");
-    let check = &requests[calls].prompt;
+    let check = &requests[calls].data;
     assert!(check.contains("The question the member answered: What is unclear at step 1?"));
     assert!(check.contains(&format!("The member's answer: {answer}\n")));
     assert!(check.contains("What the review settled: SETTLED-WITH-OPEN\n"));
@@ -1773,7 +1773,7 @@ async fn a_scope_check_without_findings_is_recorded_and_the_next_question_follow
     let check: AutomaticContextCheck =
         serde_json::from_str(&view.automatic_step_outputs[1].answer).expect("check output");
     assert!(check.findings.is_empty());
-    assert!(w.model.requests.lock()[3].prompt.contains("Findings: none"));
+    assert!(w.model.requests.lock()[3].data.contains("Findings: none"));
 }
 
 #[tokio::test]
@@ -1814,7 +1814,7 @@ async fn a_next_question_that_carried_only_the_notes_is_stale_once_its_step_outp
         .expect("answer");
     let requests = w.model.requests.lock().clone();
     assert_eq!(requests[3].purpose, "automatic-question");
-    let next = &requests[3].prompt;
+    let next = &requests[3].data;
     assert!(!next.contains("long claim"));
     assert!(!next.contains(&answer));
     assert!(next.contains("Note (Answer review): "));

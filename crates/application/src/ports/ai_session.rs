@@ -17,7 +17,11 @@ use ideapot_domain::expert_exchange::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelRequest {
     pub model_id: String,
-    pub prompt: String,
+    /// Product-owned sentences and product-computed numbers only; never
+    /// member or earlier model text.
+    pub instructions: String,
+    /// Member and earlier model text with the frames that describe it.
+    pub data: String,
     pub purpose: String,
     pub topic_id: Uuid,
 }

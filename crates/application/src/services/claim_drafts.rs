@@ -486,7 +486,8 @@ pub async fn suggest_claim_draft_with_progress(
         },
         ModelRequest {
             model_id: model_id.to_owned(),
-            prompt: std::mem::take(&mut assembled.context.prompt),
+            instructions: std::mem::take(&mut assembled.context.instructions),
+            data: std::mem::take(&mut assembled.context.data),
             purpose: CLAIM_DRAFT_PROPOSAL_PURPOSE.to_owned(),
             topic_id,
         },

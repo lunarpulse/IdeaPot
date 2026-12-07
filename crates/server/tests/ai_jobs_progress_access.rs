@@ -70,7 +70,7 @@ use tokio::sync::{Mutex, Notify, OnceCell};
 const OWNER: Uuid = Uuid::from_u128(1);
 const MEMBER: Uuid = Uuid::from_u128(2);
 const CONSULTANT: Uuid = Uuid::from_u128(3);
-/// A job whose prompt holds this fails as unavailable (a private question
+/// A job whose data holds this fails as unavailable (a private question
 /// never does, so a summary's Q&A can carry it).
 const FAILING: &str = "Failing model sentinel";
 /// A start (one call) and an answer that opens a scope (a review, a context
@@ -95,13 +95,13 @@ struct Model;
 #[async_trait]
 impl ModelPort for Model {
     async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
-        if request.purpose != "private-question" && request.prompt.contains(FAILING) {
+        if request.purpose != "private-question" && request.data.contains(FAILING) {
             return Err(ModelError::Unavailable);
         }
         let check = request.purpose == BREADTH_DEPTH_CHECK_PURPOSE;
         let wording = request.purpose == WORDING_CLARIFICATION_PURPOSE;
         let claim_draft = (request.purpose == CLAIM_DRAFT_PROPOSAL_PURPOSE)
-            .then(|| claim_source(&request.prompt))
+            .then(|| claim_source(&request.data))
             .flatten();
         Ok(ModelAnswer {
             evidence: vec!["Answer sentinel".into()],
@@ -147,7 +147,7 @@ impl ModelPort for Model {
             automatic_review: (request.purpose == "automatic-answer-review").then(|| {
                 AutomaticAnswerReview {
                     settled: vec!["Settled sentinel".into()],
-                    open: if request.prompt.contains(OPEN_SCOPE) {
+                    open: if request.data.contains(OPEN_SCOPE) {
                         vec!["Open scope sentinel".into()]
                     } else {
                         Vec::new()
@@ -163,10 +163,10 @@ impl ModelPort for Model {
     }
 }
 
-/// The first claim source's body in a claim draft prompt: the bytes its frame
+/// The first claim source's body in a claim draft data: the bytes its frame
 /// header (`Claim source 1 (<n> bytes):`) counts.
-fn claim_source(prompt: &str) -> Option<String> {
-    let header = prompt.split_once("Claim source 1 (")?.1;
+fn claim_source(data: &str) -> Option<String> {
+    let header = data.split_once("Claim source 1 (")?.1;
     let (count, rest) = header.split_once(" bytes):\n")?;
     let count = count.parse::<usize>().ok()?;
     String::from_utf8(rest.as_bytes().get(..count)?.to_vec()).ok()

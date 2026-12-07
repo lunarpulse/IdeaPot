@@ -169,9 +169,7 @@ fn parse_frame(prompt: &str) -> Option<Frame> {
     let [a, b, c] = lengths[..] else {
         return None;
     };
-    let rest = rest
-        .strip_prefix(WORDING_CLARIFICATION_INSTRUCTIONS)?
-        .strip_prefix("\n결정 문구 v")?;
+    let rest = rest.strip_prefix("결정 문구 v")?;
     let (digits, rest) = rest.split_once(":\n")?;
     digits.parse::<u64>().ok()?;
     let wording = rest.get(..a)?;
@@ -231,7 +229,7 @@ impl Recorder {
 impl ModelPort for Recorder {
     async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
         let clarification = if request.purpose == WORDING_CLARIFICATION_PURPOSE {
-            parse_frame(&request.prompt).and_then(|frame| match self.reply.lock().clone() {
+            parse_frame(&request.data).and_then(|frame| match self.reply.lock().clone() {
                 Reply::Suggest => {
                     let mut points = vec![point(ClarifiedField::Wording, WORDING_POINT)];
                     if !frame.conditions.is_empty() {
@@ -1441,10 +1439,11 @@ async fn the_prompt_carries_only_the_stored_wording_and_premises_in_the_owned_fr
     assert_eq!(request.purpose, WORDING_CLARIFICATION_PURPOSE);
     assert_eq!(request.model_id, MODEL);
     assert_eq!(request.topic_id, w.topic);
+    assert_eq!(request.instructions, WORDING_CLARIFICATION_INSTRUCTIONS);
     assert_eq!(
-        request.prompt,
+        request.data,
         format!(
-            "{WORDING_CLARIFICATION_PROMPT_PREFIX}1 premise(s), field bytes {} {} {}\n{WORDING_CLARIFICATION_INSTRUCTIONS}\n결정 문구 v1:\n{WORDING}\n조건:\n{CONDITIONS}\n불확실성:\n{UNCERTAINTY}\n전제:\n[전제 1] 상태: Conditional assumption / 주장 {} bytes / 조건 {} bytes\n{P_BODY}\n{P_CONDITION}\n",
+            "{WORDING_CLARIFICATION_PROMPT_PREFIX}1 premise(s), field bytes {} {} {}\n결정 문구 v1:\n{WORDING}\n조건:\n{CONDITIONS}\n불확실성:\n{UNCERTAINTY}\n전제:\n[전제 1] 상태: Conditional assumption / 주장 {} bytes / 조건 {} bytes\n{P_BODY}\n{P_CONDITION}\n",
             WORDING.len(),
             CONDITIONS.len(),
             UNCERTAINTY.len(),
@@ -1467,17 +1466,15 @@ async fn the_prompt_carries_only_the_stored_wording_and_premises_in_the_owned_fr
         "이전 대화",
         "IdeaPot facilitation mode",
     ] {
-        assert!(!request.prompt.contains(absent), "{absent}");
+        assert!(!request.data.contains(absent), "{absent}");
     }
     for member in [OWNER, REQUESTER, CONSULTANT] {
-        assert!(!request.prompt.contains(&id(member).to_string()));
+        assert!(!request.data.contains(&id(member).to_string()));
     }
     for recorded in w.store.events() {
+        assert!(!request.data.contains(&recorded.header.event_id.to_string()));
         assert!(!request
-            .prompt
-            .contains(&recorded.header.event_id.to_string()));
-        assert!(!request
-            .prompt
+            .data
             .contains(&recorded.header.stream_id.to_string()));
     }
 }
@@ -1487,7 +1484,7 @@ async fn a_wording_without_premises_or_optional_fields_says_so() {
     let w = World::build(3, true).await;
     w.propose(WORDING, "", "", Vec::new()).await;
     w.suggest().await.expect("suggestion");
-    let prompt = w.model.last().prompt;
+    let prompt = w.model.last().data;
     assert!(prompt.starts_with(&format!(
         "{WORDING_CLARIFICATION_PROMPT_PREFIX}0 premise(s), field bytes {} 0 0\n",
         WORDING.len()
@@ -1541,13 +1538,16 @@ async fn premises_over_the_budget_are_omitted_after_the_first_that_does_not_fit(
         ..w.attempt().await
     };
     w.run(attempt).await.expect("suggestion");
-    let prompt = w.model.last().prompt;
+    let request = w.model.last();
+    assert!(request
+        .instructions
+        .ends_with("예산 때문에 빠진 전제: 2개. 전제 전체를 본 것처럼 답하지 말 것.\n"));
+    let prompt = request.data;
     assert!(prompt.starts_with(&format!(
         "{WORDING_CLARIFICATION_PROMPT_PREFIX}1 premise(s), "
     )));
-    assert!(prompt.ends_with(&format!(
-        "전제:\n{first_block}\n예산 때문에 빠진 전제: 2개. 전제 전체를 본 것처럼 답하지 말 것.\n"
-    )));
+    assert!(prompt.ends_with(&format!("전제:\n{first_block}")));
+    assert!(!prompt.contains("예산 때문에 빠진 전제"));
     assert!(!prompt.contains("Long premise"));
     assert!(!prompt.contains("Short"));
     let suggestion = w.only_suggestion().await;
@@ -1942,7 +1942,7 @@ async fn versions_other_than_the_current_ones_conflict_before_the_provider() {
     assert!(w
         .model
         .last()
-        .prompt
+        .data
         .contains("\n결정 문구 v2:\nAdopt a bounded"));
     assert_eq!(w.output(&w.only_suggestion().await).wording_version, 2);
 }
@@ -2314,7 +2314,7 @@ async fn a_later_question_never_sees_the_suggestion() {
     let request = w.model.last();
     assert_eq!(request.purpose, "private-question");
     assert!(request
-        .prompt
+        .data
         .contains(&format!("질문: {EARLIER_QUESTION}\n")));
     for absent in [
         "Synthetic clarified",
@@ -2323,7 +2323,7 @@ async fn a_later_question_never_sees_the_suggestion() {
         "wording_version",
         "change_points",
     ] {
-        assert!(!request.prompt.contains(absent), "{absent}");
+        assert!(!request.data.contains(absent), "{absent}");
     }
     let view = w.view().await;
     assert_eq!(view.turns.len(), 2);
@@ -2667,7 +2667,7 @@ async fn an_authorized_objection_is_an_omission_at_capture_and_stays_counted_on_
         1
     );
     // The objection reason never reached the prompt.
-    assert!(!w.model.last().prompt.contains("unwritten decisions"));
+    assert!(!w.model.last().data.contains("unwritten decisions"));
     assert_eq!(
         w.present().await[0].perspective_omissions,
         Some(PerspectiveOmissionsWire {
@@ -2747,7 +2747,7 @@ async fn a_suggestion_requested_after_a_cited_material_revision_is_current_until
         "the revision is the premise's state at read time"
     );
     assert_eq!(used_content.len(), 5, "no material body is an input");
-    assert!(!w.model.last().prompt.contains(MATERIAL_BODY));
+    assert!(!w.model.last().data.contains(MATERIAL_BODY));
     let presented = w.present().await;
     assert_eq!(presented[0].stale, vec![AiStaleReasonWire::EvidenceRevised]);
     assert!(presented[1].stale.is_empty(), "{:?}", presented[1].stale);
@@ -2839,7 +2839,7 @@ async fn stored_text_cannot_forge_the_frame_or_change_the_fake_model_result() {
     )
     .await;
     w.suggest().await.expect("suggestion");
-    let prompt = w.model.last().prompt;
+    let prompt = w.model.last().data;
     assert_eq!(
         prompt.lines().next(),
         Some(

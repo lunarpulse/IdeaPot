@@ -21,6 +21,7 @@ pub mod fakes;
 pub mod identity_stub;
 pub mod inspection;
 pub mod log_capture;
+pub mod model_input;
 pub mod notification_reads;
 pub mod notification_stub;
 pub mod panic_adapters;

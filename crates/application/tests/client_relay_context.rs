@@ -610,7 +610,7 @@ struct Model {
 #[async_trait]
 impl ModelPort for Model {
     async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
-        self.prompts.lock().push(request.prompt);
+        self.prompts.lock().push(request.data);
         Ok(ModelAnswer {
             claim_draft: None,
             automatic_question: None,

@@ -6,8 +6,9 @@
 //! the server hands the stage hook: the question, the area names, the chosen
 //! Q&A's questions, or for a wording suggestion the topic's title) makes the
 //! stage hook wait after each stage, and `[ip-test:model-timeout]` in the
-//! requester's own part of a job's prompt (`requesters_text`, never
-//! elsewhere in the prompt) makes the fixed-answer model fail as unavailable
+//! requester's own part of a job's data (`requesters_text`, never
+//! elsewhere in the data; the instructions are product text and never
+//! parsed) makes the fixed-answer model fail as unavailable
 //! after a delay, as a real provider timeout does. The production assembly
 //! has no stage hook and its model knows no marker.
 
@@ -37,7 +38,7 @@ use ideapot_wire::{JobKindWire, ProgressStageWire};
 /// A job whose stage probe carries this marker waits `STAGE_DELAY_MS` after
 /// each stage.
 const SLOW_STAGES: &str = "[ip-test:slow-stages]";
-/// A job with this marker in the requester's own part of its prompt
+/// A job with this marker in the requester's own part of its data
 /// (`requesters_text`) fails as unavailable after `TIMEOUT_DELAY_MS`.
 const MODEL_TIMEOUT: &str = "[ip-test:model-timeout]";
 /// An owner's answer with this marker makes the synthetic answer review leave
@@ -48,11 +49,7 @@ const ANSWER_REVIEW_PURPOSE: &str = ideapot_application::AUTOMATIC_ANSWER_REVIEW
 const CONTEXT_CHECK_PURPOSE: &str = ideapot_application::AUTOMATIC_CONTEXT_CHECK_PURPOSE;
 const STAGE_DELAY_MS: u64 = 1200;
 const TIMEOUT_DELAY_MS: u64 = 3000;
-/// The instruction line `ContextAssembler::share_summary` writes after the
-/// topic's title and purpose, right before the chosen Q&A.
-const SUMMARY_INSTRUCTIONS: &str = "\nSummarize only the selected Q&A and attached materials. Distinguish evidence, hypotheses and unknowns. Do not imply agreement.\n";
-
-/// The parts of a job's prompt that are the requester's own, the only text
+/// The parts of a job's data that are the requester's own, the only text
 /// `MODEL_TIMEOUT` is looked for in: a private question's own question
 /// (`asked_question`), a check's requested area names (`requested_areas`),
 /// a summary's chosen questions (`summary_questions`), an automatic answer
@@ -97,15 +94,13 @@ fn requesters_text(request: &ModelRequest) -> Vec<&str> {
 /// title or purpose itself holds `\n\n요청 영역:\n` could still mark checks on
 /// that topic (test kit only).
 fn requested_areas(request: &ModelRequest) -> Option<Vec<&str>> {
-    use ideapot_application::services::context_assembler::BREADTH_DEPTH_INSTRUCTIONS;
-
     let count = breadth_depth_requested(request)?;
     let header = format!(
-        "{}{count} requested area(s)\n{BREADTH_DEPTH_INSTRUCTIONS}\n사안 제목: ",
+        "{}{count} requested area(s)\n사안 제목: ",
         ideapot_application::BREADTH_DEPTH_PROMPT_PREFIX
     );
     let (_, mut rest) = request
-        .prompt
+        .data
         .strip_prefix(&header)?
         .split_once("\n\n요청 영역:\n")?;
     let mut areas = Vec::new();
@@ -122,19 +117,19 @@ fn requested_areas(request: &ModelRequest) -> Option<Vec<&str>> {
 }
 
 /// The chosen Q&A's questions of a summary. `ContextAssembler::share_summary`
-/// writes the topic's title and purpose, `SUMMARY_INSTRUCTIONS`, then for
-/// each chosen turn `\nQuestion: {question}\nAnswer: {answer}\n` (the answer
-/// is stored JSON, one line), and only after them the materials and the
-/// records. So neither an answer, a material nor another member's record can
-/// mark a summary. The title and purpose are not framed: a topic owner whose
-/// title or purpose itself holds `SUMMARY_INSTRUCTIONS` could still mark
-/// summaries on that topic (test kit only).
+/// writes the topic's title and purpose in its data, then for each chosen turn
+/// `\nQuestion: {question}\nAnswer: {answer}\n` (the answer is stored JSON, one
+/// line), and only after them the materials and the records. So neither an
+/// answer, a material nor another member's record can mark a summary. The
+/// title and purpose are not framed: a topic owner whose title or purpose
+/// itself holds `\n\nQuestion: ` could still mark summaries on that topic
+/// (test kit only).
 fn summary_questions(request: &ModelRequest) -> Vec<&str> {
     let mut questions = Vec::new();
-    let Some((_, mut rest)) = request
-        .prompt
+    let Some(mut rest) = request
+        .data
         .strip_prefix("Topic title: ")
-        .and_then(|prompt| prompt.split_once(SUMMARY_INSTRUCTIONS))
+        .and_then(|data| data.find("\n\nQuestion: ").map(|at| &data[at + 1..]))
     else {
         return questions;
     };
@@ -151,10 +146,10 @@ fn summary_questions(request: &ModelRequest) -> Vec<&str> {
     questions
 }
 
-/// The requester's own question in a private-question prompt, the only text
+/// The requester's own question in a private-question's data, the only text
 /// `MODEL_TIMEOUT` is looked for in. `ContextAssembler::private_question`
 /// writes a selected objection first (framed by its byte length, skipped
-/// here), then the facilitation paragraph, the topic's title and purpose,
+/// here), then the topic's title and purpose,
 /// `사용자 질문: {question}`, and only after the `관점 기록:` heading the
 /// perspectives, earlier turns and members' material. So other members'
 /// records and objection reasons cannot mark someone else's question. The
@@ -165,7 +160,7 @@ fn asked_question(request: &ModelRequest) -> Option<&str> {
     if request.purpose != "private-question" {
         return None;
     }
-    let mut prompt = request.prompt.as_str();
+    let mut prompt = request.data.as_str();
     if let Some((length, framed)) = prompt
         .strip_prefix(
             ideapot_application::services::context_assembler::OBJECTION_PROMPT_FRAME_PREFIX,
@@ -215,7 +210,7 @@ pub fn from_env() -> Option<Arc<dyn ModelPort>> {
 }
 
 /// The requested-area count of a breadth and depth check, read only from the
-/// assembler's first prompt line (user fields come after it and cannot forge
+/// assembler's first data line (user fields come after it and cannot forge
 /// it). `None` for any other request.
 fn breadth_depth_requested(request: &ModelRequest) -> Option<u32> {
     use ideapot_application::BREADTH_DEPTH_PROMPT_PREFIX;
@@ -224,7 +219,7 @@ fn breadth_depth_requested(request: &ModelRequest) -> Option<u32> {
         return None;
     }
     request
-        .prompt
+        .data
         .strip_prefix(BREADTH_DEPTH_PROMPT_PREFIX)
         .and_then(|rest| rest.lines().next())
         .and_then(|line| line.strip_suffix(" requested area(s)"))
@@ -325,22 +320,19 @@ fn premise_header(line: &str, number: usize) -> Option<(usize, usize)> {
 
 /// The decision wording, conditions and uncertainty of a wording
 /// clarification request, cut only by the byte lengths the assembler writes
-/// on the first prompt line and in each premise frame. Any other purpose, a
+/// on the first data line and in each premise frame. Any other purpose, a
 /// missing or malformed header, or a body that does not match its frames
 /// yields `None`, which the service rejects as an invalid model response.
 /// Headers or labels inside user text are never searched for, so they cannot
 /// open, close or move a frame.
 fn wording_clarification_fields(request: &ModelRequest) -> Option<(&str, &str, &str)> {
-    use ideapot_application::{
-        WORDING_CLARIFICATION_INSTRUCTIONS, WORDING_CLARIFICATION_PROMPT_PREFIX,
-        WORDING_CLARIFICATION_PURPOSE,
-    };
+    use ideapot_application::{WORDING_CLARIFICATION_PROMPT_PREFIX, WORDING_CLARIFICATION_PURPOSE};
 
     if request.purpose != WORDING_CLARIFICATION_PURPOSE {
         return None;
     }
     let rest = request
-        .prompt
+        .data
         .strip_prefix(WORDING_CLARIFICATION_PROMPT_PREFIX)?;
     let (header, rest) = rest.split_once('\n')?;
     let (premises, lengths) = header.split_once(" premise(s), field bytes ")?;
@@ -354,9 +346,7 @@ fn wording_clarification_fields(request: &ModelRequest) -> Option<(&str, &str, &
     if lengths.next().is_some() {
         return None;
     }
-    let rest = rest
-        .strip_prefix(WORDING_CLARIFICATION_INSTRUCTIONS)?
-        .strip_prefix("\n결정 문구 v")?;
+    let rest = rest.strip_prefix("결정 문구 v")?;
     let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
     let (version, rest) = rest.split_at_checked(digits)?;
     decimal(version)?;
@@ -364,9 +354,9 @@ fn wording_clarification_fields(request: &ModelRequest) -> Option<(&str, &str, &
     let (wording, rest) = framed(rest, wording_bytes, "\n조건:\n")?;
     let (conditions, rest) = framed(rest, condition_bytes, "\n불확실성:\n")?;
     let (uncertainty, rest) = framed(rest, uncertainty_bytes, "\n")?;
-    // A version without premises says so and ends there; otherwise the
-    // included premises follow, then the omitted line when the budget left
-    // any out (all of them when `premises` is 0).
+    // A version without any premises says so and ends there; otherwise the
+    // included premises follow and end the data. Premises left out by the
+    // budget are counted in the instructions, never in the data.
     if rest == "전제: 없음\n" {
         return (premises == 0).then_some((wording, conditions, uncertainty));
     }
@@ -378,10 +368,16 @@ fn wording_clarification_fields(request: &ModelRequest) -> Option<(&str, &str, &
         let (_, body) = framed(body, premise_condition_bytes, "\n")?;
         rest = body;
     }
-    if premises == 0 || !rest.is_empty() {
-        let omitted = rest
-            .strip_prefix("\n예산 때문에 빠진 전제: ")?
-            .strip_suffix("개. 전제 전체를 본 것처럼 답하지 말 것.\n")?;
+    if !rest.is_empty() {
+        return None;
+    }
+    if premises == 0 {
+        // Premises exist but none fit the budget: the product's omission note
+        // in the instructions counts them, and the data lists none.
+        let omitted = request.instructions.lines().find_map(|line| {
+            line.strip_prefix("예산 때문에 빠진 전제: ")?
+                .strip_suffix("개. 전제 전체를 본 것처럼 답하지 말 것.")
+        })?;
         if decimal(omitted)? == 0 {
             return None;
         }
@@ -422,7 +418,7 @@ fn wording_clarification(request: &ModelRequest) -> Option<WordingClarificationP
 /// UTF-8 byte lengths the assembler writes in each
 /// `Claim source <n> (<bytes> bytes):\n` header. The assembler starts the
 /// request with source 1 at byte 0, before any human-controlled text, so the
-/// run must start there: a prompt with anything prepended is refused. After
+/// run must start there: data with anything prepended is refused. After
 /// each header exactly `bytes` bytes and a newline are consumed, so a frame
 /// header inside a body never opens, closes or renumbers a frame. Static
 /// instructions may follow the last frame. Any other purpose or an
@@ -431,7 +427,7 @@ fn claim_draft_sources(request: &ModelRequest) -> Option<Vec<(u32, &str)>> {
     if request.purpose != CLAIM_DRAFT_PURPOSE {
         return None;
     }
-    let mut rest = request.prompt.as_str();
+    let mut rest = request.data.as_str();
     let mut sources = Vec::new();
     while let Some(after_prefix) = rest.strip_prefix(CLAIM_DRAFT_SOURCE_FRAME_PREFIX) {
         let (header, body_and_rest) = after_prefix.split_once('\n')?;
@@ -482,9 +478,7 @@ fn automatic_question_frame(request: &ModelRequest) -> Option<(&str, usize)> {
     if request.purpose != AUTOMATIC_QUESTION_PURPOSE {
         return None;
     }
-    let rest = request
-        .prompt
-        .strip_prefix(AUTOMATIC_QUESTION_TOPIC_PREFIX)?;
+    let rest = request.data.strip_prefix(AUTOMATIC_QUESTION_TOPIC_PREFIX)?;
     let (bytes, rest) = rest.split_once(" bytes):\n")?;
     let (topic, suffix) = rest.split_at_checked(decimal(bytes)?)?;
     let (step, _) = suffix
@@ -496,7 +490,7 @@ fn automatic_question_frame(request: &ModelRequest) -> Option<(&str, usize)> {
 
 /// The body of the assembler's leading `{prefix}{n} bytes):\n` frame, cut only
 /// by that byte length and followed by a newline. A frame-like string inside
-/// the body is just text; a request of another purpose, a prompt that does
+/// the body is just text; a request of another purpose, data that does
 /// not start with the prefix, or a length that does not fit yields `None`.
 fn automatic_step_frame<'a>(
     request: &'a ModelRequest,
@@ -507,7 +501,7 @@ fn automatic_step_frame<'a>(
         return None;
     }
     let (bytes, rest) = request
-        .prompt
+        .data
         .strip_prefix(prefix)?
         .split_once(" bytes):\n")?;
     Some(framed(rest, decimal(bytes)?, "\n")?.0)
@@ -579,7 +573,8 @@ impl ModelPort for TestModel {
             Scenario::FixedAnswer => Ok(ModelAnswer {
                 evidence: {
                     let mut hasher = DefaultHasher::new();
-                    request.prompt.hash(&mut hasher);
+                    request.instructions.hash(&mut hasher);
+                    request.data.hash(&mut hasher);
                     let mut evidence = vec![
                         "이 사안에서 확인된 내용을 바탕으로 살펴보세요.".to_owned(),
                         format!("Synthetic answer marker {:016x}", hasher.finish()),
@@ -588,26 +583,27 @@ impl ModelPort for TestModel {
                         "cited evidence revised; review needed",
                         "cited evidence withdrawn or unavailable; review needed",
                     ] {
-                        if request.prompt.contains(marker) {
+                        if request.data.contains(marker) || request.instructions.contains(marker) {
                             evidence.push(marker.to_owned());
                         }
                     }
-                    // Only the assembler's leading byte-length frame authorizes
-                    // reflection. Delimiter-like field text has no framing role.
-                    let mut mode_prompt = request.prompt.as_str();
-                    if let Some((length, contents)) = request.prompt
+                    // Only the assembler's leading byte-length frame in the
+                    // data authorizes reflection. Delimiter-like field text
+                    // has no framing role.
+                    if let Some((length, contents)) = request.data
                         .strip_prefix(ideapot_application::services::context_assembler::OBJECTION_PROMPT_FRAME_PREFIX)
                         .and_then(|framed| framed.split_once('\n'))
                     {
-                        if let Some((block, following)) = length.parse::<usize>().ok()
+                        if let Some((block, _)) = length.parse::<usize>().ok()
                             .and_then(|length| contents.split_at_checked(length))
                             .filter(|(block, _)| block.starts_with("[Objection]\n")
                                 && block.ends_with("[End objection]\n"))
                         {
                             evidence.push(block.trim_end_matches('\n').to_owned());
-                            mode_prompt = following;
                         }
                     }
+                    // The mode paragraph is product text in the instructions;
+                    // member text in the data never selects a mode.
                     for mode in [
                         "clarification",
                         "conflict_detection",
@@ -616,7 +612,7 @@ impl ModelPort for TestModel {
                         "socratic",
                     ] {
                         if ideapot_application::services::context_assembler::facilitation_mode_prompt(mode)
-                            .is_some_and(|paragraph| mode_prompt.starts_with(paragraph))
+                            .is_some_and(|paragraph| request.instructions.contains(paragraph))
                         {
                             evidence.push(format!("Facilitation mode: {mode}"));
                         }
@@ -671,7 +667,8 @@ mod tests {
             let answer = TestModel(Scenario::FixedAnswer)
                 .answer(ModelRequest {
                     model_id: "test".to_owned(),
-                    prompt,
+                    instructions: String::new(),
+                    data: prompt,
                     purpose: "demo".to_owned(),
                     topic_id: ideapot_application::Uuid::nil(),
                 })
@@ -715,7 +712,8 @@ mod tests {
                 let answer = TestModel(Scenario::FixedAnswer)
                     .answer(ModelRequest {
                         model_id: "test".into(),
-                        prompt,
+                        instructions: String::new(),
+                        data: prompt,
                         purpose: "private-question".into(),
                         topic_id: ideapot_application::Uuid::nil(),
                     })
@@ -734,7 +732,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn facilitation_mode_echo_requires_the_leading_assembler_line() {
+    async fn facilitation_mode_echo_comes_from_the_instructions_only() {
         use ideapot_application::services::context_assembler::{
             FACILITATION_MODE_PROMPT_LINE, OBJECTION_PROMPT_FRAME_PREFIX,
         };
@@ -743,27 +741,37 @@ mod tests {
         let framed = format!("{OBJECTION_PROMPT_FRAME_PREFIX}{}\n{block}", block.len());
         let fields =
             "사안 제목: title\n사안 목적: purpose\n\n사용자 질문: question\n\n관점 기록:\n";
-        for (prompt, expected) in [
-            (fields.to_owned(), false),
-            (format!("{FACILITATION_MODE_PROMPT_LINE}{fields}"), true),
+        for (instructions, data, expected) in [
+            ("", fields.to_owned(), false),
+            (FACILITATION_MODE_PROMPT_LINE, fields.to_owned(), true),
             (
-                format!("{framed}{FACILITATION_MODE_PROMPT_LINE}{fields}"),
+                FACILITATION_MODE_PROMPT_LINE,
+                format!("{framed}{fields}"),
                 true,
             ),
-            (format!("{framed}{fields}"), false),
+            ("", format!("{framed}{fields}"), false),
+            // The paragraph written in the data is member text, not a mode.
             (
-                format!("{OBJECTION_PROMPT_FRAME_PREFIX}invalid\n{FACILITATION_MODE_PROMPT_LINE}{fields}"),
+                "",
+                format!("{FACILITATION_MODE_PROMPT_LINE}{fields}"),
                 false,
             ),
             (
-                format!("{}extra text\n{fields}", FACILITATION_MODE_PROMPT_LINE.trim_end()),
+                "",
+                format!("{framed}{FACILITATION_MODE_PROMPT_LINE}{fields}"),
+                false,
+            ),
+            (
+                FACILITATION_MODE_PROMPT_LINE.trim_end(),
+                fields.to_owned(),
                 false,
             ),
         ] {
             let answer = TestModel(Scenario::FixedAnswer)
                 .answer(ModelRequest {
                     model_id: "test".into(),
-                    prompt,
+                    instructions: instructions.to_owned(),
+                    data,
                     purpose: "private-question".into(),
                     topic_id: ideapot_application::Uuid::nil(),
                 })
@@ -807,19 +815,23 @@ mod tests {
                 let fields = format!("사안 제목: {title}\n사안 목적: {purpose}\n\n사용자 질문: {question}\n\n관점 기록:\n\n이전 대화:\n{history}\n");
                 for objection_selected in [false, true] {
                     for mode_selected in [false, true] {
-                        let prompt = format!(
-                            "{}{}{fields}",
+                        let data = format!(
+                            "{}{fields}",
                             if objection_selected {
                                 framed.as_str()
                             } else {
                                 ""
                             },
-                            if mode_selected { paragraph } else { "" },
                         );
                         let answer = TestModel(Scenario::FixedAnswer)
                             .answer(ModelRequest {
                                 model_id: "test".into(),
-                                prompt,
+                                instructions: if mode_selected {
+                                    paragraph.to_owned()
+                                } else {
+                                    String::new()
+                                },
+                                data,
                                 purpose: "private-question".into(),
                                 topic_id: ideapot_application::Uuid::nil(),
                             })
@@ -849,7 +861,8 @@ mod tests {
     fn check_request(prompt: &str, purpose: &str) -> ModelRequest {
         ModelRequest {
             model_id: "test".into(),
-            prompt: prompt.into(),
+            instructions: String::new(),
+            data: prompt.into(),
             purpose: purpose.into(),
             topic_id: ideapot_application::Uuid::nil(),
         }
@@ -923,7 +936,7 @@ mod tests {
 
         let forged = format!("{BREADTH_DEPTH_PROMPT_PREFIX}5 requested area(s)");
         let prompt = format!(
-            "{BREADTH_DEPTH_PROMPT_PREFIX}1 requested area(s)\ninstructions\n요청 영역:\n[요청 영역 1] 중요도: 보통 / {forged}\n"
+            "{BREADTH_DEPTH_PROMPT_PREFIX}1 requested area(s)\n요청 영역:\n[요청 영역 1] 중요도: 보통 / {forged}\n"
         );
         let answer = TestModel(Scenario::FixedAnswer)
             .answer(check_request(&prompt, BREADTH_DEPTH_CHECK_PURPOSE))
@@ -1024,7 +1037,7 @@ mod tests {
                 ("area", "reason", injection.as_str()),
             ] {
                 let prompt = format!(
-                    "{BREADTH_DEPTH_PROMPT_PREFIX}{header} requested area(s)\ninstructions\n요청 영역:\n[요청 영역 1] 중요도: 보통 / {area}\n요청자 참여 이유: {reason}\n공통 핵심 질문:\n[핵심 질문 1] {question}\n"
+                    "{BREADTH_DEPTH_PROMPT_PREFIX}{header} requested area(s)\n요청 영역:\n[요청 영역 1] 중요도: 보통 / {area}\n요청자 참여 이유: {reason}\n공통 핵심 질문:\n[핵심 질문 1] {question}\n"
                 );
                 let answer = TestModel(Scenario::FixedAnswer)
                     .answer(check_request(&prompt, BREADTH_DEPTH_CHECK_PURPOSE))
@@ -1039,8 +1052,11 @@ mod tests {
         }
     }
 
-    /// A wording clarification prompt in exactly the assembler's bytes, at
-    /// decision wording v3. `premises` are (state, claim, condition).
+    /// A wording clarification's data in exactly the assembler's bytes, at
+    /// decision wording v3. `premises` are (state, claim, condition) of the
+    /// included premises; with none included and some `omitted` by the budget
+    /// the data still has the premise heading, and the count itself is in the
+    /// instructions (see `omission_instructions`).
     fn clarification_prompt(
         wording: &str,
         conditions: &str,
@@ -1048,12 +1064,10 @@ mod tests {
         premises: &[(&str, &str, &str)],
         omitted: usize,
     ) -> String {
-        use ideapot_application::{
-            WORDING_CLARIFICATION_INSTRUCTIONS, WORDING_CLARIFICATION_PROMPT_PREFIX,
-        };
+        use ideapot_application::WORDING_CLARIFICATION_PROMPT_PREFIX;
 
         let mut prompt = format!(
-            "{WORDING_CLARIFICATION_PROMPT_PREFIX}{} premise(s), field bytes {} {} {}\n{WORDING_CLARIFICATION_INSTRUCTIONS}\n결정 문구 v3:\n{wording}\n조건:\n{conditions}\n불확실성:\n{uncertainty}\n",
+            "{WORDING_CLARIFICATION_PROMPT_PREFIX}{} premise(s), field bytes {} {} {}\n결정 문구 v3:\n{wording}\n조건:\n{conditions}\n불확실성:\n{uncertainty}\n",
             premises.len(),
             wording.len(),
             conditions.len(),
@@ -1072,12 +1086,16 @@ mod tests {
                 ));
             }
         }
-        if omitted > 0 {
-            prompt.push_str(&format!(
-                "\n예산 때문에 빠진 전제: {omitted}개. 전제 전체를 본 것처럼 답하지 말 것.\n"
-            ));
-        }
         prompt
+    }
+
+    /// The instructions' omission note for `omitted` premises left out by the
+    /// budget, as the assembler writes it; empty when none were.
+    fn omission_instructions(omitted: usize) -> String {
+        if omitted == 0 {
+            return String::new();
+        }
+        format!("예산 때문에 빠진 전제: {omitted}개. 전제 전체를 본 것처럼 답하지 말 것.\n")
     }
 
     /// `prompt` with its first line replaced by `header` after the prefix.
@@ -1395,7 +1413,12 @@ mod tests {
             ("Adopt a pilot", "Only reversible operations", "", vec![], 3),
         ] {
             let prompt = clarification_prompt(wording, conditions, uncertainty, &premises, omitted);
-            let answer = clarify(&prompt, WORDING_CLARIFICATION_PURPOSE).await;
+            let mut request = check_request(&prompt, WORDING_CLARIFICATION_PURPOSE);
+            request.instructions = omission_instructions(omitted);
+            let answer = TestModel(Scenario::FixedAnswer)
+                .answer(request)
+                .await
+                .unwrap();
             assert_eq!(
                 answer.clarification,
                 Some(designated_clarification(wording, conditions, uncertainty)),
@@ -1431,8 +1454,7 @@ mod tests {
     #[tokio::test]
     async fn malformed_clarification_frames_yield_no_clarification() {
         use ideapot_application::{
-            WORDING_CLARIFICATION_INSTRUCTIONS, WORDING_CLARIFICATION_PROMPT_PREFIX,
-            WORDING_CLARIFICATION_PURPOSE,
+            WORDING_CLARIFICATION_PROMPT_PREFIX, WORDING_CLARIFICATION_PURPOSE,
         };
 
         let premise = ("Verified fact", "Most decisions are written down", "Pilot");
@@ -1471,14 +1493,13 @@ mod tests {
             valid.replacen(" / 조건 5 bytes", " / 조건 6 bytes", 1),
             valid.replacen("[전제 1]", "[전제 2]", 1),
             valid.replacen("상태: Verified fact / ", "상태:  / ", 1),
-            // Missing or different instructions and labels.
-            valid.replacen(WORDING_CLARIFICATION_INSTRUCTIONS, "Other instructions", 1),
+            // Different labels.
             valid.replacen("결정 문구 v3:", "결정 문구 v:", 1),
             valid.replacen("결정 문구 v3:", "결정 문구 3:", 1),
             valid.replacen("\n조건:\n", "\nConditions:\n", 1),
             valid.replacen("\n불확실성:\n", "\nUncertainty:\n", 1),
             valid.replacen("전제:\n", "Premises:\n", 1),
-            // Anything after the last frame, or a zero omitted count.
+            // Anything after the last frame; the omitted count is not data.
             format!("{valid}extra"),
             format!("{none}extra"),
             format!("{none}\n예산 때문에 빠진 전제: 1개. 전제 전체를 본 것처럼 답하지 말 것.\n"),
@@ -1487,12 +1508,8 @@ mod tests {
                 "Pilot\n",
                 "Pilot\n\n예산 때문에 빠진 전제: 0개. 전제 전체를 본 것처럼 답하지 말 것.\n",
             ),
-            // The omitted line keeps its leading blank line.
-            clarification_prompt("Adopt", "When", "Maybe", &[], 2).replacen(
-                "\n\n예산",
-                "\n예산",
-                1,
-            ),
+            // Zero premises that still list a premise block.
+            none.replacen("전제: 없음\n", "전제:\n", 1),
         ] {
             assert_eq!(
                 clarify(&prompt, WORDING_CLARIFICATION_PURPOSE)
@@ -1552,7 +1569,8 @@ mod tests {
     fn question(prompt: String) -> ModelRequest {
         ModelRequest {
             model_id: "test".to_owned(),
-            prompt,
+            instructions: String::new(),
+            data: prompt,
             purpose: "private-question".to_owned(),
             topic_id: ideapot_application::Uuid::nil(),
         }
@@ -1603,11 +1621,10 @@ mod tests {
     /// their participation reason, `member` another member's reason and
     /// `records` what follows the records heading.
     fn check_prompt(title: &str, area: &str, reason: &str, member: &str, records: &str) -> String {
-        use ideapot_application::services::context_assembler::BREADTH_DEPTH_INSTRUCTIONS;
         use ideapot_application::BREADTH_DEPTH_PROMPT_PREFIX;
 
         format!(
-            "{BREADTH_DEPTH_PROMPT_PREFIX}1 requested area(s)\n{BREADTH_DEPTH_INSTRUCTIONS}\n사안 제목: {title}\n사안 목적: Purpose\n\n요청 영역:\n[요청 영역 1] 중요도: 높음 / {area}\n\n요청자 참여 이유: {reason}\n\n관련 구성원 관점:\n[관련 구성원 1] 참여 이유: {member} / 접근 가능한 기록에 이 구성원의 기여: 있음\n\n공통 핵심 질문: 없음\n\n자료: 없음\n\n관점 기록:\n{records}"
+            "{BREADTH_DEPTH_PROMPT_PREFIX}1 requested area(s)\n사안 제목: {title}\n사안 목적: Purpose\n\n요청 영역:\n[요청 영역 1] 중요도: 높음 / {area}\n\n요청자 참여 이유: {reason}\n\n관련 구성원 관점:\n[관련 구성원 1] 참여 이유: {member} / 접근 가능한 기록에 이 구성원의 기여: 있음\n\n공통 핵심 질문: 없음\n\n자료: 없음\n\n관점 기록:\n{records}"
         )
     }
 
@@ -1616,7 +1633,7 @@ mod tests {
     /// `answer` its stored (one-line) answer.
     fn summary_prompt(asked: &str, answer: &str, material: &str, records: &str) -> String {
         format!(
-            "Topic title: Topic\nCurrent purpose: Purpose{SUMMARY_INSTRUCTIONS}\nQuestion: {asked}\nAnswer: {answer}\n\nMaterial: Note\n{material}\n\nPerspective records:\n{records}"
+            "Topic title: Topic\nCurrent purpose: Purpose\n\nQuestion: {asked}\nAnswer: {answer}\n\nMaterial: Note\n{material}\n\nPerspective records:\n{records}"
         )
     }
 

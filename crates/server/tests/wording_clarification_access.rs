@@ -553,7 +553,8 @@ async fn wording_clarification_is_owner_only_and_stays_in_the_owners_session() {
     let requests = model.requests();
     assert_eq!(requests.len(), calls + 1);
     assert_eq!(requests[calls].purpose, WORDING_CLARIFICATION_PURPOSE);
-    let prompt = &requests[calls].prompt;
+    let prompt = &requests[calls].data;
+    let instructions = &requests[calls].instructions;
     assert!(
         prompt.starts_with(&format!(
             "{WORDING_CLARIFICATION_PROMPT_PREFIX}1 premise(s), field bytes {} {} {}\n",
@@ -587,6 +588,10 @@ async fn wording_clarification_is_owner_only_and_stays_in_the_owners_session() {
         session.session_id.clone(),
     ] {
         assert!(!prompt.contains(&forbidden), "{forbidden}: {prompt}");
+        assert!(
+            !instructions.contains(&forbidden),
+            "{forbidden}: {instructions}"
+        );
     }
 
     // The session keeps its Q&A list; the suggestion is a separate private list.

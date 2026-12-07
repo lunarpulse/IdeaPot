@@ -396,7 +396,8 @@ async fn breadth_depth_check_is_owner_only_and_stays_in_the_owners_panel() {
     );
     let requests = model.requests();
     assert_eq!(requests.len(), calls + 1);
-    let prompt = &requests[calls].prompt;
+    let prompt = &requests[calls].data;
+    let instructions = &requests[calls].instructions;
     assert_eq!(requests[calls].purpose, BREADTH_DEPTH_CHECK_PURPOSE);
     assert!(
         prompt.starts_with(&format!(
@@ -431,6 +432,10 @@ async fn breadth_depth_check_is_owner_only_and_stays_in_the_owners_panel() {
         observer_material.to_string(),
     ] {
         assert!(!prompt.contains(&forbidden), "{forbidden}: {prompt}");
+        assert!(
+            !instructions.contains(&forbidden),
+            "{forbidden}: {instructions}"
+        );
     }
 
     // The session keeps its Q&A list; the check is a separate private list.

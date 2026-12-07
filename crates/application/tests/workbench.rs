@@ -1198,8 +1198,8 @@ async fn ai_question_after_purpose_revision_uses_current_content_and_actual_topi
     .unwrap();
     let requests = model.0.lock();
     assert_eq!(requests.len(), 1);
-    assert!(requests[0].prompt.contains("CURRENT_PURPOSE_V2"));
-    assert!(!requests[0].prompt.contains("Initial purpose"));
+    assert!(requests[0].data.contains("CURRENT_PURPOSE_V2"));
+    assert!(!requests[0].data.contains("Initial purpose"));
 }
 
 #[tokio::test]
@@ -1620,13 +1620,15 @@ async fn perspective_budget_first_fit_persists_exact_missing_targets_and_retry_r
         ]
     );
     assert_eq!(answer.inaccessible_evidence_count, 0);
-    let prompt = &model.0.lock()[0].prompt;
+    let request = model.0.lock()[0].clone();
+    let prompt = &request.data;
     assert!(prompt.contains("사안 제목: Topic A\n"));
     assert!(prompt.contains("SHORT_IF_PREMISE"));
     assert!(prompt.contains("CURRENT_QUESTION"));
     assert!(!prompt.contains(&long_body));
     assert!(!prompt.contains("LONG_ASSUMPTION"));
-    assert!(prompt.contains("일부 관점이 빠짐"));
+    assert!(request.instructions.contains("일부 관점이 빠짐"));
+    assert!(!prompt.contains("일부 관점이 빠짐"));
     for recorded in f.store.events() {
         if let DomainEvent::ClaimRecorded(claim) = recorded.event {
             if claim.claim_id == condition {
@@ -1707,7 +1709,7 @@ async fn ample_budget_includes_perspectives_and_current_invariant_without_materi
     assert_eq!(answer.partial_perspective.input_budget, Some(12000));
     assert!(answer.partial_perspective.missing.is_empty());
     assert_eq!(version, "private-question-v7");
-    let prompt = &model.0.lock()[0].prompt;
+    let prompt = &model.0.lock()[0].data;
     for text in [
         "VISIBLE_UNCERTAINTY",
         "VISIBLE_ASSUMPTION",
@@ -1800,7 +1802,7 @@ async fn reviewed_claims_reach_the_model_with_their_current_state_and_condition(
     let session = perspective_session(&f, &reader).await;
     let model = CaptureModel(Mutex::new(Vec::new()));
     ask_perspectives(&f, session, &model, 12000).await;
-    let prompt = model.0.lock()[0].prompt.clone();
+    let prompt = model.0.lock()[0].data.clone();
     for text in [
         "[조건 · 조건부 가정] REVIEWED_ASSUMPTION / 확인 조건: LATEST_CONDITION / 유효 범위: This topic\n",
         "[조건 · 조건부 가정] NOW_CONDITIONAL / 확인 조건: NEW_CONDITION / 유효 범위: This topic\n",
@@ -1886,7 +1888,7 @@ async fn included_dissent_keeps_its_direction_and_endpoint_qualifiers() {
     let session = perspective_session(&f, &reader).await;
     let model = CaptureModel(Mutex::new(Vec::new()));
     ask_perspectives(&f, session, &model, 12000).await;
-    let prompt = model.0.lock()[0].prompt.clone();
+    let prompt = model.0.lock()[0].data.clone();
     assert!(prompt.contains(
         "[미해결 이견] \"DISPUTING_CLAIM\" (조건부 가정 / 확인 조건: Confirm with a pilot / 유효 범위: This topic) 이(가) \"DISPUTED_CLAIM\" (검증된 사실 / 유효 범위: This topic) 에 반론한다 (미해결)\n"
     ));
@@ -2002,7 +2004,7 @@ async fn history_uses_remaining_budget_and_never_counts_omitted_turns_as_perspec
         .await
         .unwrap();
     }
-    let prompt = model.0.lock()[2].prompt.clone();
+    let prompt = model.0.lock()[2].data.clone();
     assert!(prompt.contains("RECENT_TURN"));
     assert!(prompt.contains("CURRENT_TURN"));
     assert!(!prompt.contains("OLD_TURN"));
@@ -2186,7 +2188,7 @@ async fn other_topics_and_other_owners_private_turns_are_not_prompt_or_missing_m
     .await
     .unwrap();
     let requests = model.0.lock();
-    let prompt = &requests[1].prompt;
+    let prompt = &requests[1].data;
     assert!(!prompt.contains("OTHER_OWNER_PRIVATE_MATERIAL"));
     for secret in [
         "FOREIGN_TOPIC",
@@ -2284,7 +2286,7 @@ async fn access_denied_perspective_records_are_skipped_and_only_counted_as_inacc
     )
     .await
     .unwrap();
-    let prompt = &model.0.lock()[0].prompt;
+    let prompt = &model.0.lock()[0].data;
     assert!(!prompt.contains("DENIED_UNCERTAINTY"));
     assert!(!prompt.contains("This topic"));
     let answer = result.answer.unwrap();
@@ -4373,7 +4375,7 @@ async fn private_evidence_changes_leave_both_ai_paths_prompt_context_and_lineage
                 .0
                 .lock()
                 .iter()
-                .map(|request| request.prompt.clone())
+                .map(|request| request.data.clone())
                 .collect();
             assert_eq!(prompts.len(), 2);
             for prompt in &prompts {
@@ -4659,9 +4661,9 @@ async fn private_source_changes_do_not_conflict_but_visible_ai_dependencies_stay
                     } else {
                         assert!(result.is_ok(), "{result:?}");
                         assert!(!model.0.lock()[0]
-                            .prompt
+                            .data
                             .contains("cited evidence withdrawn or unavailable; review needed"));
-                        assert!(!model.0.lock()[0].prompt.contains("PRIVATE_REVISION_BODY"));
+                        assert!(!model.0.lock()[0].data.contains("PRIVATE_REVISION_BODY"));
                     }
                     assert_eq!(
                         reader
@@ -4697,10 +4699,10 @@ async fn owner_summary_uses_current_material_and_revision_marker_after_regenerat
     path.execute(&f, f.store.as_ref(), &model, f.ids.as_ref(), session)
         .await
         .unwrap();
-    assert!(model.0.lock()[0].prompt.contains("PRIVATE_REVISION_BODY"));
-    assert!(!model.0.lock()[0].prompt.contains("# OWNER_ORIGINAL"));
+    assert!(model.0.lock()[0].data.contains("PRIVATE_REVISION_BODY"));
+    assert!(!model.0.lock()[0].data.contains("# OWNER_ORIGINAL"));
     assert!(model.0.lock()[0]
-        .prompt
+        .data
         .contains("cited evidence revised; review needed"));
     let reader = AiReader {
         store: f.store.clone(),
@@ -5138,7 +5140,7 @@ async fn changed_evidence_marks_exact_replays_and_regeneration_excludes_stale_hi
         .await
         .unwrap();
         assert!(fresh.answer.unwrap().stale.is_empty());
-        let prompt = model.0.lock().last().unwrap().prompt.clone();
+        let prompt = model.0.lock().last().unwrap().data.clone();
         assert!(!prompt.contains("OLD_PRIVATE_QUESTION"));
         let marker = if matches!(change, AiSourceChange::Revise) {
             "cited evidence revised; review needed"

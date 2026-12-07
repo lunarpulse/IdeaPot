@@ -55,22 +55,24 @@ struct Model {
 #[async_trait::async_trait]
 impl ModelPort for Model {
     async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
-        assert!(request.prompt.contains("Revised purpose"));
+        assert!(request.data.contains("Revised purpose"));
         if self.partial {
             for count in ["미해결 이견 1개", "조건 2개", "불확실성 1개"] {
-                assert!(request.prompt.contains(count));
+                assert!(request.instructions.contains(count));
             }
             for omitted in [
                 "Keep exact provenance",
                 "Visible assumption",
                 "Unresolved pilot uncertainty",
             ] {
-                assert!(!request.prompt.contains(omitted));
+                assert!(!request.data.contains(omitted));
+                assert!(!request.instructions.contains(omitted));
             }
         } else {
-            assert!(request.prompt.contains("Keep exact provenance"));
-            assert!(request.prompt.contains("Visible assumption"));
-            assert!(!request.prompt.contains("일부 관점이 빠짐"));
+            assert!(request.data.contains("Keep exact provenance"));
+            assert!(request.data.contains("Visible assumption"));
+            assert!(!request.instructions.contains("일부 관점이 빠짐"));
+            assert!(!request.data.contains("일부 관점이 빠짐"));
         }
         Ok(ModelAnswer {
             claim_draft: None,

@@ -2016,7 +2016,8 @@ async fn run_step(
         },
         ModelRequest {
             model_id: model_id.to_owned(),
-            prompt: std::mem::take(&mut context.prompt),
+            instructions: std::mem::take(&mut context.instructions),
+            data: std::mem::take(&mut context.data),
             purpose: step_purpose(step).to_owned(),
             topic_id,
         },

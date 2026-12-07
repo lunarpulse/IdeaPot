@@ -803,8 +803,8 @@ struct Model {
 impl ModelPort for Model {
     async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
         if request.purpose == "share-summary" {
-            assert!(request.prompt.contains("Selected question"));
-            assert!(!request.prompt.contains("Unselected secret"));
+            assert!(request.data.contains("Selected question"));
+            assert!(!request.data.contains("Unselected secret"));
         }
         self.calls.fetch_add(1, Ordering::SeqCst);
         if self.fail {
@@ -999,7 +999,7 @@ struct SummaryModel {
 #[async_trait]
 impl ModelPort for SummaryModel {
     async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
-        self.prompts.lock().push(request.prompt.clone());
+        self.prompts.lock().push(request.data.clone());
         self.inner.answer(request).await
     }
 }

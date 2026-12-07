@@ -615,7 +615,8 @@ pub async fn check_breadth_depth_with_progress(
         },
         ModelRequest {
             model_id: model_id.to_owned(),
-            prompt: context.prompt,
+            instructions: context.instructions,
+            data: context.data,
             purpose: BREADTH_DEPTH_CHECK_PURPOSE.to_owned(),
             topic_id: view.state.topic_id,
         },

@@ -50,7 +50,7 @@ struct Model(Mutex<Vec<String>>);
 #[async_trait]
 impl ModelPort for Model {
     async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
-        self.0.lock().push(request.prompt);
+        self.0.lock().push(request.data);
         Ok(ModelAnswer {
             claim_draft: None,
             automatic_question: None,

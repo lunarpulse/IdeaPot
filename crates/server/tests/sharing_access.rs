@@ -236,7 +236,7 @@ struct Model;
 #[async_trait]
 impl ModelPort for Model {
     async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
-        let evidence = if request.prompt.contains("Selected second question sentinel") {
+        let evidence = if request.data.contains("Selected second question sentinel") {
             "Selected second answer sentinel"
         } else {
             "Private answer sentinel"

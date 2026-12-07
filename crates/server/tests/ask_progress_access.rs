@@ -72,7 +72,7 @@ struct Model;
 #[async_trait]
 impl ModelPort for Model {
     async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
-        if request.prompt.contains(FAILING) {
+        if request.data.contains(FAILING) {
             return Err(ModelError::Unavailable);
         }
         Ok(ModelAnswer {

@@ -112,7 +112,7 @@ impl Recorder {
 impl ModelPort for Recorder {
     async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
         let claim_draft = match &*self.reply.lock() {
-            Reply::Find(excerpt) => frames(&request.prompt).and_then(|sources| {
+            Reply::Find(excerpt) => frames(&request.data).and_then(|sources| {
                 sources
                     .into_iter()
                     .find(|(_, body)| body.contains(excerpt.as_str()))
@@ -500,16 +500,23 @@ async fn a_valid_draft_is_private_exactly_located_and_records_every_received_pin
     let w = World::new(true).await;
     w.draft(&[w.one, w.two]).await.expect("draft");
 
-    // The provider saw both frames, the first at byte 0, then the assembler's
-    // instruction and no participant text outside a frame.
+    // The provider saw both frames as data, the first at byte 0, and nothing
+    // else; the assembler's instruction travels in the instructions.
     let request = w.model.requests.lock()[0].clone();
     assert_eq!(request.purpose, "claim-draft-proposal");
-    assert!(request.prompt.starts_with(CLAIM_DRAFT_SOURCE_FRAME_PREFIX));
-    assert!(request.prompt.contains(CLAIM_DRAFT_INSTRUCTIONS));
-    assert!(!request.prompt.contains("TOPIC-TITLE-SENTINEL"));
-    assert!(!request.prompt.contains(PRIVATE_OTHER));
-    assert!(!request.prompt.contains(PRIVATE_OWN));
-    assert_eq!(frames(&request.prompt).expect("frames").len(), 2);
+    assert!(request.data.starts_with(CLAIM_DRAFT_SOURCE_FRAME_PREFIX));
+    assert_eq!(request.instructions, CLAIM_DRAFT_INSTRUCTIONS);
+    assert!(!request.data.contains(CLAIM_DRAFT_INSTRUCTIONS));
+    let framed: usize = frames(&request.data)
+        .expect("frames")
+        .iter()
+        .map(|(_, body)| body.len())
+        .sum();
+    assert!(request.data.len() >= framed);
+    assert!(!request.data.contains("TOPIC-TITLE-SENTINEL"));
+    assert!(!request.data.contains(PRIVATE_OTHER));
+    assert!(!request.data.contains(PRIVATE_OWN));
+    assert_eq!(frames(&request.data).expect("frames").len(), 2);
 
     let batches = w.commit.batches.lock().clone();
     assert_eq!(batches.len(), 2, "admission, then output");

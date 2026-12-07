@@ -650,7 +650,8 @@ pub async fn ask_question_with_progress(
         },
         ModelRequest {
             model_id: model_id.to_owned(),
-            prompt: context.prompt,
+            instructions: context.instructions,
+            data: context.data,
             purpose: "private-question".to_owned(),
             topic_id: view.state.topic_id,
         },
@@ -1242,7 +1243,8 @@ pub async fn compose_summary_with_progress(
         },
         ModelRequest {
             model_id: model_id.to_owned(),
-            prompt: context.prompt,
+            instructions: context.instructions,
+            data: context.data,
             purpose: "share-summary".into(),
             topic_id: state.topic_id,
         },
