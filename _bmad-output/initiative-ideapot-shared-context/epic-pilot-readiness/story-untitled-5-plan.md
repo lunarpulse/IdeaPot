@@ -3,7 +3,7 @@ title: '모델 프롬프트에서 제품 지시와 구성원 기록 텍스트의
 type: 'feature'
 ticket: '5'
 created: '2026-12-07'
-status: 'built'
+status: done
 baseline_revision: 'e0d45b03322dc46a3bba6319617ca5a01e250c31'
 route: 'full'
 route_source: 'auto'
