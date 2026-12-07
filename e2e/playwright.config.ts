@@ -20,5 +20,6 @@ export default defineConfig({
     browserName: "chromium",
     headless: true,
     locale: "en-US",
+    trace: "retain-on-failure",
   },
 });
