@@ -3,7 +3,7 @@ title: 'legacy 서버 함수의 접근면 축소'
 type: 'feature'
 ticket: '7'
 created: '2026-12-07'
-status: 'built'
+status: done
 baseline_revision: '5b94dad9a099d1a145a847b8e3ae15fcaf5bfb9f'
 route: 'oneshot'
 route_source: 'auto'
