@@ -163,18 +163,19 @@ Symptom: the UI shows "The response could not be generated. Your question is sti
 available to retry." The network call is `POST /api/ask_topic_ai` returning 500
 `request denied`, and the server log has no WARN or ERROR for it.
 
-Cause: a question is sent only when the **latest** data-processing approval permits
-the provider, model, purpose and that topic (`ai_session.rs`, `permits`). Each
-approval replaces the previous effective allowlist. Seeding or running the e2e
-fixtures after the demo seed made the latest approval cover only an e2e topic, and
-re-seeding the unchanged demo fixture only replays its old receipt (README, "Use a
-dedicated disposable demo database").
+Cause: a question is sent only when the data-processing approval **of that topic** permits
+the provider, model and purpose (`ai_session.rs`, `permits`). An approval belongs to one key,
+`(topic, provider, purpose)`: approving a key again replaces that key alone, and withdrawing it
+(`admin data-processing revoke`) stops every transmission for it. Other topics are not affected
+by seeding the e2e fixtures. A demo topic that was never approved, was withdrawn, or was approved
+for another model, provider or purpose is refused.
 
-Check the effective approval:
+Check the key's approval (`version` rises with every approval or withdrawal; `revoked_by` is set
+while the key is withdrawn):
 
 ```bash
 psql "$DATABASE_URL" -Atc \
-  "select approved_topic_ids, ledger_position from data_processing_approval order by ledger_position desc limit 1"
+  "select topic_id, model_id, version, revoked_by from data_processing_key_approval order by topic_id"
 ```
 
 Approve the demo topic again (note `--approver-id` takes the account **UUID**, not
@@ -189,8 +190,8 @@ cargo run -p ideapot-cli -- admin data-processing approve \
 
 The demo topic UUID is the `<uuid>` in the topic page URL (`/topic/<uuid>`), or
 `topics[].topic_id` in the `seed --json` output. Pass `--topic-id` several times to
-cover several topics: only
-the latest approval is effective. No server restart is needed. Each question spends
+approve several topics in one command; each topic's approval is its own key. No server
+restart is needed. Each question spends
 one of `IDEAPOT_QUESTION_LIMIT` and sends the topic's synthetic content to the
 configured provider.
 

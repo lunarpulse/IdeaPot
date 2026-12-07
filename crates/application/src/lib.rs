@@ -55,7 +55,11 @@ pub use ideapot_domain::{
     canonicalize,
     comment::{evolve as comment_evolve, initial_state as initial_comment_state},
     constitution_version,
-    data_processing::{ApproveDataProcessing, DataProcessingApproved},
+    data_processing::{
+        ApprovalBook, ApprovalCriteria, ApprovalKeyState, ApproveDataProcessing,
+        DataProcessingApprovalRevoked, DataProcessingApprovalSet, DataProcessingApproved,
+        DataProcessingError, RevokeDataProcessingApproval, SetDataProcessingApproval,
+    },
     execution::{
         self, execution_stream_id, ExecutionCompleted, ExecutionError, ExecutionEvent,
         ExecutionJudgment, ExecutionJudgmentHeld, ExecutionJudgmentRequested,
@@ -166,6 +170,7 @@ pub use ports::ai_session::{
     ClaimDraftModelProposal, AUTOMATIC_ANSWER_REVIEW_PREFIX, AUTOMATIC_CONTEXT_CHECK_PREFIX,
     AUTOMATIC_QUESTION_TOPIC_PREFIX, CLAIM_DRAFT_SOURCE_FRAME_PREFIX,
 };
+pub use ports::ai_session::{DataProcessingKeys, DataProcessingReadPort};
 pub use ports::anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort};
 pub use ports::automatic_questions::{AutomaticQuestionView, AutomaticRunView};
 pub use ports::blob_store::{BlobStoreError, BlobStorePort};
@@ -205,11 +210,10 @@ pub use services::access::{
     AccessResult, AccessService, AnswerAccess, EvidenceCandidate, EvidenceFilterResult,
 };
 pub use services::ai_session::{
-    approve_data_processing, ask_question, ask_question_with_progress, compose_summary,
-    compose_summary_with_progress, open_ai_session, raise_question_limit, record_insight,
-    resume_ai_session, AiSessionCommandError, AiSessionCommandPorts, AiSessionModelPorts,
-    AiSessionResult, AskQuestionRequest, ComposeSummaryRequest, RaiseQuestionLimitRequest,
-    RecordInsightRequest,
+    ask_question, ask_question_with_progress, compose_summary, compose_summary_with_progress,
+    open_ai_session, raise_question_limit, record_insight, resume_ai_session,
+    AiSessionCommandError, AiSessionCommandPorts, AiSessionModelPorts, AiSessionResult,
+    AskQuestionRequest, ComposeSummaryRequest, RaiseQuestionLimitRequest, RecordInsightRequest,
 };
 pub use services::artifact_generated::{
     generate_artifact, mark_artifact_official, update_artifact, ArtifactPorts, ArtifactService,
@@ -255,6 +259,12 @@ pub use services::context_assembler::{
     BREADTH_DEPTH_ASSEMBLY_VERSION, BREADTH_DEPTH_PROMPT_PREFIX,
     WORDING_CLARIFICATION_ASSEMBLY_VERSION, WORDING_CLARIFICATION_INSTRUCTIONS,
     WORDING_CLARIFICATION_PROMPT_PREFIX,
+};
+pub use services::data_processing::{
+    approve_data_processing, preview_data_processing, read_data_processing, revoke_data_processing,
+    revoke_data_processing_approval, set_data_processing_approval, DataProcessingChange,
+    DataProcessingCommandError, DataProcessingCommandPorts, DataProcessingPreview,
+    DataProcessingView, MODEL_PROVIDER, MODEL_PURPOSE,
 };
 pub use services::delivery::{
     confirm_handoff_delivery, export_handoff, ConfirmHandoffDeliveryRequest, ExportHandoffRequest,

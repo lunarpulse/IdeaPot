@@ -267,6 +267,7 @@ async fn reconsideration_is_confirmed_by_related_members_and_read_alike_by_every
         topic_access: Some(store.clone()),
         topic_list: None,
         workbench_read: Some(store.clone()),
+        data_processing_read: None,
         ai_session_read: None,
         ai_model: None,
         ai_model_id: None,

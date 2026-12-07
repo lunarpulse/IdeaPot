@@ -279,6 +279,11 @@ pub(crate) struct FrameReads {
     /// a read again that failed); given either, its screens have opened.
     pub(crate) automation_policy: Option<ideapot_wire::AutomationLimitPolicyWire>,
     pub(crate) automation_policy_failed: bool,
+    /// The topic's model data-processing approvals (a failure beside a given
+    /// read is a read again that failed); given either, the settings screen
+    /// has opened.
+    pub(crate) data_processing: Option<ideapot_wire::DataProcessingWire>,
+    pub(crate) data_processing_failed: bool,
 }
 
 /// [`provide_frame`] with the client relay read (the client relay screen
@@ -366,6 +371,8 @@ pub(crate) fn provide_frame_artifacts(
         notifications_failed,
         automation_policy,
         automation_policy_failed,
+        data_processing,
+        data_processing_failed,
     } = reads;
     let detail_request = use_signal(|| None::<DetailRequest>);
     let latch = use_signal(FrameLatch::default);
@@ -600,6 +607,26 @@ pub(crate) fn provide_frame_artifacts(
         last: automation_policy.map(Rc::new),
         refusal: None,
     });
+    let data_processing_active = use_signal(|| data_processing.is_some() || data_processing_failed);
+    let data_processing_revision = use_signal(|| 0_u64);
+    let data_processing_state = use_signal({
+        let last = data_processing.clone().map(Rc::new);
+        move || ReadState {
+            last: last.clone(),
+            refusal: None,
+        }
+    });
+    let data_processing_resource: Resource<ReadResult<ideapot_wire::DataProcessingWire>> =
+        use_resource(move || {
+            let data_processing = data_processing.clone();
+            async move {
+                match (data_processing_failed, data_processing) {
+                    (true, _) => Err(ServerFnError::new("offline")),
+                    (false, Some(read)) => Ok(Rc::new(read)),
+                    (false, None) => std::future::pending().await,
+                }
+            }
+        });
     let settings_revision = use_signal(|| 0_u64);
     let share_material = use_callback(|_: ideapot_kernel::Uuid| {});
     let claim_form = crate::claim_form::use_claim_form_state(workbench_revision);
@@ -730,6 +757,12 @@ pub(crate) fn provide_frame_artifacts(
             active: automation_active,
         },
         automation_active,
+        data_processing: crate::topic_frame::DataProcessingRead {
+            resource: data_processing_resource,
+            state: data_processing_state,
+            active: data_processing_active,
+            revision: data_processing_revision,
+        },
         settings_forms,
         share_material,
     })

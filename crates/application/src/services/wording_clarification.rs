@@ -13,13 +13,14 @@ use super::context_assembler::{
     missing_perspective_counts, ClarificationPremise, ContextAssembler, WordingClarificationInput,
     WORDING_CLARIFICATION_ASSEMBLY_VERSION,
 };
+use super::data_processing::{MODEL_PROVIDER, MODEL_PURPOSE};
 use super::model_admission::{call_model, charged, ModelCallSlot};
 use crate::{
     ports::{
         AccessReadPort, CommitBatch, ContentWrite, ExpectedStreamVersion, IdempotencyKey,
         IdempotencyRecord, JobProgress, ModelRequest, NoProgress, TopicSnapshotGuard,
     },
-    ActorKind, AiSessionView, AskQuestion, ContentRef, DataProcessingApproved, DomainEvent,
+    ActorKind, AiSessionView, AskQuestion, ContentRef, DataProcessingApprovalSet, DomainEvent,
     EventId, EvidenceCandidate, MeaningChangePoint, MissingPerspective, ModelAnswer,
     PartialPerspective, Principal, Uuid, WordingClarificationOutput, WordingClarificationProposal,
     WordingClarificationRequest, WorkbenchSnapshot, WORDING_CLARIFICATION_PURPOSE,
@@ -292,12 +293,12 @@ pub async fn suggest_wording_clarification_with_progress(
         return Err(AiSessionCommandError::BudgetExhausted);
     }
     let topic_id = view.state.topic_id;
-    let (approval, approval_position): (DataProcessingApproved, crate::LedgerPosition) = reader
-        .current_data_processing()
+    let (approval, approval_position): (DataProcessingApprovalSet, crate::LedgerPosition) = reader
+        .current_data_processing(topic_id, MODEL_PROVIDER, MODEL_PURPOSE)
         .await
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::Denied)?;
-    if !approval.permits("openai", model_id, "demo", topic_id) {
+    if !approval.permits(MODEL_PROVIDER, model_id, MODEL_PURPOSE, topic_id) {
         return Err(AiSessionCommandError::Denied);
     }
     if budget_block(&view.state) == Some(BudgetBlock::SessionPaused) {
@@ -481,11 +482,11 @@ pub async fn suggest_wording_clarification_with_progress(
         return Err(AiSessionCommandError::Conflict);
     }
     let (refreshed_approval, refreshed_approval_position) = reader
-        .current_data_processing()
+        .current_data_processing(topic_id, MODEL_PROVIDER, MODEL_PURPOSE)
         .await
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::Denied)?;
-    if !refreshed_approval.permits("openai", model_id, "demo", topic_id) {
+    if !refreshed_approval.permits(MODEL_PROVIDER, model_id, MODEL_PURPOSE, topic_id) {
         return Err(AiSessionCommandError::Denied);
     }
     let approval_position = approval_position.max(refreshed_approval_position);
@@ -508,7 +509,12 @@ pub async fn suggest_wording_clarification_with_progress(
             session_version: view.version,
             kind: ModelCallKind::WordingClarification,
             run_id: None,
-            guard: TopicSnapshotGuard::approval_only(topic_id, approval_position),
+            guard: TopicSnapshotGuard::approval_only(
+                topic_id,
+                MODEL_PROVIDER,
+                MODEL_PURPOSE,
+                approval_position,
+            ),
             expected_versions: admission_versions,
             before_admission: Vec::new(),
         },
@@ -576,11 +582,11 @@ pub async fn suggest_wording_clarification_with_progress(
         // The approval is judged again right before the output is recorded,
         // and the commit is guarded at that position.
         let (final_approval, final_approval_position) = reader
-            .current_data_processing()
+            .current_data_processing(topic_id, MODEL_PROVIDER, MODEL_PURPOSE)
             .await
             .map_err(map_commit)?
             .ok_or(AiSessionCommandError::Denied)?;
-        if !final_approval.permits("openai", model_id, "demo", topic_id) {
+        if !final_approval.permits(MODEL_PROVIDER, model_id, MODEL_PURPOSE, topic_id) {
             return Err(AiSessionCommandError::Denied);
         }
         let (fresh_state, fresh_version) = reader
@@ -672,6 +678,8 @@ pub async fn suggest_wording_clarification_with_progress(
                 // declared stream is visible to the requester.
                 topic_guard: Some(TopicSnapshotGuard::approval_only(
                     topic_id,
+                    MODEL_PROVIDER,
+                    MODEL_PURPOSE,
                     final_approval_position,
                 )),
                 expected_versions,

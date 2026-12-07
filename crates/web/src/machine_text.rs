@@ -1245,3 +1245,13 @@ pub(crate) const AUTOMATIC_PROGRESS_EXHAUSTED: &str = "exhausted";
 /// The settings screen's automation limit panel heading, the anchor S-03's
 /// settings path names.
 pub(crate) const AUTOMATION_PANEL_HEADING_ANCHOR: &str = "settings-automation-heading";
+
+/// The provider and purpose every model call of this deployment is approved
+/// for (the application's `MODEL_PROVIDER` and `MODEL_PURPOSE`; a server test
+/// keeps them equal), and the tokens of S-12's data-processing panel: what the
+/// server answers a change that is out of date, and the `data-state` of a key.
+pub(crate) const DATA_APPROVAL_PROVIDER: &str = "openai";
+pub(crate) const DATA_APPROVAL_PURPOSE: &str = "demo";
+pub(crate) const DATA_APPROVAL_CONFLICT: &str = "conflict";
+pub(crate) const DATA_APPROVAL_IN_FORCE: &str = "in_force";
+pub(crate) const DATA_APPROVAL_WITHDRAWN: &str = "withdrawn";

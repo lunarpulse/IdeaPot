@@ -252,6 +252,7 @@ impl Fixture {
                 store_responses: false,
                 hosted_tools: Vec::new(),
                 approver_id: self.owner,
+                criteria: Default::default(),
                 approved_topic_ids: vec![self.topic],
             },
             self.ids.next_uuid(),

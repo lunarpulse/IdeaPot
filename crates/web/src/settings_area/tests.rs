@@ -1025,3 +1025,314 @@ fn the_screen_draws_the_automation_panel_between_sharing_and_notifications() {
         crate::test_support::repeated_ids(&html)
     );
 }
+
+// ── The data-processing panel ──────────────────────────────────────────────
+
+use ideapot_wire::{
+    ApprovalCriteriaWire, DataProcessingApprovalWire, DataProcessingChangeKindWire,
+    DataProcessingChangeLineWire, DataProcessingKeyWire, DataProcessingWire,
+};
+
+/// What the frame's data-processing read holds for the panel.
+#[derive(Clone, PartialEq)]
+enum DataSeen {
+    Unstarted,
+    Failed,
+    /// A read, with a read again that failed after it.
+    Stale(DataProcessingWire),
+    Read(DataProcessingWire),
+}
+
+fn data_key(model: &str, withdrawn: bool, version: u64) -> DataProcessingKeyWire {
+    DataProcessingKeyWire {
+        approval: DataProcessingApprovalWire {
+            provider: "openai".into(),
+            purpose: "demo".into(),
+            model_id: model.into(),
+            store_responses: false,
+            hosted_tools: Vec::new(),
+            criteria: ApprovalCriteriaWire {
+                training_use_excluded: Some(true),
+                abuse_log_retention_accepted: Some(true),
+                abuse_log_note: Some("Legal holds only.".into()),
+                subprocessors_reviewed_on: Some("2026-12-07".into()),
+            },
+        },
+        version,
+        withdrawn,
+        approver_handle: Some("jimin".into()),
+        approved_at_micros: Some(0),
+        last_change: Some(DataProcessingChangeLineWire {
+            kind: if withdrawn {
+                DataProcessingChangeKindWire::Withdrawn
+            } else {
+                DataProcessingChangeKindWire::Replaced
+            },
+            by_handle: Some("jimin".into()),
+            at_micros: 0,
+        }),
+    }
+}
+
+fn data_read(keys: Vec<DataProcessingKeyWire>, can_edit: bool) -> DataProcessingWire {
+    DataProcessingWire { keys, can_edit }
+}
+
+#[component]
+fn DataHarness(seen: DataSeen, text: Text) -> Element {
+    use_context_provider(|| text.locale());
+    let data = crate::form::tests::fixtures::topic_data(vec![]);
+    let (read, failed) = match seen {
+        DataSeen::Unstarted => (None, false),
+        DataSeen::Failed => (None, true),
+        DataSeen::Stale(read) => (Some(read), true),
+        DataSeen::Read(read) => (Some(read), false),
+    };
+    crate::test_support::provide_frame_artifacts(
+        &data,
+        crate::test_support::FrameReads {
+            data_processing: read,
+            data_processing_failed: failed,
+            ..crate::test_support::FrameReads::default()
+        },
+    );
+    rsx! { crate::data_processing_forms::DataProcessingPanel { topic_id: topic() } }
+}
+
+fn render_data_in(seen: DataSeen, text: Text, mode: Option<crate::work_mode::WorkMode>) -> String {
+    let mut dom = VirtualDom::new_with_props(DataHarness, DataHarnessProps { seen, text });
+    crate::test_support::provide_frame_roots(&mut dom);
+    if let Some(mode) = mode {
+        crate::test_support::provide_mode_root(&mut dom, mode);
+    }
+    dom.rebuild_in_place();
+    for _ in 0..4 {
+        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+    }
+    dioxus_ssr::render(&dom)
+}
+
+fn render_data(seen: DataSeen, text: Text) -> String {
+    render_data_in(seen, text, None)
+}
+
+#[test]
+fn an_administrator_sees_each_approval_with_its_rows_and_the_controls_to_change_it() {
+    let html = render_data(
+        DataSeen::Read(data_read(vec![data_key("model-1", false, 2)], true)),
+        Text::english(),
+    );
+    assert_in_order(
+        &html,
+        &[
+            "id=\"settings-data-processing\"",
+            "id=\"settings-data-processing-heading\"",
+            ">Model data processing</h3>",
+            "You can approve, replace and withdraw approvals.",
+            "id=\"settings-data-processing-0\"",
+            "Approval: openai, demo",
+            "In force",
+            "model-1",
+            "Off: the provider keeps no stored responses",
+            "Excluded: the provider does not train on these requests",
+            "Legal holds only.",
+            "List reviewed on 2026-12-07",
+            "jimin",
+            "Approval version 2",
+            "Replaced by jimin on 1970-01-01 00:00:00 UTC",
+            "Replace this approval",
+            "Withdraw this approval",
+        ],
+    );
+    assert!(html.contains("data-approval-state=\"in_force\""), "{html}");
+    for id in [
+        "settings-data-processing-0-edit-open",
+        "settings-data-processing-0-edit-withdraw",
+    ] {
+        assert!(html.contains(&format!("id=\"{id}\"")), "{id}: {html}");
+    }
+    // The key of the deployment's provider is listed, so no second first
+    // approval is offered.
+    assert!(!html.contains("settings-data-processing-new"), "{html}");
+    // No form until the editor is opened.
+    assert!(!html.contains("<form"), "{html}");
+    assert!(
+        crate::test_support::repeated_ids(&html).is_empty(),
+        "{:?}",
+        crate::test_support::repeated_ids(&html)
+    );
+}
+
+#[test]
+fn a_member_who_cannot_change_approvals_sees_the_rows_and_no_control() {
+    let html = render_data(
+        DataSeen::Read(data_read(vec![data_key("model-1", false, 1)], false)),
+        Text::english(),
+    );
+    assert!(
+        html.contains(
+            "Only sharing administrators who are members of this topic can change approvals."
+        ),
+        "{html}"
+    );
+    assert!(html.contains("model-1"), "{html}");
+    for control in [
+        "<button",
+        "<form",
+        "<input",
+        "<textarea",
+        "-open\"",
+        "-withdraw\"",
+    ] {
+        assert!(!html.contains(control), "{control}: {html}");
+    }
+    // Nothing approved: the same, with the sentence that nothing is sent.
+    let none = render_data(DataSeen::Read(data_read(vec![], false)), Text::english());
+    assert!(
+        none.contains("No model data processing is approved for this topic"),
+        "{none}"
+    );
+    assert!(!none.contains("<button"), "{none}");
+}
+
+#[test]
+fn an_administrator_can_make_the_first_approval_and_a_withdrawn_key_can_be_approved_again() {
+    let none = render_data(DataSeen::Read(data_read(vec![], true)), Text::english());
+    assert!(
+        none.contains("id=\"settings-data-processing-none\""),
+        "{none}"
+    );
+    assert!(
+        none.contains("id=\"settings-data-processing-new-open\""),
+        "{none}"
+    );
+    assert!(none.contains("Approve model data processing"), "{none}");
+    assert!(!none.contains("Withdraw this approval"), "{none}");
+
+    let withdrawn = render_data(
+        DataSeen::Read(data_read(vec![data_key("model-1", true, 3)], true)),
+        Text::english(),
+    );
+    assert!(
+        withdrawn.contains("data-approval-state=\"withdrawn\""),
+        "{withdrawn}"
+    );
+    assert!(
+        withdrawn.contains("Withdrawn: nothing is sent for this approval"),
+        "{withdrawn}"
+    );
+    assert!(
+        withdrawn.contains("Withdrawn by jimin on 1970-01-01 00:00:00 UTC"),
+        "{withdrawn}"
+    );
+    // Approving again is offered on the key itself; no withdrawal is.
+    assert!(
+        withdrawn.contains("id=\"settings-data-processing-0-edit-open\""),
+        "{withdrawn}"
+    );
+    assert!(!withdrawn.contains("Withdraw this approval"), "{withdrawn}");
+    assert!(
+        !withdrawn.contains("settings-data-processing-new"),
+        "{withdrawn}"
+    );
+}
+
+#[test]
+fn an_approval_made_without_criteria_says_no_criteria_are_recorded() {
+    let mut key = data_key("model-1", false, 1);
+    key.approval.criteria = ApprovalCriteriaWire::default();
+    key.approver_handle = None;
+    key.approved_at_micros = None;
+    key.last_change = None;
+    let html = render_data(DataSeen::Read(data_read(vec![key], false)), Text::english());
+    assert!(html.contains("No criteria recorded"), "{html}");
+    assert!(!html.contains("Training use"), "{html}");
+    assert!(html.contains("An operator"), "{html}");
+    assert!(
+        html.contains("No change since this approval was carried over"),
+        "{html}"
+    );
+}
+
+#[test]
+fn the_panel_says_when_the_approvals_could_not_be_read_or_may_be_out_of_date() {
+    // Before the read starts nothing is said and no control is drawn.
+    let unstarted = render_data(DataSeen::Unstarted, Text::english());
+    assert!(!unstarted.contains("could not be loaded"), "{unstarted}");
+    assert!(!unstarted.contains("<button"), "{unstarted}");
+    let failed = render_data(DataSeen::Failed, Text::english());
+    assert!(
+        failed.contains("id=\"settings-data-processing-failed\""),
+        "{failed}"
+    );
+    assert!(
+        failed.contains("The model data-processing approvals could not be loaded."),
+        "{failed}"
+    );
+    assert!(!failed.contains("<button"), "{failed}");
+    // A read again that failed keeps the last rows and says they may be old.
+    let stale = render_data(
+        DataSeen::Stale(data_read(vec![data_key("model-1", false, 1)], true)),
+        Text::english(),
+    );
+    assert!(
+        stale.contains("id=\"settings-data-processing-stale\""),
+        "{stale}"
+    );
+    assert!(stale.contains("may be out of date"), "{stale}");
+    assert!(stale.contains("model-1"), "{stale}");
+}
+
+#[test]
+fn the_simple_view_shows_the_approvals_and_draws_no_write_control() {
+    let html = render_data_in(
+        DataSeen::Read(data_read(vec![data_key("model-1", false, 2)], true)),
+        Text::english(),
+        Some(crate::work_mode::WorkMode::Simple),
+    );
+    assert!(html.contains("model-1"), "{html}");
+    assert!(html.contains("Approval version 2"), "{html}");
+    for control in [
+        "<button",
+        "<form",
+        "<input",
+        "<textarea",
+        "-open\"",
+        "-withdraw\"",
+    ] {
+        assert!(!html.contains(control), "{control}: {html}");
+    }
+    let none = render_data_in(
+        DataSeen::Read(data_read(vec![], true)),
+        Text::english(),
+        Some(crate::work_mode::WorkMode::Simple),
+    );
+    assert!(!none.contains("<button"), "{none}");
+}
+
+/// The data-processing panel of an administrator with one approval in force at
+/// version 2, drawn in `text` (the locale test file reads it in Korean).
+pub(crate) fn render_data_panel_in(text: Text) -> String {
+    render_data(
+        DataSeen::Read(data_read(vec![data_key("model-1", false, 2)], true)),
+        text,
+    )
+}
+
+#[test]
+fn the_screen_draws_the_data_processing_panel_between_automation_and_notifications() {
+    let html = render_screen_in(Text::english());
+    assert_in_order(
+        &html,
+        &[
+            "id=\"settings-automation\"",
+            "id=\"settings-data-processing\"",
+            "id=\"notification-settings\"",
+        ],
+    );
+    assert!(
+        crate::test_support::repeated_ids(&html).is_empty(),
+        "{:?}",
+        crate::test_support::repeated_ids(&html)
+    );
+}

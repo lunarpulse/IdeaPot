@@ -23,6 +23,7 @@ pub mod connector;
 pub mod context_assembler;
 mod context_change;
 mod context_reason;
+pub mod data_processing;
 pub mod delivery;
 pub mod execution;
 pub mod expert_exchange;

@@ -1060,17 +1060,22 @@ impl AiSessionReadPort for AiReader {
     }
     async fn current_data_processing(
         &self,
-    ) -> Result<Option<(DataProcessingApproved, LedgerPosition)>, PortError> {
-        Ok(self
-            .store
-            .events()
-            .into_iter()
-            .rev()
-            .find_map(|recorded| match recorded.event {
-                DomainEvent::DataProcessingApproved(event) => {
-                    Some((event, LedgerPosition(self.store.event_count() as u64)))
-                }
-                _ => None,
+        topic_id: Uuid,
+        provider: &str,
+        purpose: &str,
+    ) -> Result<Option<(DataProcessingApprovalSet, LedgerPosition)>, PortError> {
+        let mut book = ideapot_application::ApprovalBook::default();
+        for (index, recorded) in self.store.events().into_iter().enumerate() {
+            book.apply(&recorded.event, LedgerPosition(index as u64 + 1));
+        }
+        Ok(book
+            .key(topic_id, provider, purpose)
+            .and_then(|key| key.current())
+            .map(|approval| {
+                (
+                    approval.clone(),
+                    LedgerPosition(self.store.event_count() as u64),
+                )
             }))
     }
     async fn expert_request_recipient(
@@ -1139,6 +1144,7 @@ async fn ai_question_after_purpose_revision_uses_current_content_and_actual_topi
             store_responses: false,
             hosted_tools: Vec::new(),
             approver_id: f.owner,
+            criteria: Default::default(),
             approved_topic_ids: vec![f.topic],
         },
         f.ids.next_uuid(),
@@ -1460,6 +1466,7 @@ async fn perspective_session(f: &Fixture, reader: &AiReader) -> Uuid {
             store_responses: false,
             hosted_tools: Vec::new(),
             approver_id: f.owner,
+            criteria: Default::default(),
             approved_topic_ids: vec![f.topic],
         },
         f.ids.next_uuid(),

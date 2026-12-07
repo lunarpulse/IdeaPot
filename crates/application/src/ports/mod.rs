@@ -42,6 +42,7 @@ pub use ai_session::{
     AUTOMATIC_ANSWER_REVIEW_PREFIX, AUTOMATIC_CONTEXT_CHECK_PREFIX,
     AUTOMATIC_QUESTION_TOPIC_PREFIX,
 };
+pub use ai_session::{DataProcessingKeys, DataProcessingReadPort};
 pub use anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort};
 pub use authorization_filter::{AuthorizationFilterError, AuthorizationFilterPort};
 pub use blob_store::{BlobStoreError, BlobStorePort};

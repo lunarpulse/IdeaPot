@@ -218,7 +218,7 @@ test("generation is refused without official content, for unsupported and contro
     const [owner, observer, consultant] = fixture.pages;
     const { topic, directory, unique } = fixture;
     const { text } = seeded.claims;
-    // The observer's private AI session and Only-me material exist before anything is generated; asked first, because seeding another topic replaces the processing approval.
+    // The observer's private AI session and Only-me material exist before anything is generated; asked before the next seed; a seed's processing approval covers only the topics it names, so no seed changes this topic's approval.
     const privateQuestion = `What did my private notes say about the pilot ${unique}?`;
     await openSession(observer);
     await ask(observer, privateQuestion);

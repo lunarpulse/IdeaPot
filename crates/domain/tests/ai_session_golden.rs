@@ -1,7 +1,10 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 use ideapot_domain::{
     ai_session::{AiSessionEvent, ExpertRequestScope},
-    data_processing::DataProcessingApproved,
+    data_processing::{
+        ApprovalCriteria, DataProcessingApprovalRevoked, DataProcessingApprovalSet,
+        DataProcessingApproved,
+    },
     topic::ContentRef,
 };
 use ideapot_kernel::{
@@ -187,6 +190,49 @@ fn every_ai_and_processing_event_replays_static_canonical_goldens() {
                 approved_topic_ids: vec![topic],
             }),
             include_str!("golden/data_processing_approved.canonical.hex"),
+        ),
+        (
+            "data_processing_approval_set",
+            encode_hex(&DataProcessingApprovalSet {
+                topic_id: topic,
+                provider: "openai".into(),
+                model_id: "gpt-6-luna".into(),
+                purpose: "demo".into(),
+                store_responses: false,
+                hosted_tools: vec![],
+                approver_id: owner,
+                criteria: ApprovalCriteria {
+                    training_use_excluded: Some(true),
+                    abuse_log_retention_accepted: Some(true),
+                    abuse_log_note: Some("Reviewed provider terms.".into()),
+                    subprocessors_reviewed_on: Some("2026-12-07".into()),
+                },
+            }),
+            include_str!("golden/data_processing_approval_set.canonical.hex"),
+        ),
+        (
+            "data_processing_approval_set_no_criteria",
+            encode_hex(&DataProcessingApprovalSet {
+                topic_id: topic,
+                provider: "openai".into(),
+                model_id: "gpt-6-luna".into(),
+                purpose: "demo".into(),
+                store_responses: false,
+                hosted_tools: vec![],
+                approver_id: owner,
+                criteria: ApprovalCriteria::default(),
+            }),
+            include_str!("golden/data_processing_approval_set_no_criteria.canonical.hex"),
+        ),
+        (
+            "data_processing_approval_revoked",
+            encode_hex(&DataProcessingApprovalRevoked {
+                topic_id: topic,
+                provider: "openai".into(),
+                purpose: "demo".into(),
+                revoked_by: owner,
+            }),
+            include_str!("golden/data_processing_approval_revoked.canonical.hex"),
         ),
     ];
     for (name, actual, expected) in cases {

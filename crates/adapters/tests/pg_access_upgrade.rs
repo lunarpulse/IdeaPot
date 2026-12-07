@@ -742,3 +742,139 @@ async fn pg_0018_keeps_existing_attachments_as_version_one() {
         panic!("attachment upgrade scenario task failed: {error}");
     }
 }
+
+/// Runs `scenario` in a throwaway schema migrated through 0018, with the
+/// remaining migrations left to the scenario.
+async fn through_0018_in_isolated_schema<F, Fut>(scenario: F)
+where
+    F: FnOnce(PgPool) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL is required");
+    let options = PgConnectOptions::from_str(&url).expect("valid DATABASE_URL");
+    let admin = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(options.clone())
+        .await
+        .expect("PostgreSQL connection");
+    let schema = format!("ideapot_approval_upgrade_{}", Uuid::new_v4().simple());
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA \"{schema}\"")))
+        .execute(&admin)
+        .await
+        .expect("create isolated upgrade schema");
+    let scenario_options = options.options([("search_path", schema.clone())]);
+    let outcome = tokio::spawn(async move {
+        let pool = PgPoolOptions::new()
+            .max_connections(5)
+            .connect_with(scenario_options)
+            .await
+            .expect("isolated schema pool");
+        migrate_through(&pool, 18).await;
+        scenario(pool.clone()).await;
+        pool.close().await;
+    })
+    .await;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP SCHEMA \"{schema}\" CASCADE"
+    )))
+    .execute(&admin)
+    .await
+    .expect("drop only this test's schema");
+    admin.close().await;
+    if let Err(error) = outcome {
+        if error.is_panic() {
+            std::panic::resume_unwind(error.into_panic());
+        }
+        panic!("approval upgrade scenario task failed: {error}");
+    }
+}
+
+/// 0019 cutover: only the LAST list-shaped approval seeds keyed approvals,
+/// each listed topic at version 1; the earlier list stays history and the
+/// list rows are left untouched.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL with schema CREATE permission"]
+async fn pg_0019_seeds_keyed_approvals_from_the_last_list_only() {
+    through_0018_in_isolated_schema(|pool| async move {
+        let approver = Uuid::from_u128(0x7F01);
+        sqlx::query(
+            "INSERT INTO accounts (account_id, handle, password_salt, password_hash) \
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(approver.to_string())
+        .bind("approval-upgrade")
+        .bind(b"upgrade-fixture-salt".as_slice())
+        .bind(b"upgrade-fixture-hash".as_slice())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (a, b, c) = (
+            Uuid::from_u128(0x7F11),
+            Uuid::from_u128(0x7F12),
+            Uuid::from_u128(0x7F13),
+        );
+        for (position, model, topics) in [
+            (5_i64, "model-early", vec![a, b]),
+            (9, "model-last", vec![b, c]),
+        ] {
+            sqlx::query(
+                "INSERT INTO data_processing_approval \
+                 (approval_id, provider, model_id, purpose, store_responses, hosted_tools, \
+                  approver_id, approved_topic_ids, ledger_position) \
+                 VALUES ($1, 'openai', $2, 'demo', FALSE, '[]'::jsonb, $3, $4, $5)",
+            )
+            .bind(Uuid::from_u128(0x7F20 + position as u128).to_string())
+            .bind(model)
+            .bind(approver.to_string())
+            .bind(topics.iter().map(Uuid::to_string).collect::<Vec<_>>())
+            .bind(position)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        sqlx::migrate!("../../migrations").run(&pool).await.unwrap();
+        let keys: Vec<(String, String, i64, i64)> = sqlx::query_as(
+            "SELECT topic_id, model_id, version, ledger_position \
+             FROM data_processing_key_approval ORDER BY topic_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            keys,
+            vec![
+                (b.to_string(), "model-last".to_owned(), 1, 9),
+                (c.to_string(), "model-last".to_owned(), 1, 9),
+            ],
+            "only the last list seeds keys; topic a of the earlier list has no approval"
+        );
+        let lists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM data_processing_approval")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(lists, 2, "the list-shaped history stays");
+        // Re-running the migration entry point is stable.
+        sqlx::migrate!("../../migrations").run(&pool).await.unwrap();
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM data_processing_key_approval")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 2);
+    })
+    .await;
+}
+
+/// 0019 cutover: a database that never approved anything stays empty.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL with schema CREATE permission"]
+async fn pg_0019_leaves_a_database_without_approvals_empty() {
+    through_0018_in_isolated_schema(|pool| async move {
+        sqlx::migrate!("../../migrations").run(&pool).await.unwrap();
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM data_processing_key_approval")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 0);
+    })
+    .await;
+}

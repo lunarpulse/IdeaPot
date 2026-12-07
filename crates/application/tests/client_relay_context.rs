@@ -2567,6 +2567,7 @@ async fn ai_outputs_never_go_stale_from_a_client_statement() {
             store_responses: false,
             hosted_tools: Vec::new(),
             approver_id: id(OWNER),
+            criteria: Default::default(),
             approved_topic_ids: vec![f.topic],
         },
         f.command(),

@@ -454,6 +454,7 @@ async fn pg_understanding_roundtrip_rebuild_and_question_head_support_ai_and_mem
             store_responses: false,
             hosted_tools: vec![],
             approver_id: owner,
+            criteria: Default::default(),
             approved_topic_ids: vec![topic.topic_id],
         },
         Uuid::new_v4(),

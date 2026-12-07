@@ -27,22 +27,36 @@ fn with_events(mut candidate: CommitBatch, events: Vec<DomainEvent>) -> CommitBa
     candidate
 }
 
-fn approval(owner: Uuid, topic: Uuid) -> DomainEvent {
-    DomainEvent::DataProcessingApproved(crate::DataProcessingApproved {
-        provider: "fixture".into(),
+const APPROVAL_PROVIDER: &str = "fixture";
+const APPROVAL_PURPOSE: &str = "private-question";
+
+fn approval(owner: Uuid, topic: Uuid, purpose: &str) -> DomainEvent {
+    DomainEvent::DataProcessingApprovalSet(crate::DataProcessingApprovalSet {
+        topic_id: topic,
+        provider: APPROVAL_PROVIDER.into(),
         model_id: "fixture".into(),
-        purpose: "private-question".into(),
+        purpose: purpose.into(),
         store_responses: false,
         hosted_tools: vec![],
         approver_id: owner,
-        approved_topic_ids: vec![topic],
+        criteria: Default::default(),
+    })
+}
+
+fn revocation(owner: Uuid, topic: Uuid) -> DomainEvent {
+    DomainEvent::DataProcessingApprovalRevoked(crate::DataProcessingApprovalRevoked {
+        topic_id: topic,
+        provider: APPROVAL_PROVIDER.into(),
+        purpose: APPROVAL_PURPOSE.into(),
+        revoked_by: owner,
     })
 }
 
 /// A prepared admission built from an already observed approval: one
 /// `ModelCallAdmitted` debit on the session stream guarded by that approval
-/// position only. Approvals committed on any other stream after the observed
-/// position conflict; unrelated commands do not. A conflict leaves no debit,
+/// position of one approval key only. An approval or withdrawal of that same
+/// key committed on any other stream after the observed position conflicts;
+/// unrelated commands and approvals of another topic or purpose do not. A conflict leaves no debit,
 /// event or receipt; a retry that observed the newer approval, a replay and a
 /// success report the exact remaining budget and ledger position on every
 /// backend. The historical debit stays counted.
@@ -55,6 +69,7 @@ pub(super) async fn model_admission_guard(
     let topic = Uuid::from_u128(0x7D001);
     let approval_a_stream = Uuid::from_u128(0x7D002);
     let approval_b_stream = Uuid::from_u128(0x7D003);
+    let other_topic = Uuid::from_u128(0x7D006);
     let unrelated_stream = Uuid::from_u128(0x7D004);
 
     let admission = |identity: u128, used: u32, guard_position: LedgerPosition| {
@@ -72,12 +87,27 @@ pub(super) async fn model_admission_guard(
                 admitted,
             ))],
         );
-        candidate.topic_guard = Some(TopicSnapshotGuard::approval_only(topic, guard_position));
+        candidate.topic_guard = Some(TopicSnapshotGuard::approval_only(
+            topic,
+            APPROVAL_PROVIDER,
+            APPROVAL_PURPOSE,
+            guard_position,
+        ));
         candidate.idempotency.result_bytes = serde_json::to_vec(&admitted).unwrap();
         candidate
     };
 
-    for scenario in ["unrelated_command", "newer_approval"] {
+    for scenario in [
+        "unrelated_command",
+        "other_topic_approval",
+        "other_purpose_approval",
+        "newer_approval",
+        "revocation",
+    ] {
+        let admitted_after = matches!(
+            scenario,
+            "unrelated_command" | "other_topic_approval" | "other_purpose_approval"
+        );
         let p = h.fresh().await;
         let seeded = with_events(
             batch(owner, 0x7D10, &[(session, 0, 2)]),
@@ -108,7 +138,7 @@ pub(super) async fn model_admission_guard(
             .commit
             .commit(with_events(
                 batch(owner, 0x7D11, &[(approval_a_stream, 0, 1)]),
-                vec![approval(owner, topic)],
+                vec![approval(owner, topic, APPROVAL_PURPOSE)],
             ))
             .await
             .expect(scenario)
@@ -116,20 +146,26 @@ pub(super) async fn model_admission_guard(
         // Prepared after observing approval A, before anything below.
         let prepared = admission(0x7D20, 2, observed);
 
-        if scenario == "unrelated_command" {
-            p.commit
-                .commit(batch(owner, 0x7D12, &[(unrelated_stream, 0, 1)]))
-                .await
-                .expect(scenario);
-        } else {
-            p.commit
-                .commit(with_events(
-                    batch(owner, 0x7D13, &[(approval_b_stream, 0, 1)]),
-                    vec![approval(owner, topic)],
-                ))
-                .await
-                .expect(scenario);
-        }
+        let interleaved = match scenario {
+            "unrelated_command" => batch(owner, 0x7D12, &[(unrelated_stream, 0, 1)]),
+            "other_topic_approval" => with_events(
+                batch(owner, 0x7D13, &[(approval_b_stream, 0, 1)]),
+                vec![approval(owner, other_topic, APPROVAL_PURPOSE)],
+            ),
+            "other_purpose_approval" => with_events(
+                batch(owner, 0x7D13, &[(approval_b_stream, 0, 1)]),
+                vec![approval(owner, topic, "another-purpose")],
+            ),
+            "newer_approval" => with_events(
+                batch(owner, 0x7D13, &[(approval_b_stream, 0, 1)]),
+                vec![approval(owner, topic, APPROVAL_PURPOSE)],
+            ),
+            _ => with_events(
+                batch(owner, 0x7D13, &[(approval_b_stream, 0, 1)]),
+                vec![revocation(owner, topic)],
+            ),
+        };
+        p.commit.commit(interleaved).await.expect(scenario);
         let before = replay(&p, scenario).await;
         let session_events_before = p.reader.load_events(session).await.unwrap();
         assert_eq!(session_events_before.len(), 2, "{scenario}");
@@ -137,7 +173,7 @@ pub(super) async fn model_admission_guard(
         assert_eq!((facts.0.questions_used, facts.1), (1, 2), "{scenario}");
 
         let result = p.commit.commit(prepared.clone()).await;
-        if scenario == "unrelated_command" {
+        if admitted_after {
             let receipt = result.expect(scenario);
             assert_eq!(
                 receipt.sequence_numbers,
@@ -242,7 +278,7 @@ pub(super) async fn model_admission_guard(
         replay(&p, scenario).await.validate_gap_free().unwrap();
         transcript.push_str(&format!(
             "model_admission_guard_{scenario}: {} gap_free\n",
-            if scenario == "unrelated_command" {
+            if admitted_after {
                 "admitted remaining=3 replay_stable"
             } else {
                 "conflict atomic retry_admitted remaining=3"
@@ -251,6 +287,322 @@ pub(super) async fn model_admission_guard(
     }
     automatic_run_read(h, owner, transcript).await;
     automatic_run_steps(h, owner, transcript).await;
+    // Boxed: the combined future of this contract is already near the stack
+    // margin the Turso runner leaves.
+    Box::pin(data_processing_keys(h, owner, transcript)).await;
+}
+
+fn keyed_approval(
+    owner: Uuid,
+    topic: Uuid,
+    provider: &str,
+    purpose: &str,
+    model_id: &str,
+) -> crate::DataProcessingApprovalSet {
+    crate::DataProcessingApprovalSet {
+        topic_id: topic,
+        provider: provider.into(),
+        model_id: model_id.into(),
+        purpose: purpose.into(),
+        store_responses: false,
+        hosted_tools: vec![],
+        approver_id: owner,
+        criteria: Default::default(),
+    }
+}
+
+/// Keyed approvals: a key's approval replaces that key as a whole and raises
+/// its version, other topics, providers and purposes stay untouched, a
+/// withdrawal blocks only its key, history stays in the ledger, and only the
+/// latest list-shaped (earlier) approval seeds the keys. Every backend reads
+/// the same versions, positions and settings.
+async fn data_processing_keys(h: &impl PersistenceHarness, owner: Uuid, transcript: &mut String) {
+    let topic_a = Uuid::from_u128(0x7E001);
+    let topic_b = Uuid::from_u128(0x7E002);
+    let topic_c = Uuid::from_u128(0x7E003);
+    let p = h.fresh().await;
+    let mut next = 0x7E100_u128;
+    let mut commit = |event: DomainEvent| {
+        next += 1;
+        let stream = Uuid::from_u128(next);
+        let batch = with_events(batch(owner, next, &[(stream, 0, 1)]), vec![event]);
+        let p = &p;
+        async move {
+            p.commit
+                .commit(batch)
+                .await
+                .expect("data_processing_keys: commit")
+                .sequence_numbers[0]
+        }
+    };
+
+    let empty = p
+        .data_processing
+        .data_processing_keys(topic_a)
+        .await
+        .unwrap();
+    assert!(empty.keys.is_empty(), "data_processing_keys: empty");
+    assert!(
+        p.sessions
+            .current_data_processing(topic_a, APPROVAL_PROVIDER, APPROVAL_PURPOSE)
+            .await
+            .unwrap()
+            .is_none(),
+        "data_processing_keys: nothing approved"
+    );
+
+    let first = commit(DomainEvent::DataProcessingApprovalSet(keyed_approval(
+        owner,
+        topic_a,
+        APPROVAL_PROVIDER,
+        APPROVAL_PURPOSE,
+        "model-1",
+    )))
+    .await;
+    let other_topic = commit(DomainEvent::DataProcessingApprovalSet(keyed_approval(
+        owner,
+        topic_b,
+        APPROVAL_PROVIDER,
+        APPROVAL_PURPOSE,
+        "model-b",
+    )))
+    .await;
+    let other_purpose = commit(DomainEvent::DataProcessingApprovalSet(keyed_approval(
+        owner,
+        topic_a,
+        APPROVAL_PROVIDER,
+        "another-purpose",
+        "model-p",
+    )))
+    .await;
+    let current = |topic: Uuid, purpose: &'static str| {
+        let sessions = p.sessions.clone();
+        async move {
+            sessions
+                .current_data_processing(topic, APPROVAL_PROVIDER, purpose)
+                .await
+                .unwrap()
+                .map(|(approval, _)| approval.model_id)
+        }
+    };
+    let state = |topic: Uuid, purpose: &'static str| {
+        let reads = p.data_processing.clone();
+        async move {
+            reads
+                .data_processing_keys(topic)
+                .await
+                .unwrap()
+                .keys
+                .into_iter()
+                .find(|key| key.approval.purpose == purpose)
+                .map(|key| (key.version, key.revoked_by, key.position))
+        }
+    };
+    assert_eq!(
+        current(topic_a, APPROVAL_PURPOSE).await.as_deref(),
+        Some("model-1"),
+        "data_processing_keys: first approval"
+    );
+    assert_eq!(
+        state(topic_a, APPROVAL_PURPOSE).await,
+        Some((1, None, first)),
+        "data_processing_keys: first version"
+    );
+
+    // A replacement of one key replaces its settings and nothing else.
+    let replaced = commit(DomainEvent::DataProcessingApprovalSet(keyed_approval(
+        owner,
+        topic_a,
+        APPROVAL_PROVIDER,
+        APPROVAL_PURPOSE,
+        "model-2",
+    )))
+    .await;
+    assert_eq!(
+        current(topic_a, APPROVAL_PURPOSE).await.as_deref(),
+        Some("model-2"),
+        "data_processing_keys: replaced"
+    );
+    assert_eq!(
+        state(topic_a, APPROVAL_PURPOSE).await,
+        Some((2, None, replaced)),
+        "data_processing_keys: replaced version"
+    );
+    assert_eq!(
+        current(topic_b, APPROVAL_PURPOSE).await.as_deref(),
+        Some("model-b"),
+        "data_processing_keys: other topic untouched"
+    );
+    assert_eq!(
+        state(topic_b, APPROVAL_PURPOSE).await,
+        Some((1, None, other_topic)),
+        "data_processing_keys: other topic version"
+    );
+    assert_eq!(
+        state(topic_a, "another-purpose").await,
+        Some((1, None, other_purpose)),
+        "data_processing_keys: other purpose version"
+    );
+    assert_eq!(
+        p.data_processing
+            .data_processing_keys(topic_a)
+            .await
+            .unwrap()
+            .keys
+            .iter()
+            .map(|key| key.approval.purpose.as_str())
+            .collect::<Vec<_>>(),
+        vec!["another-purpose", APPROVAL_PURPOSE],
+        "data_processing_keys: keys ordered by provider and purpose"
+    );
+
+    // A withdrawal blocks its key only; the replaced settings stay readable.
+    let revoked = commit(revocation(owner, topic_a)).await;
+    assert_eq!(
+        current(topic_a, APPROVAL_PURPOSE).await,
+        None,
+        "data_processing_keys: withdrawn"
+    );
+    assert_eq!(
+        state(topic_a, APPROVAL_PURPOSE).await,
+        Some((3, Some(owner), revoked)),
+        "data_processing_keys: withdrawn version"
+    );
+    assert_eq!(
+        current(topic_a, "another-purpose").await.as_deref(),
+        Some("model-p"),
+        "data_processing_keys: other purpose survives withdrawal"
+    );
+    assert_eq!(
+        current(topic_b, APPROVAL_PURPOSE).await.as_deref(),
+        Some("model-b"),
+        "data_processing_keys: other topic survives withdrawal"
+    );
+    // A withdrawal of a key nobody approved changes nothing.
+    commit(DomainEvent::DataProcessingApprovalRevoked(
+        crate::DataProcessingApprovalRevoked {
+            topic_id: topic_c,
+            provider: APPROVAL_PROVIDER.into(),
+            purpose: APPROVAL_PURPOSE.into(),
+            revoked_by: owner,
+        },
+    ))
+    .await;
+    assert!(
+        p.data_processing
+            .data_processing_keys(topic_c)
+            .await
+            .unwrap()
+            .keys
+            .is_empty(),
+        "data_processing_keys: nothing to withdraw"
+    );
+
+    // Approving again after a withdrawal raises the version again.
+    let again = commit(DomainEvent::DataProcessingApprovalSet(keyed_approval(
+        owner,
+        topic_a,
+        APPROVAL_PROVIDER,
+        APPROVAL_PURPOSE,
+        "model-3",
+    )))
+    .await;
+    assert_eq!(
+        state(topic_a, APPROVAL_PURPOSE).await,
+        Some((4, None, again)),
+        "data_processing_keys: approved again"
+    );
+    assert_eq!(
+        current(topic_a, APPROVAL_PURPOSE).await.as_deref(),
+        Some("model-3"),
+        "data_processing_keys: approved again settings"
+    );
+    let history = p
+        .data_processing
+        .data_processing_history(topic_a, APPROVAL_PROVIDER, APPROVAL_PURPOSE)
+        .await
+        .unwrap();
+    assert_eq!(
+        history
+            .iter()
+            .map(|recorded| match &recorded.event {
+                DomainEvent::DataProcessingApprovalSet(set) => set.model_id.as_str(),
+                DomainEvent::DataProcessingApprovalRevoked(_) => "revoked",
+                _ => "unexpected",
+            })
+            .collect::<Vec<_>>(),
+        vec!["model-1", "model-2", "revoked", "model-3"],
+        "data_processing_keys: history keeps every change"
+    );
+
+    // Cutover: only the latest earlier list-shaped approval seeds the keys.
+    let p = h.fresh().await;
+    let legacy = |topics: Vec<Uuid>, model_id: &str| {
+        DomainEvent::DataProcessingApproved(crate::DataProcessingApproved {
+            provider: APPROVAL_PROVIDER.into(),
+            model_id: model_id.into(),
+            purpose: APPROVAL_PURPOSE.into(),
+            store_responses: false,
+            hosted_tools: vec![],
+            approver_id: owner,
+            approved_topic_ids: topics,
+        })
+    };
+    for (identity, event) in [
+        (0x7E201_u128, legacy(vec![topic_a, topic_b], "legacy-1")),
+        (0x7E202, legacy(vec![topic_b], "legacy-2")),
+    ] {
+        let stream = Uuid::from_u128(identity);
+        p.commit
+            .commit(with_events(
+                batch(owner, identity, &[(stream, 0, 1)]),
+                vec![event],
+            ))
+            .await
+            .expect("data_processing_keys: legacy commit");
+    }
+    let seeded_a = p
+        .data_processing
+        .data_processing_keys(topic_a)
+        .await
+        .unwrap();
+    assert!(
+        seeded_a.keys.is_empty(),
+        "data_processing_keys: earlier list is history only"
+    );
+    let seeded_b = p
+        .data_processing
+        .data_processing_keys(topic_b)
+        .await
+        .unwrap();
+    assert_eq!(
+        seeded_b
+            .keys
+            .iter()
+            .map(|key| (key.version, key.approval.model_id.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(1, "legacy-2")],
+        "data_processing_keys: latest list seeds version 1"
+    );
+    assert!(
+        p.sessions
+            .current_data_processing(topic_b, APPROVAL_PROVIDER, APPROVAL_PURPOSE)
+            .await
+            .unwrap()
+            .is_some_and(|(approval, _)| approval.model_id == "legacy-2"),
+        "data_processing_keys: seeded key is in force"
+    );
+    assert!(
+        p.sessions
+            .current_data_processing(topic_a, APPROVAL_PROVIDER, APPROVAL_PURPOSE)
+            .await
+            .unwrap()
+            .is_none(),
+        "data_processing_keys: topic of an earlier list has no approval"
+    );
+    transcript.push_str(
+        "data_processing_keys: versions replace independent withdrawn history cutover_latest_list\n",
+    );
 }
 
 const STEPS_SESSION: Uuid = Uuid::from_u128(0x7F000);

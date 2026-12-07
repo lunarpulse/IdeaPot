@@ -200,6 +200,7 @@ fn work_mode_cookies_never_change_member_commands_or_outsider_refusals() {
                 topic_access: Some(store.clone()),
                 topic_list: None,
                 workbench_read: Some(store),
+                data_processing_read: None,
                 ai_session_read: None,
                 ai_model: None,
                 ai_model_id: None,

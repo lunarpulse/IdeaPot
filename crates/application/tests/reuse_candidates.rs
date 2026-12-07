@@ -157,6 +157,7 @@ impl Fixture {
                 store_responses: false,
                 hosted_tools: Vec::new(),
                 approver_id: author,
+                criteria: Default::default(),
                 approved_topic_ids: vec![topic],
             },
             ids.next_uuid(),
@@ -576,8 +577,13 @@ impl AiSessionReadPort for SessionFixture {
     }
     async fn current_data_processing(
         &self,
-    ) -> Result<Option<(DataProcessingApproved, LedgerPosition)>, PortError> {
-        self.store.current_data_processing().await
+        topic_id: Uuid,
+        provider: &str,
+        purpose: &str,
+    ) -> Result<Option<(DataProcessingApprovalSet, LedgerPosition)>, PortError> {
+        self.store
+            .current_data_processing(topic_id, provider, purpose)
+            .await
     }
     async fn expert_request_recipient(
         &self,

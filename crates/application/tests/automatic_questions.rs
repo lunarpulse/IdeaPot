@@ -303,6 +303,7 @@ impl World {
                     store_responses: false,
                     hosted_tools: vec![],
                     approver_id: id(OWNER),
+                    criteria: Default::default(),
                     approved_topic_ids: vec![w.topic],
                 },
                 w.command(),
@@ -1397,19 +1398,17 @@ async fn a_refusal_for_good_before_the_next_call_ends_the_continuing_run_as_inte
     w.start().await.expect("start");
     let (run, question, _) = w.run().await;
     // The approval no longer covers the topic once the answer is in.
-    approve_data_processing(
+    ideapot_application::revoke_data_processing(
+        w.store.as_ref(),
         w.store.as_ref(),
         &w.ids,
         w.clock.as_ref(),
         &human(OWNER),
-        ApproveDataProcessing {
+        ideapot_application::RevokeDataProcessingApproval {
+            topic_id: w.topic,
             provider: "openai".into(),
-            model_id: MODEL.into(),
             purpose: "demo".into(),
-            store_responses: false,
-            hosted_tools: vec![],
-            approver_id: id(OWNER),
-            approved_topic_ids: vec![],
+            revoked_by: id(OWNER),
         },
         w.command(),
     )

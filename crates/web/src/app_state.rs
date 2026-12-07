@@ -38,6 +38,8 @@ pub struct AppState {
     pub topic_list: Option<Arc<dyn ideapot_application::TopicListPort>>,
     pub workbench_read: Option<Arc<dyn ideapot_application::ports::workbench::WorkbenchReadPort>>,
     pub ai_session_read: Option<Arc<dyn AiSessionReadPort>>,
+    /// Keyed model data-processing approvals' read side (S-12's panel).
+    pub data_processing_read: Option<Arc<dyn ideapot_application::DataProcessingReadPort>>,
     pub ai_model: Option<Arc<dyn ModelPort>>,
     pub ai_model_id: Option<String>,
     pub ai_question_limit: Option<u32>,

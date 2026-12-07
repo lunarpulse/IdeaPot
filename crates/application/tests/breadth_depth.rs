@@ -30,7 +30,7 @@ use ideapot_application::{
     AiSessionReadPort, AiSessionResult, AiSessionState, AiSessionView, ApproveDataProcessing,
     AreaImportance, BreadthDepthAreaView, BreadthDepthCheckOutput, BreadthDepthCheckRequest,
     BreadthDepthCheckView, CheckArea, ContentRef, CoverageFinding, CoverageLevel,
-    DataProcessingApproved, DomainEvent, JobProgress, LedgerPosition, MembershipAction,
+    DataProcessingApprovalSet, DomainEvent, JobProgress, LedgerPosition, MembershipAction,
     MembershipRequest, MissingMemberView, ModelAnswer, ModelError, ModelPort, ModelRequest,
     OpenTopicRequest, PartialPerspective, ParticipantExpertExchanges, PerspectiveKind,
     PerspectiveTarget, PortError, Principal, RecordedDomainEvent, RecordsUsed, ReuseCandidates,
@@ -375,12 +375,33 @@ impl World {
                 store_responses: false,
                 hosted_tools: vec![],
                 approver_id: id(OWNER),
+                criteria: Default::default(),
                 approved_topic_ids: topics,
             },
             self.command(),
         )
         .await
         .expect("approval");
+    }
+
+    /// Withdraws the approval of this world's topic for the model calls.
+    async fn revoke(&self) {
+        ideapot_application::revoke_data_processing(
+            self.store.as_ref(),
+            self.store.as_ref(),
+            &self.ids,
+            self.clock.as_ref(),
+            &human(OWNER),
+            ideapot_application::RevokeDataProcessingApproval {
+                topic_id: self.topic,
+                provider: "openai".into(),
+                purpose: "demo".into(),
+                revoked_by: id(OWNER),
+            },
+            self.command(),
+        )
+        .await
+        .expect("approval withdrawn");
     }
 
     async fn member(&self, member: u128, action: MembershipAction) {
@@ -1271,8 +1292,15 @@ async fn missing_or_mismatched_processing_approval_denies_before_the_provider() 
     assert_eq!(w.check(Vec::new()).await, Err(Error::Denied), "no approval");
     w.approve(vec![w.topic], "other-model").await;
     assert_eq!(w.check(Vec::new()).await, Err(Error::Denied), "other model");
-    w.approve(vec![id(0xD1FF)], MODEL).await;
-    assert_eq!(w.check(Vec::new()).await, Err(Error::Denied), "other topic");
+    // An approval of another topic never covers this one.
+    let elsewhere = World::build(3, false).await;
+    elsewhere.approve(vec![id(0xD1FF)], MODEL).await;
+    assert_eq!(
+        elsewhere.check(Vec::new()).await,
+        Err(Error::Denied),
+        "other topic"
+    );
+    assert_eq!(elsewhere.model.calls(), 0);
     assert_eq!(w.model.calls(), 0);
     assert_eq!(w.session_events().len(), session_events);
     w.approve(vec![w.topic], MODEL).await;
@@ -1338,8 +1366,14 @@ impl AiSessionReadPort for Revoking {
 
     async fn current_data_processing(
         &self,
-    ) -> Result<Option<(DataProcessingApproved, LedgerPosition)>, PortError> {
-        let current = self.store.current_data_processing().await?;
+        topic_id: Uuid,
+        provider: &str,
+        purpose: &str,
+    ) -> Result<Option<(DataProcessingApprovalSet, LedgerPosition)>, PortError> {
+        let current = self
+            .store
+            .current_data_processing(topic_id, provider, purpose)
+            .await?;
         if self.approvals.fetch_add(1, Ordering::SeqCst) == 0 {
             return Ok(current);
         }
@@ -1351,7 +1385,7 @@ impl AiSessionReadPort for Revoking {
                 (approval, position)
             }),
             Some(Revocation::OtherTopic) => current.map(|(mut approval, position)| {
-                approval.approved_topic_ids = vec![id(0xD1FF)];
+                approval.topic_id = id(0xD1FF);
                 (approval, position)
             }),
         })
@@ -2274,8 +2308,13 @@ impl AiSessionReadPort for NoTopicAccess {
 
     async fn current_data_processing(
         &self,
-    ) -> Result<Option<(DataProcessingApproved, LedgerPosition)>, PortError> {
-        self.store.current_data_processing().await
+        topic_id: Uuid,
+        provider: &str,
+        purpose: &str,
+    ) -> Result<Option<(DataProcessingApprovalSet, LedgerPosition)>, PortError> {
+        self.store
+            .current_data_processing(topic_id, provider, purpose)
+            .await
     }
 
     async fn expert_request_recipient(
@@ -2751,7 +2790,7 @@ impl JobProgress for RevokingProgress<'_> {
     async fn entered(&self, job: JobKindWire, stage: ProgressStageWire) {
         self.log.entered(job, stage).await;
         if stage == ProgressStageWire::ModelWait {
-            self.world.approve(Vec::new(), MODEL).await;
+            self.world.revoke().await;
         }
     }
 }

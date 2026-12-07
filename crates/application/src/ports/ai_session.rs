@@ -5,8 +5,8 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AiSessionEvent, AiSessionState, ContentRef, DataProcessingApproved, EventId, LedgerPosition,
-    PortError, Uuid,
+    AiSessionEvent, AiSessionState, ApprovalKeyState, ContentRef, DataProcessingApprovalSet,
+    EventId, LedgerPosition, PortError, RecordedDomainEvent, Uuid,
 };
 use ideapot_domain::ai_session::{ExpertRequestScope, ExpertRequestStatus};
 use ideapot_domain::expert_exchange::{
@@ -740,6 +740,32 @@ pub struct ParticipantExpertExchanges {
     pub position: LedgerPosition,
 }
 
+/// Every approval key of one topic, read from one snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataProcessingKeys {
+    /// Ordered by `(provider, purpose)`. A withdrawn key stays listed.
+    pub keys: Vec<ApprovalKeyState>,
+    /// The ledger head of the same read snapshot.
+    pub position: LedgerPosition,
+}
+
+/// Reads behind the approval panel and the change preview. They carry no
+/// authorization: the caller decides who may read a topic's approvals.
+#[async_trait]
+pub trait DataProcessingReadPort: Send + Sync {
+    async fn data_processing_keys(&self, topic_id: Uuid) -> Result<DataProcessingKeys, PortError>;
+
+    /// Approval and withdrawal events of one key in ledger order, with their
+    /// recorded headers (actor and time). Earlier list-shaped events and the
+    /// cutover seed are not part of it.
+    async fn data_processing_history(
+        &self,
+        topic_id: Uuid,
+        provider: &str,
+        purpose: &str,
+    ) -> Result<Vec<RecordedDomainEvent>, PortError>;
+}
+
 #[async_trait]
 pub trait AiSessionReadPort: crate::ports::access::AccessReadPort + Send + Sync {
     async fn session_content(&self, session_id: Uuid) -> Result<Option<AiSessionView>, PortError>;
@@ -751,11 +777,16 @@ pub trait AiSessionReadPort: crate::ports::access::AccessReadPort + Send + Sync 
         session_id: Uuid,
     ) -> Result<Option<(AiSessionState, u64)>, PortError>;
     async fn topic_content(&self, topic_id: Uuid) -> Result<Option<TopicAiContext>, PortError>;
-    /// Latest approval and the authorization-ledger head observed in the same
-    /// read snapshot.
+    /// The approval in force for one `(topic, provider, purpose)` key and the
+    /// authorization-ledger head observed in the same read snapshot. `None`
+    /// when the key was never approved or its approval was withdrawn: nothing
+    /// may be sent for it.
     async fn current_data_processing(
         &self,
-    ) -> Result<Option<(DataProcessingApproved, LedgerPosition)>, PortError>;
+        topic_id: Uuid,
+        provider: &str,
+        purpose: &str,
+    ) -> Result<Option<(DataProcessingApprovalSet, LedgerPosition)>, PortError>;
     /// Recorded recipient of one request on a session stream. Metadata only:
     /// request bodies are not read, so notification paths can call it.
     async fn expert_request_recipient(

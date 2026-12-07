@@ -3,6 +3,7 @@
 //! private-question path step for step and records only existing events. Its
 //! output is split off the Q&A turns on read, so it is visible to its owner alone.
 
+use super::data_processing::{MODEL_PROVIDER, MODEL_PURPOSE};
 use std::collections::BTreeSet;
 
 use super::ai_session::{
@@ -17,7 +18,7 @@ use crate::{
         IdempotencyRecord, JobProgress, ModelRequest, NoProgress, TopicSnapshotGuard,
     },
     AiSessionView, AreaImportance, AskQuestion, BreadthDepthCheckOutput, BreadthDepthCheckRequest,
-    CheckArea, CoverageLevel, DataProcessingApproved, DomainEvent, EventId, EvidenceCandidate,
+    CheckArea, CoverageLevel, DataProcessingApprovalSet, DomainEvent, EventId, EvidenceCandidate,
     ModelAnswer, Principal, RecordsUsed, Uuid, WorkbenchSnapshot, BREADTH_DEPTH_CHECK_PURPOSE,
 };
 use ideapot_domain::ai_session::{expert_recipient_eligible, ModelCallKind};
@@ -293,12 +294,12 @@ pub async fn check_breadth_depth_with_progress(
     if view.state.questions_used >= view.state.question_limit {
         return Err(AiSessionCommandError::BudgetExhausted);
     }
-    let (approval, approval_position): (DataProcessingApproved, crate::LedgerPosition) = reader
-        .current_data_processing()
+    let (approval, approval_position): (DataProcessingApprovalSet, crate::LedgerPosition) = reader
+        .current_data_processing(view.state.topic_id, MODEL_PROVIDER, MODEL_PURPOSE)
         .await
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::Denied)?;
-    if !approval.permits("openai", model_id, "demo", view.state.topic_id) {
+    if !approval.permits(MODEL_PROVIDER, model_id, MODEL_PURPOSE, view.state.topic_id) {
         return Err(AiSessionCommandError::Denied);
     }
     if view.state.exhausted && !view.state.resumed {
@@ -412,7 +413,12 @@ pub async fn check_breadth_depth_with_progress(
         if !allowed_materials.contains(id) || material.ai_excluded() {
             continue;
         }
-        if !approval.permits("openai", model_id, "demo", material.registration.topic_id) {
+        if !approval.permits(
+            MODEL_PROVIDER,
+            model_id,
+            MODEL_PURPOSE,
+            material.registration.topic_id,
+        ) {
             return Err(AiSessionCommandError::Denied);
         }
         material_ids.push(*id);
@@ -495,7 +501,7 @@ pub async fn check_breadth_depth_with_progress(
         }
         let mut bodies = Vec::with_capacity(record.candidates.len());
         for candidate in &record.candidates {
-            if !approval.permits("openai", model_id, "demo", candidate.topic_id) {
+            if !approval.permits(MODEL_PROVIDER, model_id, MODEL_PURPOSE, candidate.topic_id) {
                 return Err(AiSessionCommandError::Denied);
             }
             bodies.push(read(candidate.reference.clone()).await?);
@@ -571,11 +577,11 @@ pub async fn check_breadth_depth_with_progress(
         return Err(AiSessionCommandError::Conflict);
     }
     let (refreshed_approval, refreshed_approval_position) = reader
-        .current_data_processing()
+        .current_data_processing(view.state.topic_id, MODEL_PROVIDER, MODEL_PURPOSE)
         .await
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::Denied)?;
-    if !refreshed_approval.permits("openai", model_id, "demo", view.state.topic_id) {
+    if !refreshed_approval.permits(MODEL_PROVIDER, model_id, MODEL_PURPOSE, view.state.topic_id) {
         return Err(AiSessionCommandError::Denied);
     }
     let approval_position = approval_position.max(refreshed_approval_position);
@@ -598,7 +604,12 @@ pub async fn check_breadth_depth_with_progress(
             session_version: view.version,
             kind: ModelCallKind::BreadthDepthCheck,
             run_id: None,
-            guard: TopicSnapshotGuard::approval_only(view.state.topic_id, approval_position),
+            guard: TopicSnapshotGuard::approval_only(
+                view.state.topic_id,
+                MODEL_PROVIDER,
+                MODEL_PURPOSE,
+                approval_position,
+            ),
             expected_versions: admission_versions,
             before_admission: Vec::new(),
         },
@@ -662,11 +673,11 @@ pub async fn check_breadth_depth_with_progress(
         // The approval is judged again right before the output is recorded,
         // and the commit is guarded at that position.
         let (final_approval, final_approval_position) = reader
-            .current_data_processing()
+            .current_data_processing(view.state.topic_id, MODEL_PROVIDER, MODEL_PURPOSE)
             .await
             .map_err(map_commit)?
             .ok_or(AiSessionCommandError::Denied)?;
-        if !final_approval.permits("openai", model_id, "demo", view.state.topic_id) {
+        if !final_approval.permits(MODEL_PROVIDER, model_id, MODEL_PURPOSE, view.state.topic_id) {
             return Err(AiSessionCommandError::Denied);
         }
         let (fresh_state, fresh_version) = reader
@@ -745,6 +756,8 @@ pub async fn check_breadth_depth_with_progress(
             .commit(CommitBatch {
                 topic_guard: Some(TopicSnapshotGuard::approval_only(
                     view.state.topic_id,
+                    MODEL_PROVIDER,
+                    MODEL_PURPOSE,
                     final_approval_position,
                 )),
                 expected_versions,

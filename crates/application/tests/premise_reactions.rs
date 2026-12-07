@@ -1241,6 +1241,7 @@ async fn ai_derivatives_never_react_to_a_premise_advance() {
             store_responses: false,
             hosted_tools: Vec::new(),
             approver_id: id(OWNER),
+            criteria: Default::default(),
             approved_topic_ids: vec![f.topic],
         },
         f.command(),

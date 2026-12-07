@@ -250,7 +250,7 @@ pub async fn read_workspace_sharing_default(
     Ok(policy_wire(&workspace, None, actor))
 }
 
-async fn load_policy(
+pub(super) async fn load_policy(
     ledger: &dyn LedgerReaderPort,
     stream_id: Uuid,
 ) -> Result<(SharingPolicyState, u64), SharingPolicyError> {

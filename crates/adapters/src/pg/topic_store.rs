@@ -10,7 +10,7 @@ use ideapot_application::{
         PortError, TopicAccessSnapshot,
     },
     AiSessionEvent, AiSessionState, AttachmentReservation, BlobKey, BlobRef, ContentDigest,
-    ContentRef, DataProcessingApproved, ExtractionIssue, ExtractionState, InputChannel,
+    ContentRef, DataProcessingApprovalSet, ExtractionIssue, ExtractionState, InputChannel,
     MaterialAttachment, ReservationState, TopicSnapshotGuardScope,
 };
 use ideapot_kernel::{hashchain::ActorKind, LedgerPosition, Uuid};
@@ -593,21 +593,29 @@ impl CommitPort for PgTopicStore {
                 }
                 TopicSnapshotGuardScope::ApprovalOnly => false,
             };
-            let approval_tripped = match guard.approval_position {
-                Some(approved) => {
+            let approval_tripped = match (guard.approval_position, &guard.approval_key) {
+                (Some(approved), Some((provider, purpose))) => {
                     let approved = i64::try_from(approved.0).map_err(storage_error)?;
                     let row: Option<i64> = sqlx::query_scalar(
                         "SELECT sequence_number FROM events \
-                         WHERE sequence_number > $1 AND event_type = 'DataProcessingApproved' \
+                         WHERE sequence_number > $1 \
+                           AND event_type IN ('DataProcessingApprovalSet', \
+                                              'DataProcessingApprovalRevoked') \
+                           AND metadata->'event'->>'topic_id' = $2 \
+                           AND metadata->'event'->>'provider' = $3 \
+                           AND metadata->'event'->>'purpose' = $4 \
                          ORDER BY sequence_number LIMIT 1",
                     )
                     .bind(approved)
+                    .bind(guard.topic_id.to_string())
+                    .bind(provider)
+                    .bind(purpose)
                     .fetch_optional(&mut *tx)
                     .await
                     .map_err(database_error)?;
                     row.is_some()
                 }
-                None => false,
+                _ => false,
             };
             let tripped = tripped || approval_tripped;
             if tripped {
@@ -1188,33 +1196,38 @@ impl AiSessionReadPort for PgTopicStore {
     }
     async fn current_data_processing(
         &self,
-    ) -> Result<Option<(DataProcessingApproved, LedgerPosition)>, PortError> {
+        topic_id: Uuid,
+        provider: &str,
+        purpose: &str,
+    ) -> Result<Option<(DataProcessingApprovalSet, LedgerPosition)>, PortError> {
         let row = sqlx::query(
-            "SELECT a.provider, a.model_id, a.purpose, a.store_responses, a.hosted_tools, \
-                    a.approver_id, a.approved_topic_ids, \
+            "SELECT a.model_id, a.store_responses, a.hosted_tools, a.approver_id, \
+                    a.training_use_excluded, a.abuse_log_retention_accepted, \
+                    a.abuse_log_note, a.subprocessors_reviewed_on, \
                     COALESCE((SELECT MAX(sequence_number) FROM events), 0) \
                         AS authorization_position \
-             FROM data_processing_approval a \
-             ORDER BY a.ledger_position DESC LIMIT 1",
+             FROM data_processing_key_approval a \
+             WHERE a.topic_id = $1 AND a.provider = $2 AND a.purpose = $3 \
+               AND a.revoked_by IS NULL",
         )
+        .bind(topic_id.to_string())
+        .bind(provider)
+        .bind(purpose)
         .fetch_optional(&self.pool)
         .await
         .map_err(database_error)?;
         row.map(|row| {
             let hosted_tools: Json<Vec<String>> = row.get("hosted_tools");
             Ok((
-                DataProcessingApproved {
-                    provider: row.get("provider"),
+                DataProcessingApprovalSet {
+                    topic_id,
+                    provider: provider.to_owned(),
                     model_id: row.get("model_id"),
-                    purpose: row.get("purpose"),
+                    purpose: purpose.to_owned(),
                     store_responses: row.get("store_responses"),
                     hosted_tools: hosted_tools.0,
                     approver_id: get_uuid(&row, "approver_id")?,
-                    approved_topic_ids: row
-                        .get::<Vec<String>, _>("approved_topic_ids")
-                        .into_iter()
-                        .map(|raw| super::ledger::parse_canonical_uuid("approved_topic_ids", &raw))
-                        .collect::<Result<Vec<_>, _>>()?,
+                    criteria: criteria_from_row(&row),
                 },
                 LedgerPosition::try_from(row.get::<i64, _>("authorization_position"))
                     .map_err(storage_error)?,
@@ -1580,6 +1593,88 @@ async fn apply_topic_projection(
                     .map(|id| id.to_string())
                     .collect::<Vec<_>>(),
             )
+            .bind(position)
+            .execute(&mut **tx)
+            .await
+            .map_err(database_error)?;
+            // Cutover fold: an earlier list-shaped approval restarts the keyed
+            // approvals from its own list. Statements are position-guarded so
+            // a refold from an earlier checkpoint cannot count an event twice.
+            sqlx::query("DELETE FROM data_processing_key_approval WHERE ledger_position < $1")
+                .bind(position)
+                .execute(&mut **tx)
+                .await
+                .map_err(database_error)?;
+            for topic_id in &approval.approved_topic_ids {
+                sqlx::query(
+                    "INSERT INTO data_processing_key_approval \
+                     (topic_id, provider, purpose, model_id, store_responses, hosted_tools, \
+                      approver_id, version, ledger_position) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8) \
+                     ON CONFLICT (topic_id, provider, purpose) DO NOTHING",
+                )
+                .bind(topic_id.to_string())
+                .bind(&approval.provider)
+                .bind(&approval.purpose)
+                .bind(&approval.model_id)
+                .bind(approval.store_responses)
+                .bind(Json(&approval.hosted_tools))
+                .bind(approval.approver_id.to_string())
+                .bind(position)
+                .execute(&mut **tx)
+                .await
+                .map_err(database_error)?;
+            }
+        }
+        DomainEvent::DataProcessingApprovalSet(approval) => {
+            sqlx::query(
+                "INSERT INTO data_processing_key_approval \
+                 (topic_id, provider, purpose, model_id, store_responses, hosted_tools, \
+                  approver_id, training_use_excluded, abuse_log_retention_accepted, \
+                  abuse_log_note, subprocessors_reviewed_on, revoked_by, version, \
+                  ledger_position) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULL, 1, $12) \
+                 ON CONFLICT (topic_id, provider, purpose) DO UPDATE SET \
+                    model_id = EXCLUDED.model_id, \
+                    store_responses = EXCLUDED.store_responses, \
+                    hosted_tools = EXCLUDED.hosted_tools, \
+                    approver_id = EXCLUDED.approver_id, \
+                    training_use_excluded = EXCLUDED.training_use_excluded, \
+                    abuse_log_retention_accepted = EXCLUDED.abuse_log_retention_accepted, \
+                    abuse_log_note = EXCLUDED.abuse_log_note, \
+                    subprocessors_reviewed_on = EXCLUDED.subprocessors_reviewed_on, \
+                    revoked_by = NULL, \
+                    version = data_processing_key_approval.version + 1, \
+                    ledger_position = EXCLUDED.ledger_position \
+                 WHERE data_processing_key_approval.ledger_position < EXCLUDED.ledger_position",
+            )
+            .bind(approval.topic_id.to_string())
+            .bind(&approval.provider)
+            .bind(&approval.purpose)
+            .bind(&approval.model_id)
+            .bind(approval.store_responses)
+            .bind(Json(&approval.hosted_tools))
+            .bind(approval.approver_id.to_string())
+            .bind(approval.criteria.training_use_excluded)
+            .bind(approval.criteria.abuse_log_retention_accepted)
+            .bind(&approval.criteria.abuse_log_note)
+            .bind(&approval.criteria.subprocessors_reviewed_on)
+            .bind(position)
+            .execute(&mut **tx)
+            .await
+            .map_err(database_error)?;
+        }
+        DomainEvent::DataProcessingApprovalRevoked(revoked) => {
+            sqlx::query(
+                "UPDATE data_processing_key_approval \
+                 SET revoked_by = $4, version = version + 1, ledger_position = $5 \
+                 WHERE topic_id = $1 AND provider = $2 AND purpose = $3 \
+                   AND ledger_position < $5",
+            )
+            .bind(revoked.topic_id.to_string())
+            .bind(&revoked.provider)
+            .bind(&revoked.purpose)
+            .bind(revoked.revoked_by.to_string())
             .bind(position)
             .execute(&mut **tx)
             .await
@@ -2260,6 +2355,107 @@ fn reservation_row(row: &PgRow) -> Result<AttachmentReservation, PortError> {
 }
 
 /// Read a uuid-valued TEXT column (AD-2/AD-12 canonical lowercase-hyphen form).
+fn criteria_from_row(row: &PgRow) -> ideapot_application::ApprovalCriteria {
+    ideapot_application::ApprovalCriteria {
+        training_use_excluded: row.get("training_use_excluded"),
+        abuse_log_retention_accepted: row.get("abuse_log_retention_accepted"),
+        abuse_log_note: row.get("abuse_log_note"),
+        subprocessors_reviewed_on: row.get("subprocessors_reviewed_on"),
+    }
+}
+
+fn key_state_from_row(
+    topic_id: Uuid,
+    row: &PgRow,
+) -> Result<ideapot_application::ApprovalKeyState, PortError> {
+    let hosted_tools: Json<Vec<String>> = row.get("hosted_tools");
+    let revoked_by = row
+        .get::<Option<String>, _>("revoked_by")
+        .map(|raw| super::ledger::parse_canonical_uuid("revoked_by", &raw))
+        .transpose()?;
+    Ok(ideapot_application::ApprovalKeyState {
+        version: u64::try_from(row.get::<i64, _>("version")).map_err(storage_error)?,
+        approval: DataProcessingApprovalSet {
+            topic_id,
+            provider: row.get("provider"),
+            model_id: row.get("model_id"),
+            purpose: row.get("purpose"),
+            store_responses: row.get("store_responses"),
+            hosted_tools: hosted_tools.0,
+            approver_id: get_uuid(row, "approver_id")?,
+            criteria: criteria_from_row(row),
+        },
+        revoked_by,
+        position: LedgerPosition::try_from(row.get::<i64, _>("ledger_position"))
+            .map_err(storage_error)?,
+    })
+}
+
+#[async_trait::async_trait]
+impl ideapot_application::DataProcessingReadPort for PgTopicStore {
+    async fn data_processing_keys(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<ideapot_application::DataProcessingKeys, PortError> {
+        // The shared ledger barrier keeps the rows and the head one snapshot.
+        let mut tx = self.begin_topic_projection_read().await?;
+        let rows = sqlx::query(
+            "SELECT provider, purpose, model_id, store_responses, hosted_tools, approver_id, \
+                    training_use_excluded, abuse_log_retention_accepted, abuse_log_note, \
+                    subprocessors_reviewed_on, revoked_by, version, ledger_position \
+             FROM data_processing_key_approval WHERE topic_id = $1 \
+             ORDER BY provider, purpose",
+        )
+        .bind(topic_id.to_string())
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(database_error)?;
+        let head: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(sequence_number), 0) FROM events")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(database_error)?;
+        tx.commit().await.map_err(database_error)?;
+        Ok(ideapot_application::DataProcessingKeys {
+            keys: rows
+                .iter()
+                .map(|row| key_state_from_row(topic_id, row))
+                .collect::<Result<Vec<_>, _>>()?,
+            position: LedgerPosition::try_from(head).map_err(storage_error)?,
+        })
+    }
+
+    async fn data_processing_history(
+        &self,
+        topic_id: Uuid,
+        provider: &str,
+        purpose: &str,
+    ) -> Result<Vec<ideapot_application::RecordedDomainEvent>, PortError> {
+        let mut tx = self.begin_topic_projection_read().await?;
+        let rows = sqlx::query(
+            "SELECT stream_id, schema_version, event_type, actor_kind, actor_id, \
+                    payload, metadata, event_id, causation_id, correlation_id, \
+                    (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis, \
+                    (EXTRACT(EPOCH FROM recorded_at) * 1000000)::bigint AS recorded_at_micros \
+             FROM events \
+             WHERE event_type IN ('DataProcessingApprovalSet', 'DataProcessingApprovalRevoked') \
+               AND metadata->'event'->>'topic_id' = $1 \
+               AND metadata->'event'->>'provider' = $2 \
+               AND metadata->'event'->>'purpose' = $3 \
+             ORDER BY sequence_number",
+        )
+        .bind(topic_id.to_string())
+        .bind(provider)
+        .bind(purpose)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(database_error)?;
+        tx.commit().await.map_err(database_error)?;
+        rows.iter()
+            .map(super::ledger::decode_recorded_row)
+            .collect()
+    }
+}
+
 fn get_uuid(row: &PgRow, column: &str) -> Result<Uuid, PortError> {
     let raw = row
         .try_get::<String, _>(column)

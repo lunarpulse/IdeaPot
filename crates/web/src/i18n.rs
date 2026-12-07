@@ -3963,6 +3963,111 @@ pub(crate) enum Msg {
     AutomaticLimitUnset,
     AutomaticSettingsLink,
     AutomationLoading,
+    DataApprovalHeading,
+    DataApprovalNote,
+    DataApprovalLoading,
+    DataApprovalLoadFailed,
+    DataApprovalStale,
+    DataApprovalNone,
+    DataApprovalWhoRow,
+    DataApprovalCanEdit,
+    DataApprovalOnlyAdmins,
+    DataApprovalStateRow,
+    DataApprovalInForceState,
+    DataApprovalWithdrawnState,
+    DataApprovalProviderRow,
+    DataApprovalProviderValue {
+        provider: String,
+    },
+    DataApprovalModelRow,
+    DataApprovalModelValue {
+        model: String,
+    },
+    DataApprovalPurposeRow,
+    DataApprovalPurposeValue {
+        purpose: String,
+    },
+    DataApprovalStoreRow,
+    DataApprovalStoreOff,
+    DataApprovalStoreOn,
+    DataApprovalToolsRow,
+    DataApprovalToolsNone,
+    DataApprovalToolsListed {
+        tools: String,
+    },
+    DataApprovalApproverRow,
+    DataApprovalApprovedBy {
+        handle: String,
+        at: String,
+    },
+    DataApprovalApprovedByOnly {
+        handle: String,
+    },
+    DataApprovalOperator,
+    DataApprovalVersionRow,
+    DataApprovalVersionValue(u64),
+    DataApprovalCriteriaRow,
+    DataApprovalCriteriaNone,
+    DataApprovalTrainingRow,
+    DataApprovalTrainingExcluded,
+    DataApprovalAbuseRow,
+    DataApprovalAbuseAccepted {
+        note: String,
+    },
+    DataApprovalAbuseAcceptedNoNote,
+    DataApprovalSubprocessorsRow,
+    DataApprovalSubprocessorsOn {
+        date: String,
+    },
+    DataApprovalNotRecorded,
+    DataApprovalHistoryRow,
+    DataApprovalHistoryNone,
+    DataApprovalChangeApproved {
+        handle: String,
+        at: String,
+    },
+    DataApprovalChangeReplaced {
+        handle: String,
+        at: String,
+    },
+    DataApprovalChangeWithdrawn {
+        handle: String,
+        at: String,
+    },
+    DataApprovalOpenNew,
+    DataApprovalOpenReplace,
+    DataApprovalOpenWithdraw,
+    DataApprovalFormNew,
+    DataApprovalFormReplace,
+    DataApprovalTrainingField,
+    DataApprovalAbuseField,
+    DataApprovalAbuseNoteField,
+    DataApprovalSubprocessorsField,
+    DataApprovalPreviewAction,
+    DataApprovalPreviewing,
+    DataApprovalModelEmpty,
+    DataApprovalTrainingRequired,
+    DataApprovalAbuseRequired,
+    DataApprovalAbuseNoteEmpty,
+    DataApprovalSubprocessorsFormat,
+    DataApprovalPreviewHeading,
+    DataApprovalBeforeHeading,
+    DataApprovalAfterHeading,
+    DataApprovalBeforeNone,
+    DataApprovalAfterWithdrawn,
+    DataApprovalPreviewVersion(u64),
+    DataApprovalConfirmSet,
+    DataApprovalConfirmWithdraw,
+    DataApprovalConfirming,
+    DataApprovalBack,
+    DataApprovalCancel,
+    DataApprovalSaved,
+    DataApprovalWithdrawnDone,
+    DataApprovalConflict,
+    DataApprovalKeyHeading {
+        provider: String,
+        purpose: String,
+    },
 }
 
 impl Msg {
@@ -7463,6 +7568,111 @@ impl Msg {
         Msg::AutomaticLimitUnset,
         Msg::AutomaticSettingsLink,
         Msg::AutomationLoading,
+        Msg::DataApprovalHeading,
+        Msg::DataApprovalNote,
+        Msg::DataApprovalLoading,
+        Msg::DataApprovalLoadFailed,
+        Msg::DataApprovalStale,
+        Msg::DataApprovalNone,
+        Msg::DataApprovalWhoRow,
+        Msg::DataApprovalCanEdit,
+        Msg::DataApprovalOnlyAdmins,
+        Msg::DataApprovalStateRow,
+        Msg::DataApprovalInForceState,
+        Msg::DataApprovalWithdrawnState,
+        Msg::DataApprovalProviderRow,
+        Msg::DataApprovalProviderValue {
+            provider: String::new(),
+        },
+        Msg::DataApprovalModelRow,
+        Msg::DataApprovalModelValue {
+            model: String::new(),
+        },
+        Msg::DataApprovalPurposeRow,
+        Msg::DataApprovalPurposeValue {
+            purpose: String::new(),
+        },
+        Msg::DataApprovalStoreRow,
+        Msg::DataApprovalStoreOff,
+        Msg::DataApprovalStoreOn,
+        Msg::DataApprovalToolsRow,
+        Msg::DataApprovalToolsNone,
+        Msg::DataApprovalToolsListed {
+            tools: String::new(),
+        },
+        Msg::DataApprovalApproverRow,
+        Msg::DataApprovalApprovedBy {
+            handle: String::new(),
+            at: String::new(),
+        },
+        Msg::DataApprovalApprovedByOnly {
+            handle: String::new(),
+        },
+        Msg::DataApprovalOperator,
+        Msg::DataApprovalVersionRow,
+        Msg::DataApprovalVersionValue(0),
+        Msg::DataApprovalCriteriaRow,
+        Msg::DataApprovalCriteriaNone,
+        Msg::DataApprovalTrainingRow,
+        Msg::DataApprovalTrainingExcluded,
+        Msg::DataApprovalAbuseRow,
+        Msg::DataApprovalAbuseAccepted {
+            note: String::new(),
+        },
+        Msg::DataApprovalAbuseAcceptedNoNote,
+        Msg::DataApprovalSubprocessorsRow,
+        Msg::DataApprovalSubprocessorsOn {
+            date: String::new(),
+        },
+        Msg::DataApprovalNotRecorded,
+        Msg::DataApprovalHistoryRow,
+        Msg::DataApprovalHistoryNone,
+        Msg::DataApprovalChangeApproved {
+            handle: String::new(),
+            at: String::new(),
+        },
+        Msg::DataApprovalChangeReplaced {
+            handle: String::new(),
+            at: String::new(),
+        },
+        Msg::DataApprovalChangeWithdrawn {
+            handle: String::new(),
+            at: String::new(),
+        },
+        Msg::DataApprovalOpenNew,
+        Msg::DataApprovalOpenReplace,
+        Msg::DataApprovalOpenWithdraw,
+        Msg::DataApprovalFormNew,
+        Msg::DataApprovalFormReplace,
+        Msg::DataApprovalTrainingField,
+        Msg::DataApprovalAbuseField,
+        Msg::DataApprovalAbuseNoteField,
+        Msg::DataApprovalSubprocessorsField,
+        Msg::DataApprovalPreviewAction,
+        Msg::DataApprovalPreviewing,
+        Msg::DataApprovalModelEmpty,
+        Msg::DataApprovalTrainingRequired,
+        Msg::DataApprovalAbuseRequired,
+        Msg::DataApprovalAbuseNoteEmpty,
+        Msg::DataApprovalSubprocessorsFormat,
+        Msg::DataApprovalPreviewHeading,
+        Msg::DataApprovalBeforeHeading,
+        Msg::DataApprovalAfterHeading,
+        Msg::DataApprovalBeforeNone,
+        Msg::DataApprovalAfterWithdrawn,
+        Msg::DataApprovalPreviewVersion(0),
+        Msg::DataApprovalConfirmSet,
+        Msg::DataApprovalConfirmWithdraw,
+        Msg::DataApprovalConfirming,
+        Msg::DataApprovalBack,
+        Msg::DataApprovalCancel,
+        Msg::DataApprovalSaved,
+        Msg::DataApprovalWithdrawnDone,
+        Msg::DataApprovalConflict,
+        Msg::DataApprovalKeyHeading {
+            provider: String::new(),
+            purpose: String::new(),
+        },
     ];
 }
 
@@ -9817,6 +10027,82 @@ fn example_index(msg: &Msg) -> usize {
         Msg::AutomaticLimitUnset => 2247,
         Msg::AutomaticSettingsLink => 2248,
         Msg::AutomationLoading => 2249,
+        Msg::DataApprovalHeading => 2250,
+        Msg::DataApprovalNote => 2251,
+        Msg::DataApprovalLoading => 2252,
+        Msg::DataApprovalLoadFailed => 2253,
+        Msg::DataApprovalStale => 2254,
+        Msg::DataApprovalNone => 2255,
+        Msg::DataApprovalWhoRow => 2256,
+        Msg::DataApprovalCanEdit => 2257,
+        Msg::DataApprovalOnlyAdmins => 2258,
+        Msg::DataApprovalStateRow => 2259,
+        Msg::DataApprovalInForceState => 2260,
+        Msg::DataApprovalWithdrawnState => 2261,
+        Msg::DataApprovalProviderRow => 2262,
+        Msg::DataApprovalProviderValue { .. } => 2263,
+        Msg::DataApprovalModelRow => 2264,
+        Msg::DataApprovalModelValue { .. } => 2265,
+        Msg::DataApprovalPurposeRow => 2266,
+        Msg::DataApprovalPurposeValue { .. } => 2267,
+        Msg::DataApprovalStoreRow => 2268,
+        Msg::DataApprovalStoreOff => 2269,
+        Msg::DataApprovalStoreOn => 2270,
+        Msg::DataApprovalToolsRow => 2271,
+        Msg::DataApprovalToolsNone => 2272,
+        Msg::DataApprovalToolsListed { .. } => 2273,
+        Msg::DataApprovalApproverRow => 2274,
+        Msg::DataApprovalApprovedBy { .. } => 2275,
+        Msg::DataApprovalApprovedByOnly { .. } => 2276,
+        Msg::DataApprovalOperator => 2277,
+        Msg::DataApprovalVersionRow => 2278,
+        Msg::DataApprovalVersionValue(_) => 2279,
+        Msg::DataApprovalCriteriaRow => 2280,
+        Msg::DataApprovalCriteriaNone => 2281,
+        Msg::DataApprovalTrainingRow => 2282,
+        Msg::DataApprovalTrainingExcluded => 2283,
+        Msg::DataApprovalAbuseRow => 2284,
+        Msg::DataApprovalAbuseAccepted { .. } => 2285,
+        Msg::DataApprovalAbuseAcceptedNoNote => 2286,
+        Msg::DataApprovalSubprocessorsRow => 2287,
+        Msg::DataApprovalSubprocessorsOn { .. } => 2288,
+        Msg::DataApprovalNotRecorded => 2289,
+        Msg::DataApprovalHistoryRow => 2290,
+        Msg::DataApprovalHistoryNone => 2291,
+        Msg::DataApprovalChangeApproved { .. } => 2292,
+        Msg::DataApprovalChangeReplaced { .. } => 2293,
+        Msg::DataApprovalChangeWithdrawn { .. } => 2294,
+        Msg::DataApprovalOpenNew => 2295,
+        Msg::DataApprovalOpenReplace => 2296,
+        Msg::DataApprovalOpenWithdraw => 2297,
+        Msg::DataApprovalFormNew => 2298,
+        Msg::DataApprovalFormReplace => 2299,
+        Msg::DataApprovalTrainingField => 2300,
+        Msg::DataApprovalAbuseField => 2301,
+        Msg::DataApprovalAbuseNoteField => 2302,
+        Msg::DataApprovalSubprocessorsField => 2303,
+        Msg::DataApprovalPreviewAction => 2304,
+        Msg::DataApprovalPreviewing => 2305,
+        Msg::DataApprovalModelEmpty => 2306,
+        Msg::DataApprovalTrainingRequired => 2307,
+        Msg::DataApprovalAbuseRequired => 2308,
+        Msg::DataApprovalAbuseNoteEmpty => 2309,
+        Msg::DataApprovalSubprocessorsFormat => 2310,
+        Msg::DataApprovalPreviewHeading => 2311,
+        Msg::DataApprovalBeforeHeading => 2312,
+        Msg::DataApprovalAfterHeading => 2313,
+        Msg::DataApprovalBeforeNone => 2314,
+        Msg::DataApprovalAfterWithdrawn => 2315,
+        Msg::DataApprovalPreviewVersion(_) => 2316,
+        Msg::DataApprovalConfirmSet => 2317,
+        Msg::DataApprovalConfirmWithdraw => 2318,
+        Msg::DataApprovalConfirming => 2319,
+        Msg::DataApprovalBack => 2320,
+        Msg::DataApprovalCancel => 2321,
+        Msg::DataApprovalSaved => 2322,
+        Msg::DataApprovalWithdrawnDone => 2323,
+        Msg::DataApprovalConflict => 2324,
+        Msg::DataApprovalKeyHeading { .. } => 2325,
     }
 }
 
@@ -9856,6 +10142,12 @@ mod tests {
                 | Msg::EvidenceOption { .. }
                 | Msg::PointConditional { .. }
                 | Msg::UtcSuffix
+                // S-12's approval rows that are arguments and punctuation only.
+                | Msg::DataApprovalProviderValue { .. }
+                | Msg::DataApprovalModelValue { .. }
+                | Msg::DataApprovalPurposeValue { .. }
+                | Msg::DataApprovalApprovedBy { .. }
+                | Msg::DataApprovalApprovedByOnly { .. }
         )
     }
 
@@ -9892,8 +10184,16 @@ mod tests {
         for msg in Msg::EXAMPLES {
             let english = en.get(msg.clone());
             let korean = ko.get(msg.clone());
-            // A server sentence is the argument and nothing else.
-            if matches!(msg, Msg::ServerSentence(_)) {
+            // A server sentence, and an approval value shown as it was recorded
+            // (provider, model, purpose, a handle), is the argument and nothing else.
+            if matches!(
+                msg,
+                Msg::ServerSentence(_)
+                    | Msg::DataApprovalProviderValue { .. }
+                    | Msg::DataApprovalModelValue { .. }
+                    | Msg::DataApprovalPurposeValue { .. }
+                    | Msg::DataApprovalApprovedByOnly { .. }
+            ) {
                 continue;
             }
             assert!(!english.is_empty(), "{msg:?}");

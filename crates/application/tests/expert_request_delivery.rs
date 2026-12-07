@@ -174,6 +174,7 @@ impl World {
                 store_responses: false,
                 hosted_tools: vec![],
                 approver_id: id(OWNER),
+                criteria: Default::default(),
                 approved_topic_ids: vec![topic],
             },
             world.command(),
@@ -724,9 +725,19 @@ impl AiSessionReadPort for Interleaved {
     }
     async fn current_data_processing(
         &self,
-    ) -> Result<Option<(ideapot_application::DataProcessingApproved, LedgerPosition)>, PortError>
-    {
-        self.inner.current_data_processing().await
+        topic_id: Uuid,
+        provider: &str,
+        purpose: &str,
+    ) -> Result<
+        Option<(
+            ideapot_application::DataProcessingApprovalSet,
+            LedgerPosition,
+        )>,
+        PortError,
+    > {
+        self.inner
+            .current_data_processing(topic_id, provider, purpose)
+            .await
     }
     async fn expert_request_recipient(
         &self,

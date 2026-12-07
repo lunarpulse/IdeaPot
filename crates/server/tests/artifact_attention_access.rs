@@ -680,6 +680,7 @@ async fn artifact_and_handoff_attention_is_member_only_identical_and_identifier_
         topic_access: Some(store.clone()),
         topic_list: Some(Arc::new(Topics(store.clone()))),
         workbench_read: Some(store.clone()),
+        data_processing_read: None,
         ai_session_read: None,
         ai_model: None,
         ai_model_id: None,

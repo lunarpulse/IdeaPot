@@ -120,7 +120,7 @@ async function setup(browser: Browser, label: string) {
   const contexts = await Promise.all([...handles, "jimin"].map(() => browser.newContext()));
   try {
     const unique = randomUUID();
-    // The unrelated topic B is seeded first: the last seed's processing approval wins globally.
+    // The unrelated topic B is seeded first; a seed's processing approval covers only the topics it names, so neither seed changes the other topic's approval.
     const other = seedTopicAccounts(directory, `kf1-other-${label}-${unique}`, {
       owner: OWNER, title: `KF-1 other topic ${unique}`, purpose: "Keep an unrelated topic unchanged", members: [OBSERVER, CONSULTANT],
       related: [{ handle: OWNER, reason: `Owns the other topic ${unique}` }],

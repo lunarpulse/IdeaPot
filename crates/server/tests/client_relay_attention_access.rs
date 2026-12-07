@@ -214,6 +214,7 @@ async fn summary_is_shared_and_hidden_while_attention_routes_only_to_related_mem
         topic_access: Some(store.clone()),
         topic_list: Some(Arc::new(Topics(store.clone()))),
         workbench_read: Some(store.clone()),
+        data_processing_read: None,
         ai_session_read: None,
         ai_model: None,
         ai_model_id: None,

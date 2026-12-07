@@ -172,8 +172,8 @@ export const materialBody = (record: Locator) => record.locator('[id^="material-
 export const limit = "1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal";
 export const sharingPreview = (scope: Scope) => scope.locator('[data-component="sharing-preview"]');
 export const permissionPanel = (scope: Scope) => scope.locator('[data-component="permission-panel"]');
-/** The value of a permission-panel row (`Scope` → `This topic`, `Permission` → `Read`): the `dd` after the `dt` named exactly `label`. */
-export const permissionRow = (scope: Scope, label: string) => scope.locator("dt").filter({ hasText: new RegExp(`^${label}$`) }).locator("+ dd");
+/** The value of a permission-panel row (`Scope` → `This topic`, `Permission` → `Read`): the `dd` after the `dt` named exactly `label` (regex characters in the label are literal). */
+export const permissionRow = (scope: Scope, label: string) => scope.locator("dt").filter({ hasText: new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`) }).locator("+ dd");
 /**
  * The line that says what the last share did (`Shared.`, that it could not be confirmed, or that the item is gone and nothing was shared),
  * a status in one place at a time: in the private panel right below the share button of the item it was sent from while the panel is
@@ -6602,4 +6602,153 @@ export async function submitClaimDraft(page: Page, claim: { body: string; form: 
   expect(response.ok(), text).toBe(true);
   const sent: { request: ClaimAdoption } = response.request().postDataJSON();
   return { response, adoption: sent.request };
+}
+
+// Model data-processing approvals (S-12's `Model data processing` permission-panel; crates/web/src/{data_processing_forms,data_processing_policy,
+// settings_area}.rs, crates/wire/src/data_processing.rs). One panel per topic: a nested panel for each `(provider, purpose)` key with its state,
+// settings, approver, version, criteria and latest change, and — for a shared administrator who is a member only — the controls to approve,
+// replace and withdraw. A change is previewed first (the approval in force and the one that would replace it, with the key's version) and the
+// confirmation carries that version.
+export type ApprovalCriteriaRead = { training_use_excluded: boolean | null; abuse_log_retention_accepted: boolean | null; abuse_log_note: string | null; subprocessors_reviewed_on: string | null };
+export type ApprovalSettingsRead = { provider: string; purpose: string; model_id: string; store_responses: boolean; hosted_tools: string[]; criteria: ApprovalCriteriaRead };
+export type ApprovalKeyRead = {
+  approval: ApprovalSettingsRead; version: number; withdrawn: boolean; approver_handle: string | null; approved_at_micros: number | null;
+  last_change: { kind: "approved" | "replaced" | "withdrawn"; by_handle: string | null; at_micros: number } | null;
+};
+export type ApprovalsRead = { keys: ApprovalKeyRead[]; can_edit: boolean };
+export type ApprovalPreview = { version: number; before: ApprovalSettingsRead | null; after: ApprovalSettingsRead | null };
+/** What the approval form asks: the model and the three criteria (the date is `YYYY-MM-DD`). */
+export type ApprovalDraft = { model: string; note: string; reviewedOn: string };
+
+export const approvalsPanel = (page: Page) => page.locator("section#settings-data-processing");
+/** The nested panel of the topic's `index`th key (keys are ordered by provider and purpose). */
+export const approvalKeyPanel = (page: Page, index = 0) => page.locator(`section#settings-data-processing-${index}`);
+/** The value of row `label` in key `index`'s panel. */
+export const approvalRow = (page: Page, label: string, index = 0) => permissionRow(approvalKeyPanel(page, index), label);
+export const approvalButton = (page: Page, name: string) => approvalsPanel(page).getByRole("button", { name, exact: true });
+/** The panel's success line: `The approval was recorded.` or `The approval was withdrawn.` */
+export const approvalOutcome = (page: Page) => approvalsPanel(page).locator("#settings-data-processing-saved");
+/** The panel's first row, the nested panels' controls and the sentences the specs compare. */
+export const approvalWhoCanEdit = "You can approve, replace and withdraw approvals.";
+export const approvalOnlyAdmins = "Only sharing administrators who are members of this topic can change approvals.";
+export const approvalNone = "No model data processing is approved for this topic: nothing from it is sent to a model.";
+export const approvalNoCriteria = "No criteria recorded";
+export const approvalConflict = "The approval changed after this preview, so nothing was recorded. The approvals were read again: preview the change again.";
+export const approvalForms = { first: "Approve model data processing for this topic", replace: "Replace the approval of this topic" } as const;
+const approvalFields = {
+  model: "Model", training: "The provider does not use these requests to train its models",
+  abuse: "I accept that the provider keeps abuse logs for 30 days and may keep them longer for legal or harm-prevention reasons",
+  note: "The legal and harm-prevention exceptions you accept, in your words", reviewed: "Date you checked the provider's subprocessor list (YYYY-MM-DD)",
+} as const;
+
+/** The form named `name` of the approvals panel, opened by the button `opener`. */
+export async function openApprovalForm(page: Page, opener: string, name: string): Promise<Locator> {
+  await approvalButton(page, opener).click();
+  const opened = approvalsPanel(page).getByRole("form", { name, exact: true });
+  await expect(opened).toBeVisible();
+  return opened;
+}
+
+/** Fills `draft` into the opened approval form `target`, ticking both criteria boxes; the model is replaced only when `draft.model` is not empty. */
+export async function fillApprovalForm(target: Locator, draft: ApprovalDraft): Promise<void> {
+  if (draft.model !== "") await target.getByLabel(approvalFields.model, { exact: true }).fill(draft.model);
+  await target.getByLabel(approvalFields.training, { exact: true }).check();
+  await target.getByLabel(approvalFields.abuse, { exact: true }).check();
+  await target.getByLabel(approvalFields.note, { exact: true }).fill(draft.note);
+  await target.getByLabel(approvalFields.reviewed, { exact: true }).fill(draft.reviewedOn);
+}
+
+/** The approval form's fields as the specs check their problems. */
+export const approvalField = (target: Locator, field: keyof typeof approvalFields) => target.getByLabel(approvalFields[field], { exact: true });
+
+/**
+ * Runs `trigger` (the form's `Preview the change`, or `Withdraw this approval`, which previews) and returns the preview the server issued, read as it
+ * arrives; the panel then shows it in place of the form.
+ */
+export async function approvalPreview(page: Page, trigger: () => Promise<unknown>): Promise<{ request: Request; preview: ApprovalPreview }> {
+  let preview: ApprovalPreview | undefined;
+  const answered = page.waitForResponse(async response => {
+    if (response.request().method() !== "POST" || !response.url().includes("preview_data_processing_change") || !response.ok()) return false;
+    preview = await response.json().catch(() => undefined) as ApprovalPreview | undefined;
+    return preview !== undefined;
+  });
+  await trigger();
+  const response = await answered;
+  await expect(approvalsPanel(page).locator('section[id$="-preview"]')).toBeVisible();
+  return { request: response.request(), preview: preview! };
+}
+
+/**
+ * Presses the confirmation `label` of the shown preview. Returns the write's response (its status only) once the panel read again: a recorded change
+ * or a refused one both make the panel read the approvals once more.
+ */
+export async function confirmApproval(page: Page, label: "Confirm approval" | "Confirm withdrawal"): Promise<{ request: Request; ok: boolean }> {
+  const [written] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("apply_data_processing_change")),
+    page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("read_data_processing_policy") && response.ok()),
+    approvalButton(page, label).click(),
+  ]);
+  return { request: written.request(), ok: written.ok() };
+}
+
+/** Opens S-12 of `topic` and returns the approvals read the screen made, once the panel is drawn. */
+export async function openApprovals(page: Page, topic: string): Promise<ApprovalsRead> {
+  let read: ApprovalsRead | undefined;
+  const answered = page.waitForResponse(async response => {
+    if (response.request().method() !== "POST" || !response.url().includes("read_data_processing_policy") || !response.ok()) return false;
+    read = await response.json().catch(() => undefined) as ApprovalsRead | undefined;
+    return read !== undefined;
+  });
+  await page.goto(routes.sharingSettings(topic));
+  await answered;
+  await readySettings(page);
+  await expect(approvalsPanel(page)).toBeVisible();
+  return read!;
+}
+
+/** The preview of the change the open editor shows, and its two sides: the approval in force (or that none is) and what the change would leave. */
+export const approvalPreviewSection = (page: Page) => approvalsPanel(page).locator('section[id$="-preview"]');
+export const approvalBefore = (page: Page) => approvalPreviewSection(page).locator('[id$="-before"]');
+export const approvalAfter = (page: Page) => approvalPreviewSection(page).locator('[id$="-after"]');
+
+/** The address of an approvals server function: the page must have read its approvals once (S-12 drawn). */
+async function approvalAddress(page: Page, endpoint: "read_data_processing_policy" | "preview_data_processing_change" | "apply_data_processing_change"): Promise<string> {
+  const address = await page.evaluate(() => performance.getEntriesByType("resource").map(entry => entry.name).find(name => name.includes("read_data_processing_policy")) ?? null);
+  if (!address) throw new Error(`approvalAddress: ${page.url()} has made no read_data_processing_policy request`);
+  return address.replace("read_data_processing_policy", endpoint);
+}
+
+/** `body` posted to an approvals server function as the person `page` is signed in as (at the address `addressFrom` drew S-12 with): the status and the text the server answered. */
+export async function approvalDirect(
+  page: Page, endpoint: "read_data_processing_policy" | "preview_data_processing_change" | "apply_data_processing_change", body: unknown, addressFrom: Page = page,
+): Promise<{ ok: boolean; status: number; text: string }> {
+  const response = await page.request.post(await approvalAddress(addressFrom, endpoint), {
+    headers: { Origin: new URL(page.url()).origin, "Content-Type": "application/json" },
+    data: JSON.stringify(body),
+  });
+  return { ok: response.ok(), status: response.status(), text: await response.text() };
+}
+
+/** Designates (or removes) `account` as a shared administrator through the trusted CLI, `by` naming the operator. */
+export function setSharingAdmin(by: string, account: string, designated: boolean): void {
+  run(["admin", "sharing", "admin", designated ? "add" : "remove", "--as", by, "--account", account]);
+}
+
+/** Withdraws the topic's approval of the deployment's provider through the trusted CLI (the way a spec makes a withdrawn key without the panel). */
+export function revokeApprovalCli(revoker: string, topic: string): string {
+  return run(["admin", "data-processing", "revoke", "--revoker-id", revoker, "--provider", "openai", "--purpose", "demo", "--topic-id", topic]);
+}
+
+/** Asks `question` privately on `topic` and expects the model call to be refused: `Denied`, the sentence says AI is not available and no question was used. */
+export async function askDenied(page: Page, topic: string, question: string): Promise<void> {
+  await openEvidence(page, topic);
+  await openSession(page, "always");
+  const before = await remaining(page).innerText();
+  await expect(askButton(page)).toBeEnabled();
+  await questionInput(page).fill(question);
+  const pending = page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("ask_topic_ai"));
+  await askButton(page).click();
+  expect(await askRefusal(page, await pending)).toBe("Denied");
+  await expect(privatePanel(page).getByRole("alert")).toHaveText("Not asked: AI is not available for this topic. No question was used.");
+  await expect(remaining(page)).toHaveText(before);
 }

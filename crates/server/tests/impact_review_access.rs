@@ -406,6 +406,7 @@ async fn impact_review_is_read_alike_by_members_and_not_at_all_by_anyone_else() 
         topic_access: Some(counted.clone()),
         topic_list: None,
         workbench_read: Some(counted.clone()),
+        data_processing_read: None,
         ai_session_read: None,
         ai_model: None,
         ai_model_id: None,

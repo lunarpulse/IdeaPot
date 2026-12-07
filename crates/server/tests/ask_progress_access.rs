@@ -246,6 +246,7 @@ async fn world() -> &'static World {
                 topic_access: Some(access),
                 topic_list: None,
                 workbench_read: Some(store.clone()),
+                data_processing_read: None,
                 ai_session_read: Some(store.clone()),
                 ai_model: Some(Arc::new(Model)),
                 ai_model_id: Some("test-model".into()),
@@ -305,7 +306,7 @@ async fn topic(w: &World, members: &[Uuid]) -> Uuid {
     topic
 }
 
-/// The current processing approval covers exactly `topics`.
+/// Approves each of `topics`; one topic's approval is its own and leaves the others as they were.
 async fn approve(w: &World, topics: Vec<Uuid>) {
     approve_data_processing(
         w.store.as_ref(),
@@ -318,6 +319,7 @@ async fn approve(w: &World, topics: Vec<Uuid>) {
             purpose: "demo".into(),
             store_responses: false,
             hosted_tools: Vec::new(),
+            criteria: Default::default(),
             approved_topic_ids: topics,
             approver_id: OWNER,
         },
@@ -325,6 +327,26 @@ async fn approve(w: &World, topics: Vec<Uuid>) {
     )
     .await
     .expect("approval");
+}
+
+/// Withdraws `topic`'s own approval and no other.
+async fn revoke(w: &World, topic: Uuid) {
+    revoke_data_processing(
+        w.store.as_ref(),
+        w.store.as_ref(),
+        &w.ids,
+        w.clock.as_ref(),
+        &actor(OWNER),
+        RevokeDataProcessingApproval {
+            topic_id: topic,
+            provider: "openai".into(),
+            purpose: "demo".into(),
+            revoked_by: OWNER,
+        },
+        Uuid::now_v7(),
+    )
+    .await
+    .expect("withdrawal");
 }
 
 async fn session(who: Uuid, topic: Uuid) -> AiSessionWire {
@@ -540,8 +562,8 @@ async fn budget_and_approval_refusals_send_no_progress() {
         .expect("a stream");
         support::job::answered(stream).await;
     }
-    // The current approval no longer covers the second topic.
-    approve(w, vec![spent]).await;
+    // The second topic's approval is withdrawn; the first topic's stays.
+    revoke(w, unapproved).await;
     let events = w.store.event_count();
 
     let exhausted = ask(

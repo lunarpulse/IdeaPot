@@ -13,7 +13,7 @@ use ideapot_application::{
     ask_question, ask_question_with_progress, compose_summary_with_progress, handle_membership,
     open_ai_session, raise_question_limit, resume_ai_session, AccessReadPort,
     AiSessionCommandError, AiSessionEvent, AiSessionReadPort, AiSessionState, AiSessionView,
-    CommitBatch, CommitPort, ContentRef, ContentStorePort, DataProcessingApproved, DomainEvent,
+    CommitBatch, CommitPort, ContentRef, ContentStorePort, DataProcessingApprovalSet, DomainEvent,
     ExpectedStreamVersion, IdPort, IdempotencyKey, IdempotencyRecord, JobProgress,
     MembershipAction, MembershipError, MembershipRequest, ModelAnswer, ModelError, ModelPort,
     ModelRequest, PortError, Principal, RecordedDomainEvent, SessionTurn, TopicAiContext,
@@ -29,7 +29,10 @@ struct ReadFixture {
     owner: Uuid,
     topic: Uuid,
     session: Option<AiSessionView>,
-    approval: Option<(DataProcessingApproved, ideapot_application::LedgerPosition)>,
+    approval: Option<(
+        DataProcessingApprovalSet,
+        ideapot_application::LedgerPosition,
+    )>,
 }
 #[async_trait]
 impl AiSessionReadPort for ReadFixture {
@@ -74,8 +77,16 @@ impl AiSessionReadPort for ReadFixture {
     }
     async fn current_data_processing(
         &self,
-    ) -> Result<Option<(DataProcessingApproved, ideapot_application::LedgerPosition)>, PortError>
-    {
+        _topic_id: Uuid,
+        _provider: &str,
+        _purpose: &str,
+    ) -> Result<
+        Option<(
+            DataProcessingApprovalSet,
+            ideapot_application::LedgerPosition,
+        )>,
+        PortError,
+    > {
         Ok(self.approval.clone())
     }
     async fn expert_request_recipient(&self, _: Uuid, _: Uuid) -> Result<Option<Uuid>, PortError> {
@@ -205,9 +216,19 @@ impl<R: AiSessionReadPort + ?Sized> AiSessionReadPort for Live<'_, R> {
     }
     async fn current_data_processing(
         &self,
-    ) -> Result<Option<(DataProcessingApproved, ideapot_application::LedgerPosition)>, PortError>
-    {
-        self.inner.current_data_processing().await
+        topic_id: Uuid,
+        provider: &str,
+        purpose: &str,
+    ) -> Result<
+        Option<(
+            DataProcessingApprovalSet,
+            ideapot_application::LedgerPosition,
+        )>,
+        PortError,
+    > {
+        self.inner
+            .current_data_processing(topic_id, provider, purpose)
+            .await
     }
     async fn expert_request_recipient(
         &self,
@@ -268,9 +289,19 @@ impl AiSessionReadPort for RemovalAwareReader {
     }
     async fn current_data_processing(
         &self,
-    ) -> Result<Option<(DataProcessingApproved, ideapot_application::LedgerPosition)>, PortError>
-    {
-        self.inner.current_data_processing().await
+        topic_id: Uuid,
+        provider: &str,
+        purpose: &str,
+    ) -> Result<
+        Option<(
+            DataProcessingApprovalSet,
+            ideapot_application::LedgerPosition,
+        )>,
+        PortError,
+    > {
+        self.inner
+            .current_data_processing(topic_id, provider, purpose)
+            .await
     }
     async fn expert_request_recipient(
         &self,
@@ -346,10 +377,20 @@ impl AiSessionReadPort for WithdrawingApprovalReader {
     }
     async fn current_data_processing(
         &self,
-    ) -> Result<Option<(DataProcessingApproved, ideapot_application::LedgerPosition)>, PortError>
-    {
+        topic_id: Uuid,
+        provider: &str,
+        purpose: &str,
+    ) -> Result<
+        Option<(
+            DataProcessingApprovalSet,
+            ideapot_application::LedgerPosition,
+        )>,
+        PortError,
+    > {
         if self.armed.swap(false, Ordering::SeqCst) {
-            self.inner.current_data_processing().await
+            self.inner
+                .current_data_processing(topic_id, provider, purpose)
+                .await
         } else {
             Ok(None)
         }
@@ -427,12 +468,22 @@ impl AiSessionReadPort for SnapshotWithdrawingApprovalReader {
     }
     async fn current_data_processing(
         &self,
-    ) -> Result<Option<(DataProcessingApproved, ideapot_application::LedgerPosition)>, PortError>
-    {
+        topic_id: Uuid,
+        provider: &str,
+        purpose: &str,
+    ) -> Result<
+        Option<(
+            DataProcessingApprovalSet,
+            ideapot_application::LedgerPosition,
+        )>,
+        PortError,
+    > {
         if self.withdrawn.load(Ordering::SeqCst) {
             Ok(None)
         } else {
-            self.inner.current_data_processing().await
+            self.inner
+                .current_data_processing(topic_id, provider, purpose)
+                .await
         }
     }
     async fn expert_request_recipient(
@@ -511,9 +562,19 @@ impl AiSessionReadPort for ClaimMutationReader {
     }
     async fn current_data_processing(
         &self,
-    ) -> Result<Option<(DataProcessingApproved, ideapot_application::LedgerPosition)>, PortError>
-    {
-        self.inner.current_data_processing().await
+        topic_id: Uuid,
+        provider: &str,
+        purpose: &str,
+    ) -> Result<
+        Option<(
+            DataProcessingApprovalSet,
+            ideapot_application::LedgerPosition,
+        )>,
+        PortError,
+    > {
+        self.inner
+            .current_data_processing(topic_id, provider, purpose)
+            .await
     }
     async fn expert_request_recipient(
         &self,
@@ -834,15 +895,16 @@ fn state(owner: Uuid, topic: Uuid, used: u32, limit: u32, exhausted: bool) -> Ai
         key_question_sets: Vec::new(),
     }
 }
-fn approval(topic: Uuid) -> DataProcessingApproved {
-    DataProcessingApproved {
+fn approval(topic: Uuid) -> DataProcessingApprovalSet {
+    DataProcessingApprovalSet {
+        topic_id: topic,
         provider: "openai".into(),
         model_id: "gpt-6-luna".into(),
         purpose: "demo".into(),
         store_responses: false,
         hosted_tools: vec![],
         approver_id: Uuid::from_u128(90),
-        approved_topic_ids: vec![topic],
+        criteria: Default::default(),
     }
 }
 fn principal(owner: Uuid) -> Principal {
@@ -3462,6 +3524,7 @@ async fn regenerated_marked_answer_composes_without_reattaching_changed_public_m
                 store_responses: false,
                 hosted_tools: vec![],
                 approver_id: fixture.owner,
+                criteria: Default::default(),
                 approved_topic_ids: vec![fixture.topic],
             },
             ids.next_uuid(),
@@ -4171,6 +4234,7 @@ async fn stages_beside_hidden_records(hidden: bool) -> (Vec<ProgressStageWire>, 
             store_responses: false,
             hosted_tools: vec![],
             approver_id: owner,
+            criteria: Default::default(),
             approved_topic_ids: vec![reader.topic],
         },
         ids.next_uuid(),
@@ -4289,6 +4353,7 @@ async fn approve_topics(store: &MemoryCommitPort, ids: &FakeId, owner: Uuid, top
             store_responses: false,
             hosted_tools: vec![],
             approver_id: owner,
+            criteria: Default::default(),
             approved_topic_ids: topics,
         },
         ids.next_uuid(),
@@ -4335,20 +4400,36 @@ fn store_ports<'a>(
     }
 }
 
-/// Records the stages, and withdraws every topic from the processing
-/// approval while the model wait is being reported.
+/// Records the stages, and withdraws the topic's processing approval while
+/// the model wait is being reported.
 struct RevokingProgress {
     log: StageLog,
     store: Arc<MemoryCommitPort>,
     ids: FakeId,
     owner: Uuid,
+    topic: Uuid,
 }
 #[async_trait]
 impl JobProgress for RevokingProgress {
     async fn entered(&self, job: JobKindWire, stage: ProgressStageWire) {
         self.log.entered(job, stage).await;
         if stage == ProgressStageWire::ModelWait {
-            approve_topics(self.store.as_ref(), &self.ids, self.owner, Vec::new()).await;
+            ideapot_application::revoke_data_processing(
+                self.store.as_ref(),
+                self.store.as_ref(),
+                &self.ids,
+                &FakeClock::new(1),
+                &principal(self.owner),
+                ideapot_application::RevokeDataProcessingApproval {
+                    topic_id: self.topic,
+                    provider: "openai".into(),
+                    purpose: "demo".into(),
+                    revoked_by: self.owner,
+                },
+                self.ids.next_uuid(),
+            )
+            .await
+            .expect("approval withdrawn");
         }
     }
 }
@@ -4365,6 +4446,7 @@ async fn the_last_checks_before_the_model_call_follow_the_model_wait_report() {
         store: Arc::clone(&store),
         ids: FakeId::new(9_000, 90_000),
         owner: reader.owner,
+        topic: reader.topic,
     };
     let model = Model {
         calls: AtomicUsize::new(0),
@@ -4991,6 +5073,7 @@ async fn summary_last_checks_before_the_model_call_follow_the_model_wait_report(
         store: Arc::clone(&store),
         ids: FakeId::new(9_000, 90_000),
         owner: reader.owner,
+        topic: reader.topic,
     };
     let before = store.event_count();
     let result = compose_summary_with_progress(

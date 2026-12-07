@@ -109,8 +109,13 @@ impl crate::AiSessionReadPort for PinnedSessions {
 
     async fn current_data_processing(
         &self,
-    ) -> Result<Option<(crate::DataProcessingApproved, LedgerPosition)>, PortError> {
-        self.inner.current_data_processing().await
+        topic_id: Uuid,
+        provider: &str,
+        purpose: &str,
+    ) -> Result<Option<(crate::DataProcessingApprovalSet, LedgerPosition)>, PortError> {
+        self.inner
+            .current_data_processing(topic_id, provider, purpose)
+            .await
     }
 
     async fn expert_request_recipient(

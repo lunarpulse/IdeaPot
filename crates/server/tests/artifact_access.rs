@@ -352,6 +352,7 @@ async fn artifacts_are_member_generated_shared_identifier_free_and_hidden_from_o
         topic_access: Some(store.clone()),
         topic_list: None,
         workbench_read: Some(store.clone()),
+        data_processing_read: None,
         ai_session_read: None,
         ai_model: None,
         ai_model_id: None,

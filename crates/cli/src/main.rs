@@ -7,8 +7,9 @@ use ideapot_application::ports::{
     AccessReadPort, AiSessionReadPort, CommitPort, WorkbenchReadPort,
 };
 use ideapot_application::{
-    approve_data_processing, handle_open_topic, raise_question_limit, ApproveDataProcessing,
-    OpenTopicRequest, Principal,
+    approve_data_processing, handle_open_topic, raise_question_limit, revoke_data_processing,
+    ApprovalCriteria, ApproveDataProcessing, OpenTopicRequest, Principal,
+    RevokeDataProcessingApproval,
 };
 use ideapot_kernel::{
     hashchain::{Actor, ActorKind},
@@ -110,6 +111,7 @@ struct Backend {
     access: Arc<dyn AccessReadPort>,
     workbench: Arc<dyn WorkbenchReadPort>,
     ai_session: Arc<dyn AiSessionReadPort>,
+    data_processing: Arc<dyn ideapot_application::DataProcessingReadPort>,
     ledger_reader: Arc<dyn ideapot_application::ports::LedgerReaderPort>,
     ledger_writer: Arc<dyn ideapot_application::ports::LedgerWriterPort>,
     pg_pool: Option<sqlx::PgPool>,
@@ -136,6 +138,7 @@ impl Backend {
                 commit: Arc::new(commit),
                 access: store.clone(),
                 workbench: store.clone(),
+                data_processing: store.clone(),
                 ai_session: store,
                 pg_pool: None,
             })
@@ -156,6 +159,7 @@ impl Backend {
                 ledger_writer: Arc::new(ideapot_adapters::pg::ledger::PgLedgerWriter::new(
                     pool.clone(),
                 )),
+                data_processing: store.clone(),
                 ai_session: store,
                 pg_pool: Some(pool),
             })
@@ -216,7 +220,10 @@ async fn admin(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         Some("data-processing") if args.get(1).map(String::as_str) == Some("approve") => {
             admin_approve_data_processing(args).await
         }
-        _ => Err("expected: admin account create|reset, admin session-limit, admin topic-member admit|remove|relate, admin workbench --as <handle> --command <file>, admin artifact import|link|impacts, admin sharing admin add|remove or default get|set, or admin data-processing approve".into()),
+        Some("data-processing") if args.get(1).map(String::as_str) == Some("revoke") => {
+            admin_revoke_data_processing(args).await
+        }
+        _ => Err("expected: admin account create|reset, admin session-limit, admin topic-member admit|remove|relate, admin workbench --as <handle> --command <file>, admin artifact import|link|impacts, admin sharing admin add|remove or default get|set, or admin data-processing approve|revoke".into()),
     }
 }
 
@@ -944,6 +951,10 @@ async fn admin_session_limit(args: &[String]) -> Result<(), Box<dyn std::error::
     Ok(())
 }
 
+/// `admin data-processing approve`: one keyed approval per `--topic-id`
+/// (`(topic, --provider, --purpose)`), each replacing that key alone. The
+/// criteria flags are optional records: without them the approval shows as
+/// "no criteria recorded" and permits exactly the same.
 async fn admin_approve_data_processing(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let approver_id = argument(args, "--approver-id")?.parse::<Uuid>()?;
     let mut approved_topic_ids = Vec::new();
@@ -956,6 +967,19 @@ async fn admin_approve_data_processing(args: &[String]) -> Result<(), Box<dyn st
     let provider = argument(args, "--provider")?.to_owned();
     let model_id = argument(args, "--model")?.to_owned();
     let purpose = argument(args, "--purpose")?.to_owned();
+    let criteria = ApprovalCriteria {
+        training_use_excluded: args
+            .iter()
+            .any(|arg| arg == "--training-use-excluded")
+            .then_some(true),
+        abuse_log_retention_accepted: args
+            .iter()
+            .any(|arg| arg == "--abuse-log-retention-accepted")
+            .then_some(true),
+        abuse_log_note: optional_argument(args, "--abuse-log-note")?.map(str::to_owned),
+        subprocessors_reviewed_on: optional_argument(args, "--subprocessors-reviewed-on")?
+            .map(str::to_owned),
+    };
     let command_id = Uuid::now_v7();
     let backend = Backend::open().await?;
     let ids = UuidV7Id;
@@ -974,6 +998,7 @@ async fn admin_approve_data_processing(args: &[String]) -> Result<(), Box<dyn st
             hosted_tools: Vec::new(),
             approver_id,
             approved_topic_ids,
+            criteria,
         },
         command_id,
     )
@@ -982,6 +1007,50 @@ async fn admin_approve_data_processing(args: &[String]) -> Result<(), Box<dyn st
         "approved data processing for {} topic(s)",
         arguments(args, "--topic-id").count()
     );
+    backend.finish().await?;
+    Ok(())
+}
+
+/// `admin data-processing revoke`: withdraws the approval of each
+/// `(--topic-id, --provider, --purpose)` key. A key with nothing in force is
+/// left as it is.
+async fn admin_revoke_data_processing(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let revoker_id = argument(args, "--revoker-id")?.parse::<Uuid>()?;
+    let mut topic_ids = Vec::new();
+    for value in arguments(args, "--topic-id") {
+        topic_ids.push(value.parse::<Uuid>()?);
+    }
+    if topic_ids.is_empty() {
+        return Err("at least one --topic-id is required".into());
+    }
+    let provider = argument(args, "--provider")?.to_owned();
+    let purpose = argument(args, "--purpose")?.to_owned();
+    let backend = Backend::open().await?;
+    let ids = UuidV7Id;
+    let clock = SystemClock::default();
+    let principal = admin_principal(revoker_id);
+    for topic_id in topic_ids {
+        let revoked = revoke_data_processing(
+            backend.commit.as_ref(),
+            backend.data_processing.as_ref(),
+            &ids,
+            &clock,
+            &principal,
+            RevokeDataProcessingApproval {
+                topic_id,
+                provider: provider.clone(),
+                purpose: purpose.clone(),
+                revoked_by: revoker_id,
+            },
+            Uuid::now_v7(),
+        )
+        .await?;
+        if revoked {
+            println!("revoked data processing approval for topic {topic_id}");
+        } else {
+            println!("no data processing approval in force for topic {topic_id}");
+        }
+    }
     backend.finish().await?;
     Ok(())
 }
@@ -1010,6 +1079,18 @@ fn arguments<'a>(args: &'a [String], name: &'a str) -> impl Iterator<Item = &'a 
             .then(|| args.get(index + 1).map(String::as_str))
             .flatten()
     })
+}
+
+/// The value of `name` when the flag is present; a flag without a value is an error.
+fn optional_argument<'a>(
+    args: &'a [String],
+    name: &str,
+) -> Result<Option<&'a str>, Box<dyn std::error::Error>> {
+    if args.iter().any(|arg| arg == name) {
+        argument(args, name).map(Some)
+    } else {
+        Ok(None)
+    }
 }
 
 fn argument<'a>(args: &'a [String], name: &str) -> Result<&'a str, Box<dyn std::error::Error>> {
@@ -1433,6 +1514,7 @@ async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         hosted_tools: fixture.data_processing.hosted_tools.clone(),
         approver_id,
         approved_topic_ids: topic_ids.clone(),
+        criteria: Default::default(),
     };
     let approval_command_id = stable_command_id(&serde_json::to_string(&approval_command)?);
     approve_data_processing(

@@ -251,6 +251,7 @@ async fn refinement_is_a_related_members_revision_and_never_officializes_by_itse
         topic_access: Some(store.clone()),
         topic_list: None,
         workbench_read: Some(store.clone()),
+        data_processing_read: None,
         ai_session_read: None,
         ai_model: None,
         ai_model_id: None,

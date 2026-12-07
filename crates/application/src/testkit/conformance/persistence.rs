@@ -87,6 +87,7 @@ pub struct PersistencePorts {
     pub workbench: Arc<dyn WorkbenchReadPort>,
     pub notification_policy: Arc<dyn NotificationPolicyReadPort>,
     pub access: Arc<dyn AccessReadPort>,
+    pub data_processing: Arc<dyn DataProcessingReadPort>,
 }
 
 #[async_trait]

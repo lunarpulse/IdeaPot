@@ -204,8 +204,7 @@ An error `member account not found` means the `account create` step failed or wa
 The server only checks `approval.permits("openai", OPENAI_MODEL, "demo", topic)` for each topic. The approval therefore has to name provider `openai`, model `gpt-6-luna`
 (equal to `OPENAI_MODEL`), purpose `demo`, response storage off, no hosted tools. The approver is the operator's account (`iu-operator`).
 
-**Replacement trap.** The *last* new approval replaces the whole approved-topic list. The synthetic seed's first run records an approval that names only the synthetic topic, so after the seed
-the demo topic is no longer the approved one. In Branch A finish with one approval naming **both** topics (the guard makes the line a no-op in Branch B):
+**Per-topic keys.** An approval belongs to one key `(topic, provider, purpose)`. A new approval of a key replaces that key's settings as a whole; other topics keep theirs, so the synthetic seed's approval and the demo seed's approval do not displace each other. In Branch A finish with one approval naming **both** topics if either is missing or was approved with another model (the guard makes the line a no-op in Branch B):
 
 ```bash
 [ "$IU_AI" = on ] && iu demo-seed /app/cli admin data-processing approve \
@@ -213,9 +212,7 @@ the demo topic is no longer the approved one. In Branch A finish with one approv
   --topic-id "$IU_TOPIC" --topic-id "$DEMO_TOPIC"
 ```
 
-Replaying an **unchanged** fixture is idempotent (the approval command id is derived from its content, the existing receipt returns and no new event is written), so rerunning either seed after this approval does not replace it.
-What replaces the list is a *fresh* approval: the first run of a fixture, a fixture whose approval content changed, or another explicit `approve` run (each of those records a new decision with a new command id).
-After any of those, repeat the final both-topic approval. The user's written approval, and the endpoint checks above, come before the first run of this command on the live stack.
+Replaying an **unchanged** fixture is idempotent (the approval command id is derived from its content, the existing receipt returns and no new event is written). A *fresh* approval (the first run of a fixture, a fixture whose approval content changed, or another explicit `approve` run) records a new decision for the topics it names and raises their key versions. `admin data-processing revoke` withdraws a key; nothing is sent for it until it is approved again. The user's written approval, and the endpoint checks above, come before the first run of this command on the live stack.
 
 ## Smoke
 

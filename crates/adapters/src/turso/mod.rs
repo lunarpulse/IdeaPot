@@ -63,6 +63,13 @@ pub async fn migrate(database: &::turso::Database) -> Result<(), PortError> {
         ))
         .await
         .map_err(commit::storage_error)?;
+    connect(database)?
+        .execute_batch(include_str!(
+            "../../../../migrations-turso/0008_data_processing_keys.sql"
+        ))
+        .await
+        .map_err(commit::storage_error)?;
+    seed_data_processing_keys(database).await?;
     version_material_attachment(database).await?;
     // Files written by the first adapter (f003219) still carry numeric event
     // ids and the old payload/hash encoding; upgrade them atomically before
@@ -70,6 +77,77 @@ pub async fn migrate(database: &::turso::Database) -> Result<(), PortError> {
     legacy_upgrade::upgrade(database).await?;
     backfill_topic_attribution(database).await?;
     Ok(())
+}
+
+/// Cutover from the earlier list-shaped approval: the LAST list (the one the
+/// earlier code honoured) seeds each listed topic as version 1 of its key;
+/// earlier lists stay ledger history and grant nothing. Mirrors PG 0019. It
+/// only seeds an empty key table: any key row means the cutover already ran
+/// or keyed approvals exist, and rerunning never touches them.
+async fn seed_data_processing_keys(database: &::turso::Database) -> Result<(), PortError> {
+    let mut connection = connect(database)?;
+    let transaction = connection
+        .transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate)
+        .await
+        .map_err(commit::storage_error)?;
+    let outcome = async {
+        if !commit::query(
+            &transaction,
+            "SELECT 1 FROM data_processing_key_approval LIMIT 1",
+            vec![],
+        )
+        .await?
+        .is_empty()
+        {
+            return Ok(());
+        }
+        let rows = commit::query(
+            &transaction,
+            "SELECT provider, purpose, model_id, store_responses, hosted_tools, approver_id, \
+                    approved_topic_ids, ledger_position \
+             FROM data_processing_approval ORDER BY ledger_position DESC LIMIT 1",
+            vec![],
+        )
+        .await?;
+        let Some(row) = rows.first() else {
+            return Ok(());
+        };
+        let topics: Vec<String> =
+            serde_json::from_str(&row.text(6)?).map_err(commit::storage_error)?;
+        for topic_id in topics {
+            commit::execute(
+                &transaction,
+                "INSERT INTO data_processing_key_approval \
+                 (topic_id, provider, purpose, model_id, store_responses, hosted_tools, \
+                  approver_id, version, ledger_position) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?) \
+                 ON CONFLICT (topic_id, provider, purpose) DO NOTHING",
+                vec![
+                    commit::T(topic_id),
+                    commit::T(row.text(0)?),
+                    commit::T(row.text(1)?),
+                    commit::T(row.text(2)?),
+                    commit::I(row.integer(3)?),
+                    commit::T(row.text(4)?),
+                    commit::T(row.text(5)?),
+                    commit::I(row.integer(7)?),
+                ],
+            )
+            .await?;
+        }
+        Ok(())
+    }
+    .await;
+    match outcome {
+        Ok(()) => transaction.commit().await.map_err(commit::storage_error),
+        Err(error) => {
+            transaction
+                .rollback()
+                .await
+                .map_err(commit::storage_error)?;
+            Err(error)
+        }
+    }
 }
 
 /// Apply 0007 (the `(material_id, version)` rebuild of `material_attachment`)

@@ -788,9 +788,10 @@ Neither setting has a code-level default. Missing, zero, or invalid input budget
 deny session opening and questions without a model call or commit. Set
 `OPENAI_API_KEY`, `OPENAI_MODEL` (default `gpt-6-luna`), and `OPENAI_BASE_URL` for the
 production adapter. An approved data-processing decision is also required before
-a question can be sent. Approve demo topics with
-`ideapot-cli admin data-processing approve` and raise an exhausted session's
-total limit with `ideapot-cli admin session-limit`.
+a question can be sent. It belongs to one key, `(topic, provider, purpose)`: approve
+demo topics with `ideapot-cli admin data-processing approve`, withdraw a key with
+`ideapot-cli admin data-processing revoke` (see below), and raise an exhausted
+session's total limit with `ideapot-cli admin session-limit`.
 
 In the private panel the question form sits right under the panel's head. A
 member without a session types a question and presses **Ask privately**: that one
@@ -906,6 +907,41 @@ its layout readings are attachments named `jobs-layout-…`.
 Each processing-approval command records a new decision, even when its arguments
 match an older decision. Repeating an identical seed fixture remains idempotent;
 different fixture approvals have distinct command identities.
+
+A processing approval belongs to one key, `(topic, provider, purpose)`, and every
+model call (question, summary, breadth and depth check, wording suggestion, claim
+draft, automatic questions) reads the approval of its own topic before sending and
+again just before the call and before recording its result. Approving a key again
+replaces that key's model, response-storage, hosted-tool and criteria settings as a
+whole and raises its version by one; the earlier approval stays in the ledger. A
+different topic, provider or purpose is never affected, so one `approve` or one seed
+changes only the topics it names. `admin data-processing approve` takes one or more
+`--topic-id` and records one keyed approval per topic; the optional
+`--training-use-excluded`, `--abuse-log-retention-accepted`,
+`--abuse-log-note <text>` and `--subprocessors-reviewed-on <YYYY-MM-DD>` record the
+approval criteria (provider does not train on the data, the 30-day abuse-log
+retention and its legal and harm-prevention exceptions are accepted, the
+subprocessor list was reviewed). Without them the approval shows as "no criteria
+recorded" and permits exactly the same. `admin data-processing revoke
+--revoker-id <uuid> --provider <p> --purpose <p> --topic-id <uuid>…` withdraws the
+named keys: nothing is sent for a withdrawn key until it is approved again, which
+raises its version once more; a key with nothing in force is left as it is.
+
+Databases that recorded the earlier list-shaped approval (one global list of topics,
+only the latest list honoured) are cut over by the migration: the latest list's
+topics become version 1 of their keys, and earlier lists stay in the ledger as
+history and grant nothing.
+
+Every topic member sees its approvals on the settings screen (`Model data
+processing`): each key's state, provider, model, purpose, response storage, hosted
+tools, approver, version, recorded criteria and latest change. Only a shared
+administrator (designated with `admin sharing admin add`) who is a member of the
+topic is offered the controls to approve, replace or withdraw a key; a topic owner
+is not an administrator by that fact. A change is previewed first (the approval in
+force and the one that would replace it, with the key's version) and confirmed
+against that version: if the key moved on meanwhile nothing is recorded and the
+screen reads again. The web form asks for the model and all three criteria; the
+recorded approver is always the signed-in administrator.
 
 The admin commands accept trusted account, topic, and session UUIDs; account
 and topic UUIDs are available in the seed JSON. Manage topic membership and
@@ -1384,7 +1420,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 90 spec files and 292 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 91 spec files and 294 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `experience-tracer.spec.ts` (the experience contract end to end on sign-in, the home and a refused topic: catalog English with the display language fixed to English, 44px targets, visible focus and measured contrast on every action and input, the on-demand topic form, an identical coded refusal for an inaccessible, a missing and a malformed topic, and a language switch that changes only `html lang`; it prints a `[budget]` line per screen and does not fail on the default view budget),
 `experience-gate.spec.ts` (six whole-surface tests: all fourteen screens at desktop and phone widths, default and expanded content, private assistance and sharing preview, primary actions, keyboard-measured contract budgets, same-named-action reporting and planted floor/primary-action failures),
@@ -1460,13 +1496,14 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `progress-tracer.spec.ts` (four tests with the fake model, `tracer_owner` and `tracer_observer`: a private question carrying the test-kit marker `[ip-test:slow-stages]` showing **Gathering the topic context**, **Waiting for the AI model** and **Checking and saving the answer** beside **Ask privately** at 1280×900 and again at 390×844, and the three Korean sentences at 1280×900, 390×844 and 320×568 after the navigation's `한국어로 보기`, with the button reading **Working…** (처리 중…) and keeping its top and bottom to 1px, the progress line beside it in the unwrapped row in at most two lines within the button's height, both inside the panel's box and the window, the seconds `N s` (`N초`) outside the status, the focus never in the line, and the line empty once the answer is shown, and at 320×568 in both languages a question carrying both markers whose model wait, with the page's clock (Playwright's, installed before the first load) run two minutes on, shows the seconds at three digits in that same row before the AI-unavailable alert, attaching the measured boxes; the requester's status saying the three stages once each in order and then nothing, while another member with the panel open sees none of the question, the stage sentences or the stage codes in the page source, the accessibility tree or the title, records no status change and sends no question, and a question sent directly with the requester's cookies reading back as exactly three `Progress` frames with only `schema_version`, `frame`, `job`, `stage` and `elapsed_s` (whole, non-decreasing seconds, no question or identifier) and one `Completed` last carrying the session; a question carrying `[ip-test:model-timeout]` showing **Waiting for the AI model**, then an empty line and the AI-unavailable alert in a 200 response, the question kept, **Ask privately** usable and no question used, the same question without the marker then answered from that form; and a reload while the model is awaited leaving the question to finish on the server, its one turn and one question used shown when the panel opens again, with no question sent again),
 `overview-decision-usability.spec.ts` (seven tests with `tracer_owner`, `tracer_observer` and `tracer_consultant`, all three related to the decision, at 1280×900 unless said: the context header's controls in one tool bar, and after the owner's CLI revision of a cited material the decision area leading with **Changed at Topic v{n}: re-check before you state** and **Re-check now**, then the wording's heading and **Record your statement** above the unfolded current context, the header saying **Up to date** and the same **Topic v{n}** with no "Not current", the earlier **Statement recorded.** gone, **Every related member has stated on decision wording v2.** replaced by the review sentence while the tally counts **3 not stated**, and the summary's empty judgments, key evidence and next actions in their own sentences; the overview, the home and the impact area showing the same items in the same order for the same member, the member's own **Check your understanding again** and **State your position again** first (before an older Important dissent), the overview's first item marked **Next step** and in view with no action; **Agree** saying what it needs in the statement form before anything is sent, a press sending nothing, and **Check your understanding at Topic v{n}** opening the check form so that, once aligned, the same draft records **Agree** in ten actions; a typed reason kept through another member's live update, also while the statement's request is held, and recorded as typed; and at 390×844, 320×568 and in Korean the header bar and the decision area without sideways overflow and on the experience floor; keyboard focus-ring clipping across nested scrollports and compact work-mode status and document scroll behavior; it attaches `screen-measure-…` measurements (header height, at 390×844 and 320×568 as `header-height-narrow` against the same 200px target, wording and statement opener positions, banner offset, the next step's position) under **Layout measurements (report only)** and `task-find-next` (0 by construction: the next step being in view without an action is what the test asserts) and `task-agree` under **Task action counts** without changing the result),
 `progress-all-jobs.spec.ts` (seven tests with the fake model, `tracer_owner` and `tracer_observer` (the decision-screen tests also with `tracer_consultant`); the first three with each job's probe carrying the test-kit marker `[ip-test:slow-stages]` — a check's area name, a summarized Q&A's question, the topic title for a wording suggestion: **Run check**, **Generate summary** and **Suggest clearer wording for decision wording v1** (and, after a request whose answer never arrived at 320×568, **Request again to confirm**) each show **Gathering the topic context**, **Waiting for the AI model** and the job's own **Checking and saving the check** / **the summary** / **the suggestion** in the line right below the control's row at 1280×900, 390×844 and 320×568 and again in Korean after the navigation's `한국어로 보기`, with the control (brought to the middle of the window) reading **Working…** (처리 중…) and keeping its top, bottom and width to 1px in a row no taller than it, the line starting at the row's bottom across the row's width in at most two lines without overflow, so the content below moves by at most two lines (37.7px, to 1px) and is back in place, the line again without height, once the job has landed, the control and line inside the window and, for the panel's check and summary forms, inside the panel's box, the status polite and holding only the stage sentence with the seconds outside it, no other id in the line and no focus moved; each job then lands as before with one question used and its line empty; the numbers are attached as `jobs-layout-{job}-{window}` and `jobs-layout-{job}-{window}-after`, which no report section reads; another related member with the same decision screen, private session and forms open seeing none of the requester's three jobs (no stage sentence, stage code, area name or question in the page source, the accessibility tree or the title, no status change, none of the three POSTs) while the requester's lines say each job's three stages once in order and then nothing, and each job's request sent directly as a new command reading back as exactly three `Progress` frames with only `schema_version`, `frame`, `job`, `stage` and `elapsed_s` (the job's kind, whole non-decreasing seconds, no text or identifier) and one `Completed` last carrying the session with one more question used, a summary with nothing chosen refused as `Denied` before any stage; a check whose area carries `[ip-test:model-timeout]` and a wording suggestion whose decision wording carries it showing **Waiting for the AI model**, then an empty line and the job's own alert (**The check could not be run. Your areas are kept; try again.**, **The suggestion could not be made. No question was used; try again.**) in a 200 response, the area kept and no question used, then the area without the marker checked and the wording revised to v2 suggested, each using one (a summary cannot carry the timeout marker: it is looked for in the chosen Q&A's question, and a question carrying it is never answered — the server tests cover it); a reload while a check's model is awaited leaving the check to finish on the server, its one check and one question used shown when the panel opens again with no check sent again; and a question about a selected objection showing the question's three stages beside **Ask privately** with **Selected objection: objection 1 on “…”** unchanged meanwhile and the objection in the answer),
+`data-processing-approval.spec.ts` (two tests with `tracer_owner`, `tracer_observer` as the one designated shared administrator and `tracer_consultant`: S-12's `Model data processing` panel showing each approval key's state, model, response storage, hosted tools, approver, version, criteria (or **No criteria recorded** for a CLI or seed approval) and latest change; an administrator's replacement previewed with the approval in force and the one that would replace it and the key's version, an empty form telling every problem and sending nothing, a stale preview refused with nothing recorded and the panel reading again, a withdrawal and a re-approval raising the version each time, another topic's approval untouched and the owner's private question refused exactly while the key is withdrawn or was never approved; the topic owner (no administrator) shown the rows and no control, the owner's and a non-member's direct preview and write refused like an unknown topic, a request naming another approver recorded as the signed-in administrator, and a stale direct write refused; the first approval of an unapproved topic made from its panel. It runs in the `sharing-defaults` project because it designates administrators),
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember access to Settings with no change control for a nonadministrator, owner/nonadministrator denial and unchanged private material/stance/AI content, and an administrator changing a default from Settings with every problem at once, a landing on the sharing panel and a lost save confirmed with the same command). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
 server read the same originals.
 Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.env`;
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
-before tracer so the latest processing approval still covers tracer.
+before tracer; a processing approval covers only the topics its seed or command names.
 
 `residual-cleanup.spec.ts` adds two tests: all topic areas, home, the private panel, sign-in and the missing route have no surface codes or foreign record identifiers; the served stylesheet has DESIGN tokens without legacy names, with DESIGN computed colors, font and a 3px focus ring. Its regex has positive and negative controls.
 The strict home UUID scan provisions a fresh `residual_scan_<random>` owner through
@@ -1477,8 +1514,9 @@ child's environment, so no new `.env`, Compose, CI or dummy-listing secret is
 required. The stylesheet test still uses `tracer_owner`.
 
 The `existing` Playwright project runs the 89 baseline specifications first;
-the `sharing-defaults` project depends on it and changes deployment-global
-policy only afterwards. Both projects are rerunnable against the same dedicated
+the `sharing-defaults` project (`sharing-defaults.spec.ts` and
+`data-processing-approval.spec.ts`) depends on it and changes deployment-global
+policy and administrator designations only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
 and stance selections, the suites read `admin sharing default get`: a genuinely
 unset effective default must show **Choose explicitly**, while a persisted default
@@ -3110,9 +3148,9 @@ dx serve --package ideapot-server
 ```
 
 Use a dedicated disposable demo database, not the full e2e suite's database:
-later seed/test approvals replace the effective topic allowlist. Seeding the
-same demo fixture again replays its approval receipt rather than replacing a
-later approval. Production AI also needs `OPENAI_API_KEY` and the AI session
+later seed/test approvals of the same topic replace its approval (other topics keep
+theirs). Seeding the same demo fixture again replays its approval receipt rather
+than replacing a later approval. Production AI also needs `OPENAI_API_KEY` and the AI session
 settings described above.
 
 To exercise the private-topic and membership boundary locally, keep the server

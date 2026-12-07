@@ -1,6 +1,7 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Private AI session command handlers.
 
+use super::data_processing::{MODEL_PROVIDER, MODEL_PURPOSE};
 use super::model_admission::{call_model, charged, ensure_not_admitted, ModelCallSlot};
 use crate::{
     canonicalize,
@@ -9,9 +10,8 @@ use crate::{
         ContentWrite, ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, JobProgress,
         ModelPort, ModelRequest, NoProgress, PortError,
     },
-    AiSessionEvent, ApproveDataProcessing, AskQuestion, DataProcessingApproved, DomainEvent,
-    IdPort, ModelAnswer, OpenAiSession, Principal, RaiseQuestionLimit, RecordedDomainEvent,
-    ResumeAiSession,
+    AiSessionEvent, AskQuestion, DataProcessingApprovalSet, DomainEvent, IdPort, ModelAnswer,
+    OpenAiSession, Principal, RaiseQuestionLimit, RecordedDomainEvent, ResumeAiSession,
 };
 use ideapot_domain::ai_session::ModelCallKind;
 use ideapot_kernel::{
@@ -132,63 +132,6 @@ pub struct RaiseQuestionLimitRequest {
     pub session_id: Uuid,
     pub new_limit: u32,
     pub command_id: Uuid,
-}
-
-pub async fn approve_data_processing(
-    commit: &dyn CommitPort,
-    ids: &dyn IdPort,
-    clock: &dyn ClockPort,
-    principal: &Principal,
-    command: ApproveDataProcessing,
-    command_id: Uuid,
-) -> Result<(), AiSessionCommandError> {
-    let owner = principal_id(principal)?;
-    let request = serde_json::to_vec(&command).map_err(|_| AiSessionCommandError::Storage)?;
-    let digest = hash(&request);
-    let key = IdempotencyKey {
-        principal_id: owner,
-        command_type: "ApproveDataProcessing".into(),
-        scope_marker: "provider-approval".into(),
-        key: command_id,
-    };
-    if commit
-        .lookup_idempotent(&key, digest)
-        .await
-        .map_err(map_commit)?
-        .is_some()
-    {
-        return Ok(());
-    }
-    let event = ideapot_domain::data_processing::decide(command);
-    let stream_id = ids.next_uuid();
-    let recorded = record(
-        DomainEvent::DataProcessingApproved(event),
-        principal,
-        stream_id,
-        ids,
-        clock,
-        key.key,
-    );
-    commit
-        .commit(CommitBatch {
-            topic_guard: None,
-            expected_versions: vec![ExpectedStreamVersion {
-                stream_id,
-                version: 0,
-            }],
-            events: vec![recorded],
-            content_writes: vec![],
-            attachment_writes: vec![],
-            reservation_judged_at_micros: None,
-            idempotency: IdempotencyRecord {
-                key,
-                request_digest: digest,
-                result_bytes: Vec::new(),
-            },
-        })
-        .await
-        .map_err(map_commit)?;
-    Ok(())
 }
 
 pub async fn open_ai_session(
@@ -437,12 +380,12 @@ pub async fn ask_question_with_progress(
     if view.state.questions_used >= view.state.question_limit {
         return Err(AiSessionCommandError::BudgetExhausted);
     }
-    let (approval, approval_position): (DataProcessingApproved, crate::LedgerPosition) = reader
-        .current_data_processing()
+    let (approval, approval_position): (DataProcessingApprovalSet, crate::LedgerPosition) = reader
+        .current_data_processing(view.state.topic_id, MODEL_PROVIDER, MODEL_PURPOSE)
         .await
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::Denied)?;
-    if !approval.permits("openai", model_id, "demo", view.state.topic_id) {
+    if !approval.permits(MODEL_PROVIDER, model_id, MODEL_PURPOSE, view.state.topic_id) {
         return Err(AiSessionCommandError::Denied);
     }
     if view.state.exhausted && !view.state.resumed {
@@ -590,7 +533,7 @@ pub async fn ask_question_with_progress(
         }
         let mut bodies = Vec::with_capacity(record.candidates.len());
         for candidate in &record.candidates {
-            if !approval.permits("openai", model_id, "demo", candidate.topic_id) {
+            if !approval.permits(MODEL_PROVIDER, model_id, MODEL_PURPOSE, candidate.topic_id) {
                 return Err(AiSessionCommandError::Denied);
             }
             bodies.push(
@@ -665,11 +608,11 @@ pub async fn ask_question_with_progress(
     // revocation to land, and a withdrawn approval must block the outbound
     // transmission. These checks are the last awaits before the call.
     let (refreshed_approval, refreshed_approval_position) = reader
-        .current_data_processing()
+        .current_data_processing(view.state.topic_id, MODEL_PROVIDER, MODEL_PURPOSE)
         .await
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::Denied)?;
-    if !refreshed_approval.permits("openai", model_id, "demo", view.state.topic_id) {
+    if !refreshed_approval.permits(MODEL_PROVIDER, model_id, MODEL_PURPOSE, view.state.topic_id) {
         return Err(AiSessionCommandError::Denied);
     }
     let approval_position = approval_position.max(refreshed_approval_position);
@@ -683,8 +626,13 @@ pub async fn ask_question_with_progress(
                 id,
             ),
         )
-        .with_approval(position),
-        None => crate::TopicSnapshotGuard::approval_only(view.state.topic_id, position),
+        .with_approval(MODEL_PROVIDER, MODEL_PURPOSE, position),
+        None => crate::TopicSnapshotGuard::approval_only(
+            view.state.topic_id,
+            MODEL_PROVIDER,
+            MODEL_PURPOSE,
+            position,
+        ),
     };
     let (admitted, mut answer) = call_model(
         ports,
@@ -759,11 +707,11 @@ pub async fn ask_question_with_progress(
             return Err(AiSessionCommandError::Conflict);
         }
         let (final_approval, final_position) = reader
-            .current_data_processing()
+            .current_data_processing(view.state.topic_id, MODEL_PROVIDER, MODEL_PURPOSE)
             .await
             .map_err(map_commit)?
             .ok_or(AiSessionCommandError::Denied)?;
-        if !final_approval.permits("openai", model_id, "demo", view.state.topic_id) {
+        if !final_approval.permits(MODEL_PROVIDER, model_id, MODEL_PURPOSE, view.state.topic_id) {
             return Err(AiSessionCommandError::Denied);
         }
         let result_approval_position = approval_position.max(final_position);
@@ -1111,11 +1059,11 @@ pub async fn compose_summary_with_progress(
         return Err(AiSessionCommandError::BudgetExhausted);
     }
     let (approval, approval_position) = reader
-        .current_data_processing()
+        .current_data_processing(state.topic_id, MODEL_PROVIDER, MODEL_PURPOSE)
         .await
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::Denied)?;
-    if !approval.permits("openai", model_id, "demo", state.topic_id) {
+    if !approval.permits(MODEL_PROVIDER, model_id, MODEL_PURPOSE, state.topic_id) {
         return Err(AiSessionCommandError::Denied);
     }
     let fold = super::workbench::Fold::from_snapshot(&snapshot);
@@ -1129,8 +1077,12 @@ pub async fn compose_summary_with_progress(
             owner,
             &snapshot,
             &material.registration,
-        ) || !approval.permits("openai", model_id, "demo", material.registration.topic_id)
-        {
+        ) || !approval.permits(
+            MODEL_PROVIDER,
+            model_id,
+            MODEL_PURPOSE,
+            material.registration.topic_id,
+        ) {
             return Err(AiSessionCommandError::NotFound);
         }
         // One exclusion judgment covers extraction, material availability and
@@ -1198,7 +1150,7 @@ pub async fn compose_summary_with_progress(
         }
         let mut bodies = Vec::new();
         for candidate in &record.candidates {
-            if !approval.permits("openai", model_id, "demo", candidate.topic_id) {
+            if !approval.permits(MODEL_PROVIDER, model_id, MODEL_PURPOSE, candidate.topic_id) {
                 return Err(AiSessionCommandError::Denied);
             }
             bodies.push(
@@ -1261,11 +1213,11 @@ pub async fn compose_summary_with_progress(
     // call; the earlier read must not authorize a transmission that starts
     // after a revocation landed during content reads.
     let (refreshed_approval, refreshed_approval_position) = reader
-        .current_data_processing()
+        .current_data_processing(state.topic_id, MODEL_PROVIDER, MODEL_PURPOSE)
         .await
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::Denied)?;
-    if !refreshed_approval.permits("openai", model_id, "demo", state.topic_id) {
+    if !refreshed_approval.permits(MODEL_PROVIDER, model_id, MODEL_PURPOSE, state.topic_id) {
         return Err(AiSessionCommandError::Denied);
     }
     let approval_position = approval_position.max(refreshed_approval_position);
@@ -1279,7 +1231,12 @@ pub async fn compose_summary_with_progress(
             session_version: view.version,
             kind: ModelCallKind::ShareSummary,
             run_id: None,
-            guard: crate::TopicSnapshotGuard::approval_only(state.topic_id, approval_position),
+            guard: crate::TopicSnapshotGuard::approval_only(
+                state.topic_id,
+                MODEL_PROVIDER,
+                MODEL_PURPOSE,
+                approval_position,
+            ),
             expected_versions: stream_pins(&context_versions),
             before_admission: Vec::new(),
         },
@@ -1345,11 +1302,11 @@ pub async fn compose_summary_with_progress(
             return Err(AiSessionCommandError::Conflict);
         }
         let (final_approval, final_position) = reader
-            .current_data_processing()
+            .current_data_processing(state.topic_id, MODEL_PROVIDER, MODEL_PURPOSE)
             .await
             .map_err(map_commit)?
             .ok_or(AiSessionCommandError::Denied)?;
-        if !final_approval.permits("openai", model_id, "demo", state.topic_id) {
+        if !final_approval.permits(MODEL_PROVIDER, model_id, MODEL_PURPOSE, state.topic_id) {
             return Err(AiSessionCommandError::Denied);
         }
         let result_approval_position = approval_position.max(final_position);
@@ -1406,6 +1363,8 @@ pub async fn compose_summary_with_progress(
             .commit(CommitBatch {
                 topic_guard: Some(crate::TopicSnapshotGuard::approval_only(
                     state.topic_id,
+                    MODEL_PROVIDER,
+                    MODEL_PURPOSE,
                     result_approval_position,
                 )),
                 expected_versions,

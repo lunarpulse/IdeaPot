@@ -21,6 +21,7 @@ use ideapot_wire::{NotificationDeliveryWire, NotificationSettingsWire, SharingPo
 use crate::automation_policy::policy_rows;
 use crate::context_header::TopicContext;
 use crate::controls::{ActionControl, ActionKind, FeedbackMessage, Tone};
+use crate::data_processing_forms::DataProcessingPanel;
 use crate::form::SharingScopeKey;
 use crate::i18n::{use_text, Msg, Text};
 use crate::material_forms::{audience_label, source_label};
@@ -177,6 +178,7 @@ fn SettingsBody(topic_id: Uuid, snapshot: Rc<SharingPolicySnapshot>, stale: bool
             }
             SharingPanel { topic_id, policy, reload_generation }
             AutomationPolicyPanel {}
+            DataProcessingPanel { topic_id }
             NotificationsPanel { topic_id, reload_generation }
         }
     }

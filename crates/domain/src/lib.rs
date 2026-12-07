@@ -178,6 +178,8 @@ pub enum DomainEvent {
     ConstitutionAmended(ConstitutionAmended),
     ConstitutionGenesis(ConstitutionGenesis),
     DataProcessingApproved(data_processing::DataProcessingApproved),
+    DataProcessingApprovalSet(data_processing::DataProcessingApprovalSet),
+    DataProcessingApprovalRevoked(data_processing::DataProcessingApprovalRevoked),
     ExpertExchange(expert_exchange::ExpertExchangeEvent),
     Notification(notification::NotificationEvent),
     Execution(execution::ExecutionEvent),
@@ -275,6 +277,10 @@ impl CanonicalEncode for DomainEvent {
             Self::ConstitutionAmended(event) => enc.field("ConstitutionAmended", event),
             Self::ConstitutionGenesis(event) => enc.field("ConstitutionGenesis", event),
             Self::DataProcessingApproved(event) => enc.field("DataProcessingApproved", event),
+            Self::DataProcessingApprovalSet(event) => enc.field("DataProcessingApprovalSet", event),
+            Self::DataProcessingApprovalRevoked(event) => {
+                enc.field("DataProcessingApprovalRevoked", event)
+            }
             Self::ExpertExchange(event) => enc.field("ExpertExchange", event),
             Self::Notification(event) => enc.field("Notification", event),
             Self::Execution(event) => enc.field("Execution", event),

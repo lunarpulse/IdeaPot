@@ -206,6 +206,7 @@ impl PersistenceHarness for PgHarness {
             workbench: store.clone(),
             notification_policy: store.clone(),
             access: store.clone(),
+            data_processing: store.clone(),
             content: store,
             reader: Arc::new(PgLedgerReader::new(pool.clone())),
             projections: Arc::new(PgProjectionStateStore::new(pool)),

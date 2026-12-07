@@ -16,8 +16,8 @@ test("S-12 and S-03 show the deployment's question limit alike for two members, 
   const fixture = await openMembersFixture(browser, "automation-policy");
   try {
     const { directory, unique, tag } = fixture;
-    // The consultant's own topic first: a seed's processing approval covers the
-    // topics of that seed alone, so the topic under test is seeded last.
+    // The consultant's own topic first: a seed's processing approval covers only
+    // the topics that seed names, so the order of the two seeds changes neither approval.
     seedTopic(directory, `automation-policy-outside-${unique}`, {
       owner: "tracer_owner", title: `Automation policy outside ${unique}`, purpose: "Give the consultant an account outside the topic", members: ["tracer_consultant"],
       related: [{ handle: "tracer_owner", reason: `Owns the outside topic ${unique}` }],

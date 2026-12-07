@@ -61,6 +61,7 @@ struct Composition {
     topic_list: Arc<dyn ideapot_application::TopicListPort>,
     workbench_read: Arc<dyn WorkbenchReadPort>,
     ai_session_read: Arc<dyn ideapot_application::ports::AiSessionReadPort>,
+    data_processing_read: Arc<dyn ideapot_application::DataProcessingReadPort>,
     notification_reads: Arc<dyn NotificationReadPort>,
     auth_state: ideapot_server::auth::AuthState,
     /// The pg LISTEN/NOTIFY forwarder's pool; `None` on the turso backend,
@@ -93,6 +94,7 @@ fn compose_pg(pool: sqlx::PgPool) -> Composition {
         topic_list: topic_store.clone(),
         workbench_read: topic_store.clone(),
         ai_session_read: topic_store.clone(),
+        data_processing_read: topic_store.clone(),
         notification_reads: topic_store.clone(),
         auth_state: ideapot_server::auth::AuthState::new(
             accounts,
@@ -142,6 +144,7 @@ fn compose_turso(runtime: &tokio::runtime::Runtime) -> Composition {
         topic_list: topic_store.clone(),
         workbench_read: topic_store.clone(),
         ai_session_read: topic_store.clone(),
+        data_processing_read: topic_store.clone(),
         notification_reads: topic_store.clone(),
         auth_state: ideapot_server::auth::AuthState::new(
             accounts,
@@ -284,6 +287,7 @@ fn main() {
             topic_list: Some(composition.topic_list),
             workbench_read: Some(composition.workbench_read),
             ai_session_read: Some(composition.ai_session_read),
+            data_processing_read: Some(composition.data_processing_read),
             ai_model,
             ai_model_id,
             ai_question_limit,

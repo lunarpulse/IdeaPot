@@ -124,6 +124,7 @@ impl PersistenceHarness for TursoHarness {
             workbench: Arc::new(legacy_store(commit.clone())),
             notification_policy: Arc::new(legacy_store(commit.clone())),
             access: Arc::new(legacy_store(commit.clone())),
+            data_processing: Arc::new(legacy_store(commit.clone())),
             sessions: Arc::new(legacy_store(commit)),
         }
     }
@@ -1394,5 +1395,96 @@ async fn f003219_upgrade_failure_rolls_back_every_row() {
         legacy_file_bytes(&database).await,
         before,
         "a failed upgrade leaves the original file rows"
+    );
+}
+
+// Cutover: a file that holds earlier list-shaped approvals gets keyed
+// approvals from the LAST list only, each listed topic at version 1; the list
+// rows stay, and a rerun of the migrations leaves the seeded keys as they are.
+#[tokio::test]
+async fn earlier_list_shaped_approvals_seed_keys_from_the_last_list_only() {
+    let (_file, database) = UpgradeDb::open().await;
+    migrate(&database).await.expect("current schema");
+    let connection = connect(&database).expect("pre-seed connection");
+    let (a, b, c) = (
+        Uuid::from_u128(0x7F11),
+        Uuid::from_u128(0x7F12),
+        Uuid::from_u128(0x7F13),
+    );
+    let approver = Uuid::from_u128(0x7F01);
+    for (position, model, topics) in [
+        (5_i64, "model-early", vec![a, b]),
+        (9, "model-last", vec![b, c]),
+    ] {
+        connection
+            .execute(
+                "INSERT INTO data_processing_approval \
+                 (approval_id,provider,model_id,purpose,store_responses,hosted_tools,\
+                  approver_id,approved_topic_ids,ledger_position) \
+                 VALUES (?,'openai',?,'demo',0,'[]',?,?,?)",
+                vec![
+                    turso::Value::Text(Uuid::from_u128(0x7F20 + position as u128).to_string()),
+                    turso::Value::Text(model.into()),
+                    turso::Value::Text(approver.to_string()),
+                    turso::Value::Text(
+                        serde_json::to_string(
+                            &topics.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+                        )
+                        .expect("topic list"),
+                    ),
+                    turso::Value::Integer(position),
+                ],
+            )
+            .await
+            .expect("list-shaped approval row");
+    }
+    assert_eq!(
+        upgrade_scalar(
+            &connection,
+            "SELECT COUNT(*) FROM data_processing_key_approval"
+        )
+        .await,
+        0,
+        "no key exists before the seed"
+    );
+    migrate(&database).await.expect("seeding migration");
+    migrate(&database).await.expect("rerun leaves the seed");
+    let connection = connect(&database).expect("post-seed connection");
+    assert_eq!(
+        upgrade_scalar(
+            &connection,
+            "SELECT COUNT(*) FROM data_processing_key_approval"
+        )
+        .await,
+        2
+    );
+    for topic in [b, c] {
+        assert_eq!(
+            upgrade_scalar(
+                &connection,
+                &format!(
+                    "SELECT COUNT(*) FROM data_processing_key_approval \
+                     WHERE topic_id = '{topic}' AND model_id = 'model-last' \
+                       AND version = 1 AND ledger_position = 9 AND revoked_by IS NULL"
+                )
+            )
+            .await,
+            1,
+            "{topic}: seeded by the last list at version 1"
+        );
+    }
+    assert_eq!(
+        upgrade_scalar(
+            &connection,
+            &format!("SELECT COUNT(*) FROM data_processing_key_approval WHERE topic_id = '{a}'")
+        )
+        .await,
+        0,
+        "a topic of an earlier list only has no approval"
+    );
+    assert_eq!(
+        upgrade_scalar(&connection, "SELECT COUNT(*) FROM data_processing_approval").await,
+        2,
+        "the list-shaped history stays"
     );
 }

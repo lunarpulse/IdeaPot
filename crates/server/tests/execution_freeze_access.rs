@@ -360,6 +360,7 @@ async fn execution_freeze_is_read_alike_judged_by_permission_first_and_asked_of_
         topic_access: Some(store.clone()),
         topic_list: Some(Arc::new(Topics(store.clone()))),
         workbench_read: Some(store.clone()),
+        data_processing_read: None,
         ai_session_read: None,
         ai_model: None,
         ai_model_id: None,

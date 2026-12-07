@@ -587,6 +587,7 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
             store_responses: false,
             hosted_tools: vec![],
             approver_id: owner,
+            criteria: Default::default(),
             approved_topic_ids: vec![topic.topic_id],
         },
         Uuid::new_v4(),

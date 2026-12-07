@@ -352,6 +352,7 @@ async fn revision_delivery_filters_serialized_records_errors_and_sse_per_recipie
         topic_access: Some(store.clone()),
         topic_list: None,
         workbench_read: Some(store.clone()),
+        data_processing_read: None,
         ai_session_read: Some(Arc::new(
             ideapot_application::testkit::notification_reads::NotificationReads::default(),
         )),

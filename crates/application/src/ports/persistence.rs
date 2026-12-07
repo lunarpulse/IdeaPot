@@ -100,9 +100,13 @@ pub struct TopicSnapshotGuard {
     pub topic_id: Uuid,
     pub snapshot_position: LedgerPosition,
     pub scope: TopicSnapshotGuardScope,
-    /// Any `DataProcessingApproved` event committed after this position
-    /// trips the guard, independent of the topic stream it belongs to.
+    /// Any approval or withdrawal of `approval_key` for `topic_id` committed
+    /// after this position trips the guard, independent of the stream it is
+    /// recorded on. Approvals of other keys never do.
     pub approval_position: Option<LedgerPosition>,
+    /// `(provider, purpose)` of the approval key watched with
+    /// `approval_position`; set together with it.
+    pub approval_key: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,6 +127,7 @@ impl TopicSnapshotGuard {
             snapshot_position,
             scope: TopicSnapshotGuardScope::All,
             approval_position: None,
+            approval_key: None,
         }
     }
 
@@ -140,21 +145,54 @@ impl TopicSnapshotGuard {
                 material_ids,
             },
             approval_position: None,
+            approval_key: None,
         }
     }
 
-    pub fn approval_only(topic_id: Uuid, approval_position: LedgerPosition) -> Self {
+    pub fn approval_only(
+        topic_id: Uuid,
+        provider: &str,
+        purpose: &str,
+        approval_position: LedgerPosition,
+    ) -> Self {
         Self {
             topic_id,
             snapshot_position: approval_position,
             scope: TopicSnapshotGuardScope::ApprovalOnly,
             approval_position: Some(approval_position),
+            approval_key: Some((provider.to_owned(), purpose.to_owned())),
         }
     }
 
-    pub fn with_approval(mut self, position: LedgerPosition) -> Self {
+    pub fn with_approval(
+        mut self,
+        provider: &str,
+        purpose: &str,
+        position: LedgerPosition,
+    ) -> Self {
         self.approval_position = Some(position);
+        self.approval_key = Some((provider.to_owned(), purpose.to_owned()));
         self
+    }
+
+    /// Whether `event` approves or withdraws the key this guard watches.
+    pub fn matches_approval_key(&self, event: &crate::DomainEvent) -> bool {
+        let Some((provider, purpose)) = &self.approval_key else {
+            return false;
+        };
+        match event {
+            crate::DomainEvent::DataProcessingApprovalSet(set) => {
+                set.topic_id == self.topic_id
+                    && &set.provider == provider
+                    && &set.purpose == purpose
+            }
+            crate::DomainEvent::DataProcessingApprovalRevoked(revoked) => {
+                revoked.topic_id == self.topic_id
+                    && &revoked.provider == provider
+                    && &revoked.purpose == purpose
+            }
+            _ => false,
+        }
     }
 
     /// Backends call this only for events committed after the snapshot, under
@@ -375,6 +413,8 @@ pub fn workbench_topic_of(event: &crate::DomainEvent) -> Option<Uuid> {
         | DomainEvent::ConstitutionAmended(_)
         | DomainEvent::ConstitutionGenesis(_)
         | DomainEvent::DataProcessingApproved(_)
+        | DomainEvent::DataProcessingApprovalSet(_)
+        | DomainEvent::DataProcessingApprovalRevoked(_)
         | DomainEvent::SharingAdminDesignated(_)
         | DomainEvent::SharingAdminRevoked(_)
         | DomainEvent::SharingDefaultSet(_)

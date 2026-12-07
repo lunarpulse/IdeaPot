@@ -198,6 +198,7 @@ async fn the_reach_of_a_correction_is_shared_exact_identifier_free_and_hidden_fr
         topic_access: Some(store.clone()),
         topic_list: None,
         workbench_read: Some(store.clone()),
+        data_processing_read: None,
         ai_session_read: None,
         ai_model: None,
         ai_model_id: None,

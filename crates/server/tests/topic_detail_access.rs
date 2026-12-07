@@ -20,7 +20,7 @@ use ideapot_application::testkit::{
 };
 use ideapot_application::{
     handle_membership, handle_open_topic, AccessReadPort, AiSessionReadPort, AiSessionState,
-    AiSessionView, DataProcessingApproved, MembershipAction, MembershipRequest, ModelAnswer,
+    AiSessionView, DataProcessingApprovalSet, MembershipAction, MembershipRequest, ModelAnswer,
     OpenTopicRequest, PortError, Principal, SessionTurn, TopicAccessSnapshot, TopicAiContext,
 };
 use ideapot_kernel::{
@@ -97,8 +97,16 @@ impl AiSessionReadPort for PausedDetailReader {
 
     async fn current_data_processing(
         &self,
-    ) -> Result<Option<(DataProcessingApproved, ideapot_application::LedgerPosition)>, PortError>
-    {
+        _topic_id: Uuid,
+        _provider: &str,
+        _purpose: &str,
+    ) -> Result<
+        Option<(
+            DataProcessingApprovalSet,
+            ideapot_application::LedgerPosition,
+        )>,
+        PortError,
+    > {
         Ok(None)
     }
     async fn expert_request_recipient(&self, _: Uuid, _: Uuid) -> Result<Option<Uuid>, PortError> {
@@ -226,6 +234,7 @@ async fn detail_read_removed_during_content_await_matches_missing_topic() {
         topic_access: Some(access.clone()),
         topic_list: None,
         workbench_read: Some(access.clone()),
+        data_processing_read: None,
         ai_session_read: Some(reader.clone()),
         ai_model: None,
         ai_model_id: None,

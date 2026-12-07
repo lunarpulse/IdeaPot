@@ -1,11 +1,12 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Product-owned private-question assembly, authorization and input budgeting.
+use super::data_processing::{MODEL_PROVIDER, MODEL_PURPOSE};
 use crate::ports::ai_session::{
     AUTOMATIC_ANSWER_REVIEW_PREFIX, AUTOMATIC_CONTEXT_CHECK_PREFIX,
     AUTOMATIC_QUESTION_TOPIC_PREFIX, CLAIM_DRAFT_SOURCE_FRAME_PREFIX,
 };
 use crate::{
-    AiSessionView, AreaImportance, CheckArea, ClaimRecorded, ContentRef, DataProcessingApproved,
+    AiSessionView, AreaImportance, CheckArea, ClaimRecorded, ContentRef, DataProcessingApprovalSet,
     DomainEvent, EpistemicState, EventId, EvidenceCandidate, EvidenceFilterResult,
     MaterialCitation, MissingPerspective, ModelAnswer, PartialPerspective, PerspectiveKind,
     PerspectiveTarget, RelationKind, Uuid, WorkbenchSnapshot,
@@ -433,7 +434,7 @@ pub(crate) struct PrivateQuestionInput<'a> {
     pub fixed: &'a [ContentRef],
     pub perspectives: Vec<(PerspectiveRecord, Vec<String>)>,
     pub input_budget: u32,
-    pub approval: &'a DataProcessingApproved,
+    pub approval: &'a DataProcessingApprovalSet,
     pub model_id: &'a str,
     pub facilitation_mode: Option<&'a str>,
 }
@@ -451,7 +452,7 @@ pub(crate) struct BreadthDepthCheckInput<'a> {
     pub fixed: &'a [ContentRef],
     pub perspectives: Vec<(PerspectiveRecord, Vec<String>)>,
     pub input_budget: u32,
-    pub approval: &'a DataProcessingApproved,
+    pub approval: &'a DataProcessingApprovalSet,
     pub model_id: &'a str,
 }
 
@@ -498,7 +499,7 @@ pub(crate) struct WordingClarificationInput<'a> {
     pub premises: &'a [ClarificationPremise<'a>],
     pub evidence: EvidenceFilterResult,
     pub input_budget: u32,
-    pub approval: &'a DataProcessingApproved,
+    pub approval: &'a DataProcessingApprovalSet,
     pub model_id: &'a str,
 }
 
@@ -525,7 +526,7 @@ pub(crate) struct ClaimDraftSource<'a> {
 pub(crate) struct ClaimDraftInput<'a> {
     pub sources: &'a [ClaimDraftSource<'a>],
     pub input_budget: u32,
-    pub approval: &'a DataProcessingApproved,
+    pub approval: &'a DataProcessingApprovalSet,
     pub model_id: &'a str,
 }
 
@@ -554,7 +555,7 @@ pub(crate) struct AutomaticQuestionInput<'a> {
     /// Earlier review and context-check notes, oldest first.
     pub notes: &'a [AutomaticNote<'a>],
     pub input_budget: u32,
-    pub approval: &'a DataProcessingApproved,
+    pub approval: &'a DataProcessingApprovalSet,
     pub model_id: &'a str,
 }
 
@@ -581,7 +582,7 @@ pub(crate) struct AutomaticAnswerReviewInput<'a> {
     pub evidence: EvidenceFilterResult,
     pub fixed: &'a [ContentRef],
     pub input_budget: u32,
-    pub approval: &'a DataProcessingApproved,
+    pub approval: &'a DataProcessingApprovalSet,
     pub model_id: &'a str,
 }
 
@@ -601,7 +602,7 @@ pub(crate) struct AutomaticContextCheckInput<'a> {
     pub evidence: EvidenceFilterResult,
     pub fixed: &'a [ContentRef],
     pub input_budget: u32,
-    pub approval: &'a DataProcessingApproved,
+    pub approval: &'a DataProcessingApprovalSet,
     pub model_id: &'a str,
 }
 
@@ -1322,11 +1323,9 @@ impl ContextAssembler {
             model_id,
             facilitation_mode,
         } = input;
-        if evidence
-            .allowed
-            .iter()
-            .any(|candidate| !approval.permits("openai", model_id, "demo", candidate.topic_id))
-        {
+        if evidence.allowed.iter().any(|candidate| {
+            !approval.permits(MODEL_PROVIDER, model_id, MODEL_PURPOSE, candidate.topic_id)
+        }) {
             return Err(super::ai_session::AiSessionCommandError::Denied);
         }
         let mut result = AssembledContext {
@@ -1442,11 +1441,9 @@ impl ContextAssembler {
             approval,
             model_id,
         } = input;
-        if evidence
-            .allowed
-            .iter()
-            .any(|candidate| !approval.permits("openai", model_id, "demo", candidate.topic_id))
-        {
+        if evidence.allowed.iter().any(|candidate| {
+            !approval.permits(MODEL_PROVIDER, model_id, MODEL_PURPOSE, candidate.topic_id)
+        }) {
             return Err(super::ai_session::AiSessionCommandError::Denied);
         }
         let mut prompt = format!(
@@ -1556,11 +1553,9 @@ impl ContextAssembler {
             approval,
             model_id,
         } = input;
-        if evidence
-            .allowed
-            .iter()
-            .any(|candidate| !approval.permits("openai", model_id, "demo", candidate.topic_id))
-        {
+        if evidence.allowed.iter().any(|candidate| {
+            !approval.permits(MODEL_PROVIDER, model_id, MODEL_PURPOSE, candidate.topic_id)
+        }) {
             return Err(super::ai_session::AiSessionCommandError::Denied);
         }
         let mut result = AssembledContext {
@@ -1652,10 +1647,9 @@ impl ContextAssembler {
                 CLAIM_DRAFT_NO_SOURCE.into(),
             ));
         }
-        if sources
-            .iter()
-            .any(|source| !approval.permits("openai", model_id, "demo", source.topic_id))
-        {
+        if sources.iter().any(|source| {
+            !approval.permits(MODEL_PROVIDER, model_id, MODEL_PURPOSE, source.topic_id)
+        }) {
             return Err(super::ai_session::AiSessionCommandError::Denied);
         }
         let mut result = AssembledContext {
@@ -1722,11 +1716,9 @@ impl ContextAssembler {
             approval,
             model_id,
         } = input;
-        if evidence
-            .allowed
-            .iter()
-            .any(|candidate| !approval.permits("openai", model_id, "demo", candidate.topic_id))
-        {
+        if evidence.allowed.iter().any(|candidate| {
+            !approval.permits(MODEL_PROVIDER, model_id, MODEL_PURPOSE, candidate.topic_id)
+        }) {
             return Err(super::ai_session::AiSessionCommandError::Denied);
         }
         let mut result = AssembledContext {
@@ -1822,14 +1814,12 @@ impl ContextAssembler {
         evidence: EvidenceFilterResult,
         fixed: &[ContentRef],
         input_budget: u32,
-        approval: &DataProcessingApproved,
+        approval: &DataProcessingApprovalSet,
         model_id: &str,
     ) -> Result<AssembledContext, super::ai_session::AiSessionCommandError> {
-        if evidence
-            .allowed
-            .iter()
-            .any(|candidate| !approval.permits("openai", model_id, "demo", candidate.topic_id))
-        {
+        if evidence.allowed.iter().any(|candidate| {
+            !approval.permits(MODEL_PROVIDER, model_id, MODEL_PURPOSE, candidate.topic_id)
+        }) {
             return Err(super::ai_session::AiSessionCommandError::Denied);
         }
         let mut prompt = format!("{frame_prefix}{} bytes):\n{body}\n", body.len());
@@ -2022,15 +2012,16 @@ mod tests {
             key_question_sets: Vec::new(),
         }
     }
-    fn approval() -> DataProcessingApproved {
-        DataProcessingApproved {
+    fn approval() -> DataProcessingApprovalSet {
+        DataProcessingApprovalSet {
+            topic_id: Uuid::from_u128(101),
             provider: "openai".into(),
             model_id: "model".into(),
             purpose: "demo".into(),
             store_responses: false,
             hosted_tools: Vec::new(),
             approver_id: Uuid::from_u128(102),
-            approved_topic_ids: vec![Uuid::from_u128(101)],
+            criteria: Default::default(),
         }
     }
     fn candidate(id: u128) -> EvidenceCandidate {

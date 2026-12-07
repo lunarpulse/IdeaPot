@@ -436,6 +436,8 @@ pub fn notification_topic(event: &crate::DomainEvent) -> Option<Uuid> {
         | ConstitutionAmended(_)
         | ConstitutionGenesis(_)
         | DataProcessingApproved(_)
+        | DataProcessingApprovalSet(_)
+        | DataProcessingApprovalRevoked(_)
         | RoundOpened(_) => None,
     }
 }
@@ -753,6 +755,8 @@ pub fn notification_decision(
         | ConstitutionAmended(_)
         | ConstitutionGenesis(_)
         | DataProcessingApproved(_)
+        | DataProcessingApprovalSet(_)
+        | DataProcessingApprovalRevoked(_)
         | RoundOpened(_) => N::None,
     }
 }

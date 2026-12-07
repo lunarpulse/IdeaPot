@@ -22,6 +22,7 @@
 //! for the budget is recorded as the run's next check and ends the run
 //! exhausted; a new explicit start continues from that step.
 
+use super::data_processing::{MODEL_PROVIDER, MODEL_PURPOSE};
 use std::collections::BTreeSet;
 
 use super::access::AccessService;
@@ -45,7 +46,7 @@ use crate::{
         IdempotencyKey, IdempotencyRecord, JobProgress, ModelRequest, TopicSnapshotGuard,
     },
     AccessResult, ActorKind, AiSessionEvent, AiSessionState, AiSessionView, AskQuestion,
-    ContentRef, DataProcessingApproved, DomainEvent, LedgerReaderPort, Principal,
+    ContentRef, DataProcessingApprovalSet, DomainEvent, LedgerReaderPort, Principal,
     TopicAccessSnapshot, Uuid, WorkbenchSnapshot,
 };
 use ideapot_domain::ai_session::{
@@ -1590,12 +1591,12 @@ async fn run_step(
         )
         .await;
     }
-    let (approval, approval_position): (DataProcessingApproved, crate::LedgerPosition) = reader
-        .current_data_processing()
+    let (approval, approval_position): (DataProcessingApprovalSet, crate::LedgerPosition) = reader
+        .current_data_processing(topic_id, MODEL_PROVIDER, MODEL_PURPOSE)
         .await
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::Denied)?;
-    if !approval.permits("openai", model_id, "demo", topic_id) {
+    if !approval.permits(MODEL_PROVIDER, model_id, MODEL_PURPOSE, topic_id) {
         return Err(AiSessionCommandError::Denied);
     }
     if budget_block(&view.state) == Some(BudgetBlock::SessionPaused) {
@@ -1862,7 +1863,7 @@ async fn run_step(
         }
         let mut bodies = Vec::with_capacity(record.candidates.len());
         for candidate in &record.candidates {
-            if !approval.permits("openai", model_id, "demo", candidate.topic_id) {
+            if !approval.permits(MODEL_PROVIDER, model_id, MODEL_PURPOSE, candidate.topic_id) {
                 return Err(AiSessionCommandError::Denied);
             }
             bodies.push(
@@ -1976,11 +1977,11 @@ async fn run_step(
         return Err(AiSessionCommandError::Conflict);
     }
     let (refreshed_approval, refreshed_approval_position) = reader
-        .current_data_processing()
+        .current_data_processing(topic_id, MODEL_PROVIDER, MODEL_PURPOSE)
         .await
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::Denied)?;
-    if !refreshed_approval.permits("openai", model_id, "demo", topic_id) {
+    if !refreshed_approval.permits(MODEL_PROVIDER, model_id, MODEL_PURPOSE, topic_id) {
         return Err(AiSessionCommandError::Denied);
     }
     let approval_position = approval_position.max(refreshed_approval_position);
@@ -2004,7 +2005,12 @@ async fn run_step(
             session_version: view.version,
             kind: step_kind(step),
             run_id: Some(run_id),
-            guard: TopicSnapshotGuard::approval_only(topic_id, approval_position),
+            guard: TopicSnapshotGuard::approval_only(
+                topic_id,
+                MODEL_PROVIDER,
+                MODEL_PURPOSE,
+                approval_position,
+            ),
             expected_versions: expected_versions(&context_versions),
             before_admission,
         },
@@ -2086,11 +2092,11 @@ async fn run_step(
             return Err(AiSessionCommandError::Conflict);
         }
         let (commit_approval, commit_approval_position) = reader
-            .current_data_processing()
+            .current_data_processing(topic_id, MODEL_PROVIDER, MODEL_PURPOSE)
             .await
             .map_err(map_commit)?
             .ok_or(AiSessionCommandError::Denied)?;
-        if !commit_approval.permits("openai", model_id, "demo", topic_id) {
+        if !commit_approval.permits(MODEL_PROVIDER, model_id, MODEL_PURPOSE, topic_id) {
             return Err(AiSessionCommandError::Denied);
         }
         let result_approval_position = approval_position.max(commit_approval_position);
@@ -2127,6 +2133,8 @@ async fn run_step(
         });
         let topic_guard = Some(TopicSnapshotGuard::approval_only(
             topic_id,
+            MODEL_PROVIDER,
+            MODEL_PURPOSE,
             result_approval_position,
         ));
         match step {

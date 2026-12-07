@@ -238,8 +238,7 @@ impl CommitPort for MemoryCommitPort {
                     };
                 scoped
                     || guard.approval_position.is_some_and(|approved| {
-                        position.0 > approved.0
-                            && matches!(event.event, crate::DomainEvent::DataProcessingApproved(_))
+                        position.0 > approved.0 && guard.matches_approval_key(&event.event)
                     })
             });
             if tripped {
@@ -792,6 +791,60 @@ impl crate::WorkbenchReadPort for MemoryCommitPort {
     }
 }
 
+fn approval_book(state: &State) -> crate::ApprovalBook {
+    let mut book = crate::ApprovalBook::default();
+    for (position, recorded) in &state.events {
+        book.apply(&recorded.event, *position);
+    }
+    book
+}
+
+#[async_trait]
+impl crate::DataProcessingReadPort for MemoryCommitPort {
+    async fn data_processing_keys(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<crate::DataProcessingKeys, PortError> {
+        let state = self.state.lock();
+        Ok(crate::DataProcessingKeys {
+            keys: approval_book(&state)
+                .topic_keys(topic_id)
+                .into_iter()
+                .cloned()
+                .collect(),
+            position: state
+                .events
+                .last()
+                .map_or(LedgerPosition::ZERO, |(position, _)| *position),
+        })
+    }
+
+    async fn data_processing_history(
+        &self,
+        topic_id: Uuid,
+        provider: &str,
+        purpose: &str,
+    ) -> Result<Vec<RecordedDomainEvent>, PortError> {
+        let state = self.state.lock();
+        Ok(state
+            .events
+            .iter()
+            .filter(|(_, recorded)| match &recorded.event {
+                crate::DomainEvent::DataProcessingApprovalSet(set) => {
+                    set.topic_id == topic_id && set.provider == provider && set.purpose == purpose
+                }
+                crate::DomainEvent::DataProcessingApprovalRevoked(revoked) => {
+                    revoked.topic_id == topic_id
+                        && revoked.provider == provider
+                        && revoked.purpose == purpose
+                }
+                _ => false,
+            })
+            .map(|(_, recorded)| recorded.clone())
+            .collect())
+    }
+}
+
 fn memory_session_facts(state: &State, session_id: Uuid) -> Option<(crate::AiSessionState, u64)> {
     let mut session = None;
     for (_, recorded) in &state.events {
@@ -1030,22 +1083,19 @@ impl crate::AiSessionReadPort for MemoryCommitPort {
 
     async fn current_data_processing(
         &self,
-    ) -> Result<Option<(crate::DataProcessingApproved, LedgerPosition)>, PortError> {
+        topic_id: Uuid,
+        provider: &str,
+        purpose: &str,
+    ) -> Result<Option<(crate::DataProcessingApprovalSet, LedgerPosition)>, PortError> {
         let state = self.state.lock();
         let position = state
             .events
             .last()
             .map_or(LedgerPosition::ZERO, |(position, _)| *position);
-        Ok(state
-            .events
-            .iter()
-            .rev()
-            .find_map(|(_, recorded)| match &recorded.event {
-                crate::DomainEvent::DataProcessingApproved(event) => {
-                    Some((event.clone(), position))
-                }
-                _ => None,
-            }))
+        Ok(approval_book(&state)
+            .key(topic_id, provider, purpose)
+            .and_then(|key| key.current())
+            .map(|approval| (approval.clone(), position)))
     }
 
     async fn expert_request_recipient(
@@ -1190,6 +1240,7 @@ impl PersistenceHarness for MemoryPersistenceHarness {
             workbench: store.clone(),
             notification_policy: store.clone(),
             access: store.clone(),
+            data_processing: store.clone(),
             projections: store,
         }
     }

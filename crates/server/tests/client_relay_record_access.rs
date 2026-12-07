@@ -226,6 +226,7 @@ async fn relays_and_no_responses_are_member_writable_hidden_from_outsiders_and_r
         topic_access: Some(store.clone()),
         topic_list: None,
         workbench_read: Some(store.clone()),
+        data_processing_read: None,
         ai_session_read: None,
         ai_model: None,
         ai_model_id: None,

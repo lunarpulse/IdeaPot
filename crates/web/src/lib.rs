@@ -27,6 +27,8 @@ pub(crate) mod concept_forms;
 pub(crate) mod context_header;
 pub(crate) mod context_summary;
 pub mod controls;
+pub(crate) mod data_processing_forms;
+pub mod data_processing_policy;
 pub mod execution;
 pub(crate) mod execution_records;
 pub(crate) mod expert_forms;

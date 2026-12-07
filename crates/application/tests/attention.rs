@@ -677,6 +677,7 @@ impl World {
                 store_responses: false,
                 hosted_tools: vec![],
                 approver_id: id(OWNER),
+                criteria: Default::default(),
                 approved_topic_ids: vec![world.topic],
             },
             world.command(),

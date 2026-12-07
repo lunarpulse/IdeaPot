@@ -160,6 +160,7 @@ async fn the_topic_list_names_only_topics_the_viewer_can_open() {
             topics: opened.clone(),
         })),
         workbench_read: Some(store.clone()),
+        data_processing_read: None,
         ai_session_read: Some(store.clone()),
         ai_model: None,
         ai_model_id: None,

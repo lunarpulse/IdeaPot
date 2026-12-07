@@ -168,6 +168,8 @@ pub fn evolve(state: &mut CommentState, event: &DomainEvent) {
         | DomainEvent::Delivery(_)
         | DomainEvent::TopicKeyQuestionPosed(_)
         | DomainEvent::DataProcessingApproved(_)
+        | DomainEvent::DataProcessingApprovalSet(_)
+        | DomainEvent::DataProcessingApprovalRevoked(_)
         | DomainEvent::AnchorReceiptRecorded(_)
         | DomainEvent::ArtifactImported(_)
         | DomainEvent::ArtifactVersionCreated(_)

@@ -192,6 +192,7 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
             store_responses: false,
             hosted_tools: vec![],
             approver_id: owner,
+            criteria: Default::default(),
             approved_topic_ids: vec![topic.topic_id],
         },
         Uuid::from_u128(51),
@@ -438,6 +439,7 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
             store_responses: false,
             hosted_tools: vec![],
             approver_id: other,
+            criteria: Default::default(),
             approved_topic_ids: vec![topic.topic_id],
         },
         Uuid::from_u128(51),
@@ -445,12 +447,21 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
     .await
     .expect("same command UUID under another principal is a distinct approval");
     let approval_counts: (i64, i64) = sqlx::query_as(
-        "SELECT COUNT(*), COUNT(DISTINCT approval_id) FROM data_processing_approval",
+        "SELECT COUNT(*), COUNT(DISTINCT stream_id) FROM events \
+         WHERE event_type = 'DataProcessingApprovalSet'",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
     assert_eq!(approval_counts, (2, 2));
+    // Both approvals name the same key: the second replaced the first.
+    let key_version: i64 =
+        sqlx::query_scalar("SELECT version FROM data_processing_key_approval WHERE topic_id = $1")
+            .bind(topic.topic_id.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(key_version, 2);
     drop(store);
     pool.close().await;
     sqlx::query(sqlx::AssertSqlSafe(format!("DROP DATABASE \"{database}\"")))

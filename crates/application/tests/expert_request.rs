@@ -158,6 +158,7 @@ impl World {
                 store_responses: false,
                 hosted_tools: vec![],
                 approver_id: world.owner,
+                criteria: Default::default(),
                 approved_topic_ids: vec![topic],
             },
             world.command(),

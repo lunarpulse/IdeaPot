@@ -407,20 +407,47 @@ async fn seed_rerun_emits_identical_json_and_preserves_existing_accounts() {
     let next_topic_id = next.topics[0].topic_id;
     assert_ne!(topic_id, next_topic_id);
 
-    // Repeating an operator decision is new intent, not a retry of an old receipt.
+    // Repeating an operator decision is new intent, not a retry of an old
+    // receipt, and it replaces only its own key: the other topic's approval
+    // keeps its version and settings.
+    let key_state = |topic: ideapot_kernel::Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, (i64, Option<String>)>(
+                "SELECT version, revoked_by FROM data_processing_key_approval \
+                 WHERE topic_id = $1 AND provider = 'openai' AND purpose = 'demo'",
+            )
+            .bind(topic.to_string())
+            .fetch_one(&pool)
+            .await
+            .expect("keyed processing approval")
+        }
+    };
+    let mut versions = [(topic_id, 1_i64), (next_topic_id, 1_i64)];
     for approved_topic in [topic_id, next_topic_id, topic_id] {
         run_approval(&database_url, owner_id, approved_topic);
-        let effective: Vec<ideapot_kernel::Uuid> = sqlx::query_scalar::<_, Vec<String>>(
-            "SELECT approved_topic_ids FROM data_processing_approval ORDER BY ledger_position DESC LIMIT 1",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("effective processing approval")
-        .into_iter()
-        .map(|raw| raw.parse().expect("canonical approved_topic_ids text"))
-        .collect();
-        assert_eq!(effective, vec![approved_topic]);
+        for (topic, version) in &mut versions {
+            if *topic == approved_topic {
+                *version += 1;
+            }
+        }
+        for (topic, version) in versions {
+            assert_eq!(key_state(topic).await, (version, None));
+        }
     }
+    // A withdrawal is its own explicit command and touches only its key.
+    run_revocation(&database_url, owner_id, topic_id);
+    assert_eq!(
+        key_state(topic_id).await,
+        (versions[0].1 + 1, Some(owner_id.to_string()))
+    );
+    assert_eq!(key_state(next_topic_id).await, (versions[1].1, None));
+    // Running it again records nothing more.
+    run_revocation(&database_url, owner_id, topic_id);
+    assert_eq!(
+        key_state(topic_id).await,
+        (versions[0].1 + 1, Some(owner_id.to_string()))
+    );
 
     // Workbench CLI uses the same application command, receipt and opaque
     // cursor as the browser rather than writing projection rows itself.
@@ -658,14 +685,15 @@ async fn committed_demo_seed_reruns_with_materials_and_topic_scoped_approval() {
             .await
             .unwrap();
     assert_eq!(registered, 2);
-    let approved: Vec<ideapot_kernel::Uuid> = sqlx::query_scalar::<_, Vec<String>>(
-        "SELECT approved_topic_ids FROM data_processing_approval ORDER BY ledger_position DESC LIMIT 1",
+    let approved: Vec<ideapot_kernel::Uuid> = sqlx::query_scalar::<_, String>(
+        "SELECT topic_id FROM data_processing_key_approval \
+         WHERE revoked_by IS NULL ORDER BY topic_id",
     )
-    .fetch_one(&pool)
+    .fetch_all(&pool)
     .await
     .expect("persisted demo approval")
     .into_iter()
-    .map(|raw| raw.parse().expect("canonical approved_topic_ids text"))
+    .map(|raw| raw.parse().expect("canonical topic_id text"))
     .collect();
     assert_eq!(approved, vec![topic.topic_id]);
     pool.close().await;
@@ -711,6 +739,36 @@ fn seed_command(database_url: &str, fixture: &std::path::Path) -> std::process::
 /// Blob root for CLI runs; the CLI only registers Markdown, so it stays empty.
 fn blob_dir() -> PathBuf {
     std::env::temp_dir().join("ideapot-cli-blobs")
+}
+
+fn run_revocation(
+    database_url: &str,
+    revoker_id: ideapot_kernel::Uuid,
+    topic_id: ideapot_kernel::Uuid,
+) {
+    let output = Command::new(env!("CARGO_BIN_EXE_ideapot-cli"))
+        .args([
+            "admin",
+            "data-processing",
+            "revoke",
+            "--revoker-id",
+            &revoker_id.to_string(),
+            "--provider",
+            "openai",
+            "--purpose",
+            "demo",
+            "--topic-id",
+            &topic_id.to_string(),
+        ])
+        .env("DATABASE_URL", database_url)
+        .env("CURSOR_KEY", CURSOR_KEY)
+        .output()
+        .expect("run revocation command");
+    assert!(
+        output.status.success(),
+        "revocation failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 fn run_approval(

@@ -8,7 +8,7 @@
 //! read observes — the same contract the pg adapter enforces with its advisory
 //! ledger barrier.
 
-use super::commit::{execute, query, storage_error, Row, I, T};
+use super::commit::{execute, query, storage_error, Cell, Row, I, T};
 use super::projection_state::{
     advance_projection_version, ensure_projection_version_row, read_projection_version,
 };
@@ -18,9 +18,9 @@ use ideapot_application::{
         workbench_topic_of, AccessReadPort, AiSessionReadPort, CursorTokenPort, PortError,
         ProjectionVersion, TopicListPort, WorkbenchReadPort, TOPIC_PROJECTION_NAME,
     },
-    AiSessionEvent, AiSessionState, AiSessionView, ContentRef, DataProcessingApproved, DomainEvent,
-    SessionInsight, SessionSummary, SessionTurn, TopicAccessFacts, TopicAccessSnapshot,
-    TopicAiContext, TopicListItem,
+    AiSessionEvent, AiSessionState, AiSessionView, ContentRef, DataProcessingApprovalSet,
+    DomainEvent, SessionInsight, SessionSummary, SessionTurn, TopicAccessFacts,
+    TopicAccessSnapshot, TopicAiContext, TopicListItem,
 };
 use ideapot_kernel::{
     canonical::Hash,
@@ -372,6 +372,143 @@ pub(super) async fn apply_topic_projection(
                 ],
             )
             .await?;
+            // Cutover fold: an earlier list-shaped approval restarts the keyed
+            // approvals from its own list; position-guarded like the keyed arms.
+            execute(
+                connection,
+                "DELETE FROM data_processing_key_approval WHERE ledger_position < ?",
+                vec![I(position)],
+            )
+            .await?;
+            let hosted_tools =
+                serde_json::to_string(&approval.hosted_tools).map_err(storage_error)?;
+            for topic_id in &approval.approved_topic_ids {
+                execute(
+                    connection,
+                    "INSERT INTO data_processing_key_approval \
+                     (topic_id, provider, purpose, model_id, store_responses, hosted_tools, \
+                      approver_id, version, ledger_position) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?) \
+                     ON CONFLICT (topic_id, provider, purpose) DO NOTHING",
+                    vec![
+                        T(topic_id.to_string()),
+                        T(approval.provider.clone()),
+                        T(approval.purpose.clone()),
+                        T(approval.model_id.clone()),
+                        I(i64::from(approval.store_responses)),
+                        T(hosted_tools.clone()),
+                        T(approval.approver_id.to_string()),
+                        I(position),
+                    ],
+                )
+                .await?;
+            }
+        }
+        DomainEvent::DataProcessingApprovalSet(approval) => {
+            let existing = query(
+                connection,
+                "SELECT version, ledger_position FROM data_processing_key_approval \
+                 WHERE topic_id = ? AND provider = ? AND purpose = ?",
+                vec![
+                    T(approval.topic_id.to_string()),
+                    T(approval.provider.clone()),
+                    T(approval.purpose.clone()),
+                ],
+            )
+            .await?;
+            let hosted_tools =
+                serde_json::to_string(&approval.hosted_tools).map_err(storage_error)?;
+            let flag = |value: Option<bool>| value.map_or(Cell::Null, |v| I(i64::from(v)));
+            let text = |value: &Option<String>| value.clone().map_or(Cell::Null, T);
+            match existing.first() {
+                // Already folded: a refold from an earlier checkpoint.
+                Some(row) if row.integer(1)? >= position => {}
+                Some(row) => {
+                    execute(
+                        connection,
+                        "UPDATE data_processing_key_approval SET model_id = ?, \
+                         store_responses = ?, hosted_tools = ?, approver_id = ?, \
+                         training_use_excluded = ?, abuse_log_retention_accepted = ?, \
+                         abuse_log_note = ?, subprocessors_reviewed_on = ?, revoked_by = NULL, \
+                         version = ?, ledger_position = ? \
+                         WHERE topic_id = ? AND provider = ? AND purpose = ?",
+                        vec![
+                            T(approval.model_id.clone()),
+                            I(i64::from(approval.store_responses)),
+                            T(hosted_tools),
+                            T(approval.approver_id.to_string()),
+                            flag(approval.criteria.training_use_excluded),
+                            flag(approval.criteria.abuse_log_retention_accepted),
+                            text(&approval.criteria.abuse_log_note),
+                            text(&approval.criteria.subprocessors_reviewed_on),
+                            I(row.integer(0)? + 1),
+                            I(position),
+                            T(approval.topic_id.to_string()),
+                            T(approval.provider.clone()),
+                            T(approval.purpose.clone()),
+                        ],
+                    )
+                    .await?;
+                }
+                None => {
+                    execute(
+                        connection,
+                        "INSERT INTO data_processing_key_approval \
+                         (topic_id, provider, purpose, model_id, store_responses, hosted_tools, \
+                          approver_id, training_use_excluded, abuse_log_retention_accepted, \
+                          abuse_log_note, subprocessors_reviewed_on, revoked_by, version, \
+                          ledger_position) \
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, ?)",
+                        vec![
+                            T(approval.topic_id.to_string()),
+                            T(approval.provider.clone()),
+                            T(approval.purpose.clone()),
+                            T(approval.model_id.clone()),
+                            I(i64::from(approval.store_responses)),
+                            T(hosted_tools),
+                            T(approval.approver_id.to_string()),
+                            flag(approval.criteria.training_use_excluded),
+                            flag(approval.criteria.abuse_log_retention_accepted),
+                            text(&approval.criteria.abuse_log_note),
+                            text(&approval.criteria.subprocessors_reviewed_on),
+                            I(position),
+                        ],
+                    )
+                    .await?;
+                }
+            }
+        }
+        DomainEvent::DataProcessingApprovalRevoked(revoked) => {
+            let existing = query(
+                connection,
+                "SELECT version, ledger_position FROM data_processing_key_approval \
+                 WHERE topic_id = ? AND provider = ? AND purpose = ?",
+                vec![
+                    T(revoked.topic_id.to_string()),
+                    T(revoked.provider.clone()),
+                    T(revoked.purpose.clone()),
+                ],
+            )
+            .await?;
+            if let Some(row) = existing.first() {
+                if row.integer(1)? < position {
+                    execute(
+                        connection,
+                        "UPDATE data_processing_key_approval SET revoked_by = ?, version = ?, \
+                         ledger_position = ? \
+                         WHERE topic_id = ? AND provider = ? AND purpose = ?",
+                        vec![
+                            T(revoked.revoked_by.to_string()),
+                            I(row.integer(0)? + 1),
+                            I(position),
+                            T(revoked.topic_id.to_string()),
+                            T(revoked.provider.clone()),
+                            T(revoked.purpose.clone()),
+                        ],
+                    )
+                    .await?;
+                }
+            }
         }
         DomainEvent::TopicPurposeRevised(_)
         | DomainEvent::TopicInvariantProposed(_)
@@ -1316,7 +1453,10 @@ impl AiSessionReadPort for TursoTopicStore {
 
     async fn current_data_processing(
         &self,
-    ) -> Result<Option<(DataProcessingApproved, LedgerPosition)>, PortError> {
+        topic_id: Uuid,
+        provider: &str,
+        purpose: &str,
+    ) -> Result<Option<(DataProcessingApprovalSet, LedgerPosition)>, PortError> {
         self.catch_up_topic_projections().await?;
         let mut connection = super::connect(&self.commit.database)?;
         let read = connection
@@ -1326,10 +1466,16 @@ impl AiSessionReadPort for TursoTopicStore {
         let outcome = async {
             let row = query(
                 &read,
-                "SELECT provider, model_id, purpose, store_responses, hosted_tools, \
-                        approver_id, approved_topic_ids, ledger_position \
-                 FROM data_processing_approval ORDER BY ledger_position DESC LIMIT 1",
-                vec![],
+                &format!(
+                    "SELECT {KEY_COLUMNS} FROM data_processing_key_approval \
+                     WHERE topic_id = ? AND provider = ? AND purpose = ? \
+                       AND revoked_by IS NULL"
+                ),
+                vec![
+                    T(topic_id.to_string()),
+                    T(provider.to_owned()),
+                    T(purpose.to_owned()),
+                ],
             )
             .await?
             .into_iter()
@@ -1338,23 +1484,8 @@ impl AiSessionReadPort for TursoTopicStore {
                 return Ok(None);
             };
             let authorization_position = ledger_head(&read).await?;
-            let hosted_tools: Vec<String> =
-                serde_json::from_str(&row.text(4)?).map_err(storage_error)?;
-            let approved: Vec<String> =
-                serde_json::from_str(&row.text(6)?).map_err(storage_error)?;
             Ok(Some((
-                DataProcessingApproved {
-                    provider: row.text(0)?,
-                    model_id: row.text(1)?,
-                    purpose: row.text(2)?,
-                    store_responses: row.integer(3)? != 0,
-                    hosted_tools,
-                    approver_id: canonical_uuid("approver_id", &row.text(5)?)?,
-                    approved_topic_ids: approved
-                        .iter()
-                        .map(|raw| canonical_uuid("approved_topic_ids", raw))
-                        .collect::<Result<Vec<_>, _>>()?,
-                },
+                key_state_from_row(topic_id, &row)?.approval,
                 LedgerPosition::try_from(authorization_position).map_err(storage_error)?,
             )))
         }
@@ -1500,6 +1631,118 @@ impl AiSessionReadPort for TursoTopicStore {
 }
 
 /// One session stream's `AiSession` rows in stream order, undecoded.
+/// Columns `key_state_from_row` reads, in order.
+const KEY_COLUMNS: &str = "provider, purpose, model_id, store_responses, hosted_tools, \
+     approver_id, training_use_excluded, abuse_log_retention_accepted, abuse_log_note, \
+     subprocessors_reviewed_on, revoked_by, version, ledger_position";
+
+fn key_state_from_row(
+    topic_id: Uuid,
+    row: &Row,
+) -> Result<ideapot_application::ApprovalKeyState, PortError> {
+    let flag = |index: usize| -> Result<Option<bool>, PortError> {
+        Ok(row.optional_integer(index)?.map(|value| value != 0))
+    };
+    let hosted_tools: Vec<String> = serde_json::from_str(&row.text(4)?).map_err(storage_error)?;
+    Ok(ideapot_application::ApprovalKeyState {
+        version: u64::try_from(row.integer(11)?).map_err(storage_error)?,
+        approval: DataProcessingApprovalSet {
+            topic_id,
+            provider: row.text(0)?,
+            model_id: row.text(2)?,
+            purpose: row.text(1)?,
+            store_responses: row.integer(3)? != 0,
+            hosted_tools,
+            approver_id: canonical_uuid("approver_id", &row.text(5)?)?,
+            criteria: ideapot_application::ApprovalCriteria {
+                training_use_excluded: flag(6)?,
+                abuse_log_retention_accepted: flag(7)?,
+                abuse_log_note: row.optional_text(8)?,
+                subprocessors_reviewed_on: row.optional_text(9)?,
+            },
+        },
+        revoked_by: row
+            .optional_text(10)?
+            .map(|raw| canonical_uuid("revoked_by", &raw))
+            .transpose()?,
+        position: LedgerPosition::try_from(row.integer(12)?).map_err(storage_error)?,
+    })
+}
+
+#[async_trait::async_trait]
+impl ideapot_application::DataProcessingReadPort for TursoTopicStore {
+    async fn data_processing_keys(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<ideapot_application::DataProcessingKeys, PortError> {
+        self.catch_up_topic_projections().await?;
+        let mut connection = super::connect(&self.commit.database)?;
+        let read = connection
+            .transaction_with_behavior(::turso::transaction::TransactionBehavior::Deferred)
+            .await
+            .map_err(storage_error)?;
+        let outcome = async {
+            let rows = query(
+                &read,
+                &format!(
+                    "SELECT {KEY_COLUMNS} FROM data_processing_key_approval \
+                     WHERE topic_id = ? ORDER BY provider, purpose"
+                ),
+                vec![T(topic_id.to_string())],
+            )
+            .await?;
+            let head = ledger_head(&read).await?;
+            Ok(ideapot_application::DataProcessingKeys {
+                keys: rows
+                    .iter()
+                    .map(|row| key_state_from_row(topic_id, row))
+                    .collect::<Result<Vec<_>, _>>()?,
+                position: LedgerPosition::try_from(head).map_err(storage_error)?,
+            })
+        }
+        .await;
+        finish_read(read, outcome).await
+    }
+
+    async fn data_processing_history(
+        &self,
+        topic_id: Uuid,
+        provider: &str,
+        purpose: &str,
+    ) -> Result<Vec<ideapot_application::RecordedDomainEvent>, PortError> {
+        self.catch_up_topic_projections().await?;
+        let mut connection = super::connect(&self.commit.database)?;
+        let read = connection
+            .transaction_with_behavior(::turso::transaction::TransactionBehavior::Deferred)
+            .await
+            .map_err(storage_error)?;
+        let outcome = async {
+            let rows = query(
+                &read,
+                "SELECT sequence_number,stream_id,stream_version,schema_version,event_type, \
+                 actor_kind,actor_id,payload,metadata,recorded_at \
+                 FROM events \
+                 WHERE event_type IN ('DataProcessingApprovalSet', 'DataProcessingApprovalRevoked') \
+                   AND json_extract(metadata, '$.event.topic_id') = ? \
+                   AND json_extract(metadata, '$.event.provider') = ? \
+                   AND json_extract(metadata, '$.event.purpose') = ? \
+                 ORDER BY sequence_number",
+                vec![
+                    T(topic_id.to_string()),
+                    T(provider.to_owned()),
+                    T(purpose.to_owned()),
+                ],
+            )
+            .await?;
+            rows.iter()
+                .map(super::ledger::decode)
+                .collect::<Result<Vec<_>, _>>()
+        }
+        .await;
+        finish_read(read, outcome).await
+    }
+}
+
 async fn session_event_rows(
     read: &::turso::Connection,
     session_id: Uuid,

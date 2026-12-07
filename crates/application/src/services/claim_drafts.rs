@@ -23,6 +23,7 @@
 //! Impact tracking reads the pins from the request, so a later revision,
 //! withdrawal or access loss of any pinned material marks the draft.
 
+use super::data_processing::{MODEL_PROVIDER, MODEL_PURPOSE};
 use std::collections::BTreeSet;
 
 use super::access::AccessService;
@@ -41,7 +42,7 @@ use crate::{
         AccessReadPort, AiSessionReadPort, CommitBatch, ContentWrite, ExpectedStreamVersion,
         IdempotencyKey, IdempotencyRecord, JobProgress, ModelRequest, TopicSnapshotGuard,
     },
-    ActorKind, AiSessionView, AskQuestion, ContentRef, DataProcessingApproved, DomainEvent,
+    ActorKind, AiSessionView, AskQuestion, ContentRef, DataProcessingApprovalSet, DomainEvent,
     MaterialCitation, MissingPerspective, PartialPerspective, Principal, Uuid, WorkbenchSnapshot,
 };
 use ideapot_domain::ai_session::{
@@ -348,12 +349,12 @@ pub async fn suggest_claim_draft_with_progress(
         return Err(AiSessionCommandError::BudgetExhausted);
     }
     let topic_id = view.state.topic_id;
-    let (approval, approval_position): (DataProcessingApproved, crate::LedgerPosition) = reader
-        .current_data_processing()
+    let (approval, approval_position): (DataProcessingApprovalSet, crate::LedgerPosition) = reader
+        .current_data_processing(topic_id, MODEL_PROVIDER, MODEL_PURPOSE)
         .await
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::Denied)?;
-    if !approval.permits("openai", model_id, "demo", topic_id) {
+    if !approval.permits(MODEL_PROVIDER, model_id, MODEL_PURPOSE, topic_id) {
         return Err(AiSessionCommandError::Denied);
     }
     if budget_block(&view.state) == Some(BudgetBlock::SessionPaused) {
@@ -454,11 +455,11 @@ pub async fn suggest_claim_draft_with_progress(
         return Err(AiSessionCommandError::Conflict);
     }
     let (refreshed_approval, refreshed_approval_position) = reader
-        .current_data_processing()
+        .current_data_processing(topic_id, MODEL_PROVIDER, MODEL_PURPOSE)
         .await
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::Denied)?;
-    if !refreshed_approval.permits("openai", model_id, "demo", topic_id) {
+    if !refreshed_approval.permits(MODEL_PROVIDER, model_id, MODEL_PURPOSE, topic_id) {
         return Err(AiSessionCommandError::Denied);
     }
     let approval_position = approval_position.max(refreshed_approval_position);
@@ -474,7 +475,12 @@ pub async fn suggest_claim_draft_with_progress(
             run_id: None,
             // Only a changed approval conflicts; the selected material and
             // share streams are pinned by version.
-            guard: TopicSnapshotGuard::approval_only(topic_id, approval_position),
+            guard: TopicSnapshotGuard::approval_only(
+                topic_id,
+                MODEL_PROVIDER,
+                MODEL_PURPOSE,
+                approval_position,
+            ),
             expected_versions: expected_versions(&context_versions),
             before_admission: Vec::new(),
         },
@@ -516,11 +522,11 @@ pub async fn suggest_claim_draft_with_progress(
             return Err(AiSessionCommandError::Conflict);
         }
         let (commit_approval, commit_approval_position) = reader
-            .current_data_processing()
+            .current_data_processing(topic_id, MODEL_PROVIDER, MODEL_PURPOSE)
             .await
             .map_err(map_commit)?
             .ok_or(AiSessionCommandError::Denied)?;
-        if !commit_approval.permits("openai", model_id, "demo", topic_id) {
+        if !commit_approval.permits(MODEL_PROVIDER, model_id, MODEL_PURPOSE, topic_id) {
             return Err(AiSessionCommandError::Denied);
         }
         let result_approval_position = approval_position.max(commit_approval_position);
@@ -648,6 +654,8 @@ pub async fn suggest_claim_draft_with_progress(
                 // changed approval conflicts too.
                 topic_guard: Some(TopicSnapshotGuard::approval_only(
                     topic_id,
+                    MODEL_PROVIDER,
+                    MODEL_PURPOSE,
                     result_approval_position,
                 )),
                 expected_versions: versions,

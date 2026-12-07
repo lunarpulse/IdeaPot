@@ -2407,6 +2407,7 @@ async fn ai_outputs_never_go_stale_and_never_read_the_correction() {
             store_responses: false,
             hosted_tools: Vec::new(),
             approver_id: id(OWNER),
+            criteria: Default::default(),
             approved_topic_ids: vec![f.topic],
         },
         f.command(),

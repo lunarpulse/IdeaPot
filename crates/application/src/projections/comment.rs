@@ -117,6 +117,8 @@ fn fold_inner(
             | DomainEvent::Concept(_)
             | DomainEvent::Delivery(_)
             | DomainEvent::DataProcessingApproved(_)
+            | DomainEvent::DataProcessingApprovalSet(_)
+            | DomainEvent::DataProcessingApprovalRevoked(_)
             | DomainEvent::SharingAdminDesignated(_)
             | DomainEvent::SharingAdminRevoked(_)
             | DomainEvent::SharingDefaultSet(_)

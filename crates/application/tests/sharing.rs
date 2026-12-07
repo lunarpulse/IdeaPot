@@ -45,7 +45,10 @@ impl AiSessionReadPort for Sessions {
     }
     async fn current_data_processing(
         &self,
-    ) -> Result<Option<(DataProcessingApproved, LedgerPosition)>, PortError> {
+        _topic_id: Uuid,
+        _provider: &str,
+        _purpose: &str,
+    ) -> Result<Option<(DataProcessingApprovalSet, LedgerPosition)>, PortError> {
         Ok(None)
     }
     async fn expert_request_recipient(&self, _: Uuid, _: Uuid) -> Result<Option<Uuid>, PortError> {

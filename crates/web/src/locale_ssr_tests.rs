@@ -4090,3 +4090,32 @@ fn the_decision_change_and_what_agree_needs_render_korean() {
     // The read failure keeps "Not current"; the change never says it.
     assert!(!english.contains("Not current"), "{english}");
 }
+
+/// The model data-processing panel in Korean: the heading, rows, criteria, the
+/// version and the change controls are Korean, no English heading is left and
+/// no record id is on the page.
+#[test]
+fn the_data_processing_panel_renders_korean_and_names_no_account() {
+    use crate::settings_area::tests::render_data_panel_in;
+    let html = render_data_panel_in(Text::new(UiLocale::Ko));
+    for text in [
+        "모델 데이터 처리",
+        "abuse 로그(30일)",
+        "학습 사용",
+        "하위 처리자",
+        "승인 버전 2",
+        "이 승인 대체",
+        "이 승인 철회",
+    ] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+    assert!(!html.contains("Model data processing"), "{html}");
+    let uuid_like = html.as_bytes().windows(36).any(|window| {
+        window[8] == b'-'
+            && window[13] == b'-'
+            && window[18] == b'-'
+            && window[23] == b'-'
+            && window.iter().all(|b| b.is_ascii_hexdigit() || *b == b'-')
+    });
+    assert!(!uuid_like, "{html}");
+}

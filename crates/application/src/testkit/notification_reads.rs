@@ -6,7 +6,8 @@ use crate::{
         NotificationPolicySnapshot, ParticipantExpertExchanges, TopicAiContext, WorkbenchReadPort,
         WorkbenchSnapshot,
     },
-    AiSessionState, DataProcessingApproved, LedgerPosition, PortError, TopicAccessSnapshot, Uuid,
+    AiSessionState, DataProcessingApprovalSet, LedgerPosition, PortError, TopicAccessSnapshot,
+    Uuid,
 };
 use async_trait::async_trait;
 use parking_lot::Mutex;
@@ -118,7 +119,10 @@ impl AiSessionReadPort for NotificationReads {
     }
     async fn current_data_processing(
         &self,
-    ) -> Result<Option<(DataProcessingApproved, LedgerPosition)>, PortError> {
+        _: Uuid,
+        _: &str,
+        _: &str,
+    ) -> Result<Option<(DataProcessingApprovalSet, LedgerPosition)>, PortError> {
         Ok(None)
     }
     async fn expert_request_recipient(

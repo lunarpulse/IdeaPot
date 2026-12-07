@@ -58,6 +58,13 @@ impl Row {
             _ => Err(storage_error("expected blob")),
         }
     }
+    pub(crate) fn optional_integer(&self, index: usize) -> Result<Option<i64>, PortError> {
+        match self.0.get_value(index).map_err(storage_error)? {
+            ::turso::Value::Integer(v) => Ok(Some(v)),
+            ::turso::Value::Null => Ok(None),
+            _ => Err(storage_error("expected integer or null")),
+        }
+    }
     pub(crate) fn optional_text(&self, index: usize) -> Result<Option<String>, PortError> {
         match self.0.get_value(index).map_err(storage_error)? {
             ::turso::Value::Text(v) => Ok(Some(v)),
@@ -422,20 +429,29 @@ async fn commit_batch(
             }
             TopicSnapshotGuardScope::ApprovalOnly => false,
         };
-        let approval_tripped = match guard.approval_position {
-            Some(approved) => {
+        let approval_tripped = match (guard.approval_position, &guard.approval_key) {
+            (Some(approved), Some((provider, purpose))) => {
                 let approved = i64::try_from(approved.0).map_err(storage_error)?;
                 !query(
                     connection,
                     "SELECT sequence_number FROM events WHERE sequence_number > ? \
-                     AND event_type = 'DataProcessingApproved' \
+                     AND event_type IN ('DataProcessingApprovalSet', \
+                                        'DataProcessingApprovalRevoked') \
+                     AND json_extract(metadata, '$.event.topic_id') = ? \
+                     AND json_extract(metadata, '$.event.provider') = ? \
+                     AND json_extract(metadata, '$.event.purpose') = ? \
                      ORDER BY sequence_number LIMIT 1",
-                    vec![I(approved)],
+                    vec![
+                        I(approved),
+                        T(guard.topic_id.to_string()),
+                        T(provider.clone()),
+                        T(purpose.clone()),
+                    ],
                 )
                 .await?
                 .is_empty()
             }
-            None => false,
+            _ => false,
         };
         let tripped = tripped || approval_tripped;
         if tripped {

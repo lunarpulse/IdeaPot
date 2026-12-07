@@ -84,6 +84,7 @@ async fn a_member_reads_the_deployment_value_and_a_nonmember_is_refused() {
         topic_access: Some(store.clone()),
         topic_list: None,
         workbench_read: Some(store.clone()),
+        data_processing_read: None,
         ai_session_read: None,
         ai_model: None,
         ai_model_id: None,

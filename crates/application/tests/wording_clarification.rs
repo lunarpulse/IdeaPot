@@ -33,16 +33,16 @@ use ideapot_application::{
     AccessReadPort, Actor, ActorKind, AiSessionCommandError as Error, AiSessionEvent,
     AiSessionModelPorts, AiSessionReadPort, AiSessionResult, AiSessionState, AiSessionView,
     ApproveDataProcessing, ClarifiedField, CommandExecutionGuard, CommitBatch, CommitPort,
-    CommitReceipt, ContentRef, CoverageFinding, CoverageLevel, DataProcessingApproved, DomainEvent,
-    ExpectedStreamVersion, IdempotencyKey, JobProgress, LedgerPosition, MeaningChangePoint,
-    MembershipAction, MembershipRequest, ModelAnswer, ModelError, ModelPort, ModelRequest,
-    OpenTopicRequest, PartialPerspective, ParticipantExpertExchanges, PerspectiveKind, PortError,
-    Principal, ProposedKeyQuestion, RecordedDomainEvent, ReuseCandidates, SessionProvenance,
-    SessionTurn, SharingError, SharingService, SuggestWordingClarificationRequest,
-    TopicAccessSnapshot, TopicAgreementService, TopicAiContext, TopicSnapshotGuardScope,
-    TopicUnderstandingService, UnderstandingReads, Uuid, WordingClarificationOutput,
-    WordingClarificationProposal, WordingClarificationRequest, WordingClarificationView,
-    WorkbenchReadPort, WorkbenchSnapshot, BREADTH_DEPTH_CHECK_PURPOSE,
+    CommitReceipt, ContentRef, CoverageFinding, CoverageLevel, DataProcessingApprovalSet,
+    DomainEvent, ExpectedStreamVersion, IdempotencyKey, JobProgress, LedgerPosition,
+    MeaningChangePoint, MembershipAction, MembershipRequest, ModelAnswer, ModelError, ModelPort,
+    ModelRequest, OpenTopicRequest, PartialPerspective, ParticipantExpertExchanges,
+    PerspectiveKind, PortError, Principal, ProposedKeyQuestion, RecordedDomainEvent,
+    ReuseCandidates, SessionProvenance, SessionTurn, SharingError, SharingService,
+    SuggestWordingClarificationRequest, TopicAccessSnapshot, TopicAgreementService, TopicAiContext,
+    TopicSnapshotGuardScope, TopicUnderstandingService, UnderstandingReads, Uuid,
+    WordingClarificationOutput, WordingClarificationProposal, WordingClarificationRequest,
+    WordingClarificationView, WorkbenchReadPort, WorkbenchSnapshot, BREADTH_DEPTH_CHECK_PURPOSE,
     WORDING_CLARIFICATION_ASSEMBLY_VERSION, WORDING_CLARIFICATION_INSTRUCTIONS,
     WORDING_CLARIFICATION_PROMPT_PREFIX, WORDING_CLARIFICATION_PURPOSE,
 };
@@ -402,9 +402,15 @@ impl AiSessionReadPort for Reader {
 
     async fn current_data_processing(
         &self,
-    ) -> Result<Option<(DataProcessingApproved, LedgerPosition)>, PortError> {
+        topic_id: Uuid,
+        provider: &str,
+        purpose: &str,
+    ) -> Result<Option<(DataProcessingApprovalSet, LedgerPosition)>, PortError> {
         self.count();
-        let current = self.store.current_data_processing().await?;
+        let current = self
+            .store
+            .current_data_processing(topic_id, provider, purpose)
+            .await?;
         if self.approvals.fetch_add(1, Ordering::SeqCst) > 0 && self.revoke {
             return Ok(None);
         }
@@ -655,12 +661,33 @@ impl World {
                 store_responses: false,
                 hosted_tools: vec![],
                 approver_id: id(OWNER),
+                criteria: Default::default(),
                 approved_topic_ids: topics,
             },
             self.command(),
         )
         .await
         .expect("approval");
+    }
+
+    /// Withdraws the approval of this world's topic for the model calls.
+    async fn revoke(&self) {
+        ideapot_application::revoke_data_processing(
+            self.store.as_ref(),
+            self.store.as_ref(),
+            &self.ids,
+            self.clock.as_ref(),
+            &human(OWNER),
+            ideapot_application::RevokeDataProcessingApproval {
+                topic_id: self.topic,
+                provider: "openai".into(),
+                purpose: "demo".into(),
+                revoked_by: id(OWNER),
+            },
+            self.command(),
+        )
+        .await
+        .expect("approval withdrawn");
     }
 
     async fn member(&self, member: u128, action: MembershipAction) {
@@ -1163,7 +1190,11 @@ async fn a_suggestion_records_question_events_in_one_exact_batch_and_is_split_of
         .expect("topic access");
     let (_, approval_position) = w
         .store
-        .current_data_processing()
+        .current_data_processing(
+            w.topic,
+            ideapot_application::MODEL_PROVIDER,
+            ideapot_application::MODEL_PURPOSE,
+        )
         .await
         .unwrap()
         .expect("approval");
@@ -1201,6 +1232,11 @@ async fn a_suggestion_records_question_events_in_one_exact_batch_and_is_split_of
             &guarded.topic_guard,
             Some(guard) if guard.scope == TopicSnapshotGuardScope::ApprovalOnly
                 && guard.approval_position == Some(expected_position)
+                && guard.approval_key
+                    == Some((
+                        ideapot_application::MODEL_PROVIDER.to_owned(),
+                        ideapot_application::MODEL_PURPOSE.to_owned()
+                    ))
                 && guard.topic_id == w.topic
         ));
     }
@@ -1721,8 +1757,13 @@ async fn missing_mismatched_or_revoked_approval_and_missing_budget_deny_without_
     assert_eq!(w.suggest().await, Err(Error::Denied), "no approval");
     w.approve(vec![w.topic], "other-model").await;
     assert_eq!(w.suggest().await, Err(Error::Denied), "other model");
-    w.approve(vec![id(0xD1FF)], MODEL).await;
-    assert_eq!(w.suggest().await, Err(Error::Denied), "other topic");
+    // An approval of another topic never covers this one.
+    let elsewhere = World::build(3, false).await;
+    elsewhere
+        .propose(WORDING, CONDITIONS, UNCERTAINTY, vec![elsewhere.p])
+        .await;
+    elsewhere.approve(vec![id(0xD1FF)], MODEL).await;
+    assert_eq!(elsewhere.suggest().await, Err(Error::Denied), "other topic");
     w.approve(vec![w.topic], MODEL).await;
     for budget in [None, Some(0)] {
         let attempt = Attempt {
@@ -3211,7 +3252,7 @@ impl JobProgress for RevokingProgress<'_> {
     async fn entered(&self, job: JobKindWire, stage: ProgressStageWire) {
         self.log.entered(job, stage).await;
         if stage == ProgressStageWire::ModelWait {
-            self.world.approve(Vec::new(), MODEL).await;
+            self.world.revoke().await;
         }
     }
 }

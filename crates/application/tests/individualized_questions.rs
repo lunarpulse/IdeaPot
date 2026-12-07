@@ -29,15 +29,15 @@ use ideapot_application::{
     AiSessionReadPort, AiSessionResult, AiSessionState, AiSessionView, AlignmentInvalidated,
     AlignmentOutcome, AlignmentRecorded, ApproveDataProcessing, AreaImportance,
     BreadthDepthCheckOutput, BreadthDepthCheckView, CheckArea, CommandExecutionGuard, CommitBatch,
-    CommitPort, CommitReceipt, ContentRef, CoverageFinding, CoverageLevel, DataProcessingApproved,
-    DomainEvent, EventId, ExpectedStreamVersion, IdempotencyKey, KeyQuestionAdoption,
-    KeyQuestionAnswer, KeyQuestionSelection, LedgerPosition, MembershipAction, MembershipRequest,
-    MisunderstandingMark, ModelAnswer, ModelError, ModelPort, ModelRequest, OpenTopicRequest,
-    PartialPerspective, ParticipantExpertExchanges, PortError, Principal, ProposalSource,
-    ProposedKeyQuestion, SessionTurn, SharingService, TopicAccessSnapshot, TopicAiContext,
-    TopicSnapshotGuard, TopicUnderstandingService, Uuid, WorkbenchError, WorkbenchReadPort,
-    WorkbenchSnapshot, BREADTH_DEPTH_ASSEMBLY_VERSION, BREADTH_DEPTH_CHECK_PURPOSE,
-    BREADTH_DEPTH_PROMPT_PREFIX,
+    CommitPort, CommitReceipt, ContentRef, CoverageFinding, CoverageLevel,
+    DataProcessingApprovalSet, DomainEvent, EventId, ExpectedStreamVersion, IdempotencyKey,
+    KeyQuestionAdoption, KeyQuestionAnswer, KeyQuestionSelection, LedgerPosition, MembershipAction,
+    MembershipRequest, MisunderstandingMark, ModelAnswer, ModelError, ModelPort, ModelRequest,
+    OpenTopicRequest, PartialPerspective, ParticipantExpertExchanges, PortError, Principal,
+    ProposalSource, ProposedKeyQuestion, SessionTurn, SharingService, TopicAccessSnapshot,
+    TopicAiContext, TopicSnapshotGuard, TopicUnderstandingService, Uuid, WorkbenchError,
+    WorkbenchReadPort, WorkbenchSnapshot, BREADTH_DEPTH_ASSEMBLY_VERSION,
+    BREADTH_DEPTH_CHECK_PURPOSE, BREADTH_DEPTH_PROMPT_PREFIX,
 };
 use ideapot_wire::{
     agreement::{AgreementActionWire, AgreementCommandWire},
@@ -518,9 +518,14 @@ impl AiSessionReadPort for Probe {
 
     async fn current_data_processing(
         &self,
-    ) -> Result<Option<(DataProcessingApproved, LedgerPosition)>, PortError> {
+        topic_id: Uuid,
+        provider: &str,
+        purpose: &str,
+    ) -> Result<Option<(DataProcessingApprovalSet, LedgerPosition)>, PortError> {
         self.log("current_data_processing".into());
-        self.store.current_data_processing().await
+        self.store
+            .current_data_processing(topic_id, provider, purpose)
+            .await
     }
 
     async fn expert_request_recipient(
@@ -679,12 +684,33 @@ impl World {
                 store_responses: false,
                 hosted_tools: vec![],
                 approver_id: id(OWNER),
+                criteria: Default::default(),
                 approved_topic_ids: topics,
             },
             self.command(),
         )
         .await
         .expect("approval");
+    }
+
+    /// Withdraws the approval of this world's topic for the model calls.
+    async fn revoke(&self) {
+        ideapot_application::revoke_data_processing(
+            self.store.as_ref(),
+            self.store.as_ref(),
+            &self.ids,
+            self.clock.as_ref(),
+            &human(OWNER),
+            ideapot_application::RevokeDataProcessingApproval {
+                topic_id: self.topic,
+                provider: "openai".into(),
+                purpose: "demo".into(),
+                revoked_by: id(OWNER),
+            },
+            self.command(),
+        )
+        .await
+        .expect("approval withdrawn");
     }
 
     async fn member(&self, member: u128, action: MembershipAction) {
@@ -1723,7 +1749,7 @@ async fn adopting_records_one_private_session_event_with_human_text_and_no_debit
 async fn adoption_needs_no_question_left_no_resumed_session_and_no_processing_approval() {
     // The processing approval no longer covers the topic.
     let (w, _, check) = checked(3).await;
-    w.approve(Vec::new()).await;
+    w.revoke().await;
     assert_eq!(w.check(Vec::new()).await, Err(Error::Denied));
     let calls = w.model.calls();
     w.adopt(check, both())

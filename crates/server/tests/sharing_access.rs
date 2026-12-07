@@ -197,18 +197,22 @@ impl AiSessionReadPort for Reader {
     }
     async fn current_data_processing(
         &self,
-    ) -> Result<Option<(DataProcessingApproved, LedgerPosition)>, PortError> {
-        Ok(self
-            .store
-            .events()
-            .iter()
-            .rev()
-            .find_map(|recorded| match &recorded.event {
-                DomainEvent::DataProcessingApproved(event) => Some((
-                    event.clone(),
+        topic_id: Uuid,
+        provider: &str,
+        purpose: &str,
+    ) -> Result<Option<(DataProcessingApprovalSet, LedgerPosition)>, PortError> {
+        let mut book = ideapot_application::ApprovalBook::default();
+        for (index, recorded) in self.store.events().iter().enumerate() {
+            book.apply(&recorded.event, LedgerPosition(index as u64 + 1));
+        }
+        Ok(book
+            .key(topic_id, provider, purpose)
+            .and_then(|key| key.current())
+            .map(|approval| {
+                (
+                    approval.clone(),
                     LedgerPosition(self.store.event_count() as u64),
-                )),
-                _ => None,
+                )
             }))
     }
     async fn expert_request_recipient(
@@ -389,6 +393,7 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
             purpose: "demo".into(),
             store_responses: false,
             hosted_tools: Vec::new(),
+            criteria: Default::default(),
             approved_topic_ids: vec![topic],
             approver_id: owner,
         },
@@ -427,6 +432,7 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
         topic_access: Some(store.clone()),
         topic_list: None,
         workbench_read: Some(store.clone()),
+        data_processing_read: None,
         ai_session_read: Some(reader.clone()),
         ai_model: Some(Arc::new(Model)),
         ai_model_id: Some("test-model".into()),

@@ -29,7 +29,9 @@ use ideapot_wire::execution::ExecutionsWire;
 use ideapot_wire::impact::ImpactReviewWire;
 use ideapot_wire::understanding::TopicUnderstandingWire;
 use ideapot_wire::workbench::TopicWorkbenchWire;
-use ideapot_wire::{AutomationLimitPolicyWire, NotificationSettingsWire, SharingPolicyWire};
+use ideapot_wire::{
+    AutomationLimitPolicyWire, DataProcessingWire, NotificationSettingsWire, SharingPolicyWire,
+};
 
 use crate::context_header::{RefusedTopic, TopicContext};
 use crate::controls::{ActionControl, ActionKind, FeedbackMessage, Tone};
@@ -1538,6 +1540,117 @@ where
     }
 }
 
+/// The topic's model data-processing approvals, read for the settings screen
+/// (S-12). Like the automation limit it is outside the frame's latch and
+/// refusal (a failure is said where it is shown) and starts the first time the
+/// settings screen opens (`active`: no request before, so server rendering
+/// makes none). It reads again with the header's Read again (`reload`) and
+/// after every write of the panel, confirmed or conflicted (`revision`): the
+/// approvals are a security setting, so the last successful read stays
+/// through a failed one only with its failure said (see [`ReadState`]).
+#[derive(Clone, Copy)]
+pub(crate) struct DataProcessingRead {
+    pub(crate) resource: Resource<ReadResult<DataProcessingWire>>,
+    pub(crate) state: Signal<ReadState<DataProcessingWire>>,
+    pub(crate) active: Signal<bool>,
+    pub(crate) revision: Signal<u64>,
+}
+
+impl DataProcessingRead {
+    /// The approvals of the last successful read; none before one answered
+    /// or while the first one failed.
+    pub(crate) fn approvals(&self) -> Option<Rc<DataProcessingWire>> {
+        self.state
+            .read()
+            .view(self.resource.read_unchecked().as_ref(), never_refused)
+    }
+
+    /// Whether the latest read failed.
+    pub(crate) fn failed(&self) -> bool {
+        matches!(&*self.resource.read_unchecked(), Some(Err(_)))
+    }
+
+    /// Whether this read failed and whether one is under way; a read that
+    /// has not started is neither.
+    pub(crate) fn status(&self) -> ReadStatus {
+        let started = (self.active)();
+        ReadStatus {
+            failed: started && self.failed(),
+            updating: started && !self.resource.finished(),
+        }
+    }
+
+    /// Asks for one more read: a write of the panel was confirmed or found
+    /// the approvals changed.
+    pub(crate) fn read_again(&self) {
+        let mut revision = self.revision;
+        revision += 1;
+    }
+}
+
+/// The data-processing approvals read (see [`DataProcessingRead`]): started
+/// by `active`, then again by `revision` and `reload`.
+pub(crate) fn use_data_processing_read(
+    topic_id: String,
+    revision: Signal<u64>,
+    reload: Signal<u64>,
+    active: Signal<bool>,
+) -> DataProcessingRead {
+    use_data_processing_read_from(
+        topic_id,
+        revision,
+        reload,
+        active,
+        crate::data_processing_policy::read_data_processing_policy,
+    )
+}
+
+/// [`use_data_processing_read`] with the read it makes (the tests stand in
+/// for the server's).
+pub(crate) fn use_data_processing_read_from<F, Fut>(
+    topic_id: String,
+    revision: Signal<u64>,
+    reload: Signal<u64>,
+    active: Signal<bool>,
+    fetch: F,
+) -> DataProcessingRead
+where
+    F: Fn(String) -> Fut + Copy + 'static,
+    Fut: Future<Output = Result<DataProcessingWire, ServerFnError>> + 'static,
+{
+    let resource = use_resource(move || {
+        let started = active();
+        let _revision = revision();
+        let _reload = reload();
+        let topic_id = topic_id.clone();
+        async move {
+            // Not started: no request until the settings screen opens.
+            if !started {
+                return std::future::pending().await;
+            }
+            fetch(topic_id).await.map(Rc::new)
+        }
+    });
+    let mut state = use_signal(ReadState::default);
+    use_effect(move || {
+        let response = resource.read();
+        let Some(result) = &*response else {
+            return;
+        };
+        let mut next = state.peek().clone();
+        next.apply(result, never_refused);
+        if *state.peek() != next {
+            state.set(next);
+        }
+    });
+    DataProcessingRead {
+        resource,
+        state,
+        active,
+        revision,
+    }
+}
+
 /// The client relay, summary and sharing policy reads of a test frame whose
 /// screens never opened: they never start (and so never answer).
 #[cfg(test)]
@@ -1983,6 +2096,10 @@ pub(crate) struct TopicFrameState {
     /// time either opens (`automation_active`).
     pub(crate) automation_policy: AutomationPolicyRead,
     pub(crate) automation_active: Signal<bool>,
+    /// The topic's model data-processing approvals, read for the settings
+    /// screen (`settings_active` starts it); a write of the panel reads it
+    /// again.
+    pub(crate) data_processing: DataProcessingRead,
     /// The S-12 forms: the drafts, retained requests and open forms of the
     /// two sharing defaults and the notification settings, kept beyond the
     /// settings screen; a confirmed save reads the settings again.

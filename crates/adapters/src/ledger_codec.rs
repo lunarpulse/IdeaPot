@@ -355,6 +355,12 @@ pub fn reconstruct_event(
                     .map_err(|e| format!("DataProcessingApproved deserialize: {e}"))?;
             Ok(DomainEvent::DataProcessingApproved(approval))
         }
+        "DataProcessingApprovalSet" => serde_json::from_value(event_json.clone())
+            .map(DomainEvent::DataProcessingApprovalSet)
+            .map_err(|error| format!("DataProcessingApprovalSet deserialize: {error}")),
+        "DataProcessingApprovalRevoked" => serde_json::from_value(event_json.clone())
+            .map(DomainEvent::DataProcessingApprovalRevoked)
+            .map_err(|error| format!("DataProcessingApprovalRevoked deserialize: {error}")),
         "RoundOpened" => Ok(DomainEvent::RoundOpened(round_opened_from_json(
             event_json,
         )?)),
@@ -575,6 +581,52 @@ mod tests {
             let metadata = serde_json::json!({ "event": payload });
             let stored =
                 CanonicalBytes::from_storage(bytes_from_hex(golden.trim(), 16 * 1024).unwrap());
+            let decoded = reconstruct_event(kind, &metadata).unwrap();
+            assert_eq!(decoded, event);
+            verify_reconstructed_event_payload(kind, &decoded, &stored).unwrap();
+            assert_eq!(
+                crate::event_wire::domain_event_payload(&decoded).unwrap(),
+                metadata["event"]
+            );
+        }
+    }
+
+    #[test]
+    fn data_processing_payloads_round_trip_through_wire_and_canonical_bytes() {
+        use ideapot_application::{
+            ApprovalCriteria, DataProcessingApprovalRevoked, DataProcessingApprovalSet,
+        };
+        let id = Uuid::from_u128;
+        let set = |criteria: ApprovalCriteria| DataProcessingApprovalSet {
+            topic_id: id(2),
+            provider: "openai".into(),
+            model_id: "gpt-6-luna".into(),
+            purpose: "demo".into(),
+            store_responses: false,
+            hosted_tools: vec![],
+            approver_id: id(3),
+            criteria,
+        };
+        let events = [
+            DomainEvent::DataProcessingApprovalSet(set(ApprovalCriteria::default())),
+            DomainEvent::DataProcessingApprovalSet(set(ApprovalCriteria {
+                training_use_excluded: Some(true),
+                abuse_log_retention_accepted: Some(true),
+                abuse_log_note: Some("Reviewed provider terms.".into()),
+                subprocessors_reviewed_on: Some("2026-12-07".into()),
+            })),
+            DomainEvent::DataProcessingApprovalRevoked(DataProcessingApprovalRevoked {
+                topic_id: id(2),
+                provider: "openai".into(),
+                purpose: "demo".into(),
+                revoked_by: id(3),
+            }),
+        ];
+        for event in events {
+            let kind = crate::event_wire::event_type_name(&event);
+            let payload = crate::event_wire::domain_event_payload(&event).unwrap();
+            let metadata = serde_json::json!({ "event": payload });
+            let stored = ideapot_application::canonicalize(&event);
             let decoded = reconstruct_event(kind, &metadata).unwrap();
             assert_eq!(decoded, event);
             verify_reconstructed_event_payload(kind, &decoded, &stored).unwrap();

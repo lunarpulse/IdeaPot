@@ -2062,6 +2062,15 @@ fn FrameTopic(id: String) -> Element {
     let automation_active = use_signal(|| false);
     let automation_policy =
         crate::topic_frame::use_automation_policy_read(id.clone(), read_again, automation_active);
+    // The topic's model data-processing approvals start with the settings
+    // screen too; a write of the panel reads them again.
+    let data_processing_revision = use_signal(|| 0_u64);
+    let data_processing = crate::topic_frame::use_data_processing_read(
+        id.clone(),
+        data_processing_revision,
+        read_again,
+        settings_active,
+    );
     let understanding_forms =
         crate::understanding_forms::use_understanding_forms(understanding_revision);
     let agreement_forms = crate::agreement_forms::use_agreement_forms(agreement_revision);
@@ -2196,6 +2205,7 @@ fn FrameTopic(id: String) -> Element {
         settings_active,
         automation_policy,
         automation_active,
+        data_processing,
         settings_forms,
         share_material,
     });

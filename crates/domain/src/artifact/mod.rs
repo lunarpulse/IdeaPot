@@ -704,6 +704,8 @@ pub fn evolve(state: &mut ArtifactState, event: &DomainEvent) {
         | DomainEvent::Delivery(_)
         | DomainEvent::TopicKeyQuestionPosed(_)
         | DomainEvent::DataProcessingApproved(_)
+        | DomainEvent::DataProcessingApprovalSet(_)
+        | DomainEvent::DataProcessingApprovalRevoked(_)
         | DomainEvent::AnchorReceiptRecorded(_)
         | DomainEvent::CommentAdded(_)
         | DomainEvent::CommentAnchored(_)

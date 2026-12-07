@@ -252,6 +252,7 @@ async fn participation_objections_are_raised_and_judged_only_by_their_parties_an
         topic_access: Some(store.clone()),
         topic_list: None,
         workbench_read: Some(store.clone()),
+        data_processing_read: None,
         ai_session_read: None,
         ai_model: None,
         ai_model_id: None,
