@@ -202,13 +202,50 @@ configured provider.
 | Symptom | Cause | Fix |
 |---|---|---|
 | `DATABASE_URL must be set ... NotPresent` | Environment not exported | Section 3.1 |
+| `database migrations must succeed before server startup: Execute(PoolTimedOut)` | The server migrates on start and cannot reach PostgreSQL. Seen when the host `k3d-dev` cluster was down: every port on `k3d-dev-server-0` (31433, 31818, 31300) timed out | Start the cluster on the host (`k8s/ideapot-postgres.sh`), or use a disposable local database, section 6.1 |
 | `dx` shows `Platform: Server + fullstack`; `Failed to bind ... Address already in use` | `--web` missing; server launched twice, no WASM client | `dx serve --web ...` |
 | Host cannot reach `:8080` | Server bound to `127.0.0.1`, or `--addr` given without `--port` | `IP=0.0.0.0 PORT=8080` (3.3) or `--addr 0.0.0.0 --port 8080` |
 | 403 `write Origin does not match request Host` | `dx` proxy changes `Host` | Run the built `server` directly (3.3) |
 | `Ask privately` returns `request denied` | Latest data-processing approval does not cover the topic | Section 5 |
 | Console: `WebSocket ... /_dioxus?build_id=0 failed` (404) | Hot-reload socket of the `dx` dev server; absent when running `server` directly | Harmless for manual testing |
-| `Ask privately` and many other buttons look like plain text; many borders missing | Known UI defect, **not fixed**: components use Tailwind classes `bg-accent-primary` (14 uses), `text-on-accent` (14) and `border-border-default` (54) in `crates/web/src`, but `style/tailwind.css` defines no `--color-accent-primary`, `--color-on-accent` or `--color-border-default`, so no utilities are generated (`--color-accent` and `--color-rule` exist). The buttons still work | Add the missing tokens (light and both dark blocks) or rename the classes. A light `#FAF8F3` on `#B5654A` pairing is about 4.0:1, below AA 4.5:1 for normal text, so choose colors against the a11y gate |
+| `Ask privately` looked like plain text (earlier revision) | Components used Tailwind classes with no matching theme tokens (`bg-accent-primary`, `text-on-accent`, `border-border-default`), so no utilities were generated | **Gone at `99a6ecd`**: none of those classes remain in `crates/web/src` and the button has a border, padding and bold text (computed padding `12px 16px`, radius `4px`). It looks greyed out until a private session is open because it is disabled; the page then says "Open your private session to ask." |
 | Page is blank or shows a "Dioxus Build" screen | `dx` still compiling the WASM client | Wait for `Build completed successfully` |
+
+### 6.1 Disposable local PostgreSQL when `k3d-dev` is down
+
+Verified on `99a6ecd` with PostgreSQL 18.6 started inside the devcontainer's own
+Docker. It does not touch the k3d database or the other helper containers. Do **not**
+source `.env.k3d` in this mode.
+
+```bash
+set -a; . ./.env; set +a
+docker run -d --name ideapot-ui-pg \
+  -e POSTGRES_USER=ideapot -e POSTGRES_PASSWORD="$POSTGRES_PASSWORD" -e POSTGRES_DB=ideapot \
+  -p 127.0.0.1:55440:5432 postgres:18.6
+
+export DATABASE_URL=postgres://127.0.0.1:55440 PGUSER=ideapot \
+       PGPASSWORD="$POSTGRES_PASSWORD" PGDATABASE=ideapot
+mkdir -p .cache/blobs; export IDEAPOT_BLOB_DIR="$PWD/.cache/blobs"
+```
+
+Then start the built `server` (3.3). It creates the schema itself. Seed the demo
+fixture **only**:
+
+```bash
+cargo run --quiet -p ideapot-cli -- seed --fixture demo/fixture.json --json
+```
+
+The seed also records the data-processing approval for the demo topic (ledger
+position 9 on the fresh database), so section 5 is not needed. Do not seed
+`e2e/fixtures/tracer.json` afterwards: its approval would replace the demo one.
+
+Remove it when done: `docker rm -f ideapot-ui-pg` (its data lives in the container).
+
+### 6.2 Where the "Ask privately" form is
+
+Open `/topic/<topic-uuid>` (singular `topic`; `/topics/<uuid>` alone is "Page not
+found"), then press **Private questions** under "Private AI facilitation". The
+submit button stays disabled until a private session is open.
 
 ---
 
