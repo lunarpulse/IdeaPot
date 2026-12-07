@@ -1408,8 +1408,21 @@ pub async fn open_topic(
         cursor: result.cursor,
     })
 }
-/// Load and render an artifact from the ledger.
+// The five functions from here to `preview_comment` belong to the previous-generation
+// `/session` screen (P7, D32). Their files stay, but each is two items: the server build
+// has the plain function and registers no endpoint for it, and the client build has the
+// `#[server]` stub the preserved components call. No request can reach them;
+// `crates/server/tests/legacy_server_fns.rs` pins that.
+/// The client call of the previous-generation artifact load; the server registers no
+/// endpoint for it.
+#[cfg(not(feature = "server"))]
 #[server]
+pub async fn load_artifact(artifact_id: String) -> Result<RenderedArtifact, ServerFnError> {
+    unreachable!()
+}
+
+/// Load and render an artifact from the ledger.
+#[cfg(feature = "server")]
 pub async fn load_artifact(artifact_id: String) -> Result<RenderedArtifact, ServerFnError> {
     let state = app_state();
     request_principal(state.identity.as_ref())
@@ -1462,8 +1475,15 @@ pub async fn load_artifact(artifact_id: String) -> Result<RenderedArtifact, Serv
     })
 }
 
-/// Import a BMAD artifact from a local file path and return the artifact id.
+/// The client call of the previous-generation import; the server registers no endpoint for it.
+#[cfg(not(feature = "server"))]
 #[server]
+pub async fn import_artifact(file_path: String) -> Result<ImportResult, ServerFnError> {
+    unreachable!()
+}
+
+/// Import a BMAD artifact from a local file path and return the artifact id.
+#[cfg(feature = "server")]
 pub async fn import_artifact(file_path: String) -> Result<ImportResult, ServerFnError> {
     let state = app_state();
     let principal = request_principal(state.identity.as_ref())
@@ -1523,8 +1543,22 @@ fn ring_committed_cursors(
     Ok(())
 }
 
-/// Post a new comment anchored to the given span.
+/// The client call of the preserved comment composer; the server registers no endpoint for it.
+#[cfg(not(feature = "server"))]
 #[server]
+pub async fn post_comment(
+    artifact_id: String,
+    body: String,
+    anchor_id: String,
+    text_quote: TextQuotePayload,
+    text_position: TextPositionPayload,
+    parent_id: Option<String>,
+) -> Result<(), ServerFnError> {
+    unreachable!()
+}
+
+/// Post a new comment anchored to the given span.
+#[cfg(feature = "server")]
 pub async fn post_comment(
     artifact_id: String,
     body: String,
@@ -1601,8 +1635,15 @@ pub async fn post_comment(
     Ok(())
 }
 
-/// Load and render all comments for an artifact.
+/// The client call of the preserved comment thread; the server registers no endpoint for it.
+#[cfg(not(feature = "server"))]
 #[server]
+pub async fn load_comments(artifact_id: String) -> Result<Vec<CommentPayload>, ServerFnError> {
+    unreachable!()
+}
+
+/// Load and render all comments for an artifact.
+#[cfg(feature = "server")]
 pub async fn load_comments(artifact_id: String) -> Result<Vec<CommentPayload>, ServerFnError> {
     let state = app_state();
     let artifact_uuid = Uuid::parse_str(&artifact_id)
@@ -1641,8 +1682,15 @@ pub async fn load_comments(artifact_id: String) -> Result<Vec<CommentPayload>, S
         .collect())
 }
 
-/// Render a comment body preview as sanitized HTML.
+/// The client call of the preserved comment preview; the server registers no endpoint for it.
+#[cfg(not(feature = "server"))]
 #[server]
+pub async fn preview_comment(body: String) -> Result<String, ServerFnError> {
+    unreachable!()
+}
+
+/// Render a comment body preview as sanitized HTML.
+#[cfg(feature = "server")]
 pub async fn preview_comment(body: String) -> Result<String, ServerFnError> {
     let state = app_state();
     state
