@@ -3,7 +3,7 @@ title: '데이터 처리 승인 화면과 승인 의미 정리'
 type: 'feature'
 ticket: '4'
 created: '2026-12-07'
-status: 'built'
+status: done
 baseline_revision: '051d3cc482029bb69c2b830f3b9b151231b9dd1f'
 route: 'full'
 route_source: 'auto'
