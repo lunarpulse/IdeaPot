@@ -61,6 +61,10 @@ pub fn ActionControl(
     #[props(default)] controls: Option<String>,
     #[props(default)] pressed: Option<bool>,
     #[props(default)] lang: Option<&'static str>,
+    /// What assistive technology names the button when that must say more than
+    /// the visible label; it begins with the visible label.
+    #[props(default)]
+    accessible_name: Option<String>,
     #[props(default)] stays_in_simple: bool,
     #[props(default)] steady: bool,
     #[props(default)] onclick: Option<EventHandler<MouseEvent>>,
@@ -101,6 +105,7 @@ pub fn ActionControl(
             "aria-expanded": expanded.map(|open| if open { "true" } else { "false" }),
             "aria-controls": controls,
             "aria-pressed": pressed.map(|on| if on { "true" } else { "false" }),
+            "aria-label": accessible_name,
             lang,
             "data-idle-label": labels.as_ref().map(|(idle, _)| idle.clone()),
             "data-busy-label": labels.as_ref().map(|(_, working)| working.clone()),
@@ -143,6 +148,10 @@ pub fn InputControl(
     #[props(default)] name: Option<&'static str>,
     #[props(default)] input_type: Option<&'static str>,
     #[props(default)] autocomplete: Option<&'static str>,
+    /// What assistive technology names the field when that must say more than
+    /// the visible label (which stays the visible text and starts the name).
+    #[props(default)]
+    accessible_name: Option<String>,
     #[props(default)] required: bool,
     #[props(default)] disabled: bool,
     /// A single-line value the member may read but not change (it stays
@@ -178,6 +187,7 @@ pub fn InputControl(
                     disabled,
                     autocomplete,
                     "aria-describedby": describedby.clone(),
+                    "aria-label": accessible_name,
                     "aria-invalid": if invalid { "true" },
                     onmounted: move |event| {
                         if let Some(handler) = onmounted {
@@ -202,6 +212,7 @@ pub fn InputControl(
                     readonly,
                     autocomplete,
                     "aria-describedby": describedby,
+                    "aria-label": accessible_name,
                     "aria-invalid": if invalid { "true" },
                     onmounted: move |event| {
                         if let Some(handler) = onmounted {

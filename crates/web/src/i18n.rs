@@ -4078,6 +4078,33 @@ pub(crate) enum Msg {
     QuestionWithoutText,
     UnderstandingSummaryHeading,
     UnderstandingSummaryNone,
+    /// The accessible name of a material's open button: the visible label,
+    /// the title, and (only among same-titled visible materials) the
+    /// position `(n, m)` in list order.
+    OpenMaterialName {
+        title: String,
+        position: Option<(usize, usize)>,
+    },
+    /// [`Msg::OpenMaterialName`] while the material is open.
+    CloseMaterialName {
+        title: String,
+        position: Option<(usize, usize)>,
+    },
+    /// The accessible name of a material's new-version opener.
+    RegisterVersionName {
+        title: String,
+        position: Option<(usize, usize)>,
+    },
+    /// The accessible name of a material's withdrawal opener.
+    WithdrawMaterialName {
+        title: String,
+        position: Option<(usize, usize)>,
+    },
+    /// The accessible name of a material's new-version reason field.
+    VersionReasonName {
+        title: String,
+        position: Option<(usize, usize)>,
+    },
 }
 
 impl Msg {
@@ -7693,6 +7720,26 @@ impl Msg {
         Msg::QuestionWithoutText,
         Msg::UnderstandingSummaryHeading,
         Msg::UnderstandingSummaryNone,
+        Msg::OpenMaterialName {
+            title: String::new(),
+            position: None,
+        },
+        Msg::CloseMaterialName {
+            title: String::new(),
+            position: None,
+        },
+        Msg::RegisterVersionName {
+            title: String::new(),
+            position: None,
+        },
+        Msg::WithdrawMaterialName {
+            title: String::new(),
+            position: None,
+        },
+        Msg::VersionReasonName {
+            title: String::new(),
+            position: None,
+        },
     ];
 }
 
@@ -10130,6 +10177,11 @@ fn example_index(msg: &Msg) -> usize {
         Msg::QuestionWithoutText => 2330,
         Msg::UnderstandingSummaryHeading => 2331,
         Msg::UnderstandingSummaryNone => 2332,
+        Msg::OpenMaterialName { .. } => 2333,
+        Msg::CloseMaterialName { .. } => 2334,
+        Msg::RegisterVersionName { .. } => 2335,
+        Msg::WithdrawMaterialName { .. } => 2336,
+        Msg::VersionReasonName { .. } => 2337,
     }
 }
 
@@ -13155,5 +13207,109 @@ mod tests {
             (Msg::WorkModeKeep, "Switch and keep the input"),
             (Msg::WorkModeStay, "Stay in full work"),
         ] { assert_eq!(text.get(message), expected); }
+    }
+
+    /// A material action's accessible name is its visible label, the title and,
+    /// only for a duplicated title, the position.
+    #[test]
+    fn material_action_names_begin_with_the_visible_label() {
+        let rows: [(Msg, Msg, Msg, [&str; 4]); 5] = [
+            (
+                Msg::OpenMaterialName {
+                    title: "Spec".into(),
+                    position: None,
+                },
+                Msg::OpenMaterialName {
+                    title: "Spec".into(),
+                    position: Some((2, 3)),
+                },
+                Msg::OpenMaterialAction,
+                [
+                    "Open material: Spec",
+                    "Open material: Spec (2 of 3)",
+                    "자료 열기: Spec",
+                    "자료 열기: Spec (2/3)",
+                ],
+            ),
+            (
+                Msg::CloseMaterialName {
+                    title: "Spec".into(),
+                    position: None,
+                },
+                Msg::CloseMaterialName {
+                    title: "Spec".into(),
+                    position: Some((2, 3)),
+                },
+                Msg::CloseMaterialAction,
+                [
+                    "Close material: Spec",
+                    "Close material: Spec (2 of 3)",
+                    "자료 닫기: Spec",
+                    "자료 닫기: Spec (2/3)",
+                ],
+            ),
+            (
+                Msg::RegisterVersionName {
+                    title: "Spec".into(),
+                    position: None,
+                },
+                Msg::RegisterVersionName {
+                    title: "Spec".into(),
+                    position: Some((2, 3)),
+                },
+                Msg::RegisterVersionOpen,
+                [
+                    "Register a new version: Spec",
+                    "Register a new version: Spec (2 of 3)",
+                    "새 버전 등록하기: Spec",
+                    "새 버전 등록하기: Spec (2/3)",
+                ],
+            ),
+            (
+                Msg::WithdrawMaterialName {
+                    title: "Spec".into(),
+                    position: None,
+                },
+                Msg::WithdrawMaterialName {
+                    title: "Spec".into(),
+                    position: Some((2, 3)),
+                },
+                Msg::WithdrawMaterialOpen,
+                [
+                    "Withdraw this material: Spec",
+                    "Withdraw this material: Spec (2 of 3)",
+                    "이 자료 철회하기: Spec",
+                    "이 자료 철회하기: Spec (2/3)",
+                ],
+            ),
+            (
+                Msg::VersionReasonName {
+                    title: "Spec".into(),
+                    position: None,
+                },
+                Msg::VersionReasonName {
+                    title: "Spec".into(),
+                    position: Some((2, 3)),
+                },
+                Msg::VersionReasonLabel,
+                [
+                    "Reason for new version: Spec",
+                    "Reason for new version: Spec (2 of 3)",
+                    "새 버전의 이유: Spec",
+                    "새 버전의 이유: Spec (2/3)",
+                ],
+            ),
+        ];
+        for (plain_msg, dup_msg, label, [en_plain, en_dup, ko_plain, ko_dup]) in rows {
+            for (locale, plain, dup) in [
+                (UiLocale::En, en_plain, en_dup),
+                (UiLocale::Ko, ko_plain, ko_dup),
+            ] {
+                let text = Text::new(locale);
+                assert_eq!(text.get(plain_msg.clone()), plain);
+                assert_eq!(text.get(dup_msg.clone()), dup);
+                assert!(plain.starts_with(&format!("{}: ", text.get(label.clone()))));
+            }
+        }
     }
 }

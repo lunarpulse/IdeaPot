@@ -10,7 +10,7 @@ import {
   officialContent, officializedWithPremise, onlyIds, openArtifacts, openClientRelay, openConcepts, openEvidence,
   openDisclosure, openHandoff, openHome, openImpactReview, openMembersFixture, openOfficialView, openPrivatePanel,
   openSession, openSettings, openTopic, openTopicForm, poseClientQuestion, previewedHandoff, privatePanel,
-  privatePanelToggle, proveWriteControls, qaArticle, recordRelation, reconnect, register, relationItem,
+  materialAction, privatePanelToggle, proveWriteControls, qaArticle, recordRelation, reconnect, register, relationItem,
   reloadWorkModeDocument, run, seedMembersTopic, seedTopicAccounts, setupDecisionTopic, shareItem,
   sharingPreview, signIn, signOut, submitForm, switchToFullWork, switchToSimpleView, topicCommit, topicLine,
   topicRevoked, workbench, workMode, workModeAnnounce, workModeConfirm, workModeFloor, workModeFull,
@@ -146,7 +146,7 @@ test("simple view on the home, the overview and the main-flow areas leaves only 
     await openEvidence(page, topic);
     await switchToSimpleView(page);
     const source = page.getByRole("article").filter({ has: page.getByRole("heading", { name: `Mode material ${unique}`, exact: true }) });
-    await source.getByRole("button", { name: "Open material", exact: true }).click();
+    await materialAction(source, "Open material", { title: `Mode material ${unique}` }).click();
     await expect(materialBody(source)).toContainText(`Mode material ${unique}`);
     await openDisclosure(source, "Version history");
     await source.getByRole("button", { name: "Open version 1", exact: true }).click();

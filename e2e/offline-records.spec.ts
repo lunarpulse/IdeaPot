@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Request } from "@playwright/test";
-import { commit, form, openEvidence, openSession, permissionPanel, readAgainButton, recordAnchor, reloadWorkbench, sharingPreview, signIn } from "./support";
+import { commit, form, materialAction, openEvidence, openSession, permissionPanel, readAgainButton, recordAnchor, reloadWorkbench, sharingPreview, signIn } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const memberPassword = process.env.TRACER_OBSERVER_PASSWORD;
@@ -103,14 +103,14 @@ test("S-05 offline records: recorder, known time and participation context, quot
     await expect(missingGroup.getByText("Recorder: tracer_observer", { exact: true })).toBeVisible();
     await expect(missingGroup.getByText("Known time: Unknown", { exact: true })).toBeVisible();
     await expect(missingGroup.getByText(`Participation context: ${context}`, { exact: true })).toBeVisible();
-    await missingRecord.getByRole("button", { name: "Open material", exact: true }).click();
+    await materialAction(missingRecord, "Open material", { title: missingTitle }).click();
     await expect(missingGroup.getByRole("group", { name: "Reason no record exists", exact: true }).locator("pre")).toHaveText(reason);
     await expect(missingGroup.getByRole("group", { name: "Direct quote", exact: true })).toHaveCount(0);
     await expect(missingGroup.getByRole("group", { name: "Recorder interpretation", exact: true })).toHaveCount(0);
     await expect(missingRecord).not.toContainText("[missing record]");
     // An offline record is never revised; a new record is registered instead (its other action is offered).
-    await expect(missingRecord.getByRole("button", { name: "Withdraw this material", exact: true })).toBeVisible();
-    await expect(missingRecord.getByRole("button", { name: "Register a new version", exact: true })).toHaveCount(0);
+    await expect(materialAction(missingRecord, "Withdraw this material", { title: missingTitle })).toBeVisible();
+    await expect(materialAction(missingRecord, "Register a new version", { title: missingTitle })).toHaveCount(0);
 
     // A recorder explanation: the interpretation alone, never verified. The
     // success closed the form; reopened, the input choice survives the previous commit.
@@ -128,7 +128,7 @@ test("S-05 offline records: recorder, known time and participation context, quot
     await expect(explanationGroup.getByText("Recorder explanation — not verified", { exact: true })).toBeVisible();
     await expect(explanationGroup.getByText("Recorder: tracer_observer", { exact: true })).toBeVisible();
     await expect(explanationGroup.getByText("Known time: Unknown", { exact: true })).toBeVisible();
-    await explanationRecord.getByRole("button", { name: "Open material", exact: true }).click();
+    await materialAction(explanationRecord, "Open material", { title: explanationTitle }).click();
     await expect(explanationGroup.getByRole("group", { name: "Recorder interpretation", exact: true }).locator("pre")).toHaveText(explanation);
     await expect(explanationGroup.getByRole("group", { name: "Direct quote", exact: true })).toHaveCount(0);
     await expect(explanationRecord).not.toContainText("[interpretation]");
@@ -154,7 +154,7 @@ test("S-05 offline records: recorder, known time and participation context, quot
     await expect(directGroup.getByText(`Participation context: ${context}`, { exact: true })).toBeVisible();
     await expect(directGroup).not.toContainText("not verified");
     await expect(directGroup).not.toContainText("not evidence");
-    await directRecord.getByRole("button", { name: "Open material", exact: true }).click();
+    await materialAction(directRecord, "Open material", { title: recordTitle }).click();
     const quoted = directGroup.getByRole("group", { name: "Direct quote", exact: true });
     const interpreted = directGroup.getByRole("group", { name: "Recorder interpretation", exact: true });
     await expect(quoted.getByRole("heading", { name: "Direct quote", exact: true })).toBeVisible();

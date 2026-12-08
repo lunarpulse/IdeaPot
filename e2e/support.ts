@@ -1346,6 +1346,8 @@ type SentAction = Record<string, Record<string, unknown>>;
  */
 type OnDemandForm = {
   opener: string;
+  /** A per-material form: its opener's accessible name is the visible label, `: ` and the material's title (`materialName`), so the caller names the material. */
+  material?: true;
   /** The submit button's name when it differs from the form's name (`SubmitWait.submit` names one that carries the record, an S-10 update or mark). */
   submit?: string;
   first: string | ((region: Locator) => Locator);
@@ -1435,11 +1437,11 @@ const WORKBENCH_FORMS: Record<string, OnDemandForm> = {
     outcome: "Material registered.", landing: (_, result) => recordAnchor("material", result.target_id!),
   },
   "Register new version": {
-    opener: "Register a new version", first: region => region.locator('input[type="file"]'), outcome: "New version registered.",
+    opener: "Register a new version", material: true, first: region => region.locator('input[type="file"]'), outcome: "New version registered.",
     landing: action => recordAnchor("material", String(action.ReviseMaterial.material_id)),
   },
   "Withdraw material": {
-    opener: "Withdraw this material", first: "Reason", outcome: "Material withdrawn.", landing: action => recordAnchor("material", String(action.WithdrawMaterial.material_id)), removesOpener: () => true,
+    opener: "Withdraw this material", material: true, first: "Reason", outcome: "Material withdrawn.", landing: action => recordAnchor("material", String(action.WithdrawMaterial.material_id)), removesOpener: () => true,
   },
   "Report original location unavailable": {
     opener: "Report the original location unavailable", first: "Reason", outcome: "Original location reported unavailable.",
@@ -1670,13 +1672,34 @@ const onDemandForm = (name: string): OnDemandForm | undefined =>
   namedForm(name) ?? [...Object.values(WORKBENCH_FORMS), ...NUMBERED_FORMS.map(entry => entry.form)].find(entry => entry.submit === name);
 
 /**
+ * The material a per-material control acts on: its title and, when two or more materials the viewer sees share that title, its 1-based position
+ * `n` among the `of` same-titled ones in list order.
+ */
+export type MaterialRef = { title: string; position?: { n: number; of: number } };
+
+/** The accessible name of a per-material control (12.28): the visible `label` first, then `: {title}` and, for a repeated title, ` (n of m)`; Korean: ` (n/m)`. */
+export function materialName(label: string, { title, position }: MaterialRef, locale: "en" | "ko" = "en"): string {
+  const suffix = position ? (locale === "ko" ? ` (${position.n}/${position.of})` : ` (${position.n} of ${position.of})`) : "";
+  return `${label}: ${title}${suffix}`;
+}
+
+/** The button `label` (`Open material`, `Close material`, `Register a new version`, `Withdraw this material`) of the material `material`, by its exact accessible name. */
+export const materialAction = (scope: Scope, label: string, material: MaterialRef, locale: "en" | "ko" = "en"): Locator =>
+  scope.getByRole("button", { name: materialName(label, material, locale), exact: true });
+
+/** The `Reason for new version` field of the material `material`'s open version form, by its exact accessible name. */
+export const versionReason = (scope: Scope, material: MaterialRef, locale: "en" | "ko" = "en"): Locator =>
+  scope.getByLabel(materialName(locale === "ko" ? "새 버전의 이유" : "Reason for new version", material, locale), { exact: true });
+
+/**
  * The opener of the on-demand form named `name` in `scope` (for asserting a blocked or open opener without opening it): the button of that name
  * that controls the form's region (an S-11 no response's opener and submit button share their name).
  */
-export function formOpener(scope: Scope, name: string): Locator {
+export function formOpener(scope: Scope, name: string, material?: MaterialRef): Locator {
   const onDemand = namedForm(name);
   if (!onDemand) throw new Error(`formOpener: ${name} is not an on-demand form`);
-  return scope.getByRole("button", { name: onDemand.opener, exact: true }).and(pageOf(scope).locator("[aria-controls]"));
+  if (!!onDemand.material !== !!material) throw new Error(`formOpener: ${name} ${onDemand.material ? "needs the material it acts on" : "is not a per-material form"}`);
+  return scope.getByRole("button", { name: material ? materialName(onDemand.opener, material) : onDemand.opener, exact: true }).and(pageOf(scope).locator("[aria-controls]"));
 }
 
 /**
@@ -1684,11 +1707,11 @@ export function formOpener(scope: Scope, name: string): Locator {
  * (after the disclosure it sits in, when it has one), `aria-expanded` turns true and focus moves to its first field; the form is the one in
  * the region the opener controls. Every other form opens the disclosure whose summary is its name.
  */
-export async function form(scope: Scope, name: string): Promise<Locator> {
+export async function form(scope: Scope, name: string, material?: MaterialRef): Promise<Locator> {
   const onDemand = namedForm(name);
   if (!onDemand) return (await openDisclosure(scope, name)).getByRole("form", { name, exact: true });
   if (onDemand.within) await openDisclosure(scope, onDemand.within);
-  const toggle = formOpener(scope, name);
+  const toggle = formOpener(scope, name, material);
   const region = pageOf(scope).locator(`[id="${await toggle.getAttribute("aria-controls")}"]`);
   if ((await toggle.getAttribute("aria-expanded")) === "false") {
     await toggle.click();

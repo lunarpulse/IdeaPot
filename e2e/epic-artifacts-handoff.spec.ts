@@ -7,7 +7,7 @@ import {
   routes, topicRefused as unavailable, topicRevoked, updatedDraft,
   attentionRead, checkUnderstanding, choose, cliLive, closedByOfficial, commit, conceptMaterialChoice, conceptsDescription, conceptsPanel, conceptsRead, containsJsonString,
   correctMeaning, createConcept, decisionPanel, decisionText, deliveredChangedAction, deliveredChangedImpact, deliveredChangedReason, draftReviewAction, draftReviewImpact,
-  draftReviewReason, draftSectionHeadings, endKey, events, expectTopicVersionOf, exportedHandoff, form, generatedDrafts, generateKind, generatePrd, goToArea, handoffChanges, handoffCompare,
+  draftReviewReason, draftSectionHeadings, endKey, events, expectTopicVersionOf, exportedHandoff, form, generatedDrafts, generateKind, generatePrd, goToArea, handoffChanges, handoffCompare, materialAction,
   handoffExport, handoffPanel, handoffPreview, handoffRead, handoffRecord, handoffRecordPart, handoffRecords, impactChange, kinds, live, markBoundary, markFact, noLeaks,
   notified, officialContent, officializedWithPremise, officializeFrom, officialReview, onlyIds, openArtifacts, openChange, openClientRelay, openConcepts, openDraft, openHandoff,
   openEvidence, openHeading, openImpactReview, openOfficialView, openResultPreview, openSession, openTopicAttention, openWorkbench, partsOf, pendingAction, pendingImpact, pendingReason,
@@ -863,7 +863,7 @@ test("an Only-me source and a private AI session reach no other member through d
       await goToArea(observer, "evidence");
       await expect(observer.locator(`#${recordAnchor("material", privateId)}`)).toContainText(privateTitle);
       // Positive fence for the body too: its owner opens the material and reads it on their own S-02.
-      await observer.locator(`#${recordAnchor("material", privateId)}`).getByRole("button", { name: "Open material", exact: true }).click();
+      await materialAction(observer.locator(`#${recordAnchor("material", privateId)}`), "Open material", { title: privateTitle }).click();
       await expect(observer.locator(`#${recordAnchor("material", privateId)}`)).toContainText(privateBody);
       // The owner's evidence and claims area lists the shared brief (positive control) and not the observer's Only-me notes.
       await goToArea(owner, "evidence");
@@ -1008,7 +1008,7 @@ test("an Only-me source and a private AI session reach no other member through d
       await probe(ow);
       await openEvidence(owner, topic);
       const record = owner.locator(`#${recordAnchor("material", briefId)}`);
-      const withdraw = await form(record, "Withdraw material");
+      const withdraw = await form(record, "Withdraw material", { title: briefTitle });
       await withdraw.getByLabel("Reason", { exact: true }).fill(`The pilot brief was withdrawn ${tag}`);
       await withdraw.getByRole("button", { name: "Withdraw material", exact: true }).click();
       await expect(record).toContainText(`Withdrawn by ${OWNER} on`);

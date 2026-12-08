@@ -402,17 +402,37 @@ pub(crate) fn MaterialsSection(
                 p { "{inaccessible_line(t, data.inaccessible_evidence_count)}" }
             }
             ImportFeedback {}
-            for material in data.materials.iter().filter(|_| show_list) {
+            for (material, position) in data.materials.iter().zip(duplicate_positions(&data.materials)).filter(|_| show_list) {
                 SourceRecord {
                     key: "{material.material_id}",
                     data: data.clone(),
                     material: material.clone(),
+                    position,
                     reload,
                     onshare,
                 }
             }
         }
     }
+}
+
+/// For each material of the visible list, its place `(n, m)` among the
+/// materials that share its exact title (in list order), or `None` when no
+/// other visible material has that title. Only the list the viewer is allowed
+/// to see is counted, so a hidden title never changes a name.
+fn duplicate_positions(materials: &[MaterialWire]) -> Vec<Option<(usize, usize)>> {
+    materials
+        .iter()
+        .enumerate()
+        .map(|(index, material)| {
+            let same = |other: &&MaterialWire| other.title == material.title;
+            let total = materials.iter().filter(same).count();
+            (total > 1).then(|| {
+                let before = materials[..index].iter().filter(same).count();
+                (before + 1, total)
+            })
+        })
+        .collect()
 }
 
 /// The line of a change that took a material out of use: who, when and why,
@@ -508,6 +528,9 @@ pub(crate) fn SourceRecord(
     material: MaterialWire,
     reload: u64,
     onshare: Callback<Uuid>,
+    /// This material's place among the visible materials that share its
+    /// title, `(n, m)`; `None` when its title is unique in the list.
+    position: Option<(usize, usize)>,
 ) -> Element {
     let t = use_text();
     let topic_id = data.topic_id;
@@ -621,6 +644,19 @@ pub(crate) fn SourceRecord(
             |current| (current.recorded_by.clone(), current.recorded_at_micros),
         );
     let note = material.can_share.then_some(Msg::PermissionShareNote);
+    let open_name = t
+        .get(if open {
+            Msg::CloseMaterialName {
+                title: material.title.clone(),
+                position,
+            }
+        } else {
+            Msg::OpenMaterialName {
+                title: material.title.clone(),
+                position,
+            }
+        })
+        .into_owned();
     {
         let machine_extracted = crate::machine_text::EXTRACTED;
         rsx! {
@@ -808,6 +844,7 @@ pub(crate) fn SourceRecord(
                 div { class: "action-row",
                     ActionControl {
                         id: "{anchor}-open",
+                        accessible_name: Some(open_name),
                         stays_in_simple: true,
                         label: if open { t.get(Msg::CloseMaterialAction).into_owned() } else { t.get(Msg::OpenMaterialAction).into_owned() },
                         kind: ActionKind::Secondary,
@@ -911,8 +948,8 @@ pub(crate) fn SourceRecord(
                         }
                     }
                 }
-                VersionForm { data: data.clone(), material: material.clone(), reload_generation: reload }
-                WithdrawForm { data: data.clone(), material: material.clone(), reload_generation: reload }
+                VersionForm { data: data.clone(), material: material.clone(), position, reload_generation: reload }
+                WithdrawForm { data: data.clone(), material: material.clone(), position, reload_generation: reload }
                 ReportForm { data: data.clone(), material: material.clone(), reload_generation: reload }
             }
         }
@@ -1861,6 +1898,143 @@ pub(crate) mod tests {
         // The meta line carries provider, version, time and audience.
         assert!(
             html.contains("tracer_owner · Version 1 · 1970-01-01 00:00:00 UTC · Topic members"),
+            "{html}"
+        );
+    }
+
+    fn actionable(id: u128, title: &str) -> MaterialWire {
+        let mut material = fixtures::material(id, title, 1);
+        material.can_revise = true;
+        material.can_withdraw = true;
+        material
+    }
+
+    /// The four per-material controls carry the visible label first, then the
+    /// title, as their accessible name; the visible text is unchanged.
+    #[test]
+    fn per_material_actions_are_named_by_their_material() {
+        let html = render(vec![actionable(1, "Alpha"), actionable(2, "Beta")]);
+        for (n, title) in [(1, "Alpha"), (2, "Beta")] {
+            let record = record(&html, n);
+            for name in [
+                "Open material",
+                "Register a new version",
+                "Withdraw this material",
+                "Reason for new version",
+            ] {
+                assert!(
+                    record.contains(&format!("aria-label=\"{name}: {title}\"")),
+                    "{name}: {title}: {record}"
+                );
+            }
+            let other = if title == "Alpha" { "Beta" } else { "Alpha" };
+            assert!(!record.contains(&format!(": {other}\"")), "{record}");
+            // The visible labels stay as they are.
+            assert!(record.contains(">Open material</button>"), "{record}");
+            assert!(
+                record.contains(">Register a new version</button>"),
+                "{record}"
+            );
+            assert!(
+                record.contains(">Withdraw this material</button>"),
+                "{record}"
+            );
+            assert!(
+                record.contains(">Reason for new version</label>"),
+                "{record}"
+            );
+            // The names that are not part of this change stay the same.
+            assert!(
+                !record.contains(&format!("aria-label=\"Share: {title}")),
+                "{record}"
+            );
+        }
+    }
+
+    #[test]
+    fn same_titled_visible_materials_are_told_apart_by_their_position() {
+        let html = render(vec![
+            actionable(1, "Spec"),
+            actionable(2, "Spec"),
+            actionable(3, "Other"),
+        ]);
+        let (first, second, other) = (record(&html, 1), record(&html, 2), record(&html, 3));
+        for name in [
+            "Open material",
+            "Register a new version",
+            "Withdraw this material",
+            "Reason for new version",
+        ] {
+            assert!(
+                first.contains(&format!("aria-label=\"{name}: Spec (1 of 2)\"")),
+                "{name}: {first}"
+            );
+            assert!(
+                second.contains(&format!("aria-label=\"{name}: Spec (2 of 2)\"")),
+                "{name}: {second}"
+            );
+            assert!(
+                other.contains(&format!("aria-label=\"{name}: Other\"")),
+                "{name}: {other}"
+            );
+        }
+        assert!(!other.contains("of 2"), "{other}");
+    }
+
+    /// A title the viewer cannot see is not in the data, so it appears in no
+    /// text, attribute or name, and it never makes a visible title a duplicate.
+    #[test]
+    fn a_title_the_viewer_cannot_see_is_absent_and_adds_no_suffix() {
+        let html = render(vec![actionable(1, "Spec")]);
+        assert!(!html.contains("Secret spec"), "{html}");
+        let only = record(&html, 1);
+        assert!(
+            only.contains("aria-label=\"Open material: Spec\""),
+            "{only}"
+        );
+        assert!(!only.contains("1 of"), "{only}");
+        assert_eq!(
+            duplicate_positions(&[
+                fixtures::material(1, "Spec", 1),
+                fixtures::material(2, "Other", 1),
+                fixtures::material(3, "Spec", 1),
+                fixtures::material(4, "spec", 1),
+            ]),
+            vec![Some((1, 2)), None, Some((2, 2)), None]
+        );
+    }
+
+    #[test]
+    fn a_viewer_without_permission_gets_no_version_or_withdraw_control() {
+        let html = render(vec![fixtures::material(1, "Alpha", 1)]);
+        assert!(
+            html.contains("aria-label=\"Open material: Alpha\""),
+            "{html}"
+        );
+        assert!(!html.contains("Register a new version: Alpha"), "{html}");
+        assert!(!html.contains("Withdraw this material: Alpha"), "{html}");
+    }
+
+    #[test]
+    fn per_material_action_names_are_korean_in_korean() {
+        let mut data = fixtures::topic_data(vec![]);
+        data.materials = vec![actionable(1, "Spec"), actionable(2, "Spec")];
+        let html = render_in(data, UiLocale::Ko, true);
+        let first = record(&html, 1);
+        for name in [
+            "자료 열기",
+            "새 버전 등록하기",
+            "이 자료 철회하기",
+            "새 버전의 이유",
+        ] {
+            assert!(
+                first.contains(&format!("aria-label=\"{name}: Spec (1/2)\"")),
+                "{name}: {first}"
+            );
+            assert!(first.contains(&format!(">{name}<")), "{name}: {first}");
+        }
+        assert!(
+            record(&html, 2).contains("aria-label=\"자료 열기: Spec (2/2)\""),
             "{html}"
         );
     }

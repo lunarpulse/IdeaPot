@@ -7,8 +7,8 @@ import { expect as baseExpect, test } from "@playwright/test";
 import type { BrowserContext, Page } from "@playwright/test";
 import {
   askSession, contextSummary, decisionChangeHeading, decisionPanel as panel, endpointCommit, expectActionAllowed, expectDecisionOrder, expectTopicVersion, form, goToArea, keyQuestions,
-  materialBody, memberRow, noLeaks, openSession, partialPerspectiveNotice, permissionRow, privatePanel, readyOverview, recheckNow, recordAnchor, reloadWorkbench, routes, shareItem,
-  sharingPreview, signIn, stateCell, submitForm, topicCommit, topicVersion, understanding, understandingSummary, workbenchRoot,
+  materialAction, materialBody, memberRow, noLeaks, openSession, partialPerspectiveNotice, permissionRow, privatePanel, readyOverview, recheckNow, recordAnchor, reloadWorkbench, routes, shareItem,
+  sharingPreview, signIn, stateCell, submitForm, topicCommit, topicVersion, understanding, understandingSummary, versionReason, workbenchRoot,
   answerQuestion, fillCheckReason,
 } from "./support";
 
@@ -67,13 +67,13 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     await reloadWorkbench(jimin);
     await reloadWorkbench(junho);
     await expect(junho.locator(`#${recordAnchor("material", notes)}`)).toBeVisible();
-    for (const [id, filename] of [[plan, "pilot-onboarding-plan.md"], [notes, "client-interview-notes.md"]]) {
+    for (const [id, filename, title] of [[plan, "pilot-onboarding-plan.md", planTitle], [notes, "client-interview-notes.md", notesTitle]]) {
       const record = jimin.locator(`#${recordAnchor("material", id)}`);
       await expect(record).toContainText("Version 1");
       await expect(record).toContainText("Topic members");
-      await record.getByRole("button", { name: "Open material", exact: true }).click();
+      await materialAction(record, "Open material", { title }).click();
       await expect(materialBody(record)).toHaveText(readFileSync(materialPath(filename), "utf8"));
-      await record.getByRole("button", { name: "Close material", exact: true }).click();
+      await materialAction(record, "Close material", { title }).click();
     }
     await expect(jimin.locator(`#${recordAnchor("material", plan)}`)).toContainText("jimin · Version 1");
     await expect(jimin.locator(`#${recordAnchor("material", notes)}`)).toContainText("minseo · Version 1");
@@ -249,10 +249,10 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     await jimin.evaluate(value => { (window as Window & { kf2Document?: string }).kf2Document = value; }, unique);
     await goToArea(minseo, "evidence");
     const notesRecord = minseo.locator(`#${recordAnchor("material", notes)}`);
-    const revision = await form(notesRecord, "Register new version");
+    const revision = await form(notesRecord, "Register new version", { title: notesTitle });
     await revision.getByLabel("Markdown file", { exact: true }).setInputFiles(materialPath("client-interview-notes-v2.md"));
     const changeReason = "Cedar can no longer attend guided setup and requests an asynchronous path.";
-    await revision.getByLabel("Reason for new version", { exact: true }).fill(changeReason);
+    await versionReason(revision, { title: notesTitle }).fill(changeReason);
     await submitForm(minseo, revision, "Register new version", topicCommit("workbench"));
     const staleHeading = panel(jimin).getByRole("heading", { name: /^Changed at Topic v\d+: re-check before you state$/ });
     await expect(staleHeading).toBeVisible();

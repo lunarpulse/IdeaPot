@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
-import { decisionPanel as panel, form, goToArea, materialBody, openDecision, openPrivatePanel, privatePanel, ready, readyDecisionHydrated, recordAnchor, recordTail, settledTopicText, sharingPreview, shownTopicVersion, signIn, workbench, workbenchRoot } from "./support";
+import { decisionPanel as panel, form, goToArea, materialBody, openDecision, openPrivatePanel, privatePanel, ready, readyDecisionHydrated, recordAnchor, recordTail, settledTopicText, sharingPreview, shownTopicVersion, signIn, versionReason, workbench, workbenchRoot } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -53,9 +53,9 @@ test("Only-me revision stays private; active sharing blocks it until sharing sto
     const initialNotifications = await notifications(member);
     await goToArea(owner, "evidence");
     const record = owner.locator(`#${recordAnchor("material", material)}`);
-    const revision = await form(record, "Register new version");
+    const revision = await form(record, "Register new version", { title });
     await revision.getByLabel("Markdown file", { exact: true }).setInputFiles({ name: "memo.md", mimeType: "text/markdown", buffer: Buffer.from("# Private version two") });
-    await revision.getByLabel("Reason for new version", { exact: true }).fill("Private evidence corrected");
+    await versionReason(revision, { title }).fill("Private evidence corrected");
     await revision.getByRole("button", { name: "Register new version", exact: true }).click();
     await expect(record).toContainText("Version 2");
     await expect(owner.locator(`#${recordAnchor("claim", claim)}`).getByText("Cited material revised: v1 → v2 (your Only-me material) — review needed", { exact: true })).toBeVisible();

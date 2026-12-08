@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
-import { answerMarker, askButton, askSession, chooseFacilitationMode, commit, decisionPanel, earlierAnswer, findReuseCandidates, form, goToArea, hydrated, keyQuestions, openEvidence, openFacilitationMode, openPrivatePanel, openSession, openUnderstanding, perspectiveReason, privatePanel, questionInput, readAgainButton, readyUnderstanding, recordAnchor, remaining, reuseCandidates as candidates, shareQaWith, signIn, understanding, workbench } from "./support";
+import { answerMarker, askButton, askSession, chooseFacilitationMode, commit, decisionPanel, earlierAnswer, findReuseCandidates, form, goToArea, hydrated, keyQuestions, openEvidence, openFacilitationMode, openPrivatePanel, openSession, openUnderstanding, perspectiveReason, privatePanel, questionInput, readAgainButton, readyUnderstanding, recordAnchor, remaining, reuseCandidates as candidates, shareQaWith, signIn, understanding, versionReason, workbench } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -256,9 +256,9 @@ test("a committed public evidence revision excludes stale own and shared answers
     expect(await find(owner, question)).toHaveLength(1);
     await questionInput(owner).fill("");
     const record = owner.locator(`#${recordAnchor("material", material)}`);
-    const revision = await form(record, "Register new version");
+    const revision = await form(record, "Register new version", { title: "Reuse evidence" });
     await revision.getByLabel("Markdown file", { exact: true }).setInputFiles({ name: "reuse-evidence.md", mimeType: "text/markdown", buffer: Buffer.from("Revised evidence for the reuse question") });
-    await revision.getByLabel("Reason for new version", { exact: true }).fill("Correct the cited reuse evidence");
+    await versionReason(revision, { title: "Reuse evidence" }).fill("Correct the cited reuse evidence");
     await revision.getByRole("button", { name: "Register new version", exact: true }).click();
     await expect(record).toContainText("Version 2");
     await expect(owner.locator(`#${recordAnchor("claim", claim)}`)).toContainText("Reuse evidence v1 (now v2)");

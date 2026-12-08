@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import {
-  decisionChangeHeading, decisionPanel as panel, expectDecisionOrder, expectTopicVersion, form, goToArea, jobDirectly, latestCheck, materialState, openDecision, openPrivatePanel, openSession,
+  decisionChangeHeading, decisionPanel as panel, expectDecisionOrder, expectTopicVersion, form, goToArea, jobDirectly, latestCheck, materialAction, materialState, openDecision, openPrivatePanel, openSession,
   privatePanel, ready, readyDecisionHydrated, recheckNow, sharingPreview, recordAnchor, recordTail, shownTopicVersion, signIn, submitForm, topicCommit,
   topicVersion as understandingVersion, understanding, workbench, workbenchRoot, limit,
   answerQuestion, fillCheckReason,
@@ -128,15 +128,15 @@ test("withdrawal and original-location loss flag only this topic; private withdr
     await goToArea(owner, "evidence");
     const record = owner.locator(`#${recordAnchor("material", withdrawn)}`);
     // Before the withdrawal a new version is offered (the positive control for its absence below).
-    await expect(record.getByRole("button", { name: "Register a new version", exact: true })).toBeVisible();
-    const withdrawForm = await form(record, "Withdraw material");
+    await expect(materialAction(record, "Register a new version", { title: withdrawnTitle })).toBeVisible();
+    const withdrawForm = await form(record, "Withdraw material", { title: withdrawnTitle });
     const reason = "The registrant no longer stands behind the original";
     await withdrawForm.getByLabel("Reason", { exact: true }).fill(reason);
     await withdrawForm.getByRole("button", { name: "Withdraw material", exact: true }).click();
     await expect(record).toContainText(`Withdrawn by ${handles[0]} on`);
     await expect(record).toContainText(reason);
     await expect(materialState(record)).toContainText("Withdrawn");
-    await expect(record.getByRole("button", { name: "Register a new version", exact: true })).toHaveCount(0);
+    await expect(materialAction(record, "Register a new version", { title: withdrawnTitle })).toHaveCount(0);
     await expect(panel(member).getByRole("heading", { name: decisionChangeHeading(before + 1), exact: true })).toBeVisible();
     await expectDecisionOrder(member, decisionChangeHeading(before + 1));
     await expect(panel(member)).toContainText(`“${withdrawnTitle}” was withdrawn`);

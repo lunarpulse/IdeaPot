@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request, Response } from "@playwright/test";
 import {
-  cliLive, commandId, containsJsonString, escape, events, fakeDocument, fakeHits, fakeRemove, form, formUnknown, goToArea, live, noLeaks, notified, onlinePreview,
+  cliLive, commandId, containsJsonString, escape, events, fakeDocument, fakeHits, fakeRemove, form, formUnknown, goToArea, live, materialAction, noLeaks, notified, onlinePreview,
   onlineRegister, onlineRegistered, openEvidence, openMembersFixture, openSession, probe, readAgainButton, ready, recordAnchor, register, reloadWorkbench, replay, routes, seedMembersTopic,
   signInMembers, neverOffered,
 } from "./support";
@@ -159,9 +159,9 @@ test("a member previews an allowed online document and registers it for themselv
     await expect(record.getByText(`Original location: ${address}`, { exact: true })).toBeVisible();
     await expect(record.getByText(`Original version: ${tracerDocument.etag}`, { exact: true })).toBeVisible();
     // An online material is never revised (its other action is offered).
-    await expect(record.getByRole("button", { name: "Withdraw this material", exact: true })).toBeVisible();
-    await expect(record.getByRole("button", { name: "Register a new version", exact: true })).toHaveCount(0);
-    await record.getByRole("button", { name: "Open material", exact: true }).click();
+    await expect(materialAction(record, "Withdraw this material", { title })).toBeVisible();
+    await expect(materialAction(record, "Register a new version", { title })).toHaveCount(0);
+    await materialAction(record, "Open material", { title }).click();
     await expect(record.getByText("Stored copy", { exact: true })).toBeVisible();
     const storedCopy = record.locator("pre").filter({ hasText: copy.marker });
     await expect(storedCopy).toHaveCount(1);
@@ -335,7 +335,7 @@ test("failed fetches show their reason and register only as unconfirmed, never a
     await expect(source.getByText(/^Stored copy SHA-256: /)).toHaveCount(0);
     await expect(source.getByText(/^Version kind: /)).toHaveCount(0);
     // Opened, an unconfirmed material has no stored copy to head.
-    await record.getByRole("button", { name: "Open material", exact: true }).click();
+    await materialAction(record, "Open material", { title: deniedTitle }).click();
     await expect(record.getByText("Showing version 1", { exact: false })).toBeVisible();
     await expect(record.getByText("Stored copy", { exact: true })).toHaveCount(0);
     await noLeaks(owner, [providerBody]);

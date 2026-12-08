@@ -6,8 +6,8 @@ import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import {
-  commit, decisionChangeHeading, decisionPanel as panel, expectActionAllowed, expectDecisionOrder, expectTopicVersion, form, goToArea, hydrated, keyQuestions, latestCheck, materialBody,
-  openEvidence, openUnderstanding, readAgainButton, readyWorkbenchCursor, recordAnchor, shownTopicVersion, signIn, submitForm, topicCommit, understanding, workbench, workbenchRoot,
+  commit, decisionChangeHeading, decisionPanel as panel, expectActionAllowed, expectDecisionOrder, expectTopicVersion, form, goToArea, hydrated, keyQuestions, latestCheck, materialBody, materialAction,
+  openEvidence, openUnderstanding, readAgainButton, readyWorkbenchCursor, recordAnchor, shownTopicVersion, signIn, submitForm, topicCommit, understanding, versionReason, workbench, workbenchRoot,
   answerQuestion, fillCheckReason,
 } from "./support";
 import type { TopicArea } from "./support";
@@ -20,6 +20,8 @@ const passwords = [process.env.TRACER_OWNER_PASSWORD, process.env.TRACER_OBSERVE
 if (!cli || passwords.some(value => !value)) throw new Error("Set IDEAPOT_CLI and all three TRACER account passwords");
 const expect = baseExpect.configure({ timeout: 15_000 });
 /** The topic's four screens; a leak check that read the whole topic page reads each of them. */
+const pilotMemo = "Pilot prep meeting memo";
+const versionedMemo = "Versioned memo";
 const areas: TopicArea[] = ["overview", "evidence", "understanding", "decision"];
 
 test("open material bodies track returned versions, retain historical pins and recover automatically", async ({ browser }) => {
@@ -37,7 +39,7 @@ test("open material bodies track returned versions, retain historical pins and r
     writeFileSync(path, JSON.stringify(fixture));
     const seeded = JSON.parse(execFileSync(cli!, ["seed", "--fixture", path, "--json"], { encoding: "utf8", env: process.env }));
     const topic = seeded.topics[0].topic_id;
-    const material = workbench(directory, topic, handles[0], { RegisterMaterial: { filename: "memo.md", title: "Versioned memo", body: "# Body v1", audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } }).target_id;
+    const material = workbench(directory, topic, handles[0], { RegisterMaterial: { filename: "memo.md", title: versionedMemo, body: "# Body v1", audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } }).target_id;
     const pages = await Promise.all(contexts.map(context => context.newPage()));
     for (const [index, page] of pages.entries()) {
       await signIn(page, handles[index], passwords[index]!, { defaultTimeout: null, waitHydrated: false });
@@ -48,7 +50,7 @@ test("open material bodies track returned versions, retain historical pins and r
     const current = currentPage.locator(`#${recordAnchor("material", material)}`);
     const pinned = pinnedPage.locator(`#${recordAnchor("material", material)}`);
     const header = (version: number) => current.getByText(new RegExp(`^${handles[0]} · Version ${version} · `));
-    await current.getByRole("button", { name: "Open material", exact: true }).click();
+    await materialAction(current, "Open material", { title: versionedMemo }).click();
     await pinned.getByText("Version history", { exact: true }).click();
     await pinned.getByRole("button", { name: "Open version 1", exact: true }).click();
     for (const record of [current, pinned]) {
@@ -118,7 +120,7 @@ test("material revisions invalidate only this topic's evidence, understanding an
     const seeded = JSON.parse(execFileSync(cli!, ["seed", "--fixture", path, "--json"], { encoding: "utf8", env: process.env }));
     const topic = seeded.topics.find((value: { key: string }) => value.key === `a-${unique}`).topic_id;
     const other = seeded.topics.find((value: { key: string }) => value.key === `b-${unique}`).topic_id;
-    const material = workbench(directory, topic, handles[0], { RegisterMaterial: { filename: "memo.md", title: "Pilot prep meeting memo", body: "# Original memo", audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } }).target_id;
+    const material = workbench(directory, topic, handles[0], { RegisterMaterial: { filename: "memo.md", title: pilotMemo, body: "# Original memo", audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } }).target_id;
     for (const version of [1, 2]) workbench(directory, topic, handles[0], { ReviseMaterial: { material_id: material, version, filename: "memo.md", body: `# Memo version ${version + 1}`, reason: `Preparation ${version + 1}` } });
     for (const evidence of [[{ material_id: material, version: 3 }], []]) workbench(directory, topic, handles[0], { RecordClaim: { body: evidence.length ? "Dependent pilot claim" : "Independent pilot claim", form: "Claim", state: "Uncertainty", evidence, condition: null, scope: null, review_result: null } });
     const pages = await Promise.all(contexts.map(context => context.newPage()));
@@ -163,10 +165,10 @@ test("material revisions invalidate only this topic's evidence, understanding an
     await member.evaluate(() => { window.staleMarker = "retained"; });
     await goToArea(owner, "evidence");
     const record = owner.locator(`#${recordAnchor("material", material)}`);
-    const revision = await form(record, "Register new version");
+    const revision = await form(record, "Register new version", { title: pilotMemo });
     await revision.getByLabel("Markdown file", { exact: true }).setInputFiles({ name: "memo.md", mimeType: "text/markdown", buffer: Buffer.from("# Revised pilot scope version four") });
     const reason = "The pilot now excludes irreversible operations";
-    await revision.getByLabel("Reason for new version", { exact: true }).fill(reason);
+    await versionReason(revision, { title: pilotMemo }).fill(reason);
     await submitForm(owner, revision, "Register new version", topicCommit("workbench"));
     const current = before + 1;
     await expect(panel(member).getByRole("heading", { name: decisionChangeHeading(current), exact: true })).toBeVisible();
@@ -292,7 +294,7 @@ test("new-version drafts keep their inputs across validation errors and stale-ve
     writeFileSync(path, JSON.stringify(fixture));
     const seeded = JSON.parse(execFileSync(cli!, ["seed", "--fixture", path, "--json"], { encoding: "utf8", env: process.env }));
     const topic = seeded.topics[0].topic_id;
-    const material = workbench(directory, topic, handles[0], { RegisterMaterial: { filename: "memo.md", title: "Pilot prep meeting memo", body: "# Original memo", audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } }).target_id;
+    const material = workbench(directory, topic, handles[0], { RegisterMaterial: { filename: "memo.md", title: pilotMemo, body: "# Original memo", audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } }).target_id;
     const page = await context.newPage();
     await signIn(page, handles[0], passwords[0]!, { defaultTimeout: null, waitHydrated: false });
     await openEvidence(page, topic, null);
@@ -300,22 +302,22 @@ test("new-version drafts keep their inputs across validation errors and stale-ve
     const record = page.locator(`#${recordAnchor("material", material)}`);
     const header = (version: number) => record.getByText(new RegExp(`^${handles[0]} · Version ${version} · `));
     await expect(header(1)).toBeVisible();
-    const revision = await form(record, "Register new version");
+    const revision = await form(record, "Register new version", { title: pilotMemo });
     await revision.getByLabel("Markdown file", { exact: true }).setInputFiles({ name: "memo.md", mimeType: "text/markdown", buffer: Buffer.from("# Draft version two") });
     await expect(revision.getByText("# Draft version two", { exact: true })).toBeVisible();
     await revision.getByRole("button", { name: "Register new version", exact: true }).click();
     await expect(revision.getByRole("alert")).toHaveText("Not submitted: 1 field needs attention.");
-    await expect(revision.getByLabel("Reason for new version", { exact: true })).toHaveAttribute("aria-invalid", "true");
-    await expect(revision.getByLabel("Reason for new version", { exact: true })).toHaveAccessibleDescription("Reason for new version is required");
+    await expect(versionReason(revision, { title: pilotMemo })).toHaveAttribute("aria-invalid", "true");
+    await expect(versionReason(revision, { title: pilotMemo })).toHaveAccessibleDescription("Reason for new version is required");
     await expect(revision.getByText("# Draft version two", { exact: true })).toBeVisible();
     await expect(header(1)).toBeVisible();
     const reason = `Draft reason kept across conflict ${unique}`;
-    await revision.getByLabel("Reason for new version", { exact: true }).fill(reason);
+    await versionReason(revision, { title: pilotMemo }).fill(reason);
     workbench(directory, topic, handles[0], { ReviseMaterial: { material_id: material, version: 1, filename: "memo.md", body: "# Concurrent version two", reason: "Concurrent edit" } });
     await expect(header(2)).toBeVisible();
     await revision.getByRole("button", { name: "Register new version", exact: true }).click();
     await expect(revision.getByRole("alert")).toHaveText("Not committed: Context changed since you loaded it; reload to compare. Your inputs are retained.");
-    await expect(revision.getByLabel("Reason for new version", { exact: true })).toHaveValue(reason);
+    await expect(versionReason(revision, { title: pilotMemo })).toHaveValue(reason);
     await expect(revision.getByText("# Draft version two", { exact: true })).toBeVisible();
     await expect(header(2)).toBeVisible();
     // The form's own Read again (not the header's) keeps the draft and pins it to the current version.
@@ -323,12 +325,12 @@ test("new-version drafts keep their inputs across validation errors and stale-ve
     await record.getByRole("button", { name: "Read again", exact: true }).click();
     // The next submission is built from the read that holds version 2: wait for that read before submitting.
     await (await reread).finished();
-    await expect(revision.getByLabel("Reason for new version", { exact: true })).toHaveValue(reason);
+    await expect(versionReason(revision, { title: pilotMemo })).toHaveValue(reason);
     await submitForm(page, revision, "Register new version", topicCommit("workbench"));
     await expect(header(3)).toBeVisible();
     // The success closed the form; reopened, it starts empty.
-    const revisionAgain = await form(record, "Register new version");
-    await expect(revisionAgain.getByLabel("Reason for new version", { exact: true })).toHaveValue("");
+    const revisionAgain = await form(record, "Register new version", { title: pilotMemo });
+    await expect(versionReason(revisionAgain, { title: pilotMemo })).toHaveValue("");
     await record.getByText("Version history", { exact: true }).click();
     await expect(record).toContainText(`Reason: ${reason}`);
     await record.getByRole("button", { name: "Open version 3", exact: true }).click();

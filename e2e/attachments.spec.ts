@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
-import { commit, form, openEvidence, openSession, originalHref, recordAnchor, reloadWorkbench, signIn } from "./support";
+import { commit, form, materialAction, openEvidence, openSession, originalHref, recordAnchor, reloadWorkbench, signIn, versionReason } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const memberPassword = process.env.TRACER_OBSERVER_PASSWORD;
@@ -165,9 +165,9 @@ test("S-05 PDF originals: provenance, download, limits, access and AI-context ex
     expect(downloaded).toBeTruthy();
     expect(readFileSync(downloaded!).equals(original)).toBe(true);
     // An unconfirmed extraction leaves the body empty.
-    await record.getByRole("button", { name: "Open material", exact: true }).click();
+    await materialAction(record, "Open material", { title: pdfTitle }).click();
     await expect(sideBySide.getByText("No extracted text.", { exact: true })).toBeVisible();
-    await record.getByRole("button", { name: "Close material", exact: true }).click();
+    await materialAction(record, "Close material", { title: pdfTitle }).click();
 
     // A Markdown control material and a private PDF only its registrant can open. The success closed the form; it opens again for each.
     await form(member, "Register material");
@@ -252,9 +252,9 @@ test("S-05 extraction: text PDF and DOCX beside their originals, cited as eviden
     const docxMaterial = await register(docxTitle, "extraction-text.docx", DOCX_TYPE, textDocx, "DOCX");
 
     // S-05: each original opens first, its position-marked extraction beside it.
-    for (const [material, channel, bytes, blocks] of [
-      [pdfMaterial, "PDF", textPdf, ["[page 1]\nIdeaPot extraction page one", "[page 2]\nIdeaPot extraction page two"]],
-      [docxMaterial, "DOCX", textDocx, ["[paragraph 1]\nIdeaPot extraction paragraph one", "[paragraph 2]\nIdeaPot extraction paragraph two"]],
+    for (const [material, channel, bytes, blocks, title] of [
+      [pdfMaterial, "PDF", textPdf, ["[page 1]\nIdeaPot extraction page one", "[page 2]\nIdeaPot extraction page two"], pdfTitle],
+      [docxMaterial, "DOCX", textDocx, ["[paragraph 1]\nIdeaPot extraction paragraph one", "[paragraph 2]\nIdeaPot extraction paragraph two"], docxTitle],
     ] as const) {
       const record = member.locator(`#${recordAnchor("material", material)}`);
       await expect(record.getByText(`Channel: ${channel}`, { exact: true })).toBeVisible();
@@ -262,7 +262,7 @@ test("S-05 extraction: text PDF and DOCX beside their originals, cited as eviden
       await expect(sideBySide.getByText("Extracted", { exact: true })).toBeVisible();
       await expect(sideBySide.getByText(/^Extraction reason:/)).toHaveCount(0);
       await expect(sideBySide.getByText("Open material to read the extracted text.", { exact: true })).toBeVisible();
-      await record.getByRole("button", { name: "Open material", exact: true }).click();
+      await materialAction(record, "Open material", { title }).click();
       const extracted = sideBySide.locator("pre");
       await expect(extracted).toHaveText(blocks.join("\n\n"));
       const link = sideBySide.getByRole("link", { name: "Open original", exact: true });
@@ -296,7 +296,7 @@ test("S-05 extraction: text PDF and DOCX beside their originals, cited as eviden
 
     // A new PDF version keeps the channel, is re-extracted, and version 1 still opens.
     const record = member.locator(`#${recordAnchor("material", pdfMaterial)}`);
-    const revision = await form(record, "Register new version");
+    const revision = await form(record, "Register new version", { title: pdfTitle });
     const revisionFile = revision.getByLabel("Material file", { exact: true });
     await expect(revisionFile).toHaveAttribute("accept", ".pdf");
     await revisionFile.setInputFiles({ name: "extraction-text.docx", mimeType: DOCX_TYPE, buffer: textDocx });
@@ -304,7 +304,7 @@ test("S-05 extraction: text PDF and DOCX beside their originals, cited as eviden
     await expect(revisionFile).toHaveAccessibleDescription("Only .pdf files are supported.");
     await revisionFile.setInputFiles({ name: "extraction-revised.pdf", mimeType: PDF_TYPE, buffer: revisedPdf });
     await expect(revision.getByText(`PDF original: extraction-revised.pdf · ${revisedPdf.length} bytes`, { exact: false })).toBeVisible();
-    await revision.getByLabel("Reason for new version", { exact: true }).fill("Signed revision of the brief");
+    await versionReason(revision, { title: pdfTitle }).fill("Signed revision of the brief");
     const upload = member.waitForResponse(response => response.request().method() === "POST" && response.url().includes(`/api/topics/${topic}/attachments`));
     await commit(member, revision, "Register new version");
     expect((await upload).status()).toBe(200);
@@ -339,9 +339,9 @@ test("S-05 extraction: text PDF and DOCX beside their originals, cited as eviden
     await expect(claimRecord.getByRole("link", { name: `${pdfTitle} v1 (now v2)`, exact: true })).toBeVisible();
 
     // A version 3 that stays unconfirmed is not carried into a review, so the review still commits.
-    const unconfirmedRevision = await form(record, "Register new version");
+    const unconfirmedRevision = await form(record, "Register new version", { title: pdfTitle });
     await unconfirmedRevision.getByLabel("Material file", { exact: true }).setInputFiles({ name: "scan.pdf", mimeType: PDF_TYPE, buffer: pdf(`scan ${unique}`) });
-    await unconfirmedRevision.getByLabel("Reason for new version", { exact: true }).fill("Scanned copy of the brief");
+    await versionReason(unconfirmedRevision, { title: pdfTitle }).fill("Scanned copy of the brief");
     await commit(member, unconfirmedRevision, "Register new version");
     await expect(record).toContainText("tracer_observer · Version 3");
     const review = await form(claimRecord, "Review claim");
@@ -483,7 +483,7 @@ test("S-05 image originals: contributor interpretation beside the original, neve
     await expect(record.getByText("Extracted", { exact: true })).toHaveCount(0);
     await expect(record.getByRole("group", { name: "Original and extraction", exact: true })).toHaveCount(0);
     await expect(record.locator("img")).toHaveCount(0);
-    await record.getByRole("button", { name: "Open material", exact: true }).click();
+    await materialAction(record, "Open material", { title: imageTitle }).click();
     await expect(sideBySide.getByText(`Position: ${position}`, { exact: true })).toBeVisible();
     const interpreted = sideBySide.locator("pre");
     await expect(interpreted).toHaveText(interpretation);
@@ -520,7 +520,7 @@ test("S-05 image originals: contributor interpretation beside the original, neve
     await expect(composer.getByRole("checkbox", { name: `Attach material: ${imageTitle}`, exact: true })).toHaveCount(0);
 
     // A new version keeps the image channel: a PDF is refused before anything commits.
-    const revision = await form(record, "Register new version");
+    const revision = await form(record, "Register new version", { title: imageTitle });
     const revisionFile = revision.getByLabel("Material file", { exact: true });
     await expect(revisionFile).toHaveAttribute("accept", ".png,.jpg,.jpeg,.webp");
     await expect(revision.getByLabel("Interpretation", { exact: true })).toBeVisible();
@@ -533,7 +533,7 @@ test("S-05 image originals: contributor interpretation beside the original, neve
     await expect(revisionFile).toHaveAccessibleDescription("Only .png, .jpg or .webp files are supported.");
     await revision.getByLabel("Interpretation", { exact: true }).fill(revisedInterpretation);
     await revision.getByLabel("Position in image", { exact: true }).fill(revisedPosition);
-    await revision.getByLabel("Reason for new version", { exact: true }).fill("Retaken photo of the sign");
+    await versionReason(revision, { title: imageTitle }).fill("Retaken photo of the sign");
     await revision.getByRole("button", { name: "Register new version", exact: true }).click();
     // Submitted with the refused file, that file is the one problem; nothing is uploaded or committed.
     await expect(revision.getByRole("alert")).toHaveText("Not submitted: 1 field needs attention.");

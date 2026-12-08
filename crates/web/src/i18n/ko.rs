@@ -2493,5 +2493,23 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::QuestionWithoutText => "내용 없는 질문".into(),
         Msg::UnderstandingSummaryHeading => "내 현재 상태".into(),
         Msg::UnderstandingSummaryNone => "아직 이해를 확인하지 않았습니다.".into(),
+        Msg::OpenMaterialName { title, position } => named("자료 열기", &title, position),
+        Msg::CloseMaterialName { title, position } => named("자료 닫기", &title, position),
+        Msg::RegisterVersionName { title, position } => {
+            named("새 버전 등록하기", &title, position)
+        }
+        Msg::WithdrawMaterialName { title, position } => {
+            named("이 자료 철회하기", &title, position)
+        }
+        Msg::VersionReasonName { title, position } => named("새 버전의 이유", &title, position),
+    }
+}
+
+/// A visible label, the material's title and, among same-titled visible
+/// materials, `(n/m)`.
+fn named(label: &str, title: &str, position: Option<(usize, usize)>) -> Cow<'static, str> {
+    match position {
+        Some((n, m)) => format!("{label}: {title} ({n}/{m})").into(),
+        None => format!("{label}: {title}").into(),
     }
 }

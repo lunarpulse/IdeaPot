@@ -1669,6 +1669,9 @@ pub(crate) fn VersionFormView(
     #[props(default)] onpick: EventHandler<FormEvent>,
     #[props(default)] onsubmit: EventHandler<()>,
     #[props(default)] onreread: EventHandler<()>,
+    /// The reason field's accessible name (it begins with the visible label).
+    #[props(default)]
+    accessible_name: Option<Msg>,
 ) -> Element {
     let t = use_text();
     let error = |field: VersionField| {
@@ -1724,6 +1727,7 @@ pub(crate) fn VersionFormView(
             InputControl {
                 id: id(VersionField::Reason),
                 label: t.get(Msg::VersionReasonLabel).into_owned(),
+                accessible_name: accessible_name.map(|name| t.get(name).into_owned()),
                 multiline: true,
                 value: Some(draft.reason.clone()),
                 error: error(VersionField::Reason),
@@ -1869,6 +1873,8 @@ pub(crate) fn VersionForm(
     data: Rc<TopicWorkbenchWire>,
     material: MaterialWire,
     reload_generation: u64,
+    /// The material's place among visible same-titled materials, `(n, m)`.
+    position: Option<(usize, usize)>,
 ) -> Element {
     let frame = use_context::<TopicFrameState>();
     let base = record_anchor("revise-material", &material.material_id);
@@ -1891,15 +1897,21 @@ pub(crate) fn VersionForm(
     let original = draft.original.or(edit_ctx.original);
     let reread = try_use_context::<TopicContext>();
     let reading = frame.material_forms.read_version;
+    let reason_name = Msg::VersionReasonName {
+        title: material.title.clone(),
+        position,
+    };
     rsx! {
         FormDisclosure {
             base: base.clone(),
             label: Msg::RegisterVersionOpen,
+            accessible_name: Some(Msg::RegisterVersionName { title: material.title.clone(), position }),
             outcome: Msg::OutcomeVersionRegistered,
             offered,
             on_demand,
             data: data.clone(),
             VersionFormView {
+                accessible_name: Some(reason_name),
                 base,
                 original,
                 draft,
@@ -1947,6 +1959,8 @@ pub(crate) fn WithdrawForm(
     data: Rc<TopicWorkbenchWire>,
     material: MaterialWire,
     reload_generation: u64,
+    /// The material's place among visible same-titled materials, `(n, m)`.
+    position: Option<(usize, usize)>,
 ) -> Element {
     let frame = use_context::<TopicFrameState>();
     let id = material.material_id;
@@ -1969,6 +1983,7 @@ pub(crate) fn WithdrawForm(
         FormDisclosure {
             base: base.clone(),
             label: Msg::WithdrawMaterialOpen,
+            accessible_name: Some(Msg::WithdrawMaterialName { title: material.title.clone(), position }),
             outcome: Msg::OutcomeMaterialWithdrawn,
             offered,
             on_demand,

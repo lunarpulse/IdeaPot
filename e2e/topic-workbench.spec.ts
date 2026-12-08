@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Request } from "@playwright/test";
 import { expectSharingSelection, getPolicy } from "./sharing-policy";
-import { commit, contextHeader, contextSummary, disclosure, form, freshness, goToArea, openDisclosure, openEvidence, openPrivatePanel, openPrivateTools, openTopic, privatePanel, recordAnchor, recordTail, reloadWorkbench, signIn, summaryOf } from "./support";
+import { commit, contextHeader, contextSummary, disclosure, form, freshness, goToArea, materialAction, openDisclosure, openEvidence, openPrivatePanel, openPrivateTools, openTopic, privatePanel, recordAnchor, recordTail, reloadWorkbench, signIn, summaryOf } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const memberPassword = process.env.TRACER_OBSERVER_PASSWORD;
@@ -262,7 +262,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
       for (const secret of [secretTitle, secretBody, privateId, recordTail(privateId), uncitedId, recordTail(uncitedId), `Unreferenced secret ${unique}`, "Uncited private body"]) expect(surface).not.toContain(secret);
     }
     const materialRegion = member.getByRole("region", { name: "Materials", exact: true });
-    await materialRegion.getByRole("button", { name: "Open material", exact: true }).click();
+    await materialAction(materialRegion, "Open material", { title: "Shared source" }).click();
     await expect(materialRegion.getByText("# Shared original", { exact: true })).toBeVisible();
     const relationText = await member.getByRole("region", { name: "Directed relations", exact: true }).innerText();
     const draft = await form(member, "Record claim");
@@ -293,7 +293,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await expect(draftMaterial.getByText("# Preserved file preview", { exact: true })).toBeVisible();
     expect(await draftMaterial.getByLabel("Material file").evaluate((element: HTMLInputElement) => element.files?.[0]?.name)).toBe("draft.md");
     await expect(materialRegion.getByText("# Shared original", { exact: true })).toBeVisible();
-    await materialRegion.getByRole("button", { name: "Close material", exact: true }).click();
+    await materialAction(materialRegion, "Close material", { title: "Shared source" }).click();
     member.off("request", countViewWrite);
     expect(viewWrites).toBe(0);
 

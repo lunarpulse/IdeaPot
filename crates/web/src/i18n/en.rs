@@ -2510,5 +2510,25 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::QuestionWithoutText => "Question without text".into(),
         Msg::UnderstandingSummaryHeading => "Where you stand".into(),
         Msg::UnderstandingSummaryNone => "You have not checked your understanding yet.".into(),
+        Msg::OpenMaterialName { title, position } => named("Open material", &title, position),
+        Msg::CloseMaterialName { title, position } => named("Close material", &title, position),
+        Msg::RegisterVersionName { title, position } => {
+            named("Register a new version", &title, position)
+        }
+        Msg::WithdrawMaterialName { title, position } => {
+            named("Withdraw this material", &title, position)
+        }
+        Msg::VersionReasonName { title, position } => {
+            named("Reason for new version", &title, position)
+        }
+    }
+}
+
+/// A visible label, the material's title and, among same-titled visible
+/// materials, `(n of m)`.
+fn named(label: &str, title: &str, position: Option<(usize, usize)>) -> Cow<'static, str> {
+    match position {
+        Some((n, m)) => format!("{label}: {title} ({n} of {m})").into(),
+        None => format!("{label}: {title}").into(),
     }
 }

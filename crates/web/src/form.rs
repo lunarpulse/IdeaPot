@@ -1472,6 +1472,7 @@ pub(crate) fn FormToggle(
     on_demand: Signal<OnDemand>,
     offered: bool,
     #[props(default)] blocked_reason: Option<Msg>,
+    #[props(default)] accessible_name: Option<Msg>,
     #[props(default)] open_focus: Option<String>,
 ) -> Element {
     let t = use_text();
@@ -1487,6 +1488,7 @@ pub(crate) fn FormToggle(
                 expanded: open,
                 controls: "{base}-form",
                 blocked_reason: blocked_reason.map(|reason| t.get(reason).into_owned()),
+                accessible_name: accessible_name.map(|name| t.get(name).into_owned()),
                 onclick: {
                     let base = base.clone();
                     move |_| {
@@ -1562,6 +1564,10 @@ pub(crate) fn FormDisclosure(
     /// drawn beside it and the form does not open.
     #[props(default)]
     blocked_reason: Option<Msg>,
+    /// What assistive technology names the opening button (it begins with the
+    /// visible label).
+    #[props(default)]
+    accessible_name: Option<Msg>,
     /// What opening the form focuses instead of its first field.
     #[props(default)]
     open_focus: Option<String>,
@@ -1577,6 +1583,7 @@ pub(crate) fn FormDisclosure(
             offered,
             on_demand,
             blocked_reason,
+            accessible_name,
             open_focus,
             deferred: deferred(),
             {children}
@@ -1598,6 +1605,7 @@ pub(crate) fn FormDisclosureView(
     offered: bool,
     on_demand: Signal<OnDemand>,
     #[props(default)] blocked_reason: Option<Msg>,
+    #[props(default)] accessible_name: Option<Msg>,
     #[props(default)] open_focus: Option<String>,
     #[props(default)] deferred: Option<Landing>,
     children: Element,
@@ -1614,6 +1622,7 @@ pub(crate) fn FormDisclosureView(
                     on_demand,
                     offered,
                     blocked_reason,
+                    accessible_name,
                     open_focus,
                 }
             }

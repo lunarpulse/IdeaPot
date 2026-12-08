@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
-import { disclosureSummary, expectAlsoShare, form, openEvidence, openSession, privatePanel, ready, recordAnchor, recordTail, registerMaterial, settledTopicText, shareHistoricalBlocked as historicalBlocked, shareItem, sharingPreview, signIn, workbench } from "./support";
+import { disclosureSummary, expectAlsoShare, form, openEvidence, openSession, privatePanel, ready, recordAnchor, recordTail, registerMaterial, settledTopicText, shareHistoricalBlocked as historicalBlocked, shareItem, sharingPreview, signIn, versionReason, workbench } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -47,13 +47,13 @@ for (const change of ["revision", "withdrawal", "access loss"] as const) {
       const record = page.locator(`#${recordAnchor("material", material)}`);
       let label: string;
       if (change === "revision") {
-        await revise(record);
+        await revise(record, "Public evidence");
         label = reason;
         await expect(page.locator(`#${recordAnchor("claim", claim)}`)).toContainText("Public evidence v1 (now v2)");
         await expect(page.locator(`#${recordAnchor("claim", claim)}`)).toContainText("Not current: cited evidence changed after this claim was recorded. Review needed.");
       } else {
         const name = change === "withdrawal" ? "Withdraw material" : "Report original location unavailable";
-        const target = await form(record, name);
+        const target = await form(record, name, change === "withdrawal" ? { title: "Public evidence" } : undefined);
         await target.getByLabel("Reason", { exact: true }).fill(`Public ${change} for evidence review`);
         await target.getByRole("button", { name, exact: true }).click();
         label = change === "withdrawal" ? "Source withdrawn" : "Original location unavailable";
@@ -147,7 +147,7 @@ test("Only-me revision changes registrant derivatives but not recipient shared-s
     const beforeDom = await received.innerHTML();
     const beforeAria = await received.ariaSnapshot();
     const beforeBytes = await dto(member, request);
-    await revise(owner.locator(`#${recordAnchor("material", material)}`));
+    await revise(owner.locator(`#${recordAnchor("material", material)}`), "Private evidence");
     await expect(owner.locator(`#${recordAnchor("claim", claim)}`)).toContainText("your Only-me material");
     await expect(answer(owner, "Review the privately cited claim")).toContainText(reason);
     await expect(summary(owner, 1)).toContainText(reason);
@@ -219,10 +219,10 @@ async function compose(page: Page, index: number) {
   await expect(page.getByRole("status").filter({ hasText: /^Summary generated\.$/ })).toBeVisible();
   return result.request();
 }
-async function revise(record: Locator) {
-  const target = await form(record, "Register new version");
+async function revise(record: Locator, title: string) {
+  const target = await form(record, "Register new version", { title });
   await target.getByLabel("Markdown file", { exact: true }).setInputFiles({ name: "memo.md", mimeType: "text/markdown", buffer: Buffer.from("# Revised evidence") });
-  await target.getByLabel("Reason for new version", { exact: true }).fill("Private revision reason");
+  await versionReason(target, { title }).fill("Private revision reason");
   await target.getByRole("button", { name: "Register new version", exact: true }).click();
   await expect(record).toContainText("Version 2");
 }

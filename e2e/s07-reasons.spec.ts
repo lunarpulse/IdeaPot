@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { answerQuestion, commit, endpointCommit, fillCheckReason, evidenceChoice, expectTopicVersion, form, goToArea, openUnderstanding, readyUnderstandingVersion, recordAnchor, shownTopicVersion, signIn, submitForm, understanding, understandingSummary, workbench } from "./support";
+import { answerQuestion, commit, endpointCommit, fillCheckReason, evidenceChoice, expectTopicVersion, form, goToArea, openUnderstanding, readyUnderstandingVersion, recordAnchor, shownTopicVersion, signIn, submitForm, understanding, understandingSummary, versionReason, workbench } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const owner = "tracer_owner";
@@ -29,9 +29,9 @@ test.describe("S-07 invalidation reasons survive a server-backed reload", () => 
       await goToArea(page, "evidence");
 
       const record = page.locator(`#${recordAnchor("material", material)}`);
-      const revision = await form(record, "Register new version");
+      const revision = await form(record, "Register new version", { title });
       await revision.getByLabel("Markdown file", { exact: true }).setInputFiles({ name: "memo.md", mimeType: "text/markdown", buffer: Buffer.from("# Public evidence version two") });
-      await revision.getByLabel("Reason for new version", { exact: true }).fill("Correct the public evidence");
+      await versionReason(revision, { title }).fill("Correct the public evidence");
       await submitForm(page, revision, "Register new version", endpointCommit("submit_workbench"));
       await expect(record).toContainText("Version 2");
 

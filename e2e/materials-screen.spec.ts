@@ -5,8 +5,8 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
 import {
-  commit, commitWorkbench, expectExperienceFloor, form, formOutcome, formUnconfirmedEdited, formUnknown, goToArea, loseNextResponse, materialState, noLeaks,
-  openEvidence, permissionPanel, recordAnchor, recordTail, seedTopic, signIn, workbench, limit,
+  commit, commitWorkbench, expectExperienceFloor, form, formOutcome, formUnconfirmedEdited, formUnknown, goToArea, loseNextResponse, materialAction, materialName, materialState, noLeaks,
+  openEvidence, permissionPanel, recordAnchor, recordTail, seedTopic, signIn, versionReason, workbench, limit,
 } from "./support";
 import type { LostResponse, TopicArea } from "./support";
 
@@ -90,19 +90,19 @@ test("source records keep the original apart and name withdrawal and original-lo
 
     // Withdrawing A: an empty reason is one problem, nothing is sent and the focus goes to it.
     const ownerA = owner.locator(`#${recordAnchor("material", a)}`);
-    const withdraw = await form(ownerA, "Withdraw material");
+    const withdraw = await form(ownerA, "Withdraw material", { title: titleA });
     const submitWithdrawal = withdraw.getByRole("button", { name: "Withdraw material", exact: true });
     await submitWithdrawal.click();
     await expect(withdraw.getByRole("alert")).toHaveText("Not submitted: 1 field needs attention.");
     await expectProblems(withdraw, [["Reason", "A reason is required"]]);
     await expect(withdraw.getByLabel("Reason", { exact: true })).toBeFocused();
     expect(posts()).toBe(0);
-    await expectExperienceFloor(onDemandUnit(owner, recordAnchor("withdraw-material", a)), { present: [submitWithdrawal, opener(ownerA, "Withdraw this material")] });
+    await expectExperienceFloor(onDemandUnit(owner, recordAnchor("withdraw-material", a)), { present: [submitWithdrawal, materialAction(ownerA, "Withdraw this material", { title: titleA })] });
     await withdraw.getByLabel("Reason", { exact: true }).fill(`The memo was superseded ${unique}`);
     // `commit` checks that the opener is gone, `Material withdrawn.` beside where it was and the focus on A's record.
     await commit(owner, withdraw, "Withdraw material");
     expect(posts()).toBe(1);
-    await expect(opener(ownerA, "Withdraw this material")).toHaveCount(0);
+    await expect(materialAction(ownerA, "Withdraw this material", { title: titleA })).toHaveCount(0);
     await expect(formOutcome(owner, recordAnchor("withdraw-material", a))).toHaveText("Material withdrawn.");
     await expect(ownerA).toBeFocused();
     await expect(materialState(ownerA)).toContainText("Withdrawn");
@@ -353,25 +353,27 @@ test("a lost response keeps each material form's inputs across an area move and 
 
     // New version (Markdown): the lost revision is confirmed once.
     const revisedRecord = page.locator(`#${recordAnchor("material", revised)}`);
-    const revision = await form(revisedRecord, "Register new version");
+    const revisedTitle = `Revised memo ${unique}`;
+    const withdrawnTitle = `Withdrawn memo ${unique}`;
+    const revision = await form(revisedRecord, "Register new version", { title: revisedTitle });
     const reason = `Corrected figures ${unique}`;
     // Empty, the new version shows both problems with the focus on the file, nothing is sent, and the open form meets the floor.
     const submitRevision = revision.getByRole("button", { name: "Register new version", exact: true });
     const postsBeforeEmpty = posts();
     await submitRevision.click();
     await expect(revision.getByRole("alert")).toHaveText("Not submitted: 2 fields need attention.");
-    await expectProblems(revision, [["Markdown file", "Choose a non-empty UTF-8 .md file."], ["Reason for new version", "Reason for new version is required"]]);
+    await expectProblems(revision, [["Markdown file", "Choose a non-empty UTF-8 .md file."], [materialName("Reason for new version", { title: revisedTitle }), "Reason for new version is required"]]);
     await expect(revision.getByLabel("Markdown file", { exact: true })).toBeFocused();
     expect(posts()).toBe(postsBeforeEmpty);
-    await expectExperienceFloor(onDemandUnit(page, recordAnchor("revise-material", revised)), { present: [submitRevision, opener(revisedRecord, "Register a new version")] });
+    await expectExperienceFloor(onDemandUnit(page, recordAnchor("revise-material", revised)), { present: [submitRevision, materialAction(revisedRecord, "Register a new version", { title: revisedTitle })] });
     await revision.getByLabel("Markdown file", { exact: true }).setInputFiles({ name: "memo.md", mimeType: "text/markdown", buffer: Buffer.from(`# Revised memo two ${unique}`) });
-    await revision.getByLabel("Reason for new version", { exact: true }).fill(reason);
+    await versionReason(revision, { title: revisedTitle }).fill(reason);
     const lostRevision = await loseNextResponse(page, "submit_workbench");
     await revision.getByRole("button", { name: "Register new version", exact: true }).click();
     await expect(revision.getByRole("alert")).toHaveText(formUnknown);
     const firstRevision = lostRevision();
-    await expect(opener(revisedRecord, "Register a new version")).toHaveAttribute("aria-expanded", "true");
-    await expect(revision.getByLabel("Reason for new version", { exact: true })).toHaveValue(reason);
+    await expect(materialAction(revisedRecord, "Register a new version", { title: revisedTitle })).toHaveAttribute("aria-expanded", "true");
+    await expect(versionReason(revision, { title: revisedTitle })).toHaveValue(reason);
     const confirmedRevision = await commitWorkbench(page, revision, "Register new version");
     expectSameCommand(confirmedRevision, firstRevision);
     await expect(revisedRecord).toContainText("tracer_owner · Version 2");
@@ -380,7 +382,7 @@ test("a lost response keeps each material form's inputs across an area move and 
 
     // Withdraw: the next read shows the material withdrawn, yet the opener, the form and its line stay until the same request confirms it.
     const withdrawnRecord = page.locator(`#${recordAnchor("material", withdrawn)}`);
-    const withdraw = await form(withdrawnRecord, "Withdraw material");
+    const withdraw = await form(withdrawnRecord, "Withdraw material", { title: withdrawnTitle });
     const withdrawal = `The memo was retracted ${unique}`;
     await withdraw.getByLabel("Reason", { exact: true }).fill(withdrawal);
     const lostWithdrawal = await loseNextResponse(page, "submit_workbench");
@@ -390,14 +392,14 @@ test("a lost response keeps each material form's inputs across an area move and 
     await goToArea(page, "overview");
     await goToArea(page, "evidence");
     await expect(materialState(withdrawnRecord)).toContainText("Withdrawn");
-    await expect(opener(withdrawnRecord, "Withdraw this material")).toHaveAttribute("aria-expanded", "true");
-    const withdrawBack = await form(withdrawnRecord, "Withdraw material");
+    await expect(materialAction(withdrawnRecord, "Withdraw this material", { title: withdrawnTitle })).toHaveAttribute("aria-expanded", "true");
+    const withdrawBack = await form(withdrawnRecord, "Withdraw material", { title: withdrawnTitle });
     await expect(withdrawBack.getByRole("alert")).toHaveText(formUnknown);
     await expect(withdrawBack.getByLabel("Reason", { exact: true })).toHaveValue(withdrawal);
     // `commit` checks that only the confirmation takes the opener away.
     const confirmedWithdrawal = await commitWorkbench(page, withdrawBack, "Withdraw material");
     expectSameCommand(confirmedWithdrawal, firstWithdrawal);
-    await expect(opener(withdrawnRecord, "Withdraw this material")).toHaveCount(0);
+    await expect(materialAction(withdrawnRecord, "Withdraw this material", { title: withdrawnTitle })).toHaveCount(0);
     await expect(formOutcome(page, recordAnchor("withdraw-material", withdrawn))).toHaveText("Material withdrawn.");
     expect(posts()).toBe(6);
 
