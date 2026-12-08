@@ -3,7 +3,7 @@ title: '12.29 Version terms, elapsed time and header boundary'
 type: 'feature'
 ticket: '29'
 created: '2026-12-08'
-status: 'built'
+status: done
 baseline_revision: 'c51f0318ff07dd9cdadd733065ffc02f3fa84ed0'
 route: 'full'
 route_source: 'auto'
