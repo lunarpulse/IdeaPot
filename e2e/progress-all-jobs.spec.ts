@@ -53,7 +53,7 @@ const english: Language = {
   openPanel: openPrivatePanel,
   tools: "More private tools",
   working: "Working…",
-  seconds: /^\d+ s$/,
+  seconds: /^(?:1 second|(?!1 )\d+ seconds)$/,
   remainingText: left => `Remaining questions: ${left}`,
   stages: {
     check: ["Gathering the topic context", "Waiting for the AI model", "Checking and saving the check"],
@@ -163,8 +163,10 @@ type Run = {
   control: Locator; controlId: string;
 };
 
-// While a job runs its line adds at most two lines of meta text (2 × 18.85 px) below the control's row, to 1 px.
+// While a job runs its line adds at most two lines of meta text (2 × 18.85 px) below the control's row, to 1 px. Only English at the 320px
+// window may take a third (12.29 S4, the unit is spelled out as `12 seconds`): a long stage and the unbroken seconds do not share a line there.
 const TWO_LINES = 37.7;
+const THREE_LINES = 56.55;
 
 /**
  * The numbers one stage's reading is judged by, against the reading before the press (px, rounded to 0.01): the control's top, bottom and width
@@ -199,10 +201,13 @@ function numbers(reading: ProgressLayout, before: ProgressLayout, viewport: Box)
  * `reading`, taken while `stage` is shown, keeps the control as it was before the press and puts the line right below its row: the status (polite)
  * says the stage alone and the line holds no other id, the seconds are outside it and the focus is not in the line; the control (busy, `Working…`)
  * keeps its top, bottom and width to 1px and its row is no taller than it (unwrapped, unchanged); the line starts at the row's bottom, spans the
- * row's width, in at most two lines without running past its box, so the content below moves by those lines only; control and line are inside the
+ * row's width, in at most two lines (three for English at 320px, where the spelled-out unit needs a third) without running past its box, so the content below moves by those lines only; control and line are inside the
  * window and, for a panel's form, inside the panel's box. Soft, so every window and language is measured before the test fails.
  */
 function lineHolds(reading: ProgressLayout, measured: Measured, language: Language, run: Run, stage: string, what: string) {
+  const allowThirdLine = language.prefix === "" && run.window.startsWith("320x568");
+  const lines = allowThirdLine ? 3.01 : 2.01;
+  const shift = (allowThirdLine ? THREE_LINES : TWO_LINES) + 1;
   expect.soft(reading.control, what).toBe(run.controlId);
   expect.soft(reading.placement, `${what}: the line follows the control's row`).toBe("below");
   expect.soft(reading.status, what).toBe(stage);
@@ -222,10 +227,10 @@ function lineHolds(reading: ProgressLayout, measured: Measured, language: Langua
   expect.soft(measured.lineGap, `${what}: line right below the row`).toBeLessThanOrEqual(1);
   expect.soft(Math.abs(measured.lineLeft), `${what}: line left edge`).toBeLessThanOrEqual(1);
   expect.soft(Math.abs(measured.lineWidth), `${what}: line width`).toBeLessThanOrEqual(1);
-  expect.soft(measured.lines, `${what}: line count`).toBeLessThanOrEqual(2.01);
+  expect.soft(measured.lines, `${what}: line count`).toBeLessThanOrEqual(lines);
   expect.soft(measured.lineOverflows, `${what}: line overflows`).toBe(false);
   expect.soft(measured.shift, `${what}: content below moved up`).toBeGreaterThanOrEqual(-0.5);
-  expect.soft(measured.shift, `${what}: content below moved down`).toBeLessThanOrEqual(TWO_LINES + 1);
+  expect.soft(measured.shift, `${what}: content below moved down`).toBeLessThanOrEqual(shift);
   expect.soft(measured.inWindow, `${what}: control and line in the window`).toBe(true);
   if (run.inPanel) expect.soft(measured.inScope, `${what}: control and line in the panel`).toBe(true);
 }

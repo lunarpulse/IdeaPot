@@ -2280,7 +2280,8 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::ProgressContext => "Gathering the topic context".into(),
         Msg::ProgressModel => "Waiting for the AI model".into(),
         Msg::ProgressAskSaving => "Checking and saving the answer".into(),
-        Msg::ProgressElapsed { seconds } => format!("{seconds} s").into(),
+        Msg::ProgressElapsed { seconds: 1 } => "1 second".into(),
+        Msg::ProgressElapsed { seconds } => format!("{seconds} seconds").into(),
         // </14.1>
         // <12.25>
         Msg::RecheckAction => "Re-check now".into(),
@@ -2521,6 +2522,13 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::VersionReasonName { title, position } => {
             named("Reason for new version", &title, position)
         }
+        // <12.29>
+        Msg::HeaderVersionsLead => "Versions:".into(),
+        Msg::HeaderVersionsGloss => "Purpose v is the version of this topic's purpose; Topic v is the version of the whole topic, which advances when the topic's shared context changes.".into(),
+        Msg::TopicVersionGloss => "Topic v is the version of the whole topic; it advances when the topic's shared context changes.".into(),
+        Msg::WordingVersionGloss => "Decision wording v is the version of a decision's wording; it advances each time the wording is revised.".into(),
+        Msg::MaterialVersionGloss => "A material's version number, shown as Version N or as v after its title, advances each time a new version of that material is registered.".into(),
+        // </12.29>
     }
 }
 

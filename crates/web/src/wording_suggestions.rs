@@ -1111,7 +1111,7 @@ mod tests {
     /// requesting or there is no request to send.
     #[test]
     fn wording_progress_line_sits_below_its_request() {
-        const LINE: &str = "<p id=\"wording-clarification-progress-line\" class=\"form-progress\"><span id=\"wording-clarification-progress\" role=\"status\">Waiting for the AI model</span><span class=\"form-progress__elapsed\">3 s</span></p>";
+        const LINE: &str = "<p id=\"wording-clarification-progress-line\" class=\"form-progress\"><span id=\"wording-clarification-progress\" role=\"status\">Waiting for the AI model</span><span class=\"form-progress__elapsed\">3 seconds</span></p>";
         // The block of the control `id`: its plain row, then what follows the
         // row up to the block's end.
         let block = |html: &str, id: &str| {

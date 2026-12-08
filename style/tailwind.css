@@ -1940,7 +1940,8 @@
    * Below its control (every other job's) it is a block of the form's
    * width right after the control's row: empty it has no height (its status
    * element holds no text), and while a job runs it adds its own lines only
-   * (two lines of meta text, under 38px). */
+   * (two lines of meta text, under 38px; a third only when a long stage and
+   * the unbroken `12 seconds` do not share a line at the narrowest window). */
   .form-progress {
     flex: 1 1 0;
     min-width: 0;

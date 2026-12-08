@@ -173,6 +173,10 @@ pub fn OfficialContent(
     topic_id: String,
     points: Vec<OpenPoint>,
     detail_request: Signal<Option<crate::topic_frame::DetailRequest>>,
+    /// Whether the view carries the wording gloss. The decision screen turns
+    /// it off: its decision panel already carries the screen's one.
+    #[props(default = true)]
+    gloss: bool,
 ) -> Element {
     let mut live = use_context::<crate::live_updates::LiveState>();
     let minimum = crate::live_updates::use_minimum(Some(topic_id.clone()), OFFICIAL_KINDS);
@@ -220,7 +224,7 @@ pub fn OfficialContent(
         section { "data-component": "official-content", "data-hydrated": "{hydrated}", "aria-labelledby": "official-content-heading", class: "section",
             OfficialReadControl { retry: false, onclick: move |_| { reload += 1; resource.restart(); } }
             match &*read {
-                Some(Ok((data, cursor))) => rsx! { div { "data-reflected-cursor": "{cursor}", OfficialRecords { topic_id: topic_id.clone(), data: data.clone(), points, detail_request } } },
+                Some(Ok((data, cursor))) => rsx! { div { "data-reflected-cursor": "{cursor}", OfficialRecords { topic_id: topic_id.clone(), data: data.clone(), points, detail_request, gloss } } },
                 Some(Err(_)) if unavailable => rsx! { OfficialReadProblem { unavailable: true, onretry: move |_| resource.restart() } },
                 Some(Err(_)) => rsx! { OfficialReadProblem { unavailable: false, onretry: move |_| resource.restart() } },
                 None => rsx! { OfficialLoading {} },
@@ -265,6 +269,7 @@ fn OfficialRecords(
     data: OfficialContentWire,
     points: Vec<OpenPoint>,
     mut detail_request: Signal<Option<crate::topic_frame::DetailRequest>>,
+    #[props(default = true)] gloss: bool,
 ) -> Element {
     let scope = try_use_context::<crate::topic_links::AnchorScope>();
     let context = try_use_context::<crate::context_header::TopicContext>();
@@ -298,6 +303,10 @@ fn OfficialRecords(
         p { "{t.get(Msg::OfficialIntro)}" }
         h3 { id: "official-current-heading", {t.get(Msg::OfficialCurrent { v: current.official_version, standing: t.get(standing.heading).into_owned() }).into_owned()} }
         p { class: "type-meta", {t.get(Msg::OfficialFacts { w: current.wording_version, t: current.topic_version }).into_owned()} }
+        // <12.29> One gloss for the current and past wording versions below.
+        if gloss {
+            p { class: "type-meta", "data-gloss": "wording", "{t.get(Msg::WordingVersionGloss)}" }
+        }
         p { class: "pre-wrap", "{current.wording}" }
         h4 { "{t.get(Msg::OfficialConditions)}" } p { class: "pre-wrap", "{conditions}" }
         h4 { "{t.get(Msg::OfficialUncertainty)}" } p { class: "pre-wrap", "{uncertainty}" }
@@ -688,6 +697,18 @@ pub(crate) mod tests {
                 .unwrap_or_else(|| panic!("{text} missing after {from}: {html}"));
             from += at + text.len();
         }
+    }
+
+    #[test]
+    fn the_official_view_glosses_the_wording_version_once() {
+        let html = render(true);
+        assert_eq!(html.matches("data-gloss=\"wording\"").count(), 1, "{html}");
+        assert!(
+            html.find("Decision wording v2 · Topic v6").unwrap()
+                < html.find("data-gloss=\"wording\"").unwrap(),
+            "{html}"
+        );
+        assert!(!render(false).contains("data-gloss"));
     }
 
     #[test]

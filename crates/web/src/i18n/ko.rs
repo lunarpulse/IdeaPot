@@ -2502,6 +2502,13 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
             named("이 자료 철회하기", &title, position)
         }
         Msg::VersionReasonName { title, position } => named("새 버전의 이유", &title, position),
+        // <12.29>
+        Msg::HeaderVersionsLead => "버전:".into(),
+        Msg::HeaderVersionsGloss => "목적 v는 이 사안의 목적 버전이고, 사안 v는 사안 전체의 버전으로 사안의 공유 맥락이 바뀔 때 올라갑니다.".into(),
+        Msg::TopicVersionGloss => "맥락 v는 맥락 전체의 버전으로, 공유 맥락이 바뀔 때 올라갑니다.".into(),
+        Msg::WordingVersionGloss => "결정 문구 v는 결정 문구의 버전으로, 문구를 고칠 때마다 올라갑니다.".into(),
+        Msg::MaterialVersionGloss => "자료의 버전 숫자는 '버전 N' 또는 제목 뒤의 v로 표시되며, 그 자료의 새 버전을 등록할 때마다 올라갑니다.".into(),
+        // </12.29>
     }
 }
 

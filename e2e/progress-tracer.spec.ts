@@ -6,7 +6,7 @@ import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContext, Locator, Page, Request, Response, TestInfo } from "@playwright/test";
 import {
   answeredSession, askButton, askForm, askSession, countPosts, jobDirectly, openEvidence, openPrivatePanel, openSession, privatePanel, privateSession,
-  progressElapsed, progressLayout, progressLine, progressLog, progressStatus, qaArticle, questionInput, ready, remaining, seedTopic, signIn, workspaceNav,
+  progressElapsed, progressLayout, progressLine, progressLog, progressStatus, progressWrites, qaArticle, questionInput, ready, remaining, seedTopic, signIn, workspaceNav,
 } from "./support";
 import type { JobFrame, ProgressLayout } from "./support";
 
@@ -22,7 +22,7 @@ const SLOW_STAGES = "[ip-test:slow-stages]";
 // The stage sentences in the order the question enters them, the busy ask's label and the seconds (crates/web/src/i18n/en.rs).
 const stages = ["Gathering the topic context", "Waiting for the AI model", "Checking and saving the answer"];
 const working = "Working…";
-const seconds = /^\d+ s$/;
+const seconds = /^(?:1 second|(?!1 )\d+ seconds)$/;
 // The test-kit model fails a question carrying this marker in its own text as unavailable after 3 s (crates/server/src/test_model.rs); the admitted call uses one question.
 const MODEL_TIMEOUT = "[ip-test:model-timeout]";
 // The refusal an admitted model call that gave no usable result ends in (`ModelCallUnavailable`, crates/web/src/i18n/en.rs).
@@ -52,7 +52,7 @@ type Speech = {
 };
 const english: Speech = {
   panel: privatePanel, form: askForm, ask: askButton, question: questionInput, remaining, remainingText: left => `Remaining questions: ${left}`,
-  article: qaArticle, stages, working, seconds, wideSeconds: /^\d{3} s$/, aiUnavailable,
+  article: qaArticle, stages, working, seconds, wideSeconds: /^\d{3} seconds$/, aiUnavailable,
 };
 // The same in Korean (crates/web/src/i18n/ko.rs): the panel `개인 질문 · AI 퍼실리테이터`, `비공개로 질문하기`, `질문`, `남은 질문: N`, the stage
 // sentences, `처리 중…`, `N초` and `ModelCallUnavailable`.
@@ -199,6 +199,8 @@ async function askWideAndMeasure(page: Page, speech: Speech, question: string, l
   await speech.ask(page).click();
   const waiting = speech.stages[1];
   await expect(progressStatus(page, speech.form(page))).toHaveText(waiting);
+  // From here on every change to the status and to the seconds is recorded: a tick must change the seconds and leave the status untouched.
+  const writes = await progressWrites(page);
   // Two minutes of the page's timers in a moment: every pending one fires in order, the progress tick each second.
   await page.clock.runFor(120_000);
   let wide: ProgressLayout | undefined;
@@ -210,6 +212,11 @@ async function askWideAndMeasure(page: Page, speech: Speech, question: string, l
   await testInfo.attach(`layout-${window}`, { body: JSON.stringify(measured, null, 2), contentType: "application/json" });
   console.log(`[layout] ${window} ${JSON.stringify(measured)}`);
   rowHolds(wide!, before, speech, waiting, viewportBox, `${window} ${waiting} ${wide!.elapsed}`);
+  // The ticks changed the seconds; the status was not rewritten with the text it already held (no new announcement), whatever stage changes came.
+  const written = await writes();
+  expect(written.elapsed.length, `${window}: the seconds changed`).toBeGreaterThan(0);
+  expect(new Set(written.elapsed).size, `${window}: the seconds took different texts`).toBeGreaterThan(1);
+  written.status.forEach((text, index) => expect(text, `${window}: status write ${index} repeats the text before it`).not.toBe(index === 0 ? written.initial : written.status[index - 1]));
 
   // The model then fails: the refusal, the line empty, the question kept and one question used.
   await expect(speech.panel(page).getByRole("alert")).toHaveText(speech.aiUnavailable);

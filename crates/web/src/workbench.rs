@@ -559,12 +559,14 @@ pub(crate) fn EvidenceBody(
             selected_objection,
             claim_form,
             show_list: !nothing_recorded,
+            // <12.29> The screen's one material gloss, at its first `title vN`.
+            material_gloss: !data.materials.is_empty(),
         }
         if !nothing_recorded {
             RelationsSection { data: data.clone() }
             InvariantsSection { data: data.clone(), reload }
         }
-        MaterialsSection { data: data.clone(), reload, onshare, show_list: !nothing_recorded }
+        MaterialsSection { data: data.clone(), reload, onshare, show_list: !nothing_recorded, gloss: false }
         crate::sharing_preview::ReceivedShares {
             topic_id: data.topic_id,
             workbench_revision,

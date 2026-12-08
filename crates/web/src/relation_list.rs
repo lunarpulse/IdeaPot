@@ -669,6 +669,20 @@ fn RelationList(topic_id: Uuid, snapshot: Rc<ConceptsSnapshot>, failed: bool) ->
     let reload = snapshot.reload;
     let candidates = Candidates::of(&data);
     let reads = crate::concept_forms::concept_reads(data.clone());
+    // <12.29> Whether any correction on this screen names a decision wording
+    // version; the screen then carries one wording gloss ahead of them all.
+    let names_a_wording = data.concepts.iter().any(|concept| {
+        concept.meanings.iter().any(|meaning| {
+            std::iter::once(&meaning.current)
+                .chain(meaning.previous.iter())
+                .any(|version| {
+                    version
+                        .correction_impact
+                        .as_ref()
+                        .is_some_and(|impact| !impact.wordings.is_empty())
+                })
+        })
+    });
     rsx! {
         div { class: "relation-list", "data-component": "relation-list",
             if data.concepts.is_empty() {
@@ -682,6 +696,9 @@ fn RelationList(topic_id: Uuid, snapshot: Rc<ConceptsSnapshot>, failed: bool) ->
                 candidates: candidates.clone(),
                 reads: reads.clone(),
                 reload_generation: reload,
+            }
+            if names_a_wording {
+                p { class: "type-meta", "data-gloss": "wording", "{t.get(Msg::WordingVersionGloss)}" }
             }
             if !data.concepts.is_empty() {
                 ol { id: "concept-list", class: "item-list", "aria-label": "{t.get(Msg::AreaConcepts)}",

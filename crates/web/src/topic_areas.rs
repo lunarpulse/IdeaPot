@@ -72,6 +72,13 @@ pub(crate) fn ReliedEvidence(
     } else {
         Msg::EvidenceReliedOn(data.claims.len())
     };
+    let cites_a_material = data.claims.iter().any(|claim| {
+        claim.evidence.iter().any(|citation| {
+            data.materials
+                .iter()
+                .any(|material| material.material_id == citation.material_id)
+        })
+    });
     let others_summary = t
         .get(Msg::OtherClaims {
             count: others.len(),
@@ -85,6 +92,10 @@ pub(crate) fn ReliedEvidence(
             note,
             if data.claims.is_empty() {
                 EmptyState { text: t.get(Msg::EmptyNone).into_owned() }
+            }
+            // <12.29> One material gloss for the citations (`title vN`) below.
+            if cites_a_material {
+                p { class: "type-meta", "data-gloss": "material", "{t.get(Msg::MaterialVersionGloss)}" }
             }
             if !relied.is_empty() {
                 ul { class: "claim-list item-list",
@@ -227,6 +238,8 @@ pub(crate) fn DecisionArea(topic_id: String) -> Element {
                     topic_id: topic_id.clone(),
                     points: crate::official::open_points(&snapshot.data, official_text),
                     detail_request: state.detail_request,
+                    // The decision panel below carries the screen's wording gloss.
+                    gloss: false,
                 }
             }
             crate::agreement::TopicAgreement {
@@ -315,5 +328,9 @@ mod tests {
             at(&official, "id=\"relied-evidence\""),
         ];
         assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{official}");
+        // One wording gloss per screen, official view or not: the panel's.
+        for html in [&html, &official] {
+            assert_eq!(html.matches("data-gloss=\"wording\"").count(), 1, "{html}");
+        }
     }
 }

@@ -2346,6 +2346,34 @@ export async function progressLog(page: Page, base = "ask-ai", presence: "requir
   return () => page.evaluate(key => [...Reflect.get(window, key)], key);
 }
 
+/** What `progressWrites` read: the status text when it began, then the text of the status after each batch of changes inside it, and of the seconds after each batch of changes beside it. */
+export type ProgressWrites = { initial: string; status: string[]; elapsed: string[] };
+
+/**
+ * Records from now on every batch of DOM changes inside the progress status of line `base` (the text it holds afterwards, whether or not the
+ * text differs from the one before: a rewrite of equal text is what a screen reader may announce again) and every batch of changes in the line
+ * outside it (the seconds' text afterwards, empty when they are gone). A page load ends the record.
+ */
+export async function progressWrites(page: Page, base = "ask-ai"): Promise<() => Promise<ProgressWrites>> {
+  const key = `ipProgressWrites${randomUUID().replaceAll("-", "")}`;
+  await page.evaluate(({ key, id }) => {
+    const status = () => document.getElementById(id);
+    const line = document.getElementById(`${id}-line`);
+    if (!line) throw new Error(`The page has no progress line #${id}-line`);
+    // The node the status is now: replacing it (even with identical text) is a write to the live region, so its removal counts as a status change.
+    const original = status();
+    const writes = { initial: original?.textContent ?? "", status: [] as string[], elapsed: [] as string[] };
+    new MutationObserver(records => {
+      const inside = status();
+      const replaced = records.some(record => original !== null && [...record.removedNodes].some(node => node === original || node.contains(original)));
+      if (replaced || inside !== original || records.some(record => original !== null && original.contains(record.target))) writes.status.push(inside?.textContent ?? "");
+      if (records.some(record => original === null || !original.contains(record.target))) writes.elapsed.push(line.querySelector(".form-progress__elapsed")?.textContent ?? "");
+    }).observe(line, { subtree: true, childList: true, characterData: true, attributes: true });
+    Reflect.set(window, key, writes);
+  }, { key, id: `${base}-progress` });
+  return () => page.evaluate(key => structuredClone(Reflect.get(window, key)) as { initial: string; status: string[]; elapsed: string[] }, key);
+}
+
 type Box = { x: number; y: number; width: number; height: number };
 /** One reading of a job's progress line and the action row of its control, all taken in the same frame (viewport pixels). */
 export type ProgressLayout = {

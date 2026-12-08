@@ -414,6 +414,11 @@ pub(crate) fn ClaimsSection(
     /// Whether the list (or its empty state) is shown: the whole-area empty
     /// state of a topic with nothing recorded stands in for it.
     show_list: bool,
+    /// Whether this section carries the screen's one material-version gloss:
+    /// the first place a `title vN` appears (the form's sources, the
+    /// citations), so the materials list below does not repeat it.
+    #[props(default)]
+    material_gloss: bool,
 ) -> Element {
     let t = use_text();
     let on_demand = claim_form.on_demand;
@@ -432,6 +437,10 @@ pub(crate) fn ClaimsSection(
                     on_demand,
                     offered: true,
                 }
+            }
+            // <12.29>
+            if material_gloss {
+                p { class: "type-meta", "data-gloss": "material", "{t.get(Msg::MaterialVersionGloss)}" }
             }
             FormRegion { base: "record-claim", on_demand,
                 RecordClaimForm {

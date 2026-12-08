@@ -1260,7 +1260,7 @@ mod tests {
         assert!(!inside.contains("form-progress"), "{inside}");
         assert!(
             html[row_end..].starts_with(
-                "<p id=\"breadth-depth-progress-line\" class=\"form-progress\"><span id=\"breadth-depth-progress\" role=\"status\">Gathering the topic context</span><span class=\"form-progress__elapsed\">3 s</span></p>"
+                "<p id=\"breadth-depth-progress-line\" class=\"form-progress\"><span id=\"breadth-depth-progress\" role=\"status\">Gathering the topic context</span><span class=\"form-progress__elapsed\">3 seconds</span></p>"
             ),
             "{html}"
         );

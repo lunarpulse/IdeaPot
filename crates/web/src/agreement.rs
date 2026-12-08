@@ -444,6 +444,8 @@ fn AgreementBody(
             }
             section { class: "stack", "aria-labelledby": "decision-wording",
                 if let Some(decision) = &data.decision {
+                    // <12.29> One gloss for every `Decision wording vN` on this screen.
+                    p { class: "type-meta", "data-gloss": "wording", "{t.get(Msg::WordingVersionGloss)}" }
                     h2 {
                         id: "decision-wording",
                         class: "type-heading consensus-panel__wording",
@@ -1978,6 +1980,12 @@ mod screen_tests {
             "{unchanged}"
         );
         assert!(html.contains("Decision wording v1 · Topic v3"), "{html}");
+        // One wording gloss for the screen, above the first wording heading.
+        assert_eq!(html.matches("data-gloss=\"wording\"").count(), 1, "{html}");
+        assert!(
+            at(&html, "data-gloss=\"wording\"") < at(&html, "Decision wording v1 · Topic v3"),
+            "{html}"
+        );
         // The members: the viewer agreed at the current version; the other
         // member's alignment is a limit; the consensus line is the server's.
         assert!(html.contains("data-state=\"agree\">Agree (v1)<"), "{html}");

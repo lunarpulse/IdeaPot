@@ -1771,7 +1771,7 @@ mod tests {
         let html = render_progress(stage(ProgressStageWire::ModelWait, 7), 2, false, false);
         assert!(
             html.contains(
-                "<p id=\"ask-ai-progress-line\" class=\"form-progress\"><span id=\"ask-ai-progress\" role=\"status\">Waiting for the AI model</span><span class=\"form-progress__elapsed\">9 s</span></p>"
+                "<p id=\"ask-ai-progress-line\" class=\"form-progress\"><span id=\"ask-ai-progress\" role=\"status\">Waiting for the AI model</span><span class=\"form-progress__elapsed\">9 seconds</span></p>"
             ),
             "{html}"
         );
@@ -1832,7 +1832,7 @@ mod tests {
             let html = render_progress(stage(code, 4), 1, false, false);
             assert!(
                 html.contains(&format!(
-                    "role=\"status\">{english}</span><span class=\"form-progress__elapsed\">5 s</span>"
+                    "role=\"status\">{english}</span><span class=\"form-progress__elapsed\">5 seconds</span>"
                 )),
                 "{code:?}: {html}"
             );
@@ -2071,7 +2071,7 @@ mod tests {
         assert!(!inside.contains("form-progress"), "{inside}");
         assert!(
             html[row_end..].starts_with(
-                "<p id=\"sharing-summary-progress-line\" class=\"form-progress\"><span id=\"sharing-summary-progress\" role=\"status\">Checking and saving the summary</span><span class=\"form-progress__elapsed\">5 s</span></p>"
+                "<p id=\"sharing-summary-progress-line\" class=\"form-progress\"><span id=\"sharing-summary-progress\" role=\"status\">Checking and saving the summary</span><span class=\"form-progress__elapsed\">5 seconds</span></p>"
             ),
             "{html}"
         );

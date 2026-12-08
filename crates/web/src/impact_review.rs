@@ -699,12 +699,24 @@ pub(crate) fn ImpactReviewBody(
     let summary = summary_of(&data, executions.as_deref(), workbench.as_deref());
     let hidden = Rc::new(hidden_sources(workbench.as_deref()));
     let topic = topic_id.to_string();
+    let names_a_wording = data
+        .current
+        .as_ref()
+        .is_some_and(|current| current.agreement.is_some())
+        || data
+            .changes
+            .iter()
+            .any(|change| change.decision.is_some() || change.official.is_some());
     rsx! {
         div { class: "stack", "data-reflected-cursor": "{snapshot.cursor}", "data-topic-version": "{data.topic_version}",
             ImpactSummary { summary }
             p { id: "impact-review-uncaused", "{t.get(Msg::ImpactUncaused)}" }
             if data.generated_drafts_unavailable {
                 p { id: "impact-generated-drafts-unavailable", role: "status", "{t.get(Msg::ImpactGeneratedDraftsUnavailable)}" }
+            }
+            // <12.29> One wording gloss for the screen, above its first wording version.
+            if names_a_wording {
+                p { class: "type-meta", "data-gloss": "wording", "{t.get(Msg::WordingVersionGloss)}" }
             }
             if let Some(current) = data.current.clone() {
                 CurrentDecision { topic_id: topic.clone(), current }

@@ -827,8 +827,46 @@ fn ClaimsHarness(props: ClaimsProps) -> Element {
             selected_objection: selected,
             claim_form,
             show_list: true,
+            material_gloss: !props.data.materials.is_empty(),
         }
     }
+}
+
+#[test]
+fn the_claims_section_carries_the_one_material_gloss_before_its_form() {
+    let mut data = e2_wire();
+    assert!(data.materials.is_empty());
+    data.materials = vec![crate::form::tests::fixtures::material(1, "Cited brief", 2)];
+    let html = render(
+        ClaimsHarness,
+        ClaimsProps {
+            data,
+            locale: UiLocale::En,
+        },
+    );
+    assert_eq!(html.matches("data-gloss=\"material\"").count(), 1, "{html}");
+    assert!(
+        at(&html, "data-gloss=\"material\"") < at(&html, "id=\"record-claim-form\""),
+        "{html}"
+    );
+    assert!(
+        at(&html, "data-gloss=\"material\"") < at(&html, "Cited brief v2"),
+        "{html}"
+    );
+}
+
+#[test]
+fn the_claims_section_has_no_material_gloss_without_materials() {
+    let data = e2_wire();
+    assert!(data.materials.is_empty());
+    let html = render(
+        ClaimsHarness,
+        ClaimsProps {
+            data,
+            locale: UiLocale::En,
+        },
+    );
+    assert!(!html.contains("data-gloss"), "{html}");
 }
 
 #[test]

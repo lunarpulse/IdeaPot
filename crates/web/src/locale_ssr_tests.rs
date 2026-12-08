@@ -151,7 +151,7 @@ enum AssistantCase {
     /// A question the server refused with the given sentence (the AI model
     /// gave no usable answer, the topic changed, or the AI is not available).
     Refused(&'static str),
-    /// A question under way: sent, and waiting for the AI model for 7 s.
+    /// A question under way: sent, and waiting for the AI model for 7 seconds.
     Progressing,
 }
 
@@ -1959,7 +1959,7 @@ fn the_question_under_way_renders_korean() {
     let english = render(UiLocale::En, Screen::Assistant(AssistantCase::Progressing));
     assert!(
         english.contains(
-            "<span id=\"ask-ai-progress\" role=\"status\">Waiting for the AI model</span><span class=\"form-progress__elapsed\">7 s</span>"
+            "<span id=\"ask-ai-progress\" role=\"status\">Waiting for the AI model</span><span class=\"form-progress__elapsed\">7 seconds</span>"
         ),
         "{english}"
     );
@@ -2096,9 +2096,9 @@ fn every_job_under_way_renders_korean() {
     );
     let english = render_jobs_under_way(UiLocale::En);
     for line in [
-        "role=\"status\">Checking and saving the check</span><span class=\"form-progress__elapsed\">12 s</span>",
-        "role=\"status\">Checking and saving the summary</span><span class=\"form-progress__elapsed\">5 s</span>",
-        "role=\"status\">Gathering the topic context</span><span class=\"form-progress__elapsed\">2 s</span>",
+        "role=\"status\">Checking and saving the check</span><span class=\"form-progress__elapsed\">12 seconds</span>",
+        "role=\"status\">Checking and saving the summary</span><span class=\"form-progress__elapsed\">5 seconds</span>",
+        "role=\"status\">Gathering the topic context</span><span class=\"form-progress__elapsed\">2 seconds</span>",
     ] {
         assert!(english.contains(line), "{line}: {english}");
     }
@@ -2298,6 +2298,7 @@ fn the_received_shares_and_the_header_button_render_korean() {
     assert!(
         header.contains(
             "<p class=\"type-meta context-header__meta\"><span>근거와 주장</span>\
+             <span class=\"visually-hidden\">버전:</span>\
              <span class=\"context-header__versions\">목적 v1 · 사안 v1</span></p>"
         ),
         "{header}"

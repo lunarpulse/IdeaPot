@@ -4105,6 +4105,18 @@ pub(crate) enum Msg {
         title: String,
         position: Option<(usize, usize)>,
     },
+    // <12.29>
+    /// The visually-hidden lead-in between the header's area and its versions.
+    HeaderVersionsLead,
+    /// The header's one plain-language line for `Purpose vN` and `Topic vN`.
+    HeaderVersionsGloss,
+    /// What `Topic vN` counts, once per screen outside the header.
+    TopicVersionGloss,
+    /// What `Decision wording vN` counts, once per screen.
+    WordingVersionGloss,
+    /// What a material's version number counts, once per screen.
+    MaterialVersionGloss,
+    // </12.29>
 }
 
 impl Msg {
@@ -7740,6 +7752,13 @@ impl Msg {
             title: String::new(),
             position: None,
         },
+        // <12.29>
+        Msg::HeaderVersionsLead,
+        Msg::HeaderVersionsGloss,
+        Msg::TopicVersionGloss,
+        Msg::WordingVersionGloss,
+        Msg::MaterialVersionGloss,
+        // </12.29>
     ];
 }
 
@@ -10182,6 +10201,13 @@ fn example_index(msg: &Msg) -> usize {
         Msg::RegisterVersionName { .. } => 2335,
         Msg::WithdrawMaterialName { .. } => 2336,
         Msg::VersionReasonName { .. } => 2337,
+        // <12.29>
+        Msg::HeaderVersionsLead => 2338,
+        Msg::HeaderVersionsGloss => 2339,
+        Msg::TopicVersionGloss => 2340,
+        Msg::WordingVersionGloss => 2341,
+        Msg::MaterialVersionGloss => 2342,
+        // </12.29>
     }
 }
 
@@ -11511,7 +11537,9 @@ mod tests {
                 Msg::ProgressWordingSaving,
                 "Checking and saving the suggestion",
             ),
-            (Msg::ProgressElapsed { seconds: 12 }, "12 s"),
+            (Msg::ProgressElapsed { seconds: 0 }, "0 seconds"),
+            (Msg::ProgressElapsed { seconds: 1 }, "1 second"),
+            (Msg::ProgressElapsed { seconds: 12 }, "12 seconds"),
             (Msg::AskEmpty, "Ask a question about this topic."),
             (Msg::YourQuestion, "Your question"),
             (Msg::PrivateAiResponse, "Private AI response"),

@@ -581,12 +581,21 @@ pub(crate) fn ClientRelayArea(topic_id: String) -> Element {
 fn ClientRelayBody(topic_id: Uuid, snapshot: Rc<ClientRelaySnapshot>) -> Element {
     let data = snapshot.data.clone();
     let version = data.topic_version;
+    let names_a_wording = data.context_targets.decision.is_some()
+        || data.official.is_some()
+        || !data.result_relays.is_empty();
+    let t = use_text();
     rsx! {
         div {
             class: "client-relay__body",
             "data-reflected-cursor": "{snapshot.cursor}",
             "data-topic-version": "{version}",
             RelaySummary { data: data.clone() }
+            // <12.29> One wording gloss for the screen: its decision marks, its
+            // result preview and its recorded result relays name a wording version.
+            if names_a_wording {
+                p { class: "type-meta", "data-gloss": "wording", "{t.get(Msg::WordingVersionGloss)}" }
+            }
             RelayRecords { topic_id, data, reload_generation: snapshot.reload }
         }
     }

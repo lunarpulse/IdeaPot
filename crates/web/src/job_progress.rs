@@ -1396,6 +1396,32 @@ mod tests {
     /// line takes the focus or is hidden from a reader, and it names no
     /// record.
     #[test]
+    fn the_elapsed_time_spells_its_unit_out_in_both_languages() {
+        for (seconds, english, korean) in [
+            (0, "0 seconds", "0초"),
+            (1, "1 second", "1초"),
+            (12, "12 seconds", "12초"),
+        ] {
+            for (korean_locale, expected) in [(false, english), (true, korean)] {
+                let html = line(
+                    JOBS[0],
+                    stage_shown(JOBS[0], ProgressStageWire::ModelWait, seconds),
+                    0,
+                    korean_locale,
+                );
+                let span = format!("<span class=\"form-progress__elapsed\">{expected}</span>");
+                assert!(html.contains(&span), "{span}: {html}");
+                // The elapsed span is a sibling of the status element, never inside it.
+                let status = &html[html.find("role=\"status\"").unwrap()..];
+                assert!(
+                    !status[..status.find("</span>").unwrap()].contains("form-progress__elapsed"),
+                    "{html}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn only_the_stage_is_announced() {
         for job in JOBS {
             let base = base(job);
@@ -1413,7 +1439,7 @@ mod tests {
             assert_eq!(
                 html,
                 format!(
-                    "<p id=\"{base}-progress-line\" class=\"form-progress\"><span id=\"{base}-progress\" role=\"status\">{waiting}</span><span class=\"form-progress__elapsed\">9 s</span></p>"
+                    "<p id=\"{base}-progress-line\" class=\"form-progress\"><span id=\"{base}-progress\" role=\"status\">{waiting}</span><span class=\"form-progress__elapsed\">9 seconds</span></p>"
                 ),
                 "{job:?}"
             );
@@ -1547,7 +1573,7 @@ mod tests {
                 let html = line(job, stage_shown(job, stage, 4), 1, false);
                 assert!(
                     html.contains(&format!(
-                        "role=\"status\">{english}</span><span class=\"form-progress__elapsed\">5 s</span>"
+                        "role=\"status\">{english}</span><span class=\"form-progress__elapsed\">5 seconds</span>"
                     )),
                     "{job:?} {stage:?}: {html}"
                 );

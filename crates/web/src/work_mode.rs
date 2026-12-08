@@ -228,7 +228,7 @@ fn apply(
     crate::section_scroll::remember_work_mode(next);
     announced += 1;
     asking.set(false);
-    crate::section_scroll::focus_element_when_settled("work-mode-switch");
+    crate::section_scroll::focus_element_in_view_when_settled("work-mode-switch");
 }
 
 /// The mode area: the current mode, the switch, in the simple view the note
@@ -279,7 +279,7 @@ pub(crate) fn WorkModeControl() -> Element {
                     let Some(scope) = scope else { return };
                     if asking() {
                         asking.set(false);
-                        crate::section_scroll::focus_element_when_settled("work-mode-switch");
+                        crate::section_scroll::focus_element_in_view_when_settled("work-mode-switch");
                         return;
                     }
                     let held = switch_registry
@@ -344,7 +344,7 @@ pub(crate) fn WorkModeControl() -> Element {
                             stays_in_simple: true,
                             onclick: move |_| {
                                 asking.set(false);
-                                crate::section_scroll::focus_element_when_settled("work-mode-switch");
+                                crate::section_scroll::focus_element_in_view_when_settled("work-mode-switch");
                             },
                         }
                     }

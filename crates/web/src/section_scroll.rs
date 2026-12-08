@@ -188,6 +188,24 @@ pub(crate) fn focus_element_when_settled(id: &str) {
     ));
 }
 
+/// [`focus_element_when_settled`], then scrolls the element to the nearest edge
+/// of its scroller when it is not wholly in view. `focus()` does not scroll an
+/// element that already has the focus, so a control that stays focused while
+/// the layout around it grows (the work mode switch, whose note and header grow
+/// with the mode) would otherwise end past the window's edge. The scroller's
+/// scroll padding keeps the focus ring clear of the edge.
+pub(crate) fn focus_element_in_view_when_settled(id: &str) {
+    #[cfg(test)]
+    FOCUS_REQUESTS.with(|asked| {
+        asked
+            .borrow_mut()
+            .push(FocusRequest::Element(id.to_owned()))
+    });
+    let _ = document::eval(&format!(
+        "requestAnimationFrame(() => requestAnimationFrame(() => {{ const el = document.getElementById('{id}'); if (el) {{ el.focus(); el.scrollIntoView({{ block: 'nearest', inline: 'nearest' }}); }} }}));"
+    ));
+}
+
 /// The script that focuses the first of the elements `ids` that is there,
 /// shown (no `hidden` ancestor: a closed panel's controls are not) and able
 /// to take the focus, after two animation frames; the ones after it are left.

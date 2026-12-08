@@ -49,6 +49,8 @@ pub(crate) fn TopicsList(
             p { "{t.get(Msg::TopicsEmpty)}" }
         },
         Some(Ok(items)) => rsx! {
+            // <12.29> One gloss for the `Topic vN` of every row below.
+            p { class: "type-meta", "data-gloss": "topic", "{t.get(Msg::TopicVersionGloss)}" }
             ul {
                 class: "item-list",
                 "data-cursor": "{items.last().map(|item| item.cursor.as_str()).unwrap_or(\"\")}",
@@ -437,6 +439,27 @@ mod topic_card_tests {
     }
 
     #[test]
+    fn the_topic_list_has_one_version_gloss_above_the_rows() {
+        let topics: Vec<TopicListItemWire> = (1..=3)
+            .map(|n| TopicListItemWire {
+                topic_id: Uuid::from_u128(n),
+                title: format!("Pilot {n}"),
+                version: u64::try_from(n).unwrap(),
+                cursor: String::new(),
+            })
+            .collect();
+        let html = render(UiLocale::En, topics);
+        assert_eq!(html.matches("data-gloss=\"topic\"").count(), 1, "{html}");
+        assert!(
+            html.find("data-gloss=\"topic\"").unwrap() < html.find("<ul").unwrap(),
+            "{html}"
+        );
+        // An empty list has no gloss.
+        let empty = render(UiLocale::En, Vec::new());
+        assert!(!empty.contains("data-gloss"), "{empty}");
+    }
+
+    #[test]
     fn the_topic_card_names_the_topic_version() {
         let topic = TopicListItemWire {
             topic_id: Uuid::from_u128(7),
@@ -446,10 +469,17 @@ mod topic_card_tests {
         };
         let html = render(UiLocale::En, vec![topic.clone()]);
         assert!(html.contains(">Topic v11</p>"), "{html}");
-        assert!(!html.contains("Version"), "{html}");
+        // The card itself never says "Version"; only the one gloss above the list does.
+        assert!(
+            !html[html.find("<ul").unwrap()..].contains("Version"),
+            "{html}"
+        );
         let html = render(UiLocale::Ko, vec![topic]);
         assert!(html.contains(">맥락 v11</p>"), "{html}");
-        assert!(!html.contains("버전"), "{html}");
+        assert!(
+            !html[html.find("<ul").unwrap()..].contains("버전"),
+            "{html}"
+        );
         // The card's word is the context header's.
         for locale in [UiLocale::En, UiLocale::Ko] {
             let t = Text::new(locale);

@@ -130,6 +130,8 @@ pub(crate) fn ContextHeader(
             p { class: "type-meta context-header__meta",
                 span { "{area}" }
                 if let Some(facts) = &facts {
+                    // <12.29> Audible boundary between the area and the versions.
+                    span { class: "visually-hidden", "{t.get(Msg::HeaderVersionsLead)}" }
                     span { class: "context-header__versions",
                         {t.get(Msg::HeaderVersions { purpose: facts.purpose_version, topic: facts.topic_version }).into_owned()}
                     }
@@ -137,6 +139,12 @@ pub(crate) fn ContextHeader(
             }
             h1 { class: "type-heading", "{title}" }
             if let Some(facts) = &facts {
+                p {
+                    id: "context-version-gloss",
+                    class: "type-meta",
+                    "data-gloss": "topic purpose",
+                    "{t.get(Msg::HeaderVersionsGloss)}"
+                }
                 p {
                     id: "context-purpose",
                     class: "type-body focus-target",
@@ -471,6 +479,49 @@ mod tests {
     /// mode. Nothing of the bar is above it, and no control has a row of its
     /// own any more.
     #[test]
+    fn the_header_has_a_lead_in_and_one_gloss_only_with_facts() {
+        let with = render_header(Some("t1"), Area::Decision, false);
+        assert_eq!(
+            with.matches("<span class=\"visually-hidden\">Versions:</span>")
+                .count(),
+            1,
+            "{with}"
+        );
+        assert_eq!(
+            with.matches("data-gloss=\"topic purpose\"").count(),
+            1,
+            "{with}"
+        );
+        assert!(with.contains("id=\"context-version-gloss\""), "{with}");
+        assert!(with.contains(">Purpose v1 · Topic v1</span>"), "{with}");
+        // Order: area, lead-in, versions, title, gloss, purpose.
+        let at = |needle: &str| {
+            with.find(needle)
+                .unwrap_or_else(|| panic!("{needle}: {with}"))
+        };
+        assert!(
+            at("<span>Decision</span>") < at(">Versions:</span>")
+                && at(">Versions:</span>") < at("context-header__versions")
+                && at("<h1") < at("id=\"context-version-gloss\"")
+                && at("id=\"context-version-gloss\"") < at("id=\"context-purpose\""),
+            "{with}"
+        );
+        for without in [
+            render_header(None, Area::Decision, false),
+            render_header(Some("t2"), Area::Decision, false),
+        ] {
+            for absent in [
+                "Versions:",
+                "version-gloss",
+                "context-header__versions",
+                "data-gloss",
+            ] {
+                assert!(!without.contains(absent), "{absent}: {without}");
+            }
+        }
+    }
+
+    #[test]
     fn the_header_holds_its_controls_in_one_bar() {
         let html = render_header(Some("t1"), Area::Decision, false);
         assert_eq!(
@@ -482,6 +533,7 @@ mod tests {
         assert!(
             html.contains(
                 "<p class=\"type-meta context-header__meta\"><span>Decision</span>\
+                 <span class=\"visually-hidden\">Versions:</span>\
                  <span class=\"context-header__versions\">Purpose v1 · Topic v1</span></p>"
             ),
             "{html}"

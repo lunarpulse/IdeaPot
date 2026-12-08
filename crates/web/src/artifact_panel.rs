@@ -734,6 +734,8 @@ pub(crate) fn OfficialContent(topic_id: Uuid, official: Option<ArtifactOfficialW
         section { id: "artifact-official", class: "stack", "aria-labelledby": "artifact-official-heading",
             if let Some(official) = official {
                 h3 { id: "artifact-official-heading", class: "type-label", "{t.get(Msg::OfficialDecisionHeading)}" }
+                // <12.29> One wording gloss for the screen, above its first wording version.
+                p { class: "type-meta", "data-gloss": "wording", "{t.get(Msg::WordingVersionGloss)}" }
                 p { id: "artifact-official-versions",
                     {t.get(Msg::OfficialVersionsLine { official_version: official.official_version, wording_version: official.wording_version, topic_version: official.topic_version }).into_owned()}
                 }

@@ -365,6 +365,10 @@ pub(crate) fn MaterialsSection(
     /// Whether the list (or its empty state) is shown: the whole-area empty
     /// state of a topic with nothing recorded stands in for it.
     show_list: bool,
+    /// Whether the list opens with the material-version gloss. The evidence
+    /// screen turns it off: its claims section, above, carries the screen's one.
+    #[props(default = true)]
+    gloss: bool,
 ) -> Element {
     let t = use_text();
     let frame = use_context::<TopicFrameState>();
@@ -402,6 +406,10 @@ pub(crate) fn MaterialsSection(
                 p { "{inaccessible_line(t, data.inaccessible_evidence_count)}" }
             }
             ImportFeedback {}
+            // <12.29> One gloss above the first material card, not one per card.
+            if gloss && show_list && !data.materials.is_empty() {
+                p { class: "type-meta", "data-gloss": "material", "{t.get(Msg::MaterialVersionGloss)}" }
+            }
             for (material, position) in data.materials.iter().zip(duplicate_positions(&data.materials)).filter(|_| show_list) {
                 SourceRecord {
                     key: "{material.material_id}",
@@ -1911,6 +1919,17 @@ pub(crate) mod tests {
 
     /// The four per-material controls carry the visible label first, then the
     /// title, as their accessible name; the visible text is unchanged.
+    #[test]
+    fn the_materials_list_glosses_the_material_version_once_above_the_cards() {
+        let html = render(vec![actionable(1, "Alpha"), actionable(2, "Beta")]);
+        assert_eq!(html.matches("data-gloss=\"material\"").count(), 1, "{html}");
+        assert!(
+            html.find("data-gloss=\"material\"").unwrap() < html.find("<article").unwrap(),
+            "{html}"
+        );
+        assert!(!render(Vec::new()).contains("data-gloss"));
+    }
+
     #[test]
     fn per_material_actions_are_named_by_their_material() {
         let html = render(vec![actionable(1, "Alpha"), actionable(2, "Beta")]);
