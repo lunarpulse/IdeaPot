@@ -3,7 +3,7 @@ title: '12.27 Understanding-check journey and re-check link'
 type: 'feature'
 ticket: '27'
 created: '2026-12-08'
-status: 'built'
+status: done
 baseline_revision: 'e9488ee2c20a99a3621a4efb416edc9afaa0e9bd'
 route: 'full'
 route_source: 'auto'
