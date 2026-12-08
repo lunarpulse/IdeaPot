@@ -8,7 +8,7 @@ import {
   impactChange, impactReview, live, markDocument, noLeaks, noSuchTarget, notificationKeys, notMarked, officialContent, officialize, onlyIds, openClientRelay, opened, openImpactReview,
   openOfficialView, openPreview, goToArea, openTopicAttention, poseClientQuestion, probe, readyClientRelay, readyUnderstanding, reconsiderationPanel, reconsiderationRecord,
   recordAnchor, recordClientAnswer, registerExecution, relaySubmit, reloadClientRelay, replay, run, seedTopicAccounts, setupDecisionTopic, statusLine, tooMany, topicRevoked, topicVersion,
-  understanding, utcDay, utcMidnight, workbench, answerKind,
+  understanding, understandingSummary, utcDay, utcMidnight, workbench, answerKind,
 } from "./support";
 import type { ClientRelayResult, DecisionFixture } from "./support";
 
@@ -278,7 +278,8 @@ test("a member who is not related marks a claim and the decision in a client ans
     const cause = contextCause(1, CONSULTANT, t);
     for (const page of [owner, observer]) {
       const record = understanding(page);
-      await expect(record.getByText(`Recorded for Topic v${a}; the topic is now at v${t}.`, { exact: true })).toBeVisible();
+      const summary = understandingSummary(page);
+      await expect(summary.getByText(`Recorded for Topic v${a}; the topic is now at v${t}.`, { exact: true })).toBeVisible();
       await expect(record.getByText(cause, { exact: true })).toHaveCount(1);
       await expect(record).not.toContainText(genericReason);
     }

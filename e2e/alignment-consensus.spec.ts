@@ -7,7 +7,7 @@ import type { Browser, Locator, Page, Request } from "@playwright/test";
 import {
   agreeNeedsAlignment, areaStatus, checkUnderstanding, consensusLine, decisionPanel, expectAgreeBlocked, expectExperienceFloor, form, formOpener, formUnconfirmedEdited, formUnknown,
   goToArea, limitLine, loseNextResponse, memberRow, noLeaks, openUnderstanding, readAgainButton, readAgainReflected, seedTopic, sendStatementDirectly, shownTopicVersion, signIn,
-  stateCell, submitForm, topicCommit, topicVersion, understanding,
+  stateCell, submitForm, topicCommit, topicVersion, understanding, answerQuestion, fillCheckReason, toLastQuestion,
 } from "./support";
 import type { LostResponse } from "./support";
 
@@ -225,7 +225,8 @@ test("understanding forms show every problem at once and land on the new record"
 
     // An understanding check without a reason: one problem, the focus on it; then it lands on the new check and the table says aligned.
     const check = await form(understanding(owner), "Check understanding");
-    await check.getByLabel(question, { exact: true }).fill(`Two teams, reversible steps ${unique}`);
+    await answerQuestion(check, question, `Two teams, reversible steps ${unique}`);
+    await toLastQuestion(check);
     const submitCheck = check.getByRole("button", { name: "Check understanding", exact: true });
     await submitCheck.click();
     await expect(check.getByRole("alert")).toHaveText("Not submitted: 1 field needs attention.");
@@ -233,7 +234,7 @@ test("understanding forms show every problem at once and land on the new record"
     await expect(check.getByLabel("Reason", { exact: true })).toBeFocused();
     expect(posts()).toBe(2);
     await expectExperienceFloor(onDemandUnit(owner, "check-understanding"), { present: [submitCheck, formOpener(understanding(owner), "Check understanding")] });
-    await check.getByLabel("Reason", { exact: true }).fill(`Checked the scope ${unique}`);
+    await fillCheckReason(check, `Checked the scope ${unique}`);
     await submitForm(owner, check, "Check understanding", topicCommit("understanding"));
     await expect(stateCell(memberRow(understanding(owner), `${OWNER} (you)`), "Understanding")).toHaveAttribute("data-state", "aligned");
     expect(posts()).toBe(3);

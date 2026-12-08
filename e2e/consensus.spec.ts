@@ -8,6 +8,7 @@ import type { Locator, Page, Request } from "@playwright/test";
 import {
   agreeNeedsAlignment, decisionCommit, decisionPanel as panel, expectActionAllowed, expectAgreeBlocked, form, formOpener, goToArea, keyQuestions, openDecision, openUnderstanding,
   readAgainButton, readAgainReflected, sendStatementDirectly, shownTopicVersion, signIn, submitForm, understanding,
+  answerQuestion, fillCheckReason,
 } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
@@ -404,8 +405,8 @@ async function fillStatement(target: Locator, position: string, audience: string
 async function align(page: Page, question: string, answer: string, reason: string) {
   await goToArea(page, "understanding");
   const check = await form(understanding(page), "Check understanding");
-  await check.getByLabel(question, { exact: true }).fill(answer);
-  await check.getByLabel("Reason", { exact: true }).fill(reason);
+  await answerQuestion(check, question, answer);
+  await fillCheckReason(check, reason);
   await submitForm(page, check, "Check understanding", decisionCommit("understanding"));
   await goToArea(page, "decision");
 }

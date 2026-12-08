@@ -9,6 +9,7 @@ import {
   aiStaleNotice, decisionChangeHeading, decisionPanel, expectAlsoShare, expectDecisionOrder, expectTopicVersion, form, goToArea, importArtifact, keyQuestions, moduleCommit, openDecision,
   openDisclosure, openPrivatePanel, openSession, partialPerspectiveNotice, privatePanel, readAgainButton, recheckNow, recordAnchor, settledTopicText, shareHistoricalBlocked, shareItem,
   shownTopicVersion, signIn, submitForm, topicVersion as understandingVersion, understanding, versionShown, workbenchRoot,
+  answerQuestion, fillCheckReason,
 } from "./support";
 import type { TopicArea } from "./support";
 
@@ -259,8 +260,8 @@ async function establishConsensus(owner: Page, member: Page) {
     await expect(decisionPanel(page).getByRole("heading", { name: /^Decision wording v1/ })).toBeVisible();
     await goToArea(page, "understanding");
     const check = await form(understanding(page), "Check understanding");
-    await check.getByLabel(question, { exact: true }).fill("Keep each original source and its version identifiable");
-    await check.getByLabel("Reason", { exact: true }).fill(`Private understanding for ${page === owner ? handles[0] : handles[1]}`);
+    await answerQuestion(check, question, "Keep each original source and its version identifiable");
+    await fillCheckReason(check, `Private understanding for ${page === owner ? handles[0] : handles[1]}`);
     await submitForm(page, check, "Check understanding", moduleCommit("understanding"));
     await goToArea(page, "decision");
     const statement = await form(decisionPanel(page), "Your statement");

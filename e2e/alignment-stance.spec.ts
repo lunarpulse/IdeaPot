@@ -7,8 +7,8 @@ import { expect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
 import { expectSharingSelection, getPolicy } from "./sharing-policy";
 import {
-  appliedCursor, expectTopicVersion, form, formOpener, formUnconfirmedEdited, formUnknown, freshness, keyQuestions, memberRow, openSharedStances,
-  openUnderstanding, readAgainButton, readAgainReflected, readySurface, shownTopicVersion, signIn, stateCell, submitForm, understanding, understandingCommit, notCurrent,
+  appliedCursor, answerQuestion, expectTopicVersion, fillCheckReason, form, formOpener, formUnconfirmedEdited, formUnknown, freshness, keyQuestions, markUnclear, memberRow, openSharedStances,
+  openUnderstanding, readAgainButton, readAgainReflected, readySurface, shownTopicVersion, signIn, stateCell, submitForm, toLastQuestion, understanding, understandingCommit, notCurrent,
 } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
@@ -82,6 +82,7 @@ test("S-07 records versioned private understanding and independent explicitly di
     }
     let check = await form(understanding(owner), "Check understanding");
     const postsBeforeCheck = posts();
+    await toLastQuestion(check);
     await check.getByRole("button", { name: "Check understanding", exact: true }).click();
     await expect(check.getByRole("alert")).toHaveText("Not submitted: 1 field needs attention.");
     await expect(check.getByLabel("Reason", { exact: true })).toHaveAttribute("aria-invalid", "true");
@@ -91,25 +92,25 @@ test("S-07 records versioned private understanding and independent explicitly di
     const privateAnswer = `Private answer ${unique}`;
     const heldReason = `Private held reason ${unique}`;
     const alignedReason = `Private aligned reason ${unique}`;
-    await check.getByLabel(first, { exact: true }).fill(privateAnswer);
-    await check.getByLabel("Reason", { exact: true }).fill(heldReason);
+    await answerQuestion(check, first, privateAnswer);
+    await fillCheckReason(check, heldReason);
     const held = await submitForm(owner, check, "Check understanding", understandingCommit);
-    await expect(ownerSurface.getByText(/^Not aligned yet at Topic v\d+: 1 key question/)).toBeVisible();
+    await expect(ownerSurface.locator("#understanding-summary").getByText(/^Not aligned yet at Topic v\d+: 1 key question/)).toBeVisible();
     await expect(ownerSurface.getByText(/^Aligned at Topic/)).toHaveCount(0);
     check = await form(understanding(owner), "Check understanding");
-    await check.getByLabel(first, { exact: true }).fill(privateAnswer);
-    await check.getByLabel(second, { exact: true }).fill(`Private second answer ${unique}`);
-    await check.getByLabel(`I don't understand this question: ${first}`, { exact: true }).check();
-    await check.getByLabel("Reason", { exact: true }).fill("Meaning needs clarification");
+    await answerQuestion(check, first, privateAnswer);
+    await answerQuestion(check, second, `Private second answer ${unique}`);
+    await markUnclear(check, first);
+    await fillCheckReason(check, "Meaning needs clarification");
     await submitForm(owner, check, "Check understanding", understandingCommit);
     // The newest check renders first; the earlier held check stays in the collapsed history.
-    await expect(ownerSurface.getByText(/^Not aligned yet at Topic v\d+: 1 key question/).first()).toBeVisible();
+    await expect(ownerSurface.locator("#understanding-summary").getByText(/^Not aligned yet at Topic v\d+: 1 key question/).first()).toBeVisible();
     check = await form(understanding(owner), "Check understanding");
-    await check.getByLabel(first, { exact: true }).fill(privateAnswer);
-    await check.getByLabel(second, { exact: true }).fill(`Private second answer ${unique}`);
-    await check.getByLabel("Reason", { exact: true }).fill(alignedReason);
+    await answerQuestion(check, first, privateAnswer);
+    await answerQuestion(check, second, `Private second answer ${unique}`);
+    await fillCheckReason(check, alignedReason);
     const aligned = await submitForm(owner, check, "Check understanding", understandingCommit);
-    await expect(ownerSurface.getByText(/^Aligned at Topic v\d+\.$/)).toBeVisible();
+    await expect(ownerSurface.locator("#understanding-summary").getByText(/^Aligned at Topic v\d+\.$/)).toBeVisible();
     let stance = await form(understanding(owner), "Record stance");
     await expect(stance.getByLabel("Position")).toHaveValue("");
     await expectSharingSelection(stance, "Visibility", initialPolicy);
@@ -161,7 +162,7 @@ test("S-07 records versioned private understanding and independent explicitly di
     // The owner's own row of the table (not related to a decision: `You`) shows the latest stance, private ones included.
     await expect(stateCell(memberRow(ownerSurface, "You"), "Stance")).toHaveText("Undecided");
     await expect(stateCell(memberRow(ownerSurface, "You"), "Stance")).toHaveAttribute("data-state", "undecided");
-    await expect(ownerSurface.getByText(/^Aligned at Topic v\d+\.$/)).toBeVisible();
+    await expect(ownerSurface.locator("#understanding-summary").getByText(/^Aligned at Topic v\d+\.$/)).toBeVisible();
     await ownerSurface.getByText("Stance history", { exact: true }).click();
     await expect(ownerSurface.getByText("tracer_owner: Oppose", { exact: true })).toBeVisible();
     const reflected = member.waitForResponse(response => response.ok() && response.url().includes("read_topic_understanding"));
@@ -177,11 +178,11 @@ test("S-07 records versioned private understanding and independent explicitly di
     const beforeLoss = await reloadUnderstanding(owner, ownerSurface);
     const uncertainReason = `Uncertain private understanding ${unique}`;
     check = await form(understanding(owner), "Check understanding");
-    await check.getByLabel(first, { exact: true }).fill(privateAnswer);
-    await check.getByLabel(second, { exact: true }).fill(`Retained answer ${unique}`);
+    await answerQuestion(check, first, privateAnswer);
+    await answerQuestion(check, second, `Retained answer ${unique}`);
     const firstUnclear = check.getByLabel(`I don't understand this question: ${first}`, { exact: true });
-    await firstUnclear.check();
-    await check.getByLabel("Reason", { exact: true }).fill(uncertainReason);
+    await markUnclear(check, first);
+    await fillCheckReason(check, uncertainReason);
     let lostBody: string | null = null;
     let lostResponseBody: string | null = null;
     await owner.route("**/*submit_understanding*", async route => {
@@ -191,6 +192,7 @@ test("S-07 records versioned private understanding and independent explicitly di
       lostResponseBody = await response.text();
       await route.abort("failed");
     }, { times: 1 });
+    await toLastQuestion(check);
     await check.getByRole("button", { name: "Check understanding", exact: true }).click();
     await expect(check.getByRole("alert")).toContainText("Outcome unknown:");
     expect(lostBody).not.toBeNull();
@@ -262,7 +264,7 @@ test("S-07 records versioned private understanding and independent explicitly di
     const nextAdd = await form(understanding(owner), "Add key question");
     await nextAdd.getByLabel("Key question", { exact: true }).fill(`New question ${unique}?`);
     await submitForm(owner, nextAdd, "Add key question", understandingCommit);
-    await expect(ownerSurface.getByText(/^Recorded for Topic v\d+; the topic is now at v\d+\.$/)).toBeVisible();
+    await expect(ownerSurface.locator("#understanding-summary").getByText(/^Recorded for Topic v\d+; the topic is now at v\d+\.$/)).toBeVisible();
     await stance.getByRole("button", { name: "Record stance", exact: true }).click();
     await expect(stance.getByRole("alert")).toContainText("Context changed since you loaded it; reload to compare");
     await expect(stance.getByLabel("Reason", { exact: true })).toHaveValue("Preserve this stale draft");

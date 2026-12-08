@@ -4066,6 +4066,11 @@ fn the_decision_change_and_what_agree_needs_render_korean() {
         ],
     );
     assert_korean_labels(&korean, &english, vec![Msg::RecheckAction]);
+    // The change's `Re-check now` goes to another screen: a link, in both languages.
+    for html in [&korean, &english] {
+        assert!(html.contains("<a id=\"decision-recheck\""), "{html}");
+        assert!(!html.contains("<button id=\"decision-recheck\""), "{html}");
+    }
     // The check's choice: its label and its accessible name per question.
     for (msg, english_value) in [
         (Msg::MeaningUnclear, "I don&#39;t understand this question"),
@@ -4089,6 +4094,88 @@ fn the_decision_change_and_what_agree_needs_render_korean() {
     }
     // The read failure keeps "Not current"; the change never says it.
     assert!(!english.contains("Not current"), "{english}");
+}
+
+/// The understanding area's check with two questions, one of them without
+/// text, in `locale`: the pager, its fallback label and the member's summary.
+fn paged_check_in(locale: UiLocale) -> String {
+    use crate::member_states::tests::{agreement, check, decision, member, understanding};
+    use crate::test_support::{render_topic_area, FrameReads, TopicArea, TopicRender};
+    let mut read = agreement(vec![member("owner", true), member("observer", false)]);
+    read.decision = Some(decision());
+    let mut mine = understanding();
+    mine.my_checks = vec![check("Held", 3)];
+    mine.key_questions = ["Who signs?", "?"]
+        .iter()
+        .zip(40u128..)
+        .map(|(text, n)| ideapot_wire::understanding::KeyQuestionWire {
+            question_id: ideapot_kernel::Uuid::from_u128(n),
+            question: (*text).into(),
+            posed_by: "owner".into(),
+            posed_at_micros: 0,
+        })
+        .collect();
+    let reads = FrameReads {
+        understanding: Some(mine),
+        agreement: Some(read),
+        ..FrameReads::default()
+    };
+    render_topic_area(
+        TopicArea::Understanding,
+        crate::form::tests::fixtures::topic_data(vec![]),
+        reads,
+        locale,
+        TopicRender::default(),
+    )
+}
+
+#[test]
+fn the_check_pager_its_fallback_and_the_summary_render_korean() {
+    let korean = paged_check_in(UiLocale::Ko);
+    let english = paged_check_in(UiLocale::En);
+    assert_korean(
+        &korean,
+        &english,
+        vec![
+            Msg::CheckStepIndicator {
+                current: 1,
+                total: 2,
+            },
+            Msg::CheckNextQuestion,
+            Msg::CheckPagerName,
+            Msg::QuestionWithoutText,
+            Msg::UnderstandingSummaryHeading,
+            Msg::AgreeCheckLink { version: 3 },
+        ],
+    );
+    assert_korean_labels(&korean, &english, vec![Msg::CheckNextQuestion]);
+    // The fallback also names the unclear mark of the question without text.
+    let (ko, en) = (Text::new(UiLocale::Ko), Text::new(UiLocale::En));
+    for (text, value) in [(&korean, ko), (&english, en)] {
+        let fallback = value.get(Msg::QuestionWithoutText).into_owned();
+        let unclear = value
+            .get(Msg::MeaningUnclearFor {
+                question: fallback.clone(),
+            })
+            .into_owned();
+        assert!(
+            text.contains(&format!(">{fallback}</label>")),
+            "{fallback}: {text}"
+        );
+        assert!(
+            text.contains(&unclear.replace('\'', "&#39;")),
+            "{unclear}: {text}"
+        );
+    }
+    // No English sentence of the pager is left in the Korean render.
+    for left in [
+        "Question 1 of 2",
+        "Next question",
+        "Question navigation",
+        "Where you stand",
+    ] {
+        assert!(!korean.contains(left), "{left}: {korean}");
+    }
 }
 
 /// The model data-processing panel in Korean: the heading, rows, criteria, the

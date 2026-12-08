@@ -2486,5 +2486,12 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::DataApprovalWithdrawnDone => "승인을 철회했습니다.".into(),
         Msg::DataApprovalConflict => "이 미리보기 뒤에 승인이 바뀌어 아무것도 기록하지 않았습니다. 승인을 다시 읽었으니 변경을 다시 미리 보세요.".into(),
         Msg::DataApprovalKeyHeading { provider, purpose } => format!("승인: {provider}, {purpose}").into(),
+        Msg::CheckStepIndicator { current, total } => format!("질문 {total}개 중 {current}번째").into(),
+        Msg::CheckPreviousQuestion => "이전 질문".into(),
+        Msg::CheckNextQuestion => "다음 질문".into(),
+        Msg::CheckPagerName => "질문 이동".into(),
+        Msg::QuestionWithoutText => "내용 없는 질문".into(),
+        Msg::UnderstandingSummaryHeading => "내 현재 상태".into(),
+        Msg::UnderstandingSummaryNone => "아직 이해를 확인하지 않았습니다.".into(),
     }
 }

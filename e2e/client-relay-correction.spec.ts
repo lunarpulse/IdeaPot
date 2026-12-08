@@ -10,7 +10,7 @@ import {
   openTopic, openTopicAttention, openUnderstanding, poseClientQuestion, probe, readyDecision, readyUnderstanding, reasonControl, reconsiderationPanel, recordClientAnswer,
   recordAnchor, recordClientOpinion, recordLaterStatement, registerExecution, relaySubmit, reloadClientRelay, reloadWorkbench, replay, run, loseNextResponse as loseNext, seedTopicAccounts,
   setupDecisionTopic, statementChanged, statementChangedReason, statementChoice, statementCitations, statusLine, submitTo, supersedeCause, supersedeRow, topicLine, topicRevoked,
-  topicVersion, understanding, utcDay, utcMidnight, uuid, workbench, workbenchRead, laterForm,
+  topicVersion, understanding, understandingSummary, utcDay, utcMidnight, uuid, workbench, workbenchRead, laterForm,
 } from "./support";
 import type { ClientCorrectionResult, ClientSupersessionResult } from "./support";
 
@@ -317,7 +317,7 @@ test("the recorder corrects a client answer two interpretations cite: one commit
     }
     const cause = correctionCause(1, CONSULTANT, 2, t);
     await goToArea(owner, "understanding");
-    await expect(understanding(owner).getByText(`Recorded for Topic v${a}; the topic is now at v${t}.`, { exact: true })).toBeVisible();
+    await expect(understandingSummary(owner).getByText(`Recorded for Topic v${a}; the topic is now at v${t}.`, { exact: true })).toBeVisible();
     await expect(understanding(owner).getByText(cause, { exact: true })).toHaveCount(1);
     await goToArea(owner, "decision");
     await expect(decisionPanel(owner).getByText(cause, { exact: true })).toHaveCount(1);
@@ -548,7 +548,7 @@ test("any member records what the client said later against a marked answer and 
     expect(offered.find(item => item.statement === 2)).toMatchObject({ version: 2 });
     expect(Object.keys(offered.find(item => item.statement === 3)!)).not.toContain("superseded_by");
     await readyUnderstanding(owner);
-    await expect(understanding(owner).getByText(`Recorded for Topic v${a}; the topic is now at v${t1 + 1}.`, { exact: true })).toBeVisible();
+    await expect(understandingSummary(owner).getByText(`Recorded for Topic v${a}; the topic is now at v${t1 + 1}.`, { exact: true })).toBeVisible();
     await expect(understanding(owner).getByText(supersedeCause(3, OBSERVER, 1, t1 + 1), { exact: true })).toHaveCount(1);
 
     // Refused requests write nothing.

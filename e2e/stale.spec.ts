@@ -8,6 +8,7 @@ import type { Page } from "@playwright/test";
 import {
   commit, decisionChangeHeading, decisionPanel as panel, expectActionAllowed, expectDecisionOrder, expectTopicVersion, form, goToArea, hydrated, keyQuestions, latestCheck, materialBody,
   openEvidence, openUnderstanding, readAgainButton, readyWorkbenchCursor, recordAnchor, shownTopicVersion, signIn, submitForm, topicCommit, understanding, workbench, workbenchRoot,
+  answerQuestion, fillCheckReason,
 } from "./support";
 import type { TopicArea } from "./support";
 
@@ -271,7 +272,7 @@ test("material revisions invalidate only this topic's evidence, understanding an
     await expect(history.locator("pre")).toHaveText("# Memo version 3");
     await expect(history.getByText("Showing version 3; the current version is 6.", { exact: true })).toBeVisible();
     await openUnderstanding(member, other, null);
-    await expect(understanding(member).getByText(otherAligned, { exact: true })).toBeVisible();
+    await expect(understanding(member).getByRole("article").getByText(otherAligned, { exact: true })).toBeVisible();
     await expect(understanding(member)).not.toContainText("No longer current:");
   } finally {
     await Promise.all(contexts.map(context => context.close()));
@@ -377,8 +378,8 @@ async function addQuestion(page: Page, question: string) {
 }
 async function align(page: Page, question: string, answer: string, reason: string) {
   const target = await form(understanding(page), "Check understanding");
-  await target.getByLabel(question, { exact: true }).fill(answer);
-  await target.getByLabel("Reason", { exact: true }).fill(reason);
+  await answerQuestion(target, question, answer);
+  await fillCheckReason(target, reason);
   await submitForm(page, target, "Check understanding", topicCommit("understanding"));
 }
 async function agree(page: Page) {

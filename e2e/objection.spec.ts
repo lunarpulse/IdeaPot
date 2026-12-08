@@ -8,6 +8,7 @@ import type { Locator, Page } from "@playwright/test";
 import {
   commit, decisionPanel as panel, evidenceChoice, expectAlsoShare, expectTopicVersion, form, goToArea, limit, openDecision, openPrivatePanel, openSession, privatePanel, readAgainButton,
   recordAnchor, recordTail, registerMaterial, relationAnchor, shareHistoricalBlocked, shareItem, shownTopicVersion, signIn, submitForm, topicCommit, understanding, versionShown, workbench,
+  answerQuestion, fillCheckReason,
 } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
@@ -278,8 +279,8 @@ async function raise(record: Locator, reason: string, material: string) {
 async function align(page: Page) {
   await goToArea(page, "understanding");
   const target = await form(understanding(page), "Check understanding");
-  await target.getByLabel("What does the evidence establish?", { exact: true }).fill("The claim is still uncertain until reviewed");
-  await target.getByLabel("Reason", { exact: true }).fill("Reviewed the current topic context");
+  await answerQuestion(target, "What does the evidence establish?", "The claim is still uncertain until reviewed");
+  await fillCheckReason(target, "Reviewed the current topic context");
   await submitForm(target.page(), target, "Check understanding", topicCommit("understanding"));
 }
 async function agree(page: Page) {

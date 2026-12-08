@@ -6,7 +6,9 @@ use crate::i18n::{use_text, Msg, Text};
 use crate::member_states::{member_rows, MemberStateTable, StanceKind};
 use crate::permission_panel::{PanelRow, PermissionPanel};
 use crate::topic_frame::{AgreementSnapshot, TopicFrameState, UnderstandingSnapshot};
-use crate::understanding_forms::{CheckForm, KeyQuestionForm, StanceForm};
+use crate::understanding_forms::{
+    check_blocked, CheckForm, KeyQuestionForm, StanceForm, UnderstandingStep, UnderstandingStepLink,
+};
 use crate::workbench::utc;
 use dioxus::prelude::*;
 #[cfg(feature = "server")]
@@ -204,6 +206,12 @@ fn UnderstandingBody(
     ];
     rsx! {
         div { class: "stack", "data-reflected-cursor": "{read.cursor}",
+            UnderstandingSummary {
+                data: data.clone(),
+                statement_offered: agreement
+                    .as_ref()
+                    .is_some_and(|agreement| agreement.data.viewer_related && agreement.data.decision.is_some()),
+            }
             if let Some(agreement) = &agreement {
                 MemberStateTable {
                     rows: member_rows(&agreement.data, Some(&data)),
@@ -315,15 +323,99 @@ fn UnderstandingBody(
     }
 }
 
-/// The latest check shows a "No longer current" or generic context-change
-/// reason; the impact review lists what changed.
-fn check_has_change_reason(check: &AlignmentCheckWire) -> bool {
-    check.invalidation.is_some() || !check.invalidation_reasons.is_empty() || check.context_changed
+/// What the viewer needs first (12.27): where their own understanding stands,
+/// in the words of the record below, and the one thing to do next: add a key
+/// question while there is nothing to check against, check understanding
+/// while it is not aligned at the current version, otherwise state a position
+/// when the decision offers it. The detailed records, who can see what, the
+/// history and the impact route stay below.
+#[component]
+fn UnderstandingSummary(data: Rc<TopicUnderstandingWire>, statement_offered: bool) -> Element {
+    let t = use_text();
+    let topic_id = data.topic_id;
+    let statement_form =
+        try_use_context::<TopicFrameState>().map(|frame| frame.agreement_forms.statement);
+    let latest = data.my_checks.first();
+    let aligned_now = latest.is_some_and(|check| {
+        check.topic_version == data.topic_version
+            && check.outcome == crate::machine_text::OUTCOME_ALIGNED
+            && check.invalidation.is_none()
+    });
+    let outcome = latest.map(|check| check_outcome(check, t));
+    let recorded_for = latest
+        .filter(|check| check.topic_version != data.topic_version)
+        .map(|check| {
+            t.get(Msg::RecordedForVersion {
+                recorded: check.topic_version,
+                current: data.topic_version,
+            })
+            .into_owned()
+        });
+    let blocked = check_blocked(&data);
+    let decision_href =
+        crate::topic_links::area_path(&topic_id.to_string(), crate::workspace_nav::Area::Decision);
+    let target = decision_href.clone();
+    let check_label = t.get(Msg::AgreeCheckLink {
+        version: data.topic_version,
+    });
+    rsx! {
+        section {
+            id: "understanding-summary",
+            class: "stack",
+            "aria-labelledby": "understanding-summary-heading",
+            h2 { id: "understanding-summary-heading", class: "type-heading", "{t.get(Msg::UnderstandingSummaryHeading)}" }
+            if let Some(outcome) = outcome {
+                p { "{outcome}" }
+            } else {
+                p { "{t.get(Msg::UnderstandingSummaryNone)}" }
+            }
+            if let Some(recorded_for) = recorded_for {
+                p { "{recorded_for}" }
+            }
+            if blocked {
+                UnderstandingStepLink {
+                    id: "understanding-next-action".to_owned(),
+                    topic_id,
+                    step: UnderstandingStep::KeyQuestion,
+                    "{t.get(Msg::AddKeyQuestionOpen)}"
+                }
+            } else if !aligned_now {
+                UnderstandingStepLink {
+                    id: "understanding-next-action".to_owned(),
+                    topic_id,
+                    step: UnderstandingStep::Check,
+                    "{check_label}"
+                }
+            } else if statement_offered {
+                a {
+                    id: "understanding-next-action",
+                    class: "link-control",
+                    href: "{decision_href}",
+                    onclick: move |event: MouseEvent| {
+                        let Some(statement_form) = statement_form else {
+                            return;
+                        };
+                        if !crate::topic_links::moves_through_router(event.modifiers().is_empty(), &target) {
+                            return;
+                        }
+                        event.prevent_default();
+                        let mut statement = statement_form.slot(ideapot_kernel::Uuid::nil()).on_demand;
+                        if !statement.peek().open {
+                            statement.write().opened();
+                        }
+                        navigator().push(target.clone());
+                        crate::section_scroll::focus_first_field_when_shown("record-statement-form");
+                    },
+                    "{t.get(Msg::RecordStatementOpen)}"
+                }
+            }
+        }
+    }
 }
 
-#[component]
-fn CheckRecord(check: AlignmentCheckWire, #[props(default)] latest: bool) -> Element {
-    let t = use_text();
+/// The sentence for a recorded check: aligned at its version, or held with how
+/// many questions are unanswered or marked as not understood.
+fn check_outcome(check: &AlignmentCheckWire, t: Text) -> String {
     let unresolved = check
         .answers
         .iter()
@@ -349,7 +441,7 @@ fn CheckRecord(check: AlignmentCheckWire, #[props(default)] latest: bool) -> Ele
                         .any(|mark| mark.mark == MisunderstandingMarkWire::Unmarked)
             })
             .count();
-    let outcome = if check.outcome == crate::machine_text::OUTCOME_ALIGNED {
+    if check.outcome == crate::machine_text::OUTCOME_ALIGNED {
         t.get(Msg::CheckAligned {
             version: check.topic_version,
         })
@@ -360,7 +452,19 @@ fn CheckRecord(check: AlignmentCheckWire, #[props(default)] latest: bool) -> Ele
             unresolved,
         })
         .into_owned()
-    };
+    }
+}
+
+/// The latest check shows a "No longer current" or generic context-change
+/// reason; the impact review lists what changed.
+fn check_has_change_reason(check: &AlignmentCheckWire) -> bool {
+    check.invalidation.is_some() || !check.invalidation_reasons.is_empty() || check.context_changed
+}
+
+#[component]
+fn CheckRecord(check: AlignmentCheckWire, #[props(default)] latest: bool) -> Element {
+    let t = use_text();
+    let outcome = check_outcome(&check, t);
     let any_disagreement = check.personal_answers.iter().any(|answer| {
         answer
             .marks
@@ -1138,7 +1242,13 @@ mod private_key_question_tests {
         assert_eq!(html.matches("type=\"radio\"").count(), 6);
         // No point starts marked: an unmarked point is unresolved.
         assert!(!html.contains("checked"), "{html}");
-        assert!(!html.contains("role="), "{html}");
+        // The pager of three questions has the status line and its group; no
+        // control of the form carries a role of its own.
+        let controls = html
+            .replace(" role=\"status\"", "")
+            .replace(" role=\"group\"", "");
+        assert!(!controls.contains("role="), "{html}");
+        assert!(html.contains("Question 1 of 3"), "{html}");
     }
 
     #[test]
@@ -1398,6 +1508,84 @@ mod screen_tests {
         assert!(html.contains("id=\"your-stance-heading\""), "{html}");
     }
 
+    #[test]
+    fn the_screen_opens_with_the_members_summary_and_first_action() {
+        // Aligned at the current version, the decision offering a statement:
+        // the summary says so with the record's words and leads on to the
+        // statement; the member table, the records and the forms follow.
+        let html = render(shown(UiLocale::En));
+        let order = [
+            at(&html, "id=\"understanding-summary\""),
+            at(&html, ">Where you stand<"),
+            at(&html, "Aligned at Topic v3."),
+            at(&html, "id=\"understanding-next-action\""),
+            at(&html, "class=\"member-states\""),
+            at(&html, "id=\"key-questions-heading\""),
+            at(&html, "id=\"your-understanding-heading\""),
+        ];
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{html}");
+        let action = &html[at(&html, "<a id=\"understanding-next-action\"")..];
+        let action = &action[..at(action, "</a>")];
+        assert!(action.contains("/decision\""), "{action}");
+        assert!(action.ends_with(">Record your statement"), "{action}");
+        // The same sentence is still in the record below the table.
+        assert_eq!(html.matches("Aligned at Topic v3.").count(), 2, "{html}");
+
+        // Not aligned at the current version: check first.
+        for checks in [vec![check("Held", 3)], vec![check("Aligned", 2)], vec![]] {
+            let mut data = shown(UiLocale::En);
+            data.understanding.my_checks = checks.clone();
+            let html = render(data);
+            let summary = &html
+                [at(&html, "id=\"understanding-summary\"")..at(&html, "class=\"member-states\"")];
+            let action = &summary[at(summary, "<a id=\"understanding-next-action\"")..];
+            assert!(action.contains("/understanding\""), "{checks:?}: {action}");
+            assert!(
+                action.contains(">Check your understanding at Topic v3</a>"),
+                "{checks:?}: {action}"
+            );
+            assert!(!summary.contains("Record your statement"), "{summary}");
+            if checks.is_empty() {
+                assert!(
+                    summary.contains("You have not checked your understanding yet."),
+                    "{summary}"
+                );
+            }
+        }
+        // Held keeps the record's own words, with its count.
+        let mut held = shown(UiLocale::En);
+        held.understanding.my_checks = vec![check("Held", 3)];
+        assert!(render(held).contains(
+            "Not aligned yet at Topic v3: 0 key question(s) unanswered or marked as not understood."
+        ));
+
+        // Nothing to check against: add a key question first.
+        let mut empty = shown(UiLocale::En);
+        empty.understanding.key_questions = vec![];
+        empty.understanding.my_checks = vec![];
+        let html = render(empty);
+        let summary =
+            &html[at(&html, "id=\"understanding-summary\"")..at(&html, "class=\"member-states\"")];
+        assert!(summary.contains(">Add a key question</a>"), "{summary}");
+        assert!(
+            !summary.contains("Check your understanding at"),
+            "{summary}"
+        );
+
+        // Aligned, but the decision offers no statement to this viewer: the
+        // summary says where the member stands and leads nowhere.
+        let mut outside = shown(UiLocale::En);
+        outside.agreement.as_mut().unwrap().viewer_related = false;
+        let html = render(outside);
+        assert!(html.contains("Aligned at Topic v3."), "{html}");
+        assert!(!html.contains("understanding-next-action"), "{html}");
+
+        // The viewer's summary in Korean is catalog text.
+        let korean = render(shown(UiLocale::Ko));
+        assert!(korean.contains("내 현재 상태"), "{korean}");
+        assert!(!korean.contains("Where you stand"), "{korean}");
+    }
+
     /// Whether `text` holds an identifier (8-4-4-4-12 hex groups).
     fn has_identifier(text: &str) -> bool {
         let bytes = text.as_bytes();
@@ -1437,12 +1625,16 @@ mod screen_tests {
         data.understanding.my_stances = vec![stance("owner", "Support", "Holder", 4, 3)];
         data.understanding.shared_stances =
             vec![stance("observer", "Oppose", "TopicMembers", 6, 3)];
+        let data_topic = data.understanding.topic_id;
         let html = render(data);
         assert!(html.contains("id=\"check-"), "{html}");
         assert!(
             html.contains("-answer-0\""),
             "the check form's controls are drawn: {html}"
         );
+        // The topic's own id is in the links to its screens (as the
+        // navigation's are); a record's is nowhere.
+        let html = html.replace(&data_topic.to_string(), "topic");
         assert!(!has_identifier(&html), "{html}");
     }
 

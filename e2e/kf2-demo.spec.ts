@@ -8,7 +8,8 @@ import type { BrowserContext, Page } from "@playwright/test";
 import {
   askSession, contextSummary, decisionChangeHeading, decisionPanel as panel, endpointCommit, expectActionAllowed, expectDecisionOrder, expectTopicVersion, form, goToArea, keyQuestions,
   materialBody, memberRow, noLeaks, openSession, partialPerspectiveNotice, permissionRow, privatePanel, readyOverview, recheckNow, recordAnchor, reloadWorkbench, routes, shareItem,
-  sharingPreview, signIn, stateCell, submitForm, topicCommit, topicVersion, understanding, workbenchRoot,
+  sharingPreview, signIn, stateCell, submitForm, topicCommit, topicVersion, understanding, understandingSummary, workbenchRoot,
+  answerQuestion, fillCheckReason,
 } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
@@ -175,11 +176,11 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
       await goToArea(page, "understanding");
       await expect(keyQuestions(understanding(page)).getByText(keyQuestion, { exact: true })).toBeVisible();
       const check = await form(understanding(page), "Check understanding");
-      await check.getByLabel(keyQuestion, { exact: true }).fill(answers[index]);
+      await answerQuestion(check, keyQuestion, answers[index]);
       await expect(check.getByRole("checkbox", { name: `I don't understand this question: ${keyQuestion}`, exact: true })).not.toBeChecked();
-      await check.getByLabel("Reason", { exact: true }).fill(reasons[index]);
+      await fillCheckReason(check, reasons[index]);
       await submitForm(page, check, "Check understanding", topicCommit("understanding"));
-      await expect(understanding(page).getByText(`Aligned at Topic v${version}.`, { exact: true })).toBeVisible();
+      await expect(understandingSummary(page).getByText(`Aligned at Topic v${version}.`, { exact: true })).toBeVisible();
       await expect(understanding(page)).toContainText(reasons[index]);
     }
     const stance = await form(understanding(junho), "Record stance");
@@ -188,7 +189,7 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     await stance.getByLabel("Reason", { exact: true }).fill("I understand the boundary but oppose proceeding without confirmed availability.");
     const stanceReason = "I understand the boundary but oppose proceeding without confirmed availability.";
     await submitForm(junho, stance, "Record stance", topicCommit("understanding"));
-    await expect(understanding(junho).getByText(`Aligned at Topic v${version}.`, { exact: true })).toBeVisible();
+    await expect(understandingSummary(junho).getByText(`Aligned at Topic v${version}.`, { exact: true })).toBeVisible();
     // The shared stance is in junho's row of jimin's table: its own column, with its reason.
     const junhoRow = memberRow(understanding(jimin), "junho");
     await expect(stateCell(junhoRow, "Stance")).toHaveText("Oppose");
@@ -235,7 +236,7 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     await expect(panel(jimin).getByRole("row").filter({ hasText: "minseo" })).toContainText("Not shared with you");
     await goToArea(junho, "understanding");
     await expect(understanding(junho).getByText("junho: Oppose", { exact: true })).toBeVisible();
-    await expect(understanding(junho).getByText(`Aligned at Topic v${version}.`, { exact: true })).toBeVisible();
+    await expect(understandingSummary(junho).getByText(`Aligned at Topic v${version}.`, { exact: true })).toBeVisible();
     await expectActionAllowed(previewButton);
     await previewButton.click();
     const official = panel(jimin).getByRole("region", { name: "Official content preview", exact: true });

@@ -14,6 +14,7 @@ import {
   openPrivatePanel, openTopicAttention, ownCursor, privatePanelToggle, reachesImpact, readAgainReflected, readyDecision, redoAction, registerMaterial, reportLayout, reportTask,
   routes, seedTopicAccounts, shownTopicVersion, signIn, openUnderstanding, statementOpener, submitTo, summaryActionsAbove, summaryActionsLink, summaryEvidenceEmpty,
   summaryJudgmentsEmpty, summarySection, topicLine, topicVersion, understanding, wordingChange, wordingHeading, workbench, workspaceNav,
+  answerQuestion, fillCheckReason,
 } from "./support";
 import type { AttentionItemRead, AttentionListRead, KeyboardFocusReading } from "./support";
 
@@ -319,8 +320,8 @@ test("Agree says what it needs before submit and one link leads to the check", a
     // One link: the understanding area with the check form open and its first field focused.
     await agreeing.act(() => step.click());
     const check = await expectUnderstandingStep(a, fixture.topic);
-    await agreeing.act(() => check.getByLabel(fixture.question, { exact: true }).fill(`A understands the pilot ${fixture.unique}`));
-    await agreeing.act(() => check.getByLabel("Reason", { exact: true }).fill(`A checked the pilot ${fixture.unique}`));
+    await agreeing.act(() => answerQuestion(check, fixture.question, `A understands the pilot ${fixture.unique}`));
+    await agreeing.act(() => fillCheckReason(check, `A checked the pilot ${fixture.unique}`));
     await agreeing.act(() => submitTo(a, check, "Check understanding", "understanding"));
     await expect(latestCheck(a).locator("p").first()).toHaveText(`Aligned at Topic v${version}.`);
 
@@ -439,7 +440,7 @@ test("the header and the decision area hold at 390×844, 320×568 and in Korean"
         ],
       });
       await expectDecisionOrder(b, banner);
-      await expectExperienceFloor(decisionBanner(b), { present: [decisionBanner(b).getByRole("button", { name: "Re-check now", exact: true })] });
+      await expectExperienceFloor(decisionBanner(b), { present: [decisionBanner(b).getByRole("link", { name: "Re-check now", exact: true })] });
       // Below 720px the header scrolls with the page: its own measure, against the 1280×900 target (report only).
       await reportHeader(testInfo, b, headerTarget, { area: "decision", panel: "closed", language: "en", target: "the 1280×900 header target" }, "header-height-narrow");
     }
@@ -592,7 +593,7 @@ test("Tab and Shift+Tab keep the focus ring inside the active scrollports", asyn
         }
 
         const header = contextHeader(page).getByRole("button", { name: korean ? "다시 읽기" : "Read again", exact: true });
-        const early = panelBody.getByRole("button", { name: korean ? "지금 다시 확인하기" : "Re-check now", exact: true });
+        const early = panelBody.getByRole("link", { name: korean ? "지금 다시 확인하기" : "Re-check now", exact: true });
         const late = korean
           ? page.getByRole("link", { name: "개요에서 지금 할 일 보기", exact: true })
           : summaryActionsLink(page);

@@ -21,12 +21,14 @@ use ideapot_wire::understanding::{
 };
 
 use crate::command::Command;
-use crate::controls::{CheckOption, ChoiceGroup, InputControl, RadioOption, SelectControl};
+use crate::controls::{
+    ActionControl, ActionKind, CheckOption, ChoiceGroup, InputControl, RadioOption, SelectControl,
+};
 use crate::form::{
     landing_of_understanding, use_form, use_form_store, FormDisclosure, FormRequest, FormShell,
     FormSpec, FormStatus, FormStore, Issue, Issues, Landing, LandingReads,
 };
-use crate::i18n::{use_text, Msg};
+use crate::i18n::{use_text, Msg, Text};
 use crate::material_forms::{audience_label, source_label};
 use crate::permission_panel::{PanelRow, PermissionPanel};
 use crate::sharing_policy::RegistrationKind;
@@ -769,58 +771,84 @@ pub(crate) fn KeyQuestionForm(
     }
 }
 
+/// Whether a question's text says nothing: blank, or only question marks. A
+/// display rule only: such a question stays in the check and its request.
+pub(crate) fn question_text_empty(text: &str) -> bool {
+    text.chars()
+        .all(|c| c.is_whitespace() || c == '?' || c == '？')
+}
+
+/// What names a question on the screen: its text, or the catalog's fallback
+/// when the text says nothing.
+fn question_label(text: &str, t: Text) -> String {
+    if question_text_empty(text) {
+        t.get(Msg::QuestionWithoutText).into_owned()
+    } else {
+        text.to_owned()
+    }
+}
+
 /// The private key questions of a current set: an answer for each and, for
 /// each possible misunderstanding, whether the member understands it or
-/// disagrees. No point starts marked.
+/// disagrees. No point starts marked. While the check is paged, `hidden`
+/// keeps the whole group off the screen and `only` names the one question
+/// shown (the others stay drawn, hidden, so their drafts and ids stay).
 #[component]
 fn PrivateAnswers(
     base: String,
     set: PersonalKeyQuestionSetWire,
     draft: CheckDraft,
+    #[props(default)] hidden: bool,
+    #[props(default)] only: Option<usize>,
     #[props(default)] onedit: EventHandler<CheckEdit>,
 ) -> Element {
     let t = use_text();
     rsx! {
-        ChoiceGroup {
-            id: CheckSpec::field_id(CheckField::Private, &base),
-            legend: t.get(Msg::PrivateGroupLegend).into_owned(),
-            for (position , question) in set.questions.iter().enumerate() {
-                {
-                    let id = question.question_id;
-                    rsx! {
-                        div { key: "{id}", class: "stack-tight",
-                            InputControl {
-                                id: "{base}-private-answer-{position}",
-                                label: question.question.clone(),
-                                multiline: true,
-                                value: Some(draft.private_text.get(&id).cloned().unwrap_or_default()),
-                                oninput: move |event: FormEvent| onedit.call(CheckEdit::PrivateAnswer(id, event.value())),
-                            }
-                            for (index , point) in question.misunderstandings.iter().enumerate() {
-                                {
-                                    let mark = draft.marks.get(&(id, index)).copied();
-                                    rsx! {
-                                        ChoiceGroup {
-                                            key: "{index}",
-                                            id: "{base}-mark-{position}-{index}",
-                                            legend: point.clone(),
-                                            RadioOption {
-                                                id: "{base}-mark-{position}-{index}-understood",
-                                                name: "mark-{position}-{index}",
-                                                value: "understood",
-                                                label: t.get(Msg::MarkUnderstand).into_owned(),
-                                                aria_label: Some(t.get(Msg::MarkUnderstandFor { point: point.clone() }).into_owned()),
-                                                checked: mark == Some(MisunderstandingMarkWire::Understood),
-                                                onchange: move |_| onedit.call(CheckEdit::Mark(id, index, MisunderstandingMarkWire::Understood)),
-                                            }
-                                            RadioOption {
-                                                id: "{base}-mark-{position}-{index}-disagree",
-                                                name: "mark-{position}-{index}",
-                                                value: "disagree",
-                                                label: t.get(Msg::MarkDisagree).into_owned(),
-                                                aria_label: Some(t.get(Msg::MarkDisagreeFor { point: point.clone() }).into_owned()),
-                                                checked: mark == Some(MisunderstandingMarkWire::Disagree),
-                                                onchange: move |_| onedit.call(CheckEdit::Mark(id, index, MisunderstandingMarkWire::Disagree)),
+        div { hidden,
+            ChoiceGroup {
+                id: CheckSpec::field_id(CheckField::Private, &base),
+                legend: t.get(Msg::PrivateGroupLegend).into_owned(),
+                for (position , question) in set.questions.iter().enumerate() {
+                    {
+                        let id = question.question_id;
+                        rsx! {
+                            div {
+                                key: "{id}",
+                                class: "stack-tight",
+                                hidden: only.is_some_and(|shown| shown != position),
+                                InputControl {
+                                    id: "{base}-private-answer-{position}",
+                                    label: question_label(&question.question, t),
+                                    multiline: true,
+                                    value: Some(draft.private_text.get(&id).cloned().unwrap_or_default()),
+                                    oninput: move |event: FormEvent| onedit.call(CheckEdit::PrivateAnswer(id, event.value())),
+                                }
+                                for (index , point) in question.misunderstandings.iter().enumerate() {
+                                    {
+                                        let mark = draft.marks.get(&(id, index)).copied();
+                                        rsx! {
+                                            ChoiceGroup {
+                                                key: "{index}",
+                                                id: "{base}-mark-{position}-{index}",
+                                                legend: point.clone(),
+                                                RadioOption {
+                                                    id: "{base}-mark-{position}-{index}-understood",
+                                                    name: "mark-{position}-{index}",
+                                                    value: "understood",
+                                                    label: t.get(Msg::MarkUnderstand).into_owned(),
+                                                    aria_label: Some(t.get(Msg::MarkUnderstandFor { point: point.clone() }).into_owned()),
+                                                    checked: mark == Some(MisunderstandingMarkWire::Understood),
+                                                    onchange: move |_| onedit.call(CheckEdit::Mark(id, index, MisunderstandingMarkWire::Understood)),
+                                                }
+                                                RadioOption {
+                                                    id: "{base}-mark-{position}-{index}-disagree",
+                                                    name: "mark-{position}-{index}",
+                                                    value: "disagree",
+                                                    label: t.get(Msg::MarkDisagree).into_owned(),
+                                                    aria_label: Some(t.get(Msg::MarkDisagreeFor { point: point.clone() }).into_owned()),
+                                                    checked: mark == Some(MisunderstandingMarkWire::Disagree),
+                                                    onchange: move |_| onedit.call(CheckEdit::Mark(id, index, MisunderstandingMarkWire::Disagree)),
+                                                }
                                             }
                                         }
                                     }
@@ -829,15 +857,20 @@ fn PrivateAnswers(
                         }
                     }
                 }
+                p { class: "type-meta", "{t.get(Msg::PrivateDisagreeHelp)}" }
             }
-            p { class: "type-meta", "{t.get(Msg::PrivateDisagreeHelp)}" }
         }
     }
 }
 
 /// The understanding-check form as drawn: an answer for each key question
 /// with "I don't understand this question" beside it, the private questions when the
-/// member has a current set, and the reason.
+/// member has a current set, and the reason. With more than one question
+/// (the topic's, then the private set's) they are shown one at a time with
+/// `Previous question` / `Next question` and "Question i of n"; the reason and
+/// the submit button are on the last one. Every step stays drawn, the other
+/// ones `hidden`, so the drafts, the field ids and the server's field errors
+/// do not depend on the step shown.
 #[component]
 pub(crate) fn CheckFormView(
     base: String,
@@ -850,8 +883,38 @@ pub(crate) fn CheckFormView(
     #[props(default)] onsubmit: EventHandler<()>,
 ) -> Element {
     let t = use_text();
+    let mut step = use_signal(|| 0usize);
     let set = current_set(&data).cloned();
     let questions: &[KeyQuestionWire] = &data.key_questions;
+    let public = questions.len();
+    let total = public + set.as_ref().map_or(0, |set| set.questions.len());
+    let paged = total > 1;
+    let last = total.saturating_sub(1);
+    let current = step().min(last);
+    // Write the clamp back so a later growth of the question set does not jump to the old step.
+    use_effect(use_reactive!(|last| {
+        if step() > last {
+            step.set(last);
+        }
+    }));
+    let on_last = !paged || current == last;
+    let focus_id = |to: usize| {
+        if to < public {
+            format!("{base}-answer-{to}")
+        } else {
+            format!("{base}-private-answer-{}", to - public)
+        }
+    };
+    let (previous_id, next_id) = (
+        focus_id(current.saturating_sub(1)),
+        focus_id((current + 1).min(last)),
+    );
+    let private_current = if paged {
+        current.checked_sub(public)
+    } else {
+        None
+    };
+    let private_hidden = paged && private_current.is_none();
     rsx! {
         FormShell {
             base: base.clone(),
@@ -860,15 +923,29 @@ pub(crate) fn CheckFormView(
             working: t.get(Msg::FormSubmitting).into_owned(),
             busy,
             status,
-            onsubmit,
+            submit_shown: on_last,
+            onsubmit: move |_| {
+                if on_last {
+                    onsubmit.call(());
+                }
+            },
+            if paged {
+                p { id: "{base}-step", class: "type-meta", role: "status",
+                    {t.get(Msg::CheckStepIndicator { current: current + 1, total }).into_owned()}
+                }
+            }
             for (position , question) in questions.iter().enumerate() {
                 {
                     let id = question.question_id;
+                    let label = question_label(&question.question, t);
                     rsx! {
-                        div { key: "{id}", class: "stack-tight",
+                        div {
+                            key: "{id}",
+                            class: "stack-tight",
+                            hidden: paged && current != position,
                             InputControl {
                                 id: "{base}-answer-{position}",
-                                label: question.question.clone(),
+                                label: label.clone(),
                                 multiline: true,
                                 value: Some(draft.answers.get(&id).cloned().unwrap_or_default()),
                                 oninput: move |event: FormEvent| onedit.call(CheckEdit::Answer(id, event.value())),
@@ -876,7 +953,7 @@ pub(crate) fn CheckFormView(
                             CheckOption {
                                 id: "{base}-unclear-{position}",
                                 label: t.get(Msg::MeaningUnclear).into_owned(),
-                                aria_label: Some(t.get(Msg::MeaningUnclearFor { question: question.question.clone() }).into_owned()),
+                                aria_label: Some(t.get(Msg::MeaningUnclearFor { question: label }).into_owned()),
                                 checked: draft.unclear.get(&id).copied().unwrap_or(false),
                                 onchange: move |event: FormEvent| onedit.call(CheckEdit::Unclear(id, event.checked())),
                             }
@@ -885,17 +962,56 @@ pub(crate) fn CheckFormView(
                 }
             }
             if let Some(set) = set {
-                PrivateAnswers { base: base.clone(), set, draft: draft.clone(), onedit }
+                PrivateAnswers {
+                    base: base.clone(),
+                    set,
+                    draft: draft.clone(),
+                    hidden: private_hidden,
+                    only: private_current,
+                    onedit,
+                }
             }
-            InputControl {
-                id: CheckSpec::field_id(CheckField::Reason, &base),
-                label: t.get(Msg::ReasonLabel).into_owned(),
-                multiline: true,
-                value: Some(draft.reason.clone()),
-                error: issues
-                    .message_of(CheckField::Reason)
-                    .map(|message| t.get(message.clone()).into_owned()),
-                oninput: move |event: FormEvent| onedit.call(CheckEdit::Reason(event.value())),
+            div { hidden: !on_last,
+                InputControl {
+                    id: CheckSpec::field_id(CheckField::Reason, &base),
+                    label: t.get(Msg::ReasonLabel).into_owned(),
+                    multiline: true,
+                    value: Some(draft.reason.clone()),
+                    error: issues
+                        .message_of(CheckField::Reason)
+                        .map(|message| t.get(message.clone()).into_owned()),
+                    oninput: move |event: FormEvent| onedit.call(CheckEdit::Reason(event.value())),
+                }
+            }
+            if paged {
+                div {
+                    id: "{base}-pager",
+                    class: "action-row",
+                    role: "group",
+                    "aria-label": t.get(Msg::CheckPagerName).into_owned(),
+                    if current > 0 {
+                        ActionControl {
+                            id: "{base}-previous",
+                            label: t.get(Msg::CheckPreviousQuestion).into_owned(),
+                            kind: ActionKind::Secondary,
+                            onclick: move |_| {
+                                step.set(current - 1);
+                                crate::section_scroll::focus_element_when_settled(&previous_id);
+                            },
+                        }
+                    }
+                    if current < last {
+                        ActionControl {
+                            id: "{base}-next",
+                            label: t.get(Msg::CheckNextQuestion).into_owned(),
+                            kind: ActionKind::Secondary,
+                            onclick: move |_| {
+                                step.set(current + 1);
+                                crate::section_scroll::focus_element_when_settled(&next_id);
+                            },
+                        }
+                    }
+                }
             }
         }
     }
@@ -2019,5 +2135,397 @@ pub(crate) mod tests {
             "{html}"
         );
         assert!(html.contains("Key question is required"), "{html}");
+    }
+
+    // ── The check one question at a time ──
+
+    #[test]
+    fn a_question_text_that_says_nothing_is_told_by_its_fallback_only() {
+        for empty in ["", "   ", "?", " ? ", "??", "？", "\n?\t"] {
+            assert!(question_text_empty(empty), "{empty:?}");
+        }
+        for said in ["Who signs?", "? first", "What", "0"] {
+            assert!(!question_text_empty(said), "{said:?}");
+        }
+        let en = Text::new(ideapot_wire::UiLocale::En);
+        let ko = Text::new(ideapot_wire::UiLocale::Ko);
+        assert_eq!(question_label("?", en), "Question without text");
+        assert_eq!(question_label("  ", en), "Question without text");
+        assert_eq!(question_label("Who signs?", en), "Who signs?");
+        assert_ne!(question_label("?", ko), "Question without text");
+        assert_eq!(question_label("Who signs?", ko), "Who signs?");
+    }
+
+    /// A read at v3 with the given public questions (ids 1, 2, …) and, when
+    /// `private` is not empty, a current private set (ids 61, 62, …).
+    fn paged_read(public: &[&str], private: &[&str]) -> TopicUnderstandingWire {
+        let mut data = read(3, &[]);
+        data.key_questions = public
+            .iter()
+            .zip(1u128..)
+            .map(|(text, n)| KeyQuestionWire {
+                question: (*text).to_owned(),
+                ..question(n)
+            })
+            .collect();
+        if !private.is_empty() {
+            data.my_key_questions = Some(PersonalKeyQuestionSetWire {
+                set_id: id(50),
+                topic_version: 3,
+                status: PersonalSetStatusWire::Current,
+                source_check: 1,
+                adopted_at_micros: 0,
+                included_in_latest_check: false,
+                questions: private
+                    .iter()
+                    .zip(61u128..)
+                    .map(
+                        |(text, n)| ideapot_wire::understanding::PersonalKeyQuestionWire {
+                            question_id: id(n),
+                            question: (*text).to_owned(),
+                            edited: false,
+                            misunderstandings: vec!["A point".into()],
+                        },
+                    )
+                    .collect(),
+            });
+        }
+        data
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct PagerShown {
+        data: Rc<TopicUnderstandingWire>,
+        draft: CheckDraft,
+        locale: ideapot_wire::UiLocale,
+    }
+
+    #[component]
+    fn PagerHarness(shown: PagerShown) -> Element {
+        use_context_provider(|| shown.locale);
+        rsx! {
+            CheckFormView {
+                base: "check-understanding",
+                data: shown.data.clone(),
+                draft: shown.draft.clone(),
+                issues: Issues::new(Vec::new()),
+                status: None,
+                busy: false,
+            }
+        }
+    }
+
+    fn pager_shown(data: TopicUnderstandingWire) -> PagerShown {
+        PagerShown {
+            draft: CheckSpec::initial(&CheckCtx {
+                data: Rc::new(data.clone()),
+            }),
+            data: Rc::new(data),
+            locale: ideapot_wire::UiLocale::En,
+        }
+    }
+
+    fn pager_html(shown: PagerShown) -> String {
+        render(PagerHarness, PagerHarnessProps { shown })
+    }
+
+    /// The whole tag of the element `id` in `html`.
+    fn tag_of<'a>(html: &'a str, id: &str) -> &'a str {
+        let at = html
+            .find(&format!("id=\"{id}\""))
+            .unwrap_or_else(|| panic!("{id} is drawn: {html}"));
+        let start = html[..at].rfind('<').expect("an opening tag");
+        let from = &html[start..];
+        &from[..from.find('>').unwrap_or(from.len())]
+    }
+
+    /// The step around the control `id` (the `div` of a question, or the one
+    /// around the reason) carries `hidden`.
+    fn step_hidden(html: &str, id: &str) -> bool {
+        let before = &html[..html.find(&format!("id=\"{id}\"")).expect("the control")];
+        let start = ["<div class=\"stack-tight\"", "<div hidden", "<div>"]
+            .iter()
+            .filter_map(|opener| before.rfind(opener))
+            .max()
+            .expect("its step");
+        let wrapper = &before[start..];
+        wrapper[..wrapper.find('>').expect("a tag")].contains("hidden=true")
+    }
+
+    #[test]
+    fn no_question_and_one_question_draw_no_pager() {
+        // No question: blocked by the form's opener as today; the form itself
+        // keeps its reason and its submit button, with no pager chrome.
+        let none = pager_html(pager_shown(paged_read(&[], &[])));
+        // One public question, or one private question alone.
+        let one = pager_html(pager_shown(paged_read(&["Who signs?"], &[])));
+        let private = pager_html(pager_shown(paged_read(&[], &["Mine?"])));
+        for html in [&none, &one, &private] {
+            for chrome in [
+                "check-understanding-step",
+                "check-understanding-pager",
+                "check-understanding-next",
+                "check-understanding-previous",
+                "Question navigation",
+            ] {
+                assert!(!html.contains(chrome), "{chrome}: {html}");
+            }
+            assert!(html.contains("id=\"check-understanding-submit\""), "{html}");
+            assert!(!html.contains("hidden=true"), "{html}");
+            assert!(html.contains("id=\"check-understanding-reason\""), "{html}");
+        }
+        assert!(one.contains("Who signs?"), "{one}");
+        assert!(private.contains("Mine?"), "{private}");
+    }
+
+    #[test]
+    fn many_questions_show_one_at_a_time_with_the_reason_and_submit_on_the_last() {
+        let shown = pager_shown(paged_read(&["First?", "Second?"], &["Mine?"]));
+        let html = pager_html(shown.clone());
+        // The indicator and the controls: only Next on the first step, never
+        // a submit button yet.
+        assert!(html.contains("Question 1 of 3"), "{html}");
+        assert!(tag_of(&html, "check-understanding-step").contains("role=\"status\""));
+        assert!(
+            html.contains("aria-label=\"Question navigation\""),
+            "{html}"
+        );
+        let next = tag_of(&html, "check-understanding-next");
+        assert!(next.contains("type=\"button\""), "{next}");
+        assert!(html.contains(">Next question<"), "{html}");
+        assert!(!html.contains("check-understanding-previous"), "{html}");
+        assert!(!html.contains("check-understanding-submit"), "{html}");
+        // Only the first question is on the screen; the others stay drawn,
+        // hidden, with their fields.
+        assert!(
+            !step_hidden(&html, "check-understanding-answer-0"),
+            "{html}"
+        );
+        assert!(step_hidden(&html, "check-understanding-answer-1"), "{html}");
+        let private_group = &html[..html.find("id=\"check-understanding-private\"").unwrap()];
+        assert!(
+            private_group[private_group.rfind("<div").unwrap()..].contains("hidden=true"),
+            "{html}"
+        );
+        assert!(
+            step_hidden(&html, "check-understanding-reason"),
+            "the reason waits for the last step: {html}"
+        );
+        // Every key question is posed to the server, hidden or not.
+        let UnderstandingActionWire::RecordAlignment { .. } =
+            CheckSpec::request(TOPIC, &shown.draft).action
+        else {
+            panic!("a check records an alignment");
+        };
+    }
+
+    /// The form drawn in a virtual DOM that takes clicks on its controls as
+    /// the browser would send them.
+    struct Pager {
+        dom: VirtualDom,
+        ids: BTreeMap<String, dioxus::dioxus_core::ElementId>,
+    }
+
+    impl Pager {
+        fn new(shown: PagerShown) -> Self {
+            use dioxus::html::SerializedHtmlEventConverter;
+            dioxus::html::set_event_converter(Box::new(SerializedHtmlEventConverter));
+            let mut pager = Self {
+                dom: VirtualDom::new_with_props(PagerHarness, PagerHarnessProps { shown }),
+                ids: BTreeMap::new(),
+            };
+            let mutations = pager.dom.rebuild_to_vec();
+            pager.learn(mutations.edits);
+            pager
+        }
+
+        fn learn(&mut self, edits: Vec<dioxus::dioxus_core::Mutation>) {
+            for edit in edits {
+                if let dioxus::dioxus_core::Mutation::SetAttribute {
+                    name: "id",
+                    value: dioxus::dioxus_core::AttributeValue::Text(value),
+                    id,
+                    ..
+                } = edit
+                {
+                    self.ids.insert(value, id);
+                }
+            }
+        }
+
+        fn html(&self) -> String {
+            dioxus_ssr::render(&self.dom)
+        }
+
+        /// Clicks the control `id`, then draws the form.
+        fn click(&mut self, id: &str) -> String {
+            use dioxus::html::{PlatformEventData, SerializedMouseData};
+            let element = *self
+                .ids
+                .get(id)
+                .unwrap_or_else(|| panic!("{id} is drawn: {}", self.html()));
+            let data = PlatformEventData::new(Box::new(SerializedMouseData::default()));
+            self.dom.runtime().handle_event(
+                "click",
+                Event::new(std::rc::Rc::new(data), true).into_any(),
+                element,
+            );
+            for _ in 0..4 {
+                let mutations = self.dom.render_immediate_to_vec();
+                self.learn(mutations.edits);
+            }
+            self.html()
+        }
+    }
+
+    #[test]
+    fn next_and_previous_move_the_step_and_leave_every_draft_as_it_was() {
+        let mut shown = pager_shown(paged_read(&["First?", "Second?"], &["Mine?"]));
+        shown.draft.answers.insert(id(1), "My first".into());
+        shown.draft.answers.insert(id(2), "My second".into());
+        shown.draft.unclear.insert(id(2), true);
+        shown.draft.private_text.insert(id(61), "My private".into());
+        shown
+            .draft
+            .marks
+            .insert((id(61), 0), MisunderstandingMarkWire::Disagree);
+        shown.draft.reason = "My reason".into();
+        let before = CheckSpec::request(TOPIC, &shown.draft).action;
+        let mut pager = Pager::new(shown.clone());
+        let start = pager.html();
+        assert!(start.contains("Question 1 of 3"), "{start}");
+        // Next: the second question is shown, Previous appears, still no submit.
+        let second = pager.click("check-understanding-next");
+        assert!(second.contains("Question 2 of 3"), "{second}");
+        assert!(
+            step_hidden(&second, "check-understanding-answer-0"),
+            "{second}"
+        );
+        assert!(
+            !step_hidden(&second, "check-understanding-answer-1"),
+            "{second}"
+        );
+        assert!(
+            second.contains("id=\"check-understanding-previous\""),
+            "{second}"
+        );
+        assert!(!second.contains("check-understanding-submit"), "{second}");
+        // Next again: the private question, with the reason, submit and no Next.
+        let third = pager.click("check-understanding-next");
+        assert!(third.contains("Question 3 of 3"), "{third}");
+        assert!(
+            step_hidden(&third, "check-understanding-answer-1"),
+            "{third}"
+        );
+        assert!(
+            !step_hidden(&third, "check-understanding-private-answer-0"),
+            "{third}"
+        );
+        assert!(
+            !step_hidden(&third, "check-understanding-reason"),
+            "{third}"
+        );
+        assert!(
+            third.contains("id=\"check-understanding-submit\""),
+            "{third}"
+        );
+        assert!(!third.contains("check-understanding-next"), "{third}");
+        // Previous twice: the first question again.
+        pager.click("check-understanding-previous");
+        let first = pager.click("check-understanding-previous");
+        assert!(first.contains("Question 1 of 3"), "{first}");
+        assert!(
+            !step_hidden(&first, "check-understanding-answer-0"),
+            "{first}"
+        );
+        assert!(!first.contains("check-understanding-previous"), "{first}");
+        // Every draft is as it was on every step, and so is the request.
+        for html in [&start, &second, &third, &first] {
+            for kept in ["My first", "My second", "My private", "My reason"] {
+                assert!(html.contains(kept), "{kept}: {html}");
+            }
+            assert!(
+                tag_of(html, "check-understanding-unclear-1").contains("checked"),
+                "{html}"
+            );
+            assert!(
+                tag_of(html, "check-understanding-mark-0-0-disagree").contains("checked"),
+                "{html}"
+            );
+        }
+        assert_eq!(CheckSpec::request(TOPIC, &shown.draft).action, before);
+    }
+
+    #[test]
+    fn a_question_text_of_question_marks_is_named_by_the_fallback_and_still_requested() {
+        // Every step is drawn (the hidden ones too) with the drafts the form
+        // was given; a question whose text is `?` is named by the fallback
+        // while its id, its `?` answer and its unclear mark go in the request.
+        let mut shown = pager_shown(paged_read(&["First?", "?"], &["Mine?"]));
+        shown.draft.answers.insert(id(1), "My first".into());
+        shown.draft.answers.insert(id(2), "?".into());
+        shown.draft.unclear.insert(id(2), true);
+        shown.draft.private_text.insert(id(61), "My private".into());
+        shown.draft.reason = "My reason".into();
+        let html = pager_html(shown.clone());
+        for kept in ["My first", "My private", "My reason"] {
+            assert!(html.contains(kept), "{kept}: {html}");
+        }
+        // The unclear mark of a hidden step is still checked.
+        assert!(
+            tag_of(&html, "check-understanding-unclear-1").contains("checked"),
+            "{html}"
+        );
+        // The question whose text is `?` is named by the fallback, in its
+        // field and in the name of its unclear mark.
+        assert!(html.contains("Question without text"), "{html}");
+        assert!(
+            html.contains("I don&#39;t understand this question: Question without text")
+                || html.contains("I don't understand this question: Question without text"),
+            "{html}"
+        );
+        // The request: both public ids in order, the `?` answer (an answer),
+        // the unclear mark, then the private answers: as before the pager.
+        let UnderstandingActionWire::RecordAlignment {
+            answers, personal, ..
+        } = CheckSpec::request(TOPIC, &shown.draft).action
+        else {
+            panic!("a check records an alignment");
+        };
+        assert_eq!(
+            answers
+                .iter()
+                .map(|answer| (
+                    answer.question_id,
+                    answer.answer.as_str(),
+                    answer.meaning_unclear
+                ))
+                .collect::<Vec<_>>(),
+            [(id(1), "My first", false), (id(2), "?", true)]
+        );
+        let personal = personal.expect("the private set is answered");
+        assert_eq!(personal.answers.len(), 1);
+        assert_eq!(personal.answers[0].answer, "My private");
+    }
+
+    #[test]
+    fn a_question_without_text_stays_in_the_request_when_answered_or_unclear() {
+        let data = paged_read(&["", "?", "Real?"], &[]);
+        let order: Vec<Uuid> = data.key_questions.iter().map(|q| q.question_id).collect();
+        let answers = BTreeMap::from([(id(2), "?".to_owned())]);
+        let unclear = BTreeMap::from([(id(1), true)]);
+        let sent = alignment_answers(&order, &answers, &unclear);
+        assert_eq!(
+            sent.iter().map(|a| a.question_id).collect::<Vec<_>>(),
+            [id(1), id(2)]
+        );
+        // A `?` answer is an answer, not a blank one.
+        assert_eq!(sent[1].answer, "?");
+        assert!(!sent[1].meaning_unclear);
+        // The unanswered, unmarked third question is left out, as today.
+        assert!(sent.iter().all(|a| a.question_id != id(3)));
+        // Drawn, the two texts that say nothing are named by the fallback.
+        let html = pager_html(pager_shown(data));
+        assert_eq!(html.matches("Question without text").count(), 4, "{html}");
     }
 }

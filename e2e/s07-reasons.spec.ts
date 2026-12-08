@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { commit, endpointCommit, evidenceChoice, expectTopicVersion, form, goToArea, openUnderstanding, readyUnderstandingVersion, recordAnchor, shownTopicVersion, signIn, submitForm, understanding, workbench } from "./support";
+import { answerQuestion, commit, endpointCommit, fillCheckReason, evidenceChoice, expectTopicVersion, form, goToArea, openUnderstanding, readyUnderstandingVersion, recordAnchor, shownTopicVersion, signIn, submitForm, understanding, understandingSummary, workbench } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const owner = "tracer_owner";
@@ -132,11 +132,11 @@ async function align(page: Page): Promise<number> {
   await add.getByLabel("Key question", { exact: true }).fill(question);
   await submitForm(page, add, "Add key question", endpointCommit("submit_understanding"));
   const check = await form(understanding(page), "Check understanding");
-  await check.getByLabel(question, { exact: true }).fill("Review the claim against the current public evidence and invariants");
-  await check.getByLabel("Reason", { exact: true }).fill("Reviewed the present topic context");
+  await answerQuestion(check, question, "Review the claim against the current public evidence and invariants");
+  await fillCheckReason(check, "Reviewed the present topic context");
   await submitForm(page, check, "Check understanding", endpointCommit("submit_understanding"));
   const version = await shownTopicVersion(understanding(page));
-  await expect(understanding(page).getByText(`Aligned at Topic v${version}.`, { exact: true })).toBeVisible();
+  await expect(understandingSummary(page).getByText(`Aligned at Topic v${version}.`, { exact: true })).toBeVisible();
   await expect(understanding(page)).not.toContainText(genericReason);
   await expect(understanding(page)).not.toContainText("Invalidated at Topic");
   return version;
@@ -147,9 +147,10 @@ async function assertReloadedReason(page: Page, before: number, reason: string) 
   await page.reload();
   await readyUnderstandingVersion(page);
   const record = understanding(page);
+  const summary = understandingSummary(page);
   await expectTopicVersion(record, before + 1);
-  await expect(record.getByText(`Aligned at Topic v${before}.`, { exact: true })).toBeVisible();
-  await expect(record.getByText(`Recorded for Topic v${before}; the topic is now at v${before + 1}.`, { exact: true })).toBeVisible();
+  await expect(summary.getByText(`Aligned at Topic v${before}.`, { exact: true })).toBeVisible();
+  await expect(summary.getByText(`Recorded for Topic v${before}; the topic is now at v${before + 1}.`, { exact: true })).toBeVisible();
   await expect(record.getByText(reason, { exact: true })).toHaveCount(1);
   await expect(record.getByText(reason, { exact: true })).toBeVisible();
   await expect(record).not.toContainText(genericReason);

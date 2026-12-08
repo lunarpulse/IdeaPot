@@ -1744,6 +1744,8 @@ export async function submitForm<R = { target_id: string }>(page: Page, target: 
   // An on-demand form's id base: its region `{base}-form` holds the form (read before the commit, which may stop drawing the region).
   const base = (await target.evaluate(element => element.parentElement?.closest('div[id$="-form"]')?.id ?? "")).replace(/-form$/, "");
   expect(base, `${name}: the form is not inside its on-demand region`).toBeTruthy();
+  // The check's submit button is drawn on the last question's step only (12.27): the press happens there.
+  if (name === "Check understanding") await toLastQuestion(target);
   // Collect every candidate refresh read from before the click on (the read starts as soon as the commit completes and may arrive before the POST
   // response is handled here); the one waited for is picked once the POST's timing is known.
   const reads = wait.refresh ? collectReads(page, wait.refresh.read) : undefined;
@@ -3000,6 +3002,8 @@ export const understanding = (page: Page) => page.locator('[data-component="alig
 export const privateBlock = (page: Page) => understanding(page).locator("#private-key-questions");
 /** The newest understanding check record (the one the S-07 panel marks as latest; older ones are in the collapsed history). */
 export const latestCheck = (page: Page) => understanding(page).locator('article[data-latest="true"]');
+/** The member's own summary at the top of the S-07 area (12.27): the outcome sentence of the latest check (the record below repeats it), the first action. */
+export const understandingSummary = (page: Page) => understanding(page).locator("#understanding-summary");
 /** The S-07 panel's key questions (list items, in posed order). */
 export const keyQuestions = (scope: Scope) => scope.locator('ol > li[id^="key-question-"]');
 /** The S-07 disclosure of the stances other members shared with the viewer (`Stances shared by other members ({n})`, closed by default), opened. */
@@ -3171,18 +3175,37 @@ export async function edgesAtScrollStart(element: Locator): Promise<{ top: numbe
 }
 
 /**
- * The decision area leads with what to do (12.25 S4): with `banner` (its heading) the change banner is the panel's first element and holds the one
- * `Re-check now`; without it there is no banner. Then the wording's heading and the statement opener come before the context summary, the summary
- * (not folded into any disclosure) before `Evidence on this topic`, each in the DOM and down the screen.
+ * The change banner's `Re-check now` in its one role: a link (`a#decision-recheck` to the understanding area) when the understanding step is due, a
+ * button (`button#decision-recheck`, opening the statement form in place) when the viewer is aligned and a statement is offered (12.27).
  */
-export async function expectDecisionOrder(page: Page, banner: string | null): Promise<void> {
+export const recheckControl = (page: Page, role: "link" | "button", name = "Re-check now") => decisionPanel(page).getByRole(role, { name, exact: true });
+
+/** Exactly one `#decision-recheck` is drawn, in `role`, and it is not drawn in the other role. */
+export async function expectRecheckRole(page: Page, role: "link" | "button", name = "Re-check now"): Promise<Locator> {
+  const other = role === "link" ? "button" : "link";
+  const control = recheckControl(page, role, name);
+  await expect(control).toHaveCount(1);
+  await expect(recheckControl(page, other, name)).toHaveCount(0);
+  await expect(decisionPanel(page).locator("#decision-recheck")).toHaveCount(1);
+  await expect(control).toHaveAttribute("id", "decision-recheck");
+  await expect(control).toHaveJSProperty("tagName", role === "link" ? "A" : "BUTTON");
+  return control;
+}
+
+/**
+ * The decision area leads with what to do (12.25 S4): with `banner` (its heading) the change banner is the panel's first element and holds the one
+ * `Re-check now` (a link by default; `recheck: "button"` for the in-place statement step); without it there is no banner. Then the wording's heading
+ * and the statement opener come before the context summary, the summary (not folded into any disclosure) before `Evidence on this topic`, each in
+ * the DOM and down the screen.
+ */
+export async function expectDecisionOrder(page: Page, banner: string | null, recheck: "link" | "button" = "link"): Promise<void> {
   const panel = decisionPanel(page);
   const first = panel.locator(":scope > div.stack[data-reflected-cursor] > :first-child");
   if (banner === null) await expect(panel.getByRole("heading", { name: /^Changed at Topic v\d+: re-check before you state$/ })).toHaveCount(0);
   else {
     await expect(first.getByRole("heading", { name: banner, exact: true })).toBeVisible();
-    await expect(panel.getByRole("button", { name: "Re-check now", exact: true })).toHaveCount(1);
-    await expect(first.getByRole("button", { name: "Re-check now", exact: true })).toBeVisible();
+    await expectRecheckRole(page, recheck);
+    await expect(first.getByRole(recheck, { name: "Re-check now", exact: true })).toBeVisible();
   }
   const parts = [panel.locator("#decision-wording"), panel.locator("#record-statement-toggle"), contextSummary(page), reliedEvidence(page)];
   for (const part of parts) await expect(part).toBeVisible();
@@ -3204,14 +3227,16 @@ export async function expectDecisionOrder(page: Page, banner: string | null): Pr
 }
 
 /**
- * Presses the change banner's `Re-check now` for a member whose understanding is not aligned at the current topic version (12.25 S6): the router
- * moves to the understanding area, where the `Check understanding` form is open with the focus on its first field (the first key question's
- * answer). Returns that form.
+ * Follows the change banner's `Re-check now` link for a member whose understanding is not aligned at the current topic version (12.25 S6, 12.27):
+ * the link is a real link to the understanding area, and an ordinary click moves the router there, where the `Check understanding` form is open with
+ * the focus on its first field (the first key question's answer). Returns that form.
  */
 export async function recheckNow(page: Page): Promise<Locator> {
   const here = topicAreaOf(page);
   if (here?.area !== "decision") throw new Error(`recheckNow: ${page.url()} is not a topic's decision area`);
-  await decisionPanel(page).getByRole("button", { name: "Re-check now", exact: true }).click();
+  const link = await expectRecheckRole(page, "link");
+  await expect(link).toHaveAttribute("href", areaPaths.understanding(here.topic));
+  await link.click();
   return expectUnderstandingStep(page, here.topic);
 }
 
@@ -3325,11 +3350,70 @@ export async function fillStatement(target: Locator, position: "Agree" | "Dissen
   await target.getByLabel("Reason", { exact: true }).fill(reason);
 }
 
+/** The check form's step indicator (`Question {i} of {n}`); it is drawn only with two or more questions. */
+export const checkStepStatus = (check: Locator) => check.locator("#check-understanding-step");
+export const checkPreviousQuestion = (check: Locator) => check.getByRole("button", { name: "Previous question", exact: true });
+export const checkNextQuestion = (check: Locator) => check.getByRole("button", { name: "Next question", exact: true });
+
+/** One press on `Previous question`/`Next question` of the open check form; waits until the step indicator shows the new step. */
+export async function moveCheckStep(check: Locator, direction: "previous" | "next"): Promise<void> {
+  const before = await checkStepStatus(check).innerText();
+  await (direction === "next" ? checkNextQuestion(check) : checkPreviousQuestion(check)).click();
+  await expect(checkStepStatus(check)).not.toHaveText(before);
+}
+
+/** Moves the check form to its first question's step (no move without a pager). */
+export async function toFirstQuestion(check: Locator): Promise<void> {
+  while ((await checkPreviousQuestion(check).count()) > 0) await moveCheckStep(check, "previous");
+}
+
+/** Moves the check form to its last question's step, where the reason and the submit button are (no move without a pager). */
+export async function toLastQuestion(check: Locator): Promise<void> {
+  while ((await checkNextQuestion(check).count()) > 0) await moveCheckStep(check, "next");
+}
+
+/** Moves the check form, from its first step on, to the step on which `field` is visible (any control of a question's step: answer, mark, point). */
+export async function toStepShowing(check: Locator, field: Locator): Promise<Locator> {
+  await toFirstQuestion(check);
+  while (!(await field.isVisible())) {
+    if ((await checkNextQuestion(check).count()) === 0) throw new Error(`toStepShowing: no step of the check shows ${field}`);
+    await moveCheckStep(check, "next");
+  }
+  return field;
+}
+
+/** Moves the check form to the step whose answer field is labelled `label` and returns that field. */
+export const toQuestion = (check: Locator, label: string): Promise<Locator> => toStepShowing(check, check.getByLabel(label, { exact: true }));
+
+/** Marks the private question's possible misunderstanding `point` as understood or disagreed, on the step that shows it. */
+export async function markPoint(check: Locator, point: string, mark: "understood" | "disagree"): Promise<void> {
+  const radio = (mark === "understood" ? understand : disagree)(check, point);
+  await toStepShowing(check, radio);
+  await radio.check();
+}
+
+/** Fills the answer of the question labelled `question` on its step of the open check form. */
+export async function answerQuestion(check: Locator, question: string, answer: string): Promise<void> {
+  await (await toQuestion(check, question)).fill(answer);
+}
+
+/** Marks (or clears) "I don't understand this question" for `question` on its step. */
+export async function markUnclear(check: Locator, question: string, unclear = true): Promise<void> {
+  await toQuestion(check, question);
+  await check.getByLabel(`I don't understand this question: ${question}`, { exact: true }).setChecked(unclear);
+}
+
+/** Fills the check's reason on the last question's step. */
+export async function fillCheckReason(check: Locator, reason: string): Promise<void> {
+  await toLastQuestion(check);
+  await check.getByLabel("Reason", { exact: true }).fill(reason);
+}
+
 /** Answers the topic's one shared key question in S-07 and waits until the check is Aligned at the panel's topic version. */
 export async function checkUnderstanding(page: Page, question: string, answer: string, reason: string) {
   const check = await form(understanding(page), "Check understanding");
-  await check.getByLabel(question, { exact: true }).fill(answer);
-  await check.getByLabel("Reason", { exact: true }).fill(reason);
+  await answerQuestion(check, question, answer);
+  await fillCheckReason(check, reason);
   await submitTo(page, check, "Check understanding", "understanding");
   await expect(latestCheck(page).locator("p").first()).toHaveText(`Aligned at Topic v${await topicVersion(page)}.`);
 }

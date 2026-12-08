@@ -2503,5 +2503,12 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::DataApprovalWithdrawnDone => "The approval was withdrawn.".into(),
         Msg::DataApprovalConflict => "The approval changed after this preview, so nothing was recorded. The approvals were read again: preview the change again.".into(),
         Msg::DataApprovalKeyHeading { provider, purpose } => format!("Approval: {provider}, {purpose}").into(),
+        Msg::CheckStepIndicator { current, total } => format!("Question {current} of {total}").into(),
+        Msg::CheckPreviousQuestion => "Previous question".into(),
+        Msg::CheckNextQuestion => "Next question".into(),
+        Msg::CheckPagerName => "Question navigation".into(),
+        Msg::QuestionWithoutText => "Question without text".into(),
+        Msg::UnderstandingSummaryHeading => "Where you stand".into(),
+        Msg::UnderstandingSummaryNone => "You have not checked your understanding yet.".into(),
     }
 }

@@ -4068,6 +4068,16 @@ pub(crate) enum Msg {
         provider: String,
         purpose: String,
     },
+    CheckStepIndicator {
+        current: usize,
+        total: usize,
+    },
+    CheckPreviousQuestion,
+    CheckNextQuestion,
+    CheckPagerName,
+    QuestionWithoutText,
+    UnderstandingSummaryHeading,
+    UnderstandingSummaryNone,
 }
 
 impl Msg {
@@ -7673,6 +7683,16 @@ impl Msg {
             provider: String::new(),
             purpose: String::new(),
         },
+        Msg::CheckStepIndicator {
+            current: 0,
+            total: 0,
+        },
+        Msg::CheckPreviousQuestion,
+        Msg::CheckNextQuestion,
+        Msg::CheckPagerName,
+        Msg::QuestionWithoutText,
+        Msg::UnderstandingSummaryHeading,
+        Msg::UnderstandingSummaryNone,
     ];
 }
 
@@ -10103,6 +10123,13 @@ fn example_index(msg: &Msg) -> usize {
         Msg::DataApprovalWithdrawnDone => 2323,
         Msg::DataApprovalConflict => 2324,
         Msg::DataApprovalKeyHeading { .. } => 2325,
+        Msg::CheckStepIndicator { .. } => 2326,
+        Msg::CheckPreviousQuestion => 2327,
+        Msg::CheckNextQuestion => 2328,
+        Msg::CheckPagerName => 2329,
+        Msg::QuestionWithoutText => 2330,
+        Msg::UnderstandingSummaryHeading => 2331,
+        Msg::UnderstandingSummaryNone => 2332,
     }
 }
 

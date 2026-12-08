@@ -7,7 +7,7 @@ import type { Browser } from "@playwright/test";
 import {
   adoptKeyQuestions, aiGeneratedNotice, answerExpertRequest, answerMarker, ask as askPrivately, askButton, attentionItems, attentionReasons, attentionRead, attentionText, checkForm, checkOpener,
   chooseFacilitationMode, commandId, composeExpertRequest, composer, decisionPanel, disagree, earlierAnswer, events, expectNextStep, expectTopicVersion, expertOpener, expertReuse, findExpertAnswers,
-  findReuseCandidates, form, openCheckForm, openFacilitationMode,
+  findReuseCandidates, form, openCheckForm, openFacilitationMode, answerQuestion, fillCheckReason, markPoint, toStepShowing,
   formOpener, goToArea, incoming, incomingRead, itemLines,
   kinds, latestCheck, lookupExpertAnswers, nextStep, noLeaks, noUnderstanding, notShared, openReview, openSession, openTopic, perspectiveReason, privateBlock, privatePanel, privatePanelToggle, probe, proposalsOf,
   qaArticle, questionInput, remaining, requestPreview, reusedExpert, reuseCandidates, run, runBreadthDepthCheck, sendExpertRequest, sentAnswerLabel, sentItem, sentList, sessionStatus, shareQaWith,
@@ -295,17 +295,18 @@ test("a breadth and depth check's private questions hold only their owner's alig
     let understandingForm = await form(understanding(owner), "Check understanding");
     await expect(understandingForm.getByRole("group", { name: privateLegend, exact: true })).toBeVisible();
     for (const point of [costPoint, ...recordPoints]) {
+      await toStepShowing(understandingForm, understand(understandingForm, point));
       await expect(understand(understandingForm, point)).not.toBeChecked();
       await expect(disagree(understandingForm, point)).not.toBeChecked();
     }
     const ownerAnswer = `Owner answer ${unique}`;
     const secondAnswer = `Second answer ${unique}`;
-    await understandingForm.getByLabel(ownerQuestion, { exact: true }).fill(ownerAnswer);
-    await understandingForm.getByLabel(recordQuestion, { exact: true }).fill(secondAnswer);
-    await understand(understandingForm, costPoint).check();
-    await understand(understandingForm, recordPoints[0]).check();
+    await answerQuestion(understandingForm, ownerQuestion, ownerAnswer);
+    await answerQuestion(understandingForm, recordQuestion, secondAnswer);
+    await markPoint(understandingForm, costPoint, "understood");
+    await markPoint(understandingForm, recordPoints[0], "understood");
     const heldReason = `Held for an unmarked point ${unique}`;
-    await understandingForm.getByLabel("Reason", { exact: true }).fill(heldReason);
+    await fillCheckReason(understandingForm, heldReason);
     const held = await submitUnderstanding<AlignmentAction>(owner, understandingForm);
     expect(held.personal!.answers.map(entry => entry.marks)).toEqual([["understood"], ["understood", "unmarked"]]);
     await expect(latestCheck(owner).locator("p").first()).toHaveText(`Not aligned yet at Topic v${v}: 1 key question(s) unanswered or marked as not understood.`);
@@ -313,12 +314,12 @@ test("a breadth and depth check's private questions hold only their owner's alig
 
     // Marking every point, one as disagreement, aligns; the bystander's unresolved objection does not matter. (The confirmed check closed the form.)
     understandingForm = await form(understanding(owner), "Check understanding");
-    await understandingForm.getByLabel(ownerQuestion, { exact: true }).fill(ownerAnswer);
-    await understandingForm.getByLabel(recordQuestion, { exact: true }).fill(secondAnswer);
-    await disagree(understandingForm, costPoint).check();
-    for (const point of recordPoints) await understand(understandingForm, point).check();
+    await answerQuestion(understandingForm, ownerQuestion, ownerAnswer);
+    await answerQuestion(understandingForm, recordQuestion, secondAnswer);
+    await markPoint(understandingForm, costPoint, "disagree");
+    for (const point of recordPoints) await markPoint(understandingForm, point, "understood");
     const alignedReason = `Aligned with a disagreement ${unique}`;
-    await understandingForm.getByLabel("Reason", { exact: true }).fill(alignedReason);
+    await fillCheckReason(understandingForm, alignedReason);
     const aligned = await submitUnderstanding<AlignmentAction>(owner, understandingForm);
     expect(aligned.personal!.answers.map(entry => entry.marks)).toEqual([["disagree"], ["understood", "understood"]]);
     await expect(latestCheck(owner).locator("p").first()).toHaveText(`Aligned at Topic v${v}.`);

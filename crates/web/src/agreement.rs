@@ -13,7 +13,7 @@ use crate::member_states::{
 use crate::reconsideration::{closed_line, is_open, not_current_line};
 use crate::reconsideration_records::ReconsiderationPanel;
 use crate::topic_frame::{AgreementSnapshot, TopicFrameState, UnderstandingSnapshot};
-use crate::understanding_forms::UnderstandingStep;
+use crate::understanding_forms::{UnderstandingStep, UnderstandingStepLink};
 use crate::wording_refinement::{
     Refinement, RefinementBase, RefinementEditor, RefinementNote, WordingChangeSection,
 };
@@ -904,22 +904,25 @@ fn DecisionChangeBanner(
             p { {t.get(Msg::ContextChangeStatements { version: topic_version }).into_owned()} }
             p { {t.get(Msg::ContextChangeRecheck { version: topic_version }).into_owned()} }
             div { class: "action-row",
-                if let Some(step) = recheck {
+                if let Some(Recheck::Understanding(step)) = recheck {
+                    UnderstandingStepLink {
+                        id: "decision-recheck".to_owned(),
+                        topic_id,
+                        step,
+                        "{t.get(Msg::RecheckAction)}"
+                    }
+                }
+                if recheck == Some(Recheck::Statement) {
                     ActionControl {
                         id: "decision-recheck",
                         label: t.get(Msg::RecheckAction).into_owned(),
                         kind: ActionKind::Primary,
-                        onclick: move |_| match step {
-                            Recheck::Understanding(step) => {
-                                crate::understanding_forms::go_to_step(frame.understanding_forms, topic_id, step);
+                        onclick: move |_| {
+                            let mut statement = frame.agreement_forms.statement.slot(Uuid::nil()).on_demand;
+                            if !statement.peek().open {
+                                statement.write().opened();
                             }
-                            Recheck::Statement => {
-                                let mut statement = frame.agreement_forms.statement.slot(Uuid::nil()).on_demand;
-                                if !statement.peek().open {
-                                    statement.write().opened();
-                                }
-                                crate::section_scroll::focus_first_field_when_shown("record-statement-form");
-                            }
+                            crate::section_scroll::focus_first_field_when_shown("record-statement-form");
                         },
                     }
                 }
@@ -2085,7 +2088,7 @@ mod screen_tests {
                 "<h2 class=\"type-label\">Changed at Topic v3: re-check before you state</h2>",
             ),
             at(&html, "Invariant “Keep evidence” was revised to v2"),
-            at(&html, ">Re-check now</button>"),
+            at(&html, ">Re-check now</"),
             at(&html, "id=\"decision-impact-link\""),
             at(&html, "id=\"decision-wording\""),
         ];
@@ -2132,6 +2135,27 @@ mod screen_tests {
         }
         // In the panel: the viewer aligned at v3 re-checks the statement, here,
         // and an open statement form stays open with its draft.
+        let aligned_html = render(changed_shown(vec![check("Aligned", 3)], vec![question()]));
+        // The statement is opened in place: a button, never a link.
+        assert!(
+            aligned_html.contains("<button id=\"decision-recheck\""),
+            "{aligned_html}"
+        );
+        assert!(
+            !aligned_html.contains("<a id=\"decision-recheck\""),
+            "{aligned_html}"
+        );
+        // The understanding step is another screen: a real link to it.
+        for (checks, questions) in [
+            (vec![check("Held", 3)], vec![question()]),
+            (vec![], vec![question()]),
+            (vec![], vec![]),
+        ] {
+            let due = render(changed_shown(checks, questions));
+            assert!(due.contains("<a id=\"decision-recheck\""), "{due}");
+            assert!(!due.contains("<button id=\"decision-recheck\""), "{due}");
+            assert!(due.contains("/understanding\""), "{due}");
+        }
         let aligned = changed_shown(vec![check("Aligned", 3)], vec![question()]);
         let (dom, frame, html) = click_recheck(aligned, true);
         assert!(!html.contains("arrived=understanding"), "{html}");

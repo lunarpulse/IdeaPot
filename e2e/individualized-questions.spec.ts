@@ -8,6 +8,7 @@ import {
   adoptKeyQuestions, checkForm, checkOpener as opener, disagree, draftProvenance, endsBreadthDepthCheck, events, expectTopicVersion, expectTopicVersionOf, form, goToArea, keyQuestions, kinds,
   latestCheck, noLeaks, openPrivatePanel, openReview, openSession, openUnderstanding, privateBlock, probe, proposalsOf, readAgainReflected, readyUnderstanding as readyAll, recordAnchor, remaining, replay,
   reviewForm, run, runBreadthDepthCheck, signIn, submitForm, submitUnderstanding, topicCommit, topicVersion, understand, understanding, registerMaterial, workbench,
+  answerQuestion, fillCheckReason, markPoint, toQuestion, toStepShowing,
 } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
@@ -80,8 +81,8 @@ test("each member adds their own reviewed private key questions; another member 
     const observerCheck = await form(understanding(observer), "Check understanding");
     await expect(observerCheck.getByLabel(shared, { exact: true })).toBeVisible();
     await expect(observerCheck.getByRole("group", { name: privateLegend, exact: true })).toHaveCount(0);
-    await observerCheck.getByLabel(shared, { exact: true }).fill(`Observer answer ${unique}`);
-    await observerCheck.getByLabel("Reason", { exact: true }).fill(`Observer reason ${unique}`);
+    await answerQuestion(observerCheck, shared, `Observer answer ${unique}`);
+    await fillCheckReason(observerCheck, `Observer reason ${unique}`);
     const observerAligned = await submitCheck(observer, observerCheck);
     expect(Object.keys(observerAligned).sort()).toEqual(["answers", "reason", "topic_version"]);
     const v = observerAligned.topic_version;
@@ -299,9 +300,13 @@ test("private questions hold alignment until every one is answered and every poi
 
     let check = await form(understanding(owner), "Check understanding");
     const group = check.getByRole("group", { name: privateLegend, exact: true });
+    // The pager shows one question at a time: the shared question first, then each private question with its own possible misunderstandings.
+    await expect(group).toBeHidden();
+    await toQuestion(check, ownerQuestion);
     await expect(group).toBeVisible();
     await expect(group.getByText(disagreeHint, { exact: true })).toBeVisible();
     for (const point of [costPoint, ...recordPoints]) {
+      await toStepShowing(check, group.getByRole("group", { name: point, exact: true }));
       await expect(group.getByRole("group", { name: point, exact: true })).toBeVisible();
       await expect(understand(check, point)).not.toBeChecked();
       await expect(disagree(check, point)).not.toBeChecked();
@@ -311,11 +316,11 @@ test("private questions hold alignment until every one is answered and every poi
     const secondAnswer = `Second answer ${unique}`;
 
     // 1. A private question left blank holds alignment.
-    await check.getByLabel(shared, { exact: true }).fill(sharedAnswer);
-    await check.getByLabel(recordQuestion, { exact: true }).fill(secondAnswer);
-    for (const point of [costPoint, ...recordPoints]) await understand(check, point).check();
+    await answerQuestion(check, shared, sharedAnswer);
+    await answerQuestion(check, recordQuestion, secondAnswer);
+    for (const point of [costPoint, ...recordPoints]) await markPoint(check, point, "understood");
     const blankReason = `Held for a blank private answer ${unique}`;
-    await check.getByLabel("Reason", { exact: true }).fill(blankReason);
+    await fillCheckReason(check, blankReason);
     const blank = await submitCheck(owner, check);
     expect(blank.topic_version).toBe(v);
     expect(blank.personal).toEqual({ set_id: set.set_id, answers: [
@@ -332,12 +337,12 @@ test("private questions hold alignment until every one is answered and every poi
     // 2. Every question answered, one point left unmarked: still held. (A confirmed check closes the form; it is opened again.)
     const unmarkedReason = `Held for an unmarked point ${unique}`;
     check = await form(understanding(owner), "Check understanding");
-    await check.getByLabel(shared, { exact: true }).fill(sharedAnswer);
-    await check.getByLabel(ownerQuestion, { exact: true }).fill(ownerAnswer);
-    await check.getByLabel(recordQuestion, { exact: true }).fill(secondAnswer);
-    await understand(check, costPoint).check();
-    await understand(check, recordPoints[0]).check();
-    await check.getByLabel("Reason", { exact: true }).fill(unmarkedReason);
+    await answerQuestion(check, shared, sharedAnswer);
+    await answerQuestion(check, ownerQuestion, ownerAnswer);
+    await answerQuestion(check, recordQuestion, secondAnswer);
+    await markPoint(check, costPoint, "understood");
+    await markPoint(check, recordPoints[0], "understood");
+    await fillCheckReason(check, unmarkedReason);
     const unmarked = await submitCheck(owner, check);
     expect(unmarked.personal).toEqual({ set_id: set.set_id, answers: [
       { question_id: first, answer: ownerAnswer, marks: ["understood"] },
@@ -350,12 +355,12 @@ test("private questions hold alignment until every one is answered and every poi
     // 3. Every question answered and every point marked, one as disagreement: aligned.
     const alignedReason = `Aligned with a disagreement ${unique}`;
     check = await form(understanding(owner), "Check understanding");
-    await check.getByLabel(shared, { exact: true }).fill(sharedAnswer);
-    await check.getByLabel(ownerQuestion, { exact: true }).fill(ownerAnswer);
-    await check.getByLabel(recordQuestion, { exact: true }).fill(secondAnswer);
-    await disagree(check, costPoint).check();
-    for (const point of recordPoints) await understand(check, point).check();
-    await check.getByLabel("Reason", { exact: true }).fill(alignedReason);
+    await answerQuestion(check, shared, sharedAnswer);
+    await answerQuestion(check, ownerQuestion, ownerAnswer);
+    await answerQuestion(check, recordQuestion, secondAnswer);
+    await markPoint(check, costPoint, "disagree");
+    for (const point of recordPoints) await markPoint(check, point, "understood");
+    await fillCheckReason(check, alignedReason);
     const aligned = await submitCheck(owner, check);
     expect(aligned.personal!.set_id).toBe(set.set_id);
     expect(aligned.personal!.answers.map(answer => answer.marks)).toEqual([["disagree"], ["understood", "understood"]]);
@@ -402,12 +407,13 @@ test("a new topic version supersedes the set, adding it again spends no question
     const ownerAnswer = `Owner answer ${unique}`;
 
     // A check that includes the set, so its record later shows what a revoked source leaves.
+    await toQuestion(check, ownerQuestion);
     await expect(check.getByRole("group", { name: privateLegend, exact: true })).toBeVisible();
-    await check.getByLabel(shared, { exact: true }).fill(`Shared answer ${unique}`);
-    await check.getByLabel(ownerQuestion, { exact: true }).fill(ownerAnswer);
-    await check.getByLabel(recordQuestion, { exact: true }).fill(`Second answer ${unique}`);
-    for (const point of [costPoint, ...recordPoints]) await understand(check, point).check();
-    await check.getByLabel("Reason", { exact: true }).fill(`Aligned with private questions ${unique}`);
+    await answerQuestion(check, shared, `Shared answer ${unique}`);
+    await answerQuestion(check, ownerQuestion, ownerAnswer);
+    await answerQuestion(check, recordQuestion, `Second answer ${unique}`);
+    for (const point of [costPoint, ...recordPoints]) await markPoint(check, point, "understood");
+    await fillCheckReason(check, `Aligned with private questions ${unique}`);
     const included = await submitCheck(owner, check);
     expect(included.personal!.answers).toHaveLength(2);
     await expect(latestCheck(owner).locator("p").first()).toHaveText(`Aligned at Topic v${v}.`);
@@ -437,6 +443,7 @@ test("a new topic version supersedes the set, adding it again spends no question
     await expect(block.getByRole("status")).toHaveText(`Added 2 question(s) to your understanding check for Topic v${w}.`);
     await expect(remaining(owner)).toHaveText(`Remaining questions: ${left - 1}`);
     await expect(privateBlock(owner).getByText(`For Topic v${w}, from your breadth and depth check 1.`, { exact: true })).toBeVisible();
+    await toQuestion(check, ownerQuestion);
     await expect(check.getByRole("group", { name: privateLegend, exact: true })).toBeVisible();
 
     // Withdrawing the evidence revokes the source: no question or point text remains anywhere, answers stay.
@@ -460,8 +467,8 @@ test("a new topic version supersedes the set, adding it again spends no question
     await expect(check.getByLabel(shared, { exact: true })).toBeVisible();
     await expect(check.getByRole("group", { name: privateLegend, exact: true })).toHaveCount(0);
     const finalReason = `Aligned without private questions ${unique}`;
-    await check.getByLabel(shared, { exact: true }).fill(`Shared answer at the current version ${unique}`);
-    await check.getByLabel("Reason", { exact: true }).fill(finalReason);
+    await answerQuestion(check, shared, `Shared answer at the current version ${unique}`);
+    await fillCheckReason(check, finalReason);
     const final = await submitCheck(owner, check);
     expect(final.topic_version).toBe(x);
     expect(Object.keys(final).sort()).toEqual(["answers", "reason", "topic_version"]);

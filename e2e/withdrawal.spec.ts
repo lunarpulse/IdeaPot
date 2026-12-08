@@ -9,6 +9,7 @@ import {
   decisionChangeHeading, decisionPanel as panel, expectDecisionOrder, expectTopicVersion, form, goToArea, jobDirectly, latestCheck, materialState, openDecision, openPrivatePanel, openSession,
   privatePanel, ready, readyDecisionHydrated, recheckNow, sharingPreview, recordAnchor, recordTail, shownTopicVersion, signIn, submitForm, topicCommit,
   topicVersion as understandingVersion, understanding, workbench, workbenchRoot, limit,
+  answerQuestion, fillCheckReason,
 } from "./support";
 import type { TopicArea } from "./support";
 
@@ -213,7 +214,7 @@ test("withdrawal and original-location loss flag only this topic; private withdr
     await openDecision(member, other, readyDecisionHydrated);
     expect(await shownTopicVersion(panel(member))).toBe(otherVersion);
     await goToArea(member, "understanding");
-    await expect(understanding(member).getByText(otherCheck, { exact: true })).toBeVisible();
+    await expect(understanding(member).getByRole("article").getByText(otherCheck, { exact: true })).toBeVisible();
     await expect(understanding(member)).not.toContainText("No longer current");
     await onEveryArea(member, () => expect(member.locator("body")).not.toContainText("Evidence withdrawn/unavailable"));
   } finally {
@@ -256,8 +257,8 @@ async function addQuestion(page: Page, question: string) {
 }
 async function align(page: Page, question: string) {
   const target = await form(understanding(page), "Check understanding");
-  await target.getByLabel(question, { exact: true }).fill("Only evidence that remains available can be independently reviewed");
-  await target.getByLabel("Reason", { exact: true }).fill("Reviewed the present topic context");
+  await answerQuestion(target, question, "Only evidence that remains available can be independently reviewed");
+  await fillCheckReason(target, "Reviewed the present topic context");
   await submitForm(page, target, "Check understanding", topicCommit("understanding"));
 }
 async function agree(page: Page) {
