@@ -3,7 +3,7 @@ title: '12.28 Accessible names for per-material actions and version reason'
 type: 'feature'
 ticket: '28'
 created: '2026-12-08'
-status: 'built'
+status: done
 baseline_revision: 'f4b6aa99d5ba23075cf82f1cd3467120aff21f74'
 route: 'full'
 route_source: 'auto'
