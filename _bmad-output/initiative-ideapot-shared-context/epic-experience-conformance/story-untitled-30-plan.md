@@ -3,7 +3,7 @@ title: '12.30 Mobile open navigation and long purpose'
 type: 'feature'
 ticket: '30'
 created: '2026-12-08'
-status: 'built'
+status: done
 baseline_revision: '56b5e66a09248b2bd68c8ddbd1ae11fa2a34dd22'
 route: 'full'
 route_source: 'auto'
