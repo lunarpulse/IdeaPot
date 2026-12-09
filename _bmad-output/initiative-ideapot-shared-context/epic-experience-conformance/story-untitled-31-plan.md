@@ -3,7 +3,7 @@ title: '12.31 Result placement, success lifetime and the empty proposal box'
 type: 'feature'
 ticket: '31'
 created: '2026-12-08'
-status: 'built'
+status: done
 baseline_revision: '840ee5d6f8105a5a9b46f39cfc8be28398debd95'
 route: 'full'
 route_source: 'auto'
