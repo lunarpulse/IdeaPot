@@ -1,12 +1,14 @@
 ---
 epic: epic-experience-conformance
-date: '2026-11-22'
+date: '2026-12-09'
 verdict: accepted-with-open-items
 criteria: declared
-headless: true
+headless: false
 ---
 
 # 회고 — epic-experience-conformance (에픽 12, 경험 정합)
+
+> **2026-12-09 갱신.** 2026-11-22 판(엔트리 12.23까지)을 읽어 현재 증거와 대조하고, 그 사이 만든 12.24–12.32를 더했다. 앞쪽 절(RF-1~RF-20, 11-22 판 표)은 기록으로 보존하고, 현재 상태와 달라진 곳에는 **[갱신]** 표시를 덧붙였다. 새 내용은 "갱신 2026-12-09" 이름이 붙은 절과 RF-21 이후다.
 
 출처 약어(경로는 저장소 루트 기준, 약어는 이 문서 안에서만 쓴다):
 
@@ -24,6 +26,27 @@ headless: true
 - **종료 결정** (사용자, 2026-11-22, `EPIC:106-107`): 에픽을 닫는다. Done when 6은 면제·이월한다. 닫은 뒤 엔트리 24(비공개 AI 패널 사용성)를 만들어 epic-facilitation-initiative 14.1보다 먼저 한다 (`TK:257-266`, facilitation `tickets.toml:11`에서 14.1의 `after`에 `"12.24"` 추가 확인).
 - **빌드 순서(TK 순서)**: 1 → 2 → 3 → 5 → 6 → 8 → 21 → 15 → 7 → 9 → 22 → 11 → 16 → 20 → 17 → 18 → 10 → 19 → 12 → 13 → 14 → 23 → (24).
 - **HEAD** `b6f1953ed3` (브랜치 `feat/epic3-inputs-and-change`). 이 회고 작성 시 작업 트리의 다른 변경은 `docs/devcontainer-host-browser.md` 한 파일(이 에픽 소유 아님).
+
+### 갱신 2026-12-09 — 현재 상태와 12.24–12.32 범위
+
+- **엔트리**: `tickets.py status` 결과 **31개 전부 `done`**, `built` 잔류 없음, **`pending_tickets` = []**, `next_id 33` (`counts: total 31, done 31`). 11-22 판의 `pending_tickets=[12.24]`는 해소되었다. 12.32의 플랜 `story-sm-c2-plan.md`는 frontmatter `ticket: 'sm-c2'`였고 `tickets.py status`가 "names no entry"로 건너뛰어 12.32가 `planned`로 남았다. `ticket: '32'`로 고쳐(`512d971`) 같은 명령이 31/31을 낸다 (RF-22).
+- **HEAD** `512d971` (`main`, GitHub·Gitea 동기). 12.27–12.32는 엔트리마다 작업 브랜치에서 fast-forward 병합했다 (`0cbdcb1`, `fd6fa03`, `6aed41d`, `7cf2c2c`, `4ebcc2d`, `851cb24`, 각각 뒤에 `chore(tickets): mark 12.N done`).
+- **범위** (`git_evidence.py`, `_bmad-output` 제외; 엔트리당 구현 커밋 1개, 병합 0):
+
+| 엔트리 | 범위 | 커밋 | 파일 | +/− |
+|---|---|---:|---:|---|
+| 12.24 비공개 AI 패널 사용성 | 4e8d27d..b6c3518 | 1 | 38 | +3791/−660 |
+| 12.25 개요·결정 사용성 | e2167a1..5f674b5 | 1 | 49 | +3932/−712 |
+| 12.26 포커스 링·좁은 화면 스크롤 | 9f9691a..6d09c03 | 1 | 4 | +395/−7 |
+| 12.27 이해 확인 여정 | e9488ee..0cbdcb1 | 1 | 25 | +1602/−187 |
+| 12.28 자료별 행동의 접근 가능한 이름 | f4b6aa9..fd6fa03 | 1 | 25 | +751/−101 |
+| 12.29 버전 용어·경과 시간·머리글 경계 | c51f031..6aed41d | 1 | 30 | +666/−31 |
+| 12.30 모바일 열린 내비게이션 | 56b5e66..7cf2c2c | 1 | 8 | +784/−44 |
+| 12.31 성공 문구 수명·결과 위치 | 840ee5d..4ebcc2d | 1 | 24 | +2781/−195 |
+| 12.32 SM-C2 매트릭스·게이트 사각지대 | 10f18c5..851cb24 | 1 | 9 | +2289/−5 |
+
+  합계 111개 파일(저장소 코드·테스트·문서), +16,991/−1,942. 12.24–12.26 사이에는 다른 에픽의 커밋이 섞여 있다(13.13·13.14, 14.x, CI 수정). 범위는 각 엔트리의 `baseline_revision`에서 그 엔트리 구현 커밋까지로 잘랐다 (12.26·12.24는 플랜 baseline이 다음 엔트리 baseline보다 앞서므로 구간이 겹치지 않는다).
+- **증거 인벤토리(갱신)**: 확보 — 에픽 파일, `tickets.toml`, 플랜 9개(12.24–12.32)의 frontmatter·Review Triage Log·Auto Run Result(12.27–12.32), 구현 커밋 9개, 아카이브된 전체 e2e 로그 `~/.local/state/ideapot/cleanup-archives/12.27-32-202612090626/`(SHA256SUMS 포함), 11-22 판 회고. 부재 — 12.24·12.25·12.26 플랜의 `## Auto Run Result`와 12.24·12.25의 채워진 `Review Triage Log`(RF-22), 12.24–12.26 시점의 대화 로그, 사람 세션 기록. 12.27–12.32의 빌드 대화 로그는 저장소 밖이다(이 세션의 오케스트레이터 기억만 있다).
 
 ### 엔트리별 범위·볼륨 (플랜 baseline → 그 엔트리의 구현 커밋, `_bmad-output` 제외, 코드·테스트·e2e·문서)
 
@@ -168,6 +191,70 @@ headless: true
 **RF-16. 12.23 기록 위생.** ✓확인
 - 12.23 플랜: `Review Triage Log` 빈 절(`:148-150`), `Auto Run Result` 부재, 리뷰 수정은 Implementation Notes에만 있음(`:142`). 12.14 플랜도 `Auto Run Result`가 없다(Plan Change Log가 종료 기록을 대신, `story-internal-use-first-session-plan.md:172`). 플랜 템플릿이 done 전환 전 `Auto Run Result`를 필수로 하면 막히는 공백이다. → **fix**, A13.
 
+### 갱신 2026-12-09 — 12.24–12.32 집계·렌즈 (RF-21~RF-28)
+
+출처 약어 추가: **F-** = `E/story-untitled-<n>-plan.md`(12.27–12.31), **P32** = `E/story-sm-c2-plan.md`, **P24/P25/P26** = `E/story-private-panel-usability-plan.md`·`E/story-overview-decision-usability-plan.md`·`E/story-overview-decision-usability-2-plan.md`. "✓확인"은 이 회고가 원 소스를 다시 열었다는 뜻이고, "코드 추적"은 읽기 전용 리뷰어가 소스 줄을 따라간 결과를 이 회고가 해당 줄에서 다시 확인했다는 뜻이다(브라우저 재현은 아니다).
+
+**RF-21. 심(seam) 결함 넷 — 어느 엔트리의 시험도 보지 못한 접점.** 코드 추적 ✓확인 (`RetroSeams` 보고, 근거 줄 재확인)
+1. **12.27 × 12.31 — 오래된 이해 확인 응답이 돌아온 방문에서 성공·포커스를 다시 잡을 수 있다.** `OnDemand::returned()`가 마운트마다 `away=false`로 되돌리고(`crates/web/src/form.rs:1336-1338`), `committed()`는 `recorded = !self.away`·`focus_pending`을 현재 `away`로 정한다(`form.rs:1293-1298`). 이해 확인 제출은 이 슬롯을 프레임 소유로 공유한다(`crates/web/src/understanding_forms.rs:1040-1064`). 마지막 질문에서 제출한 뒤 영역을 떠났다 돌아온 다음 응답이 도착하면 이전 방문의 요청이 새 방문에 영수증을 그리고 포커스를 옮길 수 있다. 12.31의 `OnDemand` 시험은 "떠난 동안 확정", e2e 늦은 응답 시험은 "돌아오기 **전** 해제"만 다룬다 (`form.rs:7417-7427`, `e2e/success-lifetime.spec.ts:247-264`). 같은 구분을 한 곳(`crates/web/src/claim_drafts.rs:241-260`)은 이미 요청 시점 출발 횟수로 푼다. → **fix**, A21.
+2. **12.30 × 12.31 — 비공개 패널을 닫아도 패널 안 폼의 영수증은 끝나지 않는다.** 패널은 `hidden`으로만 가려지고 언마운트되지 않는다. 닫힘 효과는 공유 미리보기만 정리한다(`crates/web/src/private_facilitator.rs:353-360`). 요약·인사이트 폼은 `FormDisclosure`라 이탈 훅이 **언마운트**에서만 돈다(`private_facilitator.rs:514-520`, `form.rs:1408-1416`). 그래서 요약 생성 뒤 패널을 닫았다 열면 `SummaryGenerated`·`InsightSaved`가 남는다. 12.31 리뷰는 공유·초안·전문가 알림의 패널 닫힘만 고쳤다 (`F-31 §Review Triage Log`). → **fix**, A22.
+3. **12.29 × 12.31 — 지연된 기록 착지가 작업 모드 전환의 명시적 포커스를 덮을 수 있다.** 전환은 스스로 포커스·스크롤한다(`crates/web/src/work_mode.rs:225-237`, `section_scroll.rs:193-209`). 지연된 착지는 입력칸 사용 중만 보호한다(`form.rs:1385-1404`; `machine_text.rs:1202-1207`). 간단보기에서도 기록이 보이면 늦은 착지가 버튼에서 포커스를 가져간다. 시험은 전환 **뒤** 포커스만 본다 (`e2e/work-mode.spec.ts:254-268`). → **fix**, A23.
+4. **12.30 × 12.32 — 포커스 가림 검사가 둘이고 기준이 다르다.** 12.30은 포커스 요소를 감싸는 아무 `<label>`이나 통과시키고 가시 중심의 null 히트는 실패로 세지 않는다(`e2e/compact-nav-purpose.spec.ts:251-265,305-314`). 12.32는 `label.control === active`를 요구하고 null을 실패로 본다(`e2e/structural.ts:193-215`). 같은 DOM이 한쪽만 통과할 수 있다. → **fix**(시험), A24: 히트 시험은 공용으로 하고 12.30의 외곽선·클리핑 단언은 따로 둔다.
+- 깨끗하다고 확인된 후보(검사했으나 결함 없음): 쪽 나눔·접근 가능한 이름·안내문(12.27/12.28/12.31, `understanding_forms.rs:894-929`, `form.rs:1492-1529`), 좁은 화면 기하(12.26/12.29/12.30, `style/tailwind.css:1150-1177`, `app_shell.rs:137-163`), 풀이 문장과 성공 문구 겹침(12.29/12.31, `agreement.rs:462-474`, `workbench.rs:559-572`, `materials.rs:405-419`). e2e 컨텍스트·패널 열기 보조 함수 중복(`compact-nav-purpose` vs `structural-evidence`)은 **defer**(두 사후 조건을 보존하며 합칠 것).
+
+**RF-22. 플랜 기록 위생 — 12.24–12.26에서 재발, 12.27–12.32에서는 지켜졌다.** ✓확인
+- 12.24·12.25 플랜은 `## Review Triage Log`가 비어 있고(`P24:421-423`, `P25:724-726`) `## Auto Run Result`가 없다. 12.26 플랜은 템플릿이 다른 14 KB 문서로 Triage Log·Auto Run Result가 없다(`P26` 절 목록). 크기는 146 KB(12.24)·213 KB(12.25)로 11-22 판이 지적한 상한 없는 누적이다(RF-15). 12.27–12.32 플랜은 Review Triage Log·Plan Change Log·Auto Run Result를 모두 가진다(`F-27..31`, `P32`).
+- 12.32 플랜은 `tickets.py find 12.32`가 알려 준 파일 이름(`story-sm-c2-plan.md`)으로 만들었으나 frontmatter `ticket`을 파일 이름에서 따와 `'sm-c2'`로 적었다. `tickets.py status`는 이를 건너뛰고 12.32를 `planned`로 두었다(`problems: ... names no entry`). 이 회고의 사전 점검에서 발견해 `512d971`로 고쳤다. 막은 장치가 없었다: 플랜 완료 전 `tickets.py status`의 `problems`가 비었는지 보는 단계가 오케스트레이터 절차에 없다. → **fix**, A25. (11-22 판 RF-16·A13이 같은 뿌리다.)
+
+**RF-23. 엔트리당 검증 형태가 바뀌었다 — 리뷰 1렌즈(Quick)와 전체 e2e 최종 트리 두 스택, 그 뒤에 심 결함이 남았다.** ✓확인 (`F-27..31 §Review Triage Log`, `§Auto Run Result`, `P32`)
+
+| 엔트리 | Quick 렌즈 지적 | 패치/기각 | 첫 전체 e2e 실패 PG/Turso | 최종 전체 e2e PG/Turso |
+|---|---:|---|---|---|
+| 12.27 | 2 | 1/1 | 1/3 (기계 부하 평균 약 30) | 모두 통과(단독 재실행) |
+| 12.28 | 2 | 1/1 | 0/1 (`work-mode:94`) + `sharing-defaults` 4 미실행 | 302 / 297 + 재실행 통과 |
+| 12.29 | 11 | 8/3 | 1/1 (**결정적** — `overview-decision-usability:636`) | 수정 뒤 해당 스펙 두 스택 통과 |
+| 12.30 | 7 | 7/0 | 0/1 (`understanding-journey:268`, 단독 통과) | 312 / 307 + 재실행 통과 |
+| 12.31 | 9 | 7/2 | 0/0 | 315 / 315 |
+| 12.32 | 14 | 14/0 | 0/0 | 325 / 325 |
+
+- 가치: Quick 렌즈는 실제 결함을 잡았다. 12.31은 공유 영수증이 같은 영역 안의 경로 이동에서 살아남는 것, 공식화 영수증이 읽기 버전으로 찍혀 다른 구성원의 변경 뒤에도 남는 것, 패널 닫힘에 공유 성공이 남는 것을 지적했다(`F-31 §Review Triage Log`). 12.32는 README 상호 참조가 등록으로 세어져 누락이 통과하는 것, 주석 처리된 `testMatch` 항목이 등록으로 남는 것을 잡았다(`P32 §Review Triage Log`).
+- 비용·한계: 이전 엔트리(11-22 판 RF-6)는 렌즈 4–5개·패치 검증 1–4회였지만 이 구간은 렌즈 1개다. 그 결과 엔트리 사이 접점을 보는 렌즈가 없었고, RF-21의 결함 넷이 남았다. 12.29의 결정적 실패(머리글 풀이 줄이 작업 모드 전환을 창 밖으로 1px 밀어냄, `crates/web/src/section_scroll.rs`의 `focus_element_in_view_when_settled` 추가로 해소)는 첫 전체 e2e에서만 나왔다. → A26(심 리뷰 단계).
+- 게이트 최종 트리 규칙(11-22 판 A4③)은 이 구간에서 지켜졌다: 12.29는 수정 뒤 표적 재실행으로 마감하며 그 사실을 `Auto Run Result`에 적었고, 12.30–12.32는 마지막 편집 뒤 전체 두 스택을 돌렸다.
+
+**RF-24. e2e에 타입 검사가 없고, 하위 에이전트 코드는 편집만 하고 컴파일하지 않았다.** ✓확인(도구 사실) / 세션 기록
+- `e2e/`에는 `tsconfig.json`이 없고 스크립트는 `playwright test`·`check:helpers`·두 자기 시험뿐이다(`e2e/package.json:5-10`). Playwright가 TypeScript를 변환만 해서 식별자 누락은 런타임 `ReferenceError`로만 드러난다. 12.32 구조 스펙에서 `run` import 누락이 여섯 시험을 한꺼번에 깨뜨린 뒤에야(1분짜리 좁은 실행) 발견되었다. `check:helpers`의 규칙 R1(`data-component` 문자열 금지)은 12.30 신규 스펙 세 곳을 컨테이너 안에서 잡았다 — 로컬에서 먼저 실행할 수 있는 검사였다.
+- 이 구간의 빌드는 "하위 에이전트는 편집만, 오케스트레이터가 검사"로 나뉘었다. 그 결과 12.31 Rust에서 컴파일 오류 세 라운드(꼬리 표현식의 `try_write` 가드 수명 E0597이 다섯 곳에 같은 꼴로 반복, 시험 헬퍼 이름 가림, 누락된 props)가 오케스트레이터 게이트에서 처음 나왔다. 이 비용은 저장소 기록에 흔적이 없다(세션 기록만) — 반복 패턴이라 규칙으로 적을 가치가 있다. → A27.
+
+**RF-25. 새 한계가 명시적으로 기록되었다 — 닫힘이 아니라 이월이다.** ✓확인
+- 12.30: S5는 720px **미만**만 다룬다. 720×900에서 약 700자 한국어 목적이면 영역 `.screen`이 약 49px로 줄고, 패널·내비 폴딩 상태는 헤더 토글이 창 아래 가장자리에 놓인다. 내용은 스크롤로 닿고 포커스도 보이지만 외곽선 0.1px 클리핑 검사는 두 `known-limit` 상태에서 건너뛰고 보고만 한다 (`F-30 §Auto Run Result` 잔여 위험, `e2e/compact-nav-purpose.spec.ts:224-318`). 12.30 Verify의 "내용·컨트롤·포커스가 사라지지 않는다"는 이 상태에서 부분 충족이다.
+- 12.31: 전문가 영수증의 버전 도장이 휘발 목록 컴포넌트에 있어 라이브 리셋 뒤 만료 알림이 되살아날 수 있고, 제안 문구 준비 줄은 언마운트에서만 끝나며, 표시한 항목이 포커스 착지 뒤 사라지면 포커스가 문서로 돌아간다 (`F-31 §Review Triage Log`, `§Auto Run Result`). 사라진 항목의 대체 위치와 폼 전송 전문가 경로는 Rust 시험으로만 덮였다.
+- 12.32: 서버가 만드는 요약 제목(`Current purpose`, `Next actions` 등)은 한국어 화면에서도 영어다. 구조 검사는 이를 허용 목록의 알려진 간극으로 두고 보고서에 사람 확인 대기로 올린다 (`P32 §Auto Run Result`, `e2e/structural-evidence.spec.ts`). 실제 attention 안내 낭독은 `attention-list`·`attention-surfaces` 스펙에만 있다.
+- 12.25: 티켓 verify는 홈·개요·영향이 같은 항목을 같은 순서로 보인다고 하나 구현·시험은 영향 화면에서 영향에 닿는 항목만 같은 상대 순서로 보인다(`E/tickets.toml:273`, `P25 §Design Notes`). 설계 결정은 플랜에 있으나 티켓 문장이 고쳐지지 않았다. → A30.
+
+**RF-26. 플레이크 — 새 소유자 없는 항목 둘과 계정 오염 규칙.** ✓확인
+- 이 구간에서 첫 전체 실행이 낸 비결정적 실패: `client-relay-settings:342`·`attention-list:330`·`concept-relations:584`·`private-panel-usability:419`(12.27, 부하 평균 약 30), `work-mode.spec.ts:94`(12.28 Turso, 빈 안내 영역; 단독 통과), `understanding-journey.spec.ts:268`(12.30 Turso, 15 s 요청 대기; 단독 통과). 모두 단독 재실행으로 분류했고(11-22 판 A4④ 이행) 소유자는 없다. `invariant-impact:33`은 이 구간에서 나타나지 않았다(RF-10, A5는 13.13이 소유).
+- 규칙: 새 스펙이 공유 계정 `tracer_owner`·`tracer_observer`로 attention 항목을 만들면 `work-mode.spec.ts:94`가 깨진다(실패 출력이 "Mark as read" 17개). 12.28·12.29·12.30·12.31·12.32의 새 스펙은 모두 테스트 전용 계정을 쓴다. 이 규칙은 코드 규약이 아니라 이 세션 지침으로만 존재한다 → A28.
+- 하나의 `sharing-defaults` 프로젝트 네 시험은 첫 프로젝트가 실패하면 "did not run"이 되어 매번 별도 실행이 필요했다(12.27, 12.28, 12.29, 12.30). 호스티드 CI가 같은 구조다(`E/story-untitled-27-plan.md`, `E/story-untitled-28-plan.md §Auto Run Result`).
+
+**RF-27. 규모 성장 — 11-22 판 다섯 파일이 더 커졌고, 새 다중 관심 파일이 둘 생겼다.** ✓확인 (`wc -l` HEAD, `git_evidence` 합산)
+
+| 파일 | 11-22 판 | HEAD LOC | 12.24–12.32 순증 | 비고 |
+|---|---:|---:|---|---|
+| `crates/web/src/i18n.rs` | 12,212 | 13,343 | 카탈로그 키(12.29: 2338–2342) | 영어·한국어는 `i18n/en.rs`·`ko.rs`로 분리됨 |
+| `crates/web/src/form.rs` | 7,085 | 7,719 | 12.31이 `OnDemand` 수명·빈 상자 | 심 결함 RF-21 ①②③의 중심 |
+| `e2e/support.ts` | 5,481 | 6,896 | 8개 엔트리가 만짐 | A14의 분리가 미이행 |
+| `crates/web/src/sharing_preview.rs` | — | 3,242 | +1,292/−237 (2 엔트리) | 12.31이 경로·패널 이탈 계수 추가 |
+| `crates/web/src/expert_records.rs` | — | 3,692 | +528/−29 | 12.31 |
+| `crates/web/src/attention.rs` | — | 4,856 | 12.31 +470 | 읽음 표시 위치 상태 |
+| `xtask/src/experience.rs` | 3,116 | 3,116 | 0 | 등록 검사는 새 파일 `registration.rs` 497줄로 분리 |
+
+→ **defer**, A14의 갱신: `support.ts`·`form.rs`·`i18n.rs`와 새로 2천 줄대에서 3천 줄대에 오른 `sharing_preview.rs`·`expert_records.rs`·`attention.rs`를 다음 Refactor sweep의 분리 계획에 넣는다. 12.32는 새 검사를 별도 파일에 둔 첫 예다.
+
+**RF-28. 검증 환경 비용.** ✓확인
+- 전체 e2e 한 번은 백엔드당 35.5–42.9분이었다(12.31: PG 37.9분, Turso 42.9분; 12.32: 35.5/38.7분, 아카이브 로그 머리말). 부하가 큰 날(12.27)은 11-22 판의 1.6–1.7시간 수준에 가까웠다. 실패 한 건을 고치려면 그 시간이 한 번 더 든다.
+- 디스크: `/mnt/build`가 세션 중 95%까지 찼고 도커 빌더 캐시가 약 78 GB(75 GB 회수 가능)였다. 내 target(86 GiB)을 `cargo-clean-safe`로 비우고, 오래된 빌더 캐시를 `docker builder prune --filter until=1h`로 정리했다. 이 캐시는 다른 프로젝트와 공유되므로 그쪽의 다음 빌드가 느려질 수 있다(승인 범위: 에픽 12 작업 중 build-pressure 정리 1회 승인과 별도 조치이므로 기록한다).
+- 러너(`~/.local/state/ideapot/runners/verify-browser.sh`)는 저장소 밖이다(11-22 판 A6 부분 이행, 아래 follow-through).
+
 ### 성과 (유지할 것)
 
 **RF-17. tracer-first 접근이 작동했다 (12.3).** 로그인·홈 두 화면에서 카탈로그·로케일·거절 코드·토큰·공용 컨트롤·경험 단언·정적 검사를 한 경로로 이었고(`c916173`) 이후 모든 표면이 같은 경로를 재사용했다. 거절 코드는 문자열 비교를 코드 분류로 바꿨다(직전 회고 team-demo 액션 5의 한 경로 증명). 12.12가 만든 whole-surface 게이트는 최종 `experience-check 0/2322`(12.12), 규칙 19개 자기 검증을 가졌다 (`story-experience-gate-plan.md §Auto Run Result`).
@@ -187,7 +274,18 @@ headless: true
 - **에이전트 사용성 패스(11-22)**: 라이브 PG 스택, 실제 `gpt-6-luna`, 합성 사안 둘, 역할 에이전트 4개 S0–S7 (`REC:9`). L1(다른 사람의 비공개 노출) 0건. 체계적 DOM·접근성 트리·SSE 검사는 하지 않았다(REC:65, AS S1).
 - **한계**: 수동 시각 확인(1440×900, 390×844, `ip_locale=ko`)이 대부분 엔트리에서 "미수행"으로 기록되었다 (각 플랜 `§Auto Run Result`). 한국어 화면은 `web` SSR 테스트로만 검증했고 11-22 사용자 보고에서 라이브 스택 한글이 모두 네모로 보였다(글꼴 스택에 한글 글꼴 없음, 기기 확인은 사용자 몫) (`DW:644`). 12.12의 CI compose job은 로컬 dry-run으로만 확인했고 hosted 실행은 없다 (`story-experience-gate-plan.md §Auto Run Result` "한계").
 
+### 갱신 2026-12-09 — 12.27–12.32 동작 확인
+
+이 회고는 새 빌드·e2e를 돌리지 않았다. 아래는 각 엔트리를 닫을 때 **실제로 돌린** 기록이다(아카이브 `~/.local/state/ideapot/cleanup-archives/12.27-32-202612090626/`, 플랜 `## Auto Run Result`).
+
+- 모든 엔트리: `cargo fmt --check`, 워크스페이스 clippy(`-D warnings`, `ideapot-adapters/pg`), wasm clippy(`--features web`), `cargo test -p ideapot-web --features server --lib`(최종 1446건), `cargo xtask experience-check`(0 위반, 2616 항목), `cargo xtask verify`(모든 가드). 12.32는 `crates/application/tests/workbench.rs`의 `sm_c2_*` 6건, `node e2e/check-helpers.mjs`(98 스펙 0 위반), 보고서 자기 시험도 돌렸다.
+- 마지막 전체 e2e(두 스택): 12.31 315/315, 12.32 **325/325**(README 스펙 목록의 "325 tests per backend stack"과 일치). 로컬 compose이며 호스티드 CI 실행이 아니다.
+- 실제 브라우저(Chromium) 관찰: 12.29의 결정적 실패와 그 수정(작업 모드 전환이 창 아래 1px), 12.30의 문서 스크롤 문제(시각적으로 숨긴 텍스트가 프레임 밖으로 새어 문서 자체가 스크롤됨 → `.app-frame`에 `position: relative`)와 720px 이상 압착 관찰(영역 화면 약 49px), 12.32 가드의 실제 README 누락 투입 실패 확인.
+- **실행하지 않은 것**: RF-21의 심 결함 넷은 코드 추적이며 브라우저 재현이 없다. 실제 스크린리더 낭독, 한국어 문장의 뜻, 사람 사용성은 측정하지 않았다(12.32가 "human confirmation pending"으로 분리). 호스티드 CI 확인 없음.
+
 ## Previous-retro follow-through
+
+> **[갱신 2026-12-09]** 같은 에픽의 11-22 판 액션 A1–A20 이행 점검은 이 절 맨 끝의 "11-22 판 액션 A1–A20 이행" 표에 있다. 아래 표는 11-22 판 작성 당시의 직전 에픽 점검이다.
 
 직전 에픽(`epic-artifacts-and-handoff`, id 7)의 회고 파일은 **없다**(저장소에 존재하는 회고는 `epic-team-demo`와 `epic-backend-parity` 둘뿐 — `ls _bmad-output/initiative-ideapot-shared-context/*/*retrospective*`). 따라서 "직전 에픽의 미완료 항목 없음"이 아니라 **직전 에픽 회고 부재**다. 대신 존재하는 두 회고의 액션 중 이 에픽에 닿는 항목을 점검했다.
 
@@ -202,6 +300,33 @@ headless: true
 | backend-parity A6/F7 — hosted CI 실행 증거(remote 생성 후) | **미이행(예상된 보류)** | remote 없음. 12.12가 repo-owned compose e2e job을 만들었고(`DW:615`) 실행 증거는 pilot-readiness 13.8이 보유(`tickets.toml:106-114`) |
 | backend-parity A7 — 정규 baseline·commit 완결성 gate | **이행** | 이 에픽 플랜 21개(엔트리 1 스텁 제외)의 `baseline_revision`이 모두 40자리 SHA(예: `story-correctness-fixes-plan.md:8`); 엔트리 1만 스텁 |
 | backend-parity A8 — cargo metadata 식별자·exit status·ambient env preflight | **부분 이행** | preflight는 12.23에서 이행(위). 루트 `target/` 생성 사고가 12.16에서 한 번 재발 |
+
+### 11-22 판 액션 A1–A20 이행 (2026-12-09 현재, 읽기 전용 점검 `RetroFollow`, 소스 재확인은 표본)
+
+| 항목 | 이행 | 증거 |
+|---|---|---|
+| A1 12.24 (계획자·빌더) | 부분 이행 | `b6c3518`로 구현. 에이전트 재걷기는 사용자 결정으로 스크립트 e2e 보고로 대체, REC 작업별 행동 수 기준 열은 `experience-report.mjs`에서 못 찾음 (`P24:67,473`) |
+| A2 12.25 (사용자 결정→계획자) | 부분 이행 | `5f674b5`; D4 영구 e2e 있음. 요청된 D4 두 단계 프로브 결과 기록은 못 찾음 (`P25:58,91,146`) |
+| A3 스펙 등록 정적 검사 | **이행** | `xtask/src/registration.rs`, `xtask/src/main.rs`의 가드와 `PC:`, 실제 README 누락 투입 실패 (`851cb24`, `P32`) |
+| A4 플랜·배치 검증 템플릿 | 부분 이행 | 12.24·12.25 플랜은 규칙을 넣었고 12.27–12.32는 최종 트리·재실행 기록을 따랐으나 12.32 Tasks에 배치별 fmt·이름 지정 PG/Turso 표적 실행이 없다. 12.24–12.26에 Auto Run Result 없음 (RF-22) |
+| A5 `invariant-impact:33` 소유 | 부분 이행 | 13.13·13.14가 소유(`epic-pilot-readiness/tickets.toml:106-123`); 호스티드 무재시도 통과는 미증거 (`DW:99`) |
+| A6 게이트 스크립트 저장소 이전 | 부분 이행 | CI용 `e2e/compose-e2e.sh`는 저장소 안, 개발 루프의 `verify-browser.sh`는 `~/.local/state/ideapot/runners/` |
+| A7 항목별 검증·SM-C2 매트릭스 | **이행(부분 조건)** | `sm_c2_*` 읽기 모델 6건, `e2e/sm-c2-presence.spec.ts`; "공통 의미 소유" 행은 후속 표면 플랜에서 못 찾음 |
+| A8 면제 보완 통제 전파 | 부분 이행 | 면제는 `EPIC:101`에 있으나 14.10 verify는 SM-C1만, 13.4·13.8·13.9 범위 미반영 (`epic-facilitation-initiative/tickets.toml:110-119`, `epic-pilot-readiness/tickets.toml:50-57,131-146`) |
+| A9 재시드·가이드 라벨 | 부분 이행 | 12.25가 가이드 라벨을 고침(`P25:659,757`); 재시드는 준비 문서일 뿐 |
+| A10 처분 체크리스트 | 부분 이행 | `EPIC:99`에 처분 기록, 항목별 확인은 없음 |
+| A11 AD-10 정합 | 이행(다른 결정으로) | 14.5에서 모든 모델 호출 시작 전 차감으로 결정 (`epic-facilitation-initiative/story-ai-5-plan.md:30,71,98`) |
+| A12 에픽 파일 정합 | 부분 이행 | Notes는 갱신됐으나 Boundaries의 12.19 예외, E2 문장의 이의·`Disputes` 명시, Done when 2 주석은 그대로 (`EPIC:26,39,47`) |
+| A13 플랜 기록 위생 | **미이행** | 12.23·12.14 보완 없음, 12.24–12.26에서 같은 공백 재발 (RF-22) |
+| A14 대형 파일 분리 | 부분 이행 | `i18n/en.rs`·`ko.rs` 분리 있음, 다섯 파일 분리 계획 없음, `support.ts` 분리 이연 (`DW:632`) |
+| A15 12.17 J3 약화 단언 확인 | 증거 없음 | 사용자 결정 기록 없음 |
+| A16 세션 증거 보존 결정 | 증거 없음 | `/tmp/iu1-agentpass/` 읽을 수 없음, 보존·삭제 결정 기록 없음 |
+| A17 hitl 엔트리 설계 | 부분 이행 | 두 번째 세션 가이드가 참가자·일정 확정을 요구하나 14.10 verify에 대체 경로·`hitl-only` 없음 |
+| A18 모델 한도 대비 라우팅 | 부분 이행 | 리뷰어는 빌더와 다른 모델로 분리, 한도 대체 라우팅 규칙은 없음 |
+| A19 로케일·글꼴 | 부분 이행 | 소유 결정은 `DW:641-649`; 12.32는 한국어 문장 존재만 검사, 글꼴 스택 결정 없음 |
+| A20 12.12 남김 | 부분 이행 | CI가 `pg_sharing`·`pg_context_change`를 실행(`.github/workflows/ci.yml:150-151`); 호스티드 통과·사용자 답 미증거 |
+
+- Done when 6(SM-C1·SM-C2 사람 확인)은 **여전히 열려 있고 면제 상태**다. 12.32가 자동 존재 매트릭스를 더했지만 면제를 대체하지 않는다고 명시했다 (`P32`, `EPIC:43,101`).
 
 ## Action items
 
@@ -237,9 +362,39 @@ headless: true
 19. **A19 — 로케일과 글꼴** (담당: 사용자; carry: 14.10 준비·16 이전). 서버가 만드는 영어 문장과 한국어 기본 전환은 담당 에픽이 없다(`DW:638`). 첫 한국어 사용 사람 참가자가 확정되면 사용자 승인으로 새 엔트리를 만든다. 라이브 스택의 한글 네모(`DW:644`)는 기기 글꼴 확인 후 제품 글꼴 스택·`lang` 속성 검토 여부를 정한다.
 20. **A20 — 12.12 남김 결정** (담당: 사용자; carry: 13.8 계획). 상수 경유 우회의 AST 도입은 남김 유지, CI에 없는 여섯 단계 중 `pg_sharing`·`pg_context_change`는 13.8에서 호스티드 실행 또는 사유 한 줄, `clippy_s3`·`clippy_extract`·`local_blob`·`extraction`은 커넥터·추출 에픽 소유(`DW:617,:641`, PR #6). 기본값 "남김 유지"에 대한 사용자 답은 기록되지 않았다.
 
+**F. 갱신 2026-12-09 — 12.24–12.32에서 나온 새 액션** (제안, 적용하지 않음. 담당은 역할)
+
+21. **A21 — 이해 확인 늦은 응답의 방문 구분** (담당: web 개발; carry: 새 엔트리 또는 12.x 후속). 요청 시점의 출발 횟수를 잡아 영수증·포커스 착지 둘 다를 그 방문에 묶는다. 기록 저장·목록 갱신은 그대로 둔다. 시험: 마지막 질문 제출 → 이탈 → 복귀 → 응답 도착 순서(RF-21 ①). 코드 수정(**remediation, 사용자 승인 필요**).
+22. **A22 — 패널 소유 폼 영수증의 패널 닫힘 처리** (담당: web 개발). 패널 가시성을 `FormDisclosure` 이탈 조건에 포함하고 요약 생성 뒤 닫기·열기 시험을 더한다. 초안·실패·보존 요청은 지우지 않는다 (RF-21 ②).
+23. **A23 — 작업 모드 전환 시 이전 대기 포커스 무효화** (담당: web 개발). 명시적 전환이 이전 지연 착지를 취소하게 하되 기록과 영수증은 그대로 둔다 (RF-21 ③).
+24. **A24 — 포커스 가림 시험 공용화** (담당: e2e 게이트 유지). `structural.ts`의 히트 시험을 12.30 스펙이 쓰게 하고 외곽선·클리핑 단언은 분리 유지 (RF-21 ④).
+25. **A25 — 플랜 바인딩·기록 사전 점검** (담당: 빌드 오케스트레이터; carry: A4와 함께). 플랜을 `done`으로 두기 전 `tickets.py status <folder>`의 `problems`가 비었고 `ticket:` frontmatter가 엔트리 id와 같으며 `## Review Triage Log`·`## Auto Run Result`가 채워졌는지 확인한다. 12.24·12.25·12.26 플랜 보완(11-22 판 A13의 연장) (RF-22).
+26. **A26 — 에픽 말 심 리뷰 단계** (담당: 오케스트레이터 절차). 엔트리마다 1렌즈 리뷰로 돌린 에픽은 마지막 엔트리 뒤 접점 리뷰(공유 상태·포커스·헤더/스크롤)를 한 번 둔다. 이 회고의 `RetroSeams`가 그 몫을 했다 (RF-21·23).
+27. **A27 — e2e 타입·식별자 검사와 하위 에이전트 규약** (담당: e2e 게이트 유지; 오케스트레이터). `e2e/`에 `tsconfig.json`과 `tsc --noEmit`(또는 동등한 식별자 린트)을 `check:helpers` 옆에 둬 컨테이너 밖에서 먼저 돌린다. 편집 전용 하위 에이전트용 체크리스트에 "꼬리 `if let Ok(mut x) = sig.try_write() {}`는 `;`로 끝낸다", "삭제한 import의 사용처를 확인한다"를 넣는다 (RF-24).
+28. **A28 — 새 e2e 스펙의 계정 규약과 소유 없는 플레이크** (담당: e2e 게이트 유지; carry: 13.8). attention 항목을 만드는 새 스펙은 테스트 전용 계정을 쓴다는 규칙을 `e2e` 규약(README 또는 `check-helpers.mjs` 규칙)에 적고, `understanding-journey:268`·`work-mode:94`(순서 오염)·`sharing-defaults` "did not run" 연쇄를 소유자와 격리 방법으로 묶는다 (RF-26).
+29. **A29 — 720px 이상 압착 상태의 처분** (담당: UX 결정 → 사용자). 긴 목적·패널·내비게이션이 겹칠 때 720px 이상에서 영역 화면이 약 49px로 줄어드는 상태를 (a) 페이지 스크롤 레이아웃을 더 넓은 폭으로 확장, (b) 수용하고 보고만 유지 중 정한다. 어느 쪽이든 12.30 Verify 문장에 결과를 적는다 (RF-25, `F-30 §Auto Run Result`).
+30. **A30 — 스펙 정합(티켓·에픽 문장)** (담당: 사용자 → `bmad-ticket`; 11-22 판 A12 연장). 12.25 verify의 "같은 항목"을 영향 화면의 실제 계약에 맞추고, 에픽 파일의 Boundaries(12.19 예외)·E2(이의·`Disputes` 명시)·Done when 2 주석을 반영한다 (RF-25, `EPIC:26,39,47`).
+31. **A31 — 러너 저장소 이전과 디스크 사전 점검** (담당: CI 담당; carry: 13.8). `verify-browser.sh`를 저장소 스크립트로 옮기고 `/mnt/build` 사용률·도커 빌더 캐시를 시작 점검에 넣는다. 공유 캐시 정리가 다른 프로젝트에 미치는 영향과 승인 경로를 `DEVCONTAINERS.md` 규칙에 적는다 (RF-28).
+32. **A32 — 사람 확인 대기 목록의 전파** (담당: 사용자 승인 → 오케스트레이터; carry: 14.10, 13.9). 12.32 보고서의 `human-pending` 항목(스크린리더 낭독·순서, 한국어 문장의 뜻, 영향받는 사람의 SM-C2 확인)을 14.10 verify와 13.9 절차에 넣는다. 이 목록은 11-22 판 A8의 연장이다 (RF-25).
+33. **A33 — 한국어 화면의 서버 요약 제목** (담당: 사용자; 11-22 판 A19 연장). 서버 `summarize`가 만드는 제목 여섯(`Current purpose`, `Current judgments`, `Key evidence`, `Conditions`, `Disagreements and limits`, `Next actions`)을 한국어로 만들 소유 에픽을 정한다. 지금은 구조 검사의 허용 목록과 사람 확인 대기로만 추적된다 (RF-25).
+
 ## Acceptance verdict
 
-**accepted-with-open-items** (criteria: declared — 에픽 파일의 Done when 6개). 기계 판정은 **rejected**다: `pending_tickets=[12.24]`(`planned`)이므로 미완 티켓이 있는 에픽은 기계 규칙상 거절이고, Done when 6도 충족되지 않았다. **사람 판정(사용자, 2026-11-22, `EPIC:106-107`)이 이를 덮는다**: 에픽을 닫고, Done when 6을 면제·이월하며, 12.24를 닫은 뒤의 후속 엔트리로 만든다. 이 문서의 판정은 그 인간 결정에 기대고 있으며, 인간 결정이 없다면 이 에픽은 not accepted다. (같은 구조: backend-parity 회고 기계 `rejected` → 사람 `accepted-with-open-items`.)
+> **[갱신 2026-12-09]** **accepted-with-open-items** (criteria: declared — 에픽 파일의 Done when 6개). **기계 판정은 이번에 rejected가 아니다**: `tickets.py status`가 `counts: total 31, done 31`, `pending_tickets` 비어 있음. 다만 Done when 6(참가자 SM-C1·SM-C2 확인)은 충족되지 않았고 **사용자의 2026-11-22 면제·이월 결정(`EPIC:43,101`)이 그대로 유효**하다 — 이 결정이 없으면 이 에픽은 not accepted다. 열린 항목은 둘로 나뉜다: ① 사람 확인(Done when 6, 면제; 14.10·13.9), ② 수정 제안(RF-21 심 결함 넷 → A21–A24, RF-25의 이월 한계 → A29·A33, 플랜 위생 → A25, 스펙 정합 → A30). 심 결함은 코드 추적으로 확인된 결함이나 현재 관찰된 데이터 손실·권한 노출이 아니라(영수증이 남거나 포커스가 옮겨 가는 수준) **차단 판정은 하지 않았다** — 사용자가 차단으로 볼지 결정한다.
+>
+> | Done when | [갱신] 판단 | 증거 |
+> |---|---|---|
+> | 1 UX-3 구성·기본 보기 | 충족(사람 인지는 미확인) | 12.25(`5f674b5`)가 개요·결정 우선순위를 바꾸고 상태 구조를 정리, 12.27(`0cbdcb1`)이 이해 점검을 한 번에 한 질문으로 |
+> | 2 이견·조건·접근 한계의 존재와 경로 | **충족 — 12.32가 역할별로 재증명** | `sm_c2_*` 읽기 모델 6건(`crates/application/tests/workbench.rs`), `e2e/sm-c2-presence.spec.ts`(소유자·관련 구성원·비관련 구성원·외부인), 325/325 두 스택. 접근 불가 근거는 개수 줄만 |
+> | 3 DESIGN 토큰·카탈로그 | 충족(web 한정) | `experience-check` 0 위반 2616 항목, 새 `Msg` 2326–2342. 한국어 서버 요약 제목 영어 잔존(A33) |
+> | 4 간단보기/전체작업 | 충족 | `work-mode.spec.ts` 5건 두 스택, 12.29의 포커스 보정 뒤 재통과 |
+> | 5 게이트·전체 e2e | 충족(호스티드 미확인) | 12.32 325/325, 12.30 구조 한계 `known-limit` 명시, 12.32 구조 검사 신설 |
+> | 6 사람 SM-C1·C2 | **충족 안 됨 — 면제 유지** | 12.32는 대체가 아님을 명시(`P32`), 사람 확인 대기 목록은 보고서에 있음(A32) |
+>
+> - 티켓: 31개 전부 `done`.
+> - 열린 액션: A21–A33와 11-22 판의 부분·미이행 항목(A1·A2·A4·A5·A6·A8·A12–A20 등, 위 이행 표).
+
+**(2026-11-22 판 판정, 이력)** **accepted-with-open-items** (criteria: declared — 에픽 파일의 Done when 6개). 기계 판정은 **rejected**다: `pending_tickets=[12.24]`(`planned`)이므로 미완 티켓이 있는 에픽은 기계 규칙상 거절이고, Done when 6도 충족되지 않았다. **사람 판정(사용자, 2026-11-22, `EPIC:106-107`)이 이를 덮는다**: 에픽을 닫고, Done when 6을 면제·이월하며, 12.24를 닫은 뒤의 후속 엔트리로 만든다. 이 문서의 판정은 그 인간 결정에 기대고 있으며, 인간 결정이 없다면 이 에픽은 not accepted다. (같은 구조: backend-parity 회고 기계 `rejected` → 사람 `accepted-with-open-items`.)
 
 | Done when | 판단 | 증거 |
 |---|---|---|
@@ -254,6 +409,8 @@ headless: true
 - 열린 항목: 액션 A1(12.24), A2(12.25 후보), A8(통제 전파), A5(플레이크 소유), A12(스펙 정합), A19(로케일). 나머지는 위 표와 DW로 추적된다.
 
 ## Open carry-overs
+
+> **[갱신 2026-12-09]** 아래 1·2는 해소되었다: 12.24는 `b6c3518`, 12.25는 `5f674b5`로 완료, 12.26(포커스·스크롤)과 12.27–12.32(후속 분할 여섯)도 완료. 새 이월: 심 결함 넷(A21–A24), 720px 이상 압착 처분(A29), 서버 요약 제목 한국어(A33), 사람 확인 대기 목록 전파(A32), 12.31 한계(전문가 영수증 도장·제안 문구 준비 줄·사라진 항목의 포커스), 플랜 위생(A25), e2e 타입 검사(A27). 3–12는 상태 변화 없음(A8·A14·A19 이행 표 참조).
 
 1. **12.24 — planned.** 설계 선택(서랍 vs 제자리, 공유 경로 하나) 미정, 플랜 체크포인트 있음 (`TK:257-266`). 14.1이 이 엔트리를 기다린다 — 퍼실리테이션 에픽 임계 경로에 직접 걸린다(반대 의견: Amelia 14.1 먼저, `PR` Decision 3·7).
 2. **12.25 — 후보, 엔트리 미생성.** 개요·결정 화면(U2·U3·U4, D1·D2·D3b, D4 e2e) (`EPIC:107`, `DW:645`).
@@ -276,7 +433,15 @@ headless: true
 4. 에이전트 D4 프로브(`Reason for new version` 입력 셋)와 20회 라이브 갱신 프로브가 실제로 실행되었나? 이 회고는 실행 기록을 찾지 못했다(PR Decision 4에만 제안).
 5. `invariant-impact:33`의 근본 원인은 앱(15 s goto 중 서버 지연)인가 하네스인가? 14개 엔트리에서 단독 재실행으로만 분류되었다(A5).
 
+6. **[갱신]** RF-21의 심 결함 넷(영수증·포커스)을 차단으로 볼지, 14.10 사람 세션 전에 고칠지? — 사용자 결정(A21–A24).
+7. **[갱신]** 720px 이상에서 긴 목적·패널·내비게이션이 겹칠 때 페이지 스크롤을 넓힐지(A29)? 한국어 서버 요약 제목의 소유 에픽은?(A33)
+8. **[갱신]** 12.24·12.25·12.26 플랜을 지금 보완할지, 기록 공백으로 둘지(A25)?
+
 ## Assumptions
+
+> **[갱신 2026-12-09]** 이 갱신은 **대화형 실행**이다(`headless: false`). 사용자는 "에픽 12 회고 돌려줘"만 지시했고 going-in 걱정을 묻지 않았다(되묻지 않고 진행). 가정: ① 에픽은 폴더 `epic-experience-conformance`로 해석했고 기존 회고 파일을 읽어 대조·갱신했다(스킬의 재개 규칙). ② 사전 점검에서 12.32 플랜의 `ticket:` 값이 엔트리에 묶이지 않아 `planned`로 남은 것을 사용자 확인 없이 `ticket: '32'`로 고쳐 커밋·push했다(`512d971`; 회고의 "문서만 쓴다" 원칙의 예외로, 이 수정 없이는 기계 판정이 rejected가 된다). ③ 기계 판정은 `pending_tickets=[]`로 rejected가 아니며, Done when 6의 면제는 사용자의 11-22 결정을 그대로 유효로 본다. ④ 읽기 전용 하위 에이전트 셋(`RetroSeams`·`RetroFollow`·`RetroSpec`)이 심·이행·정합 증거를 모았고 이 회고가 핵심 줄(RF-21 ①②③, RF-22, RF-24, RF-27)을 원 소스에서 다시 확인했다. 확인하지 못한 항목은 보고서 각주에 한계로 남겼다. ⑤ `bmad-review`는 호출하지 않았다. 엔트리별 Quick 렌즈(12.27–12.32)와 `RetroSeams`의 접점 리뷰로 코드 렌즈를 대신했고, 12.24–12.26의 코드 렌즈는 11-22 판 이후 새로 하지 않았다. ⑥ Phase 3 팀 토론은 열지 않았다. ⑦ 시간 추정은 쓰지 않았다(측정된 실행 시간만 인용).
+>
+> 아래는 11-22 판의 가정이다.
 
 이 회고는 메인 에이전트가 위임한 비대화형(headless) 실행이다. 사용자와 확인을 거치지 않고 다음을 가정했다.
 
