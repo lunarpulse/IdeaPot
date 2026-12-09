@@ -3,14 +3,14 @@ title: '12.32 SM-C2 presence matrix and experience-gate blind spots'
 type: 'feature'
 ticket: 'sm-c2'
 created: '2026-12-08'
-status: 'in-progress'
-baseline_revision: 'PENDING'
+status: 'built'
+baseline_revision: '10f18c5e4d727e5b1c899d6ceb58a0d12df09e8f'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
 review: 'quick'
 review_source: 'pinned'
-lenses_ran: []
+lenses_ran: ['quick']
 review_loop_iteration: 0
 followup_review_recommended: false
 context: ['{project-root}/CONVENTIONS.md', '{project-root}/_bmad-output/initiative-ideapot-shared-context/epic-experience-conformance/epic-experience-conformance.md', '{project-root}/_bmad-output/initiative-ideapot-shared-context/epic-experience-conformance/epic-experience-conformance-retrospective.md']
@@ -74,7 +74,23 @@ deferred: []
 
 ## Plan Change Log
 
+- The A3 inventory check also verifies the README's stated spec count; the README inventory paragraph was completed (10 specs were missing) and its count corrected.
+- Korean presence: the server-composed context-summary headings (`Current purpose`, `Next actions`, ...) are English in the Korean locale today (the read composes them; no wire/domain change in scope). They are an allowed, listed known gap, reported under human confirmation pending, never as passed.
+- Application read-model tests were appended to `crates/application/tests/workbench.rs` (it holds the shared `Fixture`).
+
 ## Review Triage Log
+
+- README cross-references counted as inventory entries: **patch** (entry rule + control).
+- testMatch parsing ignores comments and quote kinds: **patch** (comments stripped, three quote kinds, controls).
+- Missing-file controls bypass the real directory reader: **patch** (temporary directory control, both surviving registrations named).
+- Detail link not tied to its summary row: **patch**.
+- Consultant and outsider after the revision unchecked: **patch**.
+- Korean uncertainty item satisfied by the dispute paragraph: **patch**.
+- Tab order compared only within regions; premature cycle counted as completion: **patch** (inter-region transitions, planted panel/area swap, completion check).
+- Handoff screen missing, settings skipped in Korean: **patch**.
+- Attention announcement never triggered; echo allowed: **patch**; `aria-live="off"` accepted: **patch**.
+- Planted Korean control did not remove an expected sentence: **patch**; known-gap headings required to stay English: **patch** (allowed exceptions).
+- README test count stale (294): **patch** after the full run.
 
 ## Design Notes
 
@@ -83,3 +99,16 @@ deferred: []
 **Commands:**
 - `cargo fmt --all --check`; workspace clippy; wasm clippy (`--features web`); `cargo test --locked -p ideapot-web --features server --lib`; `cargo test --locked -p ideapot-application --test workbench`; `cargo xtask experience-check`; `cargo xtask verify` -- expected: pass
 - Full e2e on PG and Turso via the verify-browser runner -- expected: all pass
+
+## Auto Run Result
+
+**Built.** (A3) `cargo xtask verify` now runs `E2E spec registration`: the `e2e/*.spec.ts` files, the global `testMatch` (comments stripped, three quote kinds) and the README inventory entries (the stated spec count too) must agree; `PC: e2e spec registration rejects planted omissions` plants omissions per source, a comment-hidden entry, a name only mentioned in another entry's description, and a file removed alone through the real directory reader. Planting a real omission in the README made `verify` fail naming the spec. (A7) `crates/application/tests/workbench.rs` has six `sm_c2_*` read-model tests (open objection with its filtering, `Disputes`, condition, uncertainty, access limit as a count only, state and history after a material revision) per owner, related observer, consultant and an outsider refusal. `e2e/sm-c2-presence.spec.ts` is the committed role x device existence matrix (EN, plus a Korean presence pass); `e2e/structural-evidence.spec.ts` adds blocking structural checks with planted failures for Tab vs visual order at 720-1391px (within and between regions), focus not covered, heading tree (EN/KO, loaded and expanded), live regions (existence, effective aria-live, exactly one transition of the work-mode status) and Korean sentence presence; `experience-report.mjs` lists `human-pending` items under "Human confirmation pending (not passed)".
+
+**Verification (after the last edit):**
+- `cargo fmt --all --check`, workspace clippy, wasm clippy, `cargo test -p ideapot-web --features server --lib` (1446 passed), `cargo test -p ideapot-application --test workbench sm_c2` (6 passed), `cargo xtask experience-check` (0 violations), `cargo xtask verify` (all guards passed), `node e2e/check-helpers.mjs` (0 violations in 98 spec files), `node e2e/experience-report.mjs --self-test`.
+- Full e2e after the last edit: PG 325 passed, Turso 325 passed.
+
+**Human confirmation pending (not passed):** real screen-reader speech of the live regions and of the Tab/reading order (14.10); the meaning of the Korean sentences (13.9/14.10); SM-C2 confirmation by the affected people (the existing waiver is carried forward and not replaced). The agent-reader proxy is recorded as a weak substitute.
+
+**Residual risks:** the server-composed context-summary headings (`Current purpose`, `Next actions`, ...) are English in the Korean locale (known; the check allows and reports them as a gap, not as passed); the real attention announcement is triggered and counted only by `attention-list.spec.ts`/`attention-surfaces.spec.ts` (the structural spec asserts presence, effective polite, initial empty and no echo of the work-mode switch); tab-order region classification relies on real controls and the current layout (a future multi-column grid in an area may need the expected order adjusted); the README inventory entry rule assumes one list line per spec.
+

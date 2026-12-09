@@ -39,6 +39,13 @@ const KINDS = [
     shape: "{ measure, px, target, viewport, context }",
     fits: entry => isText(entry.measure) && isNumber(entry.px) && isNumber(entry.target) && isText(entry.viewport) && isRecord(entry.context),
   },
+  {
+    // Items only a person can confirm (real screen-reader speech, the meaning of Korean sentences, the affected people's confirmation): never a
+    // verdict. `status` must be the literal "pending", so an entry cannot claim to have passed.
+    prefix: "human-pending-", section: "humanPending", key: "pending",
+    shape: "{ pending, by, session, status: \"pending\" }",
+    fits: entry => isText(entry.pending) && isText(entry.by) && isText(entry.session) && entry.status === "pending",
+  },
 ];
 
 /** The kind whose shape `entry` has whole (told apart by the one kind key it holds), or undefined. */
@@ -102,12 +109,20 @@ function layoutTable(entries) {
   return rows.join("\n");
 }
 
+function humanPendingTable(entries) {
+  const rows = ["| pending confirmation | confirmed by | session | status |", "| --- | --- | --- | --- |"];
+  for (const entry of entries) {
+    rows.push(`| ${markdown(entry.pending)} | ${markdown(entry.by)} | ${markdown(entry.session)} | pending (not passed) |`);
+  }
+  return rows.join("\n");
+}
+
 /** Pure rendering of the `KINDS` bodies; an entry with none of their shapes is an error naming the shapes, never a row with holes. */
 export function renderReport(entries) {
   // Check the entire payload, including unused metadata, before writing either format.
   const serialized = JSON.stringify(entries);
   if (UUID.test(serialized)) throw new Error("Experience report must not contain UUIDs");
-  const sections = { budgets: [], sameNamed: [], tasks: [], layout: [] };
+  const sections = { budgets: [], sameNamed: [], tasks: [], layout: [], humanPending: [] };
   for (const entry of JSON.parse(serialized)) {
     const kind = kindOf(entry);
     if (!kind) {
@@ -125,7 +140,7 @@ export function renderReport(entries) {
     }
     sections[kind.section].push(entry);
   }
-  const { budgets, sameNamed, tasks, layout } = sections;
+  const { budgets, sameNamed, tasks, layout, humanPending } = sections;
   const overBudget = budgets.filter(entry => METRICS.some(metric => entry.verdict[metric] === "over")).length;
   const sameNamedGroups = sameNamed.reduce((count, entry) => count + entry.groups.length, 0);
   const summary = `[experience-report] ${budgets.length} screens measured, ${overBudget} over the budget (report only); same-named actions: ${sameNamedGroups} groups`;
@@ -136,7 +151,7 @@ export function renderReport(entries) {
     }
   }
   return {
-    json: `${JSON.stringify({ budgets, sameNamed, tasks, layout }, null, 2)}\n`,
+    json: `${JSON.stringify({ budgets, sameNamed, tasks, layout, humanPending }, null, 2)}\n`,
     markdown: [
       "# Experience report", "", "Budgets, same-named actions, task action counts and layout measurements are report only.", "",
       "## Contract condition", "", budgetTable(budgets.filter(entry => entry.condition === "contract"), false), "",
@@ -144,6 +159,7 @@ export function renderReport(entries) {
       "## same-named actions", "", sameNamedRows.join("\n"), "",
       "## Task action counts (scripted minimum path, report only)", "", taskTable(tasks), "",
       "## Layout measurements (report only)", "", layoutTable(layout), "",
+      "## Human confirmation pending (not passed)", "", "Nothing here was checked by the automated run: a person has to confirm each item, and none of them counts as passed.", "", humanPendingTable(humanPending), "",
     ].join("\n"),
     summary,
   };
@@ -226,6 +242,9 @@ function selfTest() {
     "| task | measured | target | context |", "| --- | --- | --- | --- |", "",
     "## Layout measurements (report only)", "",
     "| measure | px | target | viewport | context |", "| --- | --- | --- | --- | --- |", "",
+    "## Human confirmation pending (not passed)", "",
+    "Nothing here was checked by the automated run: a person has to confirm each item, and none of them counts as passed.", "",
+    "| pending confirmation | confirmed by | session | status |", "| --- | --- | --- | --- |", "",
   ].join("\n"));
   // Task counts: an action count and a control count within their target and over it, each its own row; the JSON keeps the verdict.
   const asked = { task: "ask", actions: 3, target: 3, context: { start: "area screen, panel closed, no session" }, viewport: "1280x900", origin: "panel.spec.ts: ask" };
@@ -346,6 +365,29 @@ function selfTest() {
       message: `Experience report: attachment "${name}" is not a ${prefix}… entry; expected ${shape}`,
     });
     assert.deepEqual(broken.entries, []);
+  }
+  // Human confirmation pending: its own section, never a verdict; an entry that claims another status is a broken attachment.
+  const pending = { pending: "Real screen-reader speech of the live regions and the focus order", by: "screen-reader users", session: "14.10", status: "pending" };
+  const koreanMeaning = { pending: "The meaning of the Korean sentences", by: "Korean readers", session: "13.9|14.10", status: "pending" };
+  const waived = renderReport([pending, koreanMeaning, within]);
+  const waivedLines = waived.markdown.split("\n");
+  assert.ok(waivedLines.includes("## Human confirmation pending (not passed)"));
+  assert.ok(waivedLines.includes("| Real screen-reader speech of the live regions and the focus order | screen-reader users | 14.10 | pending (not passed) |"));
+  assert.ok(waivedLines.includes("| The meaning of the Korean sentences | Korean readers | 13.9&#124;14.10 | pending (not passed) |"));
+  assert.ok(waivedLines.indexOf("## Human confirmation pending (not passed)") > waivedLines.indexOf("## Layout measurements (report only)"));
+  assert.equal(waivedLines.filter(line => /\bpassed\b/.test(line) && !/not passed|never counts|none of them counts/.test(line)).length, 0, "no line reports a human item as passed");
+  assert.deepEqual(JSON.parse(waived.json).humanPending, [pending, koreanMeaning]);
+  assert.equal(JSON.parse(waived.json).budgets.length, 1, "a pending item is never a screen budget");
+  assert.equal(waived.summary, "[experience-report] 1 screens measured, 0 over the budget (report only); same-named actions: 0 groups");
+  const pendingReporter = new ExperienceReporter();
+  pendingReporter.onTestEnd({}, { attachments: [{ name: "human-pending-speech", body: Buffer.from(JSON.stringify(pending)) }] });
+  assert.deepEqual(pendingReporter.entries, [pending]);
+  for (const broken of [{ ...pending, status: "passed" }, { ...pending, status: undefined }, { pending: "x", by: "y", status: "pending" }]) {
+    const rejected = new ExperienceReporter();
+    assert.throws(() => rejected.onTestEnd({}, { attachments: [{ name: "human-pending-speech", body: Buffer.from(JSON.stringify(broken)) }] }), {
+      message: "Experience report: attachment \"human-pending-speech\" is not a human-pending-… entry; expected { pending, by, session, status: \"pending\" }",
+    });
+    assert.throws(() => renderReport([broken]), /has none of the report's shapes/);
   }
   assert.equal(renderReport([]).summary, "[experience-report] 0 screens measured, 0 over the budget (report only); same-named actions: 0 groups");
   console.log("self-test ok");

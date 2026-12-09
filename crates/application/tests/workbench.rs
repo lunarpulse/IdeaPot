@@ -5356,3 +5356,407 @@ async fn historical_answer_dependencies_are_guarded_even_after_claim_citations_c
     );
     assert!(model.0.lock().is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// SM-C2 (12.32, retrospective A7): one server-read test per record kind the
+// requirement "the summary keeps disagreement, uncertainty and access limits"
+// lists, each through the real workbench read service and per role. The roles
+// are the owner, the related observer (`Fixture::member`), a consultant (an
+// admitted member who is not related) and an outsider (not a member, refused
+// exactly like a missing topic).
+// ---------------------------------------------------------------------------
+
+/// Admits a member who is deliberately not related to the topic.
+async fn sm_c2_consultant(f: &Fixture) -> Uuid {
+    let consultant = Uuid::from_u128(3);
+    f.store.set_handle(consultant, "mara");
+    handle_membership(
+        f.store.as_ref(),
+        f.store.clone(),
+        f.ids.as_ref(),
+        &Clock,
+        &principal(f.owner),
+        MembershipRequest {
+            command_id: f.ids.next_uuid(),
+            topic_id: f.topic,
+            member_id: consultant,
+            action: MembershipAction::Admit,
+        },
+    )
+    .await
+    .unwrap();
+    consultant
+}
+
+/// The three roles that may read the topic, in a fixed order.
+async fn sm_c2_roles(f: &Fixture) -> [(&'static str, Uuid); 3] {
+    let consultant = sm_c2_consultant(f).await;
+    [
+        ("owner", f.owner),
+        ("observer", f.member),
+        ("consultant", consultant),
+    ]
+}
+
+/// An outsider is refused the read exactly like a missing topic.
+async fn sm_c2_outsider_is_refused(f: &Fixture) {
+    let outsider = Uuid::from_u128(99);
+    assert_eq!(
+        f.service().read(outsider, f.topic).await,
+        Err(WorkbenchError::NotFound)
+    );
+    assert_eq!(
+        f.service().read(outsider, Uuid::from_u128(999)).await,
+        Err(WorkbenchError::NotFound)
+    );
+}
+
+fn sm_c2_claim(view: &TopicWorkbenchWire, id: Uuid) -> &ClaimWire {
+    view.claims
+        .iter()
+        .find(|claim| claim.claim_id == id)
+        .unwrap()
+}
+
+fn sm_c2_section<'a>(view: &'a TopicWorkbenchWire, heading: &str) -> &'a SummarySectionWire {
+    view.summary
+        .iter()
+        .find(|section| section.heading == heading)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn sm_c2_open_objection_is_in_the_read_per_role() {
+    // The objection is asserted in the read's claim objections. It is NOT a
+    // generated `summary` entry (the summary lists disputes, conditions,
+    // uncertainty and limits, never objections), so the summary is not used.
+    let f = Fixture::new().await;
+    let roles = sm_c2_roles(&f).await;
+    let private = f.material("Only me", "SECRET_OBJECTION_SOURCE").await;
+    let plain_claim = f
+        .claim("Uncertainty", "Plain objected claim", Vec::new())
+        .await;
+    let cited_claim = f
+        .claim(
+            "Uncertainty",
+            "Objected with private source",
+            vec![cite(private)],
+        )
+        .await;
+    let raise = |claim_id: Uuid, cited_evidence: Option<MaterialCitationWire>| {
+        f.execute(
+            f.owner,
+            WorkbenchActionWire::RaiseObjection {
+                claim_id,
+                version: 1,
+                cited_evidence,
+                reason: "Check this assertion".into(),
+            },
+        )
+    };
+    let plain_objection = raise(plain_claim, None).await.unwrap().target_id;
+    let cited_objection = raise(cited_claim, Some(cite(private)))
+        .await
+        .unwrap()
+        .target_id;
+    for (role, viewer) in roles {
+        let view = f.service().read(viewer, f.topic).await.unwrap();
+        let plain = &sm_c2_claim(&view, plain_claim).objections;
+        assert_eq!(plain.len(), 1, "{role}");
+        assert_eq!(plain[0].objection_id, plain_objection, "{role}");
+        assert_eq!(plain[0].status, "Reviewing", "{role}");
+        assert_eq!(plain[0].raised_by, "junho", "{role}");
+        assert_eq!(plain[0].reason, "Check this assertion", "{role}");
+        assert_eq!(plain[0].cited_evidence, None, "{role}");
+        assert_eq!(plain[0].inaccessible_evidence_count, 0, "{role}");
+        let cited = &sm_c2_claim(&view, cited_claim).objections;
+        assert_eq!(cited.len(), 1, "{role}");
+        assert_eq!(cited[0].objection_id, cited_objection, "{role}");
+        assert_eq!(cited[0].status, "Reviewing", "{role}");
+        if viewer == f.owner {
+            // The registrant of the Only-me source may see what it cites.
+            assert_eq!(cited[0].cited_evidence, Some(cite(private)), "{role}");
+            assert_eq!(cited[0].inaccessible_evidence_count, 0, "{role}");
+        } else {
+            // The objection stays; only the cited source is filtered to a count.
+            assert_eq!(cited[0].cited_evidence, None, "{role}");
+            assert_eq!(cited[0].inaccessible_evidence_count, 1, "{role}");
+            let serialized = serde_json::to_string(&view).unwrap();
+            assert!(!serialized.contains(&private.to_string()), "{role}");
+            assert!(!serialized.contains("SECRET_OBJECTION_SOURCE"), "{role}");
+        }
+    }
+    sm_c2_outsider_is_refused(&f).await;
+}
+
+#[tokio::test]
+async fn sm_c2_disputes_relation_is_in_the_read_and_summary_per_role() {
+    let f = Fixture::new().await;
+    let roles = sm_c2_roles(&f).await;
+    let shared = f.material("Topic members", "Measured evidence").await;
+    let fact = f
+        .claim("Verified fact", "Observation", vec![cite(shared)])
+        .await;
+    let doubt = f
+        .claim("Uncertainty", "Unknown operating cost", Vec::new())
+        .await;
+    f.execute(
+        f.owner,
+        WorkbenchActionWire::RelateClaim {
+            claim_id: doubt,
+            related_claim_id: fact,
+            kind: "Disputes".into(),
+        },
+    )
+    .await
+    .unwrap();
+    for (role, viewer) in roles {
+        let view = f.service().read(viewer, f.topic).await.unwrap();
+        assert_eq!(
+            view.relations,
+            vec![ClaimRelationWire {
+                claim_id: doubt,
+                related_claim_id: fact,
+                kind: "Disputes".into(),
+                status: "unresolved".into(),
+            }],
+            "{role}"
+        );
+        let limits = sm_c2_section(&view, "Disagreements and limits");
+        let dispute = limits
+            .items
+            .iter()
+            .find(|item| item.text.ends_with("— unresolved"))
+            .unwrap_or_else(|| panic!("{role}: no unresolved dispute in the summary"));
+        assert_eq!(
+            dispute.text,
+            "Unknown operating cost; valid scope: This topic disputes Observation; valid scope: This topic — unresolved",
+            "{role}"
+        );
+        assert_eq!(dispute.claim_ids, vec![doubt, fact], "{role}");
+    }
+    sm_c2_outsider_is_refused(&f).await;
+}
+
+#[tokio::test]
+async fn sm_c2_condition_is_in_the_read_and_summary_per_role() {
+    let f = Fixture::new().await;
+    let roles = sm_c2_roles(&f).await;
+    let assumption = f
+        .claim("Conditional assumption", "Pilot scales", Vec::new())
+        .await;
+    let mut premise_action = claim_action("If premise", "Unlimited budget", Vec::new());
+    if let WorkbenchActionWire::RecordClaim { condition, .. } = &mut premise_action {
+        *condition = Some("Assume budget for this scenario".into());
+    }
+    let premise = f.execute(f.owner, premise_action).await.unwrap().target_id;
+    for (role, viewer) in roles {
+        let view = f.service().read(viewer, f.topic).await.unwrap();
+        let claim = sm_c2_claim(&view, assumption);
+        assert_eq!(claim.state, "Conditional assumption", "{role}");
+        assert_eq!(
+            claim.condition.as_deref(),
+            Some("Confirm with a pilot"),
+            "{role}"
+        );
+        assert_eq!(claim.scope.as_deref(), Some("This topic"), "{role}");
+        let premise_claim = sm_c2_claim(&view, premise);
+        assert_eq!(premise_claim.state, "If premise", "{role}");
+        assert_eq!(
+            premise_claim.condition.as_deref(),
+            Some("Assume budget for this scenario"),
+            "{role}"
+        );
+        let conditions = sm_c2_section(&view, "Conditions");
+        assert!(
+            conditions.items.iter().any(|item| {
+                item.claim_ids == vec![assumption]
+                    && item.text
+                        == "Pilot scales — Conditional assumption (unverified); condition: Confirm with a pilot; valid scope: This topic"
+            }),
+            "{role}"
+        );
+        assert!(
+            conditions.items.iter().any(|item| {
+                item.claim_ids == vec![premise]
+                    && item.text
+                        == "Unlimited budget — If premise (not adopted as true); condition: Assume budget for this scenario; valid scope: This topic"
+            }),
+            "{role}"
+        );
+        // The unverified assumption also asks for its own review.
+        assert!(
+            sm_c2_section(&view, "Next actions")
+                .items
+                .iter()
+                .any(|item| {
+                    item.claim_ids == vec![assumption]
+                        && item.text == "Review conditional assumption: Pilot scales"
+                }),
+            "{role}"
+        );
+    }
+    sm_c2_outsider_is_refused(&f).await;
+}
+
+#[tokio::test]
+async fn sm_c2_uncertainty_is_in_the_read_and_summary_per_role() {
+    let f = Fixture::new().await;
+    let roles = sm_c2_roles(&f).await;
+    let uncertainty = f
+        .claim("Uncertainty", "Unknown operating cost", Vec::new())
+        .await;
+    for (role, viewer) in roles {
+        let view = f.service().read(viewer, f.topic).await.unwrap();
+        let claim = sm_c2_claim(&view, uncertainty);
+        assert_eq!(claim.state, "Uncertainty", "{role}");
+        assert_eq!(claim.body, "Unknown operating cost", "{role}");
+        let limits = sm_c2_section(&view, "Disagreements and limits");
+        assert!(
+            limits.items.iter().any(|item| {
+                item.claim_ids == vec![uncertainty]
+                    && item.text == "Unknown operating cost — Uncertainty; valid scope: This topic"
+            }),
+            "{role}"
+        );
+    }
+    sm_c2_outsider_is_refused(&f).await;
+}
+
+#[tokio::test]
+async fn sm_c2_access_limit_is_only_a_count_per_role() {
+    let f = Fixture::new().await;
+    let roles = sm_c2_roles(&f).await;
+    let shared = f.material("Topic members", "Shared memo").await;
+    let hidden = f.material("Only me", "SECRET_HIDDEN_SOURCE_TITLE").await;
+    let claim_id = f
+        .claim(
+            "Conditional assumption",
+            "Assumption with a hidden source",
+            vec![cite(hidden), cite(shared)],
+        )
+        .await;
+    for (role, viewer) in roles {
+        let view = f.service().read(viewer, f.topic).await.unwrap();
+        let claim = sm_c2_claim(&view, claim_id);
+        let serialized = serde_json::to_string(&view).unwrap();
+        if viewer == f.owner {
+            // The registrant of the Only-me source sees everything it cites.
+            assert_eq!(claim.inaccessible_evidence_count, 0, "{role}");
+            assert_eq!(claim.evidence.len(), 2, "{role}");
+            assert!(!serialized.contains("you cannot access"), "{role}");
+            continue;
+        }
+        assert_eq!(claim.inaccessible_evidence_count, 1, "{role}");
+        assert_eq!(claim.evidence, vec![cite(shared)], "{role}");
+        assert!(
+            sm_c2_section(&view, "Disagreements and limits")
+                .items
+                .iter()
+                .any(|item| item.text
+                    == "1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal"),
+            "{role}"
+        );
+        // Only the count may survive: no id, title or body of the hidden
+        // source (its registrant is also the visible claim's contributor, so
+        // the handle itself is by design not asserted absent).
+        assert_eq!(view.materials.len(), 1, "{role}");
+        assert!(!serialized.contains(&hidden.to_string()), "{role}");
+        assert!(!serialized.contains("SECRET_HIDDEN_SOURCE_TITLE"), "{role}");
+    }
+    sm_c2_outsider_is_refused(&f).await;
+}
+
+#[tokio::test]
+async fn sm_c2_state_and_history_after_a_material_revision_per_role() {
+    let f = Fixture::new().await;
+    let roles = sm_c2_roles(&f).await;
+    let shared = f.material("Topic members", "Measured evidence").await;
+    let claim_id = f
+        .claim("Uncertainty", "Rests on v1", vec![cite(shared)])
+        .await;
+    let before = f.service().read(f.owner, f.topic).await.unwrap();
+    f.execute(
+        f.owner,
+        WorkbenchActionWire::ReviseMaterial {
+            material_id: shared,
+            version: 1,
+            filename: "memo.md".into(),
+            body: "# Measured evidence\nPilot numbers changed".into(),
+            reason: "Pilot numbers changed".into(),
+            attachment: None,
+            interpretation: None,
+            position: None,
+        },
+    )
+    .await
+    .unwrap();
+    for (role, viewer) in roles {
+        let view = f.service().read(viewer, f.topic).await.unwrap();
+        assert!(view.topic_version > before.topic_version, "{role}");
+        let material = Fixture::material_wire(&view, shared);
+        assert_eq!(material.version, 2, "{role}");
+        // The earlier state is still in history, with the reason of the change.
+        assert_eq!(material.versions.len(), 2, "{role}");
+        assert_eq!(material.versions[0].version, 1, "{role}");
+        assert_eq!(material.versions[1].version, 2, "{role}");
+        assert_eq!(
+            material.versions[1].reason.as_deref(),
+            Some("Pilot numbers changed"),
+            "{role}"
+        );
+        // Only the registrant may revise it again.
+        assert_eq!(material.can_revise, viewer == f.owner, "{role}");
+        // The claim still cites the earlier version and is now stale.
+        let claim = sm_c2_claim(&view, claim_id);
+        assert_eq!(claim.evidence, vec![cite(shared)], "{role}");
+        assert!(view.claim_cited_evidence_changed(claim), "{role}");
+        assert_eq!(
+            view.claim_review_need(claim),
+            Some(ClaimReviewNeedWire::CitedEvidenceChanged),
+            "{role}"
+        );
+    }
+    // A review against the new version clears the staleness and keeps the
+    // earlier state in the claim's review history.
+    f.execute(
+        f.owner,
+        WorkbenchActionWire::ReviewClaim {
+            claim_id,
+            version: 1,
+            condition: None,
+            state: "Uncertainty".into(),
+            evidence: vec![MaterialCitationWire {
+                material_id: shared,
+                version: 2,
+            }],
+            result: "Re-read the revised memo".into(),
+            interprets: None,
+        },
+    )
+    .await
+    .unwrap();
+    for (role, viewer) in roles {
+        let view = f.service().read(viewer, f.topic).await.unwrap();
+        let claim = sm_c2_claim(&view, claim_id);
+        assert!(!view.claim_cited_evidence_changed(claim), "{role}");
+        assert_eq!(view.claim_review_need(claim), None, "{role}");
+        let review = claim.review_history.last().unwrap();
+        assert_eq!(
+            review.previous_state.as_deref(),
+            Some("Uncertainty"),
+            "{role}"
+        );
+        assert_eq!(
+            review.result.as_deref(),
+            Some("Re-read the revised memo"),
+            "{role}"
+        );
+        assert_eq!(
+            Fixture::material_wire(&view, shared).versions.len(),
+            2,
+            "{role}"
+        );
+    }
+    sm_c2_outsider_is_refused(&f).await;
+}
