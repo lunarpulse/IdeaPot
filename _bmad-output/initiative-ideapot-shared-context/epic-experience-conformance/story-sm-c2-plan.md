@@ -1,7 +1,7 @@
 ---
 title: '12.32 SM-C2 presence matrix and experience-gate blind spots'
 type: 'feature'
-ticket: 'sm-c2'
+ticket: '32'
 created: '2026-12-08'
 status: done
 baseline_revision: '10f18c5e4d727e5b1c899d6ceb58a0d12df09e8f'
