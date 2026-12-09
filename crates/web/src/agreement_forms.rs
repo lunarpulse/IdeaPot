@@ -626,9 +626,16 @@ impl FormSpec for StatementSpec {
 pub(crate) struct OfficializationState {
     pub(crate) retry: Option<OfficializeDecisionWire>,
     pub(crate) pending: bool,
-    /// The official version a confirmed officialization made.
+    /// The official version a confirmed officialization made; said until the
+    /// member changes something (`begin`), the screen is left, or the topic
+    /// moves past the read that holds it ([`Self::success_shown`]).
     pub(crate) success: Option<u64>,
-    /// The wording version a confirmed refinement was submitted as.
+    /// The topic version of the first read that holds the confirmed
+    /// officialization (`None` until there is one).
+    pub(crate) success_at: Option<u64>,
+    /// The wording version a confirmed refinement was submitted as; ends with
+    /// the screen and with the next request (its own expiry on a topic move
+    /// is the refinement landing's).
     pub(crate) refinement_success: Option<u64>,
     pub(crate) error: Option<Msg>,
     pub(crate) unknown: bool,
@@ -646,17 +653,42 @@ impl OfficializationState {
         self.pending = true;
         self.error = None;
         self.success = None;
+        self.success_at = None;
         self.refinement_success = None;
         self.focus_pending = false;
     }
 
-    /// The server confirmed it.
+    /// The server confirmed it. An answer that comes while the screen is away
+    /// settles the request but leaves no sentence for the return.
     pub(crate) fn confirmed(&mut self, official_version: u64) {
         self.retry = None;
         self.unknown = false;
         self.pending = false;
-        self.success = Some(official_version);
+        self.success = (!self.away).then_some(official_version);
+        self.success_at = None;
         self.focus_pending = !self.away;
+    }
+
+    /// The server confirmed a refinement submitted as `wording_version`.
+    pub(crate) fn refinement_confirmed(&mut self, wording_version: u64) {
+        self.refinement_success = (!self.away).then_some(wording_version);
+    }
+
+    /// The read holds the official record this confirmation made
+    /// (`official_version`, made at topic `record_topic_version`): the
+    /// receipt belongs to that version, not to the read's. A newer official
+    /// record is no evidence for an older receipt.
+    pub(crate) fn landed(&mut self, official_version: u64, record_topic_version: u64) {
+        if self.success_at.is_none() && self.success == Some(official_version) {
+            self.success_at = Some(record_topic_version);
+        }
+    }
+
+    /// The officialization sentence's version while it is still said: not
+    /// once the topic, now at `current`, is past the read that holds it.
+    pub(crate) fn success_shown(&self, current: Option<u64>) -> Option<u64> {
+        let moved = matches!((self.success_at, current), (Some(landed), Some(now)) if now > landed);
+        self.success.filter(|_| !moved)
     }
 
     /// It failed, in the sentence the failure is told in; an unknown outcome
@@ -671,9 +703,14 @@ impl OfficializationState {
         self.focus_pending = false;
     }
 
+    /// The screen is gone: its success sentences end with it (failures and an
+    /// unknown outcome with its retained request stay).
     pub(crate) fn left(&mut self) {
         self.away = true;
         self.focus_pending = false;
+        self.success = None;
+        self.success_at = None;
+        self.refinement_success = None;
     }
 
     pub(crate) fn returned(&mut self) {
@@ -845,7 +882,7 @@ pub(crate) fn use_agreement_forms(revision: Signal<u64>) -> AgreementForms {
                 Ok(_) => {
                     refinement.set(None);
                     let mut state = officialization;
-                    state.write().refinement_success = Some(wording_version + 1);
+                    state.write().refinement_confirmed(wording_version + 1);
                     let mut landing = refinement_landing;
                     landing.write().committed(Landing::Wording {
                         past: Some(wording_version),
@@ -1975,23 +2012,73 @@ pub(crate) mod tests {
         assert!(state.focus_pending);
         state.focus_applied();
         assert!(!state.focus_pending);
-        // The screen was left while the request was in flight: it is told
-        // (the sentence) but not landed on.
+        // The screen was left while the request was in flight: it settles,
+        // but nothing is said or landed on, then or on return.
         let mut away = OfficializationState::default();
         away.begin(request(3));
         away.left();
         away.confirmed(2);
-        assert_eq!(away.success, Some(2));
+        away.refinement_confirmed(3);
+        assert!(away.retry.is_none() && !away.pending);
+        assert_eq!((away.success, away.refinement_success), (None, None));
         assert!(
             !away.focus_pending,
             "an answer that comes while away pulls nothing"
         );
         away.returned();
+        assert_eq!((away.success, away.refinement_success), (None, None));
         assert!(!away.focus_pending, "coming back later does not either");
         // A new request clears what an earlier one told.
         away.refinement_success = Some(3);
         away.begin(request(3));
         assert_eq!((away.success, away.refinement_success), (None, None));
+    }
+
+    #[test]
+    fn an_officialization_sentence_ends_on_leaving_and_when_the_topic_moves_past_it() {
+        let mut state = OfficializationState::default();
+        state.begin(request(3));
+        state.confirmed(2);
+        assert_eq!(state.success_shown(Some(3)), Some(2));
+        // An older or a newer official record is not this confirmation's.
+        state.landed(1, 3);
+        state.landed(3, 3);
+        assert_eq!(state.success_at, None);
+        // The record it made counts, with the version it carries, once.
+        state.landed(2, 4);
+        state.landed(2, 6);
+        assert_eq!(state.success_at, Some(4));
+        assert_eq!(state.success_shown(Some(3)), Some(2));
+        assert_eq!(state.success_shown(Some(4)), Some(2));
+        assert_eq!(state.success_shown(None), Some(2));
+        assert_eq!(state.success_shown(Some(5)), None);
+        // Officialized at v4 while the first refreshed read is already at v5
+        // (another member's change): the receipt is v4's and is not shown.
+        let mut late = OfficializationState::default();
+        late.begin(request(4));
+        late.confirmed(2);
+        late.landed(2, 4);
+        assert_eq!(late.success_shown(Some(5)), None);
+        // Leaving ends it; a failure and its retained request stay.
+        let mut leaving = OfficializationState::default();
+        leaving.begin(request(3));
+        leaving.failed(officialization_failure(&lost()));
+        leaving.confirmed(2);
+        leaving.refinement_confirmed(3);
+        assert_eq!(
+            (leaving.success, leaving.refinement_success),
+            (Some(2), Some(3))
+        );
+        leaving.left();
+        leaving.returned();
+        assert_eq!((leaving.success, leaving.refinement_success), (None, None));
+        let mut unknown = OfficializationState::default();
+        unknown.begin(request(3));
+        unknown.failed(officialization_failure(&lost()));
+        unknown.left();
+        unknown.returned();
+        assert!(unknown.unknown && unknown.retry.is_some());
+        assert_eq!(unknown.error, Some(Msg::OfficializationUnknown));
     }
 
     #[test]

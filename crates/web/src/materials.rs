@@ -496,6 +496,18 @@ fn ImportFeedback() -> Element {
     let Some(import) = try_use_context::<crate::online_material::OnlineMaterial>() else {
         return rsx! {};
     };
+    // The result is said while this section is here: leaving it ends a
+    // success (a failure and the unconfirmed outcome with its recovery are
+    // not success and stay), and a success confirmed away is never drawn.
+    let outcome = import.import.outcome;
+    crate::success_lifetime::use_presence(import.shown, true, move || {
+        let mut outcome = outcome;
+        if let Ok(mut said) = outcome.try_write() {
+            if said.as_ref().is_some_and(|said| said.success) {
+                *said = None;
+            }
+        };
+    });
     let retry = import.import.retry.read().clone();
     rsx! {
         if retry.unknown {
@@ -1796,6 +1808,141 @@ pub(crate) mod tests {
         )];
         let html = render_in(data, UiLocale::En, true);
         assert!(!html.contains("online-import-recovery"), "{html}");
+    }
+
+    #[derive(Clone, Copy)]
+    struct ImportProbe {
+        shown: Signal<bool>,
+        held: Signal<Option<(crate::online_material::OnlineMaterial, Signal<u64>)>>,
+    }
+
+    /// The materials section with the page's one import: shown, then taken
+    /// away and put back.
+    #[component]
+    fn ImportLifetime() -> Element {
+        let probe = use_context::<ImportProbe>();
+        use_context_provider(|| crate::live_updates::LiveState {
+            notification: Signal::new(None),
+            epoch: Signal::new(0),
+            applied: Signal::new(None),
+        });
+        let reason = "The source denied access";
+        let mut data = fixtures::topic_data(vec![]);
+        data.materials = vec![online_record(
+            online(Some(reason), true),
+            vec![version(1, Some(reason))],
+        )];
+        let frame = crate::test_support::provide_frame(&data);
+        let page_import =
+            crate::online_material::use_online_material(data.topic_id, 0, frame.workbench_revision);
+        use_hook(|| {
+            let mut held = probe.held;
+            held.set(Some((page_import, frame.workbench_revision)));
+        });
+        rsx! {
+            if (probe.shown)() {
+                ImportFeedback {}
+            } else {
+                p { "elsewhere" }
+            }
+        }
+    }
+
+    fn settle(dom: &mut VirtualDom) {
+        for _ in 0..4 {
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        }
+    }
+
+    #[test]
+    fn an_import_success_ends_on_leaving_and_is_not_told_away_but_a_failure_stays() {
+        use ideapot_wire::connector::{ImportOnlineMaterialAgainWire, ImportOnlineOutcomeWire};
+        const RESULT: &str = "id=\"online-import-result\"";
+        let mut dom = VirtualDom::new(ImportLifetime);
+        let probe = dom.in_scope(ScopeId::ROOT, || ImportProbe {
+            shown: Signal::new(true),
+            held: Signal::new(None),
+        });
+        dom.provide_root_context(probe);
+        dom.rebuild_in_place();
+        settle(&mut dom);
+        let (page_import, revision) = dom
+            .in_runtime(|| (probe.held)())
+            .expect("the harness set the state");
+        let answer = |outcome, version, reason: Option<&str>| ImportOnlineMaterialAgainWire {
+            outcome,
+            version,
+            reason: reason.map(Into::into),
+            cursor: None,
+        };
+        let told = |dom: &mut VirtualDom, answer: ImportOnlineMaterialAgainWire| {
+            dom.in_runtime(|| {
+                crate::online_material::told_import(
+                    page_import.import,
+                    page_import.shown,
+                    revision,
+                    crate::i18n::Text::english(),
+                    answer,
+                );
+            });
+            settle(dom);
+        };
+        let said = |dom: &mut VirtualDom| {
+            dom.in_runtime(|| {
+                page_import
+                    .import
+                    .outcome
+                    .peek()
+                    .as_ref()
+                    .map(|said| said.success)
+            })
+        };
+        let set_shown = |dom: &mut VirtualDom, shown: bool| {
+            dom.in_runtime(|| {
+                let mut slot = probe.shown;
+                slot.set(shown);
+            });
+            settle(dom);
+        };
+        // On the screen the success is told.
+        told(
+            &mut dom,
+            answer(ImportOnlineOutcomeWire::Imported, Some(2), None),
+        );
+        assert!(dioxus_ssr::render(&dom).contains(RESULT));
+        // A new import is the follow-up change.
+        dom.in_runtime(|| page_import.import.sending());
+        assert_eq!(said(&mut dom), None);
+        // Told again, then the screen is left: the sentence ends.
+        told(
+            &mut dom,
+            answer(ImportOnlineOutcomeWire::Imported, Some(2), None),
+        );
+        set_shown(&mut dom, false);
+        assert_eq!(said(&mut dom), None);
+        // Confirmed while away: the record lands (the read again), no sentence.
+        let before = dom.in_runtime(|| *revision.peek());
+        told(
+            &mut dom,
+            answer(ImportOnlineOutcomeWire::Imported, Some(3), None),
+        );
+        assert_eq!(dom.in_runtime(|| *revision.peek()), before + 1);
+        assert_eq!(said(&mut dom), None);
+        set_shown(&mut dom, true);
+        assert!(!dioxus_ssr::render(&dom).contains(RESULT));
+        // A failed fetch is a result line whatever the screen: it stays.
+        told(
+            &mut dom,
+            answer(
+                ImportOnlineOutcomeWire::Unconfirmed,
+                None,
+                Some("The source denied access"),
+            ),
+        );
+        assert_eq!(said(&mut dom), Some(false));
+        set_shown(&mut dom, false);
+        set_shown(&mut dom, true);
+        assert_eq!(said(&mut dom), Some(false));
     }
 
     #[test]

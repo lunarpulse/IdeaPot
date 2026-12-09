@@ -612,14 +612,17 @@ test("the frame keeps the attention read and marks across areas, and the attenti
     expect(answer.ok()).toBe(true);
     await confirmed;
     await reread;
+    // Away from the overview, the late answer drew nothing on this screen either.
+    await expect(attention(observer).locator("#attention-mark-outcome")).toHaveCount(0);
     await expect.poll(active, { message: "the focus stays on the opener (the id or tag of what holds it is the value)" }).toBe("register-material-toggle");
     await expect(opener).toBeFocused();
     await goToArea(observer, "overview");
     await expect(itemLines(listItem).last()).toHaveText("Read");
     await expect(listItem.getByRole("button", { name: "Mark as read", exact: true })).toHaveCount(0);
     const listOutcome = attention(observer).locator("#attention-mark-outcome");
-    await expect(listOutcome).toHaveText(markedLine);
-    await expect(listOutcome).not.toBeFocused();
+    // The answer was confirmed while the overview was away: its `Marked as read.` is never drawn on return (the item itself reads Read).
+    await expect(listOutcome).toHaveCount(0);
+    await expect(observer.getByText(markedLine, { exact: true })).toHaveCount(0);
 
     // An answer that arrives while the observer types in a field of the same page (the private panel's question) leaves the focus and the text
     // where they are; the list's outcome line says it without taking the focus.

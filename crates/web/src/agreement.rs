@@ -305,6 +305,7 @@ fn AgreementBody(
     // its sentence goes once the topic moves past that read.
     let _landing = crate::form::use_landing(forms.refinement_landing, reads.clone());
     let refinement_shown = crate::form::use_outcome_shown(forms.refinement_landing);
+    let shown_version = crate::form::use_shown_topic_version();
     // The screen is here: a request the frame still sends confirms into its
     // state, and the status sentence takes the focus only while it is.
     use_effect(move || {
@@ -339,6 +340,21 @@ fn AgreementBody(
     use_effect(use_reactive!(|confirmed| {
         if confirmed.0.is_some() || confirmed.1.is_some() {
             preview.set(None);
+        }
+    }));
+    // The official record this confirmation made carries the topic version
+    // its sentence belongs to: it is said until the topic moves past it.
+    let landed = (
+        official().success,
+        data.official
+            .as_ref()
+            .map(|status| (status.official_version, status.topic_version)),
+    );
+    use_effect(use_reactive!(|landed| {
+        if let (Some(_), Some((official_version, topic_version))) = landed {
+            if let Ok(mut state) = official.try_write() {
+                state.landed(official_version, topic_version);
+            }
         }
     }));
     // Using a suggestion only fills the editor; nothing is sent.
@@ -510,7 +526,7 @@ fn AgreementBody(
                     blocked_reason: block_reason,
                     onclick: move |_| preview.set(Some(opener_versions)),
                 }
-                if let Some(version) = official_state.success {
+                if let Some(version) = official_state.success_shown(shown_version) {
                     p {
                         id: "officialization-status",
                         role: "status",

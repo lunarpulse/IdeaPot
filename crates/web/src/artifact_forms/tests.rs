@@ -2393,7 +2393,8 @@ async fn a_generation_answer_after_the_artifacts_screen_is_gone_settles_the_fram
             );
             assert_eq!(model.draft, GenerateDraft::default(), "leave={leave}");
             let on_demand = slot.on_demand.peek();
-            assert!(on_demand.recorded, "leave={leave}");
+            // Only with the artifacts screen here is the success told.
+            assert_eq!(on_demand.recorded, !leave, "leave={leave}");
             assert!(!on_demand.open, "leave={leave}");
             // Only with the artifacts screen here is the focus to land.
             assert_eq!(
@@ -2422,8 +2423,10 @@ async fn a_generation_answer_after_the_artifacts_screen_is_gone_settles_the_fram
             settle(&mut dom);
         }
         let page = dioxus_ssr::render(&dom);
-        assert!(
+        // The sentence is told only when the screen was here for the answer.
+        assert_eq!(
             page.contains("PRD draft v1 generated."),
+            !leave,
             "leave={leave}: {page}"
         );
     }

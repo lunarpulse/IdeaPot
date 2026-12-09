@@ -12,7 +12,7 @@ use crate::form::{
     use_form, FormHandle, FormModel, FormRequest, FormSpec, FormStatus, FormStore, Issue, Issues,
     Landing,
 };
-use crate::i18n::{use_text, Msg};
+use crate::i18n::{use_text, Msg, Text};
 use crate::workbench::utc;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
@@ -734,6 +734,10 @@ pub(crate) struct OnlineMaterial {
     /// The import-again controller: one retained request for the page.
     pub(crate) import: Controller<ImportOnlineMaterialAgainRequestWire>,
     pub(crate) send_import: Callback<ImportOnlineMaterialAgainRequestWire>,
+    /// Whether the section that draws the result is here (mounted): a
+    /// success confirmed while it is away is told no sentence, and leaving it
+    /// ends the sentence.
+    pub(crate) shown: Signal<bool>,
 }
 
 /// What the simple view would hide of the import-again request: one on its
@@ -747,6 +751,35 @@ fn held_by_import(
     }
 }
 
+/// What a confirmed answer of the import says. An import lands either way
+/// (the records read again); the sentence of a success is told only while the
+/// section that draws it is here (`shown`). A failed fetch is a result line
+/// whatever the screen.
+pub(crate) fn told_import(
+    import: Controller<ImportOnlineMaterialAgainRequestWire>,
+    shown: Signal<bool>,
+    revision: Signal<u64>,
+    t: Text,
+    answer: ImportOnlineMaterialAgainWire,
+) {
+    let mut revision = revision;
+    match (answer.outcome, answer.version, answer.reason) {
+        (ImportOnlineOutcomeWire::Imported, Some(version), _) => {
+            if *shown.peek() {
+                import.report(true, t.get(Msg::OnlineImported { version }).into_owned());
+            }
+            revision += 1;
+        }
+        (_, _, Some(reason)) => {
+            import.report(
+                false,
+                t.get(Msg::OnlineStillUnconfirmed { reason }).into_owned(),
+            );
+        }
+        _ => import.report(false, t.get(Msg::OnlinePreviewUnknown).into_owned()),
+    }
+}
+
 /// Owns the controller and the send path in the calling (page-level)
 /// component and offers them to the records below it.
 pub(crate) fn use_online_material(
@@ -756,9 +789,9 @@ pub(crate) fn use_online_material(
 ) -> OnlineMaterial {
     let t = use_text();
     let import = use_controller::<ImportOnlineMaterialAgainRequestWire>(reload_generation);
+    let shown = use_signal(|| false);
     let send_import = use_callback(move |request: ImportOnlineMaterialAgainRequestWire| {
         import.sending();
-        let mut revision = revision;
         spawn(async move {
             let sent = import_online_material_again(request).await;
             let resets = sent
@@ -768,19 +801,7 @@ pub(crate) fn use_online_material(
             match import.settle(sent, crate::machine_text::CONFLICT) {
                 // The answer is final either way: a failed fetch changed
                 // nothing and is a result line, not a retained request.
-                Some(answer) => match (answer.outcome, answer.version, answer.reason) {
-                    (ImportOnlineOutcomeWire::Imported, Some(version), _) => {
-                        import.report(true, t.get(Msg::OnlineImported { version }).into_owned());
-                        revision += 1;
-                    }
-                    (_, _, Some(reason)) => {
-                        import.report(
-                            false,
-                            t.get(Msg::OnlineStillUnconfirmed { reason }).into_owned(),
-                        );
-                    }
-                    _ => import.report(false, t.get(Msg::OnlinePreviewUnknown).into_owned()),
-                },
+                Some(answer) => told_import(import, shown, revision, t, answer),
                 None => {
                     let mut retained = import.retry;
                     if resets {
@@ -802,6 +823,7 @@ pub(crate) fn use_online_material(
         topic_id,
         import,
         send_import,
+        shown,
     };
     use_context_provider(|| state);
     state

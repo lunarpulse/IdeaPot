@@ -111,6 +111,14 @@ pub(crate) struct SharingState {
     /// Raised whenever a preview opens or closes: an answer to a share sent
     /// from an earlier preview never touches the one open now.
     epoch: Signal<u64>,
+    /// Raised whenever the member moves to another screen (the route
+    /// changes): what a share or a stop said on the screen left is not said
+    /// on the one reached, and an answer sent before the move is told no
+    /// sentence there.
+    departures: Signal<u64>,
+    /// Raised whenever the private panel closes: what a share or a stop sent
+    /// from the panel says is not kept for the panel to open again.
+    panel_departures: Signal<u64>,
     revision: Signal<u64>,
     send_share: Callback<ShareItemsWire>,
     send_stop: Callback<StopSharingWire>,
@@ -355,12 +363,17 @@ pub(crate) fn use_sharing_state(
     let refresh = use_signal(|| 0_u64);
     let generation = use_signal(|| 0_u64);
     let epoch = use_signal(|| 0_u64);
+    let departures = use_signal(|| 0_u64);
+    let panel_departures = use_signal(|| 0_u64);
     let send_share = use_callback(move |request: ShareItemsWire| {
         let started = *generation.peek();
         // The preview this share was sent from: the answer belongs to it alone.
         let sent_from = *epoch.peek();
+        let sent_in = *departures.peek();
         let mut sent_by = sent_by;
         sent_by.set(panel_opener(&preview.peek()));
+        let panel_sent_in = sent_by.peek().is_some().then(|| *panel_departures.peek());
+        share_begins(stop_outcome);
         let mut retry = retry;
         retry.set(Some(request.clone()));
         let mut busy = busy;
@@ -385,6 +398,10 @@ pub(crate) fn use_sharing_state(
                     refresh,
                     revision,
                     busy,
+                    departures,
+                    sent_in,
+                    panel_departures,
+                    panel_sent_in,
                 },
                 sent_from,
                 result
@@ -396,32 +413,34 @@ pub(crate) fn use_sharing_state(
     });
     let send_stop = use_callback(move |request: StopSharingWire| {
         let started = *generation.peek();
+        let sent_in = *departures.peek();
+        let panel_sent_in = *panel_departures.peek();
         let mut stop_retry = stop_retry;
         stop_retry.set(Some(request.clone()));
         let mut busy = busy;
         busy.set(true);
-        let mut stop_outcome = stop_outcome;
-        stop_outcome.set(None);
+        stop_begins(outcome, outcome_at, stop_outcome);
         spawn(async move {
             let result = crate::sharing::stop_selected_share(request).await;
             if *generation.peek() != started {
                 return;
             }
-            match result {
-                Ok(_) => {
-                    stop_retry.set(None);
-                    let mut stopping = stopping;
-                    stopping.set(None);
-                    stop_outcome.set(Some((Tone::Success, Msg::SharingStopped)));
-                    let mut revision = revision;
-                    revision += 1;
-                }
-                Err(error) => {
-                    let (tone, message, _) = failure_message(crate::sharing::failure_kind(&error));
-                    stop_outcome.set(Some((tone, message)));
-                }
-            }
-            busy.set(false);
+            settle_stop(
+                StopCells {
+                    stop_retry,
+                    stopping,
+                    stop_outcome,
+                    revision,
+                    busy,
+                    departures,
+                    sent_in,
+                    panel_departures,
+                    panel_sent_in,
+                },
+                result
+                    .map(|_| ())
+                    .map_err(|error| crate::sharing::failure_kind(&error)),
+            );
         });
     });
     let state = SharingState {
@@ -431,6 +450,8 @@ pub(crate) fn use_sharing_state(
         retry,
         outcome,
         outcome_at,
+        departures,
+        panel_departures,
         sent_by,
         failure,
         stopping,
@@ -500,6 +521,61 @@ struct ShareCells {
     refresh: Signal<u64>,
     revision: Signal<u64>,
     busy: Signal<bool>,
+    departures: Signal<u64>,
+    /// The `departures` count when the share was sent.
+    sent_in: u64,
+    panel_departures: Signal<u64>,
+    /// The `panel_departures` count when a share was sent from the panel.
+    panel_sent_in: Option<u64>,
+}
+
+/// The signals the answer to a stop settles.
+#[derive(Clone, Copy)]
+struct StopCells {
+    stop_retry: Signal<Option<StopSharingWire>>,
+    stopping: Signal<Option<OwnShareWire>>,
+    stop_outcome: Signal<Option<(Tone, Msg)>>,
+    revision: Signal<u64>,
+    busy: Signal<bool>,
+    departures: Signal<u64>,
+    /// The `departures` count when the stop was sent.
+    sent_in: u64,
+    panel_departures: Signal<u64>,
+    /// The `panel_departures` count when the stop was sent (a stop is the
+    /// panel's).
+    panel_sent_in: u64,
+}
+
+/// What the answer to a stop does. A confirmed stop lands in the list either
+/// way; its sentence is told only while the member is still on the screen
+/// the stop was sent from.
+fn settle_stop(cells: StopCells, result: Result<(), FailureKind>) {
+    let StopCells {
+        mut stop_retry,
+        mut stopping,
+        mut stop_outcome,
+        mut revision,
+        mut busy,
+        departures,
+        sent_in,
+        panel_departures,
+        panel_sent_in,
+    } = cells;
+    match result {
+        Ok(()) => {
+            stop_retry.set(None);
+            stopping.set(None);
+            if *departures.peek() == sent_in && *panel_departures.peek() == panel_sent_in {
+                stop_outcome.set(Some((Tone::Success, Msg::SharingStopped)));
+            }
+            revision += 1;
+        }
+        Err(kind) => {
+            let (tone, message, _) = failure_message(kind);
+            stop_outcome.set(Some((tone, message)));
+        }
+    }
+    busy.set(false);
 }
 
 /// The share button in the panel whose item preview is `preview`; none for a
@@ -535,16 +611,30 @@ fn settle_share(
         mut refresh,
         mut revision,
         mut busy,
+        departures,
+        sent_in,
+        panel_departures,
+        panel_sent_in,
     } = cells;
     let current = *epoch.peek() == sent_from;
+    // A share confirmed after the member moved to another screen, or closed
+    // the panel it was sent from, is told no sentence and asks no focus.
+    let away = *departures.peek() != sent_in
+        || panel_sent_in.is_some_and(|sent| *panel_departures.peek() != sent);
     match result {
         Ok(()) => {
             retry.set(None);
-            outcome.set(Some((Tone::Success, Msg::Shared)));
-            outcome_at.set(sent_by.peek().clone());
+            if !away {
+                outcome.set(Some((Tone::Success, Msg::Shared)));
+                outcome_at.set(sent_by.peek().clone());
+            }
             if current {
                 recipients.set(Vec::new());
-                close_preview(preview, failure, epoch, focus);
+                if away {
+                    close_preview(preview, failure, epoch, |_| {});
+                } else {
+                    close_preview(preview, failure, epoch, focus);
+                }
             }
             revision += 1;
         }
@@ -567,7 +657,53 @@ fn settle_share(
     busy.set(false);
 }
 
+/// A share starts: a stop's earlier success ends (the member moved on to
+/// another change).
+fn share_begins(stop_outcome: Signal<Option<(Tone, Msg)>>) {
+    end_success(stop_outcome);
+}
+
+/// A stop starts: its own and a share's earlier success end.
+fn stop_begins(
+    outcome: Signal<Option<(Tone, Msg)>>,
+    outcome_at: Signal<Option<String>>,
+    stop_outcome: Signal<Option<(Tone, Msg)>>,
+) {
+    let mut outcome_at = outcome_at;
+    if end_success(outcome) {
+        outcome_at.set(None);
+    }
+    let mut stop_outcome = stop_outcome;
+    stop_outcome.set(None);
+}
+
+/// Ends a success sentence; any other said result stays. Says whether one
+/// ended.
+fn end_success(said: Signal<Option<(Tone, Msg)>>) -> bool {
+    let mut said = said;
+    let ended = matches!(&*said.peek(), Some((Tone::Success, _)));
+    if ended {
+        said.set(None);
+    }
+    ended
+}
+
 impl SharingState {
+    /// The member moved to another screen (the route changed): the sentence
+    /// that said a share or a stop went through ends there, and an answer
+    /// still under way is told no sentence on the screen reached. A failure,
+    /// an unconfirmed result and the item-gone line stay: they are not a
+    /// success.
+    pub(crate) fn screen_left(self) {
+        let mut departures = self.departures;
+        departures += 1;
+        if end_success(self.outcome) {
+            let mut outcome_at = self.outcome_at;
+            outcome_at.set(None);
+        }
+        end_success(self.stop_outcome);
+    }
+
     /// Opens the preview of one item, in `place`: what it shares is that item
     /// alone until the member adds others under `Also share`.
     pub(crate) fn open_item(self, place: PreviewPlace, origin: ShareOrigin) {
@@ -579,6 +715,7 @@ impl SharingState {
         outcome.set(None);
         let mut outcome_at = self.outcome_at;
         outcome_at.set(None);
+        end_success(self.stop_outcome);
         let mut failure = self.failure;
         failure.set(None);
         let mut preview = self.preview;
@@ -621,8 +758,17 @@ impl SharingState {
     /// it, no longer the open preview's, becomes the outcome too — said at
     /// the head of the area's column while the panel is closed, below the
     /// item's share button once it is open again. A material's preview, in
-    /// the column, stays.
+    /// the column, stays. A success the panel said (a share's below its
+    /// button, a stop's) ends with it and is not kept for the panel to open
+    /// again; one still under way from it is told no sentence.
     pub(crate) fn panel_closed(self) {
+        let mut panel_departures = self.panel_departures;
+        panel_departures += 1;
+        if self.outcome_at.peek().is_some() && end_success(self.outcome) {
+            let mut outcome_at = self.outcome_at;
+            outcome_at.set(None);
+        }
+        end_success(self.stop_outcome);
         let Some((PreviewPlace::Panel, origin)) = self.preview.peek().clone() else {
             return;
         };
@@ -1766,6 +1912,14 @@ mod tests {
             refresh: sharing.refresh,
             revision: sharing.revision,
             busy: sharing.busy,
+            departures: sharing.departures,
+            sent_in: *sharing.departures.peek(),
+            panel_departures: sharing.panel_departures,
+            panel_sent_in: sharing
+                .sent_by
+                .peek()
+                .is_some()
+                .then(|| *sharing.panel_departures.peek()),
         }
     }
 
@@ -1825,16 +1979,16 @@ mod tests {
                 Err(FailureKind::Changed),
                 (Tone::Error, Msg::ShareFailChanged),
             ),
-            (Ok(()), (Tone::Success, Msg::Shared)),
         ] {
             dom.in_scope(ScopeId::ROOT, || {
                 // A share under way when the panel closes: its answer is the
                 // outcome, never a line of the closed preview.
                 sharing.open_item(PreviewPlace::Panel, from_insight());
                 let sent_from = sent_from_open_preview(sharing);
+                let cells = cells_of(&sharing);
                 sharing.panel_closed();
                 assert!(sharing.preview.peek().is_none());
-                settle_share(cells_of(&sharing), sent_from, answer, |_| {
+                settle_share(cells, sent_from, answer, |_| {
                     panic!("a closed preview asks for no focus")
                 });
                 assert!(sharing.failure.peek().is_none(), "{said:?}");
@@ -1972,6 +2126,247 @@ mod tests {
             assert!(sharing.preview.peek().is_none());
             assert!(sharing.recipients.peek().is_empty());
             assert!(sharing.failure.peek().is_none());
+        });
+    }
+
+    fn stop_cells_of(sharing: &SharingState, sent_in: u64) -> StopCells {
+        StopCells {
+            stop_retry: sharing.stop_retry,
+            stopping: sharing.stopping,
+            stop_outcome: sharing.stop_outcome,
+            revision: sharing.revision,
+            busy: sharing.busy,
+            departures: sharing.departures,
+            sent_in,
+            panel_departures: sharing.panel_departures,
+            panel_sent_in: *sharing.panel_departures.peek(),
+        }
+    }
+
+    /// S6=A: what said a share or a stop went through ends when the member
+    /// moves to another area; a failure, an unconfirmed result and the
+    /// item-gone line are not success and stay.
+    #[test]
+    fn a_success_sentence_ends_when_the_member_moves_to_another_area() {
+        let (dom, sharing, _) = mounted();
+        dom.in_scope(ScopeId::ROOT, || {
+            sharing.open_item(PreviewPlace::Panel, from_turn());
+            let sent_from = sent_from_open_preview(sharing);
+            settle_share(cells_of(&sharing), sent_from, Ok(()), |_| {});
+            assert_eq!(*sharing.outcome.peek(), Some((Tone::Success, Msg::Shared)));
+            let mut stop_outcome = sharing.stop_outcome;
+            stop_outcome.set(Some((Tone::Success, Msg::SharingStopped)));
+            sharing.screen_left();
+            assert!(sharing.outcome.peek().is_none());
+            assert!(sharing.outcome_at.peek().is_none());
+            assert!(sharing.stop_outcome.peek().is_none());
+        });
+        dom.in_scope(ScopeId::ROOT, || {
+            // Positive control: a failure, an unconfirmed result and the
+            // item-gone line stay across the move.
+            for said in [
+                (Tone::Error, Msg::ShareFailChanged),
+                (Tone::Warning, Msg::ShareFailUnknown),
+                (Tone::Info, Msg::ShareItemGone),
+            ] {
+                let mut outcome = sharing.outcome;
+                outcome.set(Some(said.clone()));
+                let mut stop_outcome = sharing.stop_outcome;
+                stop_outcome.set(Some(said.clone()));
+                sharing.screen_left();
+                assert_eq!(*sharing.outcome.peek(), Some(said.clone()));
+                assert_eq!(*sharing.stop_outcome.peek(), Some(said));
+            }
+        });
+    }
+
+    #[test]
+    fn a_follow_up_change_ends_the_share_sentence() {
+        let (dom, sharing, _) = mounted();
+        dom.in_scope(ScopeId::ROOT, || {
+            sharing.open_item(PreviewPlace::Panel, from_turn());
+            let sent_from = sent_from_open_preview(sharing);
+            settle_share(cells_of(&sharing), sent_from, Ok(()), |_| {});
+            assert_eq!(*sharing.outcome.peek(), Some((Tone::Success, Msg::Shared)));
+            // The next preview the member opens is the next change.
+            sharing.open_item(PreviewPlace::Panel, from_insight());
+            assert!(sharing.outcome.peek().is_none());
+        });
+    }
+
+    #[test]
+    fn a_share_confirmed_after_the_move_lands_but_says_nothing_there() {
+        let (dom, sharing, _) = mounted();
+        dom.in_scope(ScopeId::ROOT, || {
+            sharing.open_item(PreviewPlace::Panel, from_turn());
+            let mut recipients = sharing.recipients;
+            recipients.set(vec![id(1)]);
+            let sent_from = sent_from_open_preview(sharing);
+            let cells = cells_of(&sharing);
+            sharing.screen_left();
+            settle_share(cells, sent_from, Ok(()), |_| {
+                panic!("a screen the member left is asked no focus")
+            });
+            // The share is settled: the request is gone, the preview closed,
+            // the shares read again; no sentence, no focus.
+            assert!(sharing.outcome.peek().is_none());
+            assert!(sharing.retry.peek().is_none());
+            assert!(sharing.preview.peek().is_none());
+            assert!(sharing.recipients.peek().is_empty());
+            assert!(!*sharing.busy.peek());
+            assert_eq!(*sharing.revision.peek(), 1);
+        });
+        dom.in_scope(ScopeId::ROOT, || {
+            // Positive control: an unconfirmed answer after the move is told.
+            sharing.open_item(PreviewPlace::Panel, from_turn());
+            let sent_from = sent_from_open_preview(sharing);
+            let cells = cells_of(&sharing);
+            sharing.screen_left();
+            settle_share(cells, sent_from, Err(FailureKind::Unknown), |_| {});
+            assert_eq!(
+                *sharing.failure.peek(),
+                Some((Tone::Warning, Msg::ShareFailUnknown))
+            );
+        });
+    }
+
+    #[test]
+    fn a_stop_confirmed_after_the_move_lands_but_says_nothing_there() {
+        let (dom, sharing, _) = mounted();
+        dom.in_scope(ScopeId::ROOT, || {
+            // Positive control: on the screen it was sent from it is told.
+            let mut busy = sharing.busy;
+            busy.set(true);
+            let sent_in = *sharing.departures.peek();
+            settle_stop(stop_cells_of(&sharing, sent_in), Ok(()));
+            assert_eq!(
+                *sharing.stop_outcome.peek(),
+                Some((Tone::Success, Msg::SharingStopped))
+            );
+            assert_eq!(*sharing.revision.peek(), 1);
+            assert!(!*sharing.busy.peek());
+            // Sent, then the member moves: confirmed, the stop lands in the
+            // list (the read again) and its sentence is not drawn.
+            let mut stop_outcome = sharing.stop_outcome;
+            stop_outcome.set(None);
+            let sent_in = *sharing.departures.peek();
+            sharing.screen_left();
+            let mut busy = sharing.busy;
+            busy.set(true);
+            settle_stop(stop_cells_of(&sharing, sent_in), Ok(()));
+            assert!(sharing.stop_outcome.peek().is_none());
+            assert!(sharing.stop_retry.peek().is_none());
+            assert_eq!(*sharing.revision.peek(), 2);
+            assert!(!*sharing.busy.peek());
+            // An unconfirmed stop after the move keeps saying so.
+            let sent_in = *sharing.departures.peek();
+            sharing.screen_left();
+            settle_stop(stop_cells_of(&sharing, sent_in), Err(FailureKind::Unknown));
+            assert_eq!(
+                *sharing.stop_outcome.peek(),
+                Some((Tone::Warning, Msg::ShareFailUnknown))
+            );
+        });
+    }
+
+    #[test]
+    fn closing_the_panel_ends_what_it_said_and_a_late_success_from_it_is_not_told() {
+        let (dom, sharing, _) = mounted();
+        dom.in_scope(ScopeId::ROOT, || {
+            // A success said below a panel button, a stop's success and a
+            // failure: closing the panel ends the successes only.
+            sharing.open_item(PreviewPlace::Panel, from_turn());
+            let sent_from = sent_from_open_preview(sharing);
+            settle_share(cells_of(&sharing), sent_from, Ok(()), |_| {});
+            let mut stop_outcome = sharing.stop_outcome;
+            stop_outcome.set(Some((Tone::Success, Msg::SharingStopped)));
+            sharing.panel_closed();
+            assert!(sharing.outcome.peek().is_none());
+            assert!(sharing.outcome_at.peek().is_none());
+            assert!(sharing.stop_outcome.peek().is_none());
+            let mut outcome = sharing.outcome;
+            outcome.set(Some((Tone::Warning, Msg::ShareFailUnknown)));
+            stop_outcome.set(Some((Tone::Warning, Msg::ShareFailUnknown)));
+            sharing.panel_closed();
+            assert!(sharing.outcome.peek().is_some());
+            assert!(sharing.stop_outcome.peek().is_some());
+        });
+        dom.in_scope(ScopeId::ROOT, || {
+            // A share and a stop sent from the panel, confirmed after it closed.
+            let mut outcome = sharing.outcome;
+            outcome.set(None);
+            let mut stop_outcome = sharing.stop_outcome;
+            stop_outcome.set(None);
+            let before = *sharing.revision.peek();
+            sharing.open_item(PreviewPlace::Panel, from_insight());
+            let sent_from = sent_from_open_preview(sharing);
+            let cells = cells_of(&sharing);
+            let stop_cells = stop_cells_of(&sharing, *sharing.departures.peek());
+            sharing.panel_closed();
+            settle_share(cells, sent_from, Ok(()), |_| {});
+            settle_stop(stop_cells, Ok(()));
+            assert!(sharing.outcome.peek().is_none());
+            assert!(sharing.stop_outcome.peek().is_none());
+            assert!(sharing.retry.peek().is_none());
+            assert!(sharing.stop_retry.peek().is_none());
+            assert_eq!(*sharing.revision.peek(), before + 2);
+            // Positive control: confirmed with the panel open they are told.
+            sharing.open_item(PreviewPlace::Panel, from_insight());
+            let sent_from = sent_from_open_preview(sharing);
+            settle_share(cells_of(&sharing), sent_from, Ok(()), |_| {});
+            settle_stop(stop_cells_of(&sharing, *sharing.departures.peek()), Ok(()));
+            assert!(sharing.outcome.peek().is_some());
+            assert!(sharing.stop_outcome.peek().is_some());
+        });
+    }
+
+    #[test]
+    fn starting_a_share_or_a_stop_ends_the_other_kinds_success() {
+        let (dom, sharing, _) = mounted();
+        dom.in_scope(ScopeId::ROOT, || {
+            let said = |text: Msg| Some((Tone::Success, text));
+            let (mut outcome, mut outcome_at, mut stop_outcome) =
+                (sharing.outcome, sharing.outcome_at, sharing.stop_outcome);
+            // A stop is said, then a share starts: the stop's sentence ends.
+            stop_outcome.set(said(Msg::SharingStopped));
+            share_begins(sharing.stop_outcome);
+            assert!(sharing.stop_outcome.peek().is_none());
+            // A share is said, then a stop starts: the share's sentence ends.
+            outcome.set(said(Msg::Shared));
+            outcome_at.set(Some("share-qa-000000000004".into()));
+            stop_begins(sharing.outcome, sharing.outcome_at, sharing.stop_outcome);
+            assert!(sharing.outcome.peek().is_none());
+            assert!(sharing.outcome_at.peek().is_none());
+            // Positive control: a failure of the other kind is not a success.
+            outcome.set(Some((Tone::Warning, Msg::ShareFailUnknown)));
+            stop_begins(sharing.outcome, sharing.outcome_at, sharing.stop_outcome);
+            assert!(sharing.outcome.peek().is_some());
+            stop_outcome.set(said(Msg::SharingStopped));
+            sharing.open_item(PreviewPlace::Panel, from_turn());
+            assert!(sharing.stop_outcome.peek().is_none());
+        });
+    }
+
+    #[test]
+    fn a_route_change_within_an_area_ends_the_success_and_a_held_answer_is_not_told() {
+        // The route (not only the area) is the departure: `screen_left` is
+        // what the frame calls for each route change.
+        let (dom, sharing, _) = mounted();
+        dom.in_scope(ScopeId::ROOT, || {
+            sharing.open_item(PreviewPlace::Column, from_turn());
+            let sent_from = sent_from_open_preview(sharing);
+            let cells = cells_of(&sharing);
+            sharing.screen_left();
+            settle_share(cells, sent_from, Ok(()), |_| {
+                panic!("a screen the member left is asked no focus")
+            });
+            assert!(sharing.outcome.peek().is_none());
+            sharing.open_item(PreviewPlace::Column, from_turn());
+            let sent_from = sent_from_open_preview(sharing);
+            settle_share(cells_of(&sharing), sent_from, Ok(()), |_| {});
+            assert!(sharing.outcome.peek().is_some());
+            sharing.screen_left();
+            assert!(sharing.outcome.peek().is_none());
         });
     }
 

@@ -165,6 +165,19 @@ pub(crate) struct ExpertState {
     /// recipient's answer): once the read that shows it is drawn.
     pub(crate) sent_landing: Signal<OnDemand>,
     pub(crate) incoming_landing: Signal<OnDemand>,
+    /// Whether the screen that draws each list's success sentence is here: the
+    /// owner's list while the private panel is open, the recipient's while
+    /// the screen that holds it is mounted. A confirmation that arrives while
+    /// it is away is told no sentence, and leaving it ends the sentence.
+    pub(crate) sent_shown: Signal<bool>,
+    pub(crate) incoming_shown: Signal<bool>,
+    /// Raised whenever the member moves to another screen (the route
+    /// changes): the panel stays open across it, so a request the frame sent
+    /// before the move is told no sentence on the screen reached.
+    departures: Signal<u64>,
+    /// The requests and responses a form was sending when the member moved
+    /// to another screen: their confirmation is told no sentence.
+    departed: Signal<Vec<Uuid>>,
 }
 
 /// What the simple view would hide of the expert exchanges: every request
@@ -208,21 +221,48 @@ pub(crate) fn use_expert_state(session_revision: Signal<u64>) -> ExpertState {
     let known = use_signal(Vec::<ideapot_wire::ExpertCandidateWire>::new);
     let sent_landing = use_signal(OnDemand::default);
     let incoming_landing = use_signal(OnDemand::default);
+    let sent_shown = use_signal(|| false);
+    let incoming_shown = use_signal(|| false);
+    let departures = use_signal(|| 0_u64);
+    let departed = use_signal(Vec::<Uuid>::new);
     // A confirmed request closes its composer and is told on the owner's list
     // once that list holds it; the lists read again.
     let requested = use_callback(move |(key, recorded): (Uuid, Uuid)| {
-        request_confirmed(composing, previewing, notice, revision, key, recorded);
+        let before = sent_before_leaving(departed, key);
+        request_confirmed(
+            composing,
+            previewing,
+            notice,
+            revision,
+            *sent_shown.peek() && !before,
+            key,
+            recorded,
+        );
     });
     let answered = use_callback(move |(key, _): (Uuid, Uuid)| {
-        answer_confirmed(incoming_open, answer_preview, incoming_outcome, key);
+        let before = sent_before_leaving(departed, key);
+        answer_confirmed(
+            incoming_open,
+            answer_preview,
+            incoming_outcome,
+            *incoming_shown.peek() && !before,
+            key,
+        );
     });
     let declined = use_callback(move |(key, _): (Uuid, Uuid)| {
-        decline_confirmed(incoming_open, incoming_outcome, key);
+        let before = sent_before_leaving(departed, key);
+        decline_confirmed(
+            incoming_open,
+            incoming_outcome,
+            *incoming_shown.peek() && !before,
+            key,
+        );
     });
     let forms = use_expert_forms(session_revision, revision, requested, answered, declined);
     // The owner's actions on a sent request are sent by the frame.
     let run_sent = use_callback(move |(key, request): (Uuid, SentAction)| {
         let started = *generation.peek();
+        let sent_in = *departures.peek();
         spawn(async move {
             let result = match request.clone() {
                 SentAction::SendNow {
@@ -259,9 +299,18 @@ pub(crate) fn use_expert_state(session_revision: Signal<u64>) -> ExpertState {
                 Ok(()) => {
                     actions.write().remove(&key);
                     if withdrawing {
-                        request_withdrawn(confirming, notice, revision, sent_landing, key);
+                        request_withdrawn(
+                            confirming,
+                            notice,
+                            revision,
+                            sent_landing,
+                            *sent_shown.peek() && *departures.peek() == sent_in,
+                            key,
+                        );
                     } else {
-                        notice.set(Some(SentNotice::Sent(key)));
+                        if *sent_shown.peek() && *departures.peek() == sent_in {
+                            notice.set(Some(SentNotice::Sent(key)));
+                        }
                         revision += 1;
                         session += 1;
                     }
@@ -291,6 +340,7 @@ pub(crate) fn use_expert_state(session_revision: Signal<u64>) -> ExpertState {
     // The recipient's withdrawal of their answer is sent by the frame too.
     let run_withdrawal = use_callback(move |(key, request): (Uuid, ExpertExchangeCommandWire)| {
         let started = *generation.peek();
+        let sent_in = *departures.peek();
         spawn(async move {
             let result = crate::expert_request::withdraw_expert_answer(request).await;
             if *generation.peek() != started {
@@ -306,7 +356,14 @@ pub(crate) fn use_expert_state(session_revision: Signal<u64>) -> ExpertState {
             match result {
                 Ok(_) => {
                     withdrawals.write().remove(&key);
-                    answer_withdrawn(open, outcome, revision, incoming_landing, key);
+                    answer_withdrawn(
+                        open,
+                        outcome,
+                        revision,
+                        incoming_landing,
+                        *incoming_shown.peek() && *departures.peek() == sent_in,
+                        key,
+                    );
                 }
                 Err(error) => {
                     let text = error.to_string();
@@ -358,13 +415,31 @@ pub(crate) fn use_expert_state(session_revision: Signal<u64>) -> ExpertState {
         known,
         sent_landing,
         incoming_landing,
+        sent_shown,
+        incoming_shown,
+        departures,
+        departed,
     }
 }
-/// A confirmed answer closes its own form and preview only.
+
+/// Whether the form that confirmed `key` was sending it when the member moved
+/// to another screen; the mark ends with the confirmation.
+fn sent_before_leaving(departed: Signal<Vec<Uuid>>, key: Uuid) -> bool {
+    let mut departed = departed;
+    let marked = departed.peek().contains(&key);
+    if marked {
+        departed.write().retain(|held| *held != key);
+    }
+    marked
+}
+
+/// A confirmed answer closes its own form and preview only. Its sentence is
+/// told only while the list's screen is here (`told`).
 fn answer_confirmed(
     open: Signal<Option<(Uuid, IncomingForm)>>,
     preview: Signal<Option<Uuid>>,
     outcome: Signal<Option<IncomingOutcome>>,
+    told: bool,
     key: Uuid,
 ) {
     close_own_form(open, key, IncomingForm::Answer);
@@ -372,18 +447,23 @@ fn answer_confirmed(
     if *preview.peek() == Some(key) {
         preview.set(None);
     }
-    outcome.set(Some(IncomingOutcome::Answered(key)));
+    if told {
+        outcome.set(Some(IncomingOutcome::Answered(key)));
+    }
 }
 
 /// A confirmed "cannot answer" closes its own form only.
 fn decline_confirmed(
     open: Signal<Option<(Uuid, IncomingForm)>>,
     outcome: Signal<Option<IncomingOutcome>>,
+    told: bool,
     key: Uuid,
 ) {
     close_own_form(open, key, IncomingForm::Decline);
     let mut outcome = outcome;
-    outcome.set(Some(IncomingOutcome::Declined(key)));
+    if told {
+        outcome.set(Some(IncomingOutcome::Declined(key)));
+    }
 }
 
 /// A confirmed withdrawal of the owner's request: the focus goes to the
@@ -394,11 +474,14 @@ fn request_withdrawn(
     notice: Signal<Option<SentNotice>>,
     revision: Signal<u64>,
     landing: Signal<OnDemand>,
+    told: bool,
     key: Uuid,
 ) {
     end_own_confirmation(confirming, key);
     let (mut notice, mut revision, mut landing) = (notice, revision, landing);
-    notice.set(Some(SentNotice::Withdrawn));
+    if told {
+        notice.set(Some(SentNotice::Withdrawn));
+    }
     revision += 1;
     landing
         .write()
@@ -412,11 +495,14 @@ fn answer_withdrawn(
     outcome: Signal<Option<IncomingOutcome>>,
     revision: Signal<u64>,
     landing: Signal<OnDemand>,
+    told: bool,
     key: Uuid,
 ) {
     close_own_form(open, key, IncomingForm::WithdrawAnswer);
     let (mut outcome, mut revision, mut landing) = (outcome, revision, landing);
-    outcome.set(Some(IncomingOutcome::Withdrawn(key)));
+    if told {
+        outcome.set(Some(IncomingOutcome::Withdrawn(key)));
+    }
     revision += 1;
     landing
         .write()
@@ -430,6 +516,7 @@ fn request_confirmed(
     previewing: Signal<bool>,
     notice: Signal<Option<SentNotice>>,
     revision: Signal<u64>,
+    told: bool,
     key: Uuid,
     recorded: Uuid,
 ) {
@@ -443,7 +530,7 @@ fn request_confirmed(
         composing.set(None);
         previewing.set(false);
     }
-    if !recorded.is_nil() {
+    if told && !recorded.is_nil() {
         notice.set(Some(SentNotice::Sent(recorded)));
     }
     revision += 1;
@@ -467,6 +554,37 @@ fn end_own_confirmation(confirming: Signal<Option<Uuid>>, key: Uuid) {
 }
 
 impl ExpertState {
+    /// The member moved to another screen: the private panel stays open
+    /// across it, so the owner's sentence ends here, a request the frame is
+    /// sending is told none, and so is one a form is sending (marked by its
+    /// key). Failures, the unknown outcome and the lists are untouched.
+    pub(crate) fn screen_left(self) {
+        let mut departures = self.departures;
+        departures += 1;
+        let mut notice = self.notice;
+        if notice.peek().is_some() {
+            notice.set(None);
+        }
+        let in_flight: Vec<Uuid> = self
+            .composing
+            .peek()
+            .as_ref()
+            .map(|draft| id_of(&draft.turn_id))
+            .into_iter()
+            .filter(|key| self.forms.request.slot(*key).model.peek().busy())
+            .chain(self.incoming_open.peek().iter().filter_map(|(key, form)| {
+                let busy = match form {
+                    IncomingForm::Answer => self.forms.answer.slot(*key).model.peek().busy(),
+                    IncomingForm::Decline => self.forms.decline.slot(*key).model.peek().busy(),
+                    IncomingForm::WithdrawAnswer => false,
+                };
+                busy.then_some(*key)
+            }))
+            .collect();
+        let mut departed = self.departed;
+        departed.set(in_flight);
+    }
+
     /// The frame read the topic and the private session again and got a new
     /// `cursor` (a live update: the session resumed, its limit changed, a
     /// request or its response moved): the lists read again too, whichever
@@ -515,6 +633,8 @@ impl ExpertState {
         };
         let mut problem = self.sent_problem;
         problem.set(None);
+        let mut notice = self.notice;
+        notice.set(None);
         let sent = {
             let mut actions = self.sent_actions;
             let mut actions = actions.write();
@@ -936,10 +1056,47 @@ pub(crate) fn SentExpertRequests(session: ideapot_wire::AiSessionWire) -> Elemen
         expert.sent,
         crate::expert_request::read_sent_expert_requests_reflected,
     );
-    let Some(current) = view.rows.filter(|rows| !rows.is_empty()) else {
-        return rsx! {};
-    };
-    rsx! { SentRequestsSection { session_id: session.session_id.clone(), requests: current.as_ref().clone() } }
+    let current = view.rows.filter(|rows| !rows.is_empty());
+    // The scope stays mounted whether or not the list holds a request: a
+    // first request's sentence waits for the list that will hold it.
+    rsx! {
+        SentNoticeScope {}
+        if let Some(current) = current {
+            SentRequestsSection { session_id: session.session_id.clone(), requests: current.as_ref().clone() }
+        }
+    }
+}
+
+/// Where the owner's success sentence is drawn: the private panel. It says
+/// whether the panel is open, and the sentence ends when the panel is closed
+/// (the screen left) or unmounted.
+#[component]
+fn SentNoticeScope() -> Element {
+    let expert = use_context::<TopicFrameState>().expert;
+    let notice = expert.notice;
+    let here = crate::success_lifetime::use_panel_open();
+    crate::success_lifetime::use_presence(expert.sent_shown, here, move || {
+        let mut notice = notice;
+        if let Ok(mut said) = notice.try_write() {
+            *said = None;
+        };
+    });
+    rsx! {}
+}
+
+/// Where the recipient's success sentence is drawn: the screen that holds the
+/// list. Leaving it ends the sentence.
+#[component]
+fn IncomingOutcomeScope() -> Element {
+    let expert = use_context::<TopicFrameState>().expert;
+    let outcome = expert.incoming_outcome;
+    crate::success_lifetime::use_presence(expert.incoming_shown, true, move || {
+        let mut outcome = outcome;
+        if let Ok(mut said) = outcome.try_write() {
+            *said = None;
+        };
+    });
+    rsx! {}
 }
 
 /// The owner's section as drawn, from the list as read.
@@ -967,7 +1124,10 @@ pub(crate) fn SentRequestsSection(session_id: String, requests: Vec<ExpertReques
             notifications: None,
         },
     );
-    let notice = (expert.notice)().and_then(|notice| match notice {
+    // A request's own sentence ends once the topic moves past the version the
+    // header showed when it was first said.
+    let said = crate::success_lifetime::use_until_moved((expert.notice)());
+    let notice = said.and_then(|notice| match notice {
         SentNotice::Withdrawn => Some(Msg::RequestWithdrawn),
         SentNotice::Sent(id) => requests
             .iter()
@@ -1147,15 +1307,16 @@ pub(crate) fn IncomingExpertRequests(topic_id: String) -> Element {
         crate::expert_request::read_incoming_expert_requests_reflected,
     );
     let current = view.rows.as_deref().map(Vec::as_slice).unwrap_or_default();
-    if !current.iter().any(listed) && !view.failed {
-        return rsx! {};
-    }
+    let drawn = current.iter().any(listed) || view.failed;
     rsx! {
-        IncomingExpertRequestSection {
-            topic_id,
-            requests: current.to_vec(),
-            failed: view.failed,
-            onretry: view.retry,
+        IncomingOutcomeScope {}
+        if drawn {
+            IncomingExpertRequestSection {
+                topic_id,
+                requests: current.to_vec(),
+                failed: view.failed,
+                onretry: view.retry,
+            }
         }
     }
 }
@@ -1191,7 +1352,8 @@ pub(crate) fn IncomingExpertRequestSection(
         },
     );
     let shared = Rc::new(requests.clone());
-    let outcome = (expert.incoming_outcome)().and_then(|outcome| {
+    let said = crate::success_lifetime::use_until_moved((expert.incoming_outcome)());
+    let outcome = said.and_then(|outcome| {
         let (id, text): (Uuid, fn(String) -> Msg) = match outcome {
             IncomingOutcome::Answered(id) => (id, |requester| Msg::AnswerSent { requester }),
             IncomingOutcome::Declined(id) => (id, |requester| Msg::DeclinedOutcome { requester }),
@@ -2416,6 +2578,7 @@ mod tests {
         RequestWithdrawn,
         OtherRequestConfirming,
         RequestWithdrawnAway,
+        ConfirmedWhileAway,
     }
 
     #[derive(Clone, PartialEq, Props)]
@@ -2450,6 +2613,7 @@ mod tests {
                     expert.previewing,
                     expert.notice,
                     expert.revision,
+                    true,
                     key,
                     id(77),
                 );
@@ -2461,6 +2625,7 @@ mod tests {
                     expert.incoming_open,
                     expert.answer_preview,
                     expert.incoming_outcome,
+                    true,
                     id(1),
                 );
                 if scenario == Scenario::AnswerThenAnotherForm {
@@ -2473,13 +2638,14 @@ mod tests {
                     expert.incoming_open,
                     expert.answer_preview,
                     expert.incoming_outcome,
+                    true,
                     id(1),
                 );
             }
             Scenario::DeclineWhileAnswerOpen => {
                 expert.show(id(1), IncomingForm::Decline);
                 expert.show(id(2), IncomingForm::Answer);
-                decline_confirmed(expert.incoming_open, expert.incoming_outcome, id(1));
+                decline_confirmed(expert.incoming_open, expert.incoming_outcome, true, id(1));
             }
             Scenario::WithdrawalWhileAnswerOpen | Scenario::WithdrawalOfTheOpenRequest => {
                 expert.show(id(1), IncomingForm::WithdrawAnswer);
@@ -2491,6 +2657,7 @@ mod tests {
                     expert.incoming_outcome,
                     expert.revision,
                     expert.incoming_landing,
+                    true,
                     id(1),
                 );
             }
@@ -2512,6 +2679,7 @@ mod tests {
                     expert.notice,
                     expert.revision,
                     expert.sent_landing,
+                    scenario != Scenario::RequestWithdrawnAway,
                     id(1),
                 );
             }
@@ -2522,7 +2690,45 @@ mod tests {
                     expert.notice,
                     expert.revision,
                     expert.sent_landing,
+                    true,
                     id(1),
+                );
+            }
+            Scenario::ConfirmedWhileAway => {
+                // Every record is confirmed while no screen of its sentence
+                // is here: each lands (the lists read again), none is told.
+                request_confirmed(
+                    expert.composing,
+                    expert.previewing,
+                    expert.notice,
+                    expert.revision,
+                    false,
+                    id(1),
+                    id(77),
+                );
+                answer_confirmed(
+                    expert.incoming_open,
+                    expert.answer_preview,
+                    expert.incoming_outcome,
+                    false,
+                    id(1),
+                );
+                decline_confirmed(expert.incoming_open, expert.incoming_outcome, false, id(2));
+                answer_withdrawn(
+                    expert.incoming_open,
+                    expert.incoming_outcome,
+                    expert.revision,
+                    expert.incoming_landing,
+                    false,
+                    id(3),
+                );
+                request_withdrawn(
+                    expert.confirming,
+                    expert.notice,
+                    expert.revision,
+                    expert.sent_landing,
+                    false,
+                    id(4),
                 );
             }
         }
@@ -2578,6 +2784,299 @@ mod tests {
         // Positive control: the composer of the confirmed request closes.
         let own = completed(Scenario::ComposerOfTheTurn);
         assert!(own.contains("composing=None previewing=false"), "{own}");
+    }
+
+    #[test]
+    fn a_record_confirmed_while_the_screen_is_away_lands_but_is_not_told() {
+        let away = completed(Scenario::ConfirmedWhileAway);
+        assert!(away.contains("notice=None"), "{away}");
+        assert!(away.contains("outcome=None"), "{away}");
+        // The records themselves landed: the lists read again for each.
+        assert!(away.contains("revision=3"), "{away}");
+        // Positive control: the same confirmations on the screen are told.
+        let here = completed(Scenario::ComposerOfTheTurn);
+        assert!(
+            here.contains(&format!("notice={:?}", Some(SentNotice::Sent(id(77))))),
+            "{here}"
+        );
+    }
+
+    fn header(topic_version: u64) -> crate::context_header::HeaderFacts {
+        crate::context_header::HeaderFacts {
+            topic_id: id(901).to_string(),
+            purpose: "Purpose".into(),
+            purpose_version: 1,
+            topic_version,
+            purpose_change: None,
+            freshness: crate::context_header::Freshness::Current,
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct LifetimeProbe {
+        shown: Signal<bool>,
+        panel: Signal<bool>,
+        facts: Signal<Option<crate::context_header::HeaderFacts>>,
+        expert: Signal<Option<ExpertState>>,
+    }
+
+    /// Both lists' sentences as the frame draws them: the owner's inside the
+    /// panel (open or closed), the recipient's on its screen (shown, then
+    /// taken away), with the header at `facts`.
+    #[component]
+    fn LifetimeHarness() -> Element {
+        let probe = use_context::<LifetimeProbe>();
+        use_context_provider(move || crate::context_header::TopicContext {
+            facts: probe.facts,
+            view: Signal::new(crate::context_header::ContentView::Exploration),
+            read_again: Signal::new(0),
+            assistant: probe.panel,
+        });
+        let frame = crate::test_support::provide_frame(&fixtures::topic_data(vec![]));
+        use_hook(|| {
+            let mut held = probe.expert;
+            held.set(Some(frame.expert));
+        });
+        rsx! {
+            if (probe.shown)() {
+                SentNoticeScope {}
+                IncomingOutcomeScope {}
+                SentRequestsSection {
+                    session_id: id(900).to_string(),
+                    requests: vec![sent(1, ExpertRequestStatusWire::Pending)],
+                }
+                IncomingExpertRequestSection {
+                    topic_id: id(901).to_string(),
+                    requests: vec![incoming(1, None)],
+                    failed: false,
+                    onretry: move |_: ()| {},
+                }
+            } else {
+                p { "elsewhere" }
+            }
+        }
+    }
+
+    fn settle(dom: &mut VirtualDom) {
+        for _ in 0..4 {
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        }
+    }
+
+    fn lifetime() -> (VirtualDom, LifetimeProbe, ExpertState) {
+        let mut dom = VirtualDom::new(LifetimeHarness);
+        let probe = dom.in_scope(ScopeId::ROOT, || LifetimeProbe {
+            shown: Signal::new(true),
+            panel: Signal::new(true),
+            facts: Signal::new(Some(header(4))),
+            expert: Signal::new(None),
+        });
+        dom.provide_root_context(probe);
+        crate::test_support::provide_frame_roots(&mut dom);
+        dom.rebuild_in_place();
+        settle(&mut dom);
+        let expert = dom
+            .in_runtime(|| (probe.expert)())
+            .expect("the harness set the state");
+        (dom, probe, expert)
+    }
+
+    /// The sentences of a send and of an answer, and a failure line of each
+    /// list, as the frame holds them.
+    fn said(dom: &mut VirtualDom, expert: ExpertState) {
+        dom.in_runtime(|| {
+            let mut notice = expert.notice;
+            notice.set(Some(SentNotice::Sent(id(1))));
+            let mut outcome = expert.incoming_outcome;
+            outcome.set(Some(IncomingOutcome::Answered(id(1))));
+            let mut sent_problem = expert.sent_problem;
+            sent_problem.set(Some(Msg::SentFailed));
+            let mut incoming_problem = expert.incoming_problem;
+            incoming_problem.set(Some(Msg::AnswerNotWithdrawn));
+        });
+        settle(dom);
+    }
+
+    const SENT_STATUS: &str = "id=\"sent-expert-requests-status\"";
+    const INCOMING_STATUS: &str = "id=\"incoming-expert-requests-status\"";
+    const SENT_PROBLEM: &str = "id=\"sent-expert-requests-problem\"";
+    const INCOMING_PROBLEM: &str = "id=\"incoming-expert-requests-problem\"";
+
+    #[test]
+    fn a_success_sentence_is_gone_after_leaving_and_returning_but_a_failure_stays() {
+        let (mut dom, probe, expert) = lifetime();
+        said(&mut dom, expert);
+        let html = dioxus_ssr::render(&dom);
+        for line in [SENT_STATUS, INCOMING_STATUS, SENT_PROBLEM, INCOMING_PROBLEM] {
+            assert!(html.contains(line), "{line}\n{html}");
+        }
+        // Leave the screen: the sentences end; the failure lines are not success.
+        dom.in_runtime(|| {
+            let mut shown = probe.shown;
+            shown.set(false);
+        });
+        settle(&mut dom);
+        dom.in_runtime(|| {
+            assert_eq!((expert.notice)(), None);
+            assert_eq!((expert.incoming_outcome)(), None);
+            assert_eq!((expert.sent_problem)(), Some(Msg::SentFailed));
+            assert_eq!((expert.incoming_problem)(), Some(Msg::AnswerNotWithdrawn));
+            assert_eq!(
+                ((expert.sent_shown)(), (expert.incoming_shown)()),
+                (false, false)
+            );
+        });
+        // A record confirmed while away lands but is not told.
+        dom.in_runtime(|| {
+            request_confirmed(
+                expert.composing,
+                expert.previewing,
+                expert.notice,
+                expert.revision,
+                *expert.sent_shown.peek(),
+                id(1),
+                id(1),
+            );
+            answer_confirmed(
+                expert.incoming_open,
+                expert.answer_preview,
+                expert.incoming_outcome,
+                *expert.incoming_shown.peek(),
+                id(1),
+            );
+        });
+        // Return: nothing of the sentences is drawn; the failures still are.
+        dom.in_runtime(|| {
+            let mut shown = probe.shown;
+            shown.set(true);
+        });
+        settle(&mut dom);
+        let back = dioxus_ssr::render(&dom);
+        assert!(!back.contains(SENT_STATUS), "{back}");
+        assert!(!back.contains(INCOMING_STATUS), "{back}");
+        assert!(back.contains(SENT_PROBLEM), "{back}");
+        assert!(back.contains(INCOMING_PROBLEM), "{back}");
+        // Positive control: confirmed now, with the screen here, it is told.
+        dom.in_runtime(|| {
+            request_confirmed(
+                expert.composing,
+                expert.previewing,
+                expert.notice,
+                expert.revision,
+                *expert.sent_shown.peek(),
+                id(1),
+                id(1),
+            );
+        });
+        settle(&mut dom);
+        assert!(dioxus_ssr::render(&dom).contains(SENT_STATUS));
+    }
+
+    #[test]
+    fn closing_the_panel_ends_the_owners_sentence_only() {
+        let (mut dom, probe, expert) = lifetime();
+        said(&mut dom, expert);
+        dom.in_runtime(|| {
+            let mut panel = probe.panel;
+            panel.set(false);
+        });
+        settle(&mut dom);
+        dom.in_runtime(|| {
+            assert_eq!((expert.notice)(), None);
+            assert!(!*expert.sent_shown.peek());
+            // The recipient's screen is not the panel: its sentence stays.
+            assert_eq!(
+                (expert.incoming_outcome)(),
+                Some(IncomingOutcome::Answered(id(1)))
+            );
+            assert_eq!((expert.sent_problem)(), Some(Msg::SentFailed));
+        });
+        // Opened again: the owner's sentence does not come back.
+        dom.in_runtime(|| {
+            let mut panel = probe.panel;
+            panel.set(true);
+        });
+        settle(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains(SENT_STATUS), "{html}");
+        assert!(html.contains(INCOMING_STATUS), "{html}");
+    }
+
+    #[test]
+    fn a_route_change_with_the_panel_open_ends_the_owners_sentence() {
+        let (mut dom, _, expert) = lifetime();
+        said(&mut dom, expert);
+        let before = dom.in_runtime(|| *expert.departures.peek());
+        dom.in_runtime(|| expert.screen_left());
+        settle(&mut dom);
+        dom.in_runtime(|| {
+            assert_eq!((expert.notice)(), None);
+            assert_eq!(*expert.departures.peek(), before + 1);
+            // The panel is still open; the failure line is not success.
+            assert!(*expert.sent_shown.peek());
+            assert_eq!((expert.sent_problem)(), Some(Msg::SentFailed));
+            // A form that was sending when the member left: its confirmation
+            // is marked once and told no sentence.
+            let mut departed = expert.departed;
+            departed.set(vec![id(1)]);
+            assert!(sent_before_leaving(expert.departed, id(1)));
+            assert!(!sent_before_leaving(expert.departed, id(1)));
+            // Positive control: a request confirmed after the move is told.
+            request_confirmed(
+                expert.composing,
+                expert.previewing,
+                expert.notice,
+                expert.revision,
+                *expert.sent_shown.peek() && !sent_before_leaving(expert.departed, id(1)),
+                id(1),
+                id(1),
+            );
+            assert_eq!((expert.notice)(), Some(SentNotice::Sent(id(1))));
+        });
+    }
+
+    #[test]
+    fn a_follow_up_change_ends_the_sentence_of_the_list() {
+        let (mut dom, _, expert) = lifetime();
+        said(&mut dom, expert);
+        dom.in_scope(ScopeId::ROOT, || {
+            // The recipient opens a form: the next change on that surface.
+            expert.show(id(1), IncomingForm::Decline);
+        });
+        settle(&mut dom);
+        dom.in_runtime(|| {
+            assert_eq!((expert.incoming_outcome)(), None);
+        });
+    }
+
+    #[test]
+    fn a_sentence_ends_once_the_topic_moves_past_the_version_it_was_first_said_at() {
+        let (mut dom, probe, expert) = lifetime();
+        said(&mut dom, expert);
+        let set_header = |dom: &mut VirtualDom, version: u64| {
+            dom.in_runtime(|| {
+                let mut facts = probe.facts;
+                facts.set(Some(header(version)));
+            });
+            settle(dom);
+        };
+        // At the version it was said at (and the topic not read yet) it stays.
+        assert!(dioxus_ssr::render(&dom).contains(SENT_STATUS));
+        // Another member's change raises the topic version: both end.
+        set_header(&mut dom, 5);
+        let moved = dioxus_ssr::render(&dom);
+        assert!(!moved.contains(SENT_STATUS), "{moved}");
+        assert!(!moved.contains(INCOMING_STATUS), "{moved}");
+        // The failure lines have no version: they stay.
+        assert!(moved.contains(SENT_PROBLEM), "{moved}");
+        assert!(moved.contains(INCOMING_PROBLEM), "{moved}");
+        // Positive control: a sentence said now is taken at version 5.
+        dom.in_runtime(|| {
+            let mut notice = expert.notice;
+            notice.set(Some(SentNotice::Withdrawn));
+        });
+        settle(&mut dom);
+        assert!(dioxus_ssr::render(&dom).contains(SENT_STATUS));
     }
 
     #[test]
@@ -2651,10 +3150,10 @@ mod tests {
             )),
             "{answer}"
         );
-        // The screen was left: it is told but no focus waits for it.
+        // The screen was left: its sentence is not told and no focus waits for it.
         let away = completed(Scenario::RequestWithdrawnAway);
         assert!(away.contains("sent_focus=None"), "{away}");
-        assert!(away.contains("notice=Some(Withdrawn)"), "{away}");
+        assert!(away.contains("notice=None"), "{away}");
     }
 
     #[derive(Clone, PartialEq, Props)]

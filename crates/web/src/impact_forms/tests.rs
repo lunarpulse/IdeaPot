@@ -2550,8 +2550,8 @@ fn a_confirmation_after_leaving_the_impact_screen_lands_nowhere() {
         })
     );
     // A second note is sent, the screen is left, and only then is it
-    // confirmed: the sentence is kept, no landing is scheduled, and coming
-    // back pulls no focus.
+    // confirmed: the sentence is not told, no landing is scheduled, and
+    // coming back pulls no focus.
     let (request, generation) = note(&mut dom, "Second team onboarded");
     dom.in_runtime(|| {
         let mut shown = shown.0;
@@ -2569,7 +2569,7 @@ fn a_confirmation_after_leaving_the_impact_screen_lands_nowhere() {
     });
     dom.in_runtime(|| {
         let on_demand = slot.on_demand.peek();
-        assert!(on_demand.recorded);
+        assert!(!on_demand.recorded);
         assert!(!on_demand.open);
         assert_eq!(on_demand.focus_pending, None);
         assert!(!slot.model.peek().unsettled());
@@ -2580,8 +2580,8 @@ fn a_confirmation_after_leaving_the_impact_screen_lands_nowhere() {
     });
     settle(&mut dom);
     let html = dioxus_ssr::render(&dom);
-    assert!(html.contains(&format!("id=\"{base}-outcome\"")), "{html}");
-    assert!(html.contains("Progress recorded."), "{html}");
+    assert!(!html.contains(&format!("id=\"{base}-outcome\"")), "{html}");
+    assert!(!html.contains("Progress recorded."), "{html}");
     assert_eq!(
         dom.in_runtime(|| slot.on_demand.peek().focus_pending.clone()),
         None
@@ -3166,7 +3166,7 @@ async fn a_no_change_answer_after_the_decision_area_is_gone_settles_the_frame_st
             );
             assert_eq!(model.draft, NoChangeDraft::default(), "leave={leave}");
             let on_demand = slot.on_demand.peek();
-            assert!(on_demand.recorded, "leave={leave}");
+            assert_eq!(on_demand.recorded, !leave, "leave={leave}");
             assert!(!on_demand.open, "leave={leave}");
             // Only with the decision area here is the focus to land.
             assert_eq!(
@@ -3192,7 +3192,8 @@ async fn a_no_change_answer_after_the_decision_area_is_gone_settles_the_frame_st
             settle(&mut dom);
         }
         let html = dioxus_ssr::render(&dom);
-        assert!(html.contains(closed), "leave={leave}: {html}");
+        // The sentence is told only when the screen was here for the answer.
+        assert_eq!(html.contains(closed), !leave, "leave={leave}: {html}");
     }
 }
 

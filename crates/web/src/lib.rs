@@ -74,6 +74,7 @@ pub(crate) mod settings_forms;
 pub mod sharing;
 pub mod sharing_policy;
 pub(crate) mod sharing_preview;
+pub(crate) mod success_lifetime;
 pub(crate) mod topic_areas;
 pub(crate) mod topic_forms;
 pub(crate) mod topic_frame;

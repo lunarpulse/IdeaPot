@@ -177,7 +177,8 @@ export const permissionRow = (scope: Scope, label: string) => scope.locator("dt"
 /**
  * The line that says what the last share did (`Shared.`, that it could not be confirmed, or that the item is gone and nothing was shared),
  * a status in one place at a time: in the private panel right below the share button of the item it was sent from while the panel is
- * open; at the head of the main column for a material's share and for any share while the panel is closed.
+ * open; at the head of the main column for a material's share and for any share while the panel is closed. `Shared.` and `Sharing stopped.`
+ * are the member's own record: they end on a follow-up share, or when the member moves to another area; the unconfirmed sentence stays.
  */
 export const sharingOutcome = (scope: Scope) => scope.locator("#sharing-outcome");
 /**
@@ -2832,8 +2833,8 @@ export const attentionKeys = (page: Page) => attentionItems(page).evaluateAll(it
 export const reconsiderationReason = "Official version 1 is under reconsideration after a recorded change.";
 /** The attention item `key` of the page's list. */
 export const itemByKey = (page: Page, key: string) => attention(page).locator(`li[data-item-key="${key}"]`);
-/** An attention item's lines top to bottom: its paragraphs, without the guidance that closes the overview's next step (the state is the last). */
-export const itemLines = (item: Locator) => item.locator(":scope > p").filter({ hasNotText: nextStepGuidance });
+/** An attention item's lines top to bottom: its paragraphs, without the guidance that closes the overview's next step and without the mark's outcome line drawn inside the item (the state is the last). */
+export const itemLines = (item: Locator) => item.locator(':scope > p:not([data-component="feedback-message"])').filter({ hasNotText: nextStepGuidance });
 /** An attention item's parts top to bottom in the DOM: the next step's mark, the lines, the links and the next step's guidance. */
 export const itemParts = (item: Locator) => item.locator(":scope > *");
 /** The links of an attention item as `[name, absolute address]` pairs, in order (the `href` property, so a same-page `#…` is resolved too). */
@@ -3001,10 +3002,12 @@ export async function markRead(page: Page, scope: string, key: string) {
   ]);
   expect(response.ok()).toBe(true);
   expect(response.request().postDataJSON()).toEqual({ request: { command_id: commandId, topic_id: scope, item_keys: [key] } });
-  // The outcome line of the attention list (the next step being its first item) or of the impact area's part.
+  // The one outcome line stands inside the marked item's own list item (the next step being the list's first item), or in the impact area's part.
   const outcome = page.getByRole("status").filter({ hasText: /^Marked as read\.$/ });
   await expect(outcome).toBeVisible();
   await expect(outcome).toBeFocused();
+  await expect(item.locator('[id$="attention-mark-outcome"]')).toHaveCount(1);
+  await expect(item.getByRole("status").filter({ hasText: /^Marked as read\.$/ })).toBeFocused();
   await expect(itemLines(item).last()).toHaveText("Read");
   await expect(button).toHaveCount(0);
 }
@@ -4556,7 +4559,11 @@ export const formUnconfirmedEdited = "The earlier submission is not confirmed ye
 export const recordCitationHelp = "Citing a client statement records this claim as the team's interpretation of what the client said. A citation is not evidence: a verified fact still needs readable evidence. The client's words on the client relay do not change.";
 /** The claims section marks the new claim whose focus it deferred because its record is hidden (the official view); the marker is the app's own, not user text. */
 export const claimFocusDeferred = (page: Page, claim: string) => page.locator(`section[data-focus-deferred="${recordAnchor("claim", claim)}"]`);
-/** The success sentence beside the opener of the S-02 authoring form whose ids start with `base` (`review-claim-{tail}`, `revise-purpose`, …) after a confirmed commit. */
+/**
+ * The success sentence beside the opener of the S-02 authoring form whose ids start with `base` (`review-claim-{tail}`, `revise-purpose`, …) after a confirmed commit.
+ * It is the member's own record: it ends when the member changes something else on the surface, leaves the screen and returns, or the topic version passes the one it
+ * belongs to (a success confirmed while the screen was away is never drawn on return); failures, unknown outcomes and their resend stay.
+ */
 export const formOutcome = (page: Page, base: string) => page.locator(`[id="${base}-outcome"]`);
 /** The status line of the on-demand form whose ids start with `base`: the count of problems, a refusal, a conflict or an unknown outcome. */
 export const formStatus = (page: Page, base: string) => page.locator(`[id="${base}-status"]`);

@@ -121,8 +121,9 @@ pub(crate) struct SuggestionState {
     pub(crate) confirm: Signal<Option<u32>>,
     /// The heading of the new suggestion, until the focus has landed on it.
     pub(crate) focus: Signal<Option<String>>,
-    /// Whether the decision screen is gone: an answer that arrives then is told
-    /// (the ready line) but schedules no focus for a screen nobody is on.
+    /// Whether the decision screen is gone: an answer that arrives then is
+    /// settled into the session but told no ready line and given no focus
+    /// for a screen nobody is on.
     pub(crate) away: Signal<bool>,
     generation: Signal<u64>,
     send: Callback<WordingClarificationRequestWire>,
@@ -170,8 +171,8 @@ fn settle(
                     .last()
                     .map(|item| item.number);
                 session.set(Some(updated));
-                request.with_mut(|state| state.ready = number);
                 if !*away.peek() {
+                    request.with_mut(|state| state.ready = number);
                     let mut focus = focus;
                     focus.set(number.map(heading_id));
                 }
@@ -603,12 +604,27 @@ pub(crate) fn WordingClarifications(
         if let Ok(mut pending) = focus.try_write() {
             *pending = None;
         }
+        // Leaving ends the ready sentence; the suggestion itself stays.
+        let mut request = request;
+        if let Ok(mut state) = request.try_write() {
+            state.ready = None;
+        };
     });
     let stopped = current.as_ref().is_some_and(|current| {
         crate::private_facilitator::private_question_input_disabled(Some(current), false)
     });
     let recovering = state.unknown && state.retry.is_some();
     let line_at_request = !recovering && !stopped;
+    // The ready sentence also ends once the topic moved past the version the
+    // suggestion was made at.
+    let ready = state.ready.filter(|number| {
+        !current.as_ref().is_some_and(|current| {
+            current
+                .wording_clarifications
+                .iter()
+                .any(|item| item.number == *number && item.topic_version < topic_version)
+        })
+    });
     let (progress, waited) = (state.progress, state.waited);
     rsx! {
         section {
@@ -669,7 +685,7 @@ pub(crate) fn WordingClarifications(
                     ProgressLine { base: "wording-clarification", progress, waited }
                 }
             }
-            if let Some(number) = state.ready {
+            if let Some(number) = ready {
                 FeedbackMessage {
                     id: "wording-clarification-ready",
                     tone: Tone::Success,
@@ -1869,15 +1885,79 @@ mod tests {
     }
 
     #[test]
-    fn a_suggestion_arriving_after_the_screen_was_left_lands_no_focus() {
+    fn a_suggestion_arriving_after_the_screen_was_left_lands_no_focus_and_no_ready_line() {
         // Positive control: with the screen here the new suggestion takes the focus.
         let (focus, ready) = arrival(false);
         assert_eq!(focus.as_deref(), Some("wording-clarification-1-heading"));
         assert_eq!(ready, Some(1));
-        // After the screen was left it is told but no focus waits, also on return.
+        // After the screen was left no focus waits and no ready line is told,
+        // also on return; the suggestion itself is in the session.
         let (focus, ready) = arrival(true);
         assert_eq!(focus, None);
-        assert_eq!(ready, Some(1));
+        assert_eq!(ready, None);
+    }
+
+    /// The ready sentence of the request the frame sent, as the decision
+    /// screen is left, comes back and a new suggestion is requested.
+    #[test]
+    fn the_ready_sentence_ends_on_leaving_and_on_the_next_request() {
+        const READY: &str = "id=\"wording-clarification-ready\"";
+        let (mut dom, probe) = outlives_dom();
+        let ready_now = |dom: &mut VirtualDom| {
+            dom.in_runtime(|| {
+                let (state, _) = (probe.held)().expect("the harness set the state");
+                (state.request)().ready
+            })
+        };
+        dom.in_runtime(|| {
+            let (state, slot) = (probe.held)().expect("the harness set the state");
+            let started = *state.generation.peek();
+            settle(
+                state.request,
+                slot,
+                state.focus,
+                state.away,
+                state.generation,
+                started,
+                Ok(session(vec![clarification(1)], 1)),
+            );
+        });
+        show(&mut dom, probe, true);
+        assert_eq!(ready_now(&mut dom), Some(1));
+        assert!(dioxus_ssr::render(&dom).contains(READY));
+        // Leaving and returning: the sentence is gone, the suggestion stays.
+        show(&mut dom, probe, false);
+        assert_eq!(ready_now(&mut dom), None);
+        show(&mut dom, probe, true);
+        let back = dioxus_ssr::render(&dom);
+        assert!(!back.contains(READY), "{back}");
+        assert!(back.contains("id=\"wording-clarification-1\""), "{back}");
+        // A new request is the follow-up change: a sentence told by the
+        // answer before it ends with it.
+        dom.in_runtime(|| {
+            let (state, _) = (probe.held)().expect("the harness set the state");
+            let mut request = state.request;
+            request.write().ready = Some(1);
+        });
+        dom.in_scope(ScopeId::ROOT, || {
+            let (state, _) = (probe.held)().expect("the harness set the state");
+            state.request(retained());
+        });
+        assert_eq!(ready_now(&mut dom), None);
+    }
+
+    #[test]
+    fn the_ready_sentence_ends_once_the_topic_moved_past_the_suggestion() {
+        let mut value = props(Some(session(vec![clarification(1)], 1)), true);
+        value.request.ready = Some(1);
+        // Positive control: the suggestion was made at the topic version shown.
+        assert!(render(value.clone()).contains("id=\"wording-clarification-ready\""));
+        // Another member's change raised the topic: the sentence is gone, the
+        // suggestion stays (as history).
+        value.topic_version = 8;
+        let html = render(value);
+        assert!(!html.contains("wording-clarification-ready"), "{html}");
+        assert!(html.contains("id=\"wording-clarification-1\""), "{html}");
     }
 
     #[derive(Clone, Copy)]

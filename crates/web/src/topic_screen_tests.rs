@@ -944,7 +944,7 @@ fn LeaveHarness(props: ClaimsProps) -> Element {
 }
 
 #[test]
-fn leaving_the_screen_ends_a_pending_focus_but_keeps_the_draft_and_the_success_line() {
+fn leaving_the_screen_ends_a_pending_focus_and_the_success_line_but_keeps_the_draft() {
     let mut vdom = VirtualDom::new_with_props(
         LeaveHarness,
         ClaimsProps {
@@ -975,7 +975,7 @@ fn leaving_the_screen_ends_a_pending_focus_but_keeps_the_draft_and_the_success_l
     vdom.render_immediate(&mut dioxus::core::NoOpMutations);
     let after = state.on_demand.peek().clone();
     assert_eq!(after.focus_pending, None, "the wait ends with the screen");
-    assert!(after.recorded, "the success line stays");
+    assert!(!after.recorded, "the success line ends with the screen");
     assert_eq!(state.model.peek().draft.body, "Typed before leaving");
 }
 
@@ -1115,7 +1115,7 @@ fn the_frame_keeps_each_forms_state_by_target_and_reset_clears_them_all() {
 }
 
 #[test]
-fn leaving_the_screen_ends_pending_landings_but_keeps_drafts_and_outcomes() {
+fn leaving_the_screen_ends_pending_landings_and_success_lines_but_keeps_drafts() {
     let (mut vdom, frame, show) = mount_forms();
     let one = Uuid::from_u128(1);
     let landing = crate::form::Landing::Claim {
@@ -1136,20 +1136,20 @@ fn leaving_the_screen_ends_pending_landings_but_keeps_drafts_and_outcomes() {
     set_shown(&mut vdom, show, false);
     let after = slot.on_demand.peek().clone();
     assert_eq!(after.focus_pending, None, "the wait ends with the screen");
-    assert!(after.recorded, "the success line stays");
+    assert!(!after.recorded, "the success line ends with the screen");
     assert_eq!(slot.model.peek().draft.result, "Typed before leaving");
-    // Coming back, the sentence is still beside the button.
+    // Coming back, no sentence stands beside the button.
     set_shown(&mut vdom, show, true);
     let html = dioxus_ssr::render(&vdom);
     assert!(
-        html.contains("id=\"review-claim-000000000001-outcome\""),
+        !html.contains("id=\"review-claim-000000000001-outcome\""),
         "{html}"
     );
-    assert!(html.contains("Review recorded."), "{html}");
+    assert!(!html.contains("Review recorded."), "{html}");
 }
 
 #[test]
-fn a_confirmation_after_the_screen_was_left_tells_but_does_not_land() {
+fn a_confirmation_after_the_screen_was_left_is_not_told_and_does_not_land() {
     let (mut vdom, frame, show) = mount_forms();
     let one = Uuid::from_u128(1);
     let landing = crate::form::Landing::Claim {
@@ -1173,7 +1173,7 @@ fn a_confirmation_after_the_screen_was_left_tells_but_does_not_land() {
         .is_some());
 
     // The request was sent, the screen was left, and only then did the answer
-    // come: the sentence is kept, no landing is scheduled, and coming back
+    // come: the sentence is not told, no landing is scheduled, and coming back
     // does not pull the focus to the old record.
     set_shown(&mut vdom, show, false);
     vdom.runtime().in_scope(dioxus::prelude::ScopeId::ROOT, || {
@@ -1181,11 +1181,11 @@ fn a_confirmation_after_the_screen_was_left_tells_but_does_not_land() {
         on_demand.write().settled(Ok(landing.clone()));
     });
     let slot = frame.workbench_forms.review.slot(one);
-    assert!(slot.on_demand.peek().recorded);
+    assert!(!slot.on_demand.peek().recorded);
     assert_eq!(slot.on_demand.peek().focus_pending, None);
     set_shown(&mut vdom, show, true);
     let html = dioxus_ssr::render(&vdom);
-    assert!(html.contains("Review recorded."), "{html}");
+    assert!(!html.contains("Review recorded."), "{html}");
     assert_eq!(slot.on_demand.peek().focus_pending, None);
 }
 

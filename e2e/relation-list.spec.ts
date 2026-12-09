@@ -424,7 +424,10 @@ test("a lost response keeps each concept form's inputs across an area move and R
     await goToArea(owner, "concepts");
     await expect(formOpener(meaningItem(owner, 1), "Correct meaning")).toHaveAttribute("aria-expanded", "false");
     await expect(formRegion(owner, "correct-meaning-1")).toBeHidden();
-    await expect(formOutcome(owner, "correct-meaning-1")).toHaveText("Meaning corrected.");
+    // The corrected meaning is listed; its receipt, confirmed while the area was away, is never drawn on return.
+    await expect(meaningItem(owner, 1)).toContainText(`${text} with a rollback plan`);
+    await expect(formOutcome(owner, "correct-meaning-1")).toHaveCount(0);
+    await expect(owner.getByText("Meaning corrected.", { exact: true })).toHaveCount(0);
     await expect(mainContent(owner)).toBeFocused();
     await expect(conceptLanding(owner, "meaning-1")).not.toBeFocused();
     await onlyTopicId(owner, unique, [topic]);

@@ -538,7 +538,10 @@ test("a lost response keeps each S-09 form's inputs across an area move and Read
     await goToArea(observer, "impact");
     await expect(formOpener(executionItem(observer, 1), "Record progress")).toHaveAttribute("aria-expanded", "false");
     await expect(formRegion(observer, "record-progress-1")).toBeHidden();
-    await expect(formOutcome(observer, "record-progress-1")).toHaveText("Progress recorded.");
+    // The note itself is listed; its receipt, confirmed while the area was away, is never drawn on return.
+    await expect(executionItem(observer, 1)).toContainText(`The second team started ${tag}`);
+    await expect(formOutcome(observer, "record-progress-1")).toHaveCount(0);
+    await expect(observer.getByText("Progress recorded.", { exact: true })).toHaveCount(0);
     await expect(mainContent(observer)).toBeFocused();
     await expect(executionItem(observer, 1)).not.toBeFocused();
   } finally {

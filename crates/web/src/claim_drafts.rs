@@ -138,6 +138,14 @@ pub(crate) struct ClaimDraftState {
     pub(crate) selection: Signal<Vec<MaterialCitationWire>>,
     /// The draft whose review asks to replace the member's own claim text.
     pub(crate) confirm: Signal<Option<Uuid>>,
+    /// Whether the panel that draws the ready sentence is here (open and
+    /// mounted): an answer that arrives while it is away is told no sentence,
+    /// and leaving it ends the sentence.
+    pub(crate) shown: Signal<bool>,
+    /// Raised whenever the member moves to another screen (the route
+    /// changes): the panel stays open across it, so a draft requested before
+    /// the move is told no ready sentence on the screen reached.
+    departures: Signal<u64>,
     generation: Signal<u64>,
     send: Callback<ClaimDraftRequestWire>,
 }
@@ -145,6 +153,7 @@ pub(crate) struct ClaimDraftState {
 fn settle(
     request: Signal<DraftRequestState>,
     session: Signal<Option<AiSessionWire>>,
+    told: bool,
     generation: Signal<u64>,
     started: u64,
     result: Result<AiSessionWire, ServerFnError>,
@@ -176,7 +185,9 @@ fn settle(
             if same {
                 let made = !updated.claim_drafts.is_empty();
                 session.set(Some(updated));
-                request.with_mut(|state| state.ready = made);
+                // The draft is in the session either way; its sentence is told
+                // only while the panel is here.
+                request.with_mut(|state| state.ready = made && told);
             }
         }
         Err(error) => {
@@ -218,6 +229,8 @@ pub(crate) fn use_claim_draft_state(session: Signal<Option<AiSessionWire>>) -> C
     let request = use_signal(DraftRequestState::default);
     let selection = use_signal(Vec::<MaterialCitationWire>::new);
     let confirm = use_signal(|| None::<Uuid>);
+    let shown = use_signal(|| false);
+    let departures = use_signal(|| 0_u64);
     let generation = use_signal(|| 0_u64);
     let send = use_callback(move |sent: ClaimDraftRequestWire| {
         let mut request = request;
@@ -225,6 +238,7 @@ pub(crate) fn use_claim_draft_state(session: Signal<Option<AiSessionWire>>) -> C
             return;
         }
         let started = *generation.peek();
+        let sent_in = *departures.peek();
         request.with_mut(|state| {
             state.retry = Some(sent.clone());
             state.pending = true;
@@ -243,7 +257,8 @@ pub(crate) fn use_claim_draft_state(session: Signal<Option<AiSessionWire>>) -> C
                 }
                 Err(error) => Err(error),
             };
-            settle(request, session, generation, started, result);
+            let told = *shown.peek() && *departures.peek() == sent_in;
+            settle(request, session, told, generation, started, result);
         });
     });
     // The seconds of the stage on screen tick here, in the frame: a
@@ -271,12 +286,26 @@ pub(crate) fn use_claim_draft_state(session: Signal<Option<AiSessionWire>>) -> C
         request,
         selection,
         confirm,
+        shown,
+        departures,
         generation,
         send,
     }
 }
 
 impl ClaimDraftState {
+    /// The member moved to another screen: the ready sentence ends, and an
+    /// answer to a request sent before the move is told none. The draft
+    /// itself, a failure and an unknown outcome stay.
+    pub(crate) fn screen_left(self) {
+        let mut departures = self.departures;
+        departures += 1;
+        let mut request = self.request;
+        if request.peek().ready {
+            request.write().ready = false;
+        }
+    }
+
     /// Whether the request is under way, for the panel's one pending flag.
     pub(crate) fn busy(self) -> bool {
         self.request.read().pending
@@ -439,6 +468,16 @@ pub(crate) fn ClaimDrafts(topic_id: String) -> Element {
     let assistant = frame.assistant;
     let state = assistant.claim_drafts;
     let confirm = state.confirm;
+    // The ready sentence is said while the panel is open: closing it or
+    // leaving it ends the sentence.
+    let here = crate::success_lifetime::use_panel_open();
+    let ready = state.request;
+    crate::success_lifetime::use_presence(state.shown, here, move || {
+        let mut ready = ready;
+        if let Ok(mut request) = ready.try_write() {
+            request.ready = false;
+        };
+    });
     let current = (assistant.session)();
     let materials: Vec<MaterialWire> = frame
         .workbench
@@ -570,7 +609,10 @@ pub(crate) fn ClaimDrafts(topic_id: String) -> Element {
                                                 );
                                             });
                                         let mut request = state.request;
-                                        request.with_mut(|state| state.error = None);
+                                        request.with_mut(|state| {
+                                            state.error = None;
+                                            state.ready = false;
+                                        });
                                     },
                                 }
                             }
@@ -856,5 +898,278 @@ fn ClaimDraftItem(
                 }
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use super::*;
+    use crate::form::tests::fixtures;
+
+    const READY: &str = "id=\"claim-draft-ready\"";
+
+    fn session(drafts: bool) -> AiSessionWire {
+        AiSessionWire {
+            automatic_runs: Vec::new(),
+            claim_drafts: if drafts {
+                vec![ClaimDraftProposalWire {
+                    proposal_id: Uuid::from_u128(5),
+                    status: ProposalStatusWire::Current,
+                    text: Some("A drafted claim".into()),
+                    citations: Vec::new(),
+                    inputs_used: 1,
+                    perspective_omissions: None,
+                    topic_recordable: true,
+                }]
+            } else {
+                Vec::new()
+            },
+            session_id: Uuid::from_u128(9).to_string(),
+            topic_id: Uuid::from_u128(7).to_string(),
+            question_limit: 3,
+            questions_used: 0,
+            remaining: 3,
+            exhausted: false,
+            resumed: false,
+            turns: Vec::new(),
+            insights: Vec::new(),
+            summaries: Vec::new(),
+            breadth_depth_checks: Vec::new(),
+            wording_clarifications: Vec::new(),
+        }
+    }
+
+    fn retained() -> ClaimDraftRequestWire {
+        ClaimDraftRequestWire {
+            session_id: Uuid::from_u128(9),
+            command_id: Uuid::from_u128(10),
+            materials: Vec::new(),
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct Probe {
+        shown: Signal<bool>,
+        panel: Signal<bool>,
+        held: Signal<Option<(ClaimDraftState, Signal<Option<AiSessionWire>>)>>,
+    }
+
+    /// The panel's claim drafts on the frame's state: the panel open or
+    /// closed, the region shown, then taken away and put back.
+    #[component]
+    fn Harness() -> Element {
+        let probe = use_context::<Probe>();
+        use_context_provider(|| ideapot_wire::UiLocale::En);
+        use_context_provider(move || crate::context_header::TopicContext {
+            facts: Signal::new(None),
+            view: Signal::new(crate::context_header::ContentView::Exploration),
+            read_again: Signal::new(0),
+            assistant: probe.panel,
+        });
+        let frame = crate::test_support::provide_frame(&fixtures::topic_data(vec![]));
+        use_hook(|| {
+            let mut slot = frame.assistant.session;
+            slot.set(Some(session(false)));
+            let mut held = probe.held;
+            held.set(Some((
+                frame.assistant.claim_drafts,
+                frame.assistant.session,
+            )));
+        });
+        rsx! {
+            if (probe.shown)() {
+                ClaimDrafts { topic_id: Uuid::from_u128(7).to_string() }
+            } else {
+                p { "elsewhere" }
+            }
+        }
+    }
+
+    fn settle(dom: &mut VirtualDom) {
+        for _ in 0..4 {
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        }
+    }
+
+    fn mounted() -> (
+        VirtualDom,
+        Probe,
+        ClaimDraftState,
+        Signal<Option<AiSessionWire>>,
+    ) {
+        let mut dom = VirtualDom::new(Harness);
+        let probe = dom.in_scope(ScopeId::ROOT, || Probe {
+            shown: Signal::new(true),
+            panel: Signal::new(true),
+            held: Signal::new(None),
+        });
+        dom.provide_root_context(probe);
+        crate::test_support::provide_frame_roots(&mut dom);
+        dom.rebuild_in_place();
+        settle(&mut dom);
+        let (state, slot) = dom
+            .in_runtime(|| (probe.held)())
+            .expect("the harness set the state");
+        (dom, probe, state, slot)
+    }
+
+    /// The answer to the request the frame sent: a draft is in the session.
+    fn answered(dom: &mut VirtualDom, state: ClaimDraftState, slot: Signal<Option<AiSessionWire>>) {
+        dom.in_runtime(|| {
+            let started = *state.generation.peek();
+            settle_answer(state, slot, started, *state.departures.peek());
+        });
+        settle(dom);
+    }
+
+    fn settle_answer(
+        state: ClaimDraftState,
+        slot: Signal<Option<AiSessionWire>>,
+        started: u64,
+        sent_in: u64,
+    ) {
+        super::settle(
+            state.request,
+            slot,
+            *state.shown.peek() && *state.departures.peek() == sent_in,
+            state.generation,
+            started,
+            Ok(session(true)),
+        );
+    }
+
+    fn set_panel(dom: &mut VirtualDom, probe: Probe, open: bool) {
+        dom.in_runtime(|| {
+            let mut panel = probe.panel;
+            panel.set(open);
+        });
+        settle(dom);
+    }
+
+    fn set_shown(dom: &mut VirtualDom, probe: Probe, shown: bool) {
+        dom.in_runtime(|| {
+            let mut slot = probe.shown;
+            slot.set(shown);
+        });
+        settle(dom);
+    }
+
+    fn ready(dom: &mut VirtualDom, state: ClaimDraftState) -> bool {
+        dom.in_runtime(|| (state.request)().ready)
+    }
+
+    #[test]
+    fn the_ready_sentence_ends_on_leaving_and_stays_gone_on_return() {
+        let (mut dom, probe, state, slot) = mounted();
+        answered(&mut dom, state, slot);
+        assert!(ready(&mut dom, state));
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains(READY), "{html}");
+        assert!(html.contains("id=\"claim-drafts-list\""), "{html}");
+        // Leaving the region and coming back: the sentence is gone, the
+        // generated draft stays.
+        set_shown(&mut dom, probe, false);
+        assert!(!ready(&mut dom, state));
+        set_shown(&mut dom, probe, true);
+        let back = dioxus_ssr::render(&dom);
+        assert!(!back.contains(READY), "{back}");
+        assert!(back.contains("id=\"claim-drafts-list\""), "{back}");
+    }
+
+    #[test]
+    fn closing_the_panel_ends_the_ready_sentence_and_an_answer_while_closed_is_not_told() {
+        let (mut dom, probe, state, slot) = mounted();
+        answered(&mut dom, state, slot);
+        assert!(ready(&mut dom, state));
+        set_panel(&mut dom, probe, false);
+        assert!(!ready(&mut dom, state));
+        // The next answer arrives while the panel is closed: the draft lands,
+        // no sentence waits for the panel to open.
+        dom.in_runtime(|| {
+            let mut held = slot;
+            held.set(Some(self::session(false)));
+        });
+        answered(&mut dom, state, slot);
+        assert!(!ready(&mut dom, state));
+        set_panel(&mut dom, probe, true);
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains(READY), "{html}");
+        assert!(html.contains("id=\"claim-drafts-list\""), "{html}");
+        // Positive control: with the panel open the answer is told.
+        dom.in_runtime(|| {
+            let mut held = slot;
+            held.set(Some(self::session(false)));
+        });
+        answered(&mut dom, state, slot);
+        assert!(ready(&mut dom, state));
+    }
+
+    #[test]
+    fn a_route_change_with_the_panel_open_ends_the_ready_sentence_and_a_held_answer_is_not_told() {
+        let (mut dom, _, state, slot) = mounted();
+        answered(&mut dom, state, slot);
+        assert!(ready(&mut dom, state));
+        // The panel stays open across the move: the sentence ends anyway.
+        dom.in_runtime(|| state.screen_left());
+        settle(&mut dom);
+        assert!(!ready(&mut dom, state));
+        // An answer to a request sent before the move: the draft lands, no
+        // sentence is told on the screen reached.
+        let sent_in = dom.in_runtime(|| *state.departures.peek());
+        dom.in_runtime(|| {
+            let mut session = slot;
+            session.set(Some(session_empty()));
+            state.screen_left();
+            let started = *state.generation.peek();
+            settle_answer(state, slot, started, sent_in);
+        });
+        settle(&mut dom);
+        assert!(!ready(&mut dom, state));
+        assert!(dioxus_ssr::render(&dom).contains("id=\"claim-drafts-list\""));
+        // Positive control: a request sent after the move is told.
+        dom.in_runtime(|| {
+            let mut session = slot;
+            session.set(Some(session_empty()));
+        });
+        answered(&mut dom, state, slot);
+        assert!(ready(&mut dom, state));
+    }
+
+    fn session_empty() -> AiSessionWire {
+        session(false)
+    }
+
+    #[test]
+    fn a_new_request_ends_the_ready_sentence() {
+        let (mut dom, _, state, slot) = mounted();
+        answered(&mut dom, state, slot);
+        assert!(ready(&mut dom, state));
+        dom.in_scope(ScopeId::ROOT, || state.send.call(retained()));
+        assert!(!ready(&mut dom, state));
+        assert!(dom.in_runtime(|| (state.request)().pending));
+    }
+
+    #[test]
+    fn an_unknown_outcome_and_its_recovery_survive_leaving_and_returning() {
+        let (mut dom, probe, state, _) = mounted();
+        dom.in_runtime(|| {
+            let mut request = state.request;
+            request.write().unknown = true;
+            request.write().retry = Some(retained());
+            request.write().error = Some(Msg::ClaimDraftUnknown);
+        });
+        settle(&mut dom);
+        assert!(dioxus_ssr::render(&dom).contains("id=\"claim-draft-recover\""));
+        set_shown(&mut dom, probe, false);
+        set_panel(&mut dom, probe, false);
+        set_panel(&mut dom, probe, true);
+        set_shown(&mut dom, probe, true);
+        let back = dioxus_ssr::render(&dom);
+        assert!(back.contains("id=\"claim-draft-recover\""), "{back}");
+        assert!(back.contains("id=\"claim-draft-error\""), "{back}");
+        dom.in_runtime(|| {
+            let request = (state.request)();
+            assert!(request.unknown && request.retry.is_some());
+        });
     }
 }

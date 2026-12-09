@@ -1285,9 +1285,14 @@ impl OnDemand {
         self.open = false;
     }
 
+    /// A confirmed submission: the form closes and, while the screen that
+    /// draws the sentence is there, the record's sentence is said and the
+    /// focus waits for it. A record confirmed while the screen was away is
+    /// told by nothing: the sentence is never drawn on return (the record is
+    /// in the list).
     pub(crate) fn committed(&mut self, landing: Landing) {
         self.open = false;
-        self.recorded = true;
+        self.recorded = !self.away;
         self.focus_pending = (!self.away).then_some(landing);
         self.recorded_at = None;
     }
@@ -1318,11 +1323,14 @@ impl OnDemand {
         self.focus_pending = None;
     }
 
-    /// The screen that holds the form is gone: no wait stands, and a record
-    /// confirmed from now on is told (the sentence) but not landed on.
+    /// The screen that holds the form is gone: no wait stands, the success
+    /// sentence of the member's own record ends with the screen, and a record
+    /// confirmed from now on is neither told nor landed on.
     pub(crate) fn left(&mut self) {
         self.away = true;
         self.focus_pending = None;
+        self.recorded = false;
+        self.recorded_at = None;
     }
 
     pub(crate) fn returned(&mut self) {
@@ -1428,14 +1436,21 @@ fn shown_topic_version(context: TopicContext) -> Option<u64> {
     (context.facts)().map(|facts| facts.topic_version)
 }
 
+/// The topic version the header shows now (`None` outside a topic frame or
+/// before its read).
+pub(crate) fn use_shown_topic_version() -> Option<u64> {
+    try_use_context::<TopicContext>().and_then(shown_topic_version)
+}
+
 /// Whether the success sentence of the last record confirmed through
-/// `on_demand` is still said: until the topic the header shows moves past the
-/// read that record landed in ([`OnDemand::moved_on`]). A record confirmed
-/// while its screen was away is never landed on: it is taken as landed at the
-/// version the header shows when its sentence is drawn again.
+/// `on_demand` is still said: until the member changes something on the
+/// surface ([`OnDemand::opened`]), the screen is left ([`OnDemand::left`]) or
+/// the topic the header shows moves past the read that record landed in
+/// ([`OnDemand::moved_on`]). A record confirmed while its screen was away is
+/// never said (see [`OnDemand::committed`]).
 pub(crate) fn use_outcome_shown(on_demand: Signal<OnDemand>) -> bool {
     let mut on_demand = on_demand;
-    let now = try_use_context::<TopicContext>().and_then(shown_topic_version);
+    let now = use_shown_topic_version();
     let state = on_demand();
     let unlanded = now
         .filter(|_| state.recorded && state.recorded_at.is_none() && state.focus_pending.is_none());
@@ -1610,24 +1625,33 @@ pub(crate) fn FormDisclosureView(
     #[props(default)] deferred: Option<Landing>,
     children: Element,
 ) -> Element {
+    // The bordered wrapper holds the opener (with its blocked reason), the
+    // success sentence and the deferred landing marker; with none of them it
+    // would draw an empty box, so it is not drawn. A touched draft, a pending
+    // or unknown request keep `offered` true at their callers. The hooks stay
+    // mounted either way.
+    let recorded = use_outcome_shown(on_demand);
+    let boxed = offered || recorded || deferred.is_some();
     rsx! {
-        div {
-            class: "section stack",
-            "data-focus-deferred": deferred.map(|landing| landing.element_id()),
-            div { class: "action-row",
-                FormToggle {
-                    base: base.clone(),
-                    label,
-                    outcome,
-                    on_demand,
-                    offered,
-                    blocked_reason,
-                    accessible_name,
-                    open_focus,
+        if boxed {
+            div {
+                class: "section stack",
+                "data-focus-deferred": deferred.map(|landing| landing.element_id()),
+                div { class: "action-row",
+                    FormToggle {
+                        base: base.clone(),
+                        label,
+                        outcome,
+                        on_demand,
+                        offered,
+                        blocked_reason,
+                        accessible_name,
+                        open_focus,
+                    }
                 }
-            }
-            if offered {
-                FormRegion { base, on_demand, {children} }
+                if offered {
+                    FormRegion { base, on_demand, {children} }
+                }
             }
         }
     }
@@ -7390,19 +7414,193 @@ pub(crate) mod tests {
         let (mut dom, probe) = outcome_dom(4, committed_at(Landing::Check { id: id(2) }));
         assert!(header_at(&mut dom, probe, 4));
 
-        // Confirmed while the screen was away (no landing): taken as landed at
-        // the version the header shows when the sentence is drawn again.
-        let away = OnDemand {
+        // Confirmed while the screen was away: never said, on return or
+        // later, and nothing is waited for.
+        let mut away = OnDemand::default();
+        away.left();
+        away.committed(Landing::Check { id: id(2) });
+        assert!(!away.recorded && away.focus_pending.is_none());
+        let (mut dom, probe) = outcome_dom(7, away);
+        assert!(!header_at(&mut dom, probe, 7));
+        assert!(!header_at(&mut dom, probe, 8));
+
+        // A sentence drawn without a landing wait is taken as landed at the
+        // version the header shows.
+        let unwaited = OnDemand {
             recorded: true,
             ..OnDemand::default()
         };
-        let (mut dom, probe) = outcome_dom(7, away);
+        let (mut dom, probe) = outcome_dom(7, unwaited);
         assert_eq!(
             dom.in_runtime(|| probe.on_demand.peek().recorded_at),
             Some(7)
         );
         assert!(header_at(&mut dom, probe, 7));
         assert!(!header_at(&mut dom, probe, 8));
+    }
+
+    #[derive(Clone, Copy)]
+    struct Here(Signal<bool>);
+
+    /// [`OutcomeHarness`] whose form can be left and come back.
+    #[component]
+    fn LeaveHarness() -> Element {
+        let probe = use_context::<Outcome>();
+        let here = use_context::<Here>();
+        use_context_provider(move || TopicContext {
+            facts: probe.facts,
+            view: Signal::new(ContentView::Exploration),
+            read_again: Signal::new(0),
+            assistant: Signal::new(false),
+        });
+        rsx! {
+            if (here.0)() {
+                FormDisclosure {
+                    base: "check-understanding",
+                    label: Msg::CheckUnderstandingOpen,
+                    outcome: Msg::CheckRecorded,
+                    offered: true,
+                    on_demand: probe.on_demand,
+                    data: reads(Some(understanding_read()), None),
+                    p { "the form" }
+                }
+            }
+        }
+    }
+
+    fn leave_dom(header: u64) -> (VirtualDom, Outcome, Here) {
+        let mut dom = VirtualDom::new(LeaveHarness);
+        let (probe, here) = dom.in_scope(ScopeId::ROOT, || {
+            (
+                Outcome {
+                    facts: Signal::new(Some(facts(header))),
+                    on_demand: Signal::new(OnDemand::default()),
+                },
+                Here(Signal::new(true)),
+            )
+        });
+        dom.provide_root_context(probe);
+        dom.provide_root_context(here);
+        dom.rebuild_in_place();
+        settle_outcome(&mut dom);
+        (dom, probe, here)
+    }
+
+    fn confirm(dom: &mut VirtualDom, probe: Outcome) {
+        dom.in_runtime(|| {
+            let mut on_demand = probe.on_demand;
+            on_demand.write().committed(Landing::Check { id: id(2) });
+        });
+        settle_outcome(dom);
+    }
+
+    fn be_here(dom: &mut VirtualDom, here: Here, present: bool) {
+        dom.in_runtime(|| {
+            let mut signal = here.0;
+            signal.set(present);
+        });
+        settle_outcome(dom);
+    }
+
+    fn said(dom: &VirtualDom) -> bool {
+        dioxus_ssr::render(dom).contains("id=\"check-understanding-outcome\"")
+    }
+
+    #[test]
+    fn a_success_line_ends_when_the_screen_is_left_and_never_comes_back() {
+        let (mut dom, probe, here) = leave_dom(3);
+        confirm(&mut dom, probe);
+        assert!(said(&dom), "said while the screen is here");
+        be_here(&mut dom, here, false);
+        assert!(!dom.in_runtime(|| probe.on_demand.peek().recorded));
+        be_here(&mut dom, here, true);
+        assert!(!said(&dom), "gone on return");
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("id=\"check-understanding-toggle\""), "{html}");
+
+        // Confirmed while away: settles the state, draws nothing on return,
+        // waits for no focus.
+        be_here(&mut dom, here, false);
+        confirm(&mut dom, probe);
+        be_here(&mut dom, here, true);
+        assert!(!said(&dom));
+        assert!(dom.in_runtime(|| probe.on_demand.peek().focus_pending.is_none()));
+    }
+
+    #[test]
+    fn a_success_line_ends_on_a_follow_up_change_and_when_the_topic_moves_past_it() {
+        let (mut dom, probe, _) = leave_dom(3);
+        confirm(&mut dom, probe);
+        assert!(said(&dom));
+        // Opening the form again is the member's follow-up change.
+        dom.in_runtime(|| {
+            let mut on_demand = probe.on_demand;
+            on_demand.write().opened();
+        });
+        settle_outcome(&mut dom);
+        assert!(!said(&dom));
+        // Another member's change raises the topic past the landed read.
+        let (mut dom, probe, _) = leave_dom(3);
+        confirm(&mut dom, probe);
+        assert!(said(&dom));
+        dom.in_runtime(|| {
+            let mut shown = probe.facts;
+            shown.set(Some(facts(4)));
+        });
+        settle_outcome(&mut dom);
+        assert!(said(&dom), "the read it landed in is at v4");
+        dom.in_runtime(|| {
+            let mut shown = probe.facts;
+            shown.set(Some(facts(5)));
+        });
+        settle_outcome(&mut dom);
+        assert!(!said(&dom));
+    }
+
+    #[component]
+    fn BoxHarness(offered: bool, recorded: bool, deferred: bool) -> Element {
+        let on_demand = use_signal(move || OnDemand {
+            recorded,
+            ..OnDemand::default()
+        });
+        rsx! {
+            FormDisclosureView {
+                base: "box",
+                label: Msg::CheckUnderstandingOpen,
+                outcome: Msg::CheckRecorded,
+                offered,
+                on_demand,
+                deferred: deferred.then(|| Landing::Check { id: id(2) }),
+                p { "the form" }
+            }
+        }
+    }
+
+    #[test]
+    fn a_disclosure_with_nothing_to_show_draws_no_box() {
+        let empty = dioxus_ssr::render_element(rsx! {
+            BoxHarness { offered: false, recorded: false, deferred: false }
+        });
+        assert!(
+            !empty.contains("section stack") && !empty.contains("action-row"),
+            "{empty}"
+        );
+        // Each state that has something to say still draws the box.
+        let offered = dioxus_ssr::render_element(rsx! {
+            BoxHarness { offered: true, recorded: false, deferred: false }
+        });
+        assert!(offered.contains("id=\"box-toggle\""), "{offered}");
+        let said = dioxus_ssr::render_element(rsx! {
+            BoxHarness { offered: false, recorded: true, deferred: false }
+        });
+        assert!(
+            said.contains("action-row") && said.contains("id=\"box-outcome\""),
+            "{said}"
+        );
+        let waiting = dioxus_ssr::render_element(rsx! {
+            BoxHarness { offered: false, recorded: false, deferred: true }
+        });
+        assert!(waiting.contains("data-focus-deferred"), "{waiting}");
     }
 
     fn committed_at(landing: Landing) -> OnDemand {

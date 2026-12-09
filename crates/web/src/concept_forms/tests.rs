@@ -1445,7 +1445,7 @@ fn a_confirmation_after_leaving_the_concepts_screen_lands_nowhere() {
         Some(landing.clone())
     );
     // The screen is left; only then does the answer come: the sentence is
-    // kept, no landing is scheduled, and coming back pulls no focus.
+    // not told, no landing is scheduled, and coming back pulls no focus.
     dom.in_runtime(|| {
         let mut shown = shows.0;
         shown.set(false);
@@ -1457,7 +1457,7 @@ fn a_confirmation_after_leaving_the_concepts_screen_lands_nowhere() {
         on_demand.write().settled(Ok(landing.clone()));
     });
     dom.in_runtime(|| {
-        assert!(on_demand.peek().recorded);
+        assert!(!on_demand.peek().recorded);
         assert!(!on_demand.peek().open);
         assert_eq!(on_demand.peek().focus_pending, None);
     });
@@ -1467,8 +1467,8 @@ fn a_confirmation_after_leaving_the_concepts_screen_lands_nowhere() {
     });
     settle(&mut dom);
     let html = dioxus_ssr::render(&dom);
-    assert!(html.contains("id=\"create-concept-outcome\""), "{html}");
-    assert!(html.contains("Concept recorded."), "{html}");
+    assert!(!html.contains("id=\"create-concept-outcome\""), "{html}");
+    assert!(!html.contains("Concept recorded."), "{html}");
     assert_eq!(
         dom.in_runtime(|| on_demand.peek().focus_pending.clone()),
         None

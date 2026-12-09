@@ -433,6 +433,54 @@ struct MarkState {
     revision: Signal<u64>,
     /// The outcome is a refused change of input, not an answer.
     edited: Signal<bool>,
+    /// Where the last mark was asked for: its outcome line stands there. Not
+    /// part of the list's wire: it is part-level state above the volatile
+    /// item components, so a live read cannot destroy the line or its retry.
+    origin: Signal<Option<MarkOrigin>>,
+}
+
+/// Where in a part the member asked for a mark.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MarkOrigin {
+    /// One item, with the order of the keys shown at the time (the line
+    /// moves to the next surviving item, or the previous one, when it is
+    /// gone).
+    Item { key: String, order: Vec<String> },
+    /// The mark-all control.
+    All,
+}
+
+/// Where a part draws its outcome line (exactly one place at a time).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OutcomeSpot {
+    /// Inside the `<li>` of the item with this key.
+    Item(String),
+    /// Beside the mark-all control.
+    Control,
+    /// After the whole list (the last fallback).
+    AfterList,
+}
+
+/// The place of the outcome line: the marked item while it is shown, else the
+/// next shown item after it (the previous one when it was last), else the
+/// mark-all control (`control`: the part has one), else after the list.
+fn outcome_spot(origin: Option<&MarkOrigin>, shown: &[String], control: bool) -> OutcomeSpot {
+    if let Some(MarkOrigin::Item { key, order }) = origin {
+        if let Some(at) = order.iter().position(|ordered| ordered == key) {
+            let found = order[at..]
+                .iter()
+                .chain(order[..at].iter().rev())
+                .find(|candidate| shown.contains(candidate));
+            if let Some(found) = found {
+                return OutcomeSpot::Item(found.clone());
+            }
+        }
+    }
+    if control && origin.is_some() {
+        OutcomeSpot::Control
+    } else {
+        OutcomeSpot::AfterList
+    }
 }
 
 /// How the last mark of a part ended, as its outcome line says it.
@@ -456,7 +504,12 @@ impl MarkState {
         match result {
             Ok(()) => {
                 retained.set(None);
-                outcome.set(Some((part, true)));
+                // A success is told only on the screen that asked and is
+                // still there; one confirmed while it was away is never
+                // drawn on return (the record itself is in the list).
+                if *self.asked.peek() == Some(part) {
+                    outcome.set(Some((part, true)));
+                }
             }
             Err(error) => {
                 // Only an unknown outcome keeps the request: the same keys
@@ -509,6 +562,7 @@ pub(crate) fn use_attention_marks(revision: Signal<u64>) -> AttentionMarks {
         generation: use_signal(|| 0_u64),
         asked: use_signal(|| None),
         edited: use_signal(|| false),
+        origin: use_signal(|| None),
         revision,
     };
     let live = try_use_context::<crate::live_updates::LiveState>();
@@ -585,6 +639,28 @@ impl AttentionMarks {
     /// settle it, so a different request is refused with the earlier
     /// submission's own sentence.
     pub(crate) fn mark(self, part: AttentionPart, scope: Option<Uuid>, keys: Vec<String>) -> bool {
+        self.send_request(part, scope, keys, None)
+    }
+
+    /// [`AttentionMarks::mark`] for a control of the list: the outcome line
+    /// stands where `origin` says.
+    fn mark_from(
+        self,
+        part: AttentionPart,
+        scope: Option<Uuid>,
+        keys: Vec<String>,
+        origin: MarkOrigin,
+    ) -> bool {
+        self.send_request(part, scope, keys, Some(origin))
+    }
+
+    fn send_request(
+        self,
+        part: AttentionPart,
+        scope: Option<Uuid>,
+        keys: Vec<String>,
+        from: Option<MarkOrigin>,
+    ) -> bool {
         let MarkState {
             pending,
             outcome,
@@ -592,6 +668,7 @@ impl AttentionMarks {
             generation,
             asked,
             edited,
+            origin,
             ..
         } = self.state;
         if *pending.peek() || keys.is_empty() {
@@ -601,6 +678,10 @@ impl AttentionMarks {
         let (mut pending, mut outcome, mut retained, mut asked) =
             (pending, outcome, retained, asked);
         let mut edited = edited;
+        if let Some(from) = from {
+            let mut origin = origin;
+            origin.set(Some(from));
+        }
         if let Some(kept) = &kept {
             if kept.topic_id != scope || kept.item_keys != keys {
                 edited.set(true);
@@ -666,29 +747,43 @@ impl AttentionMarks {
             generation,
             asked,
             edited,
+            origin,
             ..
         } = self.state;
         let (mut pending, mut outcome, mut retained, mut generation, mut asked) =
             (pending, outcome, retained, generation, asked);
-        let mut edited = edited;
+        let (mut edited, mut origin) = (edited, origin);
         generation += 1;
         pending.set(false);
         outcome.set(None);
         retained.set(None);
         asked.set(None);
         edited.set(false);
+        origin.set(None);
     }
 
     /// The screen of `part` is gone: its outcome line no longer takes the
-    /// focus.
-    fn forget(self, part: AttentionPart) {
+    /// focus, and a success it told is over (a failure or an unknown outcome
+    /// with its resend control stays).
+    fn leave(self, part: AttentionPart) {
         let mut asked = self.state.asked;
-        let Ok(mut now) = asked.try_write() else {
-            return;
-        };
-        if *now == Some(part) {
-            *now = None;
-        }
+        asked
+            .try_write()
+            .map(|mut now| {
+                if *now == Some(part) {
+                    *now = None;
+                }
+            })
+            .ok();
+        let mut outcome = self.state.outcome;
+        outcome
+            .try_write()
+            .map(|mut now| {
+                if matches!(*now, Some((of, true)) if of == part) {
+                    *now = None;
+                }
+            })
+            .ok();
     }
 }
 
@@ -703,28 +798,13 @@ pub(crate) fn use_marks_observing(marks: AttentionMarks, list: Option<Rc<Attenti
     }));
 }
 
-/// The outcome of the last mark of `part`, and the focus on it once the
-/// answer to a request this screen asked for arrives (the button that was
-/// pressed is gone by then). A request answered after the screen went away
-/// is shown when it is back, and takes nothing from where the focus is. The
-/// line is the part's, not an item's: a live read that replaces the item
-/// before the answer comes leaves it standing.
+/// The outcome of the last mark of `part`, drawn where [`outcome_spot`] says
+/// (one element at a time, so the id is unique). The focus on it and the
+/// leave handling belong to [`AttentionSection`], which stays while the line
+/// moves from one item to another.
 #[component]
 fn AttentionOutcome(part: AttentionPart, marks: AttentionMarks) -> Element {
     let t = use_text();
-    let focus = crate::section_scroll::use_focus_scope();
-    use_effect(move || {
-        if marks.outcome_for(part).is_none() || *marks.state.asked.peek() != Some(part) {
-            return;
-        }
-        let mut asked = marks.state.asked;
-        asked.set(None);
-        let focus = focus.clone();
-        spawn(async move {
-            let _ = focus.focus_when_shown(part.outcome_id()).await;
-        });
-    });
-    use_drop(move || marks.forget(part));
     let line = marks.outcome_for(part);
     // A request whose outcome is unknown can be sent again whatever is listed
     // now: its item may be gone, and absence is no confirmation.
@@ -797,6 +877,29 @@ pub(crate) fn AttentionSection(
                 .collect()
         })
         .unwrap_or_default();
+    // The part's one outcome line: its focus, and the end of a success when
+    // the screen goes, belong here (this component stays while the line
+    // moves from item to item; the line's element does not).
+    let focus = crate::section_scroll::use_focus_scope();
+    use_effect(move || {
+        if marks.outcome_for(part).is_none() || *marks.state.asked.peek() != Some(part) {
+            return;
+        }
+        let mut asked = marks.state.asked;
+        asked.set(None);
+        let focus = focus.clone();
+        spawn(async move {
+            let _ = focus.focus_when_shown(part.outcome_id()).await;
+        });
+    });
+    use_drop(move || marks.leave(part));
+    let order: Rc<Vec<String>> = Rc::new(shown.iter().map(|item| item.item_key.clone()).collect());
+    let origin = (marks.state.origin)();
+    let spot = outcome_spot(origin.as_ref(), &order, !impact && list.is_some());
+    let item_spot = match &spot {
+        OutcomeSpot::Item(key) => Some(key.clone()),
+        _ => None,
+    };
     rsx! {
         section {
             id: if impact { "impact-actions" },
@@ -855,7 +958,7 @@ pub(crate) fn AttentionSection(
                         p { "{t.get(Msg::AttentionNothing)}" }
                     }
                 } else {
-                    AttentionItems { part, items: shown, marks, scope, lead }
+                    AttentionItems { part, items: shown, order, outcome_key: item_spot, marks, scope, lead }
                 }
                 if !impact && list.items.iter().any(|item| !item.read) {
                     div { class: "action-row",
@@ -872,30 +975,37 @@ pub(crate) fn AttentionSection(
                                     .map(|item| item.item_key.clone())
                                     .collect();
                                 move |_| {
-                                    marks.mark(part, scope, keys.clone());
+                                    marks.mark_from(part, scope, keys.clone(), MarkOrigin::All);
                                 }
                             },
                         }
                     }
+                }
+                if spot == OutcomeSpot::Control {
+                    AttentionOutcome { part, marks }
                 }
             } else if !failed {
                 // The home list's loading line has no role (it is the page's
                 // first content); a topic's parts say it as a status.
                 p { role: if part != AttentionPart::Home { "status" }, class: "type-meta", "{t.get(Msg::AttentionLoading)}" }
             }
-            AttentionOutcome { part, marks }
+            if spot == OutcomeSpot::AfterList {
+                AttentionOutcome { part, marks }
+            }
         }
     }
 }
 
-/// The items of one part as a list. The part's outcome line is not drawn
-/// here: an item may be replaced by a live read before its answer comes, and
-/// the line belongs to the part, not to the item. With `lead`, the first item
-/// is the next step.
+/// The items of one part as a list. The part's outcome line is drawn inside
+/// the item `outcome_key` names (the section decides where it stands: an item
+/// may be replaced by a live read before its answer comes). `order` is the
+/// keys of `items`. With `lead`, the first item is the next step.
 #[component]
 pub(crate) fn AttentionItems(
     part: AttentionPart,
     items: Vec<AttentionItemWire>,
+    order: Rc<Vec<String>>,
+    outcome_key: Option<String>,
     marks: AttentionMarks,
     scope: Option<Uuid>,
     #[props(default)] lead: bool,
@@ -904,7 +1014,16 @@ pub(crate) fn AttentionItems(
     rsx! {
         ul { class: "item-list", "aria-label": "{t.get(Msg::AttentionItemsLabel)}",
             for (index , item) in items.into_iter().enumerate() {
-                AttentionItem { key: "{item.item_key}", part, scope, item, marks, lead: lead && index == 0 }
+                AttentionItem {
+                    key: "{item.item_key}",
+                    part,
+                    scope,
+                    outcome: outcome_key.as_deref() == Some(item.item_key.as_str()),
+                    order: order.clone(),
+                    item,
+                    marks,
+                    lead: lead && index == 0,
+                }
             }
         }
     }
@@ -928,6 +1047,8 @@ fn AttentionItem(
     item: AttentionItemWire,
     marks: AttentionMarks,
     lead: bool,
+    outcome: bool,
+    order: Rc<Vec<String>>,
 ) -> Element {
     let t = use_text();
     let place = part.place();
@@ -988,7 +1109,11 @@ fn AttentionItem(
                             busy: pending,
                             described_by: reason_id.clone(),
                             onclick: move |_| {
-                                marks.mark(part, scope, vec![key.clone()]);
+                                let origin = MarkOrigin::Item {
+                                    key: key.clone(),
+                                    order: order.as_ref().clone(),
+                                };
+                                marks.mark_from(part, scope, vec![key.clone()], origin);
                             },
                         }
                     }
@@ -996,6 +1121,9 @@ fn AttentionItem(
             }
             if lead {
                 p { class: "type-meta", "{t.get(Msg::OverviewGuidance)}" }
+            }
+            if outcome {
+                AttentionOutcome { part, marks }
             }
         }
     }
@@ -2528,7 +2656,13 @@ mod tests {
     #[component]
     fn ItemsHarness(part: AttentionPart, items: Vec<AttentionItemWire>, lead: bool) -> Element {
         let marks = use_attention_marks(use_signal(|| 0_u64));
-        rsx! { AttentionItems { part, items, marks, scope: Some(Uuid::from_u128(7)), lead } }
+        let order = Rc::new(
+            items
+                .iter()
+                .map(|item| item.item_key.clone())
+                .collect::<Vec<String>>(),
+        );
+        rsx! { AttentionItems { part, items, order, marks, scope: Some(Uuid::from_u128(7)), lead } }
     }
 
     fn render_items(part: AttentionPart, items: Vec<AttentionItemWire>, lead: bool) -> String {
@@ -3318,7 +3452,8 @@ mod tests {
             "{line}"
         );
         // Leaving the screen before the answer forgets the request's screen:
-        // the answer is kept (shown on return), the focus is not taken.
+        // the success is not told on return (the record itself is in the
+        // list), and the focus is not taken.
         assert!(dom.in_runtime(|| marks.mark(AttentionPart::List, topic(), vec![key("b")])));
         drive(&mut dom).await;
         dom.in_runtime(|| {
@@ -3335,7 +3470,7 @@ mod tests {
         drive(&mut dom).await;
         let line = dom.in_runtime(|| marks.describe());
         assert!(
-            line.contains("pending=false outcome=Some((List, true)) retained=false")
+            line.contains("pending=false outcome=None retained=false")
                 && line.contains("asked=None"),
             "{line}"
         );
@@ -3346,7 +3481,8 @@ mod tests {
         });
         drive(&mut dom).await;
         let html = dioxus_ssr::render(&dom);
-        assert!(html.contains("Marked as read."), "{html}");
+        assert!(!html.contains("Marked as read."), "{html}");
+        assert!(!html.contains("id=\"attention-mark-outcome\""), "{html}");
     }
 
     #[cfg(feature = "server")]
@@ -3393,8 +3529,11 @@ mod tests {
             answer_mark(&held, 0, true);
             drive(&mut dom).await;
             let line = dom.in_runtime(|| marks.describe());
+            // The answer settles the frame's state either way; only the
+            // screen that is there tells it.
+            let told = if leave { "None" } else { "Some((List, true))" };
             assert!(
-                line.contains("pending=false outcome=Some((List, true)) retained=false"),
+                line.contains(&format!("pending=false outcome={told} retained=false")),
                 "leave {leave}: {line}"
             );
             assert_eq!(
@@ -3403,7 +3542,7 @@ mod tests {
                 "leave {leave}"
             );
             if leave {
-                // Back on the overview the answer is shown.
+                // Back on the overview the success is not drawn.
                 dom.in_runtime(|| {
                     let mut show = probe.show;
                     show.set(true);
@@ -3411,12 +3550,296 @@ mod tests {
                 drive(&mut dom).await;
             }
             let html = dioxus_ssr::render(&dom);
-            assert!(
-                html.contains("id=\"attention-mark-outcome\"")
-                    && html.matches("Marked as read.").count() == 1,
+            let drawn = usize::from(!leave);
+            assert_eq!(
+                html.matches("id=\"attention-mark-outcome\"").count(),
+                drawn,
+                "leave {leave}: {html}"
+            );
+            assert_eq!(
+                html.matches("Marked as read.").count(),
+                drawn,
                 "leave {leave}: {html}"
             );
         }
+    }
+
+    // ── Where the outcome line stands ──────────────────────────────────────
+
+    #[cfg(feature = "server")]
+    #[derive(Clone, Copy)]
+    struct PlaceProbe {
+        marks: Signal<Option<AttentionMarks>>,
+        keys: Signal<Vec<&'static str>>,
+        read: Signal<Vec<&'static str>>,
+        show: Signal<bool>,
+    }
+
+    /// One list of the keys in `keys` (those in `read` are read), as the
+    /// router mounts it.
+    #[cfg(feature = "server")]
+    #[component]
+    fn PlaceHarness() -> Element {
+        let probe = use_context::<PlaceProbe>();
+        let marks = use_attention_marks(use_signal(|| 0_u64));
+        use_hook(|| {
+            let mut handed = probe.marks;
+            handed.set(Some(marks));
+        });
+        let read = (probe.read)();
+        let items = (probe.keys)()
+            .into_iter()
+            .map(|letter| {
+                let mut shown = item(letter, AttentionCategoryWire::ExpertRequests, 1);
+                shown.read = read.contains(&letter);
+                shown
+            })
+            .collect();
+        let view = AttentionView {
+            list: Some(Rc::new(list(topic(), immediate(), items))),
+            failed: false,
+            announcement: String::new(),
+        };
+        rsx! {
+            if (probe.show)() {
+                AttentionSection {
+                    part: AttentionPart::List,
+                    view,
+                    marks,
+                    onretry: move |_: ()| {},
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "server")]
+    fn place_dom(
+        keys: &[&'static str],
+    ) -> (
+        VirtualDom,
+        PlaceProbe,
+        AttentionMarks,
+        Vec<(String, dioxus::dioxus_core::ElementId)>,
+    ) {
+        let mut dom = VirtualDom::new(PlaceHarness);
+        let probe = dom.in_scope(ScopeId::ROOT, || PlaceProbe {
+            marks: Signal::new(None),
+            keys: Signal::new(keys.to_vec()),
+            read: Signal::new(Vec::new()),
+            show: Signal::new(true),
+        });
+        dom.provide_root_context(probe);
+        let mutations = dom.rebuild_to_vec();
+        let buttons = mutations
+            .edits
+            .iter()
+            .filter_map(|edit| match edit {
+                dioxus::dioxus_core::Mutation::SetAttribute {
+                    name: "id",
+                    value: dioxus::dioxus_core::AttributeValue::Text(value),
+                    id,
+                    ..
+                } if value.starts_with("attention-mark-") => Some((value.clone(), *id)),
+                _ => None,
+            })
+            .collect();
+        let marks = dom
+            .in_runtime(|| *probe.marks.peek())
+            .expect("the harness hands over its marks");
+        (dom, probe, marks, buttons)
+    }
+
+    /// The key of the item whose `<li>` holds the outcome line (none: it
+    /// stands outside every item); the line is there exactly once.
+    #[cfg(feature = "server")]
+    fn outcome_owner(html: &str) -> Option<String> {
+        const ID: &str = "id=\"attention-mark-outcome\"";
+        const KEY: &str = "data-item-key=\"";
+        assert_eq!(html.matches(ID).count(), 1, "{html}");
+        let at = html.find(ID).expect("counted");
+        let before = &html[..at];
+        let item = before.rfind(KEY)?;
+        if before[item..].contains("</li>") {
+            return None;
+        }
+        Some(before[item + KEY.len()..item + KEY.len() + 64].to_owned())
+    }
+
+    #[cfg(feature = "server")]
+    fn set_keys(dom: &mut VirtualDom, probe: PlaceProbe, keys: &[&'static str]) {
+        dom.in_runtime(|| {
+            let mut now = probe.keys;
+            now.set(keys.to_vec());
+        });
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_outcome_stands_inside_the_item_that_was_marked_once() {
+        for letter in ["a", "b", "d"] {
+            let held = hold_marks();
+            let (mut dom, probe, marks, buttons) = place_dom(&["a", "b", "c", "d"]);
+            press(
+                &mut dom,
+                button(&buttons, &format!("attention-mark-{}", key(letter))),
+            );
+            drive(&mut dom).await;
+            // Nothing is drawn before the answer.
+            let html = dioxus_ssr::render(&dom);
+            assert!(!html.contains("attention-mark-outcome"), "{letter}: {html}");
+            answer_mark(&held, 0, true);
+            drive(&mut dom).await;
+            let html = dioxus_ssr::render(&dom);
+            assert_eq!(outcome_owner(&html), Some(key(letter)), "{letter}");
+            assert_eq!(html.matches("Marked as read.").count(), 1, "{letter}");
+            // The focus was asked once, at the answer: nothing is left to
+            // ask, and a later read does not ask again.
+            let line = dom.in_runtime(|| marks.describe());
+            assert!(line.contains("asked=None"), "{letter}: {line}");
+            dom.in_runtime(|| {
+                let mut read = probe.read;
+                read.set(vec![letter]);
+            });
+            drive(&mut dom).await;
+            let html = dioxus_ssr::render(&dom);
+            assert_eq!(outcome_owner(&html), Some(key(letter)), "{letter}");
+            let line = dom.in_runtime(|| marks.describe());
+            assert!(line.contains("asked=None"), "{letter}: {line}");
+        }
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_vanished_item_moves_the_outcome_to_the_next_item_or_the_previous_one() {
+        // (marked, the list after the read, where the line stands)
+        let cases: [(&str, &[&'static str], &str); 3] = [
+            ("b", &["a", "c"], "c"),
+            ("c", &["a", "b"], "b"),
+            ("a", &["b", "c"], "b"),
+        ];
+        for (marked, after, owner) in cases {
+            let held = hold_marks();
+            let (mut dom, probe, marks, buttons) = place_dom(&["a", "b", "c"]);
+            press(
+                &mut dom,
+                button(&buttons, &format!("attention-mark-{}", key(marked))),
+            );
+            drive(&mut dom).await;
+            // The item vanishes before its answer comes: the request and the
+            // line it will draw stay the part's.
+            set_keys(&mut dom, probe, after);
+            drive(&mut dom).await;
+            answer_mark(&held, 0, true);
+            drive(&mut dom).await;
+            let html = dioxus_ssr::render(&dom);
+            assert_eq!(outcome_owner(&html), Some(key(owner)), "{marked}");
+            assert_eq!(html.matches("Marked as read.").count(), 1, "{marked}");
+            let line = dom.in_runtime(|| marks.describe());
+            assert!(line.contains("asked=None"), "{marked}: {line}");
+            // The line follows a second disappearance.
+            let rest: Vec<&'static str> = after
+                .iter()
+                .copied()
+                .filter(|letter| *letter != owner)
+                .collect();
+            set_keys(&mut dom, probe, &rest);
+            drive(&mut dom).await;
+            let html = dioxus_ssr::render(&dom);
+            assert_eq!(html.matches("Marked as read.").count(), 1, "{marked}");
+            assert!(outcome_owner(&html).is_some(), "{marked}: {html}");
+        }
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn mark_all_and_an_emptied_list_put_the_outcome_beside_the_mark_all_control() {
+        let held = hold_marks();
+        let (mut dom, probe, _marks, buttons) = place_dom(&["a", "b"]);
+        press(&mut dom, button(&buttons, "attention-mark-all"));
+        drive(&mut dom).await;
+        answer_mark(&held, 0, true);
+        drive(&mut dom).await;
+        let html = dioxus_ssr::render(&dom);
+        assert_eq!(outcome_owner(&html), None, "{html}");
+        let control = html.find("id=\"attention-mark-all\"").expect("control");
+        let outcome = html.find("id=\"attention-mark-outcome\"").expect("outcome");
+        assert!(control < outcome, "{html}");
+        // Everything read: the control is gone, the line stays once.
+        dom.in_runtime(|| {
+            let mut read = probe.read;
+            read.set(vec!["a", "b"]);
+        });
+        drive(&mut dom).await;
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("id=\"attention-mark-all\""), "{html}");
+        assert_eq!(outcome_owner(&html), None, "{html}");
+        assert_eq!(html.matches("Marked as read.").count(), 1, "{html}");
+
+        // A marked item whose list is empty after the read: the same place.
+        let held = hold_marks();
+        let (mut dom, probe, _marks, buttons) = place_dom(&["a"]);
+        press(
+            &mut dom,
+            button(&buttons, &format!("attention-mark-{}", key("a"))),
+        );
+        drive(&mut dom).await;
+        set_keys(&mut dom, probe, &[]);
+        drive(&mut dom).await;
+        answer_mark(&held, 0, true);
+        drive(&mut dom).await;
+        let html = dioxus_ssr::render(&dom);
+        assert_eq!(outcome_owner(&html), None, "{html}");
+        assert_eq!(html.matches("Marked as read.").count(), 1, "{html}");
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_success_ends_on_leaving_and_a_failure_with_its_resend_stays() {
+        let held = hold_marks();
+        let (mut dom, probe, marks, buttons) = place_dom(&["a", "b"]);
+        press(
+            &mut dom,
+            button(&buttons, &format!("attention-mark-{}", key("a"))),
+        );
+        drive(&mut dom).await;
+        answer_mark(&held, 0, false);
+        drive(&mut dom).await;
+        let html = dioxus_ssr::render(&dom);
+        assert_eq!(outcome_owner(&html), Some(key("a")), "{html}");
+        assert!(html.contains("-resend\""), "{html}");
+        // Away and back: the failure and its resend are still there, at the
+        // same item.
+        for show in [false, true] {
+            dom.in_runtime(|| {
+                let mut now = probe.show;
+                now.set(show);
+            });
+            drive(&mut dom).await;
+        }
+        let html = dioxus_ssr::render(&dom);
+        assert_eq!(outcome_owner(&html), Some(key("a")), "{html}");
+        assert!(
+            html.contains("Could not mark as read. Try again."),
+            "{html}"
+        );
+        assert!(html.contains("-resend\""), "{html}");
+        // The same command answered now: its success is told, then ends
+        // with the next leave.
+        assert!(dom.in_runtime(|| marks.resend(AttentionPart::List)));
+        drive(&mut dom).await;
+        answer_mark(&held, 1, true);
+        drive(&mut dom).await;
+        let html = dioxus_ssr::render(&dom);
+        assert_eq!(html.matches("Marked as read.").count(), 1, "{html}");
+        for show in [false, true] {
+            dom.in_runtime(|| {
+                let mut now = probe.show;
+                now.set(show);
+            });
+            drive(&mut dom).await;
+        }
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("attention-mark-outcome"), "{html}");
     }
 
     #[cfg(feature = "server")]

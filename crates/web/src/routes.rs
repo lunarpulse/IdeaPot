@@ -1963,6 +1963,16 @@ fn FrameTopic(id: String) -> Element {
     let assistant = crate::private_facilitator::use_assistant_state();
     let sharing = crate::sharing_preview::use_sharing_state(assistant.session, workbench_revision);
     let expert = crate::expert_records::use_expert_state(assistant.session_revision);
+    // The frame (and the private panel beside the outlet) outlives a move
+    // between screens: a success sentence of a share, a stop, a sent expert
+    // request or a claim draft ends when the route changes, and an answer
+    // sent before the move is told no sentence on the screen reached.
+    use_effect(use_reactive!(|route| {
+        let _ = &route;
+        sharing.screen_left();
+        assistant.claim_drafts.screen_left();
+        expert.screen_left();
+    }));
     let suggestions = crate::wording_suggestions::use_suggestion_state(assistant.session);
     let mut session = assistant.session;
     let mut resource = crate::topic_frame::use_topic_read_from(

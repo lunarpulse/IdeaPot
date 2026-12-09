@@ -3,14 +3,14 @@ title: '12.31 Result placement, success lifetime and the empty proposal box'
 type: 'feature'
 ticket: '31'
 created: '2026-12-08'
-status: 'in-progress'
-baseline_revision: 'PENDING'
+status: 'built'
+baseline_revision: '840ee5d6f8105a5a9b46f39cfc8be28398debd95'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
 review: 'quick'
 review_source: 'pinned'
-lenses_ran: []
+lenses_ran: ['quick']
 review_loop_iteration: 0
 followup_review_recommended: false
 context: ['{project-root}/CONVENTIONS.md', '{project-root}/_bmad-output/initiative-ideapot-shared-context/epic-experience-conformance/epic-experience-conformance.md']
@@ -77,7 +77,21 @@ deferred: []
 
 ## Plan Change Log
 
+- `OnDemand::left()` clears the success and `committed()` never draws a confirmation received while away, so every `FormDisclosure` user follows the rule; tests in artifact/concept/impact/topic-screen suites that pinned the old away-confirmation draw were migrated.
+- New `success_lifetime.rs` (presence, topic-version expiry and panel-open helpers) for frame-owned receipts (sharing, expert, claim draft, wording suggestion, re-import).
+- Mark as read: the outcome stays one element but is drawn inside the marked item's `li` (next/previous surviving item, then beside the mark-all row, then after the list); origin lives in `MarkState`.
+
 ## Review Triage Log
+
+- Sharing receipts survive route changes inside one area: **patch** (route-keyed departure).
+- Panel-originated sharing success waits for the panel to reopen: **patch** (closing clears success).
+- Share and stop receipts both shown for one item: **patch**.
+- Claim-draft ready and sent-expert notices only watch panel-open: **patch** (also departure).
+- Official receipt stamped with the read's version: **patch** (the record's own topic version).
+- Expert receipt expiry kept in the volatile list component (a live reset can re-stamp an expired notice): **reject** -- low probability (needs a reset between the answer and expiry) and the fix moves expiry stamps into frame state; recorded as residual risk.
+- Focus lost if the marked item vanishes after the focus landed: **reject** -- marked items stay listed as `Read` (read model unchanged); a removal needs another member's action and the browser then falls back to the document; the vanished-item placement is covered by Rust tests.
+- Two browser assertions still required the old lifetime (`impact-area`, `relation-list`): **patch**.
+- Mark-all placement test could not tell old from new layout: **patch** (adjacency to the control row where deterministic).
 
 ## Design Notes
 
@@ -86,3 +100,14 @@ deferred: []
 **Commands:**
 - `cargo fmt --all --check`; workspace clippy; wasm clippy (`--features web`); `cargo test -p ideapot-web --features server --lib`; `cargo xtask experience-check`; `cargo xtask verify` -- expected: pass
 - Full e2e on PG and Turso via the verify-browser runner -- expected: all pass
+
+## Auto Run Result
+
+**Built.** A success sentence that is the member's own record now ends on a follow-up change, on leaving and returning (route/area change, panel close for panel-originated receipts) and, where the receipt has a version, when the topic version moves past it; a success confirmed while away is never drawn (the record still lands). Failure, unknown outcome and resend, blocked reasons, retained drafts, `Copied.` and export results are unchanged. The empty wording-proposal wrapper is no longer drawn; `Mark as read` draws its single outcome inside the marked item's list item (next/previous surviving item, then beside the mark-all row, then after the list), focus and announcement once, and a late response draws and focuses nothing on another screen.
+
+**Verification (after the last edit):**
+- `cargo fmt --all --check`, workspace clippy, wasm clippy (`--features web`), `cargo test -p ideapot-web --features server --lib` (1446 passed), `cargo xtask experience-check` (0 violations), `cargo xtask verify` (all guards passed).
+- Full e2e after the last edit: PG 315 passed, Turso 315 passed (new `success-lifetime.spec.ts` included).
+
+**Residual risks:** the expert receipt's version stamp lives in the volatile list component (a live reset can re-stamp an expired notice); the wording-suggestion ready line still ends only on unmount; a vanished marked item after focus landed loses focus to the document (marked items stay listed as `Read`, so it needs another member's action); the vanished-item placement and the form-sent expert in-flight path are covered by Rust tests only; the mark-all adjacency e2e depends on holding the reread; real screen-reader speech (single announcement) is not measured (12.32, 14.10/13.9).
+
