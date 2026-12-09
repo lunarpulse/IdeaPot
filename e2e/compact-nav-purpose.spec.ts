@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { chromium, expect, test } from "@playwright/test";
 import type { Browser, BrowserContext, Page, TestInfo } from "@playwright/test";
 import { contextHeader, keyboardFocusReading, mainSettled, openTopic, reportLayout, routes, run, signIn } from "./support";
+import { readFocusCover } from "./structural";
 
 // 12.30: the opened navigation below 720px and a long purpose, with overlay and classic (space-taking) scrollbars, in English and Korean.
 // Contract (style/tailwind.css, `max-width: 719.98px`): the scroll owner is `.app-frame` (the open navigation, the toggle's row, the header and the
@@ -252,22 +253,12 @@ async function expectRing(page: Page, at: string): Promise<void> {
     const nav = document.querySelector("#workspace-nav");
     const foldedOpen = Boolean(toggle && nav && getComputedStyle(toggle.parentElement!).display !== "none" && getComputedStyle(nav).display !== "none"
       && document.querySelector(".app-frame--assistant-open") && window.innerWidth >= 720);
-    const left = Math.max(r.left, port.left);
-    const right = Math.min(r.right, port.right);
-    const top = Math.max(r.top, port.top);
-    const bottom = Math.min(r.bottom, port.bottom);
-    const visible = right > left && bottom > top;
-    let hit: { tag: string; id: string; cls: string; ok: boolean } | null = null;
-    if (visible) {
-      const found = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
-      if (found) hit = { tag: found.tagName.toLowerCase(), id: found.id, cls: String(found.className), ok: element.contains(found) || (found.tagName === "LABEL" && found.contains(element)) };
-    }
     const round = (value: number) => Math.round(value * 100) / 100;
     return {
       foldedOpen, inNav: Boolean(element.closest("#workspace-nav")), inScreen: Boolean(element.closest(".screen")), screenHeight: screen ? screen.clientHeight : null,
       tag: element.tagName.toLowerCase(), id: element.id, name: (element.getAttribute("aria-label") ?? element.textContent ?? "").trim().slice(0, 60),
       rect: { top: round(r.top), bottom: round(r.bottom), left: round(r.left), right: round(r.right) },
-      port: { top: round(port.top), bottom: round(port.bottom), left: round(port.left), right: round(port.right) }, visible, hit,
+      port: { top: round(port.top), bottom: round(port.bottom), left: round(port.left), right: round(port.right) },
     };
   }, SCROLLPORT);
   const detail = `${focused.tag}#${focused.id} "${focused.name}" rect ${JSON.stringify(focused.rect)} scrollport ${JSON.stringify(focused.port)}`;
@@ -302,14 +293,13 @@ async function expectRing(page: Page, at: string): Promise<void> {
   const edges = Object.entries(reading.clipped).filter(([edge]) => !(edge === "top" || edge === "bottom") || !(reason || tall));
   for (const [edge, pixels] of edges) expect(pixels, `${where}: ${edge} outline clipped by ${pixels} CSS px`).toBeLessThanOrEqual(0.1);
 
-  // Not covered: the element at the centre of the control's visible part is the control or inside it (or the label it sits in); nothing is scrolled to find out.
-  if (!focused.visible) {
-    if (reason) test.info().annotations.push({ type: "known-limit", description: `${where}: no visible part, hit test skipped` });
-    else expect(focused.visible, `${where}: the focused control has a visible part`).toBe(true);
-  } else if (focused.hit && !focused.hit.ok) {
-    const covering = `${focused.hit.tag}#${focused.hit.id}.${focused.hit.cls}`;
-    if (reason) test.info().annotations.push({ type: "known-limit", description: `${where}: covered by ${covering}` });
-    else expect(focused.hit.ok, `${where}: the focused control is covered by ${covering}`).toBe(true);
+  // Not covered: the shared visible-centre hit test (structural.ts) — the topmost element at the centre of the control's visible part is the control,
+  // something inside it, or the label that names it; nothing at all there fails too. Nothing is scrolled to find out. In the two documented >=720px
+  // states the finding is annotated instead of asserted (the option is `reason`, the predicate is the same).
+  const cover = await readFocusCover(page);
+  if (cover.problem) {
+    if (reason) test.info().annotations.push({ type: "known-limit", description: `${where}: ${cover.problem}` });
+    else expect(cover.problem, `${where}: the focused control is not covered`).toBeNull();
   }
 }
 

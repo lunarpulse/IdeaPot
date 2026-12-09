@@ -175,6 +175,42 @@ impl FocusScope {
     }
 }
 
+thread_local! {
+    /// How many explicit focus handoffs (the work mode switch) this document
+    /// has made; see [`handoff_epoch`].
+    static HANDOFF_EPOCH: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The count of explicit focus handoffs so far. A request remembers it when
+/// it is sent: an answer that finds it changed arrives after the member
+/// moved the focus on purpose, and must not take it back.
+pub(crate) fn handoff_epoch() -> u64 {
+    HANDOFF_EPOCH.with(std::cell::Cell::get)
+}
+
+fn bump_handoff() {
+    HANDOFF_EPOCH.with(|epoch| epoch.set(epoch.get().wrapping_add(1)));
+}
+
+/// The script that focuses the element `id` after two animation frames,
+/// unless an explicit handoff (see [`focus_element_in_view_script`]) came
+/// after it was asked for.
+fn focus_element_script(id: &str) -> String {
+    format!(crate::machine_text::JS_FOCUS_ELEMENT_SCRIPT!(), id = id)
+}
+
+/// The script of an explicit handoff of the focus (the work mode switch): it
+/// bumps the document's handoff count at once, so every focus request made
+/// before it that has not focused yet (a record landing, its retries,
+/// [`focus_element_script`]) ends without focusing. Requests made after it
+/// take the new count and are not affected.
+fn focus_element_in_view_script(id: &str) -> String {
+    format!(
+        crate::machine_text::JS_FOCUS_ELEMENT_IN_VIEW_SCRIPT!(),
+        id = id
+    )
+}
+
 /// Focuses the element `id` once the renderer has settled.
 pub(crate) fn focus_element_when_settled(id: &str) {
     #[cfg(test)]
@@ -183,9 +219,7 @@ pub(crate) fn focus_element_when_settled(id: &str) {
             .borrow_mut()
             .push(FocusRequest::Element(id.to_owned()))
     });
-    let _ = document::eval(&format!(
-        "requestAnimationFrame(() => requestAnimationFrame(() => document.getElementById('{id}')?.focus()));"
-    ));
+    let _ = document::eval(&focus_element_script(id));
 }
 
 /// [`focus_element_when_settled`], then scrolls the element to the nearest edge
@@ -201,9 +235,8 @@ pub(crate) fn focus_element_in_view_when_settled(id: &str) {
             .borrow_mut()
             .push(FocusRequest::Element(id.to_owned()))
     });
-    let _ = document::eval(&format!(
-        "requestAnimationFrame(() => requestAnimationFrame(() => {{ const el = document.getElementById('{id}'); if (el) {{ el.focus(); el.scrollIntoView({{ block: 'nearest', inline: 'nearest' }}); }} }}));"
-    ));
+    bump_handoff();
+    let _ = document::eval(&focus_element_in_view_script(id));
 }
 
 /// The script that focuses the first of the elements `ids` that is there,
@@ -294,9 +327,12 @@ mod tests {
         let guard = script
             .find("const editing = document.activeElement;")
             .expect("guard");
-        let ends = script
-            .find("dioxus.send(true); return;")
-            .expect("the wait ends");
+        // The editing branch is the one after the guard (the handoff check
+        // before it also sends true, for a different reason).
+        let ends = guard
+            + script[guard..]
+                .find("dioxus.send(true); return;")
+                .expect("the wait ends");
         let focus = script.find("element.focus()").expect("focus");
         // The check comes before the focus, and ends the wait (true) rather
         // than leaving it for a later try.
@@ -456,6 +492,45 @@ mod tests {
         assert!(
             cancel.contains("delete window.__ideapotFocusScopes?.['scope-9']"),
             "{cancel}"
+        );
+    }
+
+    #[test]
+    fn an_explicit_handoff_ends_the_focus_requests_made_before_it() {
+        let bump = "window.__ideapotFocusHandoff = (window.__ideapotFocusHandoff ?? 0) + 1;";
+        let take = "const handoff = (window.__ideapotFocusHandoff ?? 0);";
+        // The handoff bumps the count before its own frames, and takes none
+        // to compare: its own focus is never dropped.
+        let handoff = focus_element_in_view_script("work-mode-switch");
+        let frames = handoff.find("requestAnimationFrame").unwrap();
+        assert!(handoff.find(bump).unwrap() < frames, "{handoff}");
+        assert!(!handoff.contains("const handoff"), "{handoff}");
+        // A request takes the count when asked and compares it before it
+        // looks anything up or focuses: one asked before a bump differs and
+        // ends, one asked after a bump takes the new count and focuses.
+        for script in [
+            focus_when_shown_script("check-7", "scope-1"),
+            focus_element_script("work-mode-stay"),
+        ] {
+            let takes = script.find(take).expect("takes the count");
+            let frames = script.find("requestAnimationFrame").unwrap();
+            let checks = script
+                .find("if ((window.__ideapotFocusHandoff ?? 0) !== handoff)")
+                .expect("compares the count");
+            let focus = script.find(".focus()").unwrap();
+            assert!(
+                takes < frames && frames < checks && checks < focus,
+                "{script}"
+            );
+            assert!(!script.contains(bump), "{script}");
+        }
+        // A landing superseded by a handoff ends its wait (true) instead of
+        // being retried into a later focus theft.
+        let landing = focus_when_shown_script("check-7", "scope-1");
+        let checks = landing.find("!== handoff").unwrap();
+        assert!(
+            landing[checks..].starts_with("!== handoff) { dioxus.send(true); return; }"),
+            "{landing}"
         );
     }
 

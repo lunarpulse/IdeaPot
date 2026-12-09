@@ -496,6 +496,7 @@ pub(crate) fn BreadthDepthChecks(topic_id: String) -> Element {
             outcome: Msg::BreadthReady { n: count },
             offered: true,
             on_demand,
+            panel: true,
             blocked_reason: stop.clone(),
             data: LandingReads {
                 workbench: None,

@@ -713,6 +713,7 @@ pub(crate) fn InsightForm(topic_id: String) -> Element {
             outcome: Msg::InsightSaved,
             offered: session.is_some(),
             on_demand,
+            panel: true,
             data: LandingReads {
                 workbench: None,
                 understanding: None,
@@ -1109,6 +1110,7 @@ pub(crate) fn SummaryForm(topic_id: String) -> Element {
             outcome: Msg::SummaryGenerated,
             offered: true,
             on_demand,
+            panel: true,
             data: LandingReads {
                 workbench: None,
                 understanding: None,

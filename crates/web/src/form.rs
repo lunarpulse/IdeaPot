@@ -1271,6 +1271,10 @@ pub(crate) struct OnDemand {
     /// longer said. A record that itself moved the topic lands in a read at
     /// the version it made, so its own sentence stays.
     pub(crate) recorded_at: Option<u64>,
+    /// How many times the screen that holds the form has been left: a
+    /// request remembers the visit it was sent in, and its confirmation says
+    /// and focuses nothing in a later one.
+    pub(crate) visit: u64,
 }
 
 impl OnDemand {
@@ -1319,6 +1323,25 @@ impl OnDemand {
         }
     }
 
+    /// [`OnDemand::committed`] for a request sent in visit `sent_visit`: when
+    /// the screen has been left since, the record is in the list but the new
+    /// visit is told nothing and waits for no focus. With `focus_allowed`
+    /// false (the member handed the focus on purpose since the request was
+    /// sent) the record is told as usual but no focus is waited for.
+    pub(crate) fn committed_in(&mut self, landing: Landing, sent_visit: u64, focus_allowed: bool) {
+        if sent_visit == self.visit {
+            self.committed(landing);
+            if !focus_allowed {
+                self.focus_pending = None;
+            }
+        } else {
+            self.open = false;
+            self.recorded = false;
+            self.focus_pending = None;
+            self.recorded_at = None;
+        }
+    }
+
     pub(crate) fn focus_applied(&mut self) {
         self.focus_pending = None;
     }
@@ -1328,6 +1351,7 @@ impl OnDemand {
     /// confirmed from now on is neither told nor landed on.
     pub(crate) fn left(&mut self) {
         self.away = true;
+        self.visit = self.visit.wrapping_add(1);
         self.focus_pending = None;
         self.recorded = false;
         self.recorded_at = None;
@@ -1416,6 +1440,28 @@ pub(crate) fn use_landing(
         }
     });
     deferred
+}
+
+/// For a form drawn inside the private panel (`panel`): a closed panel is the
+/// screen left ([`OnDemand::left`]: the success sentence ends, the wait for
+/// the focus is cancelled, an answer that arrives meanwhile is told nothing)
+/// and opening it is the return ([`OnDemand::returned`]). Failures, drafts and
+/// retained requests are not touched. A form outside the panel passes `false`
+/// and is unaffected.
+pub(crate) fn use_panel_presence(on_demand: Signal<OnDemand>, panel: bool) {
+    let open = crate::success_lifetime::use_panel_open();
+    let mut on_demand = on_demand;
+    use_effect(use_reactive!(|panel, open| {
+        if panel {
+            if let Ok(mut state) = on_demand.try_write() {
+                if open {
+                    state.returned();
+                } else {
+                    state.left();
+                }
+            };
+        }
+    }));
 }
 
 /// The sentence beside a form's opening button after a confirmed record.
@@ -1586,10 +1632,16 @@ pub(crate) fn FormDisclosure(
     /// What opening the form focuses instead of its first field.
     #[props(default)]
     open_focus: Option<String>,
+    /// Whether the form is drawn inside the private panel: the panel is only
+    /// hidden while closed, so for its success sentence a closed panel is the
+    /// screen left ([`use_panel_presence`]).
+    #[props(default)]
+    panel: bool,
     #[props(into)] data: LandingReads,
     children: Element,
 ) -> Element {
     let deferred = use_landing(on_demand, data);
+    use_panel_presence(on_demand, panel);
     rsx! {
         FormDisclosureView {
             base,
@@ -2400,6 +2452,16 @@ impl<S: FormSpec> PartialEq for FormStore<S> {
     }
 }
 
+/// What a request remembers of the screen when it is sent: the visit it was
+/// sent in and the count of explicit focus handoffs (the work mode switch)
+/// made so far. Its confirmation says and focuses nothing in a later visit,
+/// and moves no focus once the member has handed the focus on since.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Sent {
+    pub(crate) visit: u64,
+    pub(crate) handoff: u64,
+}
+
 /// Where the server's answers to one kind of form's requests settle: the
 /// forms' states, the read a confirmation starts again and whom else the
 /// frame tells of it.
@@ -2419,12 +2481,15 @@ impl<S: FormSpec> Copy for Answers<S> {}
 
 impl<S: FormSpec> Answers<S> {
     /// The server's answer to `request`, sent for the form of `key` at
-    /// `generation` (`base` is the form's id base): the form's state settles;
+    /// `generation` (`base` is the form's id base) in visit `sent_visit` of
+    /// the screen: the form's state settles;
     /// a confirmed record closes the form, asks for the focus to go to what
     /// the receipt names, is told with its receipt to whom the store tells
     /// it, starts the read again and returns the focus to the opening button;
-    /// a failure focuses the field its sentence is tied to. An answer to a
-    /// request sent before a reset settles nothing.
+    /// a failure focuses the field its sentence is tied to. A confirmation
+    /// whose request was sent in an earlier visit still settles and lands in
+    /// the list but says nothing and moves no focus in the visit that is
+    /// there now. An answer to a request sent before a reset settles nothing.
     fn answered(
         self,
         key: Uuid,
@@ -2432,6 +2497,7 @@ impl<S: FormSpec> Answers<S> {
         base: &str,
         request: &S::Request,
         result: Result<Receipt<S>, ServerFnError>,
+        sent: Sent,
     ) {
         let Some(slot) = self.slots.peek().get(&key).copied() else {
             return;
@@ -2443,14 +2509,22 @@ impl<S: FormSpec> Answers<S> {
         match settled {
             Ok(receipt) => {
                 if let Some(landing) = request.landing(&receipt) {
-                    on_demand.write().settled(Ok(landing));
+                    on_demand.write().committed_in(
+                        landing,
+                        sent.visit,
+                        sent.handoff == crate::section_scroll::handoff_epoch(),
+                    );
                 }
                 if let Some(confirmed) = self.confirmed {
                     confirmed.call((key, receipt));
                 }
                 let mut revision = self.revision;
                 revision += 1;
-                crate::section_scroll::focus_element_when_settled(&format!("{base}-toggle"));
+                if on_demand.peek().visit == sent.visit
+                    && sent.handoff == crate::section_scroll::handoff_epoch()
+                {
+                    crate::section_scroll::focus_element_when_settled(&format!("{base}-toggle"));
+                }
             }
             Err(status) => {
                 on_demand.write().settled(Err(&status));
@@ -2466,6 +2540,18 @@ impl<S: FormSpec> Answers<S> {
 /// the answer: an upload is followed by the request that carries its
 /// reference, and the request's answer is [`Answers::answered`].
 async fn drive<S: FormSpec>(answers: Answers<S>, first: Outgoing<S>) {
+    let sent_visit = match &first {
+        Outgoing::Upload { key, .. } | Outgoing::Send { key, .. } => answers
+            .slots
+            .peek()
+            .get(key)
+            .copied()
+            .map_or(0, |slot| slot.on_demand.peek().visit),
+    };
+    let sent = Sent {
+        visit: sent_visit,
+        handoff: crate::section_scroll::handoff_epoch(),
+    };
     let mut outgoing = first;
     loop {
         match outgoing {
@@ -2530,7 +2616,7 @@ async fn drive<S: FormSpec>(answers: Answers<S>, first: Outgoing<S>) {
                     }
                 };
                 let result = request.clone().send_reporting(report).await;
-                answers.answered(key, generation, &base, &request, result);
+                answers.answered(key, generation, &base, &request, result, sent);
                 return;
             }
         }
@@ -2667,9 +2753,13 @@ impl<S: FormSpec> FormStore<S> {
         for slot in slots {
             let (mut model, mut on_demand) = (slot.model, slot.on_demand);
             model.write().reset();
-            let away = on_demand.peek().away;
+            let (away, visit) = {
+                let state = on_demand.peek();
+                (state.away, state.visit)
+            };
             on_demand.set(OnDemand {
                 away,
+                visit,
                 ..OnDemand::default()
             });
         }
@@ -2701,8 +2791,48 @@ impl<S: FormSpec> FormStore<S> {
         request: &S::Request,
         result: Result<Receipt<S>, ServerFnError>,
     ) {
+        let sent_visit = self
+            .answers
+            .slots
+            .peek()
+            .get(&key)
+            .map_or(0, |slot| slot.on_demand.peek().visit);
+        self.answered_in(key, generation, base, request, result, sent_visit);
+    }
+
+    /// [`FormStore::answered_in`] for a request sent in visit `sent.visit`
+    /// when the document had made `sent.handoff` focus handoffs.
+    #[cfg(test)]
+    pub(crate) fn answered_after_handoff(
+        self,
+        key: Uuid,
+        generation: u64,
+        base: &str,
+        request: &S::Request,
+        result: Result<Receipt<S>, ServerFnError>,
+        sent: Sent,
+    ) {
         self.answers
-            .answered(key, generation, base, request, result);
+            .answered(key, generation, base, request, result, sent);
+    }
+
+    /// [`FormStore::answered`] for a request sent in visit `sent_visit`.
+    #[cfg(test)]
+    pub(crate) fn answered_in(
+        self,
+        key: Uuid,
+        generation: u64,
+        base: &str,
+        request: &S::Request,
+        result: Result<Receipt<S>, ServerFnError>,
+        sent_visit: u64,
+    ) {
+        let sent = Sent {
+            visit: sent_visit,
+            handoff: crate::section_scroll::handoff_epoch(),
+        };
+        self.answers
+            .answered(key, generation, base, request, result, sent);
     }
 }
 
@@ -7109,6 +7239,292 @@ pub(crate) mod tests {
         );
     }
 
+    /// The check-style harness for the visit rule: a store of `Numbered`
+    /// forms (key 5) whose requests the test sends and answers itself.
+    #[derive(Clone, Copy)]
+    struct SeamProbe {
+        store: Signal<Option<FormStore<Numbered>>>,
+        told: Signal<u32>,
+    }
+
+    #[component]
+    fn SeamHarness() -> Element {
+        let probe = use_context::<SeamProbe>();
+        let mut told = probe.told;
+        let confirmed = use_callback(move |_: (Uuid, Numbers)| {
+            told += 1;
+        });
+        let store = use_form_store_with::<Numbered>(use_signal(|| 0_u64), Some(confirmed));
+        let _form = use_form(store, id(5), id(9), "numbered".into(), 0);
+        use_hook(|| {
+            let mut shared = probe.store;
+            shared.set(Some(store));
+        });
+        rsx! {
+            p { "form" }
+        }
+    }
+
+    fn seam_dom() -> (VirtualDom, SeamProbe) {
+        let mut dom = VirtualDom::new(SeamHarness);
+        let probe = dom.in_scope(ScopeId::ROOT, || SeamProbe {
+            store: Signal::new(None),
+            told: Signal::new(0),
+        });
+        dom.provide_root_context(probe);
+        dom.rebuild_in_place();
+        (dom, probe)
+    }
+
+    fn seam_store(dom: &VirtualDom, probe: SeamProbe) -> FormStore<Numbered> {
+        dom.in_runtime(|| probe.store.peek().expect("the harness shared its store"))
+    }
+
+    /// Submits meaning 7 for key 5 without sending it (the test answers),
+    /// returning the request's generation.
+    fn seam_submit(dom: &VirtualDom, store: FormStore<Numbered>) -> u64 {
+        dom.in_runtime(|| {
+            let mut model = store.slot(id(5)).model;
+            let mut write = model.write();
+            write.edit(7);
+            assert!(matches!(write.submit(id(9)), Submission::Send(_)));
+            write.generation
+        })
+    }
+
+    fn seam_answer(
+        dom: &VirtualDom,
+        store: FormStore<Numbered>,
+        generation: u64,
+        sent_visit: u64,
+        result: Result<Numbers, ServerFnError>,
+    ) {
+        let request = NumberedRequest {
+            command_id: Uuid::nil(),
+            meaning: 7,
+        };
+        dom.in_scope(ScopeId::ROOT, || {
+            store.answered_in(id(5), generation, "numbered", &request, result, sent_visit);
+        });
+    }
+
+    fn seam_state(dom: &VirtualDom, store: FormStore<Numbered>) -> OnDemand {
+        dom.in_runtime(|| store.slot(id(5)).on_demand.peek().clone())
+    }
+
+    fn seam_numbers() -> Result<Numbers, ServerFnError> {
+        Ok(Numbers {
+            meaning: 7,
+            version: 3,
+        })
+    }
+
+    fn seam_visit(dom: &VirtualDom, store: FormStore<Numbered>, leave: bool) {
+        dom.in_runtime(|| {
+            let mut on_demand = store.slot(id(5)).on_demand;
+            if leave {
+                on_demand.write().left();
+            } else {
+                on_demand.write().returned();
+            }
+        });
+    }
+
+    #[test]
+    fn an_answer_from_an_earlier_visit_neither_tells_nor_lands_in_the_new_visit() {
+        let (dom, probe) = seam_dom();
+        let store = seam_store(&dom, probe);
+        dom.in_runtime(|| {
+            let mut on_demand = store.slot(id(5)).on_demand;
+            on_demand.write().opened();
+        });
+        let generation = seam_submit(&dom, store);
+        let sent_visit = seam_state(&dom, store).visit;
+        seam_visit(&dom, store, true);
+        seam_visit(&dom, store, false);
+        assert_eq!(seam_state(&dom, store).visit, sent_visit + 1);
+        seam_answer(&dom, store, generation, sent_visit, seam_numbers());
+        let state = seam_state(&dom, store);
+        assert!(!state.open, "the record settled: the form closes");
+        assert!(!state.recorded, "no sentence in the new visit");
+        assert!(state.focus_pending.is_none(), "no landing in the new visit");
+        assert_eq!(
+            dom.in_runtime(|| *probe.told.peek()),
+            1,
+            "the record is still told to the frame"
+        );
+    }
+
+    #[test]
+    fn an_answer_from_the_same_visit_tells_and_lands() {
+        let (dom, probe) = seam_dom();
+        let store = seam_store(&dom, probe);
+        let generation = seam_submit(&dom, store);
+        let sent_visit = seam_state(&dom, store).visit;
+        seam_answer(&dom, store, generation, sent_visit, seam_numbers());
+        let state = seam_state(&dom, store);
+        assert!(state.recorded);
+        assert_eq!(
+            state.focus_pending,
+            Some(Landing::Meaning {
+                meaning: 7,
+                version: 3
+            })
+        );
+    }
+
+    #[test]
+    fn the_visit_rule_survives_a_reset() {
+        let (dom, probe) = seam_dom();
+        let store = seam_store(&dom, probe);
+        seam_visit(&dom, store, true);
+        seam_visit(&dom, store, false);
+        let visit = seam_state(&dom, store).visit;
+        assert_eq!(visit, 1);
+        dom.in_runtime(|| store.reset());
+        assert_eq!(
+            seam_state(&dom, store).visit,
+            visit,
+            "a reset keeps the visit"
+        );
+        // Sent in this visit after the reset, answered in the next one.
+        let generation = seam_submit(&dom, store);
+        seam_visit(&dom, store, true);
+        seam_visit(&dom, store, false);
+        seam_answer(&dom, store, generation, visit, seam_numbers());
+        let state = seam_state(&dom, store);
+        assert!(!state.recorded && state.focus_pending.is_none());
+        // A request sent in the visit that is still current tells.
+        let generation = seam_submit(&dom, store);
+        seam_answer(&dom, store, generation, visit + 1, seam_numbers());
+        assert!(seam_state(&dom, store).recorded);
+    }
+
+    fn seam_answer_sent(dom: &VirtualDom, store: FormStore<Numbered>, generation: u64, sent: Sent) {
+        let request = NumberedRequest {
+            command_id: Uuid::nil(),
+            meaning: 7,
+        };
+        dom.in_scope(ScopeId::ROOT, || {
+            store.answered_after_handoff(
+                id(5),
+                generation,
+                "numbered",
+                &request,
+                seam_numbers(),
+                sent,
+            );
+        });
+    }
+
+    fn toggle_focus_requests() -> usize {
+        crate::section_scroll::FOCUS_REQUESTS.with(|asked| {
+            asked
+                .borrow()
+                .iter()
+                .filter(|request| {
+                    matches!(request, crate::section_scroll::FocusRequest::Element(name) if name == "numbered-toggle")
+                })
+                .count()
+        })
+    }
+
+    #[test]
+    fn an_answer_after_an_explicit_handoff_tells_but_takes_no_focus() {
+        let (dom, probe) = seam_dom();
+        let store = seam_store(&dom, probe);
+        let generation = seam_submit(&dom, store);
+        let sent = Sent {
+            visit: seam_state(&dom, store).visit,
+            handoff: crate::section_scroll::handoff_epoch(),
+        };
+        dom.in_scope(ScopeId::ROOT, || {
+            crate::section_scroll::focus_element_in_view_when_settled("work-mode-switch");
+        });
+        crate::section_scroll::FOCUS_REQUESTS.with(|asked| asked.borrow_mut().clear());
+        seam_answer_sent(&dom, store, generation, sent);
+        let state = seam_state(&dom, store);
+        assert!(state.recorded, "the record is still told");
+        assert!(!state.open, "and the form closes");
+        assert!(state.focus_pending.is_none(), "no landing after a handoff");
+        assert_eq!(toggle_focus_requests(), 0, "no focus back to the toggle");
+        assert_eq!(dom.in_runtime(|| *probe.told.peek()), 1);
+    }
+
+    #[test]
+    fn an_answer_with_no_handoff_since_it_was_sent_lands_and_focuses() {
+        let (dom, probe) = seam_dom();
+        let store = seam_store(&dom, probe);
+        let generation = seam_submit(&dom, store);
+        // A handoff before the request was sent does not count.
+        dom.in_scope(ScopeId::ROOT, || {
+            crate::section_scroll::focus_element_in_view_when_settled("work-mode-switch");
+        });
+        crate::section_scroll::FOCUS_REQUESTS.with(|asked| asked.borrow_mut().clear());
+        let sent = Sent {
+            visit: seam_state(&dom, store).visit,
+            handoff: crate::section_scroll::handoff_epoch(),
+        };
+        seam_answer_sent(&dom, store, generation, sent);
+        let state = seam_state(&dom, store);
+        assert!(state.recorded);
+        assert!(state.focus_pending.is_some());
+        assert_eq!(toggle_focus_requests(), 1);
+    }
+
+    #[test]
+    fn an_earlier_visit_and_a_handoff_together_still_tell_the_frame_and_focus_nothing() {
+        let (dom, probe) = seam_dom();
+        let store = seam_store(&dom, probe);
+        let generation = seam_submit(&dom, store);
+        let sent = Sent {
+            visit: seam_state(&dom, store).visit,
+            handoff: crate::section_scroll::handoff_epoch(),
+        };
+        seam_visit(&dom, store, true);
+        seam_visit(&dom, store, false);
+        dom.in_scope(ScopeId::ROOT, || {
+            crate::section_scroll::focus_element_in_view_when_settled("work-mode-switch");
+        });
+        crate::section_scroll::FOCUS_REQUESTS.with(|asked| asked.borrow_mut().clear());
+        seam_answer_sent(&dom, store, generation, sent);
+        let state = seam_state(&dom, store);
+        assert!(!state.recorded && state.focus_pending.is_none());
+        assert_eq!(toggle_focus_requests(), 0);
+        assert_eq!(dom.in_runtime(|| *probe.told.peek()), 1);
+    }
+
+    #[test]
+    fn a_failure_from_an_earlier_visit_still_reaches_the_model() {
+        let (dom, probe) = seam_dom();
+        let store = seam_store(&dom, probe);
+        dom.in_runtime(|| {
+            let mut on_demand = store.slot(id(5)).on_demand;
+            on_demand.write().opened();
+        });
+        let generation = seam_submit(&dom, store);
+        let sent_visit = seam_state(&dom, store).visit;
+        assert!(dom.in_runtime(|| store.slot(id(5)).model.peek().busy()));
+        seam_visit(&dom, store, true);
+        seam_visit(&dom, store, false);
+        seam_answer(
+            &dom,
+            store,
+            generation,
+            sent_visit,
+            Err(ServerFnError::new("refused")),
+        );
+        assert!(
+            !dom.in_runtime(|| store.slot(id(5)).model.peek().busy()),
+            "the failure settled the model"
+        );
+        assert!(
+            seam_state(&dom, store).open,
+            "a failure leaves the form open"
+        );
+        assert_eq!(dom.in_runtime(|| *probe.told.peek()), 0);
+    }
+
     /// Wire values for the tests that need a read.
     pub(crate) mod fixtures {
         use ideapot_kernel::Uuid;
@@ -7607,6 +8023,133 @@ pub(crate) mod tests {
         let mut state = OnDemand::default();
         state.committed(landing);
         state
+    }
+
+    #[derive(Clone, Copy)]
+    struct PanelProbe {
+        facts: Signal<Option<crate::context_header::HeaderFacts>>,
+        on_demand: Signal<OnDemand>,
+        assistant: Signal<bool>,
+        panel: bool,
+    }
+
+    /// [`OutcomeHarness`] whose context says whether the private panel is
+    /// open, and whose disclosure is (or is not) drawn inside the panel.
+    #[component]
+    fn PanelHarness() -> Element {
+        let probe = use_context::<PanelProbe>();
+        use_context_provider(move || TopicContext {
+            facts: probe.facts,
+            view: Signal::new(ContentView::Exploration),
+            read_again: Signal::new(0),
+            assistant: probe.assistant,
+        });
+        rsx! {
+            FormDisclosure {
+                base: "check-understanding",
+                label: Msg::CheckUnderstandingOpen,
+                outcome: Msg::CheckRecorded,
+                offered: true,
+                on_demand: probe.on_demand,
+                panel: probe.panel,
+                data: reads(Some(understanding_read()), None),
+                p { "the form" }
+            }
+        }
+    }
+
+    fn panel_dom(panel: bool, on_demand: OnDemand) -> (VirtualDom, PanelProbe) {
+        let mut dom = VirtualDom::new(PanelHarness);
+        let probe = dom.in_scope(ScopeId::ROOT, || PanelProbe {
+            facts: Signal::new(Some(facts(4))),
+            on_demand: Signal::new(on_demand),
+            assistant: Signal::new(true),
+            panel,
+        });
+        dom.provide_root_context(probe);
+        dom.rebuild_in_place();
+        settle_outcome(&mut dom);
+        (dom, probe)
+    }
+
+    fn set_panel(dom: &mut VirtualDom, probe: PanelProbe, open: bool) {
+        dom.in_runtime(|| {
+            let mut assistant = probe.assistant;
+            assistant.set(open);
+        });
+        settle_outcome(dom);
+    }
+
+    fn panel_said(dom: &mut VirtualDom) -> bool {
+        let html = dioxus_ssr::render(dom);
+        assert!(html.contains("id=\"check-understanding-toggle\""), "{html}");
+        html.contains("id=\"check-understanding-outcome\"")
+    }
+
+    #[test]
+    fn a_panel_form_success_line_ends_when_the_panel_closes() {
+        let (mut dom, probe) = panel_dom(true, committed_at(Landing::Check { id: id(2) }));
+        assert!(panel_said(&mut dom));
+        set_panel(&mut dom, probe, false);
+        assert!(!panel_said(&mut dom), "a closed panel is the screen left");
+        set_panel(&mut dom, probe, true);
+        assert!(!panel_said(&mut dom), "never told again on reopening");
+        let state = dom.in_runtime(|| probe.on_demand.peek().clone());
+        assert!(!state.away && state.focus_pending.is_none());
+    }
+
+    #[test]
+    fn a_panel_form_answer_arriving_while_the_panel_is_closed_is_not_told() {
+        let (mut dom, probe) = panel_dom(true, OnDemand::default());
+        let sent_in = dom.in_runtime(|| probe.on_demand.peek().visit);
+        set_panel(&mut dom, probe, false);
+        dom.in_runtime(|| {
+            let mut state = probe.on_demand;
+            state
+                .write()
+                .committed_in(Landing::Check { id: id(2) }, sent_in, true);
+        });
+        settle_outcome(&mut dom);
+        set_panel(&mut dom, probe, true);
+        assert!(!panel_said(&mut dom));
+        let state = dom.in_runtime(|| probe.on_demand.peek().clone());
+        assert!(
+            state.focus_pending.is_none(),
+            "no landing nobody is there for"
+        );
+        // The reopened panel tells what is answered from then on.
+        dom.in_runtime(|| {
+            let mut state = probe.on_demand;
+            let visit = state.peek().visit;
+            state
+                .write()
+                .committed_in(Landing::Check { id: id(2) }, visit, true);
+        });
+        settle_outcome(&mut dom);
+        assert!(panel_said(&mut dom));
+    }
+
+    #[test]
+    fn closing_the_panel_keeps_what_is_not_success() {
+        let open = OnDemand {
+            open: true,
+            ..OnDemand::default()
+        };
+        let (mut dom, probe) = panel_dom(true, open);
+        set_panel(&mut dom, probe, false);
+        set_panel(&mut dom, probe, true);
+        let state = dom.in_runtime(|| probe.on_demand.peek().clone());
+        assert!(state.open, "an opened form with its draft stays open");
+    }
+
+    #[test]
+    fn a_form_outside_the_panel_keeps_its_success_line_when_the_panel_closes() {
+        let (mut dom, probe) = panel_dom(false, committed_at(Landing::Check { id: id(2) }));
+        assert!(panel_said(&mut dom));
+        set_panel(&mut dom, probe, false);
+        assert!(panel_said(&mut dom));
+        set_panel(&mut dom, probe, true);
+        assert!(panel_said(&mut dom));
     }
 }
 

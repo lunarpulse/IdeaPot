@@ -1201,10 +1201,24 @@ pub(crate) use JS_FOCUS_FIELD_SCRIPT;
 
 macro_rules! JS_FOCUS_WHEN_SHOWN_SCRIPT {
     () => {
-        "const scopes = (window.__ideapotFocusScopes ??= {{}}); const epoch = (scopes['{scope}'] ??= 0); requestAnimationFrame(() => requestAnimationFrame(() => {{ if (scopes['{scope}'] !== epoch) {{ dioxus.send(false); return; }} const element = document.getElementById('{id}'); if (!element || element.closest('[hidden]')) {{ dioxus.send(false); return; }} const editing = document.activeElement; if (editing && editing !== element && editing.matches('textarea, select, input:not([type=button]):not([type=submit]):not([type=reset]):not([type=checkbox]):not([type=radio]):not([type=file])') && !editing.closest('[hidden]')) {{ dioxus.send(true); return; }} for (let d = element.closest('details'); d; d = d.parentElement && d.parentElement.closest('details')) d.open = true; element.focus(); dioxus.send(document.activeElement === element); }}));"
+        "const scopes = (window.__ideapotFocusScopes ??= {{}}); const epoch = (scopes['{scope}'] ??= 0); const handoff = (window.__ideapotFocusHandoff ?? 0); requestAnimationFrame(() => requestAnimationFrame(() => {{ if (scopes['{scope}'] !== epoch) {{ dioxus.send(false); return; }} if ((window.__ideapotFocusHandoff ?? 0) !== handoff) {{ dioxus.send(true); return; }} const element = document.getElementById('{id}'); if (!element || element.closest('[hidden]')) {{ dioxus.send(false); return; }} const editing = document.activeElement; if (editing && editing !== element && editing.matches('textarea, select, input:not([type=button]):not([type=submit]):not([type=reset]):not([type=checkbox]):not([type=radio]):not([type=file])') && !editing.closest('[hidden]')) {{ dioxus.send(true); return; }} for (let d = element.closest('details'); d; d = d.parentElement && d.parentElement.closest('details')) d.open = true; element.focus(); dioxus.send(document.activeElement === element); }}));"
     };
 }
 pub(crate) use JS_FOCUS_WHEN_SHOWN_SCRIPT;
+
+macro_rules! JS_FOCUS_ELEMENT_SCRIPT {
+    () => {
+        "const handoff = (window.__ideapotFocusHandoff ?? 0); requestAnimationFrame(() => requestAnimationFrame(() => {{ if ((window.__ideapotFocusHandoff ?? 0) !== handoff) return; document.getElementById('{id}')?.focus(); }}));"
+    };
+}
+pub(crate) use JS_FOCUS_ELEMENT_SCRIPT;
+
+macro_rules! JS_FOCUS_ELEMENT_IN_VIEW_SCRIPT {
+    () => {
+        "window.__ideapotFocusHandoff = (window.__ideapotFocusHandoff ?? 0) + 1; requestAnimationFrame(() => requestAnimationFrame(() => {{ const el = document.getElementById('{id}'); if (el) {{ el.focus(); el.scrollIntoView({{ block: 'nearest', inline: 'nearest' }}); }} }}));"
+    };
+}
+pub(crate) use JS_FOCUS_ELEMENT_IN_VIEW_SCRIPT;
 
 macro_rules! JS_CANCEL_FOCUS_SCRIPT {
     () => {

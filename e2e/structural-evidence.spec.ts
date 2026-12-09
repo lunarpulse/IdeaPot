@@ -236,6 +236,29 @@ test("the focused control is not covered while the content scrolls at 320, 390, 
     });
     const covered = await walkTab(page, readFocusCover, { focus: skipLink(page), until: stop => stop.problem !== null });
     expect(covered.at(-1)?.problem, "the planted cover is caught").toMatch(/structural-planted-cover covers its visible centre/);
+
+    // Planted: a label over the whole window that names ANOTHER control. A hit inside a label passes only when that label names the focused
+    // control, so the first stop is covered even though the label is "a label".
+    await page.goto(routes.topic(seeded.topic));
+    await readyOverview(page);
+    await page.evaluate(() => {
+      document.body.insertAdjacentHTML("beforeend",
+        '<input id="structural-planted-other-input" style="position: fixed; top: 0; left: 0; width: 4px; height: 4px;" tabindex="-1">'
+        + '<label id="structural-planted-label" for="structural-planted-other-input" style="position: fixed; inset: 0; z-index: 2147483647;"></label>');
+    });
+    const labelled = await walkTab(page, readFocusCover, { focus: skipLink(page), until: stop => stop.problem !== null });
+    expect(labelled.at(-1)?.problem, "a label naming another control is caught").toMatch(/label#structural-planted-label covers its visible centre/);
+
+    // Planted: nothing at the visible centre answers the hit test (every element ignores the pointer). The result is a blocking problem, never a pass.
+    await page.goto(routes.topic(seeded.topic));
+    await readyOverview(page);
+    await page.evaluate(() => {
+      const style = document.createElement("style");
+      style.textContent = "html, body, body * { pointer-events: none !important; }";
+      document.head.append(style);
+    });
+    const unanswered = await walkTab(page, readFocusCover, { focus: skipLink(page), until: stop => stop.problem !== null });
+    expect(unanswered.at(-1)?.problem, "a visible centre nothing answers is caught").toMatch(/covers its visible centre/);
   } finally {
     await cleanUp(contexts, directory);
   }

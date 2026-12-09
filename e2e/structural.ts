@@ -194,20 +194,28 @@ export async function readFocusCover(page: Page): Promise<Reading> {
     let top = Math.max(0, rect.top);
     let right = Math.min(document.documentElement.clientWidth, rect.right);
     let bottom = Math.min(document.documentElement.clientHeight, rect.bottom);
+    const viewport = `window ${document.documentElement.clientWidth}x${document.documentElement.clientHeight}`;
+    const round = (value: number) => Math.round(value * 100) / 100;
     const clips = (overflow: string) => overflow !== "visible";
+    const narrowedBy: string[] = [];
     for (let ancestor = active.parentElement; ancestor && ancestor !== document.documentElement; ancestor = ancestor.parentElement) {
       const { overflowX, overflowY } = getComputedStyle(ancestor);
       const box = ancestor.getBoundingClientRect();
+      const describe = `${ancestor.tagName.toLowerCase()}#${ancestor.id}.${String(ancestor.className).slice(0, 40)} overflow ${overflowX}/${overflowY} port x ${round(box.left + ancestor.clientLeft)}..${round(box.left + ancestor.clientLeft + ancestor.clientWidth)} y ${round(box.top + ancestor.clientTop)}..${round(box.top + ancestor.clientTop + ancestor.clientHeight)}`;
       if (clips(overflowX)) {
         left = Math.max(left, box.left + ancestor.clientLeft);
         right = Math.min(right, box.left + ancestor.clientLeft + ancestor.clientWidth);
+        narrowedBy.push(describe);
       }
       if (clips(overflowY)) {
         top = Math.max(top, box.top + ancestor.clientTop);
         bottom = Math.min(bottom, box.top + ancestor.clientTop + ancestor.clientHeight);
+        narrowedBy.push(describe);
       }
     }
-    if (right <= left || bottom <= top) return result(`"${name}" has focus but no part of it lies in the visible scrollport`);
+    if (right <= left || bottom <= top) {
+      return result(`"${name}" has focus but no part of it lies in the visible scrollport (control x ${round(rect.left)}..${round(rect.right)} y ${round(rect.top)}..${round(rect.bottom)}, ${viewport}, visible x ${round(left)}..${round(right)} y ${round(top)}..${round(bottom)}, clipped by ${narrowedBy.join("; ")})`);
+    }
     const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
     const own = hit !== null && (hit === active || active.contains(hit) || (hit.closest("label") as HTMLLabelElement | null)?.control === active);
     if (own) return result(null);
