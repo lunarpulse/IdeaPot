@@ -1751,26 +1751,50 @@ mod tests {
         assert!(!own_row.contains("grid-"), "{own_row}");
     }
 
-    /// S5 (12.25, K1 follow-up): below the compact width the toggle's row,
-    /// the header and the screen scroll together: the content column is the
-    /// scroll box (vertically; it still hides horizontal overflow), its
-    /// screen grows with its content and is no scroll box or size container
-    /// of its own. The rules come after the open frame's size container, so
-    /// they win there too. From the compact width up nothing of it applies:
+    /// S5 (12.25, K1 follow-up), 12.30: below the compact width the opened
+    /// navigation, the toggle's row, the header and the screen scroll
+    /// together: the frame is the scroll box (vertically; it still hides
+    /// horizontal overflow), the navigation has no height cap or scroll box,
+    /// the content column is no scroll box, and its screen grows with its
+    /// content and is no scroll box or size container of its own. The rules
+    /// come after the open frame's size container and the navigation's cap,
+    /// so they win there too. From the compact width up nothing of it applies:
     /// the column hides its overflow and the screen scrolls under the header.
     #[test]
-    fn below_the_compact_width_the_header_scrolls_with_the_screen() {
+    fn below_the_compact_width_the_navigation_and_header_scroll_with_the_screen() {
         let css = include_str!("../../../style/tailwind.css");
         let compact = css_token(css, "ds-space-breakpoint-compact");
         let opener = format!(
-            "@media (max-width: {}.98px) {{\n    .app-content {{",
+            "@media (max-width: {}.98px) {{\n    .app-frame:not(.app-frame--signed-out) {{",
             compact - 1
         );
         let query = css.find(&opener).unwrap_or_else(|| panic!("{opener}"));
         let block = &css[query..query + css[query..].find("\n  }\n").expect("the query ends")];
-        let column = css_rule(block, 0, "    .app-content");
-        assert!(column.contains("overflow-y: auto;"), "{column}");
-        assert!(!column.contains("overflow-x"), "{column}");
+        let frame = css_rule(block, 0, "    .app-frame:not(.app-frame--signed-out)");
+        for declaration in [
+            "display: block;",
+            "overflow-x: hidden;",
+            "overflow-y: auto;",
+            "position: relative;",
+            "scroll-padding: var(--ds-space-2);",
+        ] {
+            assert!(frame.contains(declaration), "{declaration}: {frame}");
+        }
+        assert!(!frame.contains("grid-"), "{frame}");
+        let nav = css_rule(
+            block,
+            0,
+            "    .app-frame .workspace-nav,\n    .app-frame--assistant-open .workspace-nav",
+        );
+        for declaration in ["max-height: none;", "overflow: visible;"] {
+            assert!(nav.contains(declaration), "{declaration}: {nav}");
+        }
+        assert!(
+            nav.contains(".app-frame--assistant-open .workspace-nav {"),
+            "{nav}"
+        );
+        let column = css_rule(block, 0, "    .app-frame > .app-content");
+        assert!(column.contains("overflow: visible;"), "{column}");
         let main = css_rule(block, 0, "    .app-content > .app-main");
         assert!(main.contains("flex: 1 0 auto;"), "{main}");
         let screen = css_rule(block, 0, "    .app-content > .app-main > .screen");
@@ -1785,10 +1809,14 @@ mod tests {
             sized < query,
             "the compact screen comes after the sized one"
         );
+        let capped = css
+            .find("    .app-frame--assistant-open .workspace-nav {")
+            .expect("the open frame's navigation");
+        assert!(capped < query, "the lifted cap comes after the cap");
         assert!(css.find("  .app-content {").expect("the column") < query);
         // Counter cases: from the compact width up the column hides its
         // overflow, the screen scrolls, the header stays outside it, and no
-        // other rule makes the column scroll.
+        // other rule makes the frame or the column scroll.
         let base = css_rule(css, 0, "  .app-content");
         assert!(base.contains("overflow: hidden;"), "{base}");
         assert!(
@@ -1799,19 +1827,18 @@ mod tests {
             css_rule(css, 0, "  .context-header").contains("flex: 0 0 auto;"),
             "the header"
         );
-        assert!(
-            css_rule(css, 0, "  .app-frame").contains("height: 100vh;"),
-            "the frame"
-        );
+        let base_frame = css_rule(css, 0, "  .app-frame");
+        assert!(base_frame.contains("height: 100vh;"), "the frame");
+        assert!(!base_frame.contains("overflow"), "{base_frame}");
         assert_eq!(
-            css.matches("    .app-content {").count(),
+            css.matches("    .app-frame > .app-content {").count(),
             1,
-            "one compact rule"
+            "one compact column rule"
         );
         assert_eq!(
             css.matches("overflow-y: auto;").count(),
             1,
-            "one column scroll"
+            "one frame scroll"
         );
     }
 

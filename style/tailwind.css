@@ -1130,21 +1130,42 @@
       grid-column: 1 / -1;
     }
   }
-  /* 12.25 S5 (K1 follow-up): below the compact width the header is too tall
-   * to stay above a screen that scrolls on its own (on a 320×568 window it
-   * takes the whole height and the screen shows nothing). There the content
-   * column is the scroll box instead: the toggle's row, the header and the
-   * screen scroll together as one page. The screen is its content's height,
-   * no scroll box of its own and no size container (the open frame's cap
-   * reads none here: the panel is stacked and uncapped), and the column
-   * still hides horizontal overflow as before. Focus moving into the screen
-   * or the panel scrolls the column, and scrolling back reaches the toggle;
-   * no part of the column stays fixed over the rest, so nothing covers the
-   * focus. From the compact width up the toggle and the header stay outside
+  /* 12.25 S5 (K1 follow-up), 12.30: below the compact width the header is too
+   * tall to stay above a screen that scrolls on its own (on a 320×568 window
+   * it takes the whole height and the screen shows nothing), and the opened
+   * navigation is too tall to stay a fixed row above the content. There the
+   * frame is the scroll box: the navigation (when open), the toggle's row,
+   * the header and the screen are one page and scroll together, with no
+   * height cap on the navigation. The frame keeps the window's height and
+   * hides horizontal overflow as before; the content column and the
+   * navigation are their content's height with no scroll box of their own.
+   * The screen is its content's height too, no scroll box and no size
+   * container (the open frame's cap reads none here: the panel is stacked and
+   * uncapped). Focus moving into the navigation, the screen or the panel
+   * scrolls the frame, and scrolling back reaches the toggle; no part of the
+   * page stays fixed over the rest, so nothing covers the focus, and
+   * `scroll-padding` keeps a focused control off the frame's edges. From the
+   * compact width up the navigation, the toggle and the header stay outside
    * the screen's scroll box. */
   @media (max-width: 719.98px) {
-    .app-content {
+    .app-frame:not(.app-frame--signed-out) {
+      display: block;
+      /* The frame is the containing block of the visually hidden text, so
+       * it scrolls with the page instead of adding to the document's own
+       * scroll range. */
+      position: relative;
+      overflow-x: hidden;
       overflow-y: auto;
+      scroll-padding: var(--ds-space-2);
+    }
+    .app-frame .workspace-nav,
+    .app-frame--assistant-open .workspace-nav {
+      max-height: none;
+      overflow: visible;
+    }
+    .app-frame > .app-content {
+      min-height: auto;
+      overflow: visible;
     }
     .app-content > .app-main {
       flex: 1 0 auto;

@@ -337,20 +337,20 @@ export async function keyboardFocusReading(page: Page): Promise<KeyboardFocusRea
   });
 }
 
-/** Document and app-content scroll ranges, current document offset, and the topic header's own height. */
+/** Document and compact app-frame scroll ranges, current document offset, and the topic header's own height. Below 720px the frame is the page's scroll box (navigation, toggle, header and screen scroll together). */
 export async function documentScrollReading(page: Page): Promise<{
-  vertical: number; horizontal: number; rootTop: number; contentRange: number; headerHeight: number;
+  vertical: number; horizontal: number; rootTop: number; frameRange: number; headerHeight: number;
 }> {
   return contextHeader(page).evaluate(header => {
     const root = document.scrollingElement;
-    const content = header.closest(".app-content");
-    if (!root || !content) throw new Error("Expected the document scroller and the topic's app-content");
+    const frame = header.closest(".app-frame");
+    if (!root || !frame) throw new Error("Expected the document scroller and the topic's app-frame");
 
     return {
       vertical: root.scrollHeight - root.clientHeight,
       horizontal: root.scrollWidth - root.clientWidth,
       rootTop: root.scrollTop,
-      contentRange: content.scrollHeight - content.clientHeight,
+      frameRange: frame.scrollHeight - frame.clientHeight,
       headerHeight: header.getBoundingClientRect().height,
     };
   });

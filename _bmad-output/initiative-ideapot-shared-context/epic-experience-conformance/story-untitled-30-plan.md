@@ -3,14 +3,14 @@ title: '12.30 Mobile open navigation and long purpose'
 type: 'feature'
 ticket: '30'
 created: '2026-12-08'
-status: 'in-progress'
-baseline_revision: 'PENDING'
+status: 'built'
+baseline_revision: '56b5e66a09248b2bd68c8ddbd1ae11fa2a34dd22'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
 review: 'quick'
 review_source: 'pinned'
-lenses_ran: []
+lenses_ran: ['quick']
 review_loop_iteration: 0
 followup_review_recommended: false
 context: ['{project-root}/CONVENTIONS.md', '{project-root}/_bmad-output/initiative-ideapot-shared-context/epic-experience-conformance/epic-experience-conformance.md']
@@ -67,7 +67,18 @@ deferred: []
 
 ## Plan Change Log
 
+- Scroll owner below 720px is `.app-frame` (not `.app-content`): the opened navigation, toggle, header and screen scroll as one page. `.app-frame` is `position: relative` there so the visually hidden text is contained and does not add to the document's own scroll range.
+- 12.26 keyboard assertions that named `.app-content` as the compact scroll owner now name `.app-frame` (below 720px only); `documentScrollReading` reports `frameRange`.
+
 ## Review Triage Log
+
+- Edge reachability only compared against the window: **patch** (nearest clipping scrollport).
+- Known-limit exemption too broad (all four edges, silent skip of tall controls): **patch** (vertical edges only, only the affected controls, `tall-control` annotation, horizontal always strict).
+- Obscured focus not detected: **patch** (hit test after each Tab stop; annotate only in known-limit states).
+- Wide-layout scrollbar measured on `.app-content`: **patch** (`.screen`; classic mode must measure > 0 on an overflowing owner, overlay exactly 0).
+- Squeezed-screen record read the focused link's scroller: **patch** (`.screen.clientHeight`).
+- Measurement matrix incomplete (folded nav + panel open, 390 panel-open): **patch**.
+- Full-suite evidence for both stacks: **no change** -- runs after the patches.
 
 ## Design Notes
 
@@ -76,3 +87,18 @@ deferred: []
 **Commands:**
 - `cargo fmt --all --check`; workspace clippy; wasm clippy (`--features web`); `cargo test -p ideapot-web --features server --lib`; `cargo xtask experience-check`; `cargo xtask verify` -- expected: pass
 - Full e2e on PG and Turso via the verify-browser runner -- expected: all pass
+
+## Auto Run Result
+
+**Built.** Below 720px the opened navigation, toggle, header and screen scroll as one page in `.app-frame` (no 60vh cap, non-modal; destination choice closes it, Escape closes and focuses the toggle, opening focuses the first link). From 720px up nothing changed. The long purpose is untouched (full text); the 200px header target stays report-only.
+
+**Verification (after the last edit):**
+- `cargo fmt --all --check`, workspace clippy, wasm clippy, `cargo test -p ideapot-web --features server --lib` (1417 passed), `cargo xtask experience-check` (0 violations), `cargo xtask verify` (all guards passed).
+- Full e2e after the last edit: PG 312 passed; Turso 307 passed + 1 failed (`understanding-journey.spec.ts:268`, the submit request was not sent within 15 s) + 4 `sharing-defaults` not run; rerun alone on Turso: `understanding-journey` 6/6 passed, `sharing-defaults` 4/4 passed.
+- New `compact-nav-purpose.spec.ts` (8 tests, overlay and classic scrollbars; classic measured > 0 on an overflowing owner, overlay exactly 0).
+
+**Residual risks (to be decided by the user):**
+- From 720px up the layout is outside S5: with the panel open the folded navigation (capped at 60vh) leaves the header toggle at the window's bottom edge, and with a ~700-character Korean purpose at 720x900 the area's screen is squeezed to ~49px because the header stays above the screen's scroll box. Content stays reachable (the spec asserts reachability and focus visibility) but the 0.1px outline-clip check is skipped there and reported as `known-limit`. A fix would extend the page-scroll layout above 720px (a design decision beyond S5).
+- The 12.26 keyboard tests now name `.app-frame` as the compact scroll owner.
+- Real screen-reader speech and perceived focus visibility are not measured (12.32, 14.10/13.9).
+

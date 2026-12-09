@@ -622,7 +622,7 @@ test("Tab and Shift+Tab keep the focus ring inside the active scrollports", asyn
         const backToFirst = await tabTo(page, "Shift+Tab", early, reverse);
         await tabTo(page, "Shift+Tab", header, reverse);
         await tabTo(page, "Shift+Tab", skip, reverse);
-        const owner = width < 720 ? ".app-content" : ".screen";
+        const owner = width < 720 ? ".app-frame" : ".screen";
         for (const reading of [firstBody, lastBody, backToBody, backToFirst]) expect(reading.owner).toBe(owner);
         expect(lastBody.scrollTop, "forward Tab scrolls the body").toBeGreaterThan(firstBody.scrollTop);
         expect(backToFirst.scrollTop, "reverse Tab scrolls the body back").toBeLessThan(backToBody.scrollTop);
@@ -655,7 +655,7 @@ test("the long compact decision scrolls within the app and announces explicit wo
           expect(reading.vertical, "document vertical scroll range").toBe(0);
           expect(reading.horizontal, "document horizontal scroll range").toBe(0);
           expect(reading.rootTop, "document scrollTop").toBe(0);
-          expect(reading.contentRange, "app content can scroll vertically").toBeGreaterThan(0);
+          expect(reading.frameRange, "app frame can scroll vertically").toBeGreaterThan(0);
           return reading;
         };
         const initial = await documentScrollReading(page);
@@ -694,21 +694,21 @@ test("the long compact decision scrolls within the app and announces explicit wo
         const atEnd = await tabTo(page, "Tab", end);
         await expect(end).toBeInViewport();
         await expect(end).toBeFocused();
-        expect(atEnd.owner).toBe(".app-content");
+        expect(atEnd.owner).toBe(".app-frame");
         expect(atEnd.scrollTop, "the end action requires body scrolling").toBeGreaterThan(0);
         await readScroll();
         await assertStatus(simple);
 
         await page.keyboard.press("End");
-        const { contentRange } = await readScroll();
+        const { frameRange } = await readScroll();
         await expect.poll(async () => {
           const { scrollTop, rootScrollTop } = await keyboardFocusReading(page);
           return { scrollTop, rootScrollTop };
-        }, { message: "the keyboard reaches the full app-content range without moving the document" })
-          .toEqual({ scrollTop: contentRange, rootScrollTop: 0 });
+        }, { message: "the keyboard reaches the full app-frame range without moving the document" })
+          .toEqual({ scrollTop: frameRange, rootScrollTop: 0 });
         const back = await tabTo(page, "Shift+Tab", toggle);
         await expect(toggle).toBeInViewport();
-        expect(back.owner).toBe(".app-content");
+        expect(back.owner).toBe(".app-frame");
         expect(back.scrollTop, "reverse traversal scrolls back to the toggle").toBeLessThan(atEnd.scrollTop);
         await readScroll();
         await assertStatus(simple);

@@ -249,6 +249,28 @@ test("the compact navigation opens and closes without trapping focus", async ({ 
   await expect(nav).toBeVisible();
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
   await expect(nav.getByRole("link", { name: "Home", exact: true })).toBeFocused();
+
+  // Below 720px the open navigation is part of the page: the frame is the scroll box, so scrolling moves the navigation together with
+  // the header, and the navigation has no height cap or scroll box of its own.
+  const frame = page.locator(".app-frame");
+  const header = contextHeader(page);
+  const frameRange = () => frame.evaluate(element => element.scrollHeight - element.clientHeight);
+  expect(await frameRange(), "the open navigation and the screen exceed the window").toBeGreaterThan(0);
+  const tops = async () => ({ nav: (await nav.boundingBox())!.y, header: (await header.boundingBox())!.y });
+  const before = await tops();
+  const delta = Math.min(120, await frameRange());
+  await frame.evaluate((element, top) => { element.scrollTop = top; }, delta);
+  const after = await tops();
+  expect(before.nav - after.nav, "the navigation scrolls with the page").toBeCloseTo(delta, 0);
+  expect(before.header - after.header, "the header scrolls with the page").toBeCloseTo(delta, 0);
+  expect(await page.evaluate(() => document.scrollingElement!.scrollTop), "the document itself does not scroll").toBe(0);
+  await frame.evaluate(element => { element.scrollTop = 0; });
+  await page.setViewportSize({ width: 320, height: 568 });
+  const navBox = await nav.boundingBox();
+  expect(navBox!.height, "the open navigation is taller than 60vh at 320×568").toBeGreaterThan(568 * 0.6);
+  expect(await nav.evaluate(element => getComputedStyle(element).maxHeight), "no height cap").toBe("none");
+  expect(await nav.evaluate(element => element.scrollHeight - element.clientHeight), "the navigation has no scroll range of its own").toBe(0);
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.keyboard.press("Escape");
   await expect(nav).toBeHidden();
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
