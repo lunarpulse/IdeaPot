@@ -7,6 +7,7 @@ mod gates;
 #[path = "../../crates/domain/tests/golden_support.rs"]
 mod golden_support;
 mod observe;
+mod plan_hygiene;
 mod registration;
 
 use std::env;
@@ -238,6 +239,7 @@ fn cmd_verify() -> i32 {
     run("CI compose e2e job", run_ci_e2e_job_check());
     run("Experience static checks", experience::run_checks());
     run("E2E spec registration", registration::run_check());
+    run("Plan record hygiene", plan_hygiene::run_check());
 
     // --- meta-guard: positive-control files exist with expected markers ---
 
@@ -280,6 +282,10 @@ fn cmd_verify() -> i32 {
     run(
         "PC: e2e spec registration rejects planted omissions",
         registration::pc_self_test(),
+    );
+    run(
+        "PC: plan record hygiene rejects planted violations",
+        plan_hygiene::pc_self_test(),
     );
     run(
         "PC: gate registry rejects pending entry past epic watermark",
@@ -1297,6 +1303,7 @@ fn run_meta_guard() -> Result<(), String> {
         "PC: golden replay rejects mutant encoder",
         "PC: gate registry rejects missing membership",
         "PC: e2e spec registration rejects planted omissions",
+        "PC: plan record hygiene rejects planted violations",
         "PC: gate registry rejects pending entry past epic watermark",
         "PC: gate registry rejects implemented port without mutation suite",
         "PC: gate registry rejects watermark drift",

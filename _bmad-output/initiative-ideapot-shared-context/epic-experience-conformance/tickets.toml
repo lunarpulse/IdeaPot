@@ -378,3 +378,15 @@ after = [30]
 hitl = false
 risk = "medium"
 plan_checkpoint = false
+
+[[entry]]
+id = 34
+type = "story"
+title = "플랜 기록 사전 점검 가드와 12.24~12.26 플랜 보완"
+description = "회고 A25: 플랜이 done이 되기 전 `tickets.toml` 엔트리와의 바인딩, 채워진 Review Triage Log와 Auto Run Result를 xtask 가드로 점검하고(예전 플랜은 이름으로 명시한 면제), 비어 있던 12.24·12.25·12.26 플랜의 두 절을 기록과 커밋에서 채운다."
+verify = "done 플랜의 `ticket`이 엔트리 id가 아니거나 두 절이 비면 `cargo xtask verify`가 플랜 이름과 사유를 대며 실패하고 `PC:` 대조군이 이를 보인다. 면제 목록은 예전 플랜 이름과 사유만 담는다. 12.24·12.25·12.26 플랜의 두 절은 플랜·에픽 Notes·커밋에 있는 사실만 담고 기록이 없는 곳은 없다고 적는다. 양 스택 전체 게이트는 코드 변경이 xtask와 문서뿐이므로 cargo 게이트로 갈음한다."
+covers = ["E9"]
+after = [33]
+hitl = false
+risk = "low"
+plan_checkpoint = false

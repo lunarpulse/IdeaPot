@@ -74,3 +74,37 @@ model: 'GPT-6.2-Astra Medium'
 - 격리 이미지의 세 CSS 음성 대조: skip link 상단 여백을 없애자 G1이 위쪽 링 7px 손실, scroll-padding을 없애자 G1이 작업 모드 버튼 아래쪽 7.390625px 손실, `.work-mode` 위치 지정을 없애자 G2가 루트 세로 넘침 143px을 각각 검출했다(`/tmp/ideapot-1226-guards/{skip,scroll,status}-test.log`). 저장소 CSS는 바꾸지 않았고 이후 정상 코드의 PG 스펙이 다시 통과했다.
 - 좁은 실행: `overview-decision-usability`, `experience-gate`, `work-mode`, `private-panel-usability` 모두 PG·Turso 통과(`/tmp/ideapot-1226-gates/`). fmt, workspace clippy, 서버 clippy, wasm clippy, `cargo xtask verify`, `experience-check`·`--self-test` 종료 0.
 - 첫 전체 PG는 `withdrawal.spec.ts`의 reflected-read 15초 대기에서 1건 실패(274 통과, 2 미실행), 같은 백엔드 단독 1회 재실행은 1/1 통과했다. 이후 전체 PG 277/277(25.1분), 전체 Turso 277/277(30.1분), 실패·미실행 0(`/tmp/ideapot-1226-gates/final-{pg,turso}/`). 보고 전용 경험 예산은 각 30화면 중 14건 초과다.
+
+## Review Triage Log
+
+- 독립 CSS·시험 리뷰(GPT-6.1-Terra High) 한 번: 구체적 결함을 발견하지 않았다. 따라서 지적별 처분(patch/reject)은 기록할 것이 없다. 시각적 paint와 실제 보조기술 발화는 자동 기하·DOM 검사로 증명하지 않는다고 함께 적었다. [Implementation Notes, K3 첫 항목]
+- 심각도 집계, 리뷰 렌즈 이름, 리뷰가 후속 리뷰를 권고했는지에 대한 기록은 없다: 이 플랜에는 위 한 줄 외에 리뷰 렌즈·지적 기록이 없다. 확인한 곳: 이 플랜 전체, epic Notes의 12.26 항목(2026-11-27 Decision, 엔트리 26 완료), `deferred-work.md`의 12.26 항목(711, 720행), `git show --stat 6d09c03 2b0bf21` 커밋 메시지. [위 출처 전부 검토, 추가 리뷰 기록 없음]
+- 구현 중 시험 쪽 결함 하나가 리뷰가 아닌 첫 PG 실행에서 드러나 고쳐졌다(아래 Auto Run Result의 검증 항목 참조). [Implementation Notes, K2 둘째 항목]
+
+## Auto Run Result
+
+**Summary.**
+- 키보드 포커스 링이 scrollport 경계에서 잘리지 않도록 `style/tailwind.css`를 고쳤다: skip link 초점 시 상단 여백을 `top: var(--ds-space-2)`(8px)로, `.screen`·719.98px 이하 `.app-content`·스크롤 가능한 내비와 개인 패널에 `scroll-padding: var(--ds-space-2)`를 적용했다. [6d09c03 `style/tailwind.css` diff; Implementation Notes K1]
+- 숨은 작업 모드 상태 알림(`role=status`)의 위치 기준을 해당 행으로 한정하려고 `.work-mode`에 `position: relative`를 두었다. 홈의 독립 `.work-mode` 행은 실제 측정에서 컨트롤이 경계에 닿아 8px padding을 더했다. [6d09c03 `style/tailwind.css` diff; Implementation Notes K1 첫 항목]
+- 320×568에서 문서 루트의 여분 스크롤이 없어지고(EN·KO 루트 가로·세로 넘침 0) 본문(`.app-content`)은 계속 스크롤된다(범위 6615/6340px). [Implementation Notes K1 둘째 항목]
+- 커밋 6d09c03의 변경 파일은 여섯 개뿐이며 (`README.md`, `deferred-work.md`, 이 계획, `e2e/overview-decision-usability.spec.ts`, `e2e/support.ts`, `style/tailwind.css`) 마크업·카탈로그·서버·wire·DB 파일은 포함되지 않는다. 이는 계획의 경계 선언과 별개로 기록된 사실이다. [`git show --numstat 6d09c03`]
+
+**Files changed.** `git show --numstat 6d09c03`의 정확한 수치(추가/삭제): `style/tailwind.css` 11/1, `e2e/support.ts` 111/0(포커스 링·clipping 조상 기하 helper), `e2e/overview-decision-usability.spec.ts` 271/4(시험 둘 추가), `README.md` 2/2(suite 수치 275→277, 이 스펙 설명 five→seven tests), `deferred-work.md` 1/0(12.26 해소 기록), 이 계획 24/2. 완료 표기는 2b0bf21에서 이 계획의 `status: done`과 epic 파일 1줄(`git show --stat`상 2 files, 2 insertions, 1 deletion). [`git show --numstat 6d09c03`, `git show --stat 2b0bf21`; README diff]
+
+**Review.** 독립 CSS·시험 리뷰 한 번, 구체적 결함 없음. 세부는 위 Review Triage Log. [Implementation Notes K3]
+
+**Verification (local PG and Turso compose, not hosted CI).**
+- 실제 Chromium 측정(`/tmp/ideapot-1226-measure/`): 첫 CSS 배치 뒤 320×568 EN 독립 작업 모드 버튼 오른쪽 링 3.67px, 720×900 상단 링 7px 잘림을 발견해 padding을 보완하고 재측정했다. 최종 재측정에서 지정 창의 키보드 도달 독립 컨트롤 링 잘림 0. [K1 둘째 항목]
+- 719px은 `.app-content`, 720px은 `.screen`이 정·역방향 포커스로 스크롤됐고, 1200×800 열린 패널의 `Ask privately`에 도달했으며 링 손실은 없었다. EN 320×568 긴 결정 fixture 헤더 끝은 y=614.39px, skip link Enter는 `#main-content`로 이동, 모드 상태는 처음 비고 명시적 전환 뒤에만 `Work mode: Simple view · read-only`가 나타났다. [K1 둘째·셋째 항목]
+- 세 CSS 음성 대조(격리 이미지): skip link 상단 여백 제거 → G1이 위쪽 링 7px 손실 검출; scroll-padding 제거 → G1이 작업 모드 버튼 아래쪽 7.390625px 손실 검출; `.work-mode` 위치 지정 제거 → G2가 루트 세로 넘침 143px 검출(`/tmp/ideapot-1226-guards/{skip,scroll,status}-test.log`). 저장소 CSS는 바꾸지 않았고 이후 정상 코드의 PG 스펙이 다시 통과했다. [Implementation Notes K3 둘째 항목]
+- 처음 PG 스펙 실행은 6/7: 모드 전환이 예약한 두 프레임 뒤 포커스 복귀와 시험의 Tab이 경쟁해 viewport 단언에서 실패했다(링 손실 0, 이후 포커스가 전환 버튼으로 복귀). 제품의 예약된 복귀를 기다린 뒤 Tab을 시작하도록 시험을 고쳤고 viewport 단언은 유지했다. 수정 뒤 PG 스펙 7/7(`local://5075.log`), Turso 같은 스펙 통과. [Implementation Notes K2 둘째 항목(실패)·셋째 항목(수정 뒤 PG 7/7, Turso 통과)]
+- 정적 검사: helper 검사 86파일 위반 0, helper·report 자체 시험 통과, 변경 TS strict 검사 통과. [Implementation Notes K2 셋째 항목]
+- 좁은 실행(`overview-decision-usability`, `experience-gate`, `work-mode`, `private-panel-usability`) PG·Turso 통과; fmt, workspace clippy, 서버 clippy, wasm clippy, `cargo xtask verify`, `experience-check`·`--self-test` 종료 0(`/tmp/ideapot-1226-gates/`). [Implementation Notes K3 셋째 항목]
+- 첫 전체 PG는 `withdrawal.spec.ts`의 reflected-read 15초 대기에서 1건 실패(274 통과, 2 미실행); 같은 백엔드 단독 1회 재실행은 1/1 통과. 이후 전체 PG 277/277(25.1분), 전체 Turso 277/277(30.1분), 실패·미실행 0(`/tmp/ideapot-1226-gates/final-{pg,turso}/`). 이 실패의 원인 분석은 기록이 없다. [Implementation Notes K3 넷째 항목]
+- 보고 전용 경험 예산은 각 30화면 중 14건 초과다(실패 조건 아님). [Implementation Notes K3 넷째 항목]
+
+**Residual risks.**
+- 화면보다 큰 포커스 가능 `.member-states__scroll` 영역(높이 약 1609px)의 링 전체는 568px 창에 동시에 들어갈 수 없다. 독립 컨트롤의 링 합격과 구분하며 그 영역 전체가 보인다고 주장하지 않는다. [K1 넷째 항목; epic Notes 엔트리 26 완료; deferred-work 720행]
+- 측정은 기하와 DOM 근거이며 실제 스크린리더 발화나 스크린샷 기반 paint 검증이 아니다. [K1 셋째 항목; K3 첫 항목; deferred-work 720행]
+- 세 CSS 음성 대조는 기록상 PG에서 확인했다(`deferred-work.md`: "세 CSS 음성 대조는 PG에서 확인했다"). Turso: 기록 없음. [deferred-work 720행; Implementation Notes K3 둘째 항목]
+- 전체 PG 첫 실행의 `withdrawal.spec.ts` 15초 대기 실패의 원인은 기록이 없다. 통과는 두 번 기록됐다: 같은 백엔드 단독 재실행 1/1, 그리고 이후 전체 PG 277/277(실패·미실행 0). [Implementation Notes K3 넷째 항목]

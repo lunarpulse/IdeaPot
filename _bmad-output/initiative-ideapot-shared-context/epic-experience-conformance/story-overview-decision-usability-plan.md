@@ -723,6 +723,25 @@ deferred: []
 
 ## Review Triage Log
 
+리뷰 결과가 기록된 곳: 로드맵 12.25 행(세 렌즈 리뷰의 요약), Implementation Notes `### Review-fix`(작업자 Fix125Review, 2026-11-23; 고칠 목록 1–9, 발견을 F·A·R 번호로 부름), deferred-work 12.25 절(후보 (n)(o)(p)(q)와 "알려진 경계"가 각 발견의 출처를 "리뷰 A4"·"리뷰 A5"·"리뷰 A7"·"UX 리뷰가 찾은 게이트 사각지대"·"리뷰 F2/R3"로 적음)이다. 아홉 번호는 리뷰 항목 아홉이고 아홉 건의 수정이 아니다(처분은 줄마다 "수정함", "코드 불변·알려진 제한으로 기록", "엔트리 N으로 이월", "시험 추가"로 적었다). 이 계획의 frontmatter는 `review: ''`, `review_source: ''`, `lenses_ran: []`, `review_loop_iteration: 0`이다 [frontmatter 줄 11–14].
+
+### 2026-11-23 — Review pass
+- verdicts: 세 렌즈, P1 없음, P2 4건·P3 일부 수정, 나머지는 12.26 후보 [로드맵 `roadmap-epic12-experience-conformance-2026-11-16.md` 12.25 행]. 발견별 출처로 기록된 것은 "리뷰"(A4·A5·A7·F2/R3)와 "UX 리뷰"(게이트 사각지대) 둘이다 [deferred-work 12.25 절 (n)(o)(p)(q)와 "알려진 경계"]. 세 렌즈 각각의 이름·모델, 렌즈별 발견 수, P3 총수, 어느 넷이 P2인지, F1·A1·A2·A3·A6·F3·F4·R1·R2·R4·R5가 어느 렌즈 몫인지는 `기록 없음`.
+- F1/A1 `SummaryJudgmentsEmpty`(2119) 문장이 코드의 "판단"(`Depends on` 관계의 출발 주장)과 반대로 읽힘: patch. 영어·한국어 문장, `context_summary.rs` 주석·시험, `e2e/support.ts` `summaryJudgmentsEmpty`, README를 함께 고침 [Implementation Notes `### Review-fix` 1].
+- A2 배너 제목 `h3`가 `h1` 바로 뒤에서 제목 수준을 건너뜀: patch. `DecisionChangeBanner` 제목을 `h2`로, 시험이 `<h2 class="type-label">…</h2>`을 고정. 같이 관찰한 "변경 없이 재논의만 열려 있으면 `h1` 다음이 `h3`"는 기준선부터 있던 것이라 고치지 않고 deferred-work (q)에 둠 [`### Review-fix` 2].
+- A3 `AgreeNeedsAlignment` 한국어 `이견과 보류는 그렇지 않습니다.`: patch. `이견과 보류에는 필요하지 않습니다.`로, `agreement_forms` 시험 문장 갱신 [`### Review-fix` 3].
+- A6/R2 쓰이지 않는 `.next-step` CSS: patch. `class="next-step"`·`.next-step`을 그리는 곳 0을 `rg`로 확인한 뒤 규칙과 포커스 선택자 둘 삭제 [`### Review-fix` 4].
+- F3 `StatementFormView`의 `topic_id`가 `#[props(default)]`: patch. 필수 prop으로, 시험 하네스에 `topic_id: TOPIC` 추가 [`### Review-fix` 5].
+- F4/R1 서버가 `Agree`를 거절하는 경로의 화면 시험 부재: patch(새 시험). `agreement_forms::tests::an_agree_the_server_refuses_is_said_and_keeps_the_draft`와 가드 한 건 [`### Review-fix` 6].
+- F2/R3(deferred-work의 출처 표기 "리뷰 F2/R3") `form::use_outcome_shown`이 화면이 떠나 있는 동안 확인된 기록에서 옛 성공 문장을 남길 수 있음: 실제 한계로 받아들임, 고치지 않고 코드 불변, 알려진 경계로 deferred-work 12.25 절에 기록. 이유: 작은 올바른 고침이 없고 가르려면 프레임 단위 변경이 필요함. 가드 없음 [`### Review-fix` 7; deferred-work 12.25 절 "알려진 경계(리뷰 F2/R3, 고치지 않음)"].
+- R4/R5 e2e 보고: patch. (a) `task-find-next`의 `context`에 구성상 0임을 적음, (b) 390×844·320×568 머리글 행을 `header-height-narrow`(목표 200px)로 분리해 보고 전용 `▲ over`로 보이게 함, (c) `attention-surfaces` 시험 2의 읽음 단언을 알려진 상태로 강화 [`### Review-fix` 8].
+- A4(출처 "리뷰 A4") 개요 첫 항목 `Mark as read` 뒤 결과 줄이 포커스를 받아 목록 끝으로 스크롤됨: 엔트리 12.31(`tickets.toml` id 31)로 이월(후보 (n)) [`### Review-fix` 9; deferred-work 12.25 절 (n)과 "12.25 이월 후보의 소유권 결정"].
+- A5(출처 "리뷰 A5") 이해 단계로 가는 `Re-check now`가 `<button>`: 엔트리 12.27(id 27)로 이월(후보 (o)) [`### Review-fix` 9; deferred-work (o)와 소유권 결정].
+- A7(출처 "리뷰 A7") 메타 줄 `·` 구분자가 CSS뿐이라 보조 기술에 경계가 없음: 엔트리 12.29(id 29)로 이월(후보 (p)) [`### Review-fix` 9; deferred-work (p)와 소유권 결정].
+- UX 리뷰가 찾은 게이트 사각지대(720–1391px Tab 대 시각 순서, 720px 미만 포커스 가림, 제목 수준 순서, 라이브 영역 낭독, 한국어 문장의 뜻): 엔트리 12.32(id 32)로 이월(후보 (q)) [`### Review-fix` 9; deferred-work (q)와 소유권 결정].
+- (r) `attention_puts_your_own_rechecks_first`에 같은 세계의 구성원 B 목록(확인·표명 없음)이 없음: 쉬워서 시험으로 구현했고 후보 목록에 넣지 않음(시험 추가) [`### Review-fix` 9].
+- 리뷰 밖에서 나온 이월 후보 (g,h)(K1-M 발견)는 엔트리 12.26(id 26), (j,m)은 12.30, (d,i)는 12.31, (a,e)는 12.27, (b)는 12.28, (c,l)은 12.29, (f)는 12.32로 갔고 (k)는 13.13 몫이다 [deferred-work "12.25 이월 후보의 소유권 결정"; `tickets.toml` id 26–32].
+
 ## Design Notes
 
 **감사 대조(감사·보고서와 확인(HEAD)의 차이).** (1) D1: `overview.rs:112-130`·`:145-172` → HEAD `:110-128`·`:138-186`; 고정 `Next actions` `workbench.rs:1438-1440` → `:1441-1443`; `summarize` `:1293-1445` → `:1290-1455`(12.23은 `summarize`를 바꾸지 않고 web에서 이의를 더함 — `context_summary.rs:1-8`). (2) D2: `frame_freshness` `topic_frame.rs:1520-1541` → `:1530-1539`; 결정 영역 `topic_areas.rs:228-246` → `:218-241`. 감사에 없던 것: 머리글의 읽기 실패 문장도 "Not current"로 시작한다(`en.rs:183-185`) — 배너와 같은 낱말이 다른 뜻. (3) U4: `StatementFormView` `:1195-1247` → `:1196-1264`; `FormShell.blocked_reason` `form.rs:1556-1566` → `:1559-1562`; 판정 `domain/src/agreement.rs:326` → 문장 `:324-327`, 판정 `:500-511`. (4) "326px"는 패널을 연 상태(내비 접힘, 머리글 위 토글 행 74px)의 값이다; 패널 닫힘 1280×900은 K1-M이 처음 잰다. (5) 영향 영역의 목록은 같은 목록의 부분열이다(`reaches_impact`) — "같은 항목"의 뜻은 사용자 결정 S3대로(영향 = 같은 순서 부분열). (6) `New wording version recorded.`는 `OnDemand`가 아닌 `refinement_success`(`agreement.rs:584-587`). (7) "?" 핵심 질문은 시드 잔여이고, 정렬 판정이 모든 핵심 질문을 세므로 web이 숨길 수 없다. (8) README :1393의 "82 baseline"은 14.1 뒤 이미 낡았다(83이어야 함).
@@ -804,3 +823,63 @@ deferred: []
 - 카탈로그: `i18n.rs` `EXAMPLES :3787`, `example_index :7181`(마지막 2114 :9325), `same_in_both :9336`, `examples_cover_every_variant_exactly_once :9385`.
 - e2e: `support.ts` Code Map 목록, `experience-report.mjs`(`renderReport`, `selfTest`, 접두사 :108).
 - plan-only: `.context-header__meta`, `.context-header__bar`, `DecisionChangeBanner`, `#decision-recheck`, `AgreeNeeds`, `OnDemand.recorded_at`, `Draft.redo`, `AttentionSection.lead`, `Msg::{RecheckAction, AgreeNeedsAlignment, AgreeCheckLink, AgreeNeedsKeyQuestion, SummaryJudgmentsEmpty, SummaryEvidenceEmpty, SummaryActionsAbove, SummaryActionsOnOverview}`, `e2e/overview-decision-usability.spec.ts`, support `headerBar`·`decisionOrder`·`attentionKeys`·`recheckAction`·`agreeNeeds`, attachment `screen-measure-…`.
+
+## Auto Run Result
+
+이 절은 이 계획의 Implementation Notes·Design Notes·STOP 항목, 에픽 Notes, 로드맵 12.25 행, deferred-work 12.25 절, 커밋 `5f674b5`·`7b79782`의 메시지와 `--stat`에 있는 사실만 옮긴 것이다. 출처는 각 항목 끝 대괄호이고, 기록이 없는 곳은 `기록 없음`이라고 적었다.
+
+**Summary.**
+- 맥락 머리글을 메타 한 줄(영역 · `Purpose v{p} · Topic v{t}`), 제목, 목적(줄임 없음), 줄바꿈되는 도구 막대 하나로 줄이고 머리글 padding·margin을 한 단계 줄였다. 패널이 열려 내비가 접히는 720–1391.98px에서는 내비 토글이 머리글 첫 줄과 같은 행에 서고, 720px 미만에서는 `.app-content`가 스크롤 상자가 되어 머리글이 페이지와 함께 스크롤된다 [Implementation Notes K1, K1 후속(B2)].
+- 개요는 맨 위 `Needs your attention` 목록 하나가 첫 요소이고 첫 항목에 `Next step` 표지(`h3`)와 안내 문장이 있다. 따로 된 `next-step` 섹션과 `No other actions.`·`No action is needed from you right now.`는 없어졌다 [K3].
+- application 두 곳(S2): attention 정렬 키 맨 앞에 내부 플래그 `Draft.redo`(`Reverse(redo)`, `UNDERSTANDING_OUTDATED`·`STATEMENT_NOT_CURRENT`만 켬)와 `summarize`의 고정 세 줄(`Register evidence`·`Record a claim`·`Ask AI privately`) 삭제. 와이어·이벤트·중요도·항목 존재 규칙은 그대로다 [K3; deferred-work 12.25 절].
+- 결정 영역은 배너(`Changed at Topic v{n}: re-check before you state`, `Re-check now`) → 문구 절 → `Record your statement` → 구성원 표 → 공식화 → 이전 버전·개정 → 표명 이력 → 접지 않은 맥락 요약 → `Evidence on this topic` 순서이다. 성공 문장(`Statement recorded.` 등)은 사안 버전이 기록이 착지한 버전을 넘으면 사라지고 자기 기록이 올린 버전에서는 남는다 [K2].
+- 내 이해가 현재 버전 `Aligned`가 아니면 표명 폼에 `Agree` 안내가 늘 보이고 그 아래 링크가 있다. 링크는 `Check your understanding at Topic v{n}`이고, 확인할 핵심 질문이 없으면 안내가 `AgreeNeedsKeyQuestion`이고 링크는 `Add a key question`(이해 영역의 그 폼을 열고 첫 입력에 포커스)이다. `Agree`를 고른 동안만 제출 버튼이 이유와 함께 막힌다(요청 0). `Dissent`·`Hold`는 막지 않고 서버가 권위다 [K2 `agreement_forms.rs` 항목과 계획 밖 결정 3; deferred-work 12.25 절 (S7)].
+- 용어 다섯 문장(`Not aligned yet at Topic v{n}`, `Not shared with you`, `I don't understand this question` 등), 빈 `Current judgments`·`Key evidence`의 새 문장(D3b), 라이브 갱신 중 Reason 유지(D4, 코드 변경 없이 새 e2e로 고정), 세션 가이드 라벨을 고쳤다 [K2, K3, K4 1부·2부].
+- 새 스펙 `e2e/overview-decision-usability.spec.ts`(시험 다섯)가 1280×900에서 머리글 높이·결정 문구와 표명 위치·찾기 행동 수·배너 위치·`Agree` 경로 행동 수를 보고서에 쓴다(보고만) [K4 1부; Design Notes "측정"]. 보고서 접두사는 처음 `layout-`이었으나 `screen-measure-`로 바뀌었다 [Gate fix 1].
+- **기록된 범위 좁힘.** 티켓의 "변경 뒤 개요·홈·영향의 '지금 할 일'이 같은 항목을 같은 순서로"는 "개요 = 홈(그 사안 항목)은 같은 키·같은 순서, 영향 = 그중 영향에 닿는 항목(`reaches_impact`)만 같은 순서의 부분열"로 지었다. 영향은 영향에 닿지 않는 항목을 보이지 않는다 [frozen 블록 "사용자 결정" S3와 I/O 매트릭스 "세 화면"; Design Notes "감사 대조" (5); 티켓 `verify` 문구는 `tickets.toml` id 25].
+- EXPERIENCE :93-94·:97 개정은 오케스트레이터 몫이었다. 커밋 `e2167a1`(`docs(plan): plan entry 12.25 … and amend the overview and decision experience rules`)이 `EXPERIENCE.md`를 고쳤고(`--stat`에 `EXPERIENCE.md | 6 +-`), 에픽 Notes 12.25 줄이 "EXPERIENCE :93-94를 고쳤다"·"EXPERIENCE :97을 고쳤다"고 적는다 [`git show --stat e2167a1`; 에픽 Notes Decision 줄].
+
+**Files changed.** 구현 커밋 `5f674b5`(`e2167a1..5f674b5`) 52 files, 4544 insertions, 735 deletions [`git show --stat 5f674b5`].
+- application: `crates/application/src/services/attention/{items.rs,mod.rs}`, `services/workbench.rs`, 시험 `tests/attention.rs`·`tests/workbench.rs`.
+- web: `agreement.rs`, `agreement_forms.rs`, `app_shell.rs`, `attention.rs`, `context_header.rs`, `context_summary.rs`, `controls.rs`, `form.rs`, `i18n.rs`·`i18n/en.rs`·`i18n/ko.rs`, `impact_review.rs`, `member_states.rs`, `overview.rs`, `topic_areas.rs`, `understanding.rs`, `understanding_forms.rs`, `work_mode.rs`, 시험 `a11y_shell_keyflow_tests.rs`·`locale_ssr_tests.rs`·`topic_screen_tests.rs`; `style/tailwind.css`.
+- e2e: 새 `overview-decision-usability.spec.ts`, `support.ts`, `experience-report.mjs`, `playwright.config.ts`(`testMatch` 맨 앞)와 옮긴 스펙 열다섯(`alignment-consensus`, `alignment-stance`, `attention-list`, `attention-surfaces`, `consensus`, `epic-facilitation-depth`, `expert-and-checks`, `impact-review`, `individualized-questions`, `invariant-impact`, `kf2-demo`, `private-panel-usability`, `stale`, `topic-screen`, `withdrawal`).
+- 문서: `README.md`, `CONVENTIONS.md`, `docs/demo-presentation.md`, `internal-use-1/session-guide.md`, `deferred-work.md`, 이 계획.
+- 후속 문서 커밋 `7b79782`(4 files): 로드맵 12.25 행과 e2e 수 줄, 에픽 Notes 12.25 줄, deferred-work의 홈 읽기 지연 한 줄, 이 계획 한 줄 [`git show --stat 7b79782`]. `EXPERIENCE.md`는 `e2167a1`에서, 티켓 12.25 엔트리(`tickets.toml` id 25)는 커밋 `0561860`(`docs(plan): add entries 12.25 … and 13.13 …`, `tickets.toml` 두 개 수정)에서 들어갔고 `5f674b5`·`7b79782`에는 둘 다 없다 [`git show --stat e2167a1`, `0561860`, `5f674b5`, `7b79782`].
+- `crates/{domain,wire,server,adapters,kernel}`·`migrations` 변경 0, 새 `#[allow`·`serde_json::Value` 줄 0, golden `.hex` 변경 0은 K1–K3 각 배치 "끝 상태"의 기록이다. 최종 트리에서 다시 확인했다는 기록은 `기록 없음`.
+
+**Review.** 세 렌즈 리뷰, P1 없음, P2 4건·P3 일부 수정, 나머지는 12.26 후보 [로드맵 12.25 행]. 렌즈별 이름·건수와 발견별 렌즈 귀속은 위 `## Review Triage Log` 첫 문단과 verdicts 줄에 적은 만큼만 기록돼 있고 그 밖은 `기록 없음`이다. `### Review-fix`의 아홉 번호는 리뷰 항목 아홉이며 처분은 수정(1–6, 8), 코드 불변·알려진 제한으로 기록(7), 후보 넷 이월과 시험 추가 하나(9)로 갈린다 [`### Review-fix` 1–9; deferred-work 12.25 절]. 이 계획의 frontmatter는 `review: ''`, `review_source: ''`, `lenses_ran: []`, `review_loop_iteration: 0`이다 [frontmatter 줄 11–14].
+
+**Verification (local PG and Turso compose, not hosted CI).**
+- 배치별 cargo 게이트(아래 최종 재실행은 exit 0, 경고 0): K1 `145 passed`(좁은 목록), web lib `1289 passed`; K1 후속 web lib `1290 passed`; K2 좁은 목록 `622 passed`, web lib `1295 passed`; K3 좁은 목록 `184 passed`, web lib `1297 passed`, `ideapot-application` 합계 `1316 passed`, `-- attention workbench` 합계 `11 passed`, `ideapot-server` attention 시험 넷 각 `1 passed`, `cargo xtask conformance` `all 3 backends passed; normalized transcripts identical` [Implementation Notes K1, K1 후속, K2, K3 명령표]. 기록된 실패한 첫 시도: `cargo fmt --check` 첫 실행 exit 1(새 시험 줄바꿈)이 K1·K1 후속(`assert!` 줄바꿈 세 곳)·K2(새 시험 20곳)에서 있었고 `cargo fmt` 뒤 exit 0이 최종 바이트다; K2 첫 좁은 시험 실행(`test-k2-1.log`)이 둘 실패(`topic_screen_tests` 한국어 결정 화면 시험, 새 한국어 시험의 `CheckHeld` 단언)해 고친 뒤 `622 passed`; K3 첫 좁은 시험 실행(`test-k3-1.log`)이 G9 한국어 단언의 `&#39;`로 1 실패해 시험을 고친 뒤 `184 passed` [K1 명령표 `fmt-check-1.log`; K1 후속 명령표; K2 명령표와 그 아래 문단; K3 명령표].
+- Review-fix 최종 바이트: `cargo fmt --check`, clippy(web server·application·wasm) exit 0, `cargo xtask experience-check` `0 violations in 2396 scoped items`, `--self-test` `19 rules each found at their planted line, negative fixtures clean`, `cargo test -p ideapot-web --features server --lib` `1298 passed; 0 failed`, `cargo test -p ideapot-application --test attention` `34 passed`, e2e 정적 검사 `0 violations in 85 spec files`, `--list` `Total: 265 tests in 85 files` [`### Review-fix` 검증]. 그 뒤 최종 트리의 전체 cargo 게이트(워크스페이스 시험, PG 무시 시험, conformance, `cargo xtask verify`, 라이선스)는 로드맵이 "cargo 전 단계"로만 적고 단계별 수치는 이 계획에 `기록 없음` [로드맵 12.25 행; `### Gate fix` 첫 줄의 증거 경로 `/tmp/ideapot-125-gate/`].
+- 가드(하나씩 바꾸고 실패 관찰 뒤 복원, sha256 확인): K1 G1·G1b·토글 행, K1 후속 A·B, K2 G2b·G2·G3·G4·G5·G10, K3 G6·G7·G8a·G8b·G9, Review-fix 한 건, K4 e2e 가드 G1·G1b·G2·G4·G5·G6·G8·G10·G11(G3·G7·G9는 단위 가드만 요구해 e2e로 돌리지 않음). 기대한 시험을 실패시키지 못한 가드는 없다 [각 배치 "가드"; K4 2부 e2e 가드].
+- narrow e2e(PG·Turso, 스펙 하나씩): 최종 재실행은 지정한 스펙이 모두 `exit=0`이다. 새 스펙 `overview-decision-usability.spec` 복원 뒤 PG `5 passed (23.3s)`, Turso `5 passed (21.5s)` [K1b, K1-M 재측정, K2b, K4 검증, K4 2부]. 기록된 실패한 시도: K1-M 진단 실행은 exit 1(마지막 정리 단계의 `View in English` 클릭 때문이고 모든 측정은 그 전에 기록됨) [K1-M 방법 문단]; K2b 첫 PG 실행에서 `consensus`(+`alignment-consensus`) 두 시험 실패(내 helper가 `aria-disabled` 버튼에 보통 `click()`을 해 15s 대기, 제품 결함 아님 → `force` 클릭으로 고침)와 `topic-screen` 1 실패(옛 순서 단언 → 새 순서로) [K2b]; K4 1부 PG `attention-surfaces` 1 failed 2 passed, `topic-screen` 1 failed 4 passed(둘 다 고침, K4 검증에서 PG·Turso 통과로 확인) [K4 1부 narrow, K4 검증]; K4 검증 Turso `attention-surfaces` 1차 1 failed(15s 시간 초과, `:228`)가 단독 재실행 `3 passed` [K4 검증 표와 "Turso `attention-surfaces` 1차 실패"].
+- 보고서 접두사 수정 뒤 재실행: PG `progress-tracer.spec` `4 passed`, PG `overview-decision-usability.spec` 세 번 연속 각 `5 passed`, Turso `progress-tracer.spec` `4 passed`, Turso `overview-decision-usability.spec` `5 passed`, 모두 exit 0·reporter 오류 없음 [Gate fix 1].
+- 전체 e2e: 받아들임 기준은 스택마다 `265 passed`였고 [Tasks K4 받아들임; Acceptance Criteria 마지막 줄], 기록된 결과는 PG `261/265`, Turso `265/265`이다 [로드맵 12.25 행]. 이 계획은 PG의 안 통과한 4건 가운데 `overview-decision-usability.spec.ts:221` 한 건(전체 실행 199번째 시험, 홈 읽기 60초 초과)만 적는다. 나머지 셋의 이름과 분류, 보고서 접두사 수정 뒤 전체 e2e를 다시 돌렸는지는 `기록 없음`. deferred-work는 "15초 타임아웃 플레이크(`work-mode`·`invariant-impact` 등)의 후보 원인"이라 적지만 그 실패가 이번 PG 실행의 것이라는 서술은 `기록 없음`이다 [Gate fix 2; deferred-work 12.25 절 "알려진 제한"].
+- 플레이크 분류: (1) Turso `attention-surfaces.spec.ts:228` 1차 실패 → 같은 줄이 기준선 `e2167a1c25`에 있고 단독 재실행 `3 passed`, PG `3 passed`. 12.25와 무관한 기존 helper 경합으로 보고 13.13(e2e 플레이크 목록) 몫으로 둠(원인은 [추정]) [K4 검증; deferred-work (k)]. (2) PG `overview-decision-usability.spec.ts:221` 60초 초과 → 시험 쪽 경쟁이 아니라 제품 지연으로 판정, 시험·제품 변경 없음, 13.13 입력 [Gate fix 2].
+- 게이트 수정 두 건(Gate fix, 2026-11-24): (1) 보고서 접두사 `layout-`이 `progress-tracer.spec.ts`의 첨부 `layout-{window}`·`layout-{window}-after`와 겹쳐 `experience-report.mjs:84` TypeError로 `onEnd`가 깨짐 → 두 백엔드 결함, `screen-measure-`로 개명하고 알려진 접두사 아래 틀린 모양은 reporter 오류로 실패시킴. (2) 위 홈 읽기 지연. 그 전에 앞선 수정 라운드는 K1 후속(B2 좁은 폭 머리글 스크롤)과 Review-fix 하나씩이다 [Implementation Notes 해당 절].
+- 정적 확인: `check:helpers` `0 violations in 85 spec files`, `check:helpers:self-test`, `report:self-test` ok, 바꾼 e2e `tsc --noEmit` exit 0, `--list` `Total: 265 tests in 85 files`(기준 260/84) [K4 검증, Gate fix 검증].
+- 측정(보고만, PG·Turso 같은 값) [K4 검증 "새 스펙 보고 수치"; K4 2부 최종 실행]:
+  - 머리글 높이(결정 영역, 1280×900 닫힘) `header-height` **200.02px**(목표 200, `▲ over` 0.02px), 열림 150.42px, 390×844 460.02px, 320×568 544.8px, 한국어 닫힘 150.42px. 시연 사안은 목적이 두 줄이라 224.81px [K1-M; deferred-work 12.25 절].
+  - 표명 opener 아래끝 `statement-opener-bottom`: 변경 전 807.56px(목표 900 이내), 변경 뒤 **1043.34px**(`▲ over`). K2-M 진단 사안은 1027.3px(첫 화면 아래 127px)였고 새 스펙은 첫 화면 아래 143px다 [K2-M; K4 2부 계획 밖 결정 3].
+  - `decision-wording-top` 변경 전 278.02px, 변경 뒤 516.39px, `decision-banner-offset` 0, `decision-banner-top` 278.02px, `overview-next-step-link-bottom` 722.8px.
+  - 행동 수: `task-find-next` **0**(목표 0, 구성상 0이고 창 안 단언이 지킴 [`### Review-fix` 8]), `task-agree` **10**(목표 10, 스크립트의 최소 경로).
+  - 12.24가 남긴 1200×800 `Ask privately` 보임은 1200×800 패널 열림에서 창 안·패널 안(시연 사안 696.6px, 시드 사안 671.8px)이라 `private-panel-usability.spec.ts`의 1200폭 시험을 1200×800으로 되돌렸고 PG·Turso 각 `5 passed` [K1-M "1200×800 판단"; K4 검증; deferred-work 12.25 절].
+- 이 절은 호스티드 CI가 아니라 로컬 PG·Turso compose 실행의 기록이다 [K1b·K1-M·K4 검증의 `/tmp/ideapot-e2e-narrow.sh`].
+
+**Residual risks.**
+- 홈 attention 읽기 지연(`AttentionService::read_reflected`가 사안마다 전체 스냅숏, 홈 방문마다 읽기 두 번)이 전체 e2e에서 60초 초과를 만들었고 15초 플레이크의 후보 원인이다. 12.25는 이 코드를 바꾸지 않았다. 13.13의 입력이다 [Gate fix 2; deferred-work 12.25 절 "알려진 제한"; 에픽 Notes 12.25 줄].
+- 머리글 목표 200px는 목적이 긴 시연 사안(224.81px)에서 못 지킨다. 고전 스크롤바가 자리를 차지하는 환경에서는 390×844 +53.59px, 320×568 +31.19px 늘어난다 [K1-M 재측정 "스크롤바"; deferred-work (m) → 12.30].
+- 맥락 변경 뒤 `Record your statement`는 1280×900 첫 화면(900px) 밖이다(1043.34px). 첫 화면 안의 행동은 배너의 `Re-check now`다 [K2-M; K4 검증; deferred-work 12.25 절].
+- `form::use_outcome_shown`은 화면이 떠나 있는 동안 확인된 기록에서 옛 성공 문장을 남길 수 있다(알려진 경계, 고치지 않음) [`### Review-fix` 7; deferred-work].
+- 서버의 `Agree` 거절 문장(`Agreeing requires your aligned understanding check at Topic v…`, 영어 고정)과 화면의 `Not aligned yet`(S8)이 같은 사실을 다른 낱말로 말한다. 서버 문장의 카탈로그화(epic-locale-completion)에서 함께 맞춘다 [STOP 위험 (6); deferred-work].
+- 행동 수는 스크립트의 최소 경로라 사람의 망설임은 재지 못한다(SM-C1은 14.10·16 몫) [STOP 위험 (7)]. 이 개정이 사람 SM-C1·SM-C2 확인이 아님은 에픽 Notes의 14 면제 Decision이 이미 적고 있다 [에픽 Notes].
+- 반복 자료 컨트롤의 접근 가능한 이름 등 12.25가 하지 않은 것은 12.26–12.32로 갔다 [deferred-work "12.25 이월 후보의 소유권 결정"; `tickets.toml` id 26–32]:
+  - 12.26(id 26): (g,h) 키보드 포커스 링 잘림, 320×568 시드 사안의 문서 14px 스크롤(K1-M 재측정 발견 (1)(2)).
+  - 12.27(id 27): (a,e,o) 핵심 질문 하나씩 확인, 비었거나 `?`인 핵심 질문 처리, 이해와 입장 영역 배치, `Re-check now`의 링크 의미.
+  - 12.28(id 28): (b) 반복 자료 컨트롤의 접근 가능한 이름(e2e 15파일·46곳이 지금 이름에 기댐).
+  - 12.29(id 29): (c,l,p) 버전 용어, 경과 시간 단위, 메타 줄 `·` 구분자.
+  - 12.30(id 30): (j,m) 720px 미만에서 연 내비, 긴 목적·고전 스크롤바와 머리글 높이.
+  - 12.31(id 31): (d,i,n) 폼 밖 성공 표시 수명, 34px 빈 테두리 상자(`ProposeWordingForm`), `Mark as read` 뒤 결과 줄 포커스.
+  - 12.32(id 32): (f,q) 스펙 등록 정적 검사(A3), SM-C2 존재 매트릭스(A7), 게이트 사각지대.
+  - (k) `attention-surfaces.spec.ts:228` Turso 플레이크는 13.13 몫이다(13.13 완료로 표시됨).
