@@ -3,7 +3,7 @@ title: '12.33 Page scroll from 720px to 1391px'
 type: 'feature'
 ticket: '33'
 created: '2026-12-10'
-status: 'built'
+status: done
 baseline_revision: '1eb35b9'
 route: 'full'
 route_source: 'auto'
