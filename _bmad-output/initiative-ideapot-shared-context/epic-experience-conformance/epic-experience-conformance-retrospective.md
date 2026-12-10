@@ -29,7 +29,7 @@ headless: false
 
 ### 갱신 2026-12-09 — 현재 상태와 12.24–12.32 범위
 
-- **엔트리**: `tickets.py status` 결과 **31개 전부 `done`**, `built` 잔류 없음, **`pending_tickets` = []**, `next_id 33` (`counts: total 31, done 31`). 11-22 판의 `pending_tickets=[12.24]`는 해소되었다. 12.32의 플랜 `story-sm-c2-plan.md`는 frontmatter `ticket: 'sm-c2'`였고 `tickets.py status`가 "names no entry"로 건너뛰어 12.32가 `planned`로 남았다. `ticket: '32'`로 고쳐(`512d971`) 같은 명령이 31/31을 낸다 (RF-22). **[갱신 2026-12-10]** 12.33(A29)이 더해져 현재 32개 전부 `done`이다.
+- **엔트리**: `tickets.py status` 결과 **31개 전부 `done`**, `built` 잔류 없음, **`pending_tickets` = []**, `next_id 33` (`counts: total 31, done 31`). 11-22 판의 `pending_tickets=[12.24]`는 해소되었다. 12.32의 플랜 `story-sm-c2-plan.md`는 frontmatter `ticket: 'sm-c2'`였고 `tickets.py status`가 "names no entry"로 건너뛰어 12.32가 `planned`로 남았다. `ticket: '32'`로 고쳐(`512d971`) 같은 명령이 31/31을 낸다 (RF-22). **[갱신 2026-12-10]** 12.33(A29)이 더해져 현재 33개 전부 `done`이다(12.34 포함).
 - **HEAD** `512d971` (`main`, GitHub·Gitea 동기). 12.27–12.32는 엔트리마다 작업 브랜치에서 fast-forward 병합했다 (`0cbdcb1`, `fd6fa03`, `6aed41d`, `7cf2c2c`, `4ebcc2d`, `851cb24`, 각각 뒤에 `chore(tickets): mark 12.N done`).
 - **범위** (`git_evidence.py`, `_bmad-output` 제외; 엔트리당 구현 커밋 1개, 병합 0):
 
@@ -369,7 +369,7 @@ headless: false
 22. **A22 — 패널 소유 폼 영수증의 패널 닫힘 처리** (담당: web 개발). 패널 가시성을 `FormDisclosure` 이탈 조건에 포함하고 요약 생성 뒤 닫기·열기 시험을 더한다. 초안·실패·보존 요청은 지우지 않는다 (RF-21 ②). **[이행 2026-12-09]** `3a18640` — `FormDisclosure.panel`, `assistant_forms.rs`·`breadth_depth.rs`, 시험 `PanelHarness` 4건, e2e 인사이트 문장 시험(요약·폭과 깊이 점검은 e2e 미포함).
 23. **A23 — 작업 모드 전환 시 이전 대기 포커스 무효화** (담당: web 개발). 명시적 전환이 이전 지연 착지를 취소하게 하되 기록과 영수증은 그대로 둔다 (RF-21 ③). **[이행 2026-12-09]** `3a18640` — `section_scroll.rs`(`handoff_epoch`, JS 에포크), `machine_text.rs`, `form.rs`(`Sent`), 시험 3건, e2e `seam-fixes.spec.ts` 둘째 시험.
 24. **A24 — 포커스 가림 시험 공용화** (담당: e2e 게이트 유지). `structural.ts`의 히트 시험을 12.30 스펙이 쓰게 하고 외곽선·클리핑 단언은 분리 유지 (RF-21 ④). **[이행 2026-12-09]** `3a18640` — `e2e/compact-nav-purpose.spec.ts`가 `readFocusCover` 사용, `structural-evidence.spec.ts` 대조군 둘.
-25. **A25 — 플랜 바인딩·기록 사전 점검** (담당: 빌드 오케스트레이터; carry: A4와 함께). 플랜을 `done`으로 두기 전 `tickets.py status <folder>`의 `problems`가 비었고 `ticket:` frontmatter가 엔트리 id와 같으며 `## Review Triage Log`·`## Auto Run Result`가 채워졌는지 확인한다. 12.24·12.25·12.26 플랜 보완(11-22 판 A13의 연장) (RF-22).
+25. **A25 — 플랜 바인딩·기록 사전 점검** (담당: 빌드 오케스트레이터; carry: A4와 함께). 플랜을 `done`으로 두기 전 `tickets.py status <folder>`의 `problems`가 비었고 `ticket:` frontmatter가 엔트리 id와 같으며 `## Review Triage Log`·`## Auto Run Result`가 채워졌는지 확인한다. 12.24·12.25·12.26 플랜 보완(11-22 판 A13의 연장) (RF-22). **[이행 2026-12-10]** 12.34(`c4feef1`): `cargo xtask verify`에 `Plan record hygiene`(+ `PC:` 대조군)를 넣었다. 모든 `done` 플랜의 `ticket`은 같은 폴더 `tickets.toml`의 `[[entry]]` id여야 하고, 2026-11-22 이후 생성 플랜은 채워진 Review Triage Log·Auto Run Result가 있어야 하며, frontmatter·`status`·`created` 누락도 위반이다. 폴더·파일로 지정한 면제 11개(생성일 없는 옛 플랜 6, 회고 이후 가드 이전 플랜 5: 12.23과 촉진·파일럿 4)는 잘못된 바인딩을 숨기지 못하고, 낡은 면제는 실패한다. 12.24·12.25·12.26 플랜의 두 절은 플랜·에픽 Notes·deferred-work·로드맵·커밋에서 확인된 사실만으로 채웠고(리뷰 검증으로 약 20건 정정) 기록이 없는 곳은 `기록 없음`으로 남겼다. 12.14(11-21 생성)·12.1은 가드 범위 밖이다. `tickets.py status`의 `problems` 확인은 오케스트레이터 절차에 남는다(xtask는 ticket 바인딩만 읽는다).
 26. **A26 — 에픽 말 심 리뷰 단계** (담당: 오케스트레이터 절차). 엔트리마다 1렌즈 리뷰로 돌린 에픽은 마지막 엔트리 뒤 접점 리뷰(공유 상태·포커스·헤더/스크롤)를 한 번 둔다. 이 회고의 `RetroSeams`가 그 몫을 했다 (RF-21·23).
 27. **A27 — e2e 타입·식별자 검사와 하위 에이전트 규약** (담당: e2e 게이트 유지; 오케스트레이터). `e2e/`에 `tsconfig.json`과 `tsc --noEmit`(또는 동등한 식별자 린트)을 `check:helpers` 옆에 둬 컨테이너 밖에서 먼저 돌린다. 편집 전용 하위 에이전트용 체크리스트에 "꼬리 `if let Ok(mut x) = sig.try_write() {}`는 `;`로 끝낸다", "삭제한 import의 사용처를 확인한다"를 넣는다 (RF-24).
 28. **A28 — 새 e2e 스펙의 계정 규약과 소유 없는 플레이크** (담당: e2e 게이트 유지; carry: 13.8). attention 항목을 만드는 새 스펙은 테스트 전용 계정을 쓴다는 규칙을 `e2e` 규약(README 또는 `check-helpers.mjs` 규칙)에 적고, `understanding-journey:268`·`work-mode:94`(순서 오염)·`sharing-defaults` "did not run" 연쇄를 소유자와 격리 방법으로 묶는다 (RF-26).
@@ -393,7 +393,7 @@ headless: false
 > | 6 사람 SM-C1·C2 | **충족 안 됨 — 면제 유지** | 12.32는 대체가 아님을 명시(`P32`), 사람 확인 대기 목록은 보고서에 있음(A32) |
 >
 > - 티켓: 31개 전부 `done`.
-> - 열린 액션: A25–A28, A30–A33와 11-22 판의 부분·미이행 항목(A1·A2·A4·A5·A6·A8·A12–A20 등, 위 이행 표). A21–A24는 `3a18640`, A29는 `4cf12b4`로 이행.
+> - 열린 액션: A26–A28, A30–A33와 11-22 판의 부분·미이행 항목(A1·A2·A4·A5·A6·A8·A12–A20 등, 위 이행 표). A21–A24는 `3a18640`, A25는 `c4feef1`, A29는 `4cf12b4`로 이행.
 
 **(2026-11-22 판 판정, 이력)** **accepted-with-open-items** (criteria: declared — 에픽 파일의 Done when 6개). 기계 판정은 **rejected**다: `pending_tickets=[12.24]`(`planned`)이므로 미완 티켓이 있는 에픽은 기계 규칙상 거절이고, Done when 6도 충족되지 않았다. **사람 판정(사용자, 2026-11-22, `EPIC:106-107`)이 이를 덮는다**: 에픽을 닫고, Done when 6을 면제·이월하며, 12.24를 닫은 뒤의 후속 엔트리로 만든다. 이 문서의 판정은 그 인간 결정에 기대고 있으며, 인간 결정이 없다면 이 에픽은 not accepted다. (같은 구조: backend-parity 회고 기계 `rejected` → 사람 `accepted-with-open-items`.)
 
@@ -436,7 +436,7 @@ headless: false
 
 6. **[갱신]** ~~RF-21의 심 결함 넷을 차단으로 볼지~~ — 해소: 차단 판정 없이 고쳤다(A21–A24, `3a18640`).
 7. **[갱신]** ~~720px 이상 압착 상태를 페이지 스크롤로 넓힐지~~ — 해소: 1392px 미만 전부로 확장(A29, `4cf12b4`). 한국어 서버 요약 제목의 소유 에픽은?(A33)
-8. **[갱신]** 12.24·12.25·12.26 플랜을 지금 보완할지, 기록 공백으로 둘지(A25)?
+8. **[갱신]** ~~12.24·12.25·12.26 플랜을 지금 보완할지~~ — 해소: 12.34(`c4feef1`)가 세 플랜의 두 절을 채우고 사전 점검 가드를 추가했다(A25).
 
 ## Assumptions
 
