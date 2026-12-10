@@ -1456,7 +1456,7 @@ mod tests {
             + css_token(css, "ds-space-assistant-width");
         assert_eq!(folds_below, 1392);
         let modifier = css
-            .find("    .app-frame--assistant-open {")
+            .find("    .app-frame--assistant-open .workspace-nav {")
             .expect("the open frame's rule");
         let query = css[..modifier]
             .rfind("@media (max-width: ")
@@ -1469,14 +1469,16 @@ mod tests {
             "the query is where the open panel no longer fits beside the area"
         );
         let block = &css[query..query + css[query..].find("\n  }\n").expect("the query ends")];
-        assert!(block.contains(".app-frame--assistant-open {"), "{block}");
+        assert!(
+            !block.contains("    .app-frame--assistant-open {"),
+            "{block}"
+        );
         // The same fold as at compact width, rule for rule.
         let compact = css
             .find("@media (max-width: 719.98px) {\n    .app-frame {")
             .expect("the compact fold");
         let compact = &css[compact..compact + css[compact..].find("\n  }\n").expect("end")];
         for (open, plain) in [
-            (".app-frame--assistant-open", ".app-frame"),
             (
                 ".app-frame--assistant-open .workspace-nav",
                 ".workspace-nav",
@@ -1562,35 +1564,47 @@ mod tests {
         assert!(!stacked.contains("100cqb"), "{stacked}");
     }
 
-    /// The open frame's screen is a size container, which counts none of its
-    /// content: its height has to come from the frame. While the navigation
-    /// is folded (two rows, the navigation's `auto` one above the flexible
-    /// one) the content is placed in the flexible row, whether the
-    /// navigation is shown or not; auto-placed, it would take the `auto` row
-    /// when the navigation is hidden, the screen would be its paddings and
-    /// the panel's cap (`100cqb`) zero.
+    /// 12.33: the open frame's screen is a size container from 1392px up (the
+    /// panel's cap reads it), but the fold below that is no grid with a
+    /// flexible row any more: the folded frame is the page (a block that
+    /// scrolls), and from the compact width up to 1392px the page block
+    /// lifts the size container after the rule that sets it.
     #[test]
-    fn the_folded_frame_keeps_the_screen_in_its_flexible_row() {
+    fn the_folded_open_frame_is_the_page_and_no_sized_row() {
         let css = include_str!("../../../style/tailwind.css");
-        let modifier = css
-            .find("    .app-frame--assistant-open {")
-            .expect("the open frame's rule");
-        let query = css[..modifier]
+        let nav = css
+            .find("    .app-frame--assistant-open .workspace-nav {")
+            .expect("the open frame's navigation");
+        let query = css[..nav]
             .rfind("@media (max-width: ")
             .expect("the open frame's media query");
         let block = &css[query..query + css[query..].find("\n  }\n").expect("the query ends")];
+        assert!(!block.contains("grid-"), "{block}");
         assert!(
-            css_rule(block, 0, "    .app-frame--assistant-open")
-                .contains("grid-template-rows: auto minmax(0, 1fr);"),
+            !block.contains("    .app-frame--assistant-open {"),
             "{block}"
         );
-        let content = css_rule(block, 0, "    .app-frame--assistant-open > .app-content");
-        assert!(content.contains("grid-row: 2;"), "{content}");
-        // The screen it holds is the size container the panel's cap reads.
+        let sized = css
+            .find("  .app-frame--assistant-open .app-main > .screen {")
+            .expect("the open frame's screen");
         assert!(
-            css_rule(css, 0, "  .app-frame--assistant-open .app-main > .screen")
-                .contains("container-type: size;"),
+            css_rule(
+                css,
+                sized,
+                "  .app-frame--assistant-open .app-main > .screen"
+            )
+            .contains("container-type: size;"),
             "the open frame's screen"
+        );
+        let page = css
+            .find("    .app-frame--assistant-open {\n      display: block;")
+            .expect("the folded frame's page rule");
+        assert!(sized < page, "the page block comes after the sized screen");
+        let opener = css[..page].rfind("@media").expect("the page block's query");
+        assert!(
+            css[opener..page].starts_with("@media (min-width: 720px) and (max-width: 1391.98px) {"),
+            "{}",
+            &css[opener..page]
         );
     }
 
@@ -1758,8 +1772,8 @@ mod tests {
     /// the content column is no scroll box, and its screen grows with its
     /// content and is no scroll box or size container of its own. The rules
     /// come after the open frame's size container and the navigation's cap,
-    /// so they win there too. From the compact width up nothing of it applies:
-    /// the column hides its overflow and the screen scrolls under the header.
+    /// so they win there too. From 1392px up nothing of it applies (12.33
+    /// widens the page scroll to every width below that, see the next tests).
     #[test]
     fn below_the_compact_width_the_navigation_and_header_scroll_with_the_screen() {
         let css = include_str!("../../../style/tailwind.css");
@@ -1837,9 +1851,154 @@ mod tests {
         );
         assert_eq!(
             css.matches("overflow-y: auto;").count(),
-            1,
-            "one frame scroll"
+            3,
+            "three scroll owners: the compact frame, the folded frame and the content column"
         );
+    }
+
+    /// 12.33: from the compact width up to 1392px the page scrolls too, and
+    /// the owner follows the navigation: with the open panel folding it, the
+    /// frame is the scroll box (no 60vh cap on the opened navigation, the
+    /// content column and the screen natural height, no size container, the
+    /// toggle's grid kept inside the content); with the navigation column
+    /// shown the content column scrolls header and screen together beside the
+    /// fixed column; the signed-out frame is no part of it. From 1392px up
+    /// none of these rules apply and the screen is the scroll box.
+    #[test]
+    fn from_the_compact_width_to_1392_the_page_scrolls_by_navigation_state() {
+        let css = include_str!("../../../style/tailwind.css");
+        let compact = css_token(css, "ds-space-breakpoint-compact");
+        let folds_below = css_token(css, "ds-space-navigation-width")
+            + 2 * css_token(css, "ds-space-5")
+            + compact
+            + css_token(css, "ds-space-5")
+            + css_token(css, "ds-space-assistant-width");
+        assert_eq!(folds_below, 1392);
+        let opener = format!(
+            "@media (min-width: {compact}px) and (max-width: {}.98px) {{\n    .app-frame--assistant-open {{\n      display: block;",
+            folds_below - 1
+        );
+        let query = css.find(&opener).unwrap_or_else(|| panic!("{opener}"));
+        let block = &css[query..query + css[query..].find("\n  }\n").expect("the query ends")];
+        // The folded frame is the scroll owner, like the compact frame.
+        let frame = css_rule(block, 0, "    .app-frame--assistant-open");
+        for declaration in [
+            "display: block;",
+            "position: relative;",
+            "overflow-x: hidden;",
+            "overflow-y: auto;",
+            "scroll-padding: var(--ds-space-2);",
+        ] {
+            assert!(frame.contains(declaration), "{declaration}: {frame}");
+        }
+        assert!(!frame.contains("grid-"), "{frame}");
+        let nav = css_rule(block, 0, "    .app-frame--assistant-open .workspace-nav");
+        for declaration in ["max-height: none;", "overflow: visible;"] {
+            assert!(nav.contains(declaration), "{declaration}: {nav}");
+        }
+        let content = css_rule(block, 0, "    .app-frame--assistant-open > .app-content");
+        for declaration in ["min-height: auto;", "overflow: visible;"] {
+            assert!(content.contains(declaration), "{declaration}: {content}");
+        }
+        let folded_main = css_rule(
+            block,
+            0,
+            "    .app-frame--assistant-open .app-content > .app-main",
+        );
+        assert!(folded_main.contains("flex: 1 0 auto;"), "{folded_main}");
+        let folded_screen = css_rule(
+            block,
+            0,
+            "    .app-frame--assistant-open .app-main > .screen",
+        );
+        for declaration in ["overflow: visible;", "container-type: normal;"] {
+            assert!(
+                folded_screen.contains(declaration),
+                "{declaration}: {folded_screen}"
+            );
+        }
+        // The navigation column shown: the content column scrolls.
+        let plain = ".app-frame:not(.app-frame--assistant-open):not(.app-frame--signed-out)";
+        let column = css_rule(block, 0, &format!("    {plain} > .app-content"));
+        for declaration in [
+            "overflow-x: hidden;",
+            "overflow-y: auto;",
+            "scroll-padding: var(--ds-space-2);",
+        ] {
+            assert!(column.contains(declaration), "{declaration}: {column}");
+        }
+        let main = css_rule(block, 0, &format!("    {plain} .app-content > .app-main"));
+        assert!(main.contains("flex: 1 0 auto;"), "{main}");
+        let screen = css_rule(block, 0, &format!("    {plain} .app-main > .screen"));
+        for declaration in ["overflow: visible;", "container-type: normal;"] {
+            assert!(screen.contains(declaration), "{declaration}: {screen}");
+        }
+        // The plain frame keeps its height and the navigation column: no
+        // rule here makes it a block or lifts its height.
+        assert!(
+            !column.contains("display:") && !column.contains("height"),
+            "{column}"
+        );
+        assert!(!block.contains("signed-out) {"), "{block}");
+        assert!(!block.contains("100vh"), "{block}");
+        // Counter cases, from 1392px up: the base frame, content and screen
+        // are the fixed header over a scrolling screen, the open frame's
+        // screen is the size container, and none of the page rules is
+        // outside the two queries below 1392px.
+        let base_frame = css_rule(css, 0, "  .app-frame");
+        assert!(base_frame.contains("height: 100vh;"), "{base_frame}");
+        assert!(!base_frame.contains("overflow"), "{base_frame}");
+        assert!(
+            css_rule(css, 0, "  .app-content").contains("overflow: hidden;"),
+            "the base content"
+        );
+        assert!(
+            css_rule(css, 0, "  .screen").contains("overflow: auto;"),
+            "the base screen"
+        );
+        assert!(
+            css_rule(css, 0, "  .app-frame--assistant-open .app-main > .screen")
+                .contains("container-type: size;"),
+            "the open frame's screen at 1392px and wider"
+        );
+        assert_eq!(
+            css.matches("container-type: normal;").count(),
+            3,
+            "the compact, folded and plain screens lift the size container; nothing else does"
+        );
+    }
+
+    /// 12.33: the private panel is capped by the window's height where the
+    /// page scrolls (below 1392px: the screen is no size container, the frame
+    /// is the window high scrollport the panel sticks in at `top: 0`), by
+    /// the visible screen (`100cqb`) from 1392px up, and stays uncapped where
+    /// it is stacked below the area (the container query comes after the
+    /// window cap and wins).
+    #[test]
+    fn the_panel_is_capped_by_the_window_where_the_page_scrolls() {
+        let css = include_str!("../../../style/tailwind.css");
+        let base = css
+            .find("  .private-facilitator {")
+            .expect("the panel's rule");
+        let panel = css_rule(css, base, "  .private-facilitator");
+        assert!(panel.contains("max-height: 100cqb;"), "{panel}");
+        assert!(panel.contains("position: sticky;"), "{panel}");
+        assert!(panel.contains("top: 0;"), "{panel}");
+        assert!(!panel.contains("100vh"), "{panel}");
+        let opener = "@media (max-width: 1391.98px) {\n    .private-facilitator {";
+        let page = css[base..].find(opener).expect("the page cap") + base;
+        let capped = css_rule(css, page, "    .private-facilitator");
+        assert!(capped.contains("max-height: 100vh;"), "{capped}");
+        assert!(
+            !capped.contains("top:") && !capped.contains("100cqb"),
+            "{capped}"
+        );
+        let stacked = css
+            .find("@container (width < ")
+            .expect("the stacked panel's container query");
+        assert!(page < stacked, "the stacked lift comes after the page cap");
+        let lifted = css_rule(css, stacked, "    .private-facilitator");
+        assert!(lifted.contains("max-height: none;"), "{lifted}");
     }
 
     /// The panel's ask fits its visible height on a 900px laptop window: the

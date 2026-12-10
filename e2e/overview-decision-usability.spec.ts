@@ -609,20 +609,44 @@ test("Tab and Shift+Tab keep the focus ring inside the active scrollports", asyn
           const tools = disclosureSummary(privateRegion, "More private tools");
           const firstPrivate = await tabTo(page, "Tab", close, forward);
           const ask = await tabTo(page, "Tab", askButton(page), forward);
+          // At 12.33 the panel's cap is the window height (800 at 1200x800), so its content may fit and the panel need not scroll inside itself.
+          // Before the forward Tab to the last private stop, record whether that stop lies outside the panel's box or the window: if it does,
+          // the Tab must move a scroller (the panel's own scroll when it has a range, else the frame's); either way, at that stop it is inside both.
+          const fitting = async () => privateRegion.evaluate((element, stop) => {
+            const panelRect = element.getBoundingClientRect();
+            const rect = stop.getBoundingClientRect();
+            const frame = document.querySelector(".app-frame")!;
+            return {
+              outside: rect.top < panelRect.top - 0.5 || rect.bottom > panelRect.bottom + 0.5 || rect.top < 0 || rect.bottom > window.innerHeight + 0.5,
+              range: element.scrollHeight - element.clientHeight,
+              panelTop: element.scrollTop,
+              frameTop: frame.scrollTop,
+            };
+          }, await tools.elementHandle());
+          const before = width === 1200 ? await fitting() : null;
           const lastPrivate = await tabTo(page, "Tab", tools, forward);
+          if (before) {
+            const after = await fitting();
+            if (before.outside) {
+              if (before.range > 1) expect(after.panelTop, "forward Tab scrolls the panel to its last stop").toBeGreaterThan(before.panelTop);
+              else expect(after.frameTop, "forward Tab scrolls the page to the panel's last stop").toBeGreaterThan(before.frameTop);
+            }
+            expect(after.outside, "the last private stop is inside the panel's box and the window while focused").toBe(false);
+          }
           const backToAsk = await tabTo(page, "Shift+Tab", askButton(page), reverse);
           const backToClose = await tabTo(page, "Shift+Tab", close, reverse);
           for (const reading of [firstPrivate, ask, lastPrivate, backToAsk, backToClose]) {
             expect(reading.owner).toBe(".private-facilitator");
           }
-          if (width === 1200) expect(lastPrivate.scrollTop).toBeGreaterThan(firstPrivate.scrollTop);
         }
 
         const backToBody = await tabTo(page, "Shift+Tab", panel === "open" ? evidence : late, reverse);
         const backToFirst = await tabTo(page, "Shift+Tab", early, reverse);
         await tabTo(page, "Shift+Tab", header, reverse);
         await tabTo(page, "Shift+Tab", skip, reverse);
-        const owner = width < 720 ? ".app-frame" : ".screen";
+        // Below 1392px the page scrolls as one (12.33): the frame when the navigation is folded (below 720px, or the panel open), the content column
+        // when the navigation column stays fixed (720-1391px, panel closed); from 1392px the screen scrolls under the fixed header.
+        const owner = width >= 1392 ? ".screen" : width < 720 || panel === "open" ? ".app-frame" : ".app-content";
         for (const reading of [firstBody, lastBody, backToBody, backToFirst]) expect(reading.owner).toBe(owner);
         expect(lastBody.scrollTop, "forward Tab scrolls the body").toBeGreaterThan(firstBody.scrollTop);
         expect(backToFirst.scrollTop, "reverse Tab scrolls the body back").toBeLessThan(backToBody.scrollTop);

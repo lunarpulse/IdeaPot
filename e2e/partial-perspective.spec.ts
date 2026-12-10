@@ -178,8 +178,12 @@ test("S-03 identifies omitted perspectives, preserves their detail links, and ex
     }
     await expect(owner.locator(`#${recordAnchor("invariant", invariant)}`)).toContainText(longInvariant);
     // Background invalidation must not replay a completed detail-navigation request.
-    const main = owner.locator("main");
-    await main.evaluate(element => { element.scrollTop = element.scrollHeight; });
+    // The invariant must be out of the window before the background change. At 12.33 the page scrolls as one and the early record can stay
+    // partly in view at 1280x720, so the window is made short enough that scrolling the last element of the area to the top pushes it out.
+    await owner.setViewportSize({ width: 1280, height: 500 });
+    const invariantRecord = owner.locator(`#${recordAnchor("invariant", invariant)}`);
+    await owner.locator("main .screen-column > :last-child").evaluate(element => element.scrollIntoView({ block: "start" }));
+    await expect(invariantRecord).not.toBeInViewport();
     await expect(owner.locator(`#${recordAnchor("invariant", invariant)}`)).not.toBeInViewport();
     const commandPath = join(directory, "background-purpose.json");
     writeFileSync(commandPath, JSON.stringify({

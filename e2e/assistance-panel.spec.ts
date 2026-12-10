@@ -368,7 +368,8 @@ test("at 390px the panel stacks after the area and every action stays reachable"
     const area = (await mainColumn(page).boundingBox())!;
     expect(beside.x).toBeGreaterThanOrEqual(area.x + area.width - 0.5);
     expect(beside.y).toBeLessThan(area.y + area.height);
-    expect(beside.y + beside.height).toBeLessThanOrEqual(900 + 0.5);
+    // Sticky and capped at the window's height (12.33: the page scrolls, the screen is no box to cap it).
+    expect(beside.height).toBeLessThanOrEqual(900 + 0.5);
     // Closing the panel gives the navigation its place back.
     await privatePanel(page).getByRole("button", { name: "Close private questions", exact: true }).click();
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
@@ -384,7 +385,7 @@ test("at 390px the panel stacks after the area and every action stays reachable"
     expect(Math.abs(reopened.width - 360)).toBeLessThanOrEqual(1);
     expect(reopened.x).toBeGreaterThanOrEqual(reopenedArea.x + reopenedArea.width - 0.5);
     expect(reopened.y).toBeLessThan(reopenedArea.y + reopenedArea.height);
-    expect(reopened.y + reopened.height).toBeLessThanOrEqual(900 + 0.5);
+    expect(reopened.height).toBeLessThanOrEqual(900 + 0.5);
     await expect(askButton(page)).toBeInViewport();
     // And closing it again gives the navigation its place back.
     await privatePanel(page).getByRole("button", { name: "Close private questions", exact: true }).click();

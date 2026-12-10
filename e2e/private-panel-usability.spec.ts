@@ -101,8 +101,9 @@ test("a new member asks and shares in three actions each, with the provider noti
     const columnBox = (await mainColumn(page).boundingBox())!;
     expect(panelBox.x).toBeGreaterThanOrEqual(columnBox.x + columnBox.width - 0.5);
     expect(Math.abs(panelBox.width - 360)).toBeLessThanOrEqual(1);
+    // The panel is sticky and capped at the window's height (12.33: the page scrolls, there is no screen box to cap it): it is never taller than the window.
     expect(panelBox.y).toBeGreaterThanOrEqual(0);
-    expect(panelBox.y + panelBox.height).toBeLessThanOrEqual(viewport.height + 0.5);
+    expect(panelBox.height).toBeLessThanOrEqual(viewport.height + 0.5);
     await expect(askButton(page)).toBeInViewport();
     await reportTask(testInfo, {
       task: "controls-new", controls: await visibleControls(privatePanel(page)), target: controlTarget,
@@ -315,11 +316,14 @@ test("between 1152 and 1392px the navigation folds and the panel stands beside t
     const area = (await mainColumn(page).boundingBox())!;
     expect(beside.x).toBeGreaterThanOrEqual(area.x + area.width - 0.5);
     expect(beside.y).toBeLessThan(area.y + area.height);
-    expect(beside.y + beside.height).toBeLessThanOrEqual(800 + 0.5);
+    expect(beside.height).toBeLessThanOrEqual(800 + 0.5);
     await expect(askButton(page)).toBeInViewport();
     const askBox = (await askButton(page).boundingBox())!;
     expect(askBox.y).toBeGreaterThanOrEqual(beside.y - 0.5);
     expect(askBox.y + askBox.height).toBeLessThanOrEqual(beside.y + beside.height + 0.5);
+    // The button itself is fully inside the window at rest (`toBeInViewport` passes for a partly visible one).
+    expect(askBox.y).toBeGreaterThanOrEqual(0);
+    expect(askBox.y + askBox.height).toBeLessThanOrEqual(800 + 0.5);
 
     // 1100×800: even with the navigation folded the area cannot keep its width beside the panel, so the panel stacks after it, as wide as
     // the area, and is no scroll box of its own: the screen scrolls through it.
@@ -435,7 +439,10 @@ test("in Korean at 1280×900 the opened panel's ask button is inside the panel a
       const button = (await askKorean.boundingBox())!;
       expect(button.y).toBeGreaterThanOrEqual(box.y - 0.5);
       expect(button.y + button.height).toBeLessThanOrEqual(box.y + box.height + 0.5);
-      expect(box.y + box.height).toBeLessThanOrEqual(viewport.height + 0.5);
+      expect(box.height).toBeLessThanOrEqual(viewport.height + 0.5);
+      // The button itself is fully inside the window at rest (`toBeInViewport` passes for a partly visible one).
+      expect(button.y).toBeGreaterThanOrEqual(0);
+      expect(button.y + button.height).toBeLessThanOrEqual(viewport.height + 0.5);
     };
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
