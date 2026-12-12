@@ -6,10 +6,10 @@ import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContext, Page } from "@playwright/test";
 import {
   areaRoot, contextSummary, expandEverything, formOpener, homeReady, hydrated, ready, readyArtifacts, readyClientRelay, readyConcepts, readyDecision, readyHandoff, readyImpact, readyOverview,
-  readyUnderstanding, routes, run, sharingPanel, signIn, skipLink, workModeSimple, workModeSwitch,
+  readyUnderstanding, registerMaterial, routes, run, sharingPanel, signIn, skipLink, workbench, workModeSimple, workModeSwitch,
 } from "./support";
 import {
-  attachHumanPending, attachKnownGap, headingProblems, koreanPresence, liveChangeProblems, liveRegionProblems, missingExpected, readFocusCover, readHeadings, readTabStop,
+  attachHumanPending, headingProblems, koreanPresence, liveChangeProblems, liveRegionProblems, missingExpected, readFocusCover, readHeadings, readTabStop,
   readTextNodes, recordLiveText, recordedLiveText, walkTab,
 } from "./structural";
 import type { Reading, Region } from "./structural";
@@ -36,7 +36,7 @@ const ATTENTION_STATUS = "#attention-announcement";
 type Seeded = { topic: string; ownerHandle: string; observerHandle: string; tag: string };
 
 /** A topic owned by an account made for this test alone (own handle, the tracer owner password), so no other spec's lists see it. */
-function seedTopic(directory: string, label: string): Seeded {
+function seedTopic(directory: string, label: string, populated = false): Seeded {
   const unique = randomUUID();
   const tag = unique.slice(0, 8);
   const ownerHandle = `structural_owner_${tag}`;
@@ -55,7 +55,26 @@ function seedTopic(directory: string, label: string): Seeded {
   const seeded = JSON.parse(run(["seed", "--fixture", path, "--json"]));
   const topic: string | undefined = seeded.topics.find((entry: { key: string }) => entry.key === key)?.topic_id;
   if (!topic) throw new Error(`Seed CLI omitted topic ${key}`);
+  if (populated) populateSummary(directory, topic, ownerHandle, tag);
   return { topic, ownerHandle, observerHandle, tag };
+}
+
+/**
+ * Gives every one of the context summary's six sections something to say, as the topic's owner through the CLI (every claim word carries `tag`):
+ * the purpose is the seeded one; a verified fact citing a shared material (key evidence); an if-premise that depends on a conditional assumption
+ * (current judgments); the conditional assumption itself (conditions, and next actions: it is to be reviewed); an uncertainty that disputes the
+ * if-premise (disagreements and limits).
+ */
+function populateSummary(directory: string, topic: string, owner: string, tag: string): void {
+  const material = registerMaterial(directory, topic, owner, { filename: "pilot-log.md", title: `Pilot log ${tag}`, body: `# Pilot log ${tag}`, audience: "Topic members" }).target_id;
+  const claim = (body: string, state: string, evidence: { material_id: string; version: number }[] = [], condition: string | null = null, review: string | null = null) =>
+    workbench(directory, topic, owner, { RecordClaim: { body: `${body} ${tag}`, form: "Claim", state, evidence, condition, scope: null, review_result: review } }).target_id;
+  claim("The pilot covers two teams", "Verified fact", [{ material_id: material, version: 1 }], null, `The pilot log lists two teams ${tag}`);
+  const assumption = claim("The rollout window stays open", "Conditional assumption", [], `Confirm the window with operations ${tag}`);
+  const judgment = claim("The pilot should start now", "If premise");
+  const uncertainty = claim("Peak load is not measured", "Uncertainty");
+  workbench(directory, topic, owner, { RelateClaim: { claim_id: judgment, related_claim_id: assumption, kind: "Depends on" } });
+  workbench(directory, topic, owner, { RelateClaim: { claim_id: uncertainty, related_claim_id: judgment, kind: "Disputes" } });
 }
 
 /** Signs the topic's owner in at `viewport`; Korean sets the display-language cookie. The context is closed by the caller's `finally`. */
@@ -387,30 +406,28 @@ test("the work-mode status and the attention announcement are live regions that 
   }
 });
 
-// The context summary's section headings are composed by the server (crates/application/src/services/workbench.rs `summarize`) and are English in the
-// Korean render today (known product state; fixing it is a wire/domain change outside this ticket). They are ALLOWED exceptions, not required
-// defects: each one that is still English is reported as a known gap (annotation and a `human-pending` entry, never as Korean or as passed), and the
-// check passes just as well when one of them turns Korean. Any other English node in the summary fails.
-const summaryAllowedEnglish = ["Current purpose", "Current judgments", "Key evidence", "Conditions", "Disagreements and limits", "Next actions"];
+// The context summary's six section titles are chosen by the web from a closed code (crates/web/src/i18n), so in the Korean render all six are
+// Korean: there is no allowed English exception. The fixture is a topic whose six sections all have something to say (`populateSummary`), because
+// the summary hides its empty middle sections on a fresh topic.
+const summaryTitlesKorean = ["현재 목적", "현재 판단", "핵심 근거", "조건", "이견과 한계", "다음 행동"] as const;
 
-// Catalog sentences (crates/web/src/i18n/ko.rs) that a fresh topic's surfaces render, exact text. The summary hides its empty middle sections
-// (judgments, evidence, conditions, disagreements) when they are all empty (context_summary.rs `nothing_between`), so only what is always drawn is
-// expected: `ContextSummaryHeading`; on the overview `AttentionHeading`, `AreaStatusHeading` and `SummaryActionsAbove`; on the other areas the
-// summary's link `SummaryActionsOnOverview` (a `p` holding only that link).
+// Catalog sentences (crates/web/src/i18n/ko.rs) that the populated topic's surfaces render, exact text: `ContextSummaryHeading` on every surface and
+// on the overview also `AttentionHeading` and `AreaStatusHeading`. The next-actions section holds an item here, so the empty-state sentences
+// (`SummaryActionsAbove`, `SummaryActionsOnOverview`) are not rendered.
 const expectedKorean = {
-  overview: ["현재 맥락", "내게 필요한 행동", "영역별 상태", "지금 할 일은 이 페이지 맨 위 목록에 있습니다."],
-  evidence: ["현재 맥락", "개요에서 지금 할 일 보기"],
-  decision: ["현재 맥락", "개요에서 지금 할 일 보기"],
+  overview: ["현재 맥락", "내게 필요한 행동", "영역별 상태"],
+  evidence: ["현재 맥락"],
+  decision: ["현재 맥락"],
 } as const;
 
-test("the Korean render of the overview, decision and evidence surfaces carries Korean headings and summary lines; a planted English node is caught", async ({ browser }) => {
+test("the Korean render of the overview, decision and evidence surfaces carries Korean headings and summary lines, the six summary titles included; a planted English node or title is caught", async ({ browser }) => {
   test.setTimeout(240_000);
   const directory = mkdtempSync(join(tmpdir(), "ideapot-structural-korean-"));
   const contexts: BrowserContext[] = [];
   try {
-    const seeded = seedTopic(directory, "korean");
+    const seeded = seedTopic(directory, "korean", true);
     const page = await visit(browser, contexts, seeded, "ko", { width: 1280, height: 900 });
-    // The topic's title, purpose and the test's handles are member-written text and are not read; the surfaces' own sentences are.
+    // The topic's title, purpose, the claims' words and the test's handles are member-written text and are not read; the surfaces' own sentences are.
     const exclude = [seeded.tag];
     const surfaces = [
       { name: "overview", path: routes.topic, ready: readyOverview, area: "overview" as const },
@@ -419,7 +436,6 @@ test("the Korean render of the overview, decision and evidence surfaces carries 
     ];
     const allNodes = async (page: Page, area: "overview" | "evidence" | "decision") =>
       [...await readTextNodes(areaRoot(page, area), exclude, contextSummary(page)), ...await readTextNodes(contextSummary(page), exclude)];
-    const observedGaps = new Set<string>();
     for (const surface of surfaces) {
       await page.goto(surface.path(seeded.topic));
       await surface.ready(page);
@@ -427,20 +443,20 @@ test("the Korean render of the overview, decision and evidence surfaces carries 
       await expect(contextSummary(page)).toBeVisible();
       // The catalog-driven part (area headings, labels, buttons, the surface's own sentences) is read strictly: no English is tolerated here.
       const area = await readTextNodes(areaRoot(page, surface.area), exclude, contextSummary(page));
-      expect(koreanPresence(area, 3).problems, `${surface.name}: Korean headings and sentences outside the summary`).toEqual([]);
-      // The server-composed context summary: only the allowed server headings may stay English (or be Korean); any other English node fails.
+      expect(koreanPresence(area, 3), `${surface.name}: Korean headings and sentences outside the summary`).toEqual([]);
+      // The context summary is read strictly too: its six section titles are Korean, so no English node is tolerated.
       const summary = await readTextNodes(contextSummary(page), exclude);
       expect(summary.filter(node => node.tag.startsWith("h")).length, `${surface.name}: the summary has headings`).toBeGreaterThan(1);
-      const checked = koreanPresence(summary, 2, summaryAllowedEnglish);
-      expect(checked.problems, `${surface.name}: Korean summary lines`).toEqual([]);
-      for (const gap of checked.gaps) observedGaps.add(gap);
-      if (checked.gaps.length) {
-        test.info().annotations.push({ type: "known-gap", description: `${surface.name}: server-composed summary headings still English in the Korean render: ${checked.gaps.join(", ")}` });
+      expect(koreanPresence(summary, 2), `${surface.name}: Korean summary lines`).toEqual([]);
+      // All six section titles are present as headings, by role and name, in the server's order.
+      for (const title of summaryTitlesKorean) {
+        await expect(contextSummary(page).getByRole("heading", { level: 3, name: title, exact: true }), `${surface.name}: ${title}`).toHaveCount(1);
       }
+      // The six titles come first, in the server's order (the related-members heading follows them).
+      expect(summary.filter(node => node.tag === "h3").map(node => node.text).slice(0, 6), `${surface.name}: the six titles in order`).toEqual([...summaryTitlesKorean]);
       // Every expected catalog sentence of the surface is rendered.
       expect(missingExpected([...area, ...summary], expectedKorean[surface.area]), `${surface.name}: expected Korean sentences are missing`).toEqual([]);
     }
-    if (observedGaps.size) await attachKnownGap(test.info(), [...observedGaps].sort());
 
     // Planted: an expected Korean sentence is REMOVED from the overview (its catalog heading); the presence check names exactly that sentence.
     await page.goto(routes.topic(seeded.topic));
@@ -452,16 +468,63 @@ test("the Korean render of the overview, decision and evidence surfaces carries 
 
     // Planted: an English sentence and an empty heading in the catalog-driven area outside the summary ...
     await areaRoot(page, "overview").evaluate(root => root.insertAdjacentHTML("beforeend", "<p>No claim is marked as a verified fact yet.</p><h3></h3>"));
-    const planted = koreanPresence(await readTextNodes(areaRoot(page, "overview"), exclude, contextSummary(page)), 3).problems.join("; ");
+    const planted = koreanPresence(await readTextNodes(areaRoot(page, "overview"), exclude, contextSummary(page)), 3).join("; ");
     expect(planted, "the planted English sentence is caught").toMatch(/p left in English: "No claim is marked as a verified fact yet\."/);
     expect(planted, "the planted empty heading is caught").toMatch(/empty h3/);
-    // ... a NEW English node in the summary is not mistaken for an allowed server heading ...
+    // ... a new English sentence in the summary is caught ...
     await contextSummary(page).evaluate(summary => summary.insertAdjacentHTML("beforeend", "<p>A new English sentence.</p>"));
-    const newInSummary = koreanPresence(await readTextNodes(contextSummary(page), exclude), 2, summaryAllowedEnglish).problems.join("; ");
-    expect(newInSummary, "a new English node in the summary is caught").toMatch(/p left in English: "A new English sentence\."/);
-    // ... while an allowed heading that is Korean passes the same check.
-    const korean = koreanPresence([{ tag: "h3", text: "현재 목적" }, { tag: "h3", text: "다음 행동" }], 2, summaryAllowedEnglish);
-    expect([korean.problems, korean.gaps], "an allowed heading turned Korean is not a defect").toEqual([[], []]);
+    expect(koreanPresence(await readTextNodes(contextSummary(page), exclude), 2).join("; "), "a new English node in the summary is caught").toMatch(/p left in English: "A new English sentence\."/);
+    // ... and so is a summary section title left in English, each of the six, while the Korean titles pass the same check.
+    const english = ["Current purpose", "Current judgments", "Key evidence", "Conditions", "Disagreements and limits", "Next actions"];
+    for (const title of english) {
+      expect(koreanPresence([{ tag: "h3", text: title }, ...summaryTitlesKorean.map(text => ({ tag: "h3", text }))], 2).join("; "), `the English title "${title}" in the Korean summary is caught`)
+        .toContain(`h3 left in English: "${title}"`);
+    }
+    await contextSummary(page).evaluate(summary => summary.querySelector("h3")!.textContent = "Current purpose");
+    expect(koreanPresence(await readTextNodes(contextSummary(page), exclude), 2).join("; "), "a real summary title turned English is caught").toMatch(/h3 left in English: "Current purpose"/);
+    expect(koreanPresence(summaryTitlesKorean.map(text => ({ tag: "h3", text })), 2), "the six Korean titles are not a defect").toEqual([]);
+  } finally {
+    await cleanUp(contexts, directory);
+  }
+});
+
+// A fresh topic hides the summary's empty middle sections, so only the purpose and the next actions are drawn, and the next actions are empty:
+// the overview says `SummaryActionsAbove` and the other screens draw the link `SummaryActionsOnOverview`. Exact Korean text of those sentences.
+const freshSummaryTitlesKorean = ["현재 목적", "다음 행동"] as const;
+const expectedKoreanFresh = {
+  overview: ["현재 맥락", "내게 필요한 행동", "영역별 상태", "지금 할 일은 이 페이지 맨 위 목록에 있습니다."],
+  evidence: ["현재 맥락", "개요에서 지금 할 일 보기"],
+  decision: ["현재 맥락", "개요에서 지금 할 일 보기"],
+} as const;
+
+test("the Korean render of a fresh topic carries the Korean empty-state sentences and the two titles of its summary, with no English exception", async ({ browser }) => {
+  test.setTimeout(240_000);
+  const directory = mkdtempSync(join(tmpdir(), "ideapot-structural-korean-fresh-"));
+  const contexts: BrowserContext[] = [];
+  try {
+    const seeded = seedTopic(directory, "korean-fresh");
+    const page = await visit(browser, contexts, seeded, "ko", { width: 1280, height: 900 });
+    const exclude = [seeded.tag];
+    const surfaces = [
+      { name: "overview", path: routes.topic, ready: readyOverview, area: "overview" as const },
+      { name: "evidence", path: routes.evidence, ready: ready, area: "evidence" as const },
+      { name: "decision", path: routes.decision, ready: readyDecision, area: "decision" as const },
+    ];
+    for (const surface of surfaces) {
+      await page.goto(surface.path(seeded.topic));
+      await surface.ready(page);
+      await expect(page.locator("html")).toHaveAttribute("lang", "ko");
+      await expect(contextSummary(page)).toBeVisible();
+      const area = await readTextNodes(areaRoot(page, surface.area), exclude, contextSummary(page));
+      expect(koreanPresence(area, 3), `${surface.name}: Korean headings and sentences outside the summary`).toEqual([]);
+      const summary = await readTextNodes(contextSummary(page), exclude);
+      expect(koreanPresence(summary, 2), `${surface.name}: Korean summary lines`).toEqual([]);
+      for (const title of freshSummaryTitlesKorean) {
+        await expect(contextSummary(page).getByRole("heading", { level: 3, name: title, exact: true }), `${surface.name}: ${title}`).toHaveCount(1);
+      }
+      expect(summary.filter(node => node.tag === "h3").map(node => node.text).slice(0, 2), `${surface.name}: the two titles in order`).toEqual([...freshSummaryTitlesKorean]);
+      expect(missingExpected([...area, ...summary], expectedKoreanFresh[surface.area]), `${surface.name}: expected Korean sentences are missing`).toEqual([]);
+    }
   } finally {
     await cleanUp(contexts, directory);
   }

@@ -3,7 +3,8 @@
 use crate::client_relay::ClientStatementKindWire;
 use ideapot_kernel::blob::BlobRef;
 use ideapot_kernel::Uuid;
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkbenchCommandWire {
@@ -220,6 +221,7 @@ pub struct WorkbenchResultWire {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TopicWorkbenchWire {
+    #[serde(deserialize_with = "current_workbench_version")]
     pub schema_version: u32,
     pub topic_id: Uuid,
     pub title: String,
@@ -592,9 +594,50 @@ pub struct ClaimRelationWire {
     pub kind: String,
     pub status: String,
 }
+/// The wire schema version of [`TopicWorkbenchWire`]. Version 2 identifies a
+/// summary section by [`SummarySectionCode`] instead of an English heading.
+pub const WORKBENCH_SCHEMA_VERSION: u32 = 2;
+
+/// A workbench read of another version does not decode, so a client and a
+/// server of different versions meet a read failure instead of a summary
+/// that was shaped by the other side (an empty summary has no section to
+/// reject).
+fn current_workbench_version<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    let version = u32::deserialize(deserializer)?;
+    if version == WORKBENCH_SCHEMA_VERSION {
+        Ok(version)
+    } else {
+        Err(D::Error::custom(format!(
+            "workbench schema version {version}, expected {WORKBENCH_SCHEMA_VERSION}"
+        )))
+    }
+}
+/// The six fixed sections of the topic summary. The reader picks the title in
+/// its own language; the server sends only the code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SummarySectionCode {
+    Purpose,
+    Judgments,
+    Evidence,
+    Conditions,
+    Disagreements,
+    NextActions,
+}
+impl SummarySectionCode {
+    /// Every section in summary order.
+    pub const ALL: [SummarySectionCode; 6] = [
+        SummarySectionCode::Purpose,
+        SummarySectionCode::Judgments,
+        SummarySectionCode::Evidence,
+        SummarySectionCode::Conditions,
+        SummarySectionCode::Disagreements,
+        SummarySectionCode::NextActions,
+    ];
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SummarySectionWire {
-    pub heading: String,
+    pub section: SummarySectionCode,
     pub items: Vec<SummaryItemWire>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -705,7 +748,7 @@ mod tests {
 
     fn workbench(materials: Vec<MaterialWire>) -> TopicWorkbenchWire {
         TopicWorkbenchWire {
-            schema_version: 1,
+            schema_version: WORKBENCH_SCHEMA_VERSION,
             topic_id: Uuid::from_u128(1),
             title: "Topic".into(),
             purpose: "Purpose".into(),
@@ -952,5 +995,82 @@ mod tests {
         assert!(!json.contains("superseded_by"), "{json}");
         let json = serde_json::to_string(&statement(1, 1, Some(3))).expect("json");
         assert!(json.contains("\"superseded_by\":3"), "{json}");
+    }
+
+    fn full_summary() -> Vec<SummarySectionWire> {
+        SummarySectionCode::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(index, section)| SummarySectionWire {
+                section,
+                items: vec![SummaryItemWire {
+                    text: format!("item {index}"),
+                    claim_ids: vec![Uuid::from_u128(index as u128 + 100)],
+                }],
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_workbench_with_all_six_summary_sections_round_trips() {
+        let mut data = workbench(Vec::new());
+        data.summary = full_summary();
+        let text = serde_json::to_string(&data).expect("json");
+        let back: TopicWorkbenchWire = serde_json::from_str(&text).expect("decode");
+        assert_eq!(back, data);
+        assert_eq!(back.schema_version, WORKBENCH_SCHEMA_VERSION);
+        assert_eq!(WORKBENCH_SCHEMA_VERSION, 2);
+    }
+
+    #[test]
+    fn a_workbench_of_another_schema_version_does_not_decode_even_with_an_empty_summary() {
+        let mut value = serde_json::to_value(workbench(Vec::new())).expect("json");
+        assert!(serde_json::from_value::<TopicWorkbenchWire>(value.clone()).is_ok());
+        for version in [1_u32, 3] {
+            value["schema_version"] = serde_json::json!(version);
+            assert!(
+                serde_json::from_value::<TopicWorkbenchWire>(value.clone()).is_err(),
+                "version {version}"
+            );
+        }
+    }
+
+    #[test]
+    fn summary_sections_serialize_as_exact_snake_case_codes_in_order() {
+        let value = serde_json::to_value(full_summary()).expect("json");
+        let codes: Vec<&str> = value
+            .as_array()
+            .expect("array")
+            .iter()
+            .map(|section| section["section"].as_str().expect("code"))
+            .collect();
+        assert_eq!(
+            codes,
+            [
+                "purpose",
+                "judgments",
+                "evidence",
+                "conditions",
+                "disagreements",
+                "next_actions"
+            ]
+        );
+        assert!(value[0].get("heading").is_none());
+    }
+
+    #[test]
+    fn a_summary_section_with_the_old_heading_or_an_unknown_code_does_not_decode() {
+        assert!(serde_json::from_str::<SummarySectionWire>(
+            r#"{"heading":"Current purpose","items":[]}"#
+        )
+        .is_err());
+        assert!(
+            serde_json::from_str::<SummarySectionWire>(r#"{"section":"unknown","items":[]}"#)
+                .is_err()
+        );
+        assert!(
+            serde_json::from_str::<SummarySectionWire>(r#"{"section":"purpose","items":[]}"#)
+                .is_ok()
+        );
     }
 }

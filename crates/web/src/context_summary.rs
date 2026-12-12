@@ -10,7 +10,7 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use ideapot_wire::workbench::{ClaimWire, ObjectionWire, TopicWorkbenchWire};
+use ideapot_wire::workbench::{ClaimWire, ObjectionWire, SummarySectionCode, TopicWorkbenchWire};
 
 use crate::claim_record::claim_title;
 use crate::controls::EmptyState;
@@ -74,28 +74,39 @@ fn objection_lines(t: Text, data: &TopicWorkbenchWire) -> ObjectionLines {
     lines
 }
 
-/// The index of the server's disagreements section, which the open
-/// objections join, when the read has any.
+/// The index of the server's disagreements section (found by its code, not
+/// its place), which the open objections join, when the read has any.
 fn objections_section(data: &TopicWorkbenchWire, lines: &ObjectionLines) -> Option<usize> {
     if lines.is_empty() {
         return None;
     }
     data.summary
         .iter()
-        .position(|section| section.heading == crate::machine_text::SUMMARY_DISAGREEMENTS)
+        .position(|section| section.section == SummarySectionCode::Disagreements)
 }
 
-/// What an empty server section says, by its place in the server's fixed
-/// order (`summarize` in `crates/application/src/services/workbench.rs`:
-/// purpose, current judgments, key evidence, conditions, disagreements and
-/// limits, next actions): a judgment is a claim that depends on other claims
-/// and key evidence a verified fact, so their empty sections say that rather
-/// than "none" beside claims of other kinds. The last section (next actions)
-/// is drawn by [`ContextSummary`] itself: what to do now is the attention list.
-fn empty_section_text(t: Text, index: usize) -> String {
-    match index {
-        1 => t.get(Msg::SummaryJudgmentsEmpty),
-        2 => t.get(Msg::SummaryEvidenceEmpty),
+/// The catalog title of a server summary section: the server sends only the
+/// code, the screen's language says the words.
+pub(crate) fn title_msg(code: SummarySectionCode) -> Msg {
+    match code {
+        SummarySectionCode::Purpose => Msg::SummaryTitlePurpose,
+        SummarySectionCode::Judgments => Msg::SummaryTitleJudgments,
+        SummarySectionCode::Evidence => Msg::SummaryTitleEvidence,
+        SummarySectionCode::Conditions => Msg::SummaryTitleConditions,
+        SummarySectionCode::Disagreements => Msg::SummaryTitleDisagreements,
+        SummarySectionCode::NextActions => Msg::SummaryTitleNextActions,
+    }
+}
+
+/// What an empty server section says, by its code: a judgment is a claim
+/// that depends on other claims and key evidence a verified fact, so their
+/// empty sections say that rather than "none" beside claims of other kinds.
+/// The next actions section is drawn by [`ContextSummary`] itself: what to
+/// do now is the attention list.
+fn empty_section_text(t: Text, code: SummarySectionCode) -> String {
+    match code {
+        SummarySectionCode::Judgments => t.get(Msg::SummaryJudgmentsEmpty),
+        SummarySectionCode::Evidence => t.get(Msg::SummaryEvidenceEmpty),
         _ => t.get(Msg::EmptyNone),
     }
     .into_owned()
@@ -119,17 +130,22 @@ pub(crate) fn ContextSummary(
     let topic = data.topic_id.to_string();
     let lines = objection_lines(t, &data);
     let objections_at = objections_section(&data, &lines);
-    // The first section is the purpose and the last the next actions, both
-    // always present; when every section between them is empty they are
-    // replaced by one empty state instead of one sentence each. The open
-    // objections make their section not empty. An empty next actions section
-    // says where what to do now is: the list at the top of the overview.
-    let last = data.summary.len().saturating_sub(1);
+    // The purpose and the next actions sections are always present; when
+    // every other section is empty they are replaced by one empty state
+    // instead of one sentence each. The open objections make their section
+    // not empty. An empty next actions section says where what to do now
+    // is: the list at the top of the overview.
+    let outer = |code: SummarySectionCode| {
+        matches!(
+            code,
+            SummarySectionCode::Purpose | SummarySectionCode::NextActions
+        )
+    };
     let nothing_between = data
         .summary
         .iter()
         .enumerate()
-        .filter(|(index, _)| *index != 0 && *index != last)
+        .filter(|(_, section)| !outer(section.section))
         .all(|(index, section)| section.items.is_empty() && objections_at != Some(index));
     rsx! {
         section {
@@ -139,13 +155,13 @@ pub(crate) fn ContextSummary(
             h2 { id: "context-summary-heading", class: "type-heading", "{t.get(Msg::ContextSummaryHeading)}" }
             p { class: "type-meta", "{t.get(Msg::ContextSummaryNote)}" }
             for (index , section) in data.summary.iter().enumerate() {
-                if !(nothing_between && index != 0 && index != last) {
+                if !(nothing_between && !outer(section.section)) {
                     div { key: "{index}", class: "context-summary__section",
-                        h3 { class: "type-heading", "{section.heading}" }
+                        h3 { class: "type-heading", "{t.get(title_msg(section.section))}" }
                         if section.items.is_empty() && objections_at != Some(index) {
-                            if index == last && current == Area::Overview {
+                            if section.section == SummarySectionCode::NextActions && current == Area::Overview {
                                 EmptyState { text: t.get(Msg::SummaryActionsAbove).into_owned() }
-                            } else if index == last {
+                            } else if section.section == SummarySectionCode::NextActions {
                                 p {
                                     crate::topic_links::InAppLink {
                                         id: "summary-actions-link".to_owned(),
@@ -155,7 +171,7 @@ pub(crate) fn ContextSummary(
                                     }
                                 }
                             } else {
-                                EmptyState { text: empty_section_text(t, index) }
+                                EmptyState { text: empty_section_text(t, section.section) }
                             }
                         }
                         for item in &section.items {
@@ -269,30 +285,99 @@ mod tests {
             claim_ids: vec![],
         };
         data.summary = [
-            ("Current purpose", vec![item("Ship the pilot")]),
+            (SummarySectionCode::Purpose, vec![item("Ship the pilot")]),
             (
-                "Current judgments",
+                SummarySectionCode::Judgments,
                 if judgment {
                     vec![item("Pilot scales — Verified fact")]
                 } else {
                     vec![]
                 },
             ),
-            ("Key evidence", vec![]),
-            ("Conditions", vec![]),
+            (SummarySectionCode::Evidence, vec![]),
+            (SummarySectionCode::Conditions, vec![]),
             (
-                "Disagreements and limits",
+                SummarySectionCode::Disagreements,
                 vec![item("Unknown cost — Uncertainty")],
             ),
-            ("Next actions", vec![]),
+            (SummarySectionCode::NextActions, vec![]),
         ]
         .into_iter()
-        .map(|(heading, items)| SummarySectionWire {
-            heading: heading.into(),
-            items,
-        })
+        .map(|(section, items)| SummarySectionWire { section, items })
         .collect();
         data
+    }
+
+    /// Every code renders its English and its Korean title, and no other
+    /// language's.
+    #[test]
+    fn every_code_renders_its_title_in_both_languages() {
+        let english = [
+            "Current purpose",
+            "Current judgments",
+            "Key evidence",
+            "Conditions",
+            "Disagreements and limits",
+            "Next actions",
+        ];
+        let korean = [
+            "현재 목적",
+            "현재 판단",
+            "핵심 근거",
+            "조건",
+            "이견과 한계",
+            "다음 행동",
+        ];
+        assert_eq!(SummarySectionCode::ALL.len(), 6);
+        let en = render(data(true), Area::Overview, UiLocale::En);
+        let ko = render(data(true), Area::Overview, UiLocale::Ko);
+        for ((code, en_title), ko_title) in SummarySectionCode::ALL.iter().zip(english).zip(korean)
+        {
+            assert_eq!(Text::new(UiLocale::En).get(title_msg(*code)), en_title);
+            assert_eq!(Text::new(UiLocale::Ko).get(title_msg(*code)), ko_title);
+            assert!(en.contains(&format!(">{en_title}</h3>")), "{en}");
+            assert!(!en.contains(&format!(">{ko_title}</h3>")), "{en}");
+            assert!(ko.contains(&format!(">{ko_title}</h3>")), "{ko}");
+            assert!(!ko.contains(&format!(">{en_title}</h3>")), "{ko}");
+        }
+    }
+
+    /// The open objections join the disagreements section found by its
+    /// code, wherever the server puts it.
+    #[test]
+    fn disagreements_found_by_code_not_position() {
+        let mut moved = data(false);
+        let at = moved
+            .summary
+            .iter()
+            .position(|s| s.section == SummarySectionCode::Disagreements)
+            .unwrap();
+        let disagreements = moved.summary.remove(at);
+        moved.summary.insert(1, disagreements);
+        let lines = ObjectionLines {
+            inaccessible: 1,
+            ..Default::default()
+        };
+        assert_eq!(objections_section(&moved, &lines), Some(1));
+        assert_eq!(objections_section(&data(false), &lines), Some(4));
+    }
+
+    /// A read without a disagreements section still renders, and the open
+    /// objections have no section to join.
+    #[test]
+    fn missing_disagreements_section_renders() {
+        let mut without = data(true);
+        without
+            .summary
+            .retain(|s| s.section != SummarySectionCode::Disagreements);
+        let lines = ObjectionLines {
+            inaccessible: 1,
+            ..Default::default()
+        };
+        assert_eq!(objections_section(&without, &lines), None);
+        let html = render(without, Area::Overview, UiLocale::En);
+        assert!(html.contains(">Current purpose</h3>"), "{html}");
+        assert!(!html.contains(">Disagreements and limits</h3>"), "{html}");
     }
 
     /// The part of `html` from the section headed `from` to the next one.

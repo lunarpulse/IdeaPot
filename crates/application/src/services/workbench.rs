@@ -1027,7 +1027,7 @@ impl TopicWorkbenchService {
         let concept = super::concept::impact::ConceptImpact::of(&snapshot)?;
         let purpose = fold.purpose.as_ref().ok_or(WorkbenchError::Unavailable)?;
         let mut view = TopicWorkbenchWire {
-            schema_version: 1,
+            schema_version: WORKBENCH_SCHEMA_VERSION,
             topic_id,
             title: self
                 .body(fold.title.as_ref().ok_or(WorkbenchError::Unavailable)?)
@@ -1289,20 +1289,13 @@ fn scoped_text(claim: &ClaimWire, mut text: String) -> String {
     text
 }
 fn summarize(view: &TopicWorkbenchWire, denied: usize) -> Vec<SummarySectionWire> {
-    let mut sections: Vec<_> = [
-        "Current purpose",
-        "Current judgments",
-        "Key evidence",
-        "Conditions",
-        "Disagreements and limits",
-        "Next actions",
-    ]
-    .into_iter()
-    .map(|heading| SummarySectionWire {
-        heading: heading.into(),
-        items: Vec::new(),
-    })
-    .collect();
+    let mut sections: Vec<_> = SummarySectionCode::ALL
+        .into_iter()
+        .map(|section| SummarySectionWire {
+            section,
+            items: Vec::new(),
+        })
+        .collect();
     sections[0]
         .items
         .push(summary_item(&view.purpose, Vec::new()));

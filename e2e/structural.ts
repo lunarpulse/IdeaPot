@@ -341,23 +341,20 @@ const ENGLISH_WORD = /[A-Za-z]{3,}/;
 
 /**
  * Korean presence, not meaning: every heading-like node is non-empty, no node that has an English word is left without Hangul (an English
- * sentence), and at least `minimum` nodes carry Hangul. Whether the Korean says the right thing stays with a Korean reader.
- * `knownGaps` are the exact English texts a known product gap leaves in this part (server-composed text): they are returned as `gaps`, neither
- * as problems nor as Korean; any other English node is a problem, so a new one still shows.
+ * sentence), and at least `minimum` nodes carry Hangul. Whether the Korean says the right thing stays with a Korean reader. There is no
+ * exception: any English node, a server summary section title included, is a problem.
  */
-export function koreanPresence(nodes: TextNode[], minimum: number, knownGaps: readonly string[] = []): { problems: string[]; gaps: string[] } {
+export function koreanPresence(nodes: TextNode[], minimum: number): string[] {
   const problems: string[] = [];
-  const gaps: string[] = [];
   let korean = 0;
   for (const node of nodes) {
     const headingLike = /^(h[2-6]|summary|legend)$/.test(node.tag);
     if (headingLike && node.text === "") problems.push(`empty ${node.tag}`);
     if (HANGUL.test(node.text)) korean++;
-    else if (knownGaps.includes(node.text)) gaps.push(node.text);
     else if (ENGLISH_WORD.test(node.text)) problems.push(`${node.tag} left in English: "${node.text.slice(0, 80)}"`);
   }
   if (korean < minimum) problems.push(`only ${korean} Korean nodes, expected at least ${minimum}`);
-  return { problems, gaps };
+  return problems;
 }
 
 /** The expected Korean sentences (exact text of a node) that no node carries: a catalog sentence that vanished from the render. */
@@ -384,20 +381,4 @@ export async function attachHumanPending(testInfo: TestInfo): Promise<void> {
       contentType: "application/json",
     });
   }
-}
-
-/**
- * A known product gap, listed (never passed) in the report next to the human items: `texts` stay English in the Korean render because the server
- * composes them. Fixing them is a wire or domain change and is not part of this suite.
- */
-export async function attachKnownGap(testInfo: TestInfo, texts: string[]): Promise<void> {
-  await testInfo.attach("human-pending-korean-summary-gap", {
-    body: JSON.stringify({
-      pending: `Server-composed context-summary headings are English in the Korean locale (known gap, not asserted as Korean): ${texts.join(", ")}`,
-      by: "product owner (server-composed summary text)",
-      session: "13.9",
-      status: "pending",
-    }),
-    contentType: "application/json",
-  });
 }

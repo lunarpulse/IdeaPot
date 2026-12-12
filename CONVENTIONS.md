@@ -523,8 +523,15 @@ attachment and the shape, which fails the run.
   (`AttentionItemWire` is unchanged) and
   never changes which items exist or their importance.
 - The context-summary shows every section and item of the server's summary in
-  its order and words (no filtering) and links each item's claims to the claim's
-  record. Under the disagreements section the web adds the read's open
+  its order (no filtering) and links each item's claims to the claim's
+  record. The server names a section by a closed `SummarySectionCode`
+  (`purpose`, `judgments`, `evidence`, `conditions`, `disagreements`,
+  `next_actions`), never by text: the web picks the title from the catalog by
+  an exhaustive match (`SummaryTitle*` messages), so the six titles follow the
+  display language, and an unknown code or an old body with `heading` does not
+  decode (the read-failure state shows; there is no text fallback). The items
+  stay the server's words. Under the disagreements section (found by its code)
+  the web adds the read's open
   objections: one the viewer may see whole as the catalog sentence with a
   'View claim' link, one citing evidence the viewer cannot access only as a
   count line (never its raiser, claim or link). An inaccessible citation is a

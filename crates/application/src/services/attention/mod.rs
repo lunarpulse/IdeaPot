@@ -17,6 +17,7 @@ use ideapot_domain::notification::{
     Importance, NotificationDelivery, NotificationPreferences,
 };
 use ideapot_kernel::LedgerPosition;
+use ideapot_wire::workbench::WORKBENCH_SCHEMA_VERSION;
 use ideapot_wire::{
     AttentionCategoryWire, AttentionImportanceWire, AttentionItemWire, AttentionListWire,
     AttentionSummaryWire, ConsensusWire, NotificationSettingsWire, TopicAgreementWire,
@@ -698,7 +699,7 @@ impl AttentionService<'_> {
 
 fn empty_workbench(topic_id: Uuid, topic_version: u64, now: i64) -> TopicWorkbenchWire {
     TopicWorkbenchWire {
-        schema_version: 1,
+        schema_version: WORKBENCH_SCHEMA_VERSION,
         topic_id,
         title: String::new(),
         purpose: String::new(),

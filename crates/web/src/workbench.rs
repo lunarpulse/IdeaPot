@@ -1591,7 +1591,7 @@ mod interpretation_tests {
 
     fn relay_workbench(statements: Vec<ClientStatementCandidateWire>) -> TopicWorkbenchWire {
         TopicWorkbenchWire {
-            schema_version: 1,
+            schema_version: ideapot_wire::workbench::WORKBENCH_SCHEMA_VERSION,
             topic_id: Uuid::from_u128(TOPIC),
             title: "Topic".into(),
             purpose: "Purpose".into(),

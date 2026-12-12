@@ -449,21 +449,19 @@ mod tests {
         // The server's six sections of a topic with one uncertainty: nothing
         // for the summary's next actions.
         let mut data = fixtures::topic_data(vec![]);
+        use ideapot_wire::workbench::SummarySectionCode as Code;
         data.summary = [
-            ("Current purpose", vec!["Ship the pilot"]),
-            ("Current judgments", vec![]),
-            ("Key evidence", vec![]),
-            ("Conditions", vec![]),
-            (
-                "Disagreements and limits",
-                vec!["Unknown cost — Uncertainty"],
-            ),
-            ("Next actions", vec![]),
+            (Code::Purpose, vec!["Ship the pilot"]),
+            (Code::Judgments, vec![]),
+            (Code::Evidence, vec![]),
+            (Code::Conditions, vec![]),
+            (Code::Disagreements, vec!["Unknown cost — Uncertainty"]),
+            (Code::NextActions, vec![]),
         ]
         .into_iter()
         .map(
-            |(heading, items)| ideapot_wire::workbench::SummarySectionWire {
-                heading: heading.into(),
+            |(section, items)| ideapot_wire::workbench::SummarySectionWire {
+                section,
                 items: items
                     .into_iter()
                     .map(|text| ideapot_wire::workbench::SummaryItemWire {

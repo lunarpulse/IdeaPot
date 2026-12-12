@@ -4117,6 +4117,14 @@ pub(crate) enum Msg {
     /// What a material's version number counts, once per screen.
     MaterialVersionGloss,
     // </12.29>
+    // <15.1> The six titles of the server summary sections, by section code.
+    SummaryTitlePurpose,
+    SummaryTitleJudgments,
+    SummaryTitleEvidence,
+    SummaryTitleConditions,
+    SummaryTitleDisagreements,
+    SummaryTitleNextActions,
+    // </15.1>
 }
 
 impl Msg {
@@ -7759,6 +7767,14 @@ impl Msg {
         Msg::WordingVersionGloss,
         Msg::MaterialVersionGloss,
         // </12.29>
+        // <15.1>
+        Msg::SummaryTitlePurpose,
+        Msg::SummaryTitleJudgments,
+        Msg::SummaryTitleEvidence,
+        Msg::SummaryTitleConditions,
+        Msg::SummaryTitleDisagreements,
+        Msg::SummaryTitleNextActions,
+        // </15.1>
     ];
 }
 
@@ -10208,6 +10224,14 @@ fn example_index(msg: &Msg) -> usize {
         Msg::WordingVersionGloss => 2341,
         Msg::MaterialVersionGloss => 2342,
         // </12.29>
+        // <15.1>
+        Msg::SummaryTitlePurpose => 2343,
+        Msg::SummaryTitleJudgments => 2344,
+        Msg::SummaryTitleEvidence => 2345,
+        Msg::SummaryTitleConditions => 2346,
+        Msg::SummaryTitleDisagreements => 2347,
+        Msg::SummaryTitleNextActions => 2348,
+        // </15.1>
     }
 }
 

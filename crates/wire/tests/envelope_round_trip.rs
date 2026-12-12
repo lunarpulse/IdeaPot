@@ -4675,7 +4675,7 @@ fn claim_citations_are_statement_numbers_and_omitted_when_absent() {
     // The workbench read: the statements a claim may cite, omitted when the
     // topic has none.
     let workbench = TopicWorkbenchWire {
-        schema_version: 1,
+        schema_version: ideapot_wire::workbench::WORKBENCH_SCHEMA_VERSION,
         topic_id: Uuid::from_u128(1),
         title: "Topic".into(),
         purpose: "Purpose".into(),

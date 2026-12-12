@@ -45,7 +45,7 @@ type ClaimKey = "cond" | "unc" | "peer" | "a" | "b" | "s";
 type ObjectionKey = "o1" | "o2" | "o3";
 type Secret = { title: string; body: string; id: string };
 
-// The server summary's section headings (crates/application/src/services/workbench.rs) and the catalog sentences around them (crates/web/src/i18n).
+// The server summary's section codes are shown in English by these titles (crates/web/src/i18n/en.rs) and the catalog sentences around them.
 const DISAGREEMENTS = "Disagreements and limits";
 const CONDITIONS = "Conditions";
 const CLAIM_COUNT = 6;
@@ -53,8 +53,9 @@ const objectionLine = (handle: string, claim: string) => `Objection by ${handle}
 const countedObjections = (count: number) => `${count} open objection(s) cite evidence you cannot access.`;
 const limitSentence = (count: number) => `${count} cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal`;
 const areaEvidenceLine = (materials: number, claims: number, hidden: number) => `${materials} materials · ${claims} claims · ${hidden} cited evidence items you cannot access`;
-// The Korean catalog sentences of the same devices (crates/web/src/i18n/ko.rs). The server's own sentences (the section headings and items) are English in both locales.
+// The Korean catalog sentences of the same devices (crates/web/src/i18n/ko.rs), including the summary's six section titles. The server's item sentences are English in both locales.
 const ko = {
+  sectionTitles: ["현재 목적", "현재 판단", "핵심 근거", "조건", "이견과 한계", "다음 행동"],
   context: "현재 맥락", areas: "영역별 상태", relations: "방향 있는 관계", conditions: "조건", uncertainty: "불확실성", history: "표명 이력",
   objectionLine: (handle: string, claim: string) => `${handle}의 이의: “${claim}” — 검토 중`,
   counted: (count: number) => `접근할 수 없는 근거를 인용한 열린 이의가 ${count}개 있습니다.`,
@@ -422,14 +423,17 @@ test("SM-C2 Korean presence: the Korean sentences of the devices are present (th
         const summary = contextSummary(page);
         await test.step(`${role} · ${screen} · summary and open objection`, async () => {
           await expect(summary.getByRole("heading", { level: 2, name: ko.context, exact: true })).toBeVisible();
+          // The fixture's conditions, dispute and conditional assumption make every middle section non-empty or shown, so all six titles are drawn.
+          for (const title of ko.sectionTitles) await expect(summary.getByRole("heading", { level: 3, name: title, exact: true })).toBeVisible();
           for (const item of view.shown) {
             await expect(summary.getByText(ko.objectionLine(item.by, f.text[item.claim]), { exact: true })).toBeVisible();
             await expect(summary.getByRole("link", { name: ko.viewClaim(f.text[item.claim]), exact: true }).first()).toBeVisible();
           }
           await expect(summary.getByText(ko.counted(view.hiddenObjections.length), { exact: true })).toBeVisible();
         });
-        // The server's own sentences (Disputes, conditions, uncertainty, the access-limit line of the summary) are English in this locale today:
-        // only that they are present is asserted, by the markers of this fixture, never their language or meaning.
+        // The summary's six section titles are Korean (chosen from a closed code); its items (claims, disputes, conditions, uncertainty, the
+        // access-limit line) are still the server's English sentences: only that they are present is asserted, by the markers of this fixture,
+        // never their language or meaning.
         await test.step(`${role} · ${screen} · Disputes, conditions and uncertainty are present`, async () => {
           await expect(summary.locator("p").filter({ hasText: f.text.unc }).filter({ hasText: f.text.peer }).first()).toBeVisible();
           await expect(summary.locator("p").filter({ hasText: f.text.condition }).first()).toBeVisible();

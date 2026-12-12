@@ -2509,6 +2509,14 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::WordingVersionGloss => "결정 문구 v는 결정 문구의 버전으로, 문구를 고칠 때마다 올라갑니다.".into(),
         Msg::MaterialVersionGloss => "자료의 버전 숫자는 '버전 N' 또는 제목 뒤의 v로 표시되며, 그 자료의 새 버전을 등록할 때마다 올라갑니다.".into(),
         // </12.29>
+        // <15.1>
+        Msg::SummaryTitlePurpose => "현재 목적".into(),
+        Msg::SummaryTitleJudgments => "현재 판단".into(),
+        Msg::SummaryTitleEvidence => "핵심 근거".into(),
+        Msg::SummaryTitleConditions => "조건".into(),
+        Msg::SummaryTitleDisagreements => "이견과 한계".into(),
+        Msg::SummaryTitleNextActions => "다음 행동".into(),
+        // </15.1>
     }
 }
 

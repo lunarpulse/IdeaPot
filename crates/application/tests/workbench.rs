@@ -634,16 +634,9 @@ async fn deterministic_summary_retains_all_conditions_premise_links_and_unresolv
     assert_eq!(
         view.summary
             .iter()
-            .map(|section| section.heading.as_str())
+            .map(|section| section.section)
             .collect::<Vec<_>>(),
-        vec![
-            "Current purpose",
-            "Current judgments",
-            "Key evidence",
-            "Conditions",
-            "Disagreements and limits",
-            "Next actions"
-        ]
+        SummarySectionCode::ALL.to_vec()
     );
     let judgment = &view.summary[1].items[0];
     assert!(judgment
@@ -736,17 +729,10 @@ async fn the_summary_has_no_fixed_actions() {
     let headings = |summary: &[SummarySectionWire]| {
         summary
             .iter()
-            .map(|section| section.heading.clone())
+            .map(|section| section.section)
             .collect::<Vec<_>>()
     };
-    let six = [
-        "Current purpose",
-        "Current judgments",
-        "Key evidence",
-        "Conditions",
-        "Disagreements and limits",
-        "Next actions",
-    ];
+    let six = SummarySectionCode::ALL;
     // A topic with nothing recorded: the section is there and empty.
     let view = f.service().read(f.member, f.topic).await.unwrap();
     assert_eq!(headings(&view.summary), six);
@@ -2472,7 +2458,7 @@ async fn revoked_evidence_during_read_updates_distinct_core_summary_limit() {
     let limits = view
         .summary
         .iter()
-        .find(|section| section.heading == "Disagreements and limits")
+        .find(|section| section.section == SummarySectionCode::Disagreements)
         .unwrap();
     assert!(limits
         .items
@@ -5418,10 +5404,10 @@ fn sm_c2_claim(view: &TopicWorkbenchWire, id: Uuid) -> &ClaimWire {
         .unwrap()
 }
 
-fn sm_c2_section<'a>(view: &'a TopicWorkbenchWire, heading: &str) -> &'a SummarySectionWire {
+fn sm_c2_section(view: &TopicWorkbenchWire, code: SummarySectionCode) -> &SummarySectionWire {
     view.summary
         .iter()
-        .find(|section| section.heading == heading)
+        .find(|section| section.section == code)
         .unwrap()
 }
 
@@ -5522,7 +5508,7 @@ async fn sm_c2_disputes_relation_is_in_the_read_and_summary_per_role() {
             }],
             "{role}"
         );
-        let limits = sm_c2_section(&view, "Disagreements and limits");
+        let limits = sm_c2_section(&view, SummarySectionCode::Disagreements);
         let dispute = limits
             .items
             .iter()
@@ -5567,7 +5553,7 @@ async fn sm_c2_condition_is_in_the_read_and_summary_per_role() {
             Some("Assume budget for this scenario"),
             "{role}"
         );
-        let conditions = sm_c2_section(&view, "Conditions");
+        let conditions = sm_c2_section(&view, SummarySectionCode::Conditions);
         assert!(
             conditions.items.iter().any(|item| {
                 item.claim_ids == vec![assumption]
@@ -5586,7 +5572,7 @@ async fn sm_c2_condition_is_in_the_read_and_summary_per_role() {
         );
         // The unverified assumption also asks for its own review.
         assert!(
-            sm_c2_section(&view, "Next actions")
+            sm_c2_section(&view, SummarySectionCode::NextActions)
                 .items
                 .iter()
                 .any(|item| {
@@ -5611,7 +5597,7 @@ async fn sm_c2_uncertainty_is_in_the_read_and_summary_per_role() {
         let claim = sm_c2_claim(&view, uncertainty);
         assert_eq!(claim.state, "Uncertainty", "{role}");
         assert_eq!(claim.body, "Unknown operating cost", "{role}");
-        let limits = sm_c2_section(&view, "Disagreements and limits");
+        let limits = sm_c2_section(&view, SummarySectionCode::Disagreements);
         assert!(
             limits.items.iter().any(|item| {
                 item.claim_ids == vec![uncertainty]
@@ -5650,7 +5636,7 @@ async fn sm_c2_access_limit_is_only_a_count_per_role() {
         assert_eq!(claim.inaccessible_evidence_count, 1, "{role}");
         assert_eq!(claim.evidence, vec![cite(shared)], "{role}");
         assert!(
-            sm_c2_section(&view, "Disagreements and limits")
+            sm_c2_section(&view, SummarySectionCode::Disagreements)
                 .items
                 .iter()
                 .any(|item| item.text

@@ -2529,6 +2529,14 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::WordingVersionGloss => "Decision wording v is the version of a decision's wording; it advances each time the wording is revised.".into(),
         Msg::MaterialVersionGloss => "A material's version number, shown as Version N or as v after its title, advances each time a new version of that material is registered.".into(),
         // </12.29>
+        // <15.1>
+        Msg::SummaryTitlePurpose => "Current purpose".into(),
+        Msg::SummaryTitleJudgments => "Current judgments".into(),
+        Msg::SummaryTitleEvidence => "Key evidence".into(),
+        Msg::SummaryTitleConditions => "Conditions".into(),
+        Msg::SummaryTitleDisagreements => "Disagreements and limits".into(),
+        Msg::SummaryTitleNextActions => "Next actions".into(),
+        // </15.1>
     }
 }
 

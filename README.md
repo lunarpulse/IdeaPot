@@ -1423,7 +1423,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 99 spec files and 328 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 99 spec files and 333 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `experience-tracer.spec.ts` (the experience contract end to end on sign-in, the home and a refused topic: catalog English with the display language fixed to English, 44px targets, visible focus and measured contrast on every action and input, the on-demand topic form, an identical coded refusal for an inaccessible, a missing and a malformed topic, and a language switch that changes only `html lang`; it prints a `[budget]` line per screen and does not fail on the default view budget),
 `experience-gate.spec.ts` (six whole-surface tests: all fourteen screens at desktop and phone widths, default and expanded content, private assistance and sharing preview, primary actions, keyboard-measured contract budgets, same-named-action reporting and planted floor/primary-action failures),
@@ -1439,7 +1439,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `topic-workbench.spec.ts` (the workbench with an isolated pair of topics and separate owner and member browser contexts: all four verification states, directed relations, review history, response-loss retry, explicit audience and file validation, and private metadata kept out of the HTML, the accessibility snapshots and the page title),
 `concept-relations.spec.ts` (three tests: conditional directed relations between two meanings with their reverse, correction and retraction, links to a claim, the decision wording, the official record and a client statement with a moved target shown at its recorded and current version; an Only-me source seen only by its owner; and the unchanged numbers of members who cannot see hidden activity),
 `sm-c2-presence.spec.ts` (the SM-C2 presence matrix: owner, related observer, consultant and outsider each see exactly what their permissions allow of the open objection, the `Disputes` relation, conditions, uncertainty and access limit, hidden evidence only as a count, at five devices, and state and history after a material change),
-`structural-evidence.spec.ts` (blocking structural checks of the experience gate's blind spots, each with a planted failure: Tab order against the visual order at 720 to 1391px with the private panel open, a focused control not covered while the screen scrolls, the heading tree in loaded and expanded states in English and Korean, the work-mode status and one more live region present and changing once, and Korean sentences present on the overview, decision and evidence surfaces; real screen-reader speech, the meaning of Korean sentences and the SM-C2 confirmation by the affected people are attached as `human-pending` and reported under `Human confirmation pending (not passed)`, never as passed),
+`structural-evidence.spec.ts` (blocking structural checks of the experience gate's blind spots, each with a planted failure: Tab order against the visual order at 720 to 1391px with the private panel open, a focused control not covered while the screen scrolls, the heading tree in loaded and expanded states in English and Korean, the work-mode status and one more live region present and changing once, and Korean sentences present on the overview, decision and evidence surfaces of a topic whose six summary sections all have content, the six summary titles included with no English exception; real screen-reader speech, the meaning of Korean sentences and the SM-C2 confirmation by the affected people are attached as `human-pending` and reported under `Human confirmation pending (not passed)`, never as passed),
 `seam-fixes.spec.ts` (regression for the seam fixes of the epic 12 retrospective with an owner made for each test, three tests: a check answered in an earlier visit of Understanding tells no `Understanding check recorded.` and takes no focus while the same-visit check does and the record shows either way; an explicit switch to simple view cancels the landing of a pending check, so the focus stays on the work-mode switch and the record is shown; closing the private panel ends the `Insight saved.` sentence while the insight stays),
 `access-boundary.spec.ts` (topic membership grants topic access but never another person's private session),
 `ai-session.spec.ts` (private AI answers exhaust the configured budget and stay hidden from another account),
@@ -1916,7 +1916,12 @@ other screens it is the link **See what to do now on the overview**). An empty
 **Current judgments** says **No claim is used as a judgment yet: a judgment is
 a claim that depends on other claims, linked with Depends on.** and an empty
 **Key evidence** says **No claim is marked as a verified fact yet.**; other empty
-sections still say **None yet**.
+sections still say **None yet**. The six section titles (**Current purpose**,
+**Current judgments**, **Key evidence**, **Conditions**, **Disagreements and
+limits**, **Next actions**) are chosen by the web from a closed section code the
+server sends, so they follow the display language (in Korean: 현재 목적, 현재 판단,
+핵심 근거, 조건, 이견과 한계, 다음 행동); the items under them stay the
+server's sentences.
 
 Members can revise the purpose with a reason, propose/revise invariants,
 register a non-empty UTF-8 `.md` file after inspecting its original preview

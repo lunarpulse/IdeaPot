@@ -12,7 +12,7 @@ use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::workbench::{
     ClaimRelationWire, ClaimReviewWire, ClaimWire, MaterialCitationWire, SummaryItemWire,
-    SummarySectionWire, TopicWorkbenchWire,
+    SummarySectionCode as Code, SummarySectionWire, TopicWorkbenchWire,
 };
 use ideapot_wire::{
     AttentionCategoryWire, AttentionImportanceWire, AttentionItemWire, AttentionLinkWire,
@@ -66,9 +66,16 @@ fn item(text: &str, claims: &[u128]) -> SummaryItemWire {
     }
 }
 
-fn section(heading: &str, items: Vec<SummaryItemWire>) -> SummarySectionWire {
+/// The English title the server's section code renders as.
+fn english_title(code: Code) -> String {
+    crate::i18n::Text::new(UiLocale::En)
+        .get(crate::context_summary::title_msg(code))
+        .into_owned()
+}
+
+fn section(code: Code, items: Vec<SummaryItemWire>) -> SummarySectionWire {
     SummarySectionWire {
-        heading: heading.into(),
+        section: code,
         items,
     }
 }
@@ -79,17 +86,17 @@ fn section(heading: &str, items: Vec<SummaryItemWire>) -> SummarySectionWire {
 /// the access limit of a citation of someone else's Only-me material.
 fn e2_summary() -> Vec<SummarySectionWire> {
     vec![
-        section("Current purpose", vec![item("Ship the pilot", &[])]),
+        section(Code::Purpose, vec![item("Ship the pilot", &[])]),
         section(
-            "Current judgments",
+            Code::Judgments,
             vec![item(
                 "Claim 1 — Verified fact; depends on an unverified conditional assumption: Claim 2 [Conditional assumption]; condition: audit first",
                 &[1, 2],
             )],
         ),
-        section("Key evidence", vec![]),
+        section(Code::Evidence, vec![]),
         section(
-            "Conditions",
+            Code::Conditions,
             vec![
                 item(
                     "Claim 2 — Conditional assumption (unverified); condition: audit first",
@@ -102,7 +109,7 @@ fn e2_summary() -> Vec<SummarySectionWire> {
             ],
         ),
         section(
-            "Disagreements and limits",
+            Code::Disagreements,
             vec![
                 item("Claim 4 — Uncertainty", &[4]),
                 item("Claim 1 disputes Claim 4 — unresolved", &[1, 4]),
@@ -113,7 +120,7 @@ fn e2_summary() -> Vec<SummarySectionWire> {
             ],
         ),
         section(
-            "Next actions",
+            Code::NextActions,
             vec![item("Review conditional assumption: Claim 2", &[2])],
         ),
     ]
@@ -121,7 +128,7 @@ fn e2_summary() -> Vec<SummarySectionWire> {
 
 fn wire(claims: Vec<ClaimWire>, summary: Vec<SummarySectionWire>) -> TopicWorkbenchWire {
     TopicWorkbenchWire {
-        schema_version: 1,
+        schema_version: ideapot_wire::workbench::WORKBENCH_SCHEMA_VERSION,
         topic_id: topic(),
         title: "Pilot evidence".into(),
         purpose: "Ship the pilot".into(),
@@ -230,7 +237,7 @@ fn the_summary_keeps_every_server_section_and_item() {
         let html = render_summary(data.clone(), area, false, UiLocale::En);
         for section in &sections {
             assert!(
-                html.contains(&format!(">{}</h3>", section.heading)),
+                html.contains(&format!(">{}</h3>", english_title(section.section))),
                 "{html}"
             );
             for item in &section.items {
@@ -273,7 +280,7 @@ fn the_summary_keeps_every_server_section_and_item() {
         // The order of the sections is the server's.
         let positions: Vec<usize> = sections
             .iter()
-            .map(|section| at(&html, &format!(">{}</h3>", section.heading)))
+            .map(|section| at(&html, &format!(">{}</h3>", english_title(section.section))))
             .collect();
         assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{html}");
     }
@@ -284,12 +291,12 @@ fn an_empty_topic_shows_one_empty_state_in_place_of_the_empty_sections() {
     let empty = wire(
         vec![],
         vec![
-            section("Current purpose", vec![item("Ship the pilot", &[])]),
-            section("Current judgments", vec![]),
-            section("Key evidence", vec![]),
-            section("Conditions", vec![]),
-            section("Disagreements and limits", vec![]),
-            section("Next actions", vec![]),
+            section(Code::Purpose, vec![item("Ship the pilot", &[])]),
+            section(Code::Judgments, vec![]),
+            section(Code::Evidence, vec![]),
+            section(Code::Conditions, vec![]),
+            section(Code::Disagreements, vec![]),
+            section(Code::NextActions, vec![]),
         ],
     );
     let html = render_summary(empty, Area::Overview, false, UiLocale::En);
@@ -310,15 +317,15 @@ fn an_empty_topic_shows_one_empty_state_in_place_of_the_empty_sections() {
     let mut one = wire(
         vec![claim(1, "Uncertainty", "Claim 1")],
         vec![
-            section("Current purpose", vec![item("Ship the pilot", &[])]),
-            section("Current judgments", vec![]),
-            section("Key evidence", vec![]),
-            section("Conditions", vec![]),
+            section(Code::Purpose, vec![item("Ship the pilot", &[])]),
+            section(Code::Judgments, vec![]),
+            section(Code::Evidence, vec![]),
+            section(Code::Conditions, vec![]),
             section(
-                "Disagreements and limits",
+                Code::Disagreements,
                 vec![item("Claim 1 — Uncertainty", &[1])],
             ),
-            section("Next actions", vec![]),
+            section(Code::NextActions, vec![]),
         ],
     );
     let html = render_summary(one.clone(), Area::Overview, false, UiLocale::En);
@@ -376,16 +383,26 @@ fn objection(
 }
 
 /// The disagreements section of a rendered summary, up to the next actions.
-fn disagreements(html: &str) -> &str {
-    let start = at(html, ">Disagreements and limits</h3>");
-    let end = at(html, ">Next actions</h3>");
+fn disagreements(html: &str, locale: UiLocale) -> &str {
+    let t = crate::i18n::Text::new(locale);
+    let start = at(
+        html,
+        &format!(
+            ">{}</h3>",
+            t.get(crate::i18n::Msg::SummaryTitleDisagreements)
+        ),
+    );
+    let end = at(
+        html,
+        &format!(">{}</h3>", t.get(crate::i18n::Msg::SummaryTitleNextActions)),
+    );
     &html[start..end]
 }
 
-/// The open objections find their section by its heading, so the web's
-/// heading is the one the application's summary really emits.
+/// The open objections find their section by its code, so the application's
+/// summary really emits exactly one disagreements section.
 #[tokio::test(flavor = "current_thread")]
-async fn the_disagreements_heading_is_the_one_the_server_summary_emits() {
+async fn the_server_summary_emits_one_disagreements_section() {
     use ideapot_application::testkit::commit_memory::MemoryCommitPort;
     use ideapot_application::testkit::determinism_fakes::{FakeClock, FakeId};
     use ideapot_application::{
@@ -423,18 +440,14 @@ async fn the_disagreements_heading_is_the_one_the_server_summary_emits() {
         .read(owner, topic)
         .await
         .unwrap();
-    let headings: Vec<&str> = view
-        .summary
-        .iter()
-        .map(|section| section.heading.as_str())
-        .collect();
+    let codes: Vec<Code> = view.summary.iter().map(|section| section.section).collect();
     assert_eq!(
-        headings
+        codes
             .iter()
-            .filter(|heading| **heading == crate::machine_text::SUMMARY_DISAGREEMENTS)
+            .filter(|code| **code == Code::Disagreements)
             .count(),
         1,
-        "{headings:?}"
+        "{codes:?}"
     );
 }
 
@@ -446,7 +459,7 @@ fn open_objections_join_the_disagreements_section_with_their_claim_link() {
     let id = topic();
     for area in [Area::Overview, Area::Decision] {
         let html = render_summary(data.clone(), area, false, UiLocale::En);
-        let section = disagreements(&html);
+        let section = disagreements(&html, UiLocale::En);
         let reviewing = ">Objection by tracer_observer to “Claim 1” — under review</p>";
         let unresolved = ">Objection by reviewer to “Claim 4” — unresolved</p>";
         // After the server's items, in the server's claim order.
@@ -484,9 +497,9 @@ fn open_objections_join_the_disagreements_section_with_their_claim_link() {
         }
         assert!(!section.contains("None yet"), "{section}");
     }
-    // The same lines in Korean are catalog text (the server's headings stay).
+    // The same lines in Korean are catalog text (the section titles too).
     let html = render_summary(data, Area::Overview, false, UiLocale::Ko);
-    let section = disagreements(&html);
+    let section = disagreements(&html, UiLocale::Ko);
     assert!(
         section.contains(">tracer_observer의 이의: “Claim 1” — 검토 중</p>"),
         "{section}"
@@ -508,7 +521,7 @@ fn an_objection_citing_evidence_the_viewer_cannot_access_is_only_counted() {
     data.claims[4].objections = vec![objection(50, "Reviewing", "tracer_owner", 1)];
     for area in [Area::Overview, Area::Decision] {
         let html = render_summary(data.clone(), area, false, UiLocale::En);
-        let section = disagreements(&html);
+        let section = disagreements(&html, UiLocale::En);
         assert_eq!(
             section
                 .matches(">1 open objection(s) cite evidence you cannot access.</p>")
@@ -536,13 +549,14 @@ fn an_objection_citing_evidence_the_viewer_cannot_access_is_only_counted() {
         .push(objection(51, "Unresolved", "tracer_owner", 1));
     let html = render_summary(data.clone(), Area::Overview, false, UiLocale::En);
     assert!(
-        disagreements(&html).contains(">2 open objection(s) cite evidence you cannot access.</p>"),
+        disagreements(&html, UiLocale::En)
+            .contains(">2 open objection(s) cite evidence you cannot access.</p>"),
         "{html}"
     );
     assert!(!html.contains(">1 open objection(s)"), "{html}");
     let html = render_summary(data.clone(), Area::Overview, false, UiLocale::Ko);
     assert!(
-        disagreements(&html)
+        disagreements(&html, UiLocale::Ko)
             .contains(">접근할 수 없는 근거를 인용한 열린 이의가 2개 있습니다.</p>"),
         "{html}"
     );
@@ -552,7 +566,7 @@ fn an_objection_citing_evidence_the_viewer_cannot_access_is_only_counted() {
         objection.inaccessible_evidence_count = 0;
     }
     let html = render_summary(data, Area::Overview, false, UiLocale::En);
-    let section = disagreements(&html);
+    let section = disagreements(&html, UiLocale::En);
     assert!(
         section.contains(
             ">Objection by tracer_owner to “Hidden claim body that cites the private file” — under review</p>"
@@ -578,7 +592,7 @@ fn settled_objections_stay_out_of_the_summary() {
     assert!(!html.contains("cite evidence you cannot access"), "{html}");
     // The server's items are as they were.
     assert!(
-        disagreements(&html).contains(">Claim 1 disputes Claim 4 — unresolved</p>"),
+        disagreements(&html, UiLocale::En).contains(">Claim 1 disputes Claim 4 — unresolved</p>"),
         "{html}"
     );
     // Positive control: one still under review is shown.
@@ -595,18 +609,18 @@ fn settled_objections_stay_out_of_the_summary() {
 fn open_objections_keep_the_summary_from_reading_empty() {
     let empty_sections = || {
         vec![
-            section("Current purpose", vec![item("Ship the pilot", &[])]),
-            section("Current judgments", vec![]),
-            section("Key evidence", vec![]),
-            section("Conditions", vec![]),
-            section("Disagreements and limits", vec![]),
-            section("Next actions", vec![]),
+            section(Code::Purpose, vec![item("Ship the pilot", &[])]),
+            section(Code::Judgments, vec![]),
+            section(Code::Evidence, vec![]),
+            section(Code::Conditions, vec![]),
+            section(Code::Disagreements, vec![]),
+            section(Code::NextActions, vec![]),
         ]
     };
     let mut data = wire(vec![claim(1, "Uncertainty", "Claim 1")], empty_sections());
     data.claims[0].objections = vec![objection(40, "Reviewing", "tracer_observer", 0)];
     let html = render_summary(data.clone(), Area::Overview, false, UiLocale::En);
-    let section = disagreements(&html);
+    let section = disagreements(&html, UiLocale::En);
     assert!(
         section.contains(">Objection by tracer_observer to “Claim 1” — under review</p>"),
         "{section}"
@@ -620,7 +634,7 @@ fn open_objections_keep_the_summary_from_reading_empty() {
     // A counted one alone keeps it from reading empty too.
     data.claims[0].objections = vec![objection(40, "Unresolved", "tracer_owner", 1)];
     let html = render_summary(data.clone(), Area::Overview, false, UiLocale::En);
-    let section = disagreements(&html);
+    let section = disagreements(&html, UiLocale::En);
     assert!(
         section.contains(">1 open objection(s) cite evidence you cannot access.</p>"),
         "{section}"
@@ -2206,12 +2220,12 @@ fn an_objections_material_citation_goes_to_the_evidence_screen_from_every_area()
 fn a_topic_with_materials_but_no_claims_does_not_say_it_has_no_evidence() {
     let empty_summary = || {
         vec![
-            section("Current purpose", vec![item("Ship the pilot", &[])]),
-            section("Current judgments", vec![]),
-            section("Key evidence", vec![]),
-            section("Conditions", vec![]),
-            section("Disagreements and limits", vec![]),
-            section("Next actions", vec![]),
+            section(Code::Purpose, vec![item("Ship the pilot", &[])]),
+            section(Code::Judgments, vec![]),
+            section(Code::Evidence, vec![]),
+            section(Code::Conditions, vec![]),
+            section(Code::Disagreements, vec![]),
+            section(Code::NextActions, vec![]),
         ]
     };
     let mut with_material = wire(vec![], empty_summary());

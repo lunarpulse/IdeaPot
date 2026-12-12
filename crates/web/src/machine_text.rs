@@ -141,10 +141,6 @@ pub(crate) const OBJECTION_REVIEWING: &str = "Reviewing";
 
 pub(crate) const OBJECTION_UNRESOLVED: &str = "Unresolved";
 
-/// The heading of the server summary's section the open objections of the
-/// read join (`context_summary`).
-pub(crate) const SUMMARY_DISAGREEMENTS: &str = "Disagreements and limits";
-
 /// The server's tokens of a material (`MaterialWire::channel`, `audience`,
 /// `extraction`) and of the sharing default's source. The screens show catalog
 /// names for them; the tokens themselves are what the server says and takes.

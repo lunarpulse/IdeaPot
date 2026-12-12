@@ -7637,7 +7637,7 @@ pub(crate) mod tests {
 
         pub(crate) fn topic_data(claims: Vec<ClaimWire>) -> TopicWorkbenchWire {
             TopicWorkbenchWire {
-                schema_version: 1,
+                schema_version: ideapot_wire::workbench::WORKBENCH_SCHEMA_VERSION,
                 topic_id: Uuid::from_u128(7),
                 title: "Pilot".into(),
                 purpose: "Ship the pilot".into(),
