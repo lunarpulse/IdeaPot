@@ -118,7 +118,7 @@ async function withPlantedStyle(page: Page, css: string, body: () => Promise<voi
   try {
     await body();
   } finally {
-    await style.evaluate(element => element.remove());
+    await style.evaluate(element => (element as Element).remove());
   }
 }
 

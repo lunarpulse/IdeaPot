@@ -2567,7 +2567,7 @@ export async function probe(page: Page, lastEventId?: string) {
   }, lastEventId);
 }
 
-export const commandId = expect.stringMatching(/^[0-9a-f-]{36}$/);
+export const commandId = expect.stringMatching(/^[0-9a-f-]{36}$/) as unknown as string;
 
 // Answer reuse (4.3): the facilitation mode, earlier-answer candidates and sharing of one Q&A.
 export const facilitationMode = (page: Page) => privatePanel(page).getByRole("combobox", { name: "Facilitation mode", exact: true });

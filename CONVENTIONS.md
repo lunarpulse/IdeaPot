@@ -84,6 +84,27 @@ watermark for the highest fully-shipped epic. Bumping it is a named step in
 the epic closeout / retrospective ritual; `check_watermark_consistency()`
 reds if `sprint-status.yaml` and the const disagree.
 
+### Epic-end seam review
+
+An epic whose entries each ran a single-lens review gets one more review after its
+last entry: a read-only reviewer over the epic's whole diff, looking only at the
+seams no entry's tests see: state shared by two entries (receipts, visits,
+disclosures), focus and scroll across screens, the header and scroll owner at
+every width, and late responses that outlive the screen that asked. Its findings
+are triaged in the retrospective's evidence, not in an entry plan. Epic 12's
+`RetroSeams` found four defects this way (A21-A24) that none of the entry reviews had seen.
+
+### Delegated edits
+
+When an agent only edits and the orchestrator compiles, the agent's checklist is:
+
+- end a tail expression that holds a guard with `;` (`if let Ok(mut x) = sig.try_write() { .. };`), or the guard outlives its value (E0597);
+- after removing an import, a function or a constant, search the file for its remaining uses;
+- never shadow a helper's name with a local;
+- in e2e, name every changed spec in the report so the orchestrator can run `check:helpers` and `typecheck` on them.
+
+The orchestrator runs every compiler, formatter and test; an agent's report of "should compile" is not evidence.
+
 ## Command Palette & Shortcut Registration
 
 The command palette (`⌘K`) is retired from the product (D68): the shell neither

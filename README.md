@@ -451,7 +451,7 @@ The experience contract is one gate with five cooperating parts:
 |---|---|---|
 | Static text/classes | Catalog-only product text, DESIGN classes and token values | `cargo xtask experience-check`, included in `cargo xtask verify` |
 | Structural accessibility | Shell/home and all topic routes plus loaded, expanded topic content; names, labels, references, headings, focus rules | `cargo xtask verify`: **A11y shell and topic screens** |
-| e2e conventions | Screen structure belongs in `e2e/support.ts` | Compose runs `check:helpers` and its self-test before Playwright |
+| e2e conventions | Screen structure belongs in `e2e/support.ts`; every spec and helper type-checks | Compose runs `check:helpers`, `typecheck` and their self-tests before Playwright |
 | Browser floor | Whole `body`, no exclusions: visible primary actions, contrast, 44px targets, focus and focused visibility | `experience-gate.spec.ts` and existing floor assertions |
 | Default-view budget | Report only, never a failing threshold | Budget attachments collected by `experience-report.mjs` |
 
@@ -460,6 +460,8 @@ cargo xtask verify
 cargo xtask experience-check --self-test
 npm --prefix e2e run check:helpers
 npm --prefix e2e run check:helpers:self-test
+npm --prefix e2e run typecheck
+npm --prefix e2e run typecheck:self-test
 npm --prefix e2e run report:self-test
 e2e/compose-e2e.sh --self-test
 e2e/compose-e2e.sh --dry-run pg
@@ -1594,6 +1596,40 @@ implements them):
   frame has applied its first read (`attentionText`, `topicAttention`): the first
   applied list announces nothing, so an item created before it is never
   announced.
+
+`npm --prefix e2e run typecheck` (`tsc --noEmit`, `e2e/tsconfig.json`) runs before
+Playwright in both Compose profiles. Playwright only transpiles TypeScript, so a
+spec that uses a name it never imported fails at run time with a `ReferenceError`
+inside a browser run; the type check finds it in seconds, also outside the
+container (`npm --prefix e2e ci` once, then `npm --prefix e2e run typecheck`).
+`npm --prefix e2e run typecheck:self-test` plants such a name and proves `tsc`
+rejects it. Run `check:helpers` and `typecheck` on every spec you changed before
+the first browser run.
+
+Rules for specs that create attention items:
+
+- **A new spec that creates attention items (an ask, a share, a proposal, a
+  request, anything the Needs attention list or an attention banner shows) uses
+  its own accounts, never the shared `tracer_owner` and `tracer_observer`.**
+  Seed them per test (a fixture with at least two accounts whose handles carry a
+  unique suffix, `TRACER_OWNER_PASSWORD` and `TRACER_OBSERVER_PASSWORD` as the
+  password variables, as `seam-fixes.spec.ts` does). Items left on the shared
+  accounts show up in later specs' lists and announcements: `work-mode.spec.ts:94`
+  then fails with seventeen `Mark as read` buttons. The suite's real order hides
+  this; a narrow run of several specs does not.
+- Specs that must use the shared accounts (the ones that exist today) never leave
+  an item unread or open at the end of a test.
+
+Known non-deterministic results and how to handle them. None of these is a reason
+to loosen an assertion; classify a failure by rerunning that spec alone
+(`--project=existing --no-deps <spec>`) and record both runs.
+
+| Result | Cause | Isolation | Owner |
+|---|---|---|---|
+| `work-mode.spec.ts:94` fails after other specs in one narrow invocation (seventeen `Mark as read` buttons) | items created for the shared accounts by an earlier spec | run it alone or in the suite's order; new specs follow the account rule above | e2e gate maintenance; hosted recurrences 13.8 |
+| `work-mode.spec.ts:94` fails once in a full run with an empty live-region text (seen on Turso, 12.28) | not diagnosed; it passed alone on the same backend | rerun alone; two failing runs are a real failure | e2e gate maintenance; hosted recurrences 13.8 |
+| A 15 s request or hydration wait times out once, mostly on Turso under load (`understanding-journey.spec.ts:268`, earlier `client-relay-settings:342`, `attention-list:330`, `concept-relations:584`, `private-panel-usability:419`) | not diagnosed; each passed alone on the same backend (13.13 classified the list-spec timeouts it investigated; a host-load verdict there needed measurements) | rerun the spec alone and record both runs; two failing runs are a real failure | 13.13's classification rule, applied to hosted recurrences by 13.8 |
+| `sharing-defaults` tests report `did not run` | the project depends on `existing`; any failure there skips its four tests (hosted CI has the same shape) | after fixing or classifying the failure run `--project=sharing-defaults --no-deps` on that backend | e2e gate maintenance; hosted CI 13.8 |
 
 To diagnose a timeout in a full run, pass `--trace retain-on-failure` to
 Playwright (outputs outside the repository): the trace keeps the network

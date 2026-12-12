@@ -103,7 +103,7 @@ async function lostThenConfirmed<R extends object>(
   await kept();
   const confirmed = await conceptSubmit<object, R>(page, target, config.form, config.endpoint);
   expect(confirmed.request.postData()).toBe(lostResponse.body);
-  expect(confirmed.result).toEqual(receipt);
+  expect(confirmed.result as object).toEqual(receipt);
   await expect(status).toHaveCount(0);
   await expect(formOpener(scope, config.form)).toHaveCount(config.removesOpener ? 0 : 1);
   const repeated = await replayText(page, lostResponse.request, lostResponse.body);

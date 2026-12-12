@@ -6,9 +6,13 @@
     "test": "playwright test",
     "check:helpers": "node check-helpers.mjs",
     "check:helpers:self-test": "node check-helpers.mjs --self-test",
-    "report:self-test": "node experience-report.mjs --self-test"
+    "report:self-test": "node experience-report.mjs --self-test",
+    "typecheck": "tsc --noEmit -p .",
+    "typecheck:self-test": "node typecheck-self-test.mjs"
   },
   "devDependencies": {
-    "@playwright/test": "1.64.1"
+    "@playwright/test": "1.64.1",
+    "@types/node": "22.20.8",
+    "typescript": "5.9.3"
   }
 }

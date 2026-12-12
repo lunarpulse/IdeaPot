@@ -390,3 +390,15 @@ after = [33]
 hitl = false
 risk = "low"
 plan_checkpoint = false
+
+[[entry]]
+id = 35
+type = "story"
+title = "e2e 타입 검사, 새 스펙의 계정 규약, 에픽 말 심 리뷰와 위임 편집 체크리스트"
+description = "회고 A26-A28: e2e에 tsc 검사와 자기 시험을 두고 compose가 Playwright 전에 돌리게 하며, attention 항목을 만드는 새 스펙의 전용 계정 규칙과 소유 없는 플레이크·`sharing-defaults` 'did not run'의 격리·소유를 README에 적고, 에픽 말 심 리뷰 단계와 편집 전용 에이전트 체크리스트를 CONVENTIONS에 적는다."
+verify = "`npm --prefix e2e run typecheck`가 현재 스펙 전부에서 통과하고 `typecheck:self-test`가 import하지 않은 이름의 사용을 TS2304로 거절하며, 두 compose 프로필이 이를 Playwright 전에 돌린다. README에 계정 규칙과 소유자·격리가 적힌 플레이크 표가 있고 CONVENTIONS에 에픽 말 심 리뷰와 위임 편집 체크리스트가 있다. 제품 코드는 바뀌지 않으므로 fmt·clippy·`xtask verify`와 e2e 정적 검사·타입 검사, 두 compose 프로필의 시작 단계(`npm ci`부터 타입 검사까지)가 통과한다."
+covers = ["E9"]
+after = [34]
+hitl = false
+risk = "low"
+plan_checkpoint = false
