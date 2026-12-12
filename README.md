@@ -465,6 +465,7 @@ npm --prefix e2e run typecheck:self-test
 npm --prefix e2e run report:self-test
 e2e/compose-e2e.sh --self-test
 scripts/verify-browser.sh --self-test
+scripts/verify-pilot.sh --self-test
 e2e/compose-e2e.sh --dry-run pg
 e2e/compose-e2e.sh --dry-run turso
 # Dedicated test deployment only: each command first destroys its profile's volumes.
@@ -1423,7 +1424,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 99 spec files and 333 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 100 spec files and 333 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `experience-tracer.spec.ts` (the experience contract end to end on sign-in, the home and a refused topic: catalog English with the display language fixed to English, 44px targets, visible focus and measured contrast on every action and input, the on-demand topic form, an identical coded refusal for an inaccessible, a missing and a malformed topic, and a language switch that changes only `html lang`; it prints a `[budget]` line per screen and does not fail on the default view budget),
 `experience-gate.spec.ts` (six whole-surface tests: all fourteen screens at desktop and phone widths, default and expanded content, private assistance and sharing preview, primary actions, keyboard-measured contract budgets, same-named-action reporting and planted floor/primary-action failures),
@@ -1447,6 +1448,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `connector-failures.spec.ts` (every failed fetch is one fixed reason with a single hit and nothing recorded, an unconfirmed outage survives a lost response, and a second import while the first is fetching is refused),
 `consensus.spec.ts` (S-08 explicit versioned agreement, competing drafts, pinned versions after an explicit reload and reused outcome-unknown requests),
 `live-updates.spec.ts` (cross-process notifications refresh authorized views, replay and revoke without navigation),
+`pilot-https.spec.ts` (runs only in the `pilot-https` project over HTTPS, `scripts/verify-pilot.sh`: the page is served from `pilot.test` in a secure context, the `ip_session` cookie has `Path=/`, `HttpOnly`, `SameSite=Strict`, `Secure` and a 12 hour lifetime, a topic opens without another login, logout removes the cookie and revokes the session, and a plain-HTTP login attempt gets no session cookie),
 `partial-perspective.spec.ts` (S-03 omitted perspectives with their detail links and no inaccessible context, and a stale workbench refreshed before navigating),
 `sharing.spec.ts` (selected sharing, derived-input boundaries, cancellation and withdrawal),
 `stale.spec.ts` (open material bodies tracking returned versions, revisions invalidating only this topic's evidence, understanding and consensus preview, and new-version drafts keeping their inputs),
@@ -1727,6 +1729,22 @@ PLAYWRIGHT_BASE_URL=http://127.0.0.1:8080 \
   DEMO_MINSEO_PASSWORD="$DEMO_MINSEO_PASSWORD" \
   npx --prefix e2e playwright test --config=e2e/playwright.config.ts
 ```
+
+### Pilot HTTPS profile
+
+`docker-compose.pilot.yml` is an override that puts a Caddy reverse proxy in front of the
+app: TLS from certificate files the operator provides, the `Secure` session cookie
+always on, no published app port and nothing on port 80. It is for the pilot, never
+for the demo above. Launch:
+`docker compose -f docker-compose.yml -f docker-compose.pilot.yml up -d --build`,
+after setting `IDEAPOT_PILOT_HOST`, `IDEAPOT_PILOT_BIND` (the private-network address to listen on; host port 443)
+and `IDEAPOT_PILOT_CERT_DIR`. Certificates, device
+trust and renewal are in [docs/pilot-https.md](docs/pilot-https.md).
+`scripts/verify-pilot.sh <worktree> <evidence-dir> [playwright args...]` checks it with a
+throwaway test CA made by `scripts/pilot-test-ca.sh <out-dir> [host]`: the effective
+Compose configuration, the `pilot-https` Playwright project (browser trusts only the
+test CA; `IDEAPOT_PILOT_E2E=1`) and host-side probes (`scripts/pilot-probe.mjs`). It
+follows the rules of the runner above and removes only its own Compose project.
 
 ### Native Turso dev backend
 

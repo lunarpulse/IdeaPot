@@ -1,0 +1,32 @@
+# Pilot reverse proxy (docker-compose.pilot.yml). TLS comes from files the operator provides;
+# nothing is issued, fetched or renewed automatically.
+{
+	# No ACME, no certificate management, and no automatic HTTP site: nothing listens on port 80,
+	# so a plain-HTTP login attempt is refused by the connection and never gets a cookie.
+	auto_https off
+	# The admin endpoint stays on its container-local default so that
+	# `docker compose ... exec proxy caddy reload --config /etc/caddy/Caddyfile` works.
+	# Only HTTP/1.1 and HTTP/2 over TCP: the UDP port for HTTP/3 is not published.
+	servers {
+		protocols h1 h2
+	}
+}
+
+# One site, the name the participants open. A missing or unreadable certificate file stops startup.
+{$IDEAPOT_PILOT_HOST} {
+	# fullchain.pem = leaf certificate followed by the intermediate; privkey.pem = its key.
+	tls /certs/fullchain.pem /certs/privkey.pem
+
+	# The Host header is passed to the app unchanged: the server accepts a state-changing request only
+	# when its Origin equals Host exactly, so Host must stay the name the browser used.
+	# No `encode` (the app does no compression and progress frames must not be buffered by one),
+	# no cache, no header rewriting beyond Caddy's defaults, no body-size or stream-time limit
+	# (uploads are bounded by the app; a model call may be silent for up to the adapter's timeout).
+	reverse_proxy {$IDEAPOT_PILOT_UPSTREAM} {
+		# -1 flushes every write immediately: progress frames and live events (SSE) reach the
+		# browser as the app sends them, not when a buffer fills.
+		flush_interval -1
+		# Active check of the app's own health endpoint.
+		health_uri /health
+	}
+}

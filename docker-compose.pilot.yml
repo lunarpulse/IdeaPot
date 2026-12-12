@@ -1,0 +1,36 @@
+# Pilot profile: HTTPS in front of the app, the Secure session cookie, and no plain-HTTP port.
+# An override of docker-compose.yml, never used alone. Launch (set IDEAPOT_PILOT_HOST,
+# IDEAPOT_PILOT_BIND and IDEAPOT_PILOT_CERT_DIR in .env or the shell; see docs/pilot-https.md):
+#
+#   docker compose -f docker-compose.yml -f docker-compose.pilot.yml up -d --build
+#
+# What it changes: `app` publishes no port and always sets COOKIE_SECURE=true; `proxy` (Caddy)
+# terminates TLS from the mounted certificate files and is the only published application port (443).
+# Nothing here is for the demo (README "Demo deployment" stays plain HTTP on 8080).
+services:
+  app:
+    ports: !reset []
+    environment:
+      COOKIE_SECURE: "true"
+
+  proxy:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    ports:
+      # The address has no default: the operator names the private-network address to listen on.
+      - "${IDEAPOT_PILOT_BIND:?Set IDEAPOT_PILOT_BIND to the private-network address to listen on}:443:443"
+    environment:
+      IDEAPOT_PILOT_HOST: ${IDEAPOT_PILOT_HOST:?Set IDEAPOT_PILOT_HOST to the DNS name the pilot participants open}
+      IDEAPOT_PILOT_UPSTREAM: ${IDEAPOT_PILOT_UPSTREAM:-app:8080}
+    volumes:
+      - ./config/pilot/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${IDEAPOT_PILOT_CERT_DIR:?Set IDEAPOT_PILOT_CERT_DIR to the directory with fullchain.pem and privkey.pem}:/certs:ro
+    depends_on:
+      app:
+        condition: service_started
+    restart: unless-stopped
+    # A TCP check on the TLS port: no HTTPS probe with verification switched off.
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "443"]
+      interval: 5s
+      timeout: 3s
+      retries: 10

@@ -1,0 +1,98 @@
+# Test stack for the pilot profile (scripts/verify-pilot.sh), on top of the e2e profile:
+#   -f docker-compose.yml -f docker-compose.pilot.yml -f e2e/compose-pilot-e2e.yml --profile e2e
+# The proxy fronts app-e2e under the name pilot.test; Playwright trusts only the throwaway test CA
+# from scripts/pilot-test-ca.sh (Node via NODE_EXTRA_CA_CERTS, Chromium via its NSS database).
+services:
+  proxy:
+    # The test stack picks a free host port; the deployment file fixes 443.
+    ports: !override
+      - "${IDEAPOT_PILOT_BIND}:${IDEAPOT_PILOT_PORT:?Set IDEAPOT_PILOT_PORT to a free host port}:443"
+    environment:
+      IDEAPOT_PILOT_UPSTREAM: ${IDEAPOT_PILOT_UPSTREAM:-app-e2e:8080}
+    networks:
+      default:
+        aliases:
+          - pilot.test
+    # The pilot app service is not part of this stack: the proxy waits for app-e2e only.
+    depends_on: !override
+      app-e2e:
+        condition: service_started
+
+  # The pilot has no connectors: app-e2e here has no connector variable, no connector-fake dependency and no
+  # connector-secrets mount. The lists below are the base app-e2e (docker-compose.yml) without those.
+  app-e2e:
+    environment: !override
+      DATABASE_URL: postgres://postgres:5432
+      PGUSER: ${POSTGRES_USER:-ideapot}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      PGDATABASE: ${POSTGRES_DB:-ideapot}
+      CURSOR_KEY: ${CURSOR_KEY:?Set CURSOR_KEY in .env to 32-byte hex}
+      IDEAPOT_QUESTION_LIMIT: ${IDEAPOT_QUESTION_LIMIT:-10}
+      IDEAPOT_CONTEXT_INPUT_BUDGET: ${IDEAPOT_E2E_CONTEXT_INPUT_BUDGET:-1500}
+      COOKIE_SECURE: "true"
+      IP: 0.0.0.0
+      PORT: 8080
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6-luna}
+      AI_TEST_SCENARIO: ${AI_TEST_SCENARIO:-fixed-answer}
+      IDEAPOT_BLOB_BACKEND: s3
+      IDEAPOT_S3_ENDPOINT: http://rustfs:9000
+      IDEAPOT_S3_BUCKET: ideapot-e2e
+      IDEAPOT_S3_ALLOW_HTTP: "true"
+      IDEAPOT_S3_ACCESS_KEY_ID: ${IDEAPOT_E2E_S3_ACCESS_KEY_ID:-ideapot-e2e-key}
+      IDEAPOT_S3_SECRET_ACCESS_KEY: ${IDEAPOT_E2E_S3_SECRET_ACCESS_KEY:?Set IDEAPOT_E2E_S3_SECRET_ACCESS_KEY in .env}
+    volumes: !override
+      - type: bind
+        source: ${IDEAPOT_E2E_BIND_ROOT:-.}/config
+        target: /config
+        read_only: true
+        bind: {create_host_path: false}
+    depends_on: !override
+      postgres:
+        condition: service_healthy
+      rustfs-init:
+        condition: service_completed_successfully
+
+  playwright:
+    build:
+      target: playwright-pilot
+    environment:
+      PLAYWRIGHT_BASE_URL: https://pilot.test
+      IDEAPOT_PILOT_E2E: "1"
+      IDEAPOT_PILOT_PLAIN_URL: http://pilot.test
+      NODE_EXTRA_CA_CERTS: /pilot-certs/ca.pem
+    volumes:
+      # Only the root CA certificate: the proxy's private key stays out of the test container.
+      - ${IDEAPOT_PILOT_CERT_DIR:?Set IDEAPOT_PILOT_CERT_DIR to the directory with ca.pem}/ca.pem:/pilot-certs/ca.pem:ro
+    depends_on:
+      proxy:
+        condition: service_started
+    # The arguments of `docker compose run ... playwright <args>` are appended to the entrypoint
+    # (after the `pilot` script name) and reach `playwright test` as "$@".
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        mkdir -p "$$HOME/.pki/nssdb"
+        certutil -d "sql:$$HOME/.pki/nssdb" -N --empty-password
+        certutil -d "sql:$$HOME/.pki/nssdb" -A -t C,, -n pilot-test-ca -i /pilot-certs/ca.pem
+        npm ci --no-audit --no-fund
+        npm run check:helpers
+        npm run typecheck
+        node -e '
+          const https = require("node:https");
+          const url = new URL(process.env.PLAYWRIGHT_BASE_URL);
+          const deadline = Date.now() + 90000;
+          const retry = () => {
+            if (Date.now() >= deadline) { console.error("Application HTTPS readiness timed out"); process.exit(1); }
+            setTimeout(poll, 500);
+          };
+          const poll = () => {
+            const req = https.get(url, res => { res.resume(); if (res.statusCode < 500) process.exit(0); retry(); });
+            req.setTimeout(2000, () => req.destroy());
+            req.on("error", retry);
+          };
+          poll();
+        '
+        exec npx --no-install playwright test --project=pilot-https --retries=0 "$$@"
+      - pilot
+    command: !reset []
