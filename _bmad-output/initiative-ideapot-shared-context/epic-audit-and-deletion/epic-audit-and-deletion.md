@@ -47,3 +47,9 @@ risk: high
 - Open question: OQ-7 보존·실삭제 정책, UX-1 삭제 진행·미완료 화면. 이 epic의 인셉션 전.
 - Note: Teams connector는 이월됐다. 재진입할 때 자기 스토리에서 삭제 추적을 더한다 (2026-11-12, D63).
 - Decision: OQ-7은 요청 삭제로 정해졌다(D82). Done when 1의 "사용 중지되거나 제거"는 AD-4 개정(2026-11-12)에 따라 사용 차단 뒤 원문과 의존 파생 본문의 실제 제거 확인을 요구한다. 삭제 화면은 UX-1대로 이 epic의 수용 기준이다. 삭제는 복구용 기록(architecture 사본·백업 행)을 같은 AD-2 batch로 내보내고 그 내구 반영까지 완료에 포함하며 epic-pilot-readiness 3과 같은 codec을 쓴다.
+- Assumption (2026-12-12): 이 epic에는 별도 Requirements 절·로컬 요구 ID가 없어 `covers`는 위 References의 AD-4·AD-12·D57·OQ-7·UX-1을 직접 가리킨다. 앞선 OQ-7·UX-1·백업 질문에는 D81·D82와 13.3의 복구 계약을 적용한다.
+- Assumption (2026-12-12): 첫 시연은 S-05 텍스트 한 건의 요청→즉시 차단→감사·복구 기록→진행 표시다. 실삭제를 시연하기 전에는 완료로 표시하지 않는다. 의존 대상 식별 뒤 connector·본문·blob을 나누고, 서명·검증은 삭제와 병행한다. 16.1의 실제 자료 투입은 마지막 통합 확인 전에는 열지 않는다.
+- Assumption (2026-12-12): 버전 읽기와 업로드 예약(`crates/application/src/ports/persistence.rs`), key별 멱등 삭제(`crates/application/src/ports/blob_store.rs`), 버전 보관·잠금 bucket 거부(`crates/adapters/src/s3_blob.rs`)는 재사용한다. 만료 예약 회수나 현재 key의 읽기 실패만으로 참조된 첨부 전체의 실삭제를 증명하지 않는다. 삭제 conformance는 `deferred-work.md`의 AD-12 이월 범위다.
+- Assumption (2026-12-12): 기존 canonical 체인과 저장 payload 검증(`crates/kernel/src/hashchain.rs`, `crates/adapters/src/ledger_codec.rs`, `crates/adapters/src/pg/ledger.rs`, `crates/adapters/src/turso/commit.rs`)을 대체하지 않는다. DB 밖 서명 기준점과 운영 검증 명령이 추가 범위다. 기존 ID 이전 전 진위나 마지막 서명 이후 이력까지 외부에서 보증한다고 말하지 않는다.
+- Open question (8.1, 2026-12-12): 원문 등록자 외에 실삭제 요청을 허용할 역할이 있는가? 자료를 볼 수 있거나 접근 상실을 기록할 수 있다는 이유로 삭제 권한을 넓히지 않는다.
+- Open question (8.2, 2026-12-12): 서명 키·신뢰 키의 담당자와 교체 방식, DB와 독립된 checkpoint 보관 위치·보존 기간, 발행·검증 주기를 파일럿에서 어떻게 정할 것인가? 복구용 기록의 cutoff는 서명된 ledger checkpoint를 대신하지 않는다.

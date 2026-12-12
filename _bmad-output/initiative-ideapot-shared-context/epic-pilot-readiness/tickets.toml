@@ -15,35 +15,36 @@ risk = "high"
 [[entry]]
 id = 2
 type = "story"
-title = "파일럿 프로필 tracer: HTTPS와 Secure 쿠키로 로그인에서 사안 열기까지"
-description = "사용자가 인증서와 호스트 이름을 준비하고, DF-2 결정대로 HTTPS로 제공하는 파일럿 compose 프로필을 두어 세션 쿠키에 Secure를 붙이고 로그인과 사안 열기를 그 프로필에서 확인하며, 이 프로필에는 connector 연결 설정을 두지 않는다(시험 연결은 11.14가 커밋하지 않는 override로 더한다)."
-verify = "파일럿 프로필이 HTTPS로 떠서 로그인과 사안 열기가 되고 세션 쿠키가 Secure·HttpOnly·SameSite=Strict이며 평문 HTTP로는 세션이 발급되지 않고, 커밋된 프로필에 connector 연결 설정이 없다."
+title = "파일럿 프로필 tracer: HTTPS와 Secure 쿠키로 로그인에서 사안 열기까지 (시험 CA로 구축·검증)"
+description = "DF-2 결정대로 HTTPS로 제공하는 파일럿 compose 프로필을 두어 세션 쿠키에 Secure를 붙이고 평문 HTTP로는 세션을 발급하지 않으며, 임시 CA와 시험 호스트 이름의 인증서·합성 사안으로 로그인과 사안 열기를 그 프로필에서 확인한다. 이 프로필에는 connector 연결 설정을 두지 않는다(시험 연결은 11.14가 커밋하지 않는 override로 더한다). 실제 호스트 이름·인증서와 실제 브라우저 확인은 13.15가 맡는다."
+verify = "임시 CA를 신뢰하는 클라이언트로 파일럿 프로필이 HTTPS로 떠서 로그인과 사안 열기가 되고 세션 쿠키가 Secure·HttpOnly·SameSite=Strict이며 평문 HTTP로는 세션이 발급되지 않고 앱 포트로 직접 연결되지 않으며, 커밋된 프로필에 connector 연결 설정과 시험 인증서·키가 없다."
 covers = ["P2"]
-after = [1]
-hitl = true
+after = [1, "14.1"]
+hitl = false
 risk = "high"
+refine = true
 plan_checkpoint = true
 
 [[entry]]
 id = 11
 type = "story"
-title = "운영 envelope: 설정 주입, 배포·롤백과 migration 순서, 관측·alert 기준"
-description = "2의 파일럿 프로필에 DF-8의 RustFS endpoint(호스트 k3d에 설치한 인스턴스)와 OQ-4·OQ-5의 결정 값을 버전 있는 설정으로 주입하되 OQ-5 값은 파일럿에 넣을 자료의 표본을 재서 정하고, 환경 승격·배포·롤백 절차와 migration 순서·호환, 관측과 alert 기준을 운영 문서로 적어 운영자가 그 절차대로 배포와 롤백을 한 번씩 수행하며, `crates/server/src/otel.rs`에 `authorization`·`cookie`·`url.query`·`url.full` span 속성을 전역에서 떨어뜨리는 processor를 둔다(13.1 결정, 2026-11-12)."
-verify = "파일럿 프로필에서 첨부가 설정한 RustFS endpoint에 저장되고 한도·예산이 결정 값으로 적용되며, 자료 표본의 측정 기록과 운영 문서의 절차대로 migration을 포함한 배포와 롤백을 한 번씩 수행한 기록과 alert 기준 하나가 실제로 울린 기록이 운영 문서에 있고, 네 속성을 붙인 span이 내보내기 전에 그 속성 없이 나감이 서버 테스트로 확인된다."
+title = "운영 envelope: 설정 주입, 배포·롤백과 migration 순서, 관측·alert 기준 (구현·문서)"
+description = "2의 파일럿 프로필에 DF-8의 RustFS endpoint와 OQ-4·OQ-5의 값을 버전 있는 설정으로 주입하는 경로를 만들고(값은 시험 값으로 검증한다), 환경 승격·배포·롤백 절차와 migration 순서·호환, 관측과 alert 기준을 운영 문서로 적으며, `crates/server/src/otel.rs`에 `authorization`·`cookie`·`url.query`·`url.full` span 속성을 전역에서 떨어뜨리는 processor를 둔다(13.1 결정, 2026-11-12). OQ-5의 파일럿 값은 자료 표본을 재서 13.16이 정하고 적용한다."
+verify = "파일럿 프로필에서 첨부가 설정한 RustFS endpoint에 저장되고 설정의 한도·예산 값(시험 값)이 실제로 적용되며, 운영 문서에 배포·롤백·migration 순서와 alert 기준이 있고, 네 속성을 붙인 span이 내보내기 전에 그 속성 없이 나감이 서버 테스트로 확인된다. 프로필의 배포와 롤백이 시험 환경에서 스크립트로 한 번씩 성공하고, 롤백 대상 버전의 schema나 payload가 호환되지 않으면 롤백이 읽기와 쓰기를 열지 않고 거절됨을 같은 스크립트가 확인한다."
 covers = ["P2"]
 after = [2, "14.6"]
-hitl = true
+hitl = false
 risk = "high"
 
 [[entry]]
 id = 3
 type = "story"
-title = "백업과 복구 검증, secret 회전 절차"
-description = "PostgreSQL·RustFS·secret의 백업 주기·보존·책임자를 운영 문서로 정하고, 운영자가 백업에서 복구한 인스턴스가 1에서 정한 기준대로 현재 권한·철회·삭제 상태를 다시 적용한 뒤에만 읽기를 제공함을 복구 연습으로 확인하며, 세션·모델 provider·연결 secret의 발급·회전·폐기 절차를 적고 한 번 수행한다."
-verify = "합성 자료로 백업을 뜬 뒤 공유를 철회하고 구성원을 제거한 다음 그 백업에서 복구하는 연습을 수행해, 복구 뒤에도 철회된 공유와 제거된 구성원의 접근이 막혀 있음을 확인한 기록과 secret 하나를 회전해 이전 값이 거절됨을 확인한 기록이 운영 문서에 있다."
+title = "백업과 복구 검증, secret 회전 절차 (문서·합성 자료 연습)"
+description = "PostgreSQL·RustFS·secret의 백업 주기·보존·책임자를 운영 문서로 정하고, 합성 자료로 백업에서 복구한 인스턴스가 1에서 정한 기준대로 현재 권한·철회·삭제 상태를 다시 적용한 뒤에만 읽기를 제공함을 스크립트 연습으로 확인하며, 세션·모델 provider·연결 secret의 발급·회전·폐기 절차를 적고 시험 환경에서 한 번 수행한다. 파일럿 환경에서 운영자가 하는 수행은 13.17이 맡는다."
+verify = "합성 자료로 백업을 뜬 뒤 공유를 철회하고 구성원을 제거하고 삭제와 범위 축소를 더한 다음 그 백업에서 복구하는 연습이 스크립트로 돌아, 복구한 인스턴스가 지속 기록을 cutoff까지 다시 적용하기 전에는 읽기를 열지 않음(적용 중 중단된 쓰기를 포함)과 열린 뒤에도 철회된 공유·제거된 구성원·삭제된 자료의 접근이 막혀 있음을 확인하고, secret 하나를 회전해 이전 값이 거절됨을 확인한 결과가 운영 문서에 있다."
 covers = ["P3"]
 after = [11]
-hitl = true
+hitl = false
 risk = "high"
 
 [[entry]]
@@ -135,6 +136,7 @@ covers = ["P8"]
 after = [1, "12.12", 13, 14]
 hitl = true
 risk = "medium"
+refine = true
 
 [[entry]]
 id = 9
@@ -148,13 +150,47 @@ hitl = true
 risk = "medium"
 
 [[entry]]
+id = 15
+type = "story"
+title = "파일럿 프로필의 실제 호스트 이름·인증서 확인 (운영자)"
+description = "운영자가 파일럿 호스트의 사설망 호스트 이름과 내부 CA가 발급한 인증서 체인·개인 키를 준비해 13.2의 프로필에 지정하고, 참가자 브라우저에서 내부 CA를 신뢰한 상태로 연다. 지정 방법과 점검 명령은 13.2가 문서로 남기고, 에이전트는 이 단계의 기록 양식을 준비한다."
+verify = "실제 호스트 이름으로 인증서 경고 없이 로그인과 사안 열기가 되고 세션 쿠키에 Secure가 있음을 운영자가 실제 브라우저에서 확인한 기록이 배포 기록에 있다. 인증서·키·비밀번호는 기록하지 않는다."
+covers = ["P2"]
+after = [2]
+hitl = true
+risk = "medium"
+
+[[entry]]
+id = 16
+type = "story"
+title = "운영 envelope 수행 기록: 자료 표본 측정, 파일럿 배포·롤백, alert 발생 (운영자)"
+description = "운영자가 파일럿에 넣을 자료의 표본을 재서 OQ-5 값을 정해 날짜 있는 결정으로 기록하고 파일럿 프로필의 설정에 적용하며, 13.11의 운영 문서 절차대로 파일럿 호스트에서 migration을 포함한 배포와 롤백을 한 번씩 수행하고, alert 기준 하나가 실제로 울린 것을 기록한다. 에이전트는 기록 양식과 측정 스크립트를 준비한다."
+verify = "자료 표본의 측정 기록과 그에서 정한 OQ-5 값의 날짜 있는 결정이 있고 파일럿 프로필이 실제로 그 값을 적용함이 확인되며, 운영 문서의 절차대로 migration을 포함한 배포와 롤백을 한 번씩 수행한 기록과 alert 기준 하나가 실제로 울린 기록이 운영 문서에 있다."
+covers = ["P2"]
+after = [11, 15]
+hitl = true
+risk = "medium"
+
+[[entry]]
+id = 17
+type = "story"
+title = "파일럿 환경의 백업 복구와 secret 회전 수행 기록 (운영자)"
+description = "운영자가 파일럿 환경에서 13.3의 절차대로 합성 자료의 백업·복구 연습과 secret 하나의 회전을 수행하고 결과를 운영 문서에 기록한다. 에이전트는 기록 양식을 준비한다."
+verify = "파일럿 환경에서 복구 뒤에도 철회된 공유와 제거된 구성원의 접근이 막혀 있음을 확인한 기록과, secret 하나를 회전해 이전 값이 거절됨을 확인한 기록이 운영 문서에 있다."
+covers = ["P3"]
+after = [3, 16]
+hitl = true
+risk = "high"
+notes = ["위험 높음: 복구가 철회·삭제 상태를 되살리면 접근 권한이 되살아난다. 수용 기준과 별도로 운영자가 복구 뒤 철회된 공유를 실제 계정으로 열어 막힘을 확인한다."]
+
+[[entry]]
 id = 10
 type = "story"
 title = "Refactor sweep"
 description = "이 epic에서 건드린 배포 프로필·서버 설정·모델 호출 계약·PG adapter·SSE 인가·승인 화면의 plan과 리뷰에 기록된 정리만 시작 시 범위를 정해 수행하며 미구현 기능은 포함하지 않는다."
 verify = "정리 후 fmt·clippy·workspace test·conformance·라이선스 gate·경험 게이트와 PG·Turso compose e2e suite가 통과한다."
 covers = []
-after = [1, 2, 11, 3, 4, 5, 6, 12, 13, 14, 7, 8, 9]
+after = [1, 2, 11, 3, 4, 5, 6, 12, 13, 14, 7, 8, 9, 15, 16, 17]
 hitl = false
 risk = "low"
 references = ["_bmad-output/initiative-ideapot-shared-context/deferred-work.md"]

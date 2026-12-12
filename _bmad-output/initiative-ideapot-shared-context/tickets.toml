@@ -96,7 +96,7 @@ id = 11
 slug = "epic-connector-inputs"
 title = "외부 connector 입력: 온라인·GitHub·Slack"
 covers = ["I2"]
-after = [{ epic = 3, needs = "입력 채널·출처·미확인 모델(3.2)·변경 원인 기록(3.8)과 CLI 지정 관리자(3.15)" }, { epic = 5, needs = "재논의 반응(5.8)" }, { epic = 4, needs = "attention list(4.7)" }, { epic = 7, needs = "출처 폐쇄형 외부 전달 적격성(7.8)·attention 항목(7.11)·KF 통합 suite(7.13)" }, { epic = 12, needs = "사안 구성·공용 컨트롤·문구 카탈로그·경험 게이트(12.12)" }, { epic = 14, needs = "진행 상태 표시 규약(14.1)" }, { epic = 13, needs = "DF-3 결정(13.1)·파일럿 배포 프로필(13.2)·secret 운영 절차(13.3)와 epic 13 전체(13.10)" }]
+after = [{ epic = 3, needs = "입력 채널·출처·미확인 모델(3.2)·변경 원인 기록(3.8)과 CLI 지정 관리자(3.15)" }, { epic = 5, needs = "재논의 반응(5.8)" }, { epic = 4, needs = "attention list(4.7)" }, { epic = 7, needs = "출처 폐쇄형 외부 전달 적격성(7.8)·attention 항목(7.11)·KF 통합 suite(7.13)" }, { epic = 12, needs = "사안 구성·공용 컨트롤·문구 카탈로그·경험 게이트(12.12)" }, { epic = 14, needs = "진행 상태 표시 규약(14.1)" }, { epic = 13, needs = "DF-3 결정(13.1)과 파일럿 프로필(13.2), 실제 연결 확인(11.14)에는 13.15·13.17·13.3. 나머지 엔트리는 epic 13 정리(13.10)를 기다리지 않는다(사용자 결정, 2026-12-12)" }]
 
 [[epic]]
 id = 8
