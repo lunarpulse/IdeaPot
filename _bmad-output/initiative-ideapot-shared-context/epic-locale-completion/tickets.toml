@@ -1,0 +1,12 @@
+# tickets.toml — epic-locale-completion의 엔트리 (사용자 결정 2026-12-12, 에픽 12 회고 액션 A33). 나머지 범위는 인셉션 때 더한다.
+
+[[entry]]
+id = 1
+type = "story"
+title = "한국어 화면의 서버 요약 제목 여섯"
+description = "서버 `summarize`(`crates/application/src/services/workbench.rs`)가 만드는 제목 여섯(`Current purpose`, `Current judgments`, `Key evidence`, `Conditions`, `Disagreements and limits`, `Next actions`)을 한국어 화면에서 한국어로 보인다. 제목을 `web` 카탈로그가 고르게 하는 방법은 엔트리 계획에서 정한다: 와이어의 `SummarySectionWire.heading` 문자열을 닫힌 키로 바꾸는 쪽은 wire 변경이라 STOP 승인이 필요하고, `web`이 알려진 제목을 키로 매핑하는 쪽은 문자열 비교 분류를 되살리지 않는다는 L1 규칙과 부딪힌다."
+verify = "한국어 로케일에서 개요·결정 영역의 맥락 요약 제목 여섯이 한국어이고 영어 로케일의 제목은 그대로이며, 에픽 12의 `structural-evidence.spec.ts`가 한국어 존재 검사의 허용 목록에서 이 여섯을 빼고도 통과하며(엔트리가 목록에서 뺀다), 사람이 확인할 한국어 문장의 뜻은 `human-pending`으로 남는다. 권한·내용·맥락 버전은 로케일에 따라 바뀌지 않고, PG·Turso compose e2e 전체가 통과한다."
+covers = []
+after = ["12.32"]
+hitl = false
+risk = "medium"
