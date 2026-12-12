@@ -464,6 +464,7 @@ npm --prefix e2e run typecheck
 npm --prefix e2e run typecheck:self-test
 npm --prefix e2e run report:self-test
 e2e/compose-e2e.sh --self-test
+scripts/verify-browser.sh --self-test
 e2e/compose-e2e.sh --dry-run pg
 e2e/compose-e2e.sh --dry-run turso
 # Dedicated test deployment only: each command first destroys its profile's volumes.
@@ -1630,6 +1631,31 @@ to loosen an assertion; classify a failure by rerunning that spec alone
 | `work-mode.spec.ts:94` fails once in a full run with an empty live-region text (seen on Turso, 12.28) | not diagnosed; it passed alone on the same backend | rerun alone; two failing runs are a real failure | e2e gate maintenance; hosted recurrences 13.8 |
 | A 15 s request or hydration wait times out once, mostly on Turso under load (`understanding-journey.spec.ts:268`, earlier `client-relay-settings:342`, `attention-list:330`, `concept-relations:584`, `private-panel-usability:419`) | not diagnosed; each passed alone on the same backend (13.13 classified the list-spec timeouts it investigated; a host-load verdict there needed measurements) | rerun the spec alone and record both runs; two failing runs are a real failure | 13.13's classification rule, applied to hosted recurrences by 13.8 |
 | `sharing-defaults` tests report `did not run` | the project depends on `existing`; any failure there skips its four tests (hosted CI has the same shape) | after fixing or classifying the failure run `--project=sharing-defaults --no-deps` on that backend | e2e gate maintenance; hosted CI 13.8 |
+
+### Local verification runner
+
+`scripts/verify-browser.sh <worktree> <evidence-dir> <pg|turso|both> [playwright args...]`
+runs the Compose e2e stack of one worktree with the CI inputs (it sources the
+checkout's own `e2e/compose-e2e.sh`). Without Playwright arguments it runs the
+whole suite; with them it runs only those specs after `npm ci`, `check:helpers`
+and `typecheck`. The evidence directory must exist and contain a `.owned` file.
+The Compose services mount the worktree's `e2e/` read-write: `npm ci` replaces
+`e2e/node_modules` and Playwright clears its output directory, so copy the traces
+you still need out of `e2e/test-results/` before the next run. A full run takes
+about 35-45 minutes per backend; classify a failure by rerunning
+that spec alone (see the known results table above).
+
+Before it starts, the runner refuses to run when the file system of the worktree
+is 90 percent used or more (`IDEAPOT_VERIFY_MAX_USED_PCT`) and prints the
+reclaimable Docker build cache, with a warning from 60 GB
+(`IDEAPOT_VERIFY_WARN_CACHE_GB`); `scripts/verify-browser.sh --preflight <worktree>`
+prints only this check and `--self-test` proves its rules. The runner removes
+nothing but its own Compose project. The disk and the Docker builder cache are
+shared with other projects on the machine, so freeing them is never part of a
+run: clean your own Cargo target only with the safe-clean helper named in
+`AGENTS.md`, and prune the builder cache or touch another project's target or the
+shared `sccache` only with the owner's approval, after reporting what it holds
+and which projects' next builds it slows.
 
 To diagnose a timeout in a full run, pass `--trace retain-on-failure` to
 Playwright (outputs outside the repository): the trace keeps the network

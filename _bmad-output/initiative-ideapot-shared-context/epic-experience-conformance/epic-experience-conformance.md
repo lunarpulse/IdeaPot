@@ -23,7 +23,7 @@ risk: high
 모든 줄은 CAP-17의 경험 잔여다. 제약에서 온 줄은 그 제약을 함께 적는다.
 
 - E1 (CAP-17): 사안 화면의 기본 보기는 현재 판단·핵심 근거·남은 불확실성·내게 필요한 행동을 먼저 보이고, 작성 폼·이력·출처 상세는 주문형으로 연다. 탐색 구성과 기본 보기 예산의 범위는 UX-3 결정을 따른다 (spec CAP-17·NFR-3; EXPERIENCE context-summary·detail-disclosure; change §4.3 U-3).
-- E2 (CAP-17): 요약과 접힌 상태가 미해결 이견·조건·불확실성·근거 접근 한계의 존재와 상세 경로를 지우지 않는다 (spec CAP-17 success·SM-C2; EXPERIENCE context-summary·detail-disclosure).
+- E2 (CAP-17): 요약과 접힌 상태가 미해결 이견(`Disputes` 관계와 열린 이의 모두)·조건·불확실성·근거 접근 한계의 존재와 상세 경로를 지우지 않는다 (spec CAP-17 success·SM-C2; EXPERIENCE context-summary·detail-disclosure).
 - E3 (CAP-17): 이해 정렬·개인 입장·결정 표명·합의의 분리를 고지문이 아니라 구조(구성원별 상태 표, 기호와 이름이 있는 상태)로 보인다 (spec Constraints 상태 독립; EXPERIENCE alignment-record·consensus-panel·claim-record).
 - E4 (CAP-17): 스타일시트는 DESIGN의 토큰만 정의하고, 모든 행동·입력·상세·결과 표시는 공용 컨트롤(action-control, input-control, detail-disclosure, feedback-message)을 쓴다. 정의되지 않은 토큰 클래스는 없다. EXPERIENCE의 19개 명명 컴포넌트가 화면에 대응된다 (DESIGN; EXPERIENCE Component Patterns·Token references·Accessibility Floor; change §4.3 U-4).
 - E5 (CAP-17): 작성 폼은 오류를 한 번에 보이고 첫 오류로 포커스를 옮기며, 조건부 필드를 필요한 때에만 보이고, 서버 commit 확인 뒤 닫고 새 항목으로 이동한다. 검증 실패와 결과 불명에서 입력을 보존한다 (EXPERIENCE input-control·feedback-message·Interaction Primitives; AD-13).
@@ -36,7 +36,7 @@ risk: high
 ## Done when
 
 1. 사안 화면이 UX-3에서 정한 구성 안에 있고, 기본 보기가 현재 판단·핵심 근거·남은 불확실성·필요한 행동을 먼저 보인다.
-2. 미해결 이견·조건·근거 접근 한계가 있는 사안에서 요약과 접힌 상태가 그 존재와 상세 경로를 보인다.
+2. 미해결 이견(`Disputes` 관계와 열린 이의)·조건·근거 접근 한계가 있는 사안에서 요약과 접힌 상태가 그 존재와 상세 경로를 보인다. (12.23이 충족했다. 근거를 볼 수 없는 열린 이의는 제기자·주장·사유·링크 없이 개수로만 보인다 — 사용자 결정 S3, `story-correctness-fixes-plan.md`.)
 3. 스타일시트에 DESIGN 토큰만 있고, `web`의 사용자 문구가 모두 카탈로그에서 오며(영어, 한국어), 화면과 접근성 이름에 내부 표면 코드가 없다.
 4. 간단보기/전체작업 전환이 보기 모드 계약대로 동작하고 모드가 서버의 권한 판정을 바꾸지 않는다.
 5. 경험 게이트의 차단 기준이 모든 표면에서 통과하고 예산 보고가 나오며, PG·Turso compose 배포 프로필 e2e 전체가 통과한다.
@@ -44,7 +44,7 @@ risk: high
 
 ## Boundaries
 
-`web` delivery 계층, 스타일시트, e2e helper와 게이트다. 두 가지만 그 밖에 걸친다. tracer(엔트리 3)의 거절 코드 한 경로가 기존 HTTP 오류 envelope를 통해 wire·server에 걸치고, 엔트리 19가 `application`이 만드는 사용자 문장의 표면 코드 문자열과 그 단언만 고친다.
+`web` delivery 계층, 스타일시트, e2e helper와 게이트다. 두 가지만 그 밖에 걸친다. tracer(엔트리 3)의 거절 코드 한 경로가 기존 HTTP 오류 envelope를 통해 wire·server에 걸치고, 엔트리 19가 `application`이 만드는 사용자 문장의 표면 코드 문자열과 그 단언만 고친다. 엔트리 19는 `domain`의 문장 한 곳(`crates/domain/src/client_relay/decide.rs`)에서도 표면 코드 문자열 `(S-11)`만 지웠다(텍스트 전용 예외, 플랜 STOP S2(a) 승인; 규칙·이벤트·판정은 그대로).
 
 Not: 도메인 규칙·이벤트·ledger·권한 판정의 변경, 새 capability, 서버가 만드는 문장(거절, attention 항목, 변경 원인, 영향·비교 행)의 코드 전달과 한국어 기본 전환(epic-locale-completion), AI 동작과 진행 상태(epic-facilitation-initiative), 배포·보안 잔여(epic-pilot-readiness), connector의 새 화면 기능(epic-connector-inputs), 삭제 진행 화면(epic-audit-and-deletion, UX-1). 이전 세대 파일은 삭제하지 않는다(D32).
 
