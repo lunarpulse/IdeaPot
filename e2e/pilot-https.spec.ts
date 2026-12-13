@@ -131,6 +131,13 @@ test("a plain-HTTP login with valid credentials gets no session cookie", async (
   expect(outcome.status === 400 || toHttps).toBe(true);
 });
 
+test("the unauthenticated metrics path is not served through the proxy while the health path is", async () => {
+  // `/metrics` has no login in the app; participants must not reach it. `/health` is the proxy's upstream check.
+  expect(await secureStatus("/metrics", "")).toBe(404);
+  expect(await secureStatus("/metrics/anything", "")).toBe(404);
+  expect(await secureStatus("/health", "")).toBe(200);
+});
+
 test("the event stream is delivered chunked over HTTP/1.1 through the proxy", async () => {
   const login = await secureLogin(secureBase.origin);
   const [header] = sessionCookies(login.cookies);

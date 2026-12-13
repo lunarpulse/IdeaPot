@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "reservation_ttl_seconds": 3600,
+  "cleanup_interval_seconds": 300,
+  "cleanup_batch_size": 100
+}

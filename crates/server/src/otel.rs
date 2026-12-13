@@ -19,7 +19,7 @@
 //! exporters cannot be built stops startup instead of silently running
 //! without export.
 
-use std::sync::LazyLock;
+use std::{sync::LazyLock, time::Duration};
 
 use axum::{
     body::Body,
@@ -35,10 +35,14 @@ use opentelemetry::{
 };
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
 use opentelemetry_sdk::{
+    error::OTelSdkResult,
     logs::SdkLoggerProvider,
     metrics::SdkMeterProvider,
     resource::{EnvResourceDetector, ResourceDetector as _},
-    trace::SdkTracerProvider,
+    trace::{
+        BatchSpanProcessor, SdkTracerProvider, Span as SdkSpan, SpanData, SpanExporter,
+        SpanProcessor,
+    },
     Resource,
 };
 use prometheus::{Encoder, Registry, TextEncoder};
@@ -53,6 +57,65 @@ pub const OTLP_ENDPOINT_ENV: &str = "OTEL_EXPORTER_OTLP_ENDPOINT";
 /// Default `service.name`; also the instrumentation scope name.
 pub(crate) const SERVICE_NAME: &str = "ideapot-server";
 const SERVICE_NAMESPACE: &str = "ideapot";
+
+/// Attribute keys that never leave the process in an exported span: request
+/// credentials and the URL parts that can carry them (13.11).
+const REDACTED_SPAN_KEYS: [&str; 4] = ["authorization", "cookie", "url.query", "url.full"];
+
+fn drop_redacted(attributes: &mut Vec<KeyValue>) {
+    attributes.retain(|attribute| !REDACTED_SPAN_KEYS.contains(&attribute.key.as_str()));
+}
+
+/// Wraps the exporting processor and deletes [`REDACTED_SPAN_KEYS`] from the
+/// span's attributes, its events' attributes and its links' attributes before
+/// the span reaches the exporter. Register only this wrapper: processors
+/// registered side by side receive independent span copies, so a redactor
+/// beside the exporter would not protect it. Log records are not touched.
+#[derive(Debug)]
+struct RedactingSpanProcessor<P> {
+    next: P,
+}
+
+impl<P: SpanProcessor> SpanProcessor for RedactingSpanProcessor<P> {
+    fn on_start(&self, span: &mut SdkSpan, cx: &opentelemetry::Context) {
+        self.next.on_start(span, cx);
+    }
+
+    fn on_end(&self, mut span: SpanData) {
+        drop_redacted(&mut span.attributes);
+        for event in &mut span.events.events {
+            drop_redacted(&mut event.attributes);
+        }
+        for link in &mut span.links.links {
+            drop_redacted(&mut link.attributes);
+        }
+        self.next.on_end(span);
+    }
+
+    fn force_flush(&self) -> OTelSdkResult {
+        self.next.force_flush()
+    }
+
+    fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
+        self.next.shutdown_with_timeout(timeout)
+    }
+
+    fn shutdown(&self) -> OTelSdkResult {
+        self.next.shutdown()
+    }
+
+    fn set_resource(&mut self, resource: &Resource) {
+        self.next.set_resource(resource);
+    }
+}
+
+/// The span processor production registers: a batch exporter behind the
+/// redaction wrapper.
+fn redacting_processor<E: SpanExporter + 'static>(exporter: E) -> impl SpanProcessor {
+    RedactingSpanProcessor {
+        next: BatchSpanProcessor::builder(exporter).build(),
+    }
+}
 
 /// Prometheus registry served by `GET /metrics`.
 static REGISTRY: LazyLock<Registry> = LazyLock::new(Registry::new);
@@ -228,7 +291,7 @@ pub fn init_observability() -> ObservabilityGuard {
 
     let tracer = SdkTracerProvider::builder()
         .with_resource(resource.clone())
-        .with_batch_exporter(span_exporter)
+        .with_span_processor(redacting_processor(span_exporter))
         .build();
     let logger = SdkLoggerProvider::builder()
         .with_resource(resource)
@@ -443,5 +506,74 @@ mod tests {
         );
         let identity = ServiceIdentity::resolve(None, &attributes, String::new);
         assert_eq!(identity.name, "from-attributes");
+    }
+
+    use opentelemetry::trace::{
+        Link, Span as _, SpanContext, SpanId, TraceFlags, TraceId, TraceState, Tracer as _,
+    };
+    use opentelemetry_sdk::trace::InMemorySpanExporterBuilder;
+
+    fn secrets() -> Vec<KeyValue> {
+        vec![
+            KeyValue::new("authorization", "Bearer secret"),
+            KeyValue::new("cookie", "session=secret"),
+            KeyValue::new("url.query", "token=secret"),
+            KeyValue::new("url.full", "https://x/?token=secret"),
+            KeyValue::new("http.request.method", "GET"),
+        ]
+    }
+
+    fn keys(attributes: &[KeyValue]) -> Vec<&str> {
+        attributes.iter().map(|kv| kv.key.as_str()).collect()
+    }
+
+    #[test]
+    fn exported_spans_keep_only_allowed_attributes() {
+        let exporter = InMemorySpanExporterBuilder::new().build();
+        let provider = SdkTracerProvider::builder()
+            .with_span_processor(redacting_processor(exporter.clone()))
+            .build();
+        let tracer = provider.tracer("redaction-test");
+
+        let mut span = tracer.start("request");
+        for attribute in secrets() {
+            span.set_attribute(attribute);
+        }
+        span.add_event("with-secrets", secrets());
+        span.end();
+
+        let linked = SpanContext::new(
+            TraceId::from(1u128),
+            SpanId::from(1u64),
+            TraceFlags::SAMPLED,
+            false,
+            TraceState::default(),
+        );
+        let mut span = tracer
+            .span_builder("linked")
+            .with_links(vec![Link::new(linked, secrets(), 0)])
+            .start(&tracer);
+        span.end();
+
+        provider
+            .force_flush()
+            .unwrap_or_else(|error| panic!("{error}"));
+        let spans = exporter
+            .get_finished_spans()
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(spans.len(), 2);
+        let request = spans.iter().find(|span| span.name == "request").unwrap();
+        assert_eq!(keys(&request.attributes), ["http.request.method"]);
+        assert_eq!(request.events.events.len(), 1);
+        assert_eq!(
+            keys(&request.events.events[0].attributes),
+            ["http.request.method"]
+        );
+        let linked = spans.iter().find(|span| span.name == "linked").unwrap();
+        assert_eq!(linked.links.links.len(), 1);
+        assert_eq!(
+            keys(&linked.links.links[0].attributes),
+            ["http.request.method"]
+        );
     }
 }

@@ -210,6 +210,10 @@ fn main() {
         // a bad override must stop startup, not the first upload.
         ideapot_application::attachment_lifecycle::attachment_lifecycle()
             .expect("the attachment lifecycle config must be valid");
+        // The input budget may be replaced by `IDEAPOT_INPUT_BUDGET_PATH`;
+        // a bad file stops startup here, never falls back to the embedded one.
+        ideapot_adapters::input_budget_file::install_from_env()
+            .unwrap_or_else(|error| panic!("{error}"));
 
         let renderer = SharedRenderer::new();
         let acquisition = DisabledAcquisition;

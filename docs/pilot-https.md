@@ -17,8 +17,12 @@ Postgres keeps its loopback-only port 5432. No connector configuration is part o
 ## Launch
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.pilot.yml up -d --build
+scripts/pilot-release.sh promote <tag>
 ```
+
+`docker-compose.pilot.yml` runs a locally built, tagged image (`IDEAPOT_PILOT_IMAGE`) and never builds; it also
+requires the S3 settings. The release script, those variables and the order of start are in
+[pilot-operations.md](pilot-operations.md).
 
 Settings (shell or `.env`; the first three have no default and Compose stops without them):
 
@@ -76,7 +80,7 @@ shows a secure connection with no warning.
   files are loaded manually, so Caddy only re-reads them when the reload is forced:
 
   ```bash
-  docker compose -f docker-compose.yml -f docker-compose.pilot.yml exec proxy caddy reload --force --config /etc/caddy/Caddyfile
+  scripts/pilot-release.sh compose exec proxy caddy reload --force --config /etc/caddy/Caddyfile
   ```
 
   Participants need nothing as long as the root CA is unchanged.

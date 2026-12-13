@@ -100,6 +100,11 @@ path = "tests/anchoring.rs"
 required-features = ["anchoring"]
 
 [[test]]
+name = "pg_db_state"
+path = "tests/pg_db_state.rs"
+required-features = ["pg"]
+
+[[test]]
 name = "pg_tracer"
 path = "tests/pg_tracer.rs"
 required-features = ["pg"]

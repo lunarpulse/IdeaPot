@@ -24,18 +24,19 @@ async fn main() {
     let args: Vec<String> = std::env::args().collect();
     let result = match args.get(1).map(String::as_str) {
         Some("migrate") => migrate().await,
+        Some("db-state") => db_state(&args[2..]).await,
         Some("admin") => admin(&args[2..]).await,
         Some("seed") => seed(&args[2..]).await,
         Some("blob-bucket") => blob_bucket(&args[2..]).await,
         Some("connectors") => connectors(&args[2..]).await,
         Some(cmd) => {
             eprintln!("ideapot-cli: unknown subcommand '{cmd}'");
-            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing · blob-bucket create · connectors check · migrate · seed");
+            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing · blob-bucket create · connectors check · db-state [--embedded] · migrate · seed");
             std::process::exit(1);
         }
         None => {
             eprintln!("ideapot-cli: subcommand required");
-            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing · blob-bucket create · connectors check · migrate · seed");
+            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing · blob-bucket create · connectors check · db-state [--embedded] · migrate · seed");
             std::process::exit(1);
         }
     };
@@ -55,6 +56,63 @@ async fn migrate() -> Result<(), Box<dyn std::error::Error>> {
         pool.close().await;
     }
     Ok(())
+}
+
+/// `db-state` output for a live PostgreSQL database.
+#[derive(Serialize)]
+struct PgDbState {
+    backend: &'static str,
+    migrations_applied_max: i64,
+    migrations_applied_count: i64,
+    ledger_event_schema_max: i64,
+}
+
+/// `db-state --embedded` output: what this build supports, no database.
+#[derive(Serialize)]
+struct EmbeddedState {
+    migrations_embedded_max: i64,
+    event_schema_supported_max: u32,
+}
+
+fn embedded_state_line() -> Result<String, serde_json::Error> {
+    serde_json::to_string(&EmbeddedState {
+        migrations_embedded_max: ideapot_adapters::pg::migrate::embedded_migrations_max(),
+        event_schema_supported_max:
+            ideapot_adapters::ledger_codec::SUPPORTED_EVENT_SCHEMA_VERSION_MAX,
+    })
+}
+
+/// `db-state [--embedded]`: one JSON line for the release script's rollback
+/// compatibility check. Read-only: it never migrates, writes or takes the
+/// migration advisory lock. The Turso backend is a development store and has
+/// no report.
+async fn db_state(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    match args {
+        [flag] if flag == "--embedded" => {
+            println!("{}", embedded_state_line()?);
+            Ok(())
+        }
+        [] => {
+            if turso_backend() {
+                return Err("db-state is only implemented for the PG backend".into());
+            }
+            let pool = database_pool().await?;
+            let state = ideapot_adapters::pg::migrate::read_db_state(&pool).await;
+            pool.close().await;
+            let state = state?;
+            println!(
+                "{}",
+                serde_json::to_string(&PgDbState {
+                    backend: "pg",
+                    migrations_applied_max: state.migrations_applied_max,
+                    migrations_applied_count: state.migrations_applied_count,
+                    ledger_event_schema_max: state.ledger_event_schema_max,
+                })?
+            );
+            Ok(())
+        }
+        _ => Err("expected: db-state [--embedded]".into()),
+    }
 }
 
 /// `blob-bucket create`: development and e2e only — creates the configured
@@ -732,6 +790,8 @@ async fn admin_sharing(args: &[String]) -> Result<(), Box<dyn std::error::Error>
 }
 
 async fn admin_workbench(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    // `IDEAPOT_INPUT_BUDGET_PATH`: a bad file stops the command, never a silent fallback.
+    ideapot_adapters::input_budget_file::install_from_env()?;
     let handle = argument(args, "--as")?;
     let path = argument(args, "--command")?;
     let request: ideapot_wire::WorkbenchCommandWire =
@@ -1216,6 +1276,8 @@ struct SeedApprovalResult {
 }
 
 async fn seed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    // `IDEAPOT_INPUT_BUDGET_PATH`: a bad file stops the command, never a silent fallback.
+    ideapot_adapters::input_budget_file::install_from_env()?;
     let path = argument(args, "--fixture")?;
     if !args.iter().any(|arg| arg == "--json") {
         return Err("seed requires --json".into());
@@ -1556,4 +1618,26 @@ fn stable_command_id(key: &str) -> Uuid {
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     digest.fill(0);
     Uuid::from_bytes(bytes)
+}
+
+#[cfg(test)]
+mod db_state_tests {
+    use super::embedded_state_line;
+
+    #[test]
+    fn embedded_state_reports_the_highest_migration_and_event_schema() {
+        let line = embedded_state_line().unwrap_or_else(|error| panic!("{error}"));
+        let max = ideapot_adapters::pg::migrate::embedded_migrations_max();
+        let count = ideapot_adapters::pg::migrate::embedded_migrations_count();
+        assert!(!line.contains('\n'));
+        assert_eq!(
+            line,
+            format!(
+                r#"{{"migrations_embedded_max":{max},"event_schema_supported_max":{}}}"#,
+                ideapot_adapters::ledger_codec::SUPPORTED_EVENT_SCHEMA_VERSION_MAX
+            )
+        );
+        // Migrations are numbered 0001.. without gaps, so the highest equals the count.
+        assert_eq!(usize::try_from(max).ok(), Some(count));
+    }
 }

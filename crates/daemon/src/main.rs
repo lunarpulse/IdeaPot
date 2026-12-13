@@ -37,6 +37,8 @@ async fn run() -> Result<(), Box<dyn Error>> {
         _ => return Err(USAGE.into()),
     };
     let lifecycle = attachment_lifecycle()?;
+    // Same override as the app (`IDEAPOT_INPUT_BUDGET_PATH`): a bad file stops startup.
+    ideapot_adapters::input_budget_file::install_from_env()?;
     let blobs = blob_store_from_env().await?;
     let content = open_content().await?;
     let clock = SystemClock::default();

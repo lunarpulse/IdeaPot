@@ -87,3 +87,5 @@ web = ["dioxus/web", "ideapot-web/web"]
 tower = { version = "0.5", features = ["util"] }
 # `tokio::time::pause` for the home read's deadline (attention_access).
 tokio = { workspace = true, features = ["test-util"] }
+# In-memory span exporter for the redaction test (13.11); dev builds only.
+opentelemetry_sdk = { workspace = true, features = ["testing"] }

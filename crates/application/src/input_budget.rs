@@ -4,7 +4,7 @@
 //! pilot values are set before real material enters (DF-3).
 
 use serde::Deserialize;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 const SOURCE: &str = include_str!("../../../config/input-budget.json");
 
@@ -208,15 +208,32 @@ impl InputBudget {
 }
 
 #[allow(clippy::expect_used)]
-static BUDGET: LazyLock<InputBudget> =
+static EMBEDDED: LazyLock<InputBudget> =
     LazyLock::new(|| InputBudget::parse(SOURCE).expect("committed input budget is valid"));
 
-/// The repository's committed input budget.
+/// A replacement budget installed at start-up by a composition root.
+static INSTALLED: OnceLock<InputBudget> = OnceLock::new();
+
+/// Installs `text` (a replacement budget file's contents, read by the caller)
+/// as the process-wide budget, after the same validation as the embedded file.
+/// Installing the same budget again is accepted; a different one is refused.
+/// Call it before the first [`input_budget`] use.
+pub fn install_input_budget(text: &str) -> Result<&'static InputBudget, String> {
+    let budget = InputBudget::parse(text)?;
+    let installed = INSTALLED.get_or_init(|| budget.clone());
+    if *installed != budget {
+        return Err("input budget: a different budget is already installed".into());
+    }
+    Ok(installed)
+}
+
+/// The process-wide input budget: the installed replacement when there is
+/// one, otherwise the repository's committed config.
 ///
 /// # Panics
 /// When the committed config is invalid; the unit tests below keep that from shipping.
 pub fn input_budget() -> &'static InputBudget {
-    &BUDGET
+    INSTALLED.get().unwrap_or(&EMBEDDED)
 }
 
 #[cfg(test)]

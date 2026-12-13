@@ -13,6 +13,11 @@ use ideapot_application::{
 };
 use ideapot_kernel::{canonical::CanonicalBytes, Decimal, Uuid};
 use std::str::FromStr;
+/// The highest event `schema_version` this build writes and reads. Every
+/// event the application records carries version 1; a ledger holding a higher
+/// version was written by a newer build, so a rollback target whose supported
+/// maximum is lower must refuse it (see `cli db-state`).
+pub const SUPPORTED_EVENT_SCHEMA_VERSION_MAX: u32 = 1;
 const MAX_ANCHOR_RECEIPT_HEX_CHARS: usize = 16 * 1024;
 fn anchor_receipt_recorded_from_json(
     value: &serde_json::Value,

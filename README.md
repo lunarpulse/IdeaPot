@@ -466,6 +466,10 @@ npm --prefix e2e run report:self-test
 e2e/compose-e2e.sh --self-test
 scripts/verify-browser.sh --self-test
 scripts/verify-pilot.sh --self-test
+scripts/verify-pilot-ops.sh --self-test
+scripts/pilot-release.sh --self-test
+scripts/check-pilot-alerts.sh --self-test
+scripts/check-pilot-alerts.sh
 e2e/compose-e2e.sh --dry-run pg
 e2e/compose-e2e.sh --dry-run turso
 # Dedicated test deployment only: each command first destroys its profile's volumes.
@@ -1735,9 +1739,9 @@ PLAYWRIGHT_BASE_URL=http://127.0.0.1:8080 \
 `docker-compose.pilot.yml` is an override that puts a Caddy reverse proxy in front of the
 app: TLS from certificate files the operator provides, the `Secure` session cookie
 always on, no published app port and nothing on port 80. It is for the pilot, never
-for the demo above. Launch:
-`docker compose -f docker-compose.yml -f docker-compose.pilot.yml up -d --build`,
-after setting `IDEAPOT_PILOT_HOST`, `IDEAPOT_PILOT_BIND` (the private-network address to listen on; host port 443)
+for the demo above. It runs a pinned, locally built image (`IDEAPOT_PILOT_IMAGE`, never rebuilt by Compose) with S3
+attachments and the versioned `config/pilot/` files. Launch with `scripts/pilot-release.sh promote <tag>`
+([docs/pilot-operations.md](docs/pilot-operations.md)), after setting `IDEAPOT_PILOT_HOST`, `IDEAPOT_PILOT_BIND` (the private-network address to listen on; host port 443)
 and `IDEAPOT_PILOT_CERT_DIR`. Certificates, device
 trust and renewal are in [docs/pilot-https.md](docs/pilot-https.md).
 `scripts/verify-pilot.sh <worktree> <evidence-dir> [playwright args...]` checks it with a
@@ -1745,6 +1749,14 @@ throwaway test CA made by `scripts/pilot-test-ca.sh <out-dir> [host]`: the effec
 Compose configuration, the `pilot-https` Playwright project (browser trusts only the
 test CA; `IDEAPOT_PILOT_E2E=1`) and host-side probes (`scripts/pilot-probe.mjs`). It
 follows the rules of the runner above and removes only its own Compose project.
+
+### Pilot operations
+
+Deploy, rollback with a compatibility guard, the release record, configuration files, observability and the alert
+criterion are in [docs/pilot-operations.md](docs/pilot-operations.md). Commands:
+`scripts/pilot-release.sh promote|rollback <tag>`, `scripts/pilot-release.sh status`, `scripts/pilot-release.sh compose <args>`,
+`scripts/check-pilot-alerts.sh` (pinned `promtool`), and the rehearsal
+`scripts/verify-pilot-ops.sh <worktree> <evidence-dir>` (production runtime image, synthetic data, own Compose project).
 
 ### Native Turso dev backend
 

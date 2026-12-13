@@ -22,11 +22,20 @@
 	# No `encode` (the app does no compression and progress frames must not be buffered by one),
 	# no cache, no header rewriting beyond Caddy's defaults, no body-size or stream-time limit
 	# (uploads are bounded by the app; a model call may be silent for up to the adapter's timeout).
-	reverse_proxy {$IDEAPOT_PILOT_UPSTREAM} {
-		# -1 flushes every write immediately: progress frames and live events (SSE) reach the
-		# browser as the app sends them, not when a buffer fills.
-		flush_interval -1
-		# Active check of the app's own health endpoint.
-		health_uri /health
+	# `/metrics` is the Prometheus scrape path and has no login in the app: it is not served to participants
+	# through the proxy. A scraper inside the compose network reads the app directly (docs/pilot-operations.md).
+	@metrics path /metrics /metrics/*
+	handle @metrics {
+		respond 404
+	}
+
+	handle {
+		reverse_proxy {$IDEAPOT_PILOT_UPSTREAM} {
+			# -1 flushes every write immediately: progress frames and live events (SSE) reach the
+			# browser as the app sends them, not when a buffer fills.
+			flush_interval -1
+			# Active check of the app's own health endpoint.
+			health_uri /health
+		}
 	}
 }

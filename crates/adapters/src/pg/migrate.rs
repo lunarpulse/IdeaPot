@@ -53,6 +53,57 @@ pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
     Ok(())
 }
 
+/// Highest migration version this build embeds (`migrations/`).
+pub fn embedded_migrations_max() -> i64 {
+    MIGRATOR
+        .iter()
+        .map(|migration| migration.version)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Number of migrations this build embeds.
+pub fn embedded_migrations_count() -> usize {
+    MIGRATOR.iter().count()
+}
+
+/// What a live database holds, as far as a rollback compatibility check
+/// needs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DbState {
+    /// Highest successfully applied migration version (0 when none).
+    pub migrations_applied_max: i64,
+    /// Number of successfully applied migrations.
+    pub migrations_applied_count: i64,
+    /// Highest `schema_version` over the ledger events (0 when there are none).
+    pub ledger_event_schema_max: i64,
+}
+
+/// Reads [`DbState`] without migrating, writing or taking the migration
+/// advisory lock: one read-only transaction.
+pub async fn read_db_state(pool: &PgPool) -> Result<DbState, sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    sqlx::query("SET TRANSACTION READ ONLY")
+        .execute(&mut *transaction)
+        .await?;
+    let migrations = sqlx::query(
+        "SELECT COALESCE(MAX(version), 0)::BIGINT AS max_version, COUNT(*)::BIGINT AS applied \
+         FROM _sqlx_migrations WHERE success = true",
+    )
+    .fetch_one(&mut *transaction)
+    .await?;
+    let ledger =
+        sqlx::query("SELECT COALESCE(MAX(schema_version), 0)::BIGINT AS max_schema FROM events")
+            .fetch_one(&mut *transaction)
+            .await?;
+    transaction.rollback().await?;
+    Ok(DbState {
+        migrations_applied_max: migrations.get("max_version"),
+        migrations_applied_count: migrations.get("applied"),
+        ledger_event_schema_max: ledger.get("max_schema"),
+    })
+}
+
 fn migration_error(message: String) -> sqlx::migrate::MigrateError {
     sqlx::migrate::MigrateError::Execute(sqlx::Error::Configuration(message.into()))
 }

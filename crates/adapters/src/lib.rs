@@ -8,6 +8,7 @@ pub mod auth;
 pub mod cursor;
 pub mod determinism;
 pub mod event_wire;
+pub mod input_budget_file;
 pub mod ledger_codec;
 
 #[cfg(any(feature = "pg", feature = "turso"))]

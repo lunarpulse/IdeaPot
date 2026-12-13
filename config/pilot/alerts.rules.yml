@@ -1,0 +1,54 @@
+# Pilot alert criterion (docs/pilot-operations.md). Prometheus rule groups; checked and unit-tested by
+# scripts/check-pilot-alerts.sh with the pinned promtool. Owner and notification channel are the operator's decision
+# (ticket 13.16); this file defines only when an alert fires. The thresholds are proposals until 13.16 confirms them.
+#
+# Metric and label names, derived from the code, not assumed:
+# - crates/server/src/otel.rs `observe_request` adds 1 to the u64 counter `http.server.requests` with the attributes
+#   `http.request.method` (string) and `http.response.status_code` (i64, so the label value is "200", "503", ...).
+#   `/health` probes and `/metrics` scrapes are not counted.
+# - opentelemetry-prometheus 0.33.1 (src/lib.rs): `.` in names and attribute keys becomes `_`; a monotonic counter gets
+#   the suffix `_total` (COUNTER_SUFFIX) and a unit suffix only when the instrument has a unit (this counter has none);
+#   every series carries `otel_scope_name`. So the series is
+#   `http_server_requests_total{http_request_method=..., http_response_status_code=..., otel_scope_name=...}`.
+# - Prometheus adds `job` and `instance` at scrape time. The scrape job is named `ideapot` (docs/pilot-operations.md).
+groups:
+  - name: ideapot-pilot
+    rules:
+      # More than 5% of the requests of the last 10 minutes answered 5xx, with at least 20 requests in that window
+      # (a quiet pilot with one failing request must not page), for 10 minutes. Proposal: 5%, 10m, 20 requests.
+      - alert: IdeaPotHttp5xxRatioHigh
+        expr: |
+          (
+            sum by (job) (increase(http_server_requests_total{job="ideapot", http_response_status_code=~"5.."}[10m]))
+            /
+            sum by (job) (increase(http_server_requests_total{job="ideapot"}[10m]))
+          ) > 0.05
+          and
+          sum by (job) (increase(http_server_requests_total{job="ideapot"}[10m])) >= 20
+        for: 10m
+        labels:
+          severity: page
+        annotations:
+          summary: "More than 5% of IdeaPot HTTP requests answer 5xx"
+          description: "At least 20 requests in the last 10 minutes, over 5% of them 5xx, for 10 minutes."
+
+      # Prometheus cannot scrape the instance: without /metrics the rule above is blind. Proposal: 5m.
+      - alert: IdeaPotInstanceNotScraped
+        expr: up{job="ideapot"} == 0
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "IdeaPot instance is not scraped"
+          description: "The ideapot scrape target has been down for 5 minutes."
+
+      # No `up` series at all for the job: the target was removed from the scrape configuration or the job is misnamed,
+      # which `up == 0` cannot see. The pilot has exactly one target, so absence means no target. Proposal: 5m.
+      - alert: IdeaPotTargetMissing
+        expr: absent(up{job="ideapot"})
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "No IdeaPot scrape target exists"
+          description: "Prometheus has no up series for the ideapot job (target missing from the scrape configuration or the job is misnamed)."
