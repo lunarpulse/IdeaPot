@@ -25,41 +25,12 @@
 set -euo pipefail
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Pure logic (exercised by --self-test without Docker)
+# Pure logic (exercised by --self-test without Docker): guard_verdict, json_int and last_line live in lib/pilot-guard.sh,
+# shared with scripts/pilot-backup.sh.
 # ---------------------------------------------------------------------------------------------------------------------
 
-# guard_verdict <migrations_applied_max> <ledger_event_schema_max> <target_migrations_embedded_max> <target_event_schema_supported_max>
-# The compatibility rule of a rollback AND of a promotion of an existing database. Prints one line per exceeded number and
-# returns 1 (refuse); prints nothing and returns 0 when the release supports the live state; returns 2 for arguments that
-# are not non-negative integers. (An applied migration below the embedded maximum is the normal forward move of a promote.)
-guard_verdict() {
-  local value refused=0
-  (($# == 4)) || return 2
-  for value in "$@"; do [[ $value =~ ^[0-9]+$ ]] || return 2; done
-  if (($1 > $3)); then
-    echo "migrations_applied_max $1 exceeds the target's migrations_embedded_max $3"
-    refused=1
-  fi
-  if (($2 > $4)); then
-    echo "ledger_event_schema_max $2 exceeds the target's event_schema_supported_max $4"
-    refused=1
-  fi
-  return "$refused"
-}
-
-# json_int <json> <key>: the non-negative integer member <key> of a JSON object; non-zero when absent or malformed.
-json_int() {
-  J=$1 node -e '
-    let o;
-    try { o = JSON.parse(process.env.J); } catch { process.exit(1); }
-    const v = o?.[process.argv[1]];
-    if (!Number.isSafeInteger(v) || v < 0) process.exit(1);
-    console.log(v);
-  ' "$2"
-}
-
-# last_line <text>: the last non-empty line (`compose run` may print progress lines before the CLI's one JSON line).
-last_line() { printf '%s\n' "$1" | awk 'NF { line = $0 } END { print line }'; }
+# shellcheck source=lib/pilot-guard.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/pilot-guard.sh"
 
 # ---------------------------------------------------------------------------------------------------------------------
 # State directory, lock, release record, configuration snapshots
@@ -75,11 +46,49 @@ ensure_state_dir() {
   mkdir -p "$dir" && chmod 0700 "$dir"
 }
 
-# take_lock: exclusive, non-blocking lock on <state dir>/lock, held (fd 9) until the process ends.
+# take_lock: exclusive, non-blocking lock on <state dir>/lock, held (fd 9) until the process ends. The lock file is opened
+# for append (never truncated) and a symbolic link in its place is refused.
 take_lock() {
+  local lock
   ensure_state_dir
-  exec 9> "$(state_dir)/lock"
+  lock=$(state_dir)/lock
+  [[ ! -L $lock ]] || die "$lock is a symbolic link; refusing"
+  exec 9>> "$lock"
   flock -n 9 || die "another release operation is running"
+}
+
+# refuse_incomplete_restore: scripts/pilot-backup.sh restore leaves <state dir>/restore-incomplete until the restore has
+# fully succeeded; no promotion or rollback may run meanwhile.
+refuse_incomplete_restore() {
+  local marker
+  marker=$(state_dir)/restore-incomplete
+  if [[ -e $marker || -L $marker ]]; then
+    die "an earlier restore did not complete ($marker): finish or redo it in a fresh project; the marker is removed only by a successful restore (docs/pilot-operations.md, Restore). Nothing was started or changed"
+  fi
+}
+
+# compose_verb <compose args...>: the first word that is not a global flag or a global flag's value (empty when none).
+compose_verb() {
+  while (($#)); do
+    case $1 in
+      -f | --file | -p | --project-name | --env-file | --profile | --project-directory | --ansi | --parallel | -c | --context) shift 2 || return 1 ;;
+      -*) shift ;;
+      *) printf '%s' "$1"; return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# starts_services <verb>: the compose subcommands that can start a service.
+starts_services() { [[ $1 == up || $1 == start || $1 == run || $1 == restart || $1 == create ]]; }
+
+# require_lock_free: refuse when another operation holds the release lock; the lock is not kept (the check is advisory).
+require_lock_free() {
+  local lock
+  ensure_state_dir
+  lock=$(state_dir)/lock
+  [[ ! -L $lock ]] || die "$lock is a symbolic link; refusing"
+  ( exec 9>> "$lock"; flock -n 9 ) || die "another release operation is running; refusing to start services through compose (promote and rollback are the way to start them)"
 }
 
 record_file() { printf '%s/releases.json' "$(state_dir)"; }
@@ -197,9 +206,22 @@ start_stack() {
   done
 }
 
+# wait_database <image> <config>: the postgres service answers a query. The official image reports healthy while its
+# temporary initialisation server runs, which then shuts down and restarts: retry for a short while instead of failing.
+wait_database() {
+  local attempt
+  # Over TCP: the entrypoint's temporary server listens on the Unix socket only, so this answers only once the real server runs.
+  for attempt in $(seq 1 30); do
+    if compose "$1" "$2" exec -T postgres sh -c 'psql -tA -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT 1"' > /dev/null 2>&1; then return 0; fi
+    sleep 1
+  done
+  die "the database did not answer within 30 seconds"
+}
+
 # database_is_fresh <image> <config>: true when the database has no `_sqlx_migrations` table yet.
 database_is_fresh() {
   local answer
+  wait_database "$1" "$2"
   answer=$(printf "SELECT to_regclass('_sqlx_migrations') IS NOT NULL;\n" \
     | compose "$1" "$2" exec -T postgres sh -c 'psql -tA -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"') \
     || die "could not look at the database"
@@ -255,6 +277,7 @@ cmd_promote() {
   local tag=$1 id numbers config diag state verdict applied ledger migrations schema
   valid_tag "$tag" || die "invalid tag '$tag'"
   take_lock
+  refuse_incomplete_restore
   id=$(resolve_tag "$tag")
   numbers=$(embedded_numbers "$id")
   migrations=${numbers% *} schema=${numbers#* }
@@ -302,6 +325,7 @@ cmd_rollback() {
   local target=$1 current id config diag target_migrations target_schema state applied ledger verdict
   valid_tag "$target" || die "invalid tag '$target'"
   take_lock
+  refuse_incomplete_restore
   # Checks that need no database state come first and leave the running stack alone.
   target_migrations=$(record get "$target" migrations_embedded_max) || die "no release record for '$target'; refusing (the stack is untouched)"
   target_schema=$(record get "$target" event_schema_supported_max) || die "no release record for '$target'; refusing (the stack is untouched)"
@@ -345,10 +369,15 @@ cmd_status() {
   if context=$(current_context); then compose "${context% *}" "${context#* }" ps; else compose none "$PWD/config" ps; fi
 }
 
-# compose passthrough with the environment of the current release (no lock).
+# compose passthrough with the environment of the current release. Read-only subcommands take no lock; the ones that can
+# start services (up, start, run, restart, create) are refused while another operation holds the release lock, unless the
+# caller holds it itself and says so with IDEAPOT_PILOT_LOCK_HELD=1 (scripts/pilot-secrets.sh rotate-db-password). With the
+# lock free the command proceeds WITHOUT holding it: promote and rollback are the supported way to start services.
 cmd_compose() {
-  local context
+  local context verb
   context=$(current_context) || die "no current release recorded"
+  verb=$(compose_verb "$@") || verb=
+  if [[ ${IDEAPOT_PILOT_LOCK_HELD:-} != 1 ]] && starts_services "$verb"; then require_lock_free; fi
   compose "${context% *}" "${context#* }" "$@"
 }
 
@@ -442,7 +471,31 @@ self_test() {
     [[ $rc != 0 && $out == *"another release operation is running"* ]] || { echo "self-test: a held lock must refuse ($rc: $out)" >&2; exit 1; }
     wait "$holder" || true
     ( take_lock ) || { echo "self-test: the lock must be free after the holder ended" >&2; exit 1; }
+    # A symbolic link in place of the lock is refused; an incomplete restore blocks the guard-protected commands.
+    mkdir "$dir/s2" && ln -s /dev/null "$dir/s2/lock" || exit 1
+    rc=0
+    out=$( ( IDEAPOT_PILOT_STATE_DIR=$dir/s2; take_lock ) 2>&1 ) || rc=$?
+    [[ $rc != 0 && $out == *"symbolic link"* ]] || { echo "self-test: a symlinked lock must be refused ($rc: $out)" >&2; exit 1; }
+    [[ -L $dir/s2/lock && $(readlink "$dir/s2/lock") == /dev/null ]] || { echo "self-test: the lock path must not be written through" >&2; exit 1; }
+    ( refuse_incomplete_restore ) || { echo "self-test: no marker, no refusal" >&2; exit 1; }
+    : > "$IDEAPOT_PILOT_STATE_DIR/restore-incomplete"
+    rc=0
+    out=$( ( refuse_incomplete_restore ) 2>&1 ) || rc=$?
+    [[ $rc != 0 && $out == *"did not complete"* ]] || { echo "self-test: the incomplete-restore marker must refuse ($rc: $out)" >&2; exit 1; }
+    rm -f "$IDEAPOT_PILOT_STATE_DIR/restore-incomplete"
+    # The lock file keeps its content (it is never truncated).
+    printf 'keep' >> "$IDEAPOT_PILOT_STATE_DIR/lock"
+    ( take_lock )
+    [[ $(cat "$IDEAPOT_PILOT_STATE_DIR/lock") == keep ]] || { echo "self-test: take_lock truncated the lock file" >&2; exit 1; }
   ) || { rm -rf -- "$dir"; return 1; }
+  [[ $(compose_verb --env-file x.env -p proj up -d app) == up && $(compose_verb ps) == ps && $(compose_verb -f a.yml rm -sf app) == rm ]] \
+    && ! compose_verb --env-file > /dev/null || { echo "self-test: compose_verb" >&2; rm -rf -- "$dir"; return 1; }
+  starts_services up && starts_services run && starts_services restart && ! starts_services ps && ! starts_services rm && ! starts_services exec \
+    || { echo "self-test: starts_services" >&2; rm -rf -- "$dir"; return 1; }
+  guard_verdict 08 1 19 1 > /dev/null || { echo "self-test: leading zeros are decimal (08 is 8, not an octal error)" >&2; rm -rf -- "$dir"; return 1; }
+  rc=0
+  out=$(guard_verdict 1 1 1 99999999999999999999) || rc=$?
+  [[ $rc == 2 && -n $out ]] || { echo "self-test: an oversized number must be refused with a reason" >&2; rm -rf -- "$dir"; return 1; }
   rm -rf -- "$dir"
   valid_tag "rehearsal-a.1" && ! valid_tag "../x" && ! valid_tag "a b" || { echo "self-test: valid_tag" >&2; return 1; }
   echo "pilot-release self-test ok"

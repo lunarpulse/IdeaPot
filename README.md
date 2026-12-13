@@ -468,6 +468,9 @@ scripts/verify-browser.sh --self-test
 scripts/verify-pilot.sh --self-test
 scripts/verify-pilot-ops.sh --self-test
 scripts/pilot-release.sh --self-test
+scripts/pilot-backup.sh --self-test
+scripts/pilot-secrets.sh --self-test
+scripts/verify-pilot-backup.sh --self-test
 scripts/check-pilot-alerts.sh --self-test
 scripts/check-pilot-alerts.sh
 e2e/compose-e2e.sh --dry-run pg
@@ -1757,6 +1760,14 @@ criterion are in [docs/pilot-operations.md](docs/pilot-operations.md). Commands:
 `scripts/pilot-release.sh promote|rollback <tag>`, `scripts/pilot-release.sh status`, `scripts/pilot-release.sh compose <args>`,
 `scripts/check-pilot-alerts.sh` (pinned `promtool`), and the rehearsal
 `scripts/verify-pilot-ops.sh <worktree> <evidence-dir>` (production runtime image, synthetic data, own Compose project).
+
+Backups, restore into a fresh project and secret rotation (what is in a backup set and what is not, the approved weekly
+schedule with 12 kept plus a pre-promotion backup with 5 kept, the warning about post-backup withdrawals, the secret
+inventory) are in the Backups, Restore and Secrets sections of [docs/pilot-operations.md](docs/pilot-operations.md).
+Commands: `scripts/pilot-backup.sh backup|verify|prune|restore` (pinned `rclone` and postgres images; a restore starts no
+serving process), `scripts/pilot-secrets.sh rotate-db-password|revoke-sessions|verify-old-password|check-password`, and the rehearsal
+`scripts/verify-pilot-backup.sh <worktree> <evidence-dir> [--pull]` (production runtime image, synthetic data, three own
+Compose projects).
 
 ### Native Turso dev backend
 

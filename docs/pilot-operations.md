@@ -2,8 +2,8 @@
 
 How the pilot is configured, deployed, rolled back and watched. The HTTPS profile itself (certificates, device
 trust, the proxy) is in [pilot-https.md](pilot-https.md). Everything here was rehearsed on synthetic data by
-`scripts/verify-pilot-ops.sh`; the drills on the pilot host with real values are the operator's (ticket 13.16, see
-the last section).
+`scripts/verify-pilot-ops.sh`; backup, restore and secret rotation by `scripts/verify-pilot-backup.sh`. The drills on the
+pilot host with real values are the operator's (tickets 13.16 and 13.17, see the last sections).
 
 ## Environments
 
@@ -165,7 +165,7 @@ live state.
 
 A refusal never reopens access by itself. After one, proxy, app and daemon stay stopped and `current` still names the
 release that was running before. The operator decides: promote the current (or a newer) tag again, or restore from a
-backup (ticket 13.3).
+backup into a fresh project (see Backups and Restore below).
 
 `scripts/pilot-release.sh status` prints the record and `docker compose ps`.
 
@@ -219,6 +219,178 @@ migrations, rolling back when the ledger holds a higher event schema version, an
 all refused with everything stopped. The run directory comes from `mktemp -d` and the Compose project name is derived from
 it; the run removes only its own project, directory and tags.
 
+## Backups
+
+`scripts/pilot-backup.sh` makes one backup set per run: a directory `<backup-root>/<UTC timestamp>-<kind>/` (mode 0700) with
+
+| File | Content |
+|---|---|
+| `.ideapot-backup` | Marker: only directories that carry it (and a manifest) are ever pruned. |
+| `db.dump` | `pg_dump -Fc` of the database, taken inside the postgres service (mode 0600). |
+| `objects/` | A full copy of the S3 bucket (key paths preserved), made by the pinned `rclone` image. |
+| `manifest.json` | Size and sha256 of the dump and of every object (computed on the host over the copied files), the creation time, the kind, a copy of the current release's record entry (tag, image id, embedded numbers) and the database state (`cli db-state`) at backup time. |
+
+**Not in the set:** `.env` and every other secret, the TLS certificate and key, the release record file
+(`releases.json`) and the configuration snapshots under `IDEAPOT_PILOT_STATE_DIR`, the RustFS volume itself, Prometheus
+data and logs. Back the secrets up **separately** (an encrypted store of the operator's choice, not next to the dumps: a
+restore needs the same `CURSOR_KEY`, see Secrets). The release record entry in the manifest says which image the dump
+belongs to; the image and its configuration come from the commit that built it. Sessions are in the dump but are
+invalidated by every restore.
+
+**Destination.** A directory outside the repository checkout and outside the RustFS volume, on another disk or host
+when possible, mode 0700 (the script refuses a root inside the checkout or readable by group or others, and takes an
+exclusive lock on `<backup-root>/lock`). It holds personal data of the pilot: protect it like the database.
+
+**Schedule (approved values).** One *scheduled* backup every week, keeping the newest 12; one *pre-promotion* backup before
+every promotion, keeping the newest 5. Prune never removes the newest backup of a kind that still verifies, never
+touches a directory it did not create, and deletes nothing without `--apply`.
+
+**Writers stop during a backup.** The dump and the object copy must describe the same moment, so proxy, app and daemon
+are stopped first (the script refuses to run otherwise) and postgres stays up. The pilot is therefore unavailable for the
+duration of the dump and copy; schedule it outside use. The script does not restart anything: reopen the same release
+through the release script, whose guard checks the database again.
+
+```bash
+export IDEAPOT_S3_ENDPOINT=... IDEAPOT_S3_BUCKET=... IDEAPOT_S3_ACCESS_KEY_ID=... IDEAPOT_S3_SECRET_ACCESS_KEY=...   # as in .env
+scripts/pilot-release.sh compose rm -sf proxy daemon app
+scripts/pilot-backup.sh backup /srv/ideapot-backups --kind scheduled [--pull]
+scripts/pilot-backup.sh verify /srv/ideapot-backups/<timestamp>-scheduled
+scripts/pilot-release.sh promote <current-tag>
+scripts/pilot-backup.sh prune /srv/ideapot-backups --keep-scheduled 12 --keep-pre-promotion 5            # dry run
+scripts/pilot-backup.sh prune /srv/ideapot-backups --keep-scheduled 12 --keep-pre-promotion 5 --apply
+```
+
+Before a promotion: stop the writers, `backup ... --kind pre-promotion`, then `promote <tag>`. `--pull` allows the one
+explicit first pull of the pinned rclone image (otherwise `--pull never`); the S3 credentials reach that container by
+name only (`-e NAME`), never as a value in a command line. A plain-HTTP endpoint (`IDEAPOT_S3_ALLOW_HTTP=true`) works: rclone
+accepts `http://` endpoints. The rclone container joins the Compose project's network (override with
+`IDEAPOT_BACKUP_DOCKER_NETWORK`), so an endpoint such as `http://rustfs:9000` resolves.
+
+`backup` ends by comparing the copy with the bucket listing, recomputing every digest and verifying the set (below); a set
+that fails any of these is deleted and the command fails. `verify <dir>` requires a real directory (the set may contain no
+symbolic link anywhere: `objects/` a real directory, marker, manifest and dump regular files), repeats the digest and
+listing checks (no extra and no missing object), requires the manifest to carry the database state
+(`db_state.migrations_applied_max` and `ledger_event_schema_max`, non-negative integers), and runs in one-off containers
+of the pinned postgres image (the reference is read from `docker-compose.yml`) both `pg_restore --list` and a full read of
+the archive (`pg_restore --file=/dev/null`, which decompresses every table's data). It exits non-zero naming the first
+problem. That proves the archive is intact and readable end to end; **it does not prove that a restore will succeed, nor
+the durable-cutoff or interrupted-write guarantees**, which belong to 13.18.
+
+`backup` and `restore` hold the release lock (the file `scripts/pilot-release.sh` locks) for the whole command, and
+`rotate-db-password` too. `scripts/pilot-release.sh compose up|start|run|restart|create` is refused while another
+operation holds that lock; with the lock free it proceeds without holding it. Promote and rollback are the supported way
+to start services; the only caller that starts them while holding the lock itself is `rotate-db-password`, which says so
+with `IDEAPOT_PILOT_LOCK_HELD=1`.
+
+## Restore
+
+A restore always goes into a **fresh, isolated Compose project**: a new `COMPOSE_PROJECT_NAME` (new database volume), an
+empty bucket that already exists (the servers never create buckets; use `cli blob-bucket create` or your S3 tooling), the
+`IDEAPOT_S3_*` variables of **that** bucket, and the same `.env` secrets as the instance that was backed up (the same
+`CURSOR_KEY`).
+
+```bash
+export COMPOSE_PROJECT_NAME=ideapot-restore-<date>        # plus the IDEAPOT_PILOT_* and IDEAPOT_S3_* variables of the target
+scripts/pilot-backup.sh verify /srv/ideapot-backups/<set>
+scripts/pilot-backup.sh restore /srv/ideapot-backups/<set> --image <image id or tag> [--pull]
+```
+
+In order, `restore` (it holds the release lock throughout):
+
+1. runs `verify` first and stops on any problem;
+2. takes the target image's numbers from the image itself (`cli db-state --embedded`) whenever it can report them and
+   compares them, with the guard of the release script (`scripts/lib/pilot-guard.sh`, which reads every number as a plain
+   decimal and refuses anything non-numeric), against the database state recorded in the backup: a newer database than the
+   image supports is refused **before anything is touched**, naming `migrations_applied_max` and/or
+   `ledger_event_schema_max`. Only for a legacy image built before `db-state` existed, which cannot report, is
+   `--assert-embedded <migrations_max> <event_schema_max>` accepted; the restore then says that the numbers are the
+   operator's assertion. Giving the flag for an image that can report is refused;
+3. refuses, before touching anything, when no available image can run `db-state` against the restored database (the
+   recorded diagnostic image, else `--image`);
+4. refuses when app, daemon or proxy run in the project, when the target database holds anything outside the system
+   schemas (any relation including views and sequences, extra schemas, routines) or the bucket holds any object
+   (restoring into a non-empty target is refused);
+5. writes the incomplete-restore marker `<IDEAPOT_PILOT_STATE_DIR>/restore-incomplete` (mode 0600), loads the dump
+   (`pg_restore --no-owner --exit-on-error`), copies the objects back, and checks that the bucket listing equals the
+   manifest (keys and sizes) and that the bytes equal the backup copy (`rclone check --download`);
+6. runs the compatibility check again on the restored database with the image chosen in step 3, refusing with exit 1 when
+   the restored state exceeds what the target supports; services were never started;
+7. revokes **every** restored session in SQL (`auth_sessions.revoked_at`), because a restored dump can resurrect a session
+   that was revoked after the backup was taken. Everyone logs in again;
+8. removes the marker. Only a restore that passed all of the above removes it.
+
+**The incomplete-restore marker.** While `restore-incomplete` exists, `scripts/pilot-release.sh promote` and `rollback`
+refuse (nothing is started or changed), and a restore of another Compose project is refused. It is left by a restore that
+failed after its first mutation (dump load, object copy, listing or byte check, compatibility, session invalidation).
+Recovery: drop that project's database with `docker compose down -v` (that project only), **empty or replace the target
+bucket by hand** (external object storage keeps the partially restored objects; `down -v` does not touch it), then run
+`restore` again in the same project name; the successful run removes the marker. Refusals that happen before the first
+mutation (a non-empty target, a newer database, a running service) leave no marker.
+
+**Restore never starts a serving process.** Reads stay closed. It ends with `restore complete: no serving process was
+started; reopen only through scripts/pilot-release.sh promote`: the reopen step is a promotion of the intended tag, which
+runs the same compatibility guard and migration order as any promotion.
+
+**Warning: until the recovery record and replay gate of 13.18 exist, a restore cannot re-apply withdrawals made after the
+backup.** A shared-withdrawal, member removal, scope reduction or deletion that happened after the backup is not in the
+dump and not recorded anywhere else, so the restored instance is **stale for sharing, members and withdrawn material**:
+material that was withdrawn may be visible again, removed members may have access again, reduced scopes may be wide again.
+Do not reopen the restored instance to participants until the operator has re-applied those post-backup effects by hand
+(compare against the operator's own record of withdrawals and removals since the backup: re-run the withdrawals, member
+removals (`cli admin topic-member remove`) and deletions, and revoke sessions again if anything else changed), or until
+13.18's gate has passed on the restored instance through the durable cutoff. Blob objects deleted after the backup are back in the bucket; objects uploaded after
+the backup are not in it.
+
+A same-host restore needs the second project not to collide with the first: the base compose file publishes postgres on
+`127.0.0.1:5432` and the pilot file publishes the proxy on `IDEAPOT_PILOT_BIND:443`. Put an extra compose file in
+`IDEAPOT_PILOT_EXTRA_COMPOSE_FILES` for the restore project that drops or changes those bindings (the rehearsal does
+exactly this: `postgres: ports: !reset []` and `proxy: ports: !override ["127.0.0.1:<free port>:443"]`), and use another
+`IDEAPOT_PILOT_BIND`/port for the proxy when it is promoted. Or restore on another host.
+
+## Secrets
+
+Secrets live in `.env` (git-ignored) and, for TLS, in the certificate directory. None is committed or printed by the
+scripts. "Old value rejected" says how the operator observes that the previous value no longer works. "Rehearsal" says
+whether `scripts/verify-pilot-backup.sh` covers it (synthetic values) or only the pilot host (13.17).
+
+| Secret | Read where | How it is rotated | Effect | Old value rejected, observed by | Rehearsal |
+|---|---|---|---|---|---|
+| PostgreSQL password (`POSTGRES_PASSWORD`) | `app` and `daemon` (`PGPASSWORD`); the postgres service reads it **only when the data directory is first initialised**, afterwards the role's stored password counts | `scripts/pilot-secrets.sh rotate-db-password --recreate` (`ALTER ROLE` over stdin, then the `.env` line is replaced atomically with mode 0600, then app and daemon are recreated; `--save-old-to <file>` keeps the old value for the check) | A few seconds without app and daemon; sessions and data are unaffected | `scripts/pilot-secrets.sh verify-old-password <file>`: a fresh connection from a separate one-off container (`-h postgres`; the official image trusts 127.0.0.1 inside its own container, so a check from there proves nothing) must fail with `password authentication failed` | Yes, on the synthetic role |
+| `CURSOR_KEY` | `app`, `daemon` (encrypts ledger positions) | **Not rotated in the pilot without a migration decision.** Rotation would invalidate the cursors held by clients and by SSE streams **and the cursors persisted in idempotency receipts**; a restore needs the same key | n/a | n/a | No |
+| OpenAI key (`OPENAI_API_KEY`) | `app`, `daemon` | New key at the provider, edit `.env`, `scripts/pilot-release.sh compose up -d --no-deps --force-recreate app daemon`, then revoke the old key at the provider | Model calls in flight fail once | The provider answers 401 to a request made with the old key | Pilot host only (13.17); no real key exists in the rehearsal |
+| S3 key id and secret (`IDEAPOT_S3_ACCESS_KEY_ID`, `IDEAPOT_S3_SECRET_ACCESS_KEY`) | `app`, `daemon`; the backup and restore scripts (passed to the rclone container by name) | Create the new bucket-scoped key at the S3 service, edit `.env`, recreate app and daemon, then delete the old key | Attachment reads and writes fail until the recreate finishes | A signed request with the old pair answers 403 (for example `node scripts/pilot-ops-client.mjs s3-count` with the old values) | Pilot host only (13.17) |
+| TLS key and certificate | `proxy`, read from `IDEAPOT_PILOT_CERT_DIR` at start | Replace `fullchain.pem` and `privkey.pem`, restart the proxy ([pilot-https.md](pilot-https.md)) | Open connections reset | A changed served fingerprint (`openssl s_client`) shows only that **this proxy** now serves the new certificate. Rejection of the old key needs the issuing CA's revocation, or removing the old certificate from the participants' trust; the rehearsal does not demonstrate either | Pilot host only (13.17) |
+| Session tokens (cookie `ip_session`; the database stores only digests) | `app` | `scripts/pilot-secrets.sh revoke-sessions --all` or `--account <handle>` (prints the count); a restore revokes all | The people concerned log in again | The old token is answered 401 by `/api/events` | Yes: a revoked session and a restore |
+| Account passwords | `app` (login) | `cli admin account reset --handle <h> --password-env <VAR>`. **The reset does not revoke existing sessions: run `revoke-sessions --account <h>` too.** | The person logs in with the new password | The old password gets the invalid-credentials login page | Not the reset itself (the session part is covered); pilot host (13.17) |
+| Connector secrets | None exist in the pilot (no connector is configured); where used, files in `IDEAPOT_CONNECTOR_SECRETS_DIR` are re-read at each fetch ([connector-credentials.md](connector-credentials.md)) | Replace the file | Next fetch uses it | n/a | No |
+| Data-processing approval keys | Not secrets: authorization state in PostgreSQL, restored with the dump | Withdrawn with `cli admin data-processing revoke` | Processing for that topic stops | n/a | No |
+
+`rotate-db-password` holds the release lock for the whole command and refuses when the env file has no `POSTGRES_PASSWORD=`
+line, when `POSTGRES_PASSWORD` is exported in the shell (which would override the file), or when the password read from the
+file does not authenticate over TCP from a separate container (before anything changes; `.env` values must be plain
+`KEY=value` lines: no inline comments, no `${...}` interpolation). The new env file is staged next to the old one with
+every write checked before the database is touched; `--save-old-to` creates its file exclusively (mode 0600) and refuses an
+existing path, a symbolic link, the env file itself and any path inside the checkout. If `ALTER ROLE` ends ambiguously
+(connection lost, no SQL error) the staged file with the new password is **kept** and its path printed: run
+`scripts/pilot-secrets.sh check-password <file>` with the old and with the new password (exit 0 accepted, 1 refused) to see
+which one the server accepts, then move the staged file over the env file or delete it. Staged material is deleted only
+after a confirmed SQL refusal or full success. Without `--recreate` the running app and daemon keep their open
+connections but cannot open new ones until they are recreated, and the script says so. The old-password file is the
+operator's to delete.
+
+## Backup and secrets rehearsal
+
+`scripts/verify-pilot-backup.sh <worktree> <evidence-dir> [--pull]` (production runtime image, synthetic data, three own
+Compose projects, e2e RustFS as the S3 endpoint, run-scoped image tags removed at exit, nothing pruned) shows, in order:
+a backup is refused while the writers run; a backup and its `verify`, a tampered copy failing `verify`, and `prune`
+removing only a planted older copy; then, after more data was added, the **disaster simulation** in a new project with a
+fresh database volume and an empty bucket: the restore brings back the backup-time event count and the first attachment
+with its digest, not the later one, with every session revoked and nothing serving, and a second restore into that
+project is refused; a restore with the old image (fewer migrations) is refused naming `migrations_applied_max`; after an
+explicit `promote` the pre-backup session cookie is refused (401) and a fresh login works; finally the PostgreSQL password
+is rotated (the old one is refused from a separate container, the stack works with the new one) and a revoked session
+token is refused; a hand-placed incomplete-restore marker makes promote and rollback refuse; and a final audit of the whole evidence directory finds no database password and no session token. It proves what today's data contains; it does not prove the durable-cutoff or withdrawal replay (13.18).
+
 ## What the operator does (13.16)
 
 - Measure a sample of the pilot's documents, decide the OQ-5 values (dated decision), put them in
@@ -227,3 +399,17 @@ it; the run removes only its own project, directory and tags.
 - Do one promotion with a migration and one rollback on the pilot host following this document, and record them.
 - Choose the alert owner and notification channel, confirm or change the proposed thresholds, run Prometheus with the
   `ideapot` scrape job and the rule file, and record one alert that actually fired.
+
+## What the operator does (13.17)
+
+- Choose the protected backup destination (outside the checkout and the RustFS volume, ideally another disk or host),
+  install the weekly scheduled backup (keep 12) and make a pre-promotion backup (keep 5) part of every promotion; run one
+  `backup`, `verify` and `prune` dry run on the pilot host and record them.
+- Back the secrets up separately from the dumps (`.env`, the TLS files, and in particular `CURSOR_KEY`) and record where.
+- Restore one real backup into a fresh isolated project on the pilot host following Restore, confirm counts and an
+  attachment, confirm every session is revoked, and record the date. Do not reopen it to participants before 13.18's
+  replay gate has **passed on the restored instance through the durable cutoff** (its existence is not enough), or the
+  post-backup withdrawals have been re-applied by hand.
+- Rotate, with the pilot's real values and observing the old value's rejection: the PostgreSQL password, the S3 key, the
+  OpenAI key and the TLS key and certificate; revoke the sessions of one account. Record each with its date.
+- Record the decision that `CURSOR_KEY` is not rotated in the pilot (or the migration plan that would allow it).
