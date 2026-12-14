@@ -1774,6 +1774,10 @@ restore replays the record and starts no serving process), `scripts/pilot-releas
 `scripts/verify-pilot-backup.sh <worktree> <evidence-dir> [--pull]` (production runtime image, synthetic data, three own
 Compose projects; includes the recovery drill).
 
+The operator's record of the backup, restore and rotation runs on the pilot host, with the canary procedure that proves a
+restore keeps a withdrawn share and a removed member denied, is [docs/pilot-records.md](docs/pilot-records.md), checked by
+`scripts/check-pilot-records.sh [--file <path>] [--template] [--self-test]`.
+
 ### Native Turso dev backend
 
 The dev backend switch is `IDEAPOT_BACKEND=turso` with the database file in

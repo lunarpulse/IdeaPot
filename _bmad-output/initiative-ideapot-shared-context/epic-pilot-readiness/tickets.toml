@@ -187,13 +187,24 @@ risk = "medium"
 id = 17
 type = "story"
 title = "파일럿 환경의 백업 복구와 secret 회전 수행 기록 (운영자)"
-description = "운영자가 파일럿 환경에서 13.3의 절차대로 합성 자료의 백업·복구 연습과 secret 하나의 회전을 수행하고 결과를 운영 문서에 기록한다. 에이전트는 기록 양식을 준비한다."
+description = "운영자가 파일럿 환경에서 13.3의 절차대로 합성 자료의 백업·복구 연습과 secret 하나의 회전을 수행하고 결과를 운영 문서에 기록한다. 기록 양식과 검사기는 13.19가 준비한다."
 verify = "파일럿 환경에서 복구 뒤에도 철회된 공유와 제거된 구성원의 접근이 막혀 있음을 확인한 기록과, secret 하나를 회전해 이전 값이 거절됨을 확인한 기록이 운영 문서에 있다."
 covers = ["P3"]
-after = [3, 16, 18]
+after = [3, 16, 18, 19]
 hitl = true
 risk = "high"
 notes = ["위험 높음: 복구가 철회·삭제 상태를 되살리면 접근 권한이 되살아난다. 수용 기준과 별도로 운영자가 복구 뒤 철회된 공유를 실제 계정으로 열어 막힘을 확인한다."]
+
+[[entry]]
+id = 19
+type = "story"
+title = "13.17 운영자 기록 양식과 검사기"
+description = "13.17에서 운영자가 채울 기록 양식(docs/pilot-records.md)과 복구 뒤 접근 확인용 canary 절차, 양식이 절차와 어긋나지 않게 하는 검사기(scripts/check-pilot-records.sh의 --template, cargo xtask verify 가드)와 채운 양식을 검사하는 기본 모드를 준비한다. 운영자의 수행 자체는 포함하지 않는다."
+verify = "미기입 양식은 --template 검사를 통과하고 기본 검사는 실패하며, 완전히 채운 양식은 기본 검사를 통과하고 규칙마다 하나씩 어긋난 양식은 각각 실패한다(self-test). cargo xtask verify가 양식과 절차의 어긋남을 잡는다."
+covers = ["P3"]
+after = [3, 18]
+hitl = false
+risk = "medium"
 
 [[entry]]
 id = 10
@@ -202,7 +213,7 @@ title = "Refactor sweep"
 description = "이 epic에서 건드린 배포 프로필·서버 설정·모델 호출 계약·PG adapter·SSE 인가·승인 화면의 plan과 리뷰에 기록된 정리만 시작 시 범위를 정해 수행하며 미구현 기능은 포함하지 않는다."
 verify = "정리 후 fmt·clippy·workspace test·conformance·라이선스 gate·경험 게이트와 PG·Turso compose e2e suite가 통과한다."
 covers = []
-after = [1, 2, 11, 3, 4, 5, 6, 12, 13, 14, 7, 8, 9, 15, 16, 17, 18]
+after = [1, 2, 11, 3, 4, 5, 6, 12, 13, 14, 7, 8, 9, 15, 16, 17, 18, 19]
 hitl = false
 risk = "low"
 references = ["_bmad-output/initiative-ideapot-shared-context/deferred-work.md"]

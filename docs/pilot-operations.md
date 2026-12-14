@@ -596,3 +596,8 @@ use a bit flip and a deletion made with the rehearsal's own S3 client on its own
   recovery record key, the OpenAI key and the TLS key and certificate; revoke the sessions of one account. Record each
   with its date.
 - Record the decision that `CURSOR_KEY` is not rotated in the pilot (or the migration plan that would allow it).
+
+Every item above is recorded in [pilot-records.md](pilot-records.md), the operator's record sheet and the canary
+procedure for the restore check. It is part of the operating documentation. The committed sheet is an unfilled template;
+the item is done when `scripts/check-pilot-records.sh` passes on the filled sheet (`--template` and `--self-test` run in
+`cargo xtask verify`).

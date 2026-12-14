@@ -240,6 +240,7 @@ fn cmd_verify() -> i32 {
     run("Experience static checks", experience::run_checks());
     run("E2E spec registration", registration::run_check());
     run("Plan record hygiene", plan_hygiene::run_check());
+    run("Pilot records sheet", run_pilot_records_check());
 
     // --- meta-guard: positive-control files exist with expected markers ---
 
@@ -807,6 +808,32 @@ fn cmd_check_license_headers(paths: &[String]) -> i32 {
         }
         1
     }
+}
+
+/// The operator record sheet (`docs/pilot-records.md`) must stay a complete, unfilled template, and its checker must pass
+/// its own offline self-test (which builds a valid sheet and one mutation per rule). The self-test is the checker's own
+/// positive control, so no fixture crate is added.
+fn run_pilot_records_check() -> Result<(), String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let script = root.join("scripts/check-pilot-records.sh");
+    for flag in ["--template", "--self-test"] {
+        let output = Command::new("bash")
+            .current_dir(&root)
+            .arg(&script)
+            .arg(flag)
+            .output()
+            .map_err(|error| {
+                format!("failed to run scripts/check-pilot-records.sh {flag}: {error}")
+            })?;
+        if !output.status.success() {
+            return Err(format!(
+                "scripts/check-pilot-records.sh {flag} failed: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn run_license_header_check() -> Result<(), String> {
