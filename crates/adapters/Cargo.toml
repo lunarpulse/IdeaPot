@@ -71,6 +71,8 @@ quick-xml = { version = "0.41", optional = true }
 # Domain types are accessed via ideapot-application re-exports.
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "process"] }
 tracing = { workspace = true }
+# BoxStream for the recovery_s3 fake object store (already in the lockfile via object_store)
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 # `tracing-log` bridges `reqwest`'s `log` records so the credential tests can
 # capture them next to `hyper-util`'s tracing events.
 tracing-subscriber = { workspace = true, features = ["tracing-log"] }
@@ -112,6 +114,11 @@ required-features = ["pg"]
 [[test]]
 name = "pg_persistence_conformance"
 path = "tests/pg_persistence_conformance.rs"
+required-features = ["pg"]
+
+[[test]]
+name = "pg_recovery_replay"
+path = "tests/pg_recovery_replay.rs"
 required-features = ["pg"]
 
 [[test]]
@@ -211,4 +218,9 @@ required-features = ["turso"]
 [[test]]
 name = "turso_persistence_conformance"
 path = "tests/turso_persistence_conformance.rs"
+required-features = ["turso"]
+
+[[test]]
+name = "turso_recovery_replay"
+path = "tests/turso_recovery_replay.rs"
 required-features = ["turso"]

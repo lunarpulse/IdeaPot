@@ -1,0 +1,368 @@
+//! `recovery-*` commands (13.18): the offline gate and replay over the
+//! recovery record. Output contract: one `<command>: ok ...` line on stdout,
+//! or one `<command>: FAIL <class>: <detail>` line on stderr, and a stable
+//! exit code (see `ideapot_application::recovery_replay`). Nothing printed
+//! here carries a credential: store details are redacted by the adapter and
+//! database failures name only the class.
+
+use std::path::Path;
+
+use ideapot_adapters::determinism::{SystemClock, UuidV7Id};
+use ideapot_adapters::recovery_s3::{RecoveryS3Config, S3RecoveryRecord};
+use ideapot_application::ports::{RecoveryRecordError, RecoveryRecordPort};
+use ideapot_application::recovery::{RecordHead, RecoveryEffect};
+use ideapot_application::recovery_replay::{
+    chain_from_files, count_pending, gate, import_chain, replay, segment_file_name, GateError,
+    ImportError, ReplayError, ReplayPorts, VerifiedRecord,
+};
+
+use crate::Backend;
+
+struct Fail {
+    code: i32,
+    class: &'static str,
+    detail: String,
+}
+
+impl Fail {
+    fn new(code: i32, class: &'static str, detail: impl Into<String>) -> Self {
+        Self {
+            code,
+            class,
+            detail: detail.into(),
+        }
+    }
+
+    fn usage(detail: impl Into<String>) -> Self {
+        Self::new(2, "usage", detail)
+    }
+}
+
+impl From<GateError> for Fail {
+    fn from(error: GateError) -> Self {
+        Self::new(error.exit_code(), error.class(), error.detail())
+    }
+}
+
+impl From<ImportError> for Fail {
+    fn from(error: ImportError) -> Self {
+        Self::new(error.exit_code(), error.class(), error.detail())
+    }
+}
+
+impl From<ReplayError> for Fail {
+    fn from(error: ReplayError) -> Self {
+        Self::new(error.exit_code(), error.class(), error.detail())
+    }
+}
+
+/// Runs one `recovery-*` command and returns its exit code.
+pub async fn run(command: &str, args: &[String]) -> i32 {
+    let outcome = match command {
+        "recovery-init" => init(args).await,
+        "recovery-check" => check(args).await,
+        "recovery-apply" => apply(args).await,
+        "recovery-export" => export(args).await,
+        "recovery-import" => import(args).await,
+        _ => Err(Fail::usage("unknown recovery command")),
+    };
+    match outcome {
+        Ok(line) => {
+            println!("{command}: ok {line}");
+            0
+        }
+        Err(fail) => {
+            eprintln!("{command}: FAIL {}: {}", fail.class, fail.detail);
+            fail.code
+        }
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes.iter().fold(String::new(), |mut out, byte| {
+        let _ = write!(out, "{byte:02x}");
+        out
+    })
+}
+
+fn format_head(head: &RecordHead) -> String {
+    format!("{}:{}", head.sequence, hex(&head.digest))
+}
+
+fn parse_head(text: &str) -> Result<RecordHead, Fail> {
+    let bad = || Fail::usage("--expected-head must be <sequence>:<64 hex digits>");
+    let (sequence, digest) = text.split_once(':').ok_or_else(bad)?;
+    let sequence = sequence.parse::<u64>().map_err(|_| bad())?;
+    if digest.len() != 64 || !digest.is_ascii() {
+        return Err(bad());
+    }
+    let mut bytes = [0u8; 32];
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&digest[index * 2..index * 2 + 2], 16).map_err(|_| bad())?;
+    }
+    Ok(RecordHead {
+        sequence,
+        digest: bytes,
+    })
+}
+
+/// Parsed flags: value flags and boolean flags, each at most once.
+struct Flags {
+    values: Vec<(&'static str, String)>,
+    switches: Vec<&'static str>,
+}
+
+impl Flags {
+    fn parse(
+        args: &[String],
+        value_flags: &[&'static str],
+        switch_flags: &[&'static str],
+    ) -> Result<Self, Fail> {
+        let mut flags = Self {
+            values: Vec::new(),
+            switches: Vec::new(),
+        };
+        let mut iter = args.iter();
+        while let Some(arg) = iter.next() {
+            let arg = arg.as_str();
+            if let Some(name) = switch_flags.iter().find(|name| **name == arg) {
+                if flags.switches.contains(name) {
+                    return Err(Fail::usage(format!("{name} given twice")));
+                }
+                flags.switches.push(*name);
+            } else if let Some(name) = value_flags.iter().find(|name| **name == arg) {
+                if flags.values.iter().any(|(n, _)| n == name) {
+                    return Err(Fail::usage(format!("{name} given twice")));
+                }
+                let value = iter
+                    .next()
+                    .ok_or_else(|| Fail::usage(format!("{name} needs a value")))?;
+                flags.values.push((*name, value.clone()));
+            } else {
+                return Err(Fail::usage("unknown argument"));
+            }
+        }
+        Ok(flags)
+    }
+
+    fn value(&self, name: &str) -> Option<&str> {
+        self.values
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn switch(&self, name: &str) -> bool {
+        self.switches.contains(&name)
+    }
+}
+
+fn open_record() -> Result<S3RecoveryRecord, Fail> {
+    let config = RecoveryS3Config::from_env()
+        .map_err(|detail| Fail::new(10, "not-configured", detail))?
+        .ok_or_else(|| Fail::from(GateError::NotConfigured))?;
+    S3RecoveryRecord::connect(config).map_err(|detail| Fail::new(10, "not-configured", detail))
+}
+
+fn store_fail(error: RecoveryRecordError) -> Fail {
+    match error {
+        RecoveryRecordError::Unavailable(detail) => Fail::new(15, "unavailable", detail),
+        RecoveryRecordError::Corrupt(detail) => Fail::new(12, "corrupt", detail),
+        RecoveryRecordError::Rejected(detail) => Fail::new(11, "exists", detail),
+    }
+}
+
+async fn init(args: &[String]) -> Result<String, Fail> {
+    Flags::parse(args, &[], &[])?;
+    let record = open_record()?;
+    let installation = ideapot_application::IdPort::next_uuid(&UuidV7Id);
+    let head = record.init(installation).await.map_err(store_fail)?;
+    Ok(format!(
+        "installation={installation} head={}",
+        format_head(&head)
+    ))
+}
+
+fn db_fail(error: impl std::fmt::Display) -> Fail {
+    // The text of a connection error may carry the database URL; only the
+    // class is reported.
+    let _ = error;
+    Fail::new(15, "unavailable", "the database could not be opened")
+}
+
+/// Counts pending effects through the UNDECORATED commit port (never written).
+async fn pending_of(effects: &[RecoveryEffect]) -> Result<usize, Fail> {
+    let backend = Backend::open_undecorated().await.map_err(db_fail)?;
+    let clock = SystemClock::default();
+    let ports = ReplayPorts {
+        commit: backend.commit.as_ref(),
+        ledger: backend.ledger_reader.as_ref(),
+        approvals: backend.data_processing.as_ref(),
+        ids: &UuidV7Id,
+        clock: &clock,
+    };
+    let counted = count_pending(ports, effects).await;
+    let _ = backend.finish().await;
+    counted.map_err(|error| match error {
+        ReplayError::Database(_) => Fail::new(15, "unavailable", "the database could not be read"),
+        other => other.into(),
+    })
+}
+
+async fn check(args: &[String]) -> Result<String, Fail> {
+    let flags = Flags::parse(
+        args,
+        &["--expected-head"],
+        &["--with-db", "--require-applied"],
+    )?;
+    let with_db = flags.switch("--with-db");
+    let require_applied = flags.switch("--require-applied");
+    if require_applied && !with_db {
+        return Err(Fail::new(
+            16,
+            "unapplied",
+            "--require-applied needs --with-db to prove the effects are applied",
+        ));
+    }
+    let expected = flags.value("--expected-head").map(parse_head).transpose()?;
+    let record = open_record()?;
+    let verified = gate(&record, expected.as_ref()).await?;
+    let pending = if with_db {
+        let pending = pending_of(&verified.effects()).await?;
+        if require_applied && pending > 0 {
+            return Err(Fail::new(
+                16,
+                "unapplied",
+                format!("{pending} effect(s) are not applied in the database"),
+            ));
+        }
+        pending.to_string()
+    } else {
+        "na".to_owned()
+    };
+    Ok(format!(
+        "head={} segments={} effects={} pending={pending}",
+        format_head(&verified.head),
+        verified.segments.len(),
+        verified.effect_count(),
+    ))
+}
+
+async fn apply(args: &[String]) -> Result<String, Fail> {
+    let flags = Flags::parse(args, &["--expected-head"], &[])?;
+    let expected = parse_head(
+        flags
+            .value("--expected-head")
+            .ok_or_else(|| Fail::usage("--expected-head <sequence>:<hex64> is required"))?,
+    )?;
+    let record = open_record()?;
+    let verified = gate(&record, Some(&expected)).await?;
+    let effects = verified.effects();
+    // Replay writes through the undecorated commit port: replayed events are
+    // consequences of effects the record already holds.
+    let backend = Backend::open_undecorated().await.map_err(db_fail)?;
+    let clock = SystemClock::default();
+    let ports = ReplayPorts {
+        commit: backend.commit.as_ref(),
+        ledger: backend.ledger_reader.as_ref(),
+        approvals: backend.data_processing.as_ref(),
+        ids: &UuidV7Id,
+        clock: &clock,
+    };
+    let outcome = async {
+        let report = replay(ports, &effects).await?;
+        let pending = count_pending(ports, &effects).await?;
+        Ok::<_, ReplayError>((report, pending))
+    }
+    .await;
+    let _ = backend.finish().await;
+    let (report, pending) = outcome?;
+    if pending > 0 {
+        return Err(Fail::new(
+            17,
+            "replay-failed",
+            format!("{pending} effect(s) are still pending after the replay"),
+        ));
+    }
+    Ok(format!(
+        "head={} applied={} skipped={} noop={}",
+        format_head(&verified.head),
+        report.applied,
+        report.skipped,
+        report.noop
+    ))
+}
+
+fn io_fail(what: &str, error: std::io::Error) -> Fail {
+    Fail::new(18, "import-rejected", format!("{what}: {}", error.kind()))
+}
+
+async fn export(args: &[String]) -> Result<String, Fail> {
+    let flags = Flags::parse(args, &["--out"], &[])?;
+    let out = Path::new(
+        flags
+            .value("--out")
+            .ok_or_else(|| Fail::usage("--out <dir> is required"))?,
+    );
+    let record = open_record()?;
+    let verified: VerifiedRecord = gate(&record, None).await?;
+    tokio::fs::create_dir_all(out)
+        .await
+        .map_err(|e| Fail::usage(format!("output directory: {}", e.kind())))?;
+    let mut entries = tokio::fs::read_dir(out)
+        .await
+        .map_err(|e| Fail::usage(format!("output directory: {}", e.kind())))?;
+    if entries
+        .next_entry()
+        .await
+        .map_err(|e| Fail::usage(format!("output directory: {}", e.kind())))?
+        .is_some()
+    {
+        return Err(Fail::usage("the output directory must be empty"));
+    }
+    for segment in &verified.segments {
+        tokio::fs::write(
+            out.join(segment_file_name(segment.sequence)),
+            segment.encode(),
+        )
+        .await
+        .map_err(|e| Fail::usage(format!("writing a segment: {}", e.kind())))?;
+    }
+    Ok(format!(
+        "head={} segments={}",
+        format_head(&verified.head),
+        verified.segments.len()
+    ))
+}
+
+async fn import(args: &[String]) -> Result<String, Fail> {
+    let flags = Flags::parse(args, &["--from"], &[])?;
+    let from = Path::new(
+        flags
+            .value("--from")
+            .ok_or_else(|| Fail::usage("--from <dir> is required"))?,
+    );
+    let mut files = Vec::new();
+    let mut entries = tokio::fs::read_dir(from)
+        .await
+        .map_err(|e| io_fail("input directory", e))?;
+    while let Some(entry) = entries
+        .next_entry()
+        .await
+        .map_err(|e| io_fail("input directory", e))?
+    {
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| Fail::new(18, "import-rejected", "a file name is not valid text"))?;
+        let bytes = tokio::fs::read(entry.path())
+            .await
+            .map_err(|e| io_fail("reading a segment file", e))?;
+        files.push((name, bytes));
+    }
+    let chain = chain_from_files(&files)?;
+    let record = open_record()?;
+    let head = import_chain(&record, &chain).await?;
+    Ok(format!("head={}", format_head(&head)))
+}

@@ -22,6 +22,8 @@
 //       Signed GET of one object; prints its sha256. Same credentials as s3-count.
 //   node scripts/pilot-ops-client.mjs s3-keys <endpoint> <bucket> <access-key-id>
 //       Prints every key of the bucket, one per line (exit 1 on any listing error, so an empty answer means an empty bucket).
+//   node scripts/pilot-ops-client.mjs s3-save|s3-flip|s3-put-file|s3-delete <endpoint> <bucket> <access-key-id> <key> [file]
+//       Recovery drill only: save an object to a file, flip one bit of it in place, put a file back, delete it (signed).
 // The session cookie, the password and the secret key are never printed.
 import { createHash, createHmac } from "node:crypto";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
@@ -125,37 +127,41 @@ async function upload([port, ca, host, topic, which, maxBytes, label = "within t
 const sha256 = data => createHash("sha256").update(data).digest("hex");
 const hmac = (key, data) => createHmac("sha256", key).update(data).digest();
 
-/** One signed S3 GET (path-style) of the bucket (`key` undefined: ListObjectsV2 with `query`) or of one object; returns the body. */
-async function s3Get([endpoint, bucket, accessKeyId], { key, query = "" }) {
+/**
+ * One signed S3 request (path-style): GET of the bucket (`key` undefined: ListObjectsV2 with `query`) or of one object
+ * (returns the body), or with `method` PUT (`body`) or DELETE of one object (returns an empty buffer).
+ */
+async function s3Get([endpoint, bucket, accessKeyId], { key, query = "", method = "GET", body = Buffer.alloc(0) }) {
   const secret = process.env.IDEAPOT_S3_SECRET_ACCESS_KEY;
   if (!secret || !endpoint || !bucket || !accessKeyId) throw new Error("need the endpoint, bucket, access key id and IDEAPOT_S3_SECRET_ACCESS_KEY");
   const region = process.env.IDEAPOT_S3_REGION || "us-east-1";
   const url = new URL(endpoint);
   const amzDate = new Date().toISOString().replace(/[:-]|\.\d{3}/g, "");
   const day = amzDate.slice(0, 8);
-  const payloadHash = sha256("");
+  const payloadHash = sha256(body);
   const encode = value => encodeURIComponent(value).replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
   const canonicalPath = key === undefined ? `/${bucket}` : `/${bucket}/${key.split("/").map(encode).join("/")}`;
   const headers = `host:${url.host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${amzDate}\n`;
   const signed = "host;x-amz-content-sha256;x-amz-date";
-  const canonical = ["GET", canonicalPath, query, headers, signed, payloadHash].join("\n");
+  const canonical = [method, canonicalPath, query, headers, signed, payloadHash].join("\n");
   const scope = `${day}/${region}/s3/aws4_request`;
   const toSign = ["AWS4-HMAC-SHA256", amzDate, scope, sha256(canonical)].join("\n");
   const signingKey = hmac(hmac(hmac(hmac(`AWS4${secret}`, day), region), "s3"), "aws4_request");
   const authorization = `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${scope}, SignedHeaders=${signed}, Signature=${createHmac("sha256", signingKey).update(toSign).digest("hex")}`;
   const send = url.protocol === "https:" ? httpsRequest : httpRequest;
+  const ok = method === "DELETE" ? [200, 204] : [200];
   return new Promise((resolve, reject) => {
     const req = send(
-      { host: url.hostname, port: url.port, method: "GET", path: query === "" ? canonicalPath : `${canonicalPath}?${query}`, timeout: 20_000, headers: { "x-amz-date": amzDate, "x-amz-content-sha256": payloadHash, Authorization: authorization } },
+      { host: url.hostname, port: url.port, method, path: query === "" ? canonicalPath : `${canonicalPath}?${query}`, timeout: 20_000, headers: { "x-amz-date": amzDate, "x-amz-content-sha256": payloadHash, "Content-Length": body.length, Authorization: authorization } },
       res => {
         const chunks = [];
         res.on("data", chunk => chunks.push(chunk));
-        res.on("end", () => (res.statusCode === 200 ? resolve(Buffer.concat(chunks)) : reject(new Error(`S3 GET answered ${res.statusCode}`))));
+        res.on("end", () => (ok.includes(res.statusCode) ? resolve(Buffer.concat(chunks)) : reject(new Error(`S3 ${method} answered ${res.statusCode}`))));
       },
     );
     req.on("timeout", () => req.destroy(new Error("request timeout")));
     req.on("error", reject);
-    req.end();
+    req.end(method === "PUT" ? body : undefined);
   });
 }
 
@@ -189,9 +195,43 @@ async function s3Keys(args) {
   for (const match of (await s3List(args)).matchAll(/<Key>([^<]*)<\/Key>/g)) console.log(match[1]);
 }
 
-const modes = { health, upload, login, status, "s3-count": s3Count, "s3-has": s3Has, "s3-sha256": s3Sha256, "s3-keys": s3Keys };
+// Recovery-record drill helpers (scripts/verify-pilot-backup.sh): they tamper with a REHEARSAL bucket on purpose.
+/** Saves the object's bytes to <file> (mode 0600). */
+async function s3Save([endpoint, bucket, accessKeyId, key, file]) {
+  if (!key || !file) throw new Error("need the object key and an output file");
+  writeFileSync(file, await s3Get([endpoint, bucket, accessKeyId], { key }), { mode: 0o600 });
+  chmodSync(file, 0o600);
+  console.log("saved");
+}
+
+/** Overwrites the object with its own bytes with one bit of the middle byte flipped; save the original first. */
+async function s3Flip([endpoint, bucket, accessKeyId, key]) {
+  if (!key) throw new Error("need the object key");
+  const bytes = Buffer.from(await s3Get([endpoint, bucket, accessKeyId], { key }));
+  if (bytes.length === 0) throw new Error("the object is empty");
+  bytes[bytes.length >> 1] ^= 0x01;
+  await s3Get([endpoint, bucket, accessKeyId], { key, method: "PUT", body: bytes });
+  console.log("flipped one bit");
+}
+
+async function s3PutFile([endpoint, bucket, accessKeyId, key, file]) {
+  if (!key || !file) throw new Error("need the object key and an input file");
+  await s3Get([endpoint, bucket, accessKeyId], { key, method: "PUT", body: readFileSync(file) });
+  console.log("put");
+}
+
+async function s3Delete([endpoint, bucket, accessKeyId, key]) {
+  if (!key) throw new Error("need the object key");
+  await s3Get([endpoint, bucket, accessKeyId], { key, method: "DELETE" });
+  console.log("deleted");
+}
+
+const modes = {
+  health, upload, login, status, "s3-count": s3Count, "s3-has": s3Has, "s3-sha256": s3Sha256, "s3-keys": s3Keys,
+  "s3-save": s3Save, "s3-flip": s3Flip, "s3-put-file": s3PutFile, "s3-delete": s3Delete,
+};
 if (!(mode in modes)) {
-  console.error("usage: node scripts/pilot-ops-client.mjs health|upload|login|status|s3-count|s3-has|s3-sha256|s3-keys ...");
+  console.error("usage: node scripts/pilot-ops-client.mjs health|upload|login|status|s3-count|s3-has|s3-sha256|s3-keys|s3-save|s3-flip|s3-put-file|s3-delete ...");
   process.exit(2);
 }
 modes[mode](args).catch(error => {

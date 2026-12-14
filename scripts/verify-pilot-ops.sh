@@ -138,6 +138,10 @@ TRACER_OBSERVER_PASSWORD=$(env_value TRACER_OBSERVER_PASSWORD "")
 [[ -n $IDEAPOT_S3_SECRET_ACCESS_KEY && -n $TRACER_OWNER_PASSWORD && -n $TRACER_OBSERVER_PASSWORD ]] \
   || { echo ".env lacks IDEAPOT_E2E_S3_SECRET_ACCESS_KEY or the TRACER passwords" >&2; exit 2; }
 export IDEAPOT_S3_ACCESS_KEY_ID IDEAPOT_S3_SECRET_ACCESS_KEY TRACER_OWNER_PASSWORD TRACER_OBSERVER_PASSWORD
+# 13.18: the recovery record lives in its own bucket of the same RustFS here, with the same (e2e) key standing in for
+# the separate credentials of a real deployment.
+export IDEAPOT_RECOVERY_S3_ENDPOINT=http://rustfs:9000 IDEAPOT_RECOVERY_S3_BUCKET=ideapot-recovery IDEAPOT_RECOVERY_S3_ALLOW_HTTP=true
+export IDEAPOT_RECOVERY_S3_ACCESS_KEY_ID=$IDEAPOT_S3_ACCESS_KEY_ID IDEAPOT_RECOVERY_S3_SECRET_ACCESS_KEY=$IDEAPOT_S3_SECRET_ACCESS_KEY
 export IDEAPOT_PILOT_STATE_DIR=$run/state IDEAPOT_PILOT_EXTRA_COMPOSE_FILES=$compose_ops_file
 # The pilot budget with pdf.max_bytes lowered: mounted over config/pilot/input-budget.json for app and daemon.
 pdf_limit=2048
@@ -213,6 +217,8 @@ stage images build_images
 infra_up() {
   ops_compose up -d --no-deps --wait rustfs || return 1
   ops_compose run --rm --no-deps -T rustfs-init || return 1
+  # The recovery record's own bucket (the same RustFS stands in for the separate store of a real deployment).
+  ops_compose run --rm --no-deps -T -e "IDEAPOT_S3_BUCKET=$IDEAPOT_RECOVERY_S3_BUCKET" rustfs-init || return 1
 }
 
 proxy_health() {
@@ -237,7 +243,15 @@ assert_runs() {
 }
 
 promote_a() {
+  local out rc=0
+  # A promotion against a record store that holds no initialised record is refused before anything starts (13.18).
+  out=$(release promote $tag_a 2>&1) || rc=$?
+  echo "$out"
+  ((rc == 1)) && grep -q "REFUSED" <<< "$out" && grep -q "recovery-init" <<< "$out" || { echo "promote without an initialised recovery record must be refused (exit $rc)" >&2; return 1; }
+  ! ops_compose ps --status running --services | grep -qxE 'proxy|app|daemon' || { echo "the refused promotion started or left a serving service running" >&2; return 1; }
+  release recovery-init $tag_a || return 1
   release promote $tag_a || return 1
+  [[ $(record_field $tag_a recovery_head) =~ ^[0-9]+:[0-9a-f]{64}$ ]] || { echo "the release record has no recovery_head after promote" >&2; return 1; }
   [[ $(record_field $tag_a current) == $tag_a ]] || { echo "current is not $tag_a" >&2; return 1; }
   proxy_health || return 1
   # The promoted app really runs the pinned tag, and the old image's record is the operator-asserted one.
@@ -324,9 +338,15 @@ expect_refused() {
 
 # 7. (e) Incompatible schema: the old image embeds fewer migrations than the database has applied.
 refuse_schema() {
+  local out rc=0
   release promote $tag_a || return 1
   proxy_health || return 1
-  expect_refused rollback $tag_old migrations_applied_max ledger_event_schema_max || return 1
+  # The old image cannot run recovery-check, so a rollback to it is refused by the recovery precheck, before anything is
+  # stopped (the schema axis of the guard is covered by the release script's self-test).
+  out=$(release rollback $tag_old 2>&1) || rc=$?
+  echo "$out"
+  ((rc == 1)) && grep -q "REFUSED" <<< "$out" && grep -q "recovery record" <<< "$out" || { echo "a rollback to an image without recovery-check must be refused by the recovery precheck (exit $rc)" >&2; return 1; }
+  proxy_health || { echo "the refused rollback must leave the running stack untouched" >&2; return 1; }
 }
 if ((status == 0)); then stage refuse-schema refuse_schema; fi
 

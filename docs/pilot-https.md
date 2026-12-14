@@ -21,7 +21,7 @@ scripts/pilot-release.sh promote <tag>
 ```
 
 `docker-compose.pilot.yml` runs a locally built, tagged image (`IDEAPOT_PILOT_IMAGE`) and never builds; it also
-requires the S3 settings. The release script, those variables and the order of start are in
+requires the S3 settings and the recovery record's (`IDEAPOT_RECOVERY_S3_*`, a separate bucket and key). The release script, those variables and the order of start are in
 [pilot-operations.md](pilot-operations.md).
 
 Settings (shell or `.env`; the first three have no default and Compose stops without them):

@@ -6,6 +6,7 @@
 # usage: scripts/pilot-release.sh promote <tag>
 #        scripts/pilot-release.sh rollback <tag>
 #        scripts/pilot-release.sh register <tag> <migrations_embedded_max> <event_schema_supported_max>
+#        scripts/pilot-release.sh recovery-init <tag>
 #        scripts/pilot-release.sh status
 #        scripts/pilot-release.sh compose <docker compose args...>
 #        scripts/pilot-release.sh --self-test
@@ -71,7 +72,7 @@ refuse_incomplete_restore() {
 compose_verb() {
   while (($#)); do
     case $1 in
-      -f | --file | -p | --project-name | --env-file | --profile | --project-directory | --ansi | --parallel | -c | --context) shift 2 || return 1 ;;
+      -f | --file | -p | --project-name | --env-file | --profile | --project-directory | --ansi | --parallel | -c | --context | --progress) shift 2 || return 1 ;;
       -*) shift ;;
       *) printf '%s' "$1"; return 0 ;;
     esac
@@ -82,20 +83,28 @@ compose_verb() {
 # starts_services <verb>: the compose subcommands that can start a service.
 starts_services() { [[ $1 == up || $1 == start || $1 == run || $1 == restart || $1 == create ]]; }
 
-# require_lock_free: refuse when another operation holds the release lock; the lock is not kept (the check is advisory).
-require_lock_free() {
-  local lock
-  ensure_state_dir
-  lock=$(state_dir)/lock
-  [[ ! -L $lock ]] || die "$lock is a symbolic link; refusing"
-  ( exec 9>> "$lock"; flock -n 9 ) || die "another release operation is running; refusing to start services through compose (promote and rollback are the way to start them)"
+# restore_marker_present: the restore-incomplete marker (or a link in its place) exists.
+restore_marker_present() {
+  local marker
+  marker=$(state_dir)/restore-incomplete
+  [[ -e $marker || -L $marker ]]
+}
+
+# compose_allowed_during_restore <compose args...>: while a restore is incomplete only `<verb> ...` with the verb as the FIRST
+# argument and in this allowlist may run; anything else (global options first, unknown verbs, no argument) is refused.
+compose_allowed_during_restore() {
+  (($# >= 1)) || return 1
+  case $1 in
+    ps | logs | config | images | ls | top | version | exec | stop | down | rm) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 record_file() { printf '%s/releases.json' "$(state_dir)"; }
 
 # record <op> [args...] against releases.json (Node; the file is replaced atomically):
 #   put <tag> <image_id> <migrations_embedded_max> <event_schema_supported_max> <config_dir>
-#   current <tag>          set-diagnostic <image_id>
+#   current <tag>          set-diagnostic <image_id>          set-recovery <tag> <head>
 #   get-current            get-diagnostic          print the value or nothing
 #   get <tag> <field>      prints the field; exit 1 when the tag has no record
 #   dump                   prints the record, or says there is none
@@ -113,7 +122,7 @@ record() {
     }
     const save = () => {
       const tmp = `${file}.tmp-${process.pid}`;
-      fs.writeFileSync(tmp, JSON.stringify({ current: data.current ?? null, diagnostic: data.diagnostic ?? null, releases: data.releases }, null, 2) + "\n", { mode: 0o600 });
+      fs.writeFileSync(tmp, JSON.stringify({ current: data.current ?? null, diagnostic: data.diagnostic ?? null, recovery_floor: data.recovery_floor ?? null, releases: data.releases }, null, 2) + "\n", { mode: 0o600 });
       fs.renameSync(tmp, file);
     };
     if (op === "put") {
@@ -133,6 +142,22 @@ record() {
     } else if (op === "set-diagnostic") {
       data.diagnostic = args[0];
       save();
+    } else if (op === "set-recovery") {
+      if (!Object.hasOwn(data.releases, args[0])) throw new Error(`no record for ${args[0]}`);
+      data.releases[args[0]].recovery_head = args[1];
+      data.releases[args[0]].recovery_checked_at = new Date().toISOString();
+      save();
+    } else if (op === "get-floor") {
+      if (data.recovery_floor !== null && data.recovery_floor !== undefined) console.log(data.recovery_floor);
+    } else if (op === "advance-floor") {
+      // The last confirmed head of the installation: it only ever moves forward.
+      const next = /^([0-9]+):[0-9a-f]{64}$/.exec(args[0] ?? "");
+      if (!next) throw new Error(`not a head: ${args[0]}`);
+      const old = data.recovery_floor ? Number(data.recovery_floor.split(":")[0]) : -1;
+      if (Number(next[1]) > old) {
+        data.recovery_floor = args[0];
+        save();
+      }
     } else if (op === "get-current") {
       if (data.current !== null && data.current !== undefined) console.log(data.current);
     } else if (op === "get-diagnostic") {
@@ -261,6 +286,48 @@ resolve_tag() {
     || die "image $(image_ref "$1") does not exist locally; build and tag it first (this script never builds or pulls)"
 }
 
+# recovery_cli <image-id> <config-dir> <cli args...>: one `recovery-*` command of the CLI in a one-off `app` container with
+# the stack's recovery settings. Sets RC_EXIT and RC_OUT (stdout and stderr; the CLI never prints secrets).
+RC_OUT= RC_EXIT=0
+recovery_cli() {
+  local image=$1 config=$2
+  shift 2
+  RC_EXIT=0
+  RC_OUT=$(compose "$image" "$config" run --rm --no-deps -T app /app/cli "$@" 2>&1) || RC_EXIT=$?
+}
+
+# precheck_recovery <promote|rollback> <tag> <image-id> <config-dir>: `recovery-check` without the database, with
+# `--expected-head <floor>` when the release record holds the last confirmed head of this installation (no floor: first
+# promotion). On success sets RECOVERY_LINE and RECOVERY_HEAD; otherwise prints the class and the CLI's message and exits 1,
+# with nothing stopped or changed.
+RECOVERY_LINE= RECOVERY_HEAD=
+precheck_recovery() {
+  local verb=$1 tag=$2 floor hint=
+  local -a check=(recovery-check)
+  floor=$(record get-floor)
+  if [[ -n $floor ]]; then
+    valid_head "$floor" || die "recovery_floor in the release record is malformed ('$floor'); nothing was stopped, started or changed"
+    check+=(--expected-head "$floor")
+  fi
+  recovery_cli "$3" "$4" "${check[@]}"
+  if ((RC_EXIT != 0)); then
+    case $RC_EXIT in
+      2) hint="this image cannot run recovery-check (built before the recovery record existed?)" ;;
+      10) hint="set the IDEAPOT_RECOVERY_S3_* variables; the pilot cannot run without a recovery record" ;;
+      11) hint="the record is not initialised: run scripts/pilot-release.sh recovery-init $tag once (first-time set-up), or repair the store" ;;
+      14) hint="the record is older than, or forked from, the last head this installation confirmed (${floor:-none}); this is not the store the pilot wrote to, or recent segments are lost" ;;
+      15) hint="the record store is unreachable; fix it first" ;;
+      *) hint="the record is damaged or discontinuous; do not continue (docs/pilot-operations.md, Recovery record)" ;;
+    esac
+    echo "$verb $tag REFUSED: the recovery record does not check out: $(recovery_exit_class "$RC_EXIT") (exit $RC_EXIT): $(last_line "$RC_OUT")" >&2
+    echo "$hint" >&2
+    echo "nothing was stopped, started or changed" >&2
+    exit 1
+  fi
+  RECOVERY_LINE=$(recovery_ok_line recovery-check "$RC_OUT") && RECOVERY_HEAD=$(recovery_field "$RECOVERY_LINE" head) && valid_head "$RECOVERY_HEAD" \
+    || die "unexpected recovery-check output: $(last_line "$RC_OUT"); nothing was stopped, started or changed"
+}
+
 # refuse_with <verb> <tag> <verdict>: print the refusal and exit 1 (everything stays stopped).
 refuse_with() {
   echo "$1 $2 REFUSED:" >&2
@@ -283,6 +350,10 @@ cmd_promote() {
   migrations=${numbers% *} schema=${numbers#* }
   config=$(snapshot_config config "$id") || die "could not snapshot config/"
   echo "promote $tag ($id): embeds migrations up to $migrations, event schema up to $schema"
+  # The recovery record must verify BEFORE anything is stopped, started or migrated: a missing, corrupt or discontinuous
+  # record would let the promoted release serve data whose withdrawals cannot be proven.
+  precheck_recovery promote "$tag" "$id" "$config"
+  echo "promote $tag: recovery record ok ($RECOVERY_LINE)"
   stop_front "$id" "$config"
   ensure_postgres "$id" "$config"
   # An existing database must be readable by the candidate before anything starts or migrates.
@@ -299,10 +370,12 @@ cmd_promote() {
     echo "promote $tag: live state (migrations $applied, event schema $ledger) is within what $tag supports"
   fi
   record put "$tag" "$id" "$migrations" "$schema" "$config"
+  record set-recovery "$tag" "$RECOVERY_HEAD"
   # Documented order: the explicit migrate step with the new image, then the services (the app's own entry migrates too).
   compose "$id" "$config" run --rm --no-deps -T app /app/cli migrate || die "migrate failed with $(image_ref "$tag"); app, daemon and proxy stay stopped"
   start_stack "$id" "$config"
   record current "$tag"
+  record advance-floor "$RECOVERY_HEAD"
   # This image answered `db-state --embedded`: it is now the pinned diagnostic image.
   record set-diagnostic "$id"
   echo "promote $tag: done"
@@ -319,6 +392,25 @@ cmd_register() {
   config=$(snapshot_config config "$id") || die "could not snapshot config/"
   record put "$tag" "$id" "$migrations" "$schema" "$config"
   echo "register $tag ($id): migrations up to $migrations, event schema up to $schema (operator-asserted)"
+}
+
+# recovery-init <tag>: creates the genesis segment of the recovery record (first-time set-up; the record store is the
+# IDEAPOT_RECOVERY_S3_* bucket) with the CLI of that release's image. It needs no database and starts nothing; an existing
+# record is never touched (the CLI refuses).
+cmd_recovery_init() {
+  local tag=$1 id config
+  valid_tag "$tag" || die "invalid tag '$tag'"
+  take_lock
+  refuse_incomplete_restore
+  id=$(resolve_tag "$tag")
+  config=$(snapshot_config config "$id") || die "could not snapshot config/"
+  recovery_cli "$id" "$config" recovery-init
+  if ((RC_EXIT != 0)); then
+    if ((RC_EXIT == 11)); then die "recovery-init refused: the record already exists or the store rejected the creation (exit 11): $(last_line "$RC_OUT")"; fi
+    die "recovery-init FAILED: $(recovery_exit_class "$RC_EXIT") (exit $RC_EXIT): $(last_line "$RC_OUT")"
+  fi
+  recovery_ok_line recovery-init "$RC_OUT" || die "unexpected recovery-init output: $(last_line "$RC_OUT")"
+  echo
 }
 
 cmd_rollback() {
@@ -339,6 +431,9 @@ cmd_rollback() {
   diag=$(record get-diagnostic)
   [[ -n $diag ]] || die "no diagnostic image recorded; refusing (the stack is untouched)"
   image_present "$diag" || die "the diagnostic image $diag no longer exists locally; refusing (the stack is untouched)"
+  # The target must also see a recovery record not older than the last confirmed head, before anything is stopped.
+  precheck_recovery rollback "$target" "$id" "$config"
+  echo "rollback $target: recovery record ok ($RECOVERY_LINE)"
   # Fail closed: from here on proxy, daemon and app stay stopped until the target is accepted.
   stop_front "$id" "$config"
   ensure_postgres "$id" "$config"
@@ -350,6 +445,8 @@ cmd_rollback() {
   echo "rollback $target: live state (migrations $applied, event schema $ledger) is within what $target supports"
   start_stack "$id" "$config"
   record current "$target"
+  record set-recovery "$target" "$RECOVERY_HEAD"
+  record advance-floor "$RECOVERY_HEAD"
   echo "rollback $target: done"
 }
 
@@ -364,26 +461,168 @@ current_context() {
 }
 
 cmd_status() {
-  local context
+  local context accepted
   record dump
+  accepted=$(state_dir)/restore-cutoff-accepted
+  if [[ -e $accepted ]]; then
+    echo "restore-cutoff-accepted (an --import-record restore was accepted without proof of what happened after its backup):"
+    sed 's/^/  /' "$accepted"
+  fi
   if context=$(current_context); then compose "${context% *}" "${context#* }" ps; else compose none "$PWD/config" ps; fi
 }
 
-# compose passthrough with the environment of the current release. Read-only subcommands take no lock; the ones that can
-# start services (up, start, run, restart, create) are refused while another operation holds the release lock, unless the
-# caller holds it itself and says so with IDEAPOT_PILOT_LOCK_HELD=1 (scripts/pilot-secrets.sh rotate-db-password). With the
-# lock free the command proceeds WITHOUT holding it: promote and rollback are the supported way to start services.
+# compose passthrough with the environment of the current release. A subcommand that can start a service (up, start, run,
+# restart, create) holds the release lock for the whole command (unless the caller holds it itself and says so with
+# IDEAPOT_PILOT_LOCK_HELD=1, scripts/pilot-secrets.sh rotate-db-password), so a restore cannot interleave, and is refused
+# when another operation holds it. While the `restore-incomplete` marker exists the passthrough fails closed: only
+# `compose <verb> ...` with the verb as the FIRST argument and in the allowlist runs; global options before the verb, unknown
+# verbs and everything else are refused. Promote and rollback are the supported way to start services.
 cmd_compose() {
   local context verb
   context=$(current_context) || die "no current release recorded"
   verb=$(compose_verb "$@") || verb=
-  if [[ ${IDEAPOT_PILOT_LOCK_HELD:-} != 1 ]] && starts_services "$verb"; then require_lock_free; fi
+  if starts_services "$verb" && [[ ${IDEAPOT_PILOT_LOCK_HELD:-} != 1 ]]; then take_lock; fi
+  # Checked under the lock (for a start): a restore that began meanwhile has left its marker.
+  if restore_marker_present && ! compose_allowed_during_restore "$@"; then
+    echo "pilot-release: while a restore is incomplete only 'compose <verb> ...' with the verb as the first argument and one of ps, logs, config, images, ls, top, version, exec, stop, down, rm is allowed" >&2
+    refuse_incomplete_restore
+  fi
   compose "${context% *}" "${context#* }" "$@"
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Self-test
 # ---------------------------------------------------------------------------------------------------------------------
+
+# recovery_selftest <dir>: the recovery branches (promote pre-check, compose fence, recovery-init) against a scripted fake
+# `docker` (a shell function shadows the binary). Returns the number of the first failing step. Each scenario runs in a
+# subshell because the failure paths exit.
+recovery_selftest() {
+  local dir=$1 head out rc log root n
+  head=5:$(printf 'd%.0s' {1..64})
+  root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+  mkdir -p "$dir/rs" || return 1
+  FAKE_LOG=$dir/rs/fake.log
+  docker() {
+    printf '%s\n' "$*" >> "$FAKE_LOG"
+    case "$*" in
+      *" up "*) if ( exec 9>> "$IDEAPOT_PILOT_STATE_DIR/lock"; flock -n 9 ) 2> /dev/null; then echo LOCK-FREE >> "$FAKE_LOG"; else echo LOCK-HELD >> "$FAKE_LOG"; fi ;;
+      "image inspect --format {{.Id}} ideapot-pilot:"*) echo sha256:fakeid ;;
+      "run --rm --entrypoint /app/cli sha256:fakeid db-state --embedded") echo '{"migrations_embedded_max":19,"event_schema_supported_max":1}' ;;
+      *"/app/cli recovery-check"*) printf '%s\n' "${FAKE_CHECK_OUT-recovery-check: ok head=$head segments=2 effects=1 pending=na}"; return "${FAKE_CHECK_RC:-0}" ;;
+      *"/app/cli recovery-init"*) printf '%s\n' "${FAKE_INIT_OUT-recovery-init: ok installation=00000000-0000-0000-0000-000000000001 head=0:$head}"; return "${FAKE_INIT_RC:-0}" ;;
+      *"-tA -v ON_ERROR_STOP=1"*) echo f ;;
+    esac
+    return 0
+  }
+  # scenario <state-name> <function and arguments...> [with VAR=value in the environment of the caller]: sets out, rc, log.
+  scenario() {
+    local state=$1
+    shift
+    : > "$FAKE_LOG"
+    rc=0
+    out=$(
+      (
+        export IDEAPOT_PILOT_STATE_DIR=$dir/rs/$state
+        cd "$root"
+        "$@"
+      ) 2>&1
+    ) || rc=$?
+    log=$(cat "$FAKE_LOG")
+  }
+  # One release recorded as current, so that `compose` has a context.
+  ( export IDEAPOT_PILOT_STATE_DIR=$dir/rs/s1; ensure_state_dir && record put r1 sha256:fakeid 19 1 "$dir/rs/cfg" && record current r1 ) || return 1
+
+  # promote: the recovery check comes first; its failure changes nothing, whatever the class.
+  scenario s2 cmd_promote t1
+  [[ $rc == 0 && $out == *"recovery record ok"* ]] || return 11
+  [[ $(grep -n 'recovery-check' <<< "$log" | head -n 1 | cut -d: -f1) -lt $(grep -n ' rm -sf ' <<< "$log" | head -n 1 | cut -d: -f1) ]] || return 12
+  [[ $log != *"--with-db"* ]] || return 13
+  [[ $(IDEAPOT_PILOT_STATE_DIR=$dir/rs/s2 record get t1 recovery_head) == "$head" ]] || return 14
+  for n in 11 12 13 15; do
+    FAKE_CHECK_RC=$n FAKE_CHECK_OUT="recovery-check: FAIL x: detail" scenario "s3-$n" cmd_promote t1
+    [[ $rc == 1 && $out == *"REFUSED"* && $out == *"(exit $n)"* && $out == *"$(recovery_exit_class "$n")"* ]] || return 15
+    [[ $log != *" rm -sf "* && $log != *" up "* && $log != *"/app/cli migrate"* && $log != *"-tA -v ON_ERROR_STOP=1"* ]] || return 16
+    [[ -z $(IDEAPOT_PILOT_STATE_DIR=$dir/rs/s3-$n record get-current) ]] || return 17
+  done
+  FAKE_CHECK_RC=11 FAKE_CHECK_OUT="recovery-check: FAIL missing: not initialised" scenario s4 cmd_promote t1
+  [[ $out == *"recovery-init"* ]] || return 18
+  FAKE_CHECK_OUT=garbage scenario s5 cmd_promote t1
+  [[ $rc == 1 && $out == *"unexpected recovery-check output"* && $log != *" rm -sf "* ]] || return 19
+  # An incomplete restore refuses before anything, the recovery check included.
+  mkdir -p "$dir/rs/s6" && : > "$dir/rs/s6/restore-incomplete" || return 1
+  scenario s6 cmd_promote t1
+  [[ $rc == 1 && $out == *"did not complete"* && $log != *recovery-check* && $log != *" rm -sf "* ]] || return 21
+
+  # compose passthrough: while the marker exists, every service-starting verb is refused, the others still work.
+  cp -a "$dir/rs/s1" "$dir/rs/s7" && sed -i "s|$dir/rs/s1|$dir/rs/s7|g" "$dir/rs/s7/releases.json" || return 1
+  : > "$dir/rs/s7/restore-incomplete"
+  for n in "up -d app" "start app" "restart app" "run --rm app /app/cli migrate" "create app" "-p other up -d" "--profile x up" \
+    "--progress plain up" "--progress x up -d" "-f x up" "watch" "UP" "-p x" "" "up"; do
+    # Intentional word splitting of the argument list.
+    # shellcheck disable=SC2086
+    scenario s7 cmd_compose $n
+    [[ $rc == 1 && $out == *"did not complete"* && $log != *"compose "* ]] || return 22
+  done
+  IDEAPOT_PILOT_LOCK_HELD=1 scenario s7 cmd_compose up -d app
+  [[ $rc == 1 && $out == *"did not complete"* && $log != *"compose "* ]] || return 23
+  for n in "ps" "logs app" "config" "images" "ls" "top" "version" "down" "stop app" "rm -sf proxy daemon app" "exec -T postgres true"; do
+    # shellcheck disable=SC2086
+    scenario s7 cmd_compose $n
+    [[ $rc == 0 && $log == *" ${n%% *}"* ]] || return 24
+  done
+  rm -f "$dir/rs/s7/restore-incomplete"
+  scenario s7 cmd_compose up -d app
+  [[ $rc == 0 && $log == *" up -d app"* && $log == *LOCK-HELD* && $log != *LOCK-FREE* ]] || return 25
+  # A service start through compose waits for nobody: another operation holding the lock refuses it.
+  flock -n "$dir/rs/s7/lock" sleep 3 &
+  sleep 0.5
+  scenario s7 cmd_compose up -d app
+  [[ $rc == 1 && $out == *"another release operation is running"* && $log != *"compose "* ]] || return 26
+  wait || true
+
+  # recovery-init: the CLI's one line is printed; its failure is named and exits non-zero.
+  scenario s8 cmd_recovery_init t1
+  [[ $rc == 0 && $out == *"recovery-init: ok installation="* && $log == *"/app/cli recovery-init"* && $log != *" rm -sf "* ]] || return 31
+  FAKE_INIT_RC=11 FAKE_INIT_OUT="recovery-init: FAIL rejected: the record already exists" scenario s9 cmd_recovery_init t1
+  [[ $rc == 1 && $out == *"already"* ]] || return 32
+  FAKE_INIT_RC=10 FAKE_INIT_OUT="recovery-init: FAIL not-configured: endpoint unset" scenario s10 cmd_recovery_init t1
+  [[ $rc == 1 && $out == *"not-configured"* ]] || return 33
+  # The recorded floor: promote and rollback pass it as --expected-head; it only ever advances.
+  ( export IDEAPOT_PILOT_STATE_DIR=$dir/rs/s11; ensure_state_dir && mkdir -p "$dir/rs/cfg0" \
+    && record put t0 sha256:fakeid 19 1 "$dir/rs/cfg0" && record put r1 sha256:cur 19 1 "$dir/rs/cfg" && record current r1 \
+    && record set-diagnostic sha256:diag && record advance-floor "$head" ) || return 1
+  FAKE_CHECK_RC=14 FAKE_CHECK_OUT="recovery-check: FAIL stale: older than expected" scenario s11 cmd_rollback t0
+  [[ $rc == 1 && $out == *"rollback t0 REFUSED"* && $out == *"stale-or-forked (exit 14)"* && $log == *"recovery-check --expected-head $head"* ]] || return 41
+  [[ $log != *" rm -sf "* && $log != *" up "* && $log != *"db-state"* ]] || return 42
+  [[ $(IDEAPOT_PILOT_STATE_DIR=$dir/rs/s11 record get-current) == r1 ]] || return 43
+  scenario s11 cmd_rollback t0
+  [[ $(grep -n 'recovery-check' <<< "$log" | head -n 1 | cut -d: -f1) -lt $(grep -n ' rm -sf ' <<< "$log" | head -n 1 | cut -d: -f1) && $log == *"recovery-check --expected-head $head"* ]] || return 44
+  FAKE_CHECK_RC=11 FAKE_CHECK_OUT="recovery-check: FAIL missing: x" scenario s11 cmd_rollback t0
+  [[ $rc == 1 && $log != *" rm -sf "* ]] || return 45
+  # promote with a floor passes it; a first promotion (no floor) passes none; the floor never goes down.
+  ( export IDEAPOT_PILOT_STATE_DIR=$dir/rs/s13; ensure_state_dir && record advance-floor "9:$(printf 'e%.0s' {1..64})" ) || return 1
+  scenario s13 cmd_promote t1
+  [[ $log == *"recovery-check --expected-head 9:"* ]] || return 46
+  [[ $(IDEAPOT_PILOT_STATE_DIR=$dir/rs/s13 record get-floor) == "9:$(printf 'e%.0s' {1..64})" ]] || return 47
+  [[ $(IDEAPOT_PILOT_STATE_DIR=$dir/rs/s2 record get-floor) == "$head" ]] || return 48
+  rc=0
+  (
+    export IDEAPOT_PILOT_STATE_DIR=$dir/rs/s12
+    ensure_state_dir || exit 1
+    [[ -z $(record get-floor) ]] || exit 2
+    record advance-floor "3:$(printf 'a%.0s' {1..64})" || exit 3
+    record advance-floor "2:$(printf 'b%.0s' {1..64})" || exit 4
+    [[ $(record get-floor) == "3:$(printf 'a%.0s' {1..64})" ]] || exit 5
+    record advance-floor "4:$(printf 'c%.0s' {1..64})" || exit 6
+    record put x sha256:x 1 1 /c || exit 7
+    [[ $(record get-floor) == "4:$(printf 'c%.0s' {1..64})" ]] || exit 8
+    if record advance-floor junk 2> /dev/null; then exit 9; fi
+  ) || rc=$?
+  ((rc == 0)) || return $((50 + rc))
+  unset -f docker scenario
+  return 0
+}
 
 self_test() {
   local dir rc out holder
@@ -496,13 +735,14 @@ self_test() {
   rc=0
   out=$(guard_verdict 1 1 1 99999999999999999999) || rc=$?
   [[ $rc == 2 && -n $out ]] || { echo "self-test: an oversized number must be refused with a reason" >&2; rm -rf -- "$dir"; return 1; }
+  recovery_selftest "$dir" || { echo "self-test: recovery step $?" >&2; rm -rf -- "$dir"; return 1; }
   rm -rf -- "$dir"
   valid_tag "rehearsal-a.1" && ! valid_tag "../x" && ! valid_tag "a b" || { echo "self-test: valid_tag" >&2; return 1; }
   echo "pilot-release self-test ok"
 }
 
 usage() {
-  echo "usage: $0 promote <tag> | rollback <tag> | register <tag> <migrations_max> <event_schema_max> | status | compose <args...> | --self-test" >&2
+  echo "usage: $0 promote <tag> | rollback <tag> | register <tag> <migrations_max> <event_schema_max> | recovery-init <tag> | status | compose <args...> | --self-test" >&2
   exit 2
 }
 
@@ -519,6 +759,7 @@ case ${1:-} in
   promote) (($# == 2)) || usage; cmd_promote "$2" ;;
   rollback) (($# == 2)) || usage; cmd_rollback "$2" ;;
   register) (($# == 4)) || usage; cmd_register "$2" "$3" "$4" ;;
+  recovery-init) (($# == 2)) || usage; cmd_recovery_init "$2" ;;
   status) (($# == 1)) || usage; cmd_status ;;
   compose) shift; (($# >= 1)) || usage; cmd_compose "$@" ;;
   *) usage ;;

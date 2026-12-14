@@ -2,8 +2,9 @@
 
 How the pilot is configured, deployed, rolled back and watched. The HTTPS profile itself (certificates, device
 trust, the proxy) is in [pilot-https.md](pilot-https.md). Everything here was rehearsed on synthetic data by
-`scripts/verify-pilot-ops.sh`; backup, restore and secret rotation by `scripts/verify-pilot-backup.sh`. The drills on the
-pilot host with real values are the operator's (tickets 13.16 and 13.17, see the last sections).
+`scripts/verify-pilot-ops.sh`; backup, restore, the recovery record's gate and secret rotation by
+`scripts/verify-pilot-backup.sh`. The drills on the pilot host with real values are the operator's (tickets 13.16 and
+13.17, see the last sections).
 
 ## Environments
 
@@ -31,6 +32,9 @@ with a message when a required variable is missing.
 | `IDEAPOT_S3_ACCESS_KEY_ID`, `IDEAPOT_S3_SECRET_ACCESS_KEY` | The dedicated IdeaPot key. Required. |
 | `IDEAPOT_S3_REGION` | Optional; empty means `us-east-1`. |
 | `IDEAPOT_S3_ALLOW_HTTP` | Required, `true` or `false`. Say `true` only for a plain-HTTP endpoint on the private host; the adapter refuses an `http://` endpoint otherwise. |
+| `IDEAPOT_RECOVERY_S3_ENDPOINT`, `IDEAPOT_RECOVERY_S3_BUCKET` | The recovery record's store (see Recovery record): endpoint URL and bucket. **Required: Compose stops without them, so the pilot cannot start without a recovery record.** The bucket is **not** the attachment bucket. |
+| `IDEAPOT_RECOVERY_S3_ACCESS_KEY_ID`, `IDEAPOT_RECOVERY_S3_SECRET_ACCESS_KEY` | The recovery bucket's own key, separate from the attachment key. Required. |
+| `IDEAPOT_RECOVERY_S3_REGION`, `IDEAPOT_RECOVERY_S3_ALLOW_HTTP`, `IDEAPOT_RECOVERY_S3_PREFIX`, `IDEAPOT_RECOVERY_S3_TIMEOUT_MS` | Optional: region (default `us-east-1`), `true` only for a plain-HTTP endpoint (default `false`), key prefix (default `recovery/`), and the per-request timeout in milliseconds (default 5000). |
 | `IDEAPOT_QUESTION_LIMIT` | Questions per topic. Default 10: the demo value, kept (OQ-4) until the 14.10 evidence replaces it. |
 | `IDEAPOT_CONTEXT_INPUT_BUDGET` | As in the base file (default 12000). |
 
@@ -76,6 +80,8 @@ promotion (app and daemon read them at start).
 - `image_id` is the immutable id of `ideapot-pilot:<tag>`, resolved **once** at promote time. The stack is always
   started from that id (`IDEAPOT_PILOT_IMAGE=<id>`), never from the tag, so re-tagging an image afterwards changes nothing
   that runs or that a rollback starts.
+- `recovery_head` and `recovery_checked_at` are written by `promote` after its recovery check passed: the head of the
+  recovery record the promotion saw (`<sequence>:<64 hex digits>`).
 - `migrations_embedded_max` is the highest PostgreSQL migration the image carries and `event_schema_supported_max` the
   highest ledger event schema version it can read; both come from `docker run --rm --entrypoint /app/cli <id> db-state
   --embedded`.
@@ -106,6 +112,16 @@ Order, and why:
 
 1. Resolve the tag to its image id once; read the image's embedded numbers (it must exist locally, else the script
    stops with a message); snapshot `config/`.
+   **Then check the recovery record (no database): `recovery-check`, run with the candidate image before anything is
+   stopped.** A missing, unconfigured, unreachable, corrupt or discontinuous record refuses the promotion (exit 1, the
+   class and the CLI's message are printed, nothing was stopped, started or changed). The pilot has no record on first
+   use: run `scripts/pilot-release.sh recovery-init <tag>` once before the first promotion (see Recovery record). The
+   check's result is printed (`promote <tag>: recovery record ok (recovery-check: ok head=<seq>:<hex> …)`) and the head is
+   written to the release's record entry (`recovery_head`, `recovery_checked_at`), so `status` shows it. The check runs
+   with `--expected-head <floor>` once the release record holds a **recovery floor**, the last head this installation
+   confirmed: a record older than it, or forked from it, is refused (class `stale-or-forked`). No floor means the first
+   promotion after `recovery-init`. After a successful promote (or rollback) the floor is raised to the head seen, never
+   lowered. `backup` uses the same floor for its own check.
 2. Stop the proxy, the daemon and the app: no reader or writer is open while the schema changes. PostgreSQL stays up
    (the script starts it and waits until it is healthy if it was down).
 3. **Guard an existing database** before anything migrates or starts: unless the database has no `_sqlx_migrations`
@@ -119,7 +135,7 @@ Order, and why:
 5. Start the app and wait for its health check (a plain-bash request to `/health` inside the container; the runtime
    image has no `curl`).
 6. Start the daemon, then the proxy: nothing is reachable from outside until the app is healthy.
-7. Write `current` and `diagnostic`.
+7. Write `current`, `diagnostic` and the release's `recovery_head` (the head the pre-promote check saw).
 
 `/health` is liveness only: it says the process answers, not that PostgreSQL or S3 work.
 
@@ -131,6 +147,13 @@ docker-compose.pilot.yml <args>` with the current release's image id and configu
 scripts/pilot-release.sh compose exec proxy caddy reload --force --config /etc/caddy/Caddyfile
 ```
 
+A `compose` subcommand that can start a service (`up`, `start`, `restart`, `run`, `create`) holds the release lock for the
+whole command (so a restore cannot interleave) and is refused when another operation holds it. While the
+`restore-incomplete` marker exists (see Restore), `compose` **fails closed**: only `compose <verb> ...` with the verb as
+the **first** argument and one of `ps`, `logs`, `config`, `images`, `ls`, `top`, `version`, `exec`, `stop`, `down`, `rm`
+runs; anything else is refused, global options before the verb (`--progress plain up`, `-f x up`), unknown verbs
+(`watch`) and the start verbs alike, even for a caller that holds the lock.
+
 ## Roll back
 
 ```bash
@@ -141,8 +164,9 @@ The command has two phases, and the split is deliberate:
 
 1. **Input validation, with the running stack undisturbed.** The tag has a record (with an image id and a configuration
    snapshot), a current release is recorded and differs from the target, the target's recorded image id still exists
-   locally, its snapshot exists, and a diagnostic image is recorded and exists. Any failure is a refusal that stops
-   nothing.
+   locally, its snapshot exists, and a diagnostic image is recorded and exists. **The target image's `recovery-check` must
+   pass** (with `--expected-head <floor>` once the release record holds one, as for promote); an image that cannot run it is
+   refused here. Any failure is a refusal that stops nothing.
 2. **The compatibility decision, with the writers stopped.** Stop the proxy, daemon and app (fail closed); read the live
    database with the pinned diagnostic image (highest applied migration, highest event schema version in the ledger);
    compare with the target's record; only if the target supports both, start it from its recorded image id and
@@ -212,7 +236,8 @@ nothing here sends a notification.
 
 `scripts/verify-pilot-ops.sh <worktree> <evidence-dir>` builds the production runtime image (tagged
 `ideapot-pilot:rehearsal-<runid>-a|b|old`; these tags are removed at exit, nothing else is pruned), then on synthetic
-data: promotes it with the e2e RustFS as the S3 endpoint and checks `/health` over HTTPS with a test CA; shows the
+data: shows a promotion refused (nothing started) while the recovery record is not initialised, initialises it with
+`recovery-init`, promotes with the e2e RustFS as the S3 endpoint and checks `/health` over HTTPS with a test CA; shows the
 lowered PDF limit refusing an upload (bucket unchanged) and an upload within it stored under the exact blob key the API
 returned; promotes a second tag and rolls back to the first; and checks that rolling back to an image with fewer
 migrations, rolling back when the ledger holds a higher event schema version, and promoting over that same ledger are
@@ -228,7 +253,8 @@ it; the run removes only its own project, directory and tags.
 | `.ideapot-backup` | Marker: only directories that carry it (and a manifest) are ever pruned. |
 | `db.dump` | `pg_dump -Fc` of the database, taken inside the postgres service (mode 0600). |
 | `objects/` | A full copy of the S3 bucket (key paths preserved), made by the pinned `rclone` image. |
-| `manifest.json` | Size and sha256 of the dump and of every object (computed on the host over the copied files), the creation time, the kind, a copy of the current release's record entry (tag, image id, embedded numbers) and the database state (`cli db-state`) at backup time. |
+| `recovery-record/` | The recovery record at backup time: one file `<20-digit sequence>.seg` per segment, exactly the stored objects, exported after the chain was verified (mode 0700 directory, 0600 files). It travels with every backup and is covered by the manifest digests. |
+| `manifest.json` | Version 2. Size and sha256 of the dump, of every object and of every recovery record file (computed on the host over the copied files), the creation time, the kind, a copy of the current release's record entry (tag, image id, embedded numbers), the database state (`cli db-state`) at backup time and `recovery_head` (`<sequence>:<hex>`, the record's head at backup time: the cutoff a restore must reach). A version 1 manifest (taken before the recovery record existed) still verifies but has no `recovery_head`, so `restore` refuses it: take a new backup. |
 
 **Not in the set:** `.env` and every other secret, the TLS certificate and key, the release record file
 (`releases.json`) and the configuration snapshots under `IDEAPOT_PILOT_STATE_DIR`, the RustFS volume itself, Prometheus
@@ -250,8 +276,13 @@ are stopped first (the script refuses to run otherwise) and postgres stays up. T
 duration of the dump and copy; schedule it outside use. The script does not restart anything: reopen the same release
 through the release script, whose guard checks the database again.
 
+**The recovery record is checked and exported first.** Before the dump, `backup` runs `recovery-check` (no database)
+through the CLI of the current release, exactly as it reads `db-state`, and then `recovery-export --out
+<set>/recovery-record/`. A failing check aborts the backup with the CLI's message and its class (nothing is kept); the
+two commands must report the same head, which goes into the manifest as `recovery_head`.
+
 ```bash
-export IDEAPOT_S3_ENDPOINT=... IDEAPOT_S3_BUCKET=... IDEAPOT_S3_ACCESS_KEY_ID=... IDEAPOT_S3_SECRET_ACCESS_KEY=...   # as in .env
+export IDEAPOT_S3_ENDPOINT=... IDEAPOT_S3_BUCKET=... IDEAPOT_S3_ACCESS_KEY_ID=... IDEAPOT_S3_SECRET_ACCESS_KEY=...   # as in .env (and the IDEAPOT_RECOVERY_S3_* variables, which the CLI containers read)
 scripts/pilot-release.sh compose rm -sf proxy daemon app
 scripts/pilot-backup.sh backup /srv/ideapot-backups --kind scheduled [--pull]
 scripts/pilot-backup.sh verify /srv/ideapot-backups/<timestamp>-scheduled
@@ -268,19 +299,23 @@ accepts `http://` endpoints. The rclone container joins the Compose project's ne
 
 `backup` ends by comparing the copy with the bucket listing, recomputing every digest and verifying the set (below); a set
 that fails any of these is deleted and the command fails. `verify <dir>` requires a real directory (the set may contain no
-symbolic link anywhere: `objects/` a real directory, marker, manifest and dump regular files), repeats the digest and
-listing checks (no extra and no missing object), requires the manifest to carry the database state
-(`db_state.migrations_applied_max` and `ledger_event_schema_max`, non-negative integers), and runs in one-off containers
-of the pinned postgres image (the reference is read from `docker-compose.yml`) both `pg_restore --list` and a full read of
-the archive (`pg_restore --file=/dev/null`, which decompresses every table's data). It exits non-zero naming the first
-problem. That proves the archive is intact and readable end to end; **it does not prove that a restore will succeed, nor
-the durable-cutoff or interrupted-write guarantees**, which belong to 13.18.
+symbolic link anywhere: `objects/` and `recovery-record/` real directories, marker, manifest and dump regular files),
+repeats the digest and listing checks (no extra and no missing object or record file), requires the manifest to carry the
+database state (`db_state.migrations_applied_max` and `ledger_event_schema_max`, non-negative integers) and, for a version 2
+manifest, a well-formed `recovery_head` with one exported file per sequence from 0 to the head's sequence, and runs in
+one-off containers of the pinned postgres image (the reference is read from `docker-compose.yml`) both `pg_restore --list`
+and a full read of the archive (`pg_restore --file=/dev/null`, which decompresses every table's data). It exits non-zero
+naming the first problem. That proves the archive and the exported record files are the bytes that were backed up and
+that the dump is readable end to end; **it does not prove that a restore will succeed, and it does not verify the record's
+chain** (digests, previous-segment links, installation): `verify` checks the exported record only through the manifest's
+digests and file names. The chain is proven by the CLI (`recovery-check`, `recovery-apply`, `recovery-import`) at the
+moment it matters: when the backup is taken and when it is restored.
 
 `backup` and `restore` hold the release lock (the file `scripts/pilot-release.sh` locks) for the whole command, and
 `rotate-db-password` too. `scripts/pilot-release.sh compose up|start|run|restart|create` is refused while another
-operation holds that lock; with the lock free it proceeds without holding it. Promote and rollback are the supported way
-to start services; the only caller that starts them while holding the lock itself is `rotate-db-password`, which says so
-with `IDEAPOT_PILOT_LOCK_HELD=1`.
+operation holds that lock, and refused outright while the `restore-incomplete` marker exists; with the lock free and no
+marker it proceeds without holding it. Promote and rollback are the supported way to start services; the only caller that
+starts them while holding the lock itself is `rotate-db-password`, which says so with `IDEAPOT_PILOT_LOCK_HELD=1`.
 
 ## Restore
 
@@ -290,9 +325,10 @@ empty bucket that already exists (the servers never create buckets; use `cli blo
 `CURSOR_KEY`).
 
 ```bash
-export COMPOSE_PROJECT_NAME=ideapot-restore-<date>        # plus the IDEAPOT_PILOT_* and IDEAPOT_S3_* variables of the target
+export COMPOSE_PROJECT_NAME=ideapot-restore-<date>        # plus the IDEAPOT_PILOT_* and IDEAPOT_S3_* variables of the target,
+                                                          # and the IDEAPOT_RECOVERY_S3_* variables of the record store
 scripts/pilot-backup.sh verify /srv/ideapot-backups/<set>
-scripts/pilot-backup.sh restore /srv/ideapot-backups/<set> --image <image id or tag> [--pull]
+scripts/pilot-backup.sh restore /srv/ideapot-backups/<set> --image <image id or tag> [--import-record] [--pull]
 ```
 
 In order, `restore` (it holds the release lock throughout):
@@ -317,35 +353,163 @@ In order, `restore` (it holds the release lock throughout):
    the restored state exceeds what the target supports; services were never started;
 7. revokes **every** restored session in SQL (`auth_sessions.revoked_at`), because a restored dump can resurrect a session
    that was revoked after the backup was taken. Everyone logs in again;
-8. removes the marker. Only a restore that passed all of the above removes it.
+8. **the recovery gate**: with `--import-record`, first `recovery-import` of the backup's exported record into the empty
+   store; then `recovery-apply --expected-head <the manifest's recovery_head>` (chain proof, head not older than the
+   backup's, replay) and `recovery-check --with-db --require-applied --expected-head <the head recovery-apply reported>` (nothing pending; the head it confirms is printed as `confirmed head`). Any
+   failure keeps the marker, prints the CLI's failure with its class and exit code, and exits non-zero;
+9. removes the marker. Only a restore that passed all of the above removes it.
 
-**The incomplete-restore marker.** While `restore-incomplete` exists, `scripts/pilot-release.sh promote` and `rollback`
-refuse (nothing is started or changed), and a restore of another Compose project is refused. It is left by a restore that
-failed after its first mutation (dump load, object copy, listing or byte check, compatibility, session invalidation).
-Recovery: drop that project's database with `docker compose down -v` (that project only), **empty or replace the target
-bucket by hand** (external object storage keeps the partially restored objects; `down -v` does not touch it), then run
-`restore` again in the same project name; the successful run removes the marker. Refusals that happen before the first
-mutation (a non-empty target, a newer database, a running service) leave no marker.
+**The incomplete-restore marker.** While `restore-incomplete` exists, `scripts/pilot-release.sh promote`, `rollback` and
+every service-starting `compose` subcommand (`up`, `start`, `restart`, `run`, `create`) refuse (nothing is started or
+changed), and a restore of another Compose project is refused. It is left by a restore that failed after its first
+mutation (dump load, object copy, listing or byte check, compatibility, session invalidation, **recovery import, replay
+or final check**). Recovery: drop that project's database with `docker compose down -v` (that project only), **empty or
+replace the target bucket by hand** (external object storage keeps the partially restored objects; `down -v` does not
+touch it), then run `restore` again in the same project name; the successful run removes the marker. Refusals that happen
+before the first mutation (a non-empty target, a newer database, a running service, a backup without `recovery_head`)
+leave no marker. A failure of the recovery gate leaves the restored database and objects in place but **not proven**:
+never reopen them.
 
 **Restore never starts a serving process.** Reads stay closed. It ends with `restore complete: no serving process was
-started; reopen only through scripts/pilot-release.sh promote`: the reopen step is a promotion of the intended tag, which
-runs the same compatibility guard and migration order as any promotion.
+started; reopen only through scripts/pilot-release.sh promote`, then a summary of the replay (head, applied, skipped,
+noop) and either a NOTE on the condition under which the replay is authoritative or, after `--import-record`, a WARNING:
+the reopen step is a promotion of the intended tag, which runs the same compatibility guard, recovery check and migration
+order as any promotion.
 
-**Warning: until the recovery record and replay gate of 13.18 exist, a restore cannot re-apply withdrawals made after the
-backup.** A shared-withdrawal, member removal, scope reduction or deletion that happened after the backup is not in the
-dump and not recorded anywhere else, so the restored instance is **stale for sharing, members and withdrawn material**:
-material that was withdrawn may be visible again, removed members may have access again, reduced scopes may be wide again.
-Do not reopen the restored instance to participants until the operator has re-applied those post-backup effects by hand
-(compare against the operator's own record of withdrawals and removals since the backup: re-run the withdrawals, member
-removals (`cli admin topic-member remove`) and deletions, and revoke sessions again if anything else changed), or until
-13.18's gate has passed on the restored instance through the durable cutoff. Blob objects deleted after the backup are back in the bucket; objects uploaded after
-the backup are not in it.
+**What a restore guarantees, and what it does not.** A restore that ends with `restore complete` has proven the recovery
+record and replayed the restrictions it holds (see Recovery record); sessions are revoked, no serving process was started,
+and the operator reopens through `scripts/pilot-release.sh promote <tag>` (which checks the record again). The restored
+instance is **authoritative for sharing, members and withdrawn material up to the record's head** only if the store was the
+one the pilot wrote to; after `--import-record` it is authoritative only up to the backup, and the script says so. Blob
+objects deleted after the backup are back in the bucket; objects uploaded after the backup are not in it.
 
 A same-host restore needs the second project not to collide with the first: the base compose file publishes postgres on
 `127.0.0.1:5432` and the pilot file publishes the proxy on `IDEAPOT_PILOT_BIND:443`. Put an extra compose file in
 `IDEAPOT_PILOT_EXTRA_COMPOSE_FILES` for the restore project that drops or changes those bindings (the rehearsal does
 exactly this: `postgres: ports: !reset []` and `proxy: ports: !override ["127.0.0.1:<free port>:443"]`), and use another
 `IDEAPOT_PILOT_BIND`/port for the proxy when it is promoted. Or restore on another host.
+
+## Recovery record
+
+**What it is.** A content-free, append-only record of the restrictions made in the database (a share stopped, a member
+removed, material withdrawn or access lost, a sharing administrator or a data-processing approval revoked or **replaced**
+by another: on replay the replaced approval is revoked again, never re-granted), kept in a
+**separate S3 bucket with its own key**, outside the database and outside the attachment bucket. Each restricting command
+writes its effects (kind, subject, recipient, ids, versions, actor and time; never a reason, title or body) as one
+immutable segment: a format version, the installation id, a strictly increasing sequence number, the digest of the
+previous segment and its own digest. A backup restores an old state; the record is what lets the restore re-apply the
+restrictions made after it, and what lets the operator prove that none is missing.
+
+**The write-ahead rule.** For a command that restricts, the effects are appended to the record and read back **before**
+the database commit. If the store does not acknowledge (down, slow beyond `IDEAPOT_RECOVERY_S3_TIMEOUT_MS`, a rejected
+write), the command **fails and nothing is committed**: it is refused as temporarily unavailable (a retryable error) and
+the server logs `recovery record unavailable`. This is deliberate: a restriction that could not be recorded must not
+take effect only in a database that a restore can undo. What to do: make the record store reachable (its endpoint,
+bucket, key and clock; `scripts/pilot-release.sh compose run --rm --no-deps -T app /app/cli recovery-check` shows the
+class), then repeat the command; it is safe to retry. Commands that do not restrict, reads and logins do not touch the
+record. `IDEAPOT_RECOVERY_S3_ENDPOINT` is required by the pilot profile, so a pilot without a record cannot start; a
+server whose record is configured but not initialised refuses to start.
+
+**The recovery bucket must differ from the attachment bucket**: with the same endpoint and bucket name the server refuses to
+start. A whitespace-only `IDEAPOT_RECOVERY_S3_ENDPOINT` is refused as a configuration error (it does not mean "not
+configured").
+
+**First-time set-up (once per installation).** Create the bucket and key (no lifecycle expiry on the
+bucket), set the `IDEAPOT_RECOVERY_S3_*` variables, then
+
+```bash
+scripts/pilot-release.sh recovery-init <tag>      # prints: recovery-init: ok installation=<uuid> head=0:<hex>
+scripts/pilot-release.sh promote <tag>
+```
+
+`recovery-init` writes the genesis segment with a fresh installation id and refuses (exit 11) when a record already
+exists; run it again only after a deliberate decision to start a new installation (the old record then no longer applies
+to new backups). Until it ran, `promote` and `backup` refuse with the class `missing`.
+
+**Commands** (the CLI; each reads `IDEAPOT_RECOVERY_S3_*`, prints one stable line on stdout when it succeeds and
+`<command>: FAIL <class>: <detail>` on stderr when it does not, never a secret; the scripts run them for you):
+
+| Command | Does | Success line |
+|---|---|---|
+| `recovery-init` | creates the genesis segment | `recovery-init: ok installation=<uuid> head=<seq>:<hex>` |
+| `recovery-check [--expected-head <seq>:<hex>] [--with-db] [--require-applied]` | reads the whole record and verifies the chain; `--expected-head` also refuses a record older than, or forked from, that head; `--with-db` counts the effects not yet applied in the database; `--require-applied` fails when any is pending or `--with-db` is missing | `recovery-check: ok head=… segments=<n> effects=<n> pending=<m\|na>` |
+| `recovery-apply --expected-head <seq>:<hex>` | check (needs the database), replay, re-count; idempotent | `recovery-apply: ok head=… applied=<a> skipped=<s> noop=<n>` |
+| `recovery-export --out <dir>` | verifies the chain, writes each segment as `<dir>/<20-digit seq>.seg` | `recovery-export: ok head=… segments=<n>` |
+| `recovery-import --from <dir>` | into an **empty** store only, after the whole directory verifies as one chain from genesis | `recovery-import: ok head=…` |
+
+| Exit | Class | Meaning |
+|---|---|---|
+| 0 | ok | |
+| 2 | usage | bad arguments |
+| 10 | not-configured | `IDEAPOT_RECOVERY_S3_ENDPOINT` is unset |
+| 11 | missing | no record, or not initialised (for `recovery-init`: it already exists) |
+| 12 | corrupt | a segment cannot be decoded, has a bad digest or an unknown codec version |
+| 13 | discontinuous | a sequence gap, a previous-digest mismatch, a change of installation, or the chain does not start at genesis |
+| 14 | stale-or-forked | older than, or not a continuation of, `--expected-head` |
+| 15 | store-unavailable | the store cannot be reached or timed out |
+| 16 | unapplied-effects | effects pending in the database, or `--require-applied` without `--with-db` |
+| 17 | replay-failed | the replay failed or left effects pending |
+| 18 | import-rejected | the import target is not empty, or the input is invalid |
+
+A file present is not a proof: the chain from genesis to the head, every digest and the head being not older than the
+head the operator knows are. A **truncation** (the newest objects deleted) is a valid shorter chain; it is exposed only
+against an independently known head (the manifest's `recovery_head`, the head printed by the last `promote`/`backup`,
+kept by the operator). Keep a recent head outside the store.
+
+**Retention.** The record is kept **until the oldest backup that could resurrect an earlier state is gone**: never
+expire, shorten or recreate the bucket while any backup in the retention schedule (12 scheduled, 5 pre-promotion) is
+still restorable. Prune deletes only backup sets; each set carries its own copy of the record up to its head
+(`recovery-record/`), so the copies are covered by the same retention, but the **live store must hold the full record**
+for a restore to see what came after the newest backup. Back the key up with the other secrets.
+
+**Restore with replay.** `scripts/pilot-backup.sh restore` takes the `recovery_head` of the backup's manifest as the
+cutoff to reach. After the dump, the objects and the session revocation, and **before** the marker is removed, it runs
+`recovery-apply --expected-head <manifest head>` against the restored database and then `recovery-check --with-db
+--require-applied --expected-head <manifest head>`. The replay appends, for every effect whose cause event is not yet in
+the restored ledger, the same restricting event (with the original actor, a recovery marker and a deterministic
+idempotency key) and folds it into the projections; an effect whose target does not exist in the restored data is a no-op
+and creates nothing; a second run applies nothing. If any step exits non-zero the **marker stays**, the CLI's message,
+the class and the exit code are printed, the restore exits non-zero and nothing may be reopened. A restore of a version 1
+backup is refused before anything is touched.
+
+**When the gate passes.** The restored instance is safe to reopen only because the record of the store it used was
+proven continuous up to a head not older than the backup's and everything in it is applied. That is an authoritative
+cutoff when the store is the one the pilot wrote to (every restricting command was acknowledged there before it
+committed, so nothing is missing after the backup's head) and the head it ended at is not older than the last head the
+operator knows. A store that is a copy gives no guarantee beyond its own head.
+
+**Loss of the record store.** If the store is unreachable or lost at restore time, the restore fails with the class
+`missing`, `not-configured` or `store-unavailable` and the marker stays. If the store is back, redo the restore. If it is
+lost for good, redo it in a fresh project with the fallback:
+
+```bash
+scripts/pilot-backup.sh restore <set> --image <image> --import-record [--accept-unproven-cutoff]   # the target record store must be configured and EMPTY
+```
+
+It first runs `recovery-import --from <set>/recovery-record/` (only into an empty store, only if the exported directory
+verifies as one chain from genesis; otherwise exit 18), then the normal path. **What is lost is everything after the
+backup:** the imported record and the head it is checked against both come from the backup itself, so nothing proves
+what was restricted after the backup. Therefore **`--import-record` alone ends with the marker kept and exit 1** (`THE
+RESTORE IS NOT ACCEPTED`): the database is restored and the record replayed up to the backup's head, but nothing may
+reopen. Only the explicit `--accept-unproven-cutoff` (valid only together with `--import-record`) completes it: you
+accept that restrictions made after the backup are **not recoverable**. The acceptance is written to
+`<state>/restore-cutoff-accepted` (mode 0600, with the project, the backup head and a timestamp), `scripts/pilot-release.sh
+status` shows it, and a later restore starts by forgetting it. After a refusal the record store is no longer empty: to
+accept, redo in a fresh project with the database, the target bucket **and the record store** emptied. The restored
+instance must then stay closed until the operator has re-applied the later restrictions from their own records
+(withdrawals, `cli admin topic-member remove`, and so on). If a retry follows a failure after a successful import without
+that flag, omit `--import-record` (the store is no longer empty).
+
+**Residual risk.** The write-ahead order closes the window in which a committed restriction is missing from the record,
+but a crash after the record write and before the commit leaves an **effect without a committed cause**. A later restore
+replays it: it may apply a restriction that never happened (a member removed, a share stopped). That is the safe
+direction (access is narrowed, never widened) and the owner can restore it by hand. What the record cannot do: it grants
+nothing, carries no content, does not detect a store that was replaced wholesale by an older valid chain unless an
+independent head is known, and does not cover restrictions that no command records (direct SQL on the database).
+
+The earlier manual rule ("treat a restored instance as stale and re-apply withdrawals by hand") no longer applies to a
+restore that ends with `restore complete` after a normal restore; it still applies after an accepted `--import-record`, to
+the stretch after the backup.
 
 ## Secrets
 
@@ -359,6 +523,7 @@ whether `scripts/verify-pilot-backup.sh` covers it (synthetic values) or only th
 | `CURSOR_KEY` | `app`, `daemon` (encrypts ledger positions) | **Not rotated in the pilot without a migration decision.** Rotation would invalidate the cursors held by clients and by SSE streams **and the cursors persisted in idempotency receipts**; a restore needs the same key | n/a | n/a | No |
 | OpenAI key (`OPENAI_API_KEY`) | `app`, `daemon` | New key at the provider, edit `.env`, `scripts/pilot-release.sh compose up -d --no-deps --force-recreate app daemon`, then revoke the old key at the provider | Model calls in flight fail once | The provider answers 401 to a request made with the old key | Pilot host only (13.17); no real key exists in the rehearsal |
 | S3 key id and secret (`IDEAPOT_S3_ACCESS_KEY_ID`, `IDEAPOT_S3_SECRET_ACCESS_KEY`) | `app`, `daemon`; the backup and restore scripts (passed to the rclone container by name) | Create the new bucket-scoped key at the S3 service, edit `.env`, recreate app and daemon, then delete the old key | Attachment reads and writes fail until the recreate finishes | A signed request with the old pair answers 403 (for example `node scripts/pilot-ops-client.mjs s3-count` with the old values) | Pilot host only (13.17) |
+| Recovery record key id and secret (`IDEAPOT_RECOVERY_S3_ACCESS_KEY_ID`, `IDEAPOT_RECOVERY_S3_SECRET_ACCESS_KEY`) | `app` and `daemon` (every restricting command writes to the record before it commits); the CLI containers of `promote`, `recovery-init`, `backup` and `restore` read it from the same Compose environment | Create the new key scoped to the recovery bucket only (create, get and list; no delete or overwrite if the service can express it), edit `.env`, recreate app and daemon (`scripts/pilot-release.sh compose up -d --no-deps --force-recreate app daemon`), then delete the old key | Restricting commands (withdrawals, removals, revocations) fail with a retryable error until the recreate finishes; reads and other writes are unaffected | A signed request with the old pair answers 403 (for example `node scripts/pilot-ops-client.mjs s3-count` with the old values against the recovery bucket); `scripts/pilot-release.sh recovery-init` is not a probe (it refuses an existing record), use `scripts/pilot-backup.sh backup` or `promote`, whose `recovery-check` must pass with the new key | Pilot host only (13.17) |
 | TLS key and certificate | `proxy`, read from `IDEAPOT_PILOT_CERT_DIR` at start | Replace `fullchain.pem` and `privkey.pem`, restart the proxy ([pilot-https.md](pilot-https.md)) | Open connections reset | A changed served fingerprint (`openssl s_client`) shows only that **this proxy** now serves the new certificate. Rejection of the old key needs the issuing CA's revocation, or removing the old certificate from the participants' trust; the rehearsal does not demonstrate either | Pilot host only (13.17) |
 | Session tokens (cookie `ip_session`; the database stores only digests) | `app` | `scripts/pilot-secrets.sh revoke-sessions --all` or `--account <handle>` (prints the count); a restore revokes all | The people concerned log in again | The old token is answered 401 by `/api/events` | Yes: a revoked session and a restore |
 | Account passwords | `app` (login) | `cli admin account reset --handle <h> --password-env <VAR>`. **The reset does not revoke existing sessions: run `revoke-sessions --account <h>` too.** | The person logs in with the new password | The old password gets the invalid-credentials login page | Not the reset itself (the session part is covered); pilot host (13.17) |
@@ -382,14 +547,28 @@ operator's to delete.
 
 `scripts/verify-pilot-backup.sh <worktree> <evidence-dir> [--pull]` (production runtime image, synthetic data, three own
 Compose projects, e2e RustFS as the S3 endpoint, run-scoped image tags removed at exit, nothing pruned) shows, in order:
-a backup is refused while the writers run; a backup and its `verify`, a tampered copy failing `verify`, and `prune`
-removing only a planted older copy; then, after more data was added, the **disaster simulation** in a new project with a
-fresh database volume and an empty bucket: the restore brings back the backup-time event count and the first attachment
-with its digest, not the later one, with every session revoked and nothing serving, and a second restore into that
-project is refused; a restore with the old image (fewer migrations) is refused naming `migrations_applied_max`; after an
-explicit `promote` the pre-backup session cookie is refused (401) and a fresh login works; finally the PostgreSQL password
-is rotated (the old one is refused from a separate container, the stack works with the new one) and a revoked session
-token is refused; a hand-placed incomplete-restore marker makes promote and rollback refuse; and a final audit of the whole evidence directory finds no database password and no session token. It proves what today's data contains; it does not prove the durable-cutoff or withdrawal replay (13.18).
+the record is initialised and a member is admitted; a backup is refused while the writers run and refused (naming the
+class) while the record cannot be read; a backup and its `verify` (the manifest carries the record's head, the exported
+record sits in the set), a tampered copy and a copy with a tampered or missing record file failing `verify`, and `prune`
+removing only a planted older copy; then, after more data was added **and the member was removed through the CLI (which
+moves the record's head)**, the **disaster simulation** in a new project with a fresh database volume, an empty bucket and
+the full record in its store: the restore replays the removal (events equal the backup-time count plus what was applied;
+the member is gone), brings back the first attachment with its digest, not the later one, with every session revoked and
+nothing serving, and a second restore into that project is refused. Against that project the gate is then exercised:
+a second `recovery-apply` applies nothing; an unconfigured (10), a missing (11), an unreachable (15), a stale and a forked
+(14), a corrupted (a bit flipped in a stored segment object, 12) and a truncated (last object deleted, found against the
+head seen before the loss, 14) record each refuse with that exit code and leave the ledger unchanged; and
+`--require-applied` without `--with-db` is refused (16). A restore with the old image (fewer migrations) is refused naming
+`migrations_applied_max`; after an explicit `promote` the pre-backup session cookie is refused (401), a fresh login works
+and the removed member is still removed; a further restore with `--import-record` into an empty store is refused (marker
+kept, `promote` refuses) and, redone in a fresh state with `--accept-unproven-cutoff`, replays nothing, records the
+acceptance (shown by `status`) and says that the post-backup removal is not covered; finally the PostgreSQL password is rotated (the old one is refused
+from a separate container, the stack works with the new one) and a revoked session token is refused; a hand-placed
+incomplete-restore marker makes promote and rollback refuse; and a final audit of the whole evidence directory finds no
+database password and no session token. The access check is on the membership projection the access rules read, not a
+browser session: the rehearsal drives the CLI and the database, not the web UI. The corrupt, stale and truncated cases
+use a bit flip and a deletion made with the rehearsal's own S3 client on its own bucket; the interrupted-write cases
+(a crash between the record write and the commit) are covered by the application's service tests, not by this script.
 
 ## What the operator does (13.16)
 
@@ -407,9 +586,13 @@ token is refused; a hand-placed incomplete-restore marker makes promote and roll
   `backup`, `verify` and `prune` dry run on the pilot host and record them.
 - Back the secrets up separately from the dumps (`.env`, the TLS files, and in particular `CURSOR_KEY`) and record where.
 - Restore one real backup into a fresh isolated project on the pilot host following Restore, confirm counts and an
-  attachment, confirm every session is revoked, and record the date. Do not reopen it to participants before 13.18's
-  replay gate has **passed on the restored instance through the durable cutoff** (its existence is not enough), or the
-  post-backup withdrawals have been re-applied by hand.
+  attachment, confirm every session is revoked, and record the date, the backup's `recovery_head` and the head the replay
+  ended at. Do not reopen it to participants unless `restore` ended with `restore complete` (the gate passed: record
+  proven, replayed, nothing pending) **and** the record store it used is the one the pilot wrote to (see Recovery record).
+- Initialise the recovery record once (`recovery-init`), create its bucket and key (separate from the attachment bucket
+  and key, no delete permission if the S3 service offers it), and record where the independent head and the retention
+  decision are kept. Check the retention rule (Recovery record) against the real backup schedule.
 - Rotate, with the pilot's real values and observing the old value's rejection: the PostgreSQL password, the S3 key, the
-  OpenAI key and the TLS key and certificate; revoke the sessions of one account. Record each with its date.
+  recovery record key, the OpenAI key and the TLS key and certificate; revoke the sessions of one account. Record each
+  with its date.
 - Record the decision that `CURSOR_KEY` is not rotated in the pilot (or the migration plan that would allow it).

@@ -28,6 +28,7 @@ pub mod delivery;
 pub mod execution;
 pub mod expert_exchange;
 pub mod notification;
+pub mod recovery;
 pub mod sharing;
 pub mod sharing_policy;
 pub mod source;

@@ -28,5 +28,7 @@ pub mod panic_adapters;
 pub mod presence_stub;
 pub mod projection_fakes;
 pub mod realtime_reader_stub;
+pub mod recovery_memory;
+pub mod recovery_replay_scenario;
 pub mod relation_fixture;
 pub mod render_stub;

@@ -19,6 +19,13 @@
 # PostgreSQL password, prove the old one is refused from a separate container, the stack works with the new one, and a
 # revoked session is refused.
 # Not covered here (13.17, on the pilot host): the S3, OpenAI and TLS rotations, and the protected backup destination.
+# Recovery drill (13.18): the record is initialised before the first promotion; the backup checks and exports it and
+# records its head in the manifest; after the backup, a member removal (through the CLI, recorded before it commits) moves
+# the head; the restore into project 2 loads the full record into that project's store, replays it (the removed member is
+# gone again, every event appended once) and clears its marker only then; the gate is exercised against project 2 for a
+# missing, an unconfigured, an unreachable, a stale/forked, a corrupted (bit flipped in a stored segment) and a truncated
+# (last object deleted) record, and a second replay applies nothing; project 3 restores with `--import-record` (the store
+# was lost: it replays only what the backup exported, and says so).
 set -euo pipefail
 
 # free_port: a port the operating system just gave to a listener on 127.0.0.1 and took back.
@@ -42,6 +49,9 @@ highest_migration() {
 # field <NAME> <text>: the value of the first `NAME value` line.
 field() { printf '%s\n' "$2" | sed -n "s/^$1 //p" | head -n 1; }
 
+# kv <line> <key>: the value of ` key=value` in a `recovery-*: ok ...` line (nothing when absent).
+kv() { printf '%s\n' "$1" | sed -n "s/.* $2=\\([^ ]*\\).*/\\1/p" | head -n 1; }
+
 # stage <name> <command...>: run, log to <evidence>/<name>.log, record one summary line, set `status` on failure.
 # The command runs on the left of `||`, so errexit is off inside it: a function used here must return non-zero
 # explicitly (`|| return 1`) after every command whose failure matters.
@@ -64,6 +74,8 @@ self_test() {
   rm -rf -- "$dir"
   [[ $(field KEY $'login ok\nKEY blobs/ab\nKEY other') == blobs/ab && $(field SHA256 $'KEY x\nSHA256 deadbeef') == deadbeef && -z $(field NOPE 'KEY x') ]] \
     || { echo "self-test: field" >&2; return 1; }
+  [[ $(kv 'recovery-apply: ok head=3:ab applied=2 skipped=0 noop=1' applied) == 2 && $(kv 'recovery-check: ok head=3:ab segments=2' head) == 3:ab && -z $(kv 'x head=1' applied) ]] \
+    || { echo "self-test: kv" >&2; return 1; }
   evidence=$(mktemp -d) summary=$evidence/summary.tsv status=0
   failing() { node -e 'process.exit(3)' || return 1; echo "not reached"; }
   passing() { node -e 'process.exit(0)' || return 1; }
@@ -204,6 +216,10 @@ TRACER_OBSERVER_PASSWORD=$(env_value TRACER_OBSERVER_PASSWORD "")
 [[ -n $IDEAPOT_S3_SECRET_ACCESS_KEY && -n $TRACER_OWNER_PASSWORD && -n $TRACER_OBSERVER_PASSWORD ]] \
   || { echo ".env lacks IDEAPOT_E2E_S3_SECRET_ACCESS_KEY or the TRACER passwords" >&2; exit 2; }
 export IDEAPOT_S3_ACCESS_KEY_ID IDEAPOT_S3_SECRET_ACCESS_KEY TRACER_OWNER_PASSWORD TRACER_OBSERVER_PASSWORD
+# 13.18: the recovery record lives in its own bucket of the same RustFS here (each project has its own RustFS), with the
+# same e2e key standing in for the separate credentials of a real deployment.
+export IDEAPOT_RECOVERY_S3_ENDPOINT=http://rustfs:9000 IDEAPOT_RECOVERY_S3_BUCKET=ideapot-recovery IDEAPOT_RECOVERY_S3_ALLOW_HTTP=true
+export IDEAPOT_RECOVERY_S3_ACCESS_KEY_ID=$IDEAPOT_S3_ACCESS_KEY_ID IDEAPOT_RECOVERY_S3_SECRET_ACCESS_KEY=$IDEAPOT_S3_SECRET_ACCESS_KEY
 
 # One override per project: the e2e RustFS (and its bucket step, from image A) with a published port for the host-side
 # checks, a free proxy port, no postgres port.
@@ -280,6 +296,29 @@ start_writers() {
 infra_up() {
   ops_compose up -d --no-deps --wait rustfs || return 1
   ops_compose run --rm --no-deps -T rustfs-init || return 1
+  # The recovery record's own bucket (13.18; the same RustFS stands in for the separate store of a real deployment).
+  ops_compose run --rm --no-deps -T -e "IDEAPOT_S3_BUCKET=$IDEAPOT_RECOVERY_S3_BUCKET" rustfs-init || return 1
+}
+
+# rcli [compose-run flags...] -- <cli args...>: one CLI command in the selected project (as the release and backup scripts do
+# it); sets rc_exit and rc_out (stdout and stderr, never secrets).
+rc_out= rc_exit=0
+rcli() {
+  local -a flags=()
+  while (($#)) && [[ $1 != -- ]]; do flags+=("$1"); shift; done
+  shift
+  rc_exit=0
+  rc_out=$(ops_compose run --rm --no-deps -T "${flags[@]}" app /app/cli "$@" 2>&1) || rc_exit=$?
+}
+# expect_exit <code> <what>: the last rcli exited with <code>.
+expect_exit() {
+  [[ $rc_exit == "$1" ]] || { echo "$2: expected exit $1, got $rc_exit: $rc_out" >&2; return 1; }
+}
+# last_nonempty <text>: the last non-empty line.
+last_nonempty() { printf '%s\n' "$1" | awk 'NF { line = $0 } END { print line }'; }
+# observer_member_count: 1 while tracer_observer is a member of the seeded topic in the selected project, else 0.
+observer_member_count() {
+  psql_value "SELECT count(*) FROM topic_member_projection WHERE topic_id = '$topic_id' AND member_id = (SELECT account_id FROM accounts WHERE handle = 'tracer_observer');"
 }
 
 # 3. (a) The images.
@@ -310,7 +349,7 @@ build_images() {
 stage images build_images
 
 # 4. (b) Project 1: infra, promotion of A, a throwaway topic, attachment X, one login.
-topic_id= x_key= x_sha= y_key= y_sha=
+topic_id= x_key= x_sha= y_key= y_sha= owner_id= head_backup= head_full=
 seed_topic() {
   local out
   out=$(ops_compose run --rm --no-deps -T -e TRACER_OWNER_PASSWORD -e TRACER_OBSERVER_PASSWORD \
@@ -343,9 +382,15 @@ upload_attachment() {
 
 p1_up() {
   infra_up || return 1
+  release recovery-init $tag_a || return 1
   release promote $tag_a || return 1
   proxy_health || return 1
   seed_topic || return 1
+  owner_id=$(psql_value "SELECT account_id FROM accounts WHERE handle = 'tracer_owner';") || return 1
+  [[ -n $owner_id ]] || { echo "no tracer_owner account" >&2; return 1; }
+  # A second member who is removed after the backup (the effect the replay must restore).
+  ops_compose run --rm --no-deps -T app /app/cli admin topic-member admit --topic "$topic_id" --actor-id "$owner_id" --member-handle tracer_observer || return 1
+  [[ $(observer_member_count) == 1 ]] || { echo "tracer_observer is not a member after the admission" >&2; return 1; }
   upload_attachment attachment-x || return 1
   x_key=$up_key x_sha=$up_sha
   echo "attachment X: key $x_key"
@@ -365,6 +410,12 @@ p1_backup() {
   [[ -z $(ls -A "$backup_root" | grep -v '^lock$' || true) ]] || { echo "the refused backup left something behind" >&2; return 1; }
   stop_writers || return 1
   assert_stopped || return 1
+  # An unreadable record aborts the backup with the CLI's message and leaves nothing behind.
+  rc=0
+  out=$(IDEAPOT_RECOVERY_S3_PREFIX=absent/ bk backup "$backup_root" --kind scheduled "${pull_flag[@]}" 2>&1) || rc=$?
+  echo "$out"
+  ((rc != 0)) && grep -q "recovery record check failed (missing, exit 11)" <<< "$out" || { echo "a backup without a readable recovery record must fail naming the class (exit $rc)" >&2; return 1; }
+  [[ -z $(ls -A "$backup_root" | grep -v '^lock$' || true) ]] || { echo "the aborted backup left something behind" >&2; return 1; }
   events_1=$(events_count) || return 1
   sessions_1=$(sessions_total) || return 1
   objects_1=$(s3_count) || return 1
@@ -376,6 +427,12 @@ p1_backup() {
   [[ $(stat -c %a "$backup_dir") == 700 && $(stat -c %a "$backup_dir/db.dump") == 600 && -f $backup_dir/.ideapot-backup ]] \
     || { echo "unexpected backup directory or dump mode" >&2; return 1; }
   bk verify "$backup_dir" || return 1
+  # The recovery record: checked and exported before the dump; its head is in the manifest, one file per sequence.
+  head_backup=$(node scripts/pilot-backup-manifest.mjs recovery-head "$backup_dir") || return 1
+  [[ $head_backup =~ ^[0-9]+:[0-9a-f]{64}$ ]] || { echo "the manifest has no valid recovery_head" >&2; return 1; }
+  [[ $(ls "$backup_dir/recovery-record" | wc -l) == "$((${head_backup%%:*} + 1))" && $(stat -c %a "$backup_dir/recovery-record") == 700 ]] \
+    || { echo "the exported record does not hold one file per sequence up to the head" >&2; return 1; }
+  echo "backup recovery head: $head_backup"
   node -e '
     const m = JSON.parse(require("node:fs").readFileSync(process.argv[1] + "/manifest.json", "utf8"));
     if (m.objects.length !== Number(process.argv[2]) || !m.objects.some(o => o.key === process.argv[3] && o.sha256 === process.argv[4])) process.exit(1);
@@ -387,6 +444,18 @@ p1_backup() {
   cp -a "$backup_dir" "$tampered" || return 1
   printf 'x' >> "$tampered/db.dump" || return 1
   if bk verify "$tampered"; then echo "a tampered dump must not verify" >&2; return 1; fi
+  rm -rf -- "$run/tampered"
+  # The exported record travels with the backup and is covered by the manifest: a flipped byte or a missing segment file fails.
+  tampered=$run/tampered/$(basename "$backup_dir")
+  mkdir -m 0700 "$run/tampered" || return 1
+  cp -a "$backup_dir" "$tampered" || return 1
+  seg=$(ls "$tampered/recovery-record" | tail -n 1)
+  printf 'x' >> "$tampered/recovery-record/$seg" || return 1
+  if bk verify "$tampered"; then echo "a tampered recovery record file must not verify" >&2; return 1; fi
+  rm -rf -- "$tampered"
+  cp -a "$backup_dir" "$tampered" || return 1
+  rm -- "$tampered/recovery-record/$seg" || return 1
+  if bk verify "$tampered"; then echo "a recovery record without its last segment file must not verify" >&2; return 1; fi
   rm -rf -- "$run/tampered"
 }
 if ((status == 0)); then stage p1-backup p1_backup; fi
@@ -421,20 +490,42 @@ p1_change() {
   events_after=$(events_count) || return 1
   ((events_after > events_1)) || { echo "the changes after the backup did not add an event ($events_1 -> $events_after)" >&2; return 1; }
   echo "after the backup: events $events_1 -> $events_after; attachment Y: key $y_key"
+  # A restriction made after the backup, through the CLI (recorded in the record before it commits): the observer is removed.
+  ops_compose run --rm --no-deps -T app /app/cli admin topic-member remove --topic "$topic_id" --actor-id "$owner_id" --member-handle tracer_observer || return 1
+  [[ $(observer_member_count) == 0 ]] || { echo "the member removal did not take effect in project 1" >&2; return 1; }
+  rcli -- recovery-check
+  [[ $rc_exit == 0 ]] || { echo "recovery-check in project 1 failed: exit $rc_exit: $rc_out" >&2; return 1; }
+  head_full=$(kv "$(last_nonempty "$rc_out")" head)
+  [[ $head_full =~ ^[0-9]+:[0-9a-f]{64}$ && $head_full != "$head_backup" && $(kv "$(last_nonempty "$rc_out")" effects) -ge 1 ]] \
+    || { echo "the record head did not advance after the member removal (backup $head_backup, now $head_full): the removal was not recorded" >&2; return 1; }
+  echo "record head: backup $head_backup -> now $head_full"
+  mkdir -m 0700 "$run/record-full" || return 1
+  rcli --user "$(id -u):$(id -g)" -v "$run/record-full:/recovery-out" -- recovery-export --out /recovery-out
+  [[ $rc_exit == 0 && $rc_out == *"recovery-export: ok head=$head_full"* ]] || { echo "exporting the full record failed: exit $rc_exit: $rc_out" >&2; return 1; }
   stop_writers || return 1
 }
 if ((status == 0)); then stage p1-change p1_change; fi
 
 # 7. (e) Disaster simulation: project 2 (fresh postgres volume, its own empty bucket of the same name).
 p2_restore() {
-  local out rc=0 keys
+  local out rc=0 keys applied
   use_project 2
   infra_up || return 1
   [[ $(s3_count) == 0 ]] || { echo "the new bucket must start empty" >&2; return 1; }
+  # The independent record store of project 2 holds the FULL record (the head seen before the disaster): a copy of what
+  # project 1 exported after the post-backup changes. (A real deployment's store simply survives; here each project has
+  # its own RustFS, so the surviving record is loaded into project 2's store before the restore.)
+  rcli --user "$(id -u):$(id -g)" -v "$run/record-full:/recovery-in:ro" -- recovery-import --from /recovery-in
+  [[ $rc_exit == 0 && $rc_out == *"recovery-import: ok head=$head_full"* ]] || { echo "loading the full record into project 2's store failed: exit $rc_exit: $rc_out" >&2; return 1; }
   bk restore "$backup_dir" --image "ideapot-pilot:$tag_a" "${pull_flag[@]}" | tee "$run/restore-2.out" || return 1
   grep -q "restore complete: no serving process was started; reopen only through scripts/pilot-release.sh promote" "$run/restore-2.out" \
-    && grep -q "NOT re-applied" "$run/restore-2.out" || { echo "the completion line or the withdrawal warning is missing" >&2; return 1; }
-  [[ $(events_count) == "$events_1" ]] || { echo "events after the restore: $(events_count), at backup time: $events_1" >&2; return 1; }
+    && grep -q "the recovery record was replayed up to head $head_full" "$run/restore-2.out" \
+    && grep -q "NOTE: the replay is authoritative only if" "$run/restore-2.out" || { echo "the completion line or the recovery replay summary is missing" >&2; return 1; }
+  applied=$(kv "$(grep '^restore: recovery-apply: ok' "$run/restore-2.out" | tail -n 1)" applied)
+  [[ $applied =~ ^[0-9]+$ ]] && ((applied >= 1)) || { echo "the replay applied no effect (applied=$applied); the post-backup member removal must be replayed" >&2; return 1; }
+  # The replay appended exactly the applied events to the backup-time ledger; the removed member is gone again.
+  [[ $(events_count) == "$((events_1 + applied))" ]] || { echo "events after the restore: $(events_count), expected $events_1 + $applied" >&2; return 1; }
+  [[ $(observer_member_count) == 0 ]] || { echo "the member removed after the backup is still a member after the replay" >&2; return 1; }
   [[ $(s3_count) == "$objects_1" ]] || { echo "objects after the restore: $(s3_count), at backup time: $objects_1" >&2; return 1; }
   [[ $(s3_sha "$x_key") == "$x_sha" ]] || { echo "attachment X differs after the restore" >&2; return 1; }
   # Y is absent: first a SUCCESSFUL listing of the bucket, then its content.
@@ -452,11 +543,74 @@ p2_restore() {
   out=$(bk restore "$backup_dir" --image "ideapot-pilot:$tag_a" "${pull_flag[@]}" 2>&1) || rc=$?
   echo "$out"
   ((rc == 1)) && grep -q "REFUSED" <<< "$out" || { echo "restoring into a non-empty target must be refused with exit 1 (got $rc)" >&2; return 1; }
-  [[ $(events_count) == "$events_1" && $(s3_count) == "$objects_1" ]] || { echo "the refused restore changed the target" >&2; return 1; }
+  [[ $(events_count) == "$((events_1 + applied))" && $(s3_count) == "$objects_1" ]] || { echo "the refused restore changed the target" >&2; return 1; }
   assert_stopped || return 1
   [[ ! -e $run/state2/restore-incomplete ]] || { echo "a refused restore must not leave a marker" >&2; return 1; }
 }
 if ((status == 0)); then stage p2-restore p2_restore; fi
+
+# 7b. The gate's refusals and its idempotence against the restored project 2 (database restored and replayed): a missing, an
+#     unconfigured, an unreachable, a stale or forked, a corrupted and a truncated record each refuse with the documented
+#     exit code and change nothing; a second replay applies nothing; a denied access stays denied throughout.
+p2_gate() {
+  local events_before key saved line seq hex bad
+  use_project 2
+  events_before=$(events_count) || return 1
+  seq=${head_full%%:*} hex=${head_full#*:}
+  # Idempotence: the clean record replays nothing the second time.
+  rcli -- recovery-apply --expected-head "$head_backup"
+  [[ $rc_exit == 0 && $(kv "$(last_nonempty "$rc_out")" applied) == 0 ]] || { echo "a second recovery-apply must apply 0 (exit $rc_exit): $rc_out" >&2; return 1; }
+  rcli -- recovery-check --with-db --require-applied --expected-head "$head_full"
+  [[ $rc_exit == 0 && $rc_out == *"pending=0"* ]] || { echo "recovery-check --with-db --require-applied: exit $rc_exit: $rc_out" >&2; return 1; }
+  # --require-applied needs the database.
+  rcli -- recovery-check --require-applied
+  expect_exit 16 "--require-applied without --with-db" || return 1
+  # Stale (the store is behind the independently known head) and forked (same sequence, other digest).
+  rcli -- recovery-check --expected-head "$((seq + 1)):$hex"
+  expect_exit 14 "a head newer than the store" || return 1
+  bad=${hex:0:63}$([[ ${hex:63:1} == 0 ]] && echo 1 || echo 0)
+  rcli -- recovery-check --expected-head "$seq:$bad"
+  expect_exit 14 "a forked head" || return 1
+  # Unconfigured, missing (an uninitialised prefix) and unreachable store.
+  rcli -e IDEAPOT_RECOVERY_S3_ENDPOINT= -- recovery-check
+  expect_exit 10 "an unconfigured record store" || return 1
+  rcli -e IDEAPOT_RECOVERY_S3_PREFIX=absent/ -- recovery-check
+  expect_exit 11 "a missing record" || return 1
+  rcli -e IDEAPOT_RECOVERY_S3_PREFIX=absent/ -- recovery-apply --expected-head "$head_backup"
+  expect_exit 11 "recovery-apply on a missing record" || return 1
+  rcli -e IDEAPOT_RECOVERY_S3_ENDPOINT=http://127.0.0.1:1 -e IDEAPOT_RECOVERY_S3_TIMEOUT_MS=1000 -- recovery-check
+  expect_exit 15 "an unreachable record store" || return 1
+  # Corrupted: one bit of the last stored segment object is flipped; every command refuses, nothing is applied; the saved
+  # original is put back afterwards.
+  key=$(client s3-keys "http://127.0.0.1:$s3_port" "$IDEAPOT_RECOVERY_S3_BUCKET" "$IDEAPOT_S3_ACCESS_KEY_ID" | grep -E '/segments/[0-9]{20}\.seg$' | sort | tail -n 1) \
+    && [[ -n $key ]] || { echo "no segment object found in the recovery bucket" >&2; return 1; }
+  saved=$run/segment.saved
+  client s3-save "http://127.0.0.1:$s3_port" "$IDEAPOT_RECOVERY_S3_BUCKET" "$IDEAPOT_S3_ACCESS_KEY_ID" "$key" "$saved" || return 1
+  client s3-flip "http://127.0.0.1:$s3_port" "$IDEAPOT_RECOVERY_S3_BUCKET" "$IDEAPOT_S3_ACCESS_KEY_ID" "$key" || return 1
+  rcli -- recovery-check --expected-head "$head_backup"
+  expect_exit 12 "a corrupted segment (check)" || return 1
+  rcli -- recovery-apply --expected-head "$head_backup"
+  expect_exit 12 "a corrupted segment (apply)" || return 1
+  [[ $(events_count) == "$events_before" ]] || { echo "a refused recovery-apply changed the ledger" >&2; return 1; }
+  client s3-put-file "http://127.0.0.1:$s3_port" "$IDEAPOT_RECOVERY_S3_BUCKET" "$IDEAPOT_S3_ACCESS_KEY_ID" "$key" "$saved" || return 1
+  rcli -- recovery-check --expected-head "$head_full"
+  [[ $rc_exit == 0 ]] || { echo "the record does not check out after the original segment was put back: exit $rc_exit: $rc_out" >&2; return 1; }
+  # Truncated: the last object is deleted. The shorter chain is valid by itself, so only an independently known head
+  # (here the head seen before the loss) exposes it; the backup's older head does not.
+  client s3-delete "http://127.0.0.1:$s3_port" "$IDEAPOT_RECOVERY_S3_BUCKET" "$IDEAPOT_S3_ACCESS_KEY_ID" "$key" || return 1
+  rcli -- recovery-check --expected-head "$head_full"
+  expect_exit 14 "a truncated record against the last known head" || return 1
+  rcli -- recovery-apply --expected-head "$head_full"
+  expect_exit 14 "recovery-apply on a truncated record" || return 1
+  [[ $(events_count) == "$events_before" ]] || { echo "a refused recovery-apply changed the ledger" >&2; return 1; }
+  client s3-put-file "http://127.0.0.1:$s3_port" "$IDEAPOT_RECOVERY_S3_BUCKET" "$IDEAPOT_S3_ACCESS_KEY_ID" "$key" "$saved" || return 1
+  rm -f -- "$saved"
+  rcli -- recovery-check --with-db --require-applied --expected-head "$head_full"
+  [[ $rc_exit == 0 && $rc_out == *"pending=0"* ]] || { echo "the clean record must check out again: exit $rc_exit: $rc_out" >&2; return 1; }
+  [[ $(observer_member_count) == 0 ]] || { echo "the removed member must stay removed" >&2; return 1; }
+  assert_stopped || return 1
+}
+if ((status == 0)); then stage p2-gate p2_gate; fi
 
 # 8. (f) Compatibility: project 3 (fresh) must refuse the OLD image, naming the migration axis only, touching nothing.
 p3_refuse_old() {
@@ -502,8 +656,51 @@ p2_serve() {
   client login "$port" "$ca" pilot.test tracer_owner TRACER_OWNER_PASSWORD "$run/cookie-2" || return 1
   [[ $(http_status "$run/cookie-2" /api/events) == 200 ]] || { echo "a fresh login must work on the restored instance" >&2; return 1; }
   [[ $(http_status - /api/events) == 401 ]] || { echo "a request without a session must be refused" >&2; return 1; }
+  [[ $(record_field "$run/state2" $tag_a recovery_head) =~ ^[0-9]+:[0-9a-f]{64}$ ]] || { echo "the release record has no recovery_head after the promotion" >&2; return 1; }
+  [[ $(observer_member_count) == 0 ]] || { echo "the member removed after the backup has access again after the promotion" >&2; return 1; }
 }
 if ((status == 0)); then stage p2-serve p2_serve; fi
+
+# 9b. (i) Project 3: the fallback for a lost record store. The backup's own exported record is imported into the EMPTY store
+#     (`--import-record`), the replay then covers only what the backup held; the warning says so.
+p3_import_record() {
+  local out rc=0 applied
+  use_project 3
+  infra_up || return 1
+  # Without the explicit acceptance an imported record is refused: the marker stays, nothing may reopen.
+  out=$(bk restore "$backup_dir" --image "ideapot-pilot:$tag_a" --import-record "${pull_flag[@]}" 2>&1) || rc=$?
+  echo "$out"
+  ((rc == 1)) && grep -q "THE RESTORE IS NOT ACCEPTED" <<< "$out" && grep -q -- "--accept-unproven-cutoff" <<< "$out" || { echo "restore --import-record without the acceptance flag must exit 1 naming it (exit $rc)" >&2; return 1; }
+  [[ -e $run/state3/restore-incomplete && ! -e $run/state3/restore-cutoff-accepted ]] || { echo "the marker must stay and no acceptance may be recorded" >&2; return 1; }
+  rc=0
+  out=$(release promote $tag_a 2>&1) || rc=$?
+  ((rc != 0)) && grep -q "did not complete" <<< "$out" || { echo "promote must refuse while the unaccepted restore's marker exists" >&2; return 1; }
+  assert_stopped || return 1
+  # Redo in a fresh project state (database, bucket and record store all empty) with the explicit acceptance.
+  ops_compose down -v --remove-orphans || return 1
+  infra_up || return 1
+  rc=0
+  out=$(bk restore "$backup_dir" --image "ideapot-pilot:$tag_a" --import-record --accept-unproven-cutoff "${pull_flag[@]}" 2>&1) || rc=$?
+  echo "$out"
+  ((rc == 0)) || { echo "restore --import-record exited $rc" >&2; return 1; }
+  grep -q "restore complete: no serving process was started" <<< "$out" || { echo "the completion line is missing" >&2; return 1; }
+  grep -q "recovery-import: ok head=$head_backup" <<< "$out" || { echo "the import did not report the backup's head $head_backup" >&2; return 1; }
+  grep -q "WARNING: the record store was filled FROM THIS BACKUP" <<< "$out" || { echo "the warning for an imported record is missing" >&2; return 1; }
+  applied=$(kv "$(grep 'recovery-apply: ok' <<< "$out" | tail -n 1)" applied)
+  [[ $applied == 0 ]] || { echo "an imported record that ends at the backup's head must replay nothing (applied=$applied)" >&2; return 1; }
+  [[ ! -e $run/state3/restore-incomplete ]] || { echo "a successful restore must remove the marker" >&2; return 1; }
+  [[ $(events_count) == "$events_1" ]] || { echo "events after the import restore: $(events_count), expected $events_1" >&2; return 1; }
+  # The residual the warning names: the member removed AFTER the backup is a member again here (not in the imported record).
+  [[ $(observer_member_count) == 1 ]] || { echo "expected the backup-time membership (1) in the import-record restore" >&2; return 1; }
+  rcli -- recovery-check --with-db --require-applied --expected-head "$head_backup"
+  [[ $rc_exit == 0 && $rc_out == *"pending=0"* ]] || { echo "recovery-check after the import restore: exit $rc_exit: $rc_out" >&2; return 1; }
+  [[ -f $run/state3/restore-cutoff-accepted && $(stat -c %a "$run/state3/restore-cutoff-accepted") == 600 ]] && grep -q '^accepted=20' "$run/state3/restore-cutoff-accepted" \
+    || { echo "the acceptance was not recorded with a timestamp" >&2; return 1; }
+  out=$(release status 2>&1) || true
+  grep -q "restore-cutoff-accepted" <<< "$out" || { echo "pilot-release.sh status does not show the acceptance" >&2; return 1; }
+  assert_stopped || return 1
+}
+if ((status == 0)); then stage p3-import-record p3_import_record; fi
 
 # 10. (h) Rotation in project 1: the PostgreSQL password and a revoked session.
 p1_rotate() {
@@ -542,4 +739,5 @@ for n in 1 2 3; do
     ((status != 0)) || status=1
   fi
 done
+
 exit "$status"

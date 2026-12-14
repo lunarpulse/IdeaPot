@@ -22,6 +22,17 @@ x-pilot-runtime-env: &pilot-runtime-env
   # Optional: empty means the adapter default (us-east-1).
   IDEAPOT_S3_REGION: ${IDEAPOT_S3_REGION:-}
   IDEAPOT_S3_ALLOW_HTTP: ${IDEAPOT_S3_ALLOW_HTTP:?Set to true only for a plain-HTTP endpoint on the private host, otherwise false}
+  # 13.18 recovery record: a SEPARATE bucket with its own credentials, never the attachment bucket. The pilot cannot
+  # start without it (restricting commands are recorded here before they commit); initialise it once with
+  # `scripts/pilot-release.sh recovery-init <tag>`. Region, plain-HTTP permission, key prefix and timeout are optional.
+  IDEAPOT_RECOVERY_S3_ENDPOINT: ${IDEAPOT_RECOVERY_S3_ENDPOINT:?Set IDEAPOT_RECOVERY_S3_ENDPOINT to the recovery record S3 endpoint URL}
+  IDEAPOT_RECOVERY_S3_BUCKET: ${IDEAPOT_RECOVERY_S3_BUCKET:?Set IDEAPOT_RECOVERY_S3_BUCKET to the recovery record bucket (not the attachment bucket)}
+  IDEAPOT_RECOVERY_S3_ACCESS_KEY_ID: ${IDEAPOT_RECOVERY_S3_ACCESS_KEY_ID:?Set IDEAPOT_RECOVERY_S3_ACCESS_KEY_ID to the recovery bucket key}
+  IDEAPOT_RECOVERY_S3_SECRET_ACCESS_KEY: ${IDEAPOT_RECOVERY_S3_SECRET_ACCESS_KEY:?Set IDEAPOT_RECOVERY_S3_SECRET_ACCESS_KEY to the recovery bucket key secret}
+  IDEAPOT_RECOVERY_S3_REGION: ${IDEAPOT_RECOVERY_S3_REGION:-}
+  IDEAPOT_RECOVERY_S3_ALLOW_HTTP: ${IDEAPOT_RECOVERY_S3_ALLOW_HTTP:-false}
+  IDEAPOT_RECOVERY_S3_PREFIX: ${IDEAPOT_RECOVERY_S3_PREFIX:-}
+  IDEAPOT_RECOVERY_S3_TIMEOUT_MS: ${IDEAPOT_RECOVERY_S3_TIMEOUT_MS:-}
   # The versioned pilot files (config/ is mounted read-only at /config by docker-compose.yml).
   IDEAPOT_INPUT_BUDGET_PATH: /config/pilot/input-budget.json
   IDEAPOT_ATTACHMENT_LIFECYCLE_PATH: /config/pilot/attachment-lifecycle.json

@@ -45,3 +45,44 @@ json_int() {
 
 # last_line <text>: the last non-empty line (`compose run` may print progress lines before the CLI's one JSON line).
 last_line() { printf '%s\n' "$1" | awk 'NF { line = $0 } END { print line }'; }
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Recovery record (13.18): pure helpers for the CLI's `recovery-*` commands. Their exit codes are a contract.
+# ---------------------------------------------------------------------------------------------------------------------
+
+# recovery_exit_class <exit-code>: the name of the failure class of a `recovery-*` command.
+recovery_exit_class() {
+  case $1 in
+    0) echo ok ;;
+    2) echo usage ;;
+    10) echo not-configured ;;
+    11) echo missing ;;
+    12) echo corrupt ;;
+    13) echo discontinuous ;;
+    14) echo stale-or-forked ;;
+    15) echo store-unavailable ;;
+    16) echo unapplied-effects ;;
+    17) echo replay-failed ;;
+    18) echo import-rejected ;;
+    *) echo "unknown-exit-$1" ;;
+  esac
+}
+
+# valid_head <text>: `<sequence>:<64 lowercase hex>`.
+valid_head() { [[ $1 =~ ^[0-9]+:[0-9a-f]{64}$ ]]; }
+
+# recovery_field <line> <key>: the value of ` key=value` in a `recovery-*: ok ...` line; non-zero when absent.
+recovery_field() {
+  local value
+  value=$(printf '%s\n' "$1" | sed -n "s/.* $2=\\([^ ]*\\).*/\\1/p" | head -n 1)
+  [[ -n $value ]] || return 1
+  printf '%s' "$value"
+}
+
+# recovery_ok_line <command> <output>: the last line of the output when it is `<command>: ok ...`; non-zero otherwise.
+recovery_ok_line() {
+  local line
+  line=$(last_line "$2")
+  [[ $line == "$1: ok "* ]] || return 1
+  printf '%s' "$line"
+}

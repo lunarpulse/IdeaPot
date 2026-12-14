@@ -41,6 +41,9 @@ pub mod local_blob;
 #[cfg(feature = "s3")]
 pub mod s3_blob;
 
+#[cfg(feature = "s3")]
+pub mod recovery_s3;
+
 #[cfg(all(feature = "local_fs", feature = "s3"))]
 pub mod blob_backend;
 

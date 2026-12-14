@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Pilot secret operations: rotate the PostgreSQL password, revoke sessions, and prove that a password is accepted or refused.
 # The inventory of every secret, where it is read and what its rotation costs is in docs/pilot-operations.md (Secrets).
+# The recovery record's S3 key (IDEAPOT_RECOVERY_S3_ACCESS_KEY_ID / _SECRET_ACCESS_KEY, 13.18) is a separate secret from the
+# attachment key; it is rotated by hand like the S3 key (same table), not by this script. A restore in progress (the
+# `restore-incomplete` marker) makes `rotate-db-password --recreate` fail at the compose fence of the release script.
 #
 # usage: scripts/pilot-secrets.sh rotate-db-password [--env-file <file>] [--recreate] [--save-old-to <file>]
 #        scripts/pilot-secrets.sh revoke-sessions (--all | --account <handle>) [--env-file <file>]

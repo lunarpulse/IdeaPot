@@ -1761,13 +1761,18 @@ criterion are in [docs/pilot-operations.md](docs/pilot-operations.md). Commands:
 `scripts/check-pilot-alerts.sh` (pinned `promtool`), and the rehearsal
 `scripts/verify-pilot-ops.sh <worktree> <evidence-dir>` (production runtime image, synthetic data, own Compose project).
 
-Backups, restore into a fresh project and secret rotation (what is in a backup set and what is not, the approved weekly
-schedule with 12 kept plus a pre-promotion backup with 5 kept, the warning about post-backup withdrawals, the secret
-inventory) are in the Backups, Restore and Secrets sections of [docs/pilot-operations.md](docs/pilot-operations.md).
-Commands: `scripts/pilot-backup.sh backup|verify|prune|restore` (pinned `rclone` and postgres images; a restore starts no
-serving process), `scripts/pilot-secrets.sh rotate-db-password|revoke-sessions|verify-old-password|check-password`, and the rehearsal
+Backups, restore into a fresh project, the recovery record and secret rotation (what is in a backup set and what is not,
+the approved weekly schedule with 12 kept plus a pre-promotion backup with 5 kept, the **recovery record** of
+restrictions kept outside the database with its write-ahead rule, `recovery-init` first step, exit-code table, retention,
+restore with replay and the `--import-record` fallback, and its residual risk, the secret inventory) are in the Backups,
+Restore, Recovery record and Secrets sections of [docs/pilot-operations.md](docs/pilot-operations.md).
+The pilot profile requires `IDEAPOT_RECOVERY_S3_ENDPOINT`, `_BUCKET`, `_ACCESS_KEY_ID` and `_SECRET_ACCESS_KEY` (a bucket
+and key separate from the attachments); initialise once with `scripts/pilot-release.sh recovery-init <tag>`.
+Commands: `scripts/pilot-backup.sh backup|verify|prune|restore [--import-record]` (pinned `rclone` and postgres images; a
+restore replays the record and starts no serving process), `scripts/pilot-release.sh recovery-init <tag>`,
+`scripts/pilot-secrets.sh rotate-db-password|revoke-sessions|verify-old-password|check-password`, and the rehearsal
 `scripts/verify-pilot-backup.sh <worktree> <evidence-dir> [--pull]` (production runtime image, synthetic data, three own
-Compose projects).
+Compose projects; includes the recovery drill).
 
 ### Native Turso dev backend
 

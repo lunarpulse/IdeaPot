@@ -156,6 +156,23 @@ fn compose_turso(runtime: &tokio::runtime::Runtime) -> Composition {
     }
 }
 
+/// Ticket 13.18: when `IDEAPOT_RECOVERY_S3_ENDPOINT` configures the recovery
+/// record, every restricting commit is also appended to it. Startup fails when
+/// the record is not initialised or cannot be read and verified; with the
+/// endpoint unset nothing changes.
+#[cfg(feature = "server")]
+fn with_recovery_record(
+    mut composition: Composition,
+    runtime: &tokio::runtime::Runtime,
+) -> Composition {
+    composition.topic_commit = runtime
+        .block_on(ideapot_adapters::recovery_s3::recording_commit(
+            composition.topic_commit,
+        ))
+        .unwrap_or_else(|error| panic!("{error}"));
+    composition
+}
+
 fn main() {
     #[cfg(feature = "server")]
     {
@@ -195,6 +212,7 @@ fn main() {
                 compose_pg(pool)
             }
         };
+        let composition = with_recovery_record(composition, &runtime);
         // Binary originals (PDF attachments) live outside the database on
         // both backends; the commit only carries their digest-bound reference.
         // `IDEAPOT_BLOB_BACKEND` selects local files or an S3 bucket, which

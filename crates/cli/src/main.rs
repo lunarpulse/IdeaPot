@@ -1,4 +1,5 @@
 mod connectors_check;
+mod recovery;
 
 use ideapot_adapters::auth::AccountStore;
 use ideapot_adapters::determinism::{SystemClock, UuidV7Id};
@@ -29,14 +30,18 @@ async fn main() {
         Some("seed") => seed(&args[2..]).await,
         Some("blob-bucket") => blob_bucket(&args[2..]).await,
         Some("connectors") => connectors(&args[2..]).await,
+        Some(
+            cmd @ ("recovery-init" | "recovery-check" | "recovery-apply" | "recovery-export"
+            | "recovery-import"),
+        ) => std::process::exit(recovery::run(cmd, &args[2..]).await),
         Some(cmd) => {
             eprintln!("ideapot-cli: unknown subcommand '{cmd}'");
-            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing · blob-bucket create · connectors check · db-state [--embedded] · migrate · seed");
+            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing · blob-bucket create · connectors check · db-state [--embedded] · migrate · recovery-init|check|apply|export|import · seed");
             std::process::exit(1);
         }
         None => {
             eprintln!("ideapot-cli: subcommand required");
-            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing · blob-bucket create · connectors check · db-state [--embedded] · migrate · seed");
+            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing · blob-bucket create · connectors check · db-state [--embedded] · migrate · recovery-init|check|apply|export|import · seed");
             std::process::exit(1);
         }
     };
@@ -176,7 +181,21 @@ struct Backend {
 }
 
 impl Backend {
+    /// The command ports every admin command uses. When
+    /// `IDEAPOT_RECOVERY_S3_ENDPOINT` configures the recovery record, the
+    /// commit port records restricting batches first (13.18), and an
+    /// unreadable or uninitialised record refuses the command; unset, nothing
+    /// changes.
     async fn open() -> Result<Self, Box<dyn std::error::Error>> {
+        let mut backend = Self::open_undecorated().await?;
+        backend.commit =
+            ideapot_adapters::recovery_s3::recording_commit(backend.commit.clone()).await?;
+        Ok(backend)
+    }
+
+    /// The same ports with the raw commit port. Only the recovery replay uses
+    /// it: replayed events are consequences of effects already in the record.
+    async fn open_undecorated() -> Result<Self, Box<dyn std::error::Error>> {
         if turso_backend() {
             let (database, path) = open_turso_database().await?;
             let commit = ideapot_adapters::turso::TursoCommit::new_dev(database.clone(), &path)?

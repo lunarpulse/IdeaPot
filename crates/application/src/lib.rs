@@ -8,6 +8,9 @@ pub mod connectors_config;
 pub mod input_budget;
 pub mod ports;
 pub mod projections;
+pub mod recovery_commit;
+pub mod recovery_replay;
+pub use ideapot_domain::recovery;
 pub mod services;
 pub mod testkit;
 
@@ -198,6 +201,7 @@ pub use ports::progress::{JobProgress, NoProgress, StageHook};
 pub use ports::projection::{
     ProjectionReadError, ProjectionReaderPort, ProjectionWriteError, ProjectionWriterPort,
 };
+pub use ports::recovery_record::{RecoveryRecordError, RecoveryRecordPort};
 pub use ports::render::{
     ContentProvenance, ContentRenderPort, DiagramError, RenderError, RenderInput, RenderedOutput,
 };
@@ -206,6 +210,7 @@ pub use ports::topic::{TopicListItem, TopicListPort, TopicOpenResult};
 pub use projections::{
     ArtifactListSummary, ArtifactSummary, CommentThreadSummary, ProjectionFold, REDUCER_VERSION,
 };
+pub use recovery_commit::RecordingCommitPort;
 pub use services::access::{
     AccessResult, AccessService, AnswerAccess, EvidenceCandidate, EvidenceFilterResult,
 };

@@ -95,7 +95,9 @@ export IDEAPOT_PILOT_HOST=pilot.test IDEAPOT_PILOT_CERT_DIR=$certs IDEAPOT_PILOT
 # The pilot override requires the release image and the S3 settings even for `config` and `run --no-deps`: placeholders
 # here (nothing in this script starts the pilot `app` or `daemon`; the stack under test is app-e2e).
 export IDEAPOT_PILOT_IMAGE=ideapot-pilot:verify-placeholder IDEAPOT_PILOT_CONFIG_DIR=$PWD/config IDEAPOT_S3_ENDPOINT=http://rustfs:9000 IDEAPOT_S3_BUCKET=ideapot-e2e \
-  IDEAPOT_S3_ACCESS_KEY_ID=placeholder IDEAPOT_S3_SECRET_ACCESS_KEY=placeholder IDEAPOT_S3_ALLOW_HTTP=true
+  IDEAPOT_S3_ACCESS_KEY_ID=placeholder IDEAPOT_S3_SECRET_ACCESS_KEY=placeholder IDEAPOT_S3_ALLOW_HTTP=true \
+  IDEAPOT_RECOVERY_S3_ENDPOINT=http://rustfs:9000 IDEAPOT_RECOVERY_S3_BUCKET=ideapot-recovery \
+  IDEAPOT_RECOVERY_S3_ACCESS_KEY_ID=placeholder IDEAPOT_RECOVERY_S3_SECRET_ACCESS_KEY=placeholder IDEAPOT_RECOVERY_S3_ALLOW_HTTP=true
 base_files=docker-compose.yml:docker-compose.pilot.yml
 export COMPOSE_FILE=$GATE_COMPOSE_FILE:docker-compose.pilot.yml:e2e/compose-pilot-e2e.yml
 export COMPOSE_PROJECT_NAME="ideapot-verify-pilot-$run_id"

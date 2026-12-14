@@ -1,0 +1,686 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! Recovery gate and replay (13.18): an old dump plus the record of later
+//! restrictions ends up denying what was restricted, replay is idempotent and
+//! resumable, and every gate failure class maps to its exit code.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
+
+use async_trait::async_trait;
+use ideapot_application::recovery::{EffectKind, RecordHead, RecoveryEffect, Segment};
+use ideapot_application::recovery_replay::{
+    chain_from_files, count_pending, gate, import_chain, replay, segment_file_name,
+    verify_segments, GateError, ImportError, ReplayError, ReplayReport,
+};
+use ideapot_application::testkit::{
+    commit_memory::{MemoryCommitPort, MemoryPersistenceHarness},
+    conformance::persistence::PersistenceHarness,
+    recovery_memory::MemoryRecoveryRecord,
+    recovery_replay_scenario::{
+        dump, effects_of_record, full_run, id, memory_ports, recovery_replay_scenario, Full,
+        Replayer, Script, MEMBER_B, MEMBER_C, OWNER,
+    },
+};
+use ideapot_application::*;
+
+/// A memory store with the old dump in it.
+struct Mem {
+    script: Script,
+    store: Arc<MemoryCommitPort>,
+}
+
+async fn dump_mem() -> Mem {
+    let store = Arc::new(MemoryCommitPort::default());
+    Mem {
+        script: dump(memory_ports(store.clone())).await,
+        store,
+    }
+}
+
+async fn full_mem() -> (Full, Arc<MemoryCommitPort>) {
+    let store = Arc::new(MemoryCommitPort::default());
+    (full_run(memory_ports(store.clone())).await, store)
+}
+
+fn count_kind(store: &MemoryCommitPort, f: impl Fn(&DomainEvent) -> bool) -> usize {
+    store.events().iter().filter(|e| f(&e.event)).count()
+}
+
+#[tokio::test]
+async fn the_shared_scenario_holds_on_the_memory_backend() {
+    let harness = MemoryPersistenceHarness::default();
+    recovery_replay_scenario(|| harness.fresh()).await;
+}
+
+#[tokio::test]
+async fn old_dump_plus_record_denies_what_was_restricted_after_the_backup() {
+    let (full, _) = full_mem().await;
+    let old = dump_mem().await;
+    let ports = &old.script.ports;
+    assert_eq!(old.script.topic, full.script.topic);
+    let effects = effects_of_record(&full.record).await;
+    assert_eq!(effects.len(), 4);
+    let replayer = Replayer::default();
+
+    // Before the replay the restored dump still grants everything.
+    assert_eq!(old.script.received_by_b().await, 1);
+    assert!(old.script.member_allowed(MEMBER_C).await);
+    assert!(!old.script.material_excluded_for_b().await);
+    assert_eq!(
+        count_pending(replayer.plain(ports), &effects)
+            .await
+            .unwrap(),
+        3
+    );
+
+    let records_before = full.record.segments().len();
+    let report = replay(replayer.plain(ports), &effects).await.unwrap();
+    assert_eq!(
+        report,
+        ReplayReport {
+            applied: 3,
+            skipped: 0,
+            noop: 1
+        }
+    );
+
+    // (a) the share is denied by the real service check, (b) the removed
+    // member is denied, (c) the withdrawn material is excluded again.
+    assert_eq!(old.script.received_by_b().await, 0);
+    assert!(!old.script.member_allowed(MEMBER_C).await);
+    assert!(old.script.member_allowed(MEMBER_B).await);
+    assert!(old.script.material_excluded_for_b().await);
+
+    // Replayed events are not recorded again.
+    assert_eq!(full.record.segments().len(), records_before);
+    // The replayed reason is the fixed system text, not the original reason.
+    let withdrawn = old
+        .store
+        .events()
+        .into_iter()
+        .find_map(|e| match e.event {
+            DomainEvent::MaterialWithdrawn(w) => Some(w),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        old.store.content(&withdrawn.reason).as_deref(),
+        Some(ideapot_application::recovery_replay::REPLAY_REASON)
+    );
+    // The replayed events carry the original actor and the cause as causation.
+    let stopped = old
+        .store
+        .events()
+        .into_iter()
+        .find(|e| matches!(e.event, DomainEvent::ShareStopped(_)))
+        .unwrap();
+    assert_eq!(stopped.header.causation_id, effects[0].cause_event_id);
+    assert_eq!(stopped.header.actor.kind, ActorKind::System);
+    match &stopped.event {
+        DomainEvent::ShareStopped(e) => assert_eq!(e.stopped_by, id(OWNER)),
+        _ => unreachable!(),
+    }
+    // A member removal keeps the person who removed the member as header actor.
+    let removed = old
+        .store
+        .events()
+        .into_iter()
+        .find(|e| e.header.causation_id == effects[1].cause_event_id)
+        .unwrap();
+    assert!(matches!(removed.event, DomainEvent::TopicMemberRemoved(_)));
+    assert_eq!(effects[1].actor_id, Some(id(OWNER)));
+    assert_eq!(removed.header.actor.kind, ActorKind::Human);
+    assert_eq!(removed.header.actor.id, id(OWNER).to_string());
+
+    // (d) a second apply applies nothing and nothing is pending.
+    let events = old.store.event_count();
+    let again = replay(replayer.plain(ports), &effects).await.unwrap();
+    assert_eq!(again.applied, 0);
+    assert_eq!(again.skipped, 3);
+    assert_eq!(again.noop, 1);
+    assert_eq!(
+        count_pending(replayer.plain(ports), &effects)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(old.store.event_count(), events);
+}
+
+#[tokio::test]
+async fn an_effect_whose_target_was_created_after_the_dump_creates_nothing() {
+    let (full, _) = full_mem().await;
+    let old = dump_mem().await;
+    let effects = effects_of_record(&full.record).await;
+    let replayer = Replayer::default();
+    let before = old.store.event_count();
+    replay(replayer.plain(&old.script.ports), &effects)
+        .await
+        .unwrap();
+    // (e) three events for the three real targets; none for the later topic.
+    assert_eq!(old.store.event_count(), before + 3);
+    assert!(old
+        .store
+        .events()
+        .iter()
+        .all(|e| e.header.stream_id != full.later_topic));
+}
+
+#[tokio::test]
+async fn effects_whose_cause_is_already_in_the_ledger_are_skipped() {
+    let (full, store) = full_mem().await;
+    let effects = effects_of_record(&full.record).await;
+    let replayer = Replayer::default();
+    let before = store.event_count();
+    // (f) the dump is as new as the record: every cause is present.
+    let report = replay(replayer.plain(&full.script.ports), &effects)
+        .await
+        .unwrap();
+    assert_eq!(
+        report,
+        ReplayReport {
+            applied: 0,
+            skipped: 4,
+            noop: 0
+        }
+    );
+    assert_eq!(store.event_count(), before);
+}
+
+/// Fails the n-th commit (1-based) once, then behaves.
+struct FailNth {
+    inner: Arc<MemoryCommitPort>,
+    commits: AtomicUsize,
+    fail_at: usize,
+}
+
+#[async_trait]
+impl CommitPort for FailNth {
+    async fn acquire_command_guard(
+        &self,
+        key: &IdempotencyKey,
+    ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
+        self.inner.acquire_command_guard(key).await
+    }
+    async fn lookup_idempotent(
+        &self,
+        key: &IdempotencyKey,
+        request_digest: [u8; 32],
+    ) -> Result<Option<CommitReceipt>, PortError> {
+        self.inner.lookup_idempotent(key, request_digest).await
+    }
+    async fn commit(&self, batch: CommitBatch) -> Result<CommitReceipt, PortError> {
+        if self.commits.fetch_add(1, Ordering::SeqCst) + 1 == self.fail_at {
+            return Err(PortError::Unavailable("injected".into()));
+        }
+        self.inner.commit(batch).await
+    }
+}
+
+#[tokio::test]
+async fn an_interrupted_replay_resumes_without_duplicate_events() {
+    let (full, _) = full_mem().await;
+    let old = dump_mem().await;
+    let ports = &old.script.ports;
+    let effects = effects_of_record(&full.record).await;
+    let replayer = Replayer::default();
+    let before = old.store.event_count();
+    let flaky = FailNth {
+        inner: old.store.clone(),
+        commits: AtomicUsize::new(0),
+        fail_at: 2,
+    };
+    // (g) the second commit fails: the first effect is in, the rest is not.
+    let error = replay(replayer.ports(ports, &flaky), &effects)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        ReplayError::Database(PortError::Unavailable(_))
+    ));
+    assert_eq!(error.exit_code(), 17);
+    assert_eq!(old.store.event_count(), before + 1);
+    assert!(old.script.received_by_b().await == 0);
+    assert!(old.script.member_allowed(MEMBER_C).await);
+
+    let resumed = replay(replayer.plain(ports), &effects).await.unwrap();
+    assert_eq!(
+        resumed,
+        ReplayReport {
+            applied: 2,
+            skipped: 1,
+            noop: 1
+        }
+    );
+    assert_eq!(old.store.event_count(), before + 3);
+    assert_eq!(
+        count_kind(&old.store, |e| matches!(e, DomainEvent::ShareStopped(_))),
+        1
+    );
+    assert_eq!(
+        count_kind(&old.store, |e| matches!(
+            e,
+            DomainEvent::TopicMemberRemoved(_)
+        )),
+        1
+    );
+    assert_eq!(
+        count_pending(replayer.plain(ports), &effects)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+fn scope_reduced() -> RecoveryEffect {
+    RecoveryEffect {
+        kind: EffectKind::ScopeReduced,
+        topic_id: Some(id(1)),
+        share_id: None,
+        member_id: Some(id(2)),
+        material_id: None,
+        account_id: None,
+        provider: None,
+        purpose: None,
+        actor_id: Some(id(3)),
+        cause_event_id: id(0xca5e),
+        cause_position: None,
+        recorded_at: 1,
+    }
+}
+
+#[tokio::test]
+async fn a_reserved_scope_reduction_fails_the_replay_before_anything_is_written() {
+    let (full, _) = full_mem().await;
+    let old = dump_mem().await;
+    let mut effects = effects_of_record(&full.record).await;
+    effects.push(scope_reduced());
+    let replayer = Replayer::default();
+    let before = old.store.event_count();
+    let error = replay(replayer.plain(&old.script.ports), &effects)
+        .await
+        .unwrap_err();
+    assert_eq!(error, ReplayError::Unsupported(EffectKind::ScopeReduced));
+    assert_eq!(error.exit_code(), 17);
+    assert_eq!(old.store.event_count(), before);
+    assert!(count_pending(replayer.plain(&old.script.ports), &effects)
+        .await
+        .is_err());
+}
+
+// ── Replaced approvals ───────────────────────────────────────────────────────
+
+const APPROVAL_TOPIC: u128 = 0x70;
+
+fn approval(model: &str) -> DataProcessingApprovalSet {
+    DataProcessingApprovalSet {
+        topic_id: id(APPROVAL_TOPIC),
+        provider: "provider-a".into(),
+        model_id: model.into(),
+        purpose: "summaries".into(),
+        store_responses: false,
+        hosted_tools: Vec::new(),
+        approver_id: id(OWNER),
+        criteria: Default::default(),
+    }
+}
+
+fn recorded_approval(event_id: u128, stream: u128, model: &str) -> RecordedDomainEvent {
+    let event = DomainEvent::DataProcessingApprovalSet(approval(model));
+    RecordedDomainEvent {
+        header: ideapot_kernel::hashchain::EventHeader {
+            schema_version: 1,
+            event_id: id(event_id),
+            causation_id: id(0xdead),
+            correlation_id: id(0xdead),
+            actor: Actor {
+                kind: ActorKind::Human,
+                id: id(OWNER).to_string(),
+            },
+            recorded_at: 1,
+            stream_id: id(stream),
+            payload: canonicalize(&event),
+        },
+        event,
+    }
+}
+
+async fn put(store: &MemoryCommitPort, recorded: RecordedDomainEvent) {
+    let stream = recorded.header.stream_id;
+    store
+        .commit(CommitBatch {
+            topic_guard: None,
+            expected_versions: vec![ExpectedStreamVersion {
+                stream_id: stream,
+                version: 0,
+            }],
+            events: vec![recorded],
+            content_writes: Vec::new(),
+            attachment_writes: Vec::new(),
+            reservation_judged_at_micros: None,
+            idempotency: IdempotencyRecord {
+                key: IdempotencyKey {
+                    principal_id: id(OWNER),
+                    command_type: "Fixture".into(),
+                    scope_marker: stream.to_string(),
+                    key: stream,
+                },
+                request_digest: [0; 32],
+                result_bytes: vec![],
+            },
+        })
+        .await
+        .unwrap();
+}
+
+async fn approval_active(store: &MemoryCommitPort) -> bool {
+    store
+        .data_processing_keys(id(APPROVAL_TOPIC))
+        .await
+        .unwrap()
+        .keys
+        .iter()
+        .any(|key| key.current().is_some())
+}
+
+#[tokio::test]
+async fn a_replaced_approval_is_revoked_and_never_re_granted() {
+    let store = Arc::new(MemoryCommitPort::default());
+    let ports = memory_ports(store.clone());
+    // The dump holds approval A; the record says a later set (B) replaced it.
+    put(&store, recorded_approval(0xa1, 0xa1, "model-a")).await;
+    let later = recorded_approval(0xb2, 0xb2, "secret-model-b");
+    let effects = ideapot_application::recovery::effects_of(&[later]);
+    assert_eq!(effects[0].kind, EffectKind::DataProcessingApprovalReplaced);
+    assert!(approval_active(&store).await);
+    let replayer = Replayer::default();
+    assert_eq!(
+        count_pending(replayer.plain(&ports), &effects)
+            .await
+            .unwrap(),
+        1
+    );
+
+    let report = replay(replayer.plain(&ports), &effects).await.unwrap();
+    assert_eq!(
+        report,
+        ReplayReport {
+            applied: 1,
+            skipped: 0,
+            noop: 0
+        }
+    );
+    assert!(
+        !approval_active(&store).await,
+        "the old approval is revoked"
+    );
+    let revoked = store
+        .events()
+        .into_iter()
+        .find_map(|e| match e.event {
+            DomainEvent::DataProcessingApprovalRevoked(r) => Some(r),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(revoked.revoked_by, id(OWNER));
+    // Nothing was granted: no approval event was written.
+    assert_eq!(
+        count_kind(&store, |e| matches!(
+            e,
+            DomainEvent::DataProcessingApprovalSet(_)
+        )),
+        1
+    );
+    let again = replay(replayer.plain(&ports), &effects).await.unwrap();
+    assert_eq!(again.applied, 0);
+    assert_eq!(
+        count_pending(replayer.plain(&ports), &effects)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_replaced_approval_with_nothing_active_is_a_noop() {
+    let store = Arc::new(MemoryCommitPort::default());
+    let ports = memory_ports(store.clone());
+    let effects =
+        ideapot_application::recovery::effects_of(&[recorded_approval(0xb2, 0xb2, "model-b")]);
+    let replayer = Replayer::default();
+    let report = replay(replayer.plain(&ports), &effects).await.unwrap();
+    assert_eq!(
+        report,
+        ReplayReport {
+            applied: 0,
+            skipped: 0,
+            noop: 1
+        }
+    );
+    assert_eq!(store.event_count(), 0);
+}
+
+#[tokio::test]
+async fn a_replaced_approval_whose_cause_is_in_the_ledger_is_skipped() {
+    let store = Arc::new(MemoryCommitPort::default());
+    let ports = memory_ports(store.clone());
+    let current = recorded_approval(0xb2, 0xb2, "model-b");
+    let effects = ideapot_application::recovery::effects_of(std::slice::from_ref(&current));
+    put(&store, current).await;
+    let replayer = Replayer::default();
+    let report = replay(replayer.plain(&ports), &effects).await.unwrap();
+    assert_eq!(
+        report,
+        ReplayReport {
+            applied: 0,
+            skipped: 1,
+            noop: 0
+        }
+    );
+    assert!(approval_active(&store).await, "the current approval stays");
+    assert_eq!(store.event_count(), 1);
+}
+// ── Gate ─────────────────────────────────────────────────────────────────────
+
+/// A record that serves fixed segments (or a fixed read error).
+struct Fixed(Result<Vec<Segment>, RecoveryRecordError>);
+
+#[async_trait]
+impl RecoveryRecordPort for Fixed {
+    async fn init(&self, _: Uuid) -> Result<RecordHead, RecoveryRecordError> {
+        Err(RecoveryRecordError::Rejected("fixed".into()))
+    }
+    async fn append(&self, _: &[RecoveryEffect]) -> Result<RecordHead, RecoveryRecordError> {
+        Err(RecoveryRecordError::Rejected("fixed".into()))
+    }
+    async fn head(&self) -> Result<Option<RecordHead>, RecoveryRecordError> {
+        Ok(None)
+    }
+    async fn read_all(&self) -> Result<Vec<Segment>, RecoveryRecordError> {
+        self.0.clone()
+    }
+}
+
+async fn gate_code(
+    record: &dyn RecoveryRecordPort,
+    expected: Option<&RecordHead>,
+) -> Result<i32, i32> {
+    match gate(record, expected).await {
+        Ok(_) => Ok(0),
+        Err(error) => Err(error.exit_code()),
+    }
+}
+
+async fn fixed_code(segments: Vec<Segment>) -> Result<i32, i32> {
+    gate_code(&Fixed(Ok(segments)), None).await
+}
+
+#[tokio::test]
+async fn every_gate_failure_class_maps_to_its_exit_code() {
+    let inst = id(0x1318);
+    let genesis = Segment::genesis(inst);
+    let second = genesis.next(vec![scope_reduced()]);
+
+    // Healthy chain, with and without the expected head.
+    assert_eq!(
+        fixed_code(vec![genesis.clone(), second.clone()]).await,
+        Ok(0)
+    );
+    assert_eq!(
+        gate_code(
+            &Fixed(Ok(vec![genesis.clone(), second.clone()])),
+            Some(&genesis.head())
+        )
+        .await,
+        Ok(0)
+    );
+
+    // 11: missing (empty store), not initialised.
+    assert_eq!(
+        gate_code(&MemoryRecoveryRecord::default(), None).await,
+        Err(11)
+    );
+    assert_eq!(
+        gate_code(
+            &Fixed(Err(RecoveryRecordError::Rejected("not initialised".into()))),
+            None
+        )
+        .await,
+        Err(11)
+    );
+
+    // 12: store reports corrupt, digest broken, unknown codec version.
+    let record = MemoryRecoveryRecord::default();
+    record.init(inst).await.unwrap();
+    record.append(&[scope_reduced()]).await.unwrap();
+    record.corrupt_segment(1);
+    assert_eq!(gate_code(&record, None).await, Err(12));
+    let mut tampered = second.clone();
+    tampered.digest[0] ^= 1;
+    assert_eq!(fixed_code(vec![genesis.clone(), tampered]).await, Err(12));
+    let mut unknown = second.clone();
+    unknown.codec_version = 2;
+    assert_eq!(fixed_code(vec![genesis.clone(), unknown]).await, Err(12));
+
+    // 13: gap, previous-digest mismatch, installation change, not genesis.
+    let gap = Segment::seal(inst, 2, genesis.digest, vec![]);
+    assert_eq!(fixed_code(vec![genesis.clone(), gap]).await, Err(13));
+    let forged_prev = Segment::seal(inst, 1, [9; 32], vec![]);
+    assert_eq!(
+        fixed_code(vec![genesis.clone(), forged_prev]).await,
+        Err(13)
+    );
+    let other = Segment::seal(id(0xbad), 1, genesis.digest, vec![]);
+    assert_eq!(fixed_code(vec![genesis.clone(), other]).await, Err(13));
+    assert_eq!(fixed_code(vec![second.clone()]).await, Err(13));
+
+    // 14: shorter than, or forked from, the expected head.
+    let ahead = RecordHead {
+        sequence: 5,
+        digest: [1; 32],
+    };
+    assert_eq!(
+        gate_code(
+            &Fixed(Ok(vec![genesis.clone(), second.clone()])),
+            Some(&ahead)
+        )
+        .await,
+        Err(14)
+    );
+    let fork = RecordHead {
+        sequence: 1,
+        digest: [2; 32],
+    };
+    assert_eq!(
+        gate_code(
+            &Fixed(Ok(vec![genesis.clone(), second.clone()])),
+            Some(&fork)
+        )
+        .await,
+        Err(14)
+    );
+
+    // 15: store unavailable. 10: not configured.
+    let down = MemoryRecoveryRecord::default();
+    down.init(inst).await.unwrap();
+    down.fail_head();
+    assert_eq!(gate_code(&down, None).await, Err(15));
+    assert_eq!(GateError::NotConfigured.exit_code(), 10);
+}
+
+// ── Export and import ────────────────────────────────────────────────────────
+
+fn files_of(segments: &[Segment]) -> Vec<(String, Vec<u8>)> {
+    segments
+        .iter()
+        .map(|s| (segment_file_name(s.sequence), s.encode()))
+        .collect()
+}
+
+#[tokio::test]
+async fn an_exported_directory_imports_into_an_empty_store_only() {
+    let (full, _full_store) = full_mem().await;
+    let verified = gate(full.record.as_ref(), None).await.unwrap();
+    let files = files_of(&verified.segments);
+    assert!(files[0].0.len() == 24 && files[0].0.ends_with(".seg"));
+
+    let chain = chain_from_files(&files).unwrap();
+    assert_eq!(chain, verified);
+    let target = MemoryRecoveryRecord::default();
+    assert_eq!(import_chain(&target, &chain).await, Ok(verified.head));
+    assert_eq!(target.segments(), verified.segments);
+    assert_eq!(
+        import_chain(&target, &chain).await,
+        Err(ImportError::NotEmpty)
+    );
+    assert_eq!(ImportError::NotEmpty.exit_code(), 18);
+}
+
+#[tokio::test]
+async fn an_import_directory_must_be_one_complete_valid_chain() {
+    let (full, _full_store) = full_mem().await;
+    let verified = gate(full.record.as_ref(), None).await.unwrap();
+    assert!(verified.segments.len() >= 3);
+    let files = files_of(&verified.segments);
+
+    let mut missing_middle = files.clone();
+    missing_middle.remove(1);
+    let mut no_genesis = files.clone();
+    no_genesis.remove(0);
+    let mut stray = files.clone();
+    stray.push(("notes.txt".into(), vec![]));
+    let mut corrupt = files.clone();
+    corrupt[1].1[40] ^= 1;
+    let mut misnamed = files.clone();
+    misnamed[1].0 = segment_file_name(7);
+    for bad in [missing_middle, no_genesis, stray, corrupt, misnamed, vec![]] {
+        let error = chain_from_files(&bad).unwrap_err();
+        assert_eq!(error.exit_code(), 18, "{error:?}");
+    }
+    // Order of the listing does not matter.
+    let mut reversed = files;
+    reversed.reverse();
+    assert_eq!(chain_from_files(&reversed).unwrap(), verified);
+    // The same segments verify as a chain on their own.
+    assert!(verify_segments(verified.segments.clone(), Some(&verified.head)).is_ok());
+}
+
+#[tokio::test]
+async fn a_missing_middle_segment_is_a_sequence_gap_not_corruption() {
+    let record = MemoryRecoveryRecord::default();
+    record.init(id(0x1318)).await.unwrap();
+    record.append(&[scope_reduced()]).await.unwrap();
+    record.append(&[scope_reduced()]).await.unwrap();
+    let mut segments = record.segments();
+    assert_eq!(segments.len(), 3);
+    segments.remove(1);
+    let error = verify_segments(segments.clone(), None).unwrap_err();
+    assert!(matches!(error, GateError::Discontinuous(_)), "{error:?}");
+    assert_eq!(error.exit_code(), 13);
+    // End to end through the port: what the store lists is what the gate proves.
+    assert_eq!(gate_code(&Fixed(Ok(segments)), None).await, Err(13));
+}

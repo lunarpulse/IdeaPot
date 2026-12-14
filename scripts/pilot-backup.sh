@@ -1,20 +1,22 @@
 #!/usr/bin/env bash
 # Pilot backup, verify, prune and restore. A backup set is one directory: a `pg_dump -Fc` of the database, a full copy of
-# the S3 bucket (pinned `rclone` image) and a manifest with sizes and sha256 digests. The restore goes into a fresh,
-# isolated Compose project, never starts app, daemon or proxy, and invalidates every restored session. Procedure, what
-# is and is not in the set, and the warning about post-backup withdrawals: docs/pilot-operations.md (Backups, Restore).
+# the S3 bucket (pinned `rclone` image), an export of the recovery record (13.18) and a manifest with sizes and sha256
+# digests. The restore goes into a fresh, isolated Compose project, never starts app, daemon or proxy, invalidates every
+# restored session and replays the recovery record before it removes its incomplete-restore marker. Procedure, what is and
+# is not in the set: docs/pilot-operations.md (Backups, Restore, Recovery record).
 #
 # usage: scripts/pilot-backup.sh backup <backup-root> [--kind scheduled|pre-promotion] [--pull]
 #        scripts/pilot-backup.sh verify <backup-dir>
 #        scripts/pilot-backup.sh prune <backup-root> [--keep-scheduled 12] [--keep-pre-promotion 5] [--apply]
-#        scripts/pilot-backup.sh restore <backup-dir> --image <image> [--assert-embedded <migrations_max> <event_schema_max>] [--pull]
+#        scripts/pilot-backup.sh restore <backup-dir> --image <image> [--assert-embedded <migrations_max> <event_schema_max>] [--import-record] [--pull]
 #        scripts/pilot-backup.sh --self-test
 #
 # Environment: the same Compose files and variables as scripts/pilot-release.sh (the pilot stack, the release record in
 # IDEAPOT_PILOT_STATE_DIR, COMPOSE_PROJECT_NAME, IDEAPOT_PILOT_EXTRA_COMPOSE_FILES, IDEAPOT_PILOT_WAIT_TIMEOUT) and the
-# IDEAPOT_S3_* variables (the bucket that is copied; for a restore, the TARGET project's bucket). Optional:
-# IDEAPOT_BACKUP_DOCKER_NETWORK names the Docker network the rclone container joins (default: the first network of the
-# postgres container of the selected Compose project).
+# IDEAPOT_S3_* variables (the bucket that is copied; for a restore, the TARGET project's bucket); the CLI containers that
+# check, export, import and replay the recovery record read IDEAPOT_RECOVERY_S3_* from the same Compose environment.
+# Optional: IDEAPOT_BACKUP_DOCKER_NETWORK names the Docker network the rclone container joins (default: the first network
+# of the postgres container of the selected Compose project).
 #
 # Safety rules: a backup needs proxy, app and daemon stopped and postgres running; the backup root is outside the
 # checkout and not readable by group or others; backup and prune hold an exclusive lock on <backup-root>/lock (backup also
@@ -120,6 +122,7 @@ record_query() {
         console.log(`${entry.image_id} ${entry.config_dir}`);
         break;
       case "diagnostic": console.log(r?.diagnostic ?? ""); break;
+      case "recovery_floor": console.log(r?.recovery_floor ?? ""); break;
     }
   ' "$(state_dir)/releases.json" "$1"
 }
@@ -226,16 +229,66 @@ restore_marker_begin() {
   mkdir -p "$(state_dir)" && chmod 0700 "$(state_dir)" || return 1
   ( umask 077; printf 'project=%s\nbackup=%s\nstarted=%s\n' "${COMPOSE_PROJECT_NAME:-default}" "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$marker" ) || return 1
   chmod 0600 "$marker"
+  # A new restore forgets the acceptance of an older one.
+  rm -f -- "$(cutoff_accept_path)"
 }
 
 # restore_marker_clear: only a fully successful restore calls this.
 restore_marker_clear() { rm -f -- "$(restore_marker_path)"; }
+
+# cutoff_accept_path: written by a restore that was accepted with --accept-unproven-cutoff; shown by the release script's status.
+cutoff_accept_path() { printf '%s/restore-cutoff-accepted' "$(state_dir)"; }
 
 # live_db_state <diagnostic-image>: the one-line JSON `db-state` of the project's database (read-only).
 live_db_state() {
   local out
   out=$(pcompose "$1" "$CTX_CONFIG" run --rm --no-deps -T app /app/cli db-state) || return 1
   last_line "$out"
+}
+
+# recovery_cli <image> <config> [docker-run flags...] -- <cli args...>: one `recovery-*` command of the CLI in a one-off
+# `app` container (as `db-state` is called). Sets RC_EXIT and RC_OUT (stdout and stderr; the CLI never prints secrets).
+# With flags (bind mounts) the container runs as the calling user, so files it writes belong to the caller.
+RC_OUT= RC_EXIT=0
+recovery_cli() {
+  local image=$1 config=$2
+  shift 2
+  local -a flags=()
+  while (($#)) && [[ $1 != -- ]]; do flags+=("$1"); shift; done
+  shift
+  if ((${#flags[@]})); then flags=(--user "$(id -u):$(id -g)" "${flags[@]}"); fi
+  RC_EXIT=0
+  RC_OUT=$(pcompose "$image" "$config" run --rm --no-deps -T "${flags[@]}" app /app/cli "$@" 2>&1) || RC_EXIT=$?
+}
+
+# backup_recovery_step <tmp-dir>: before the dump, the record must verify (`recovery-check`, no database) and is exported
+# into <tmp-dir>/recovery-record (`recovery-export`, which verifies the chain again). The writers are stopped, so both read
+# the same head; any difference, and any failure, aborts the backup with the CLI's message. Sets BK_RECOVERY_HEAD.
+BK_RECOVERY_HEAD=
+backup_recovery_step() {
+  local tmp=$1 line head export_line export_head floor
+  local -a check=(recovery-check)
+  # The last confirmed head of this installation (the release record's floor): a record older than it, or forked from it,
+  # is refused. None recorded means a first promotion has not happened yet.
+  floor=$(record_query recovery_floor)
+  if [[ -n $floor ]]; then
+    valid_head "$floor" || die "recovery_floor in the release record is malformed ('$floor'); nothing was kept"
+    check+=(--expected-head "$floor")
+  fi
+  recovery_cli "$CTX_IMAGE" "$CTX_CONFIG" -- "${check[@]}"
+  ((RC_EXIT == 0)) || die "the recovery record check failed ($(recovery_exit_class "$RC_EXIT"), exit $RC_EXIT): $(last_line "$RC_OUT"); nothing was kept (docs/pilot-operations.md, Recovery record)"
+  line=$(recovery_ok_line recovery-check "$RC_OUT") && head=$(recovery_field "$line" head) && valid_head "$head" \
+    || die "unexpected recovery-check output: $(last_line "$RC_OUT"); nothing was kept"
+  echo "backup: $line"
+  mkdir -m 0700 "$tmp/recovery-record" || die "cannot create $tmp/recovery-record; nothing was kept"
+  recovery_cli "$CTX_IMAGE" "$CTX_CONFIG" -v "$tmp/recovery-record:/recovery-out" -- recovery-export --out /recovery-out
+  ((RC_EXIT == 0)) || die "exporting the recovery record failed ($(recovery_exit_class "$RC_EXIT"), exit $RC_EXIT): $(last_line "$RC_OUT"); nothing was kept"
+  export_line=$(recovery_ok_line recovery-export "$RC_OUT") && export_head=$(recovery_field "$export_line" head) \
+    || die "unexpected recovery-export output: $(last_line "$RC_OUT"); nothing was kept"
+  [[ $export_head == "$head" ]] || die "the recovery record changed between the check ($head) and the export ($export_head); nothing was kept"
+  echo "backup: $export_line"
+  find "$tmp/recovery-record" -type f -exec chmod 0600 {} + || die "cannot protect the exported recovery record; nothing was kept"
+  BK_RECOVERY_HEAD=$head
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -333,6 +386,8 @@ cmd_backup() {
   trap cleanup_tmp EXIT
   chmod 0700 "$BACKUP_TMP"
   : > "$BACKUP_TMP/$MARKER"
+  echo "backup $name: checking and exporting the recovery record"
+  backup_recovery_step "$BACKUP_TMP"
   echo "backup $name: dumping the database"
   (umask 077; dc exec -T postgres sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' > "$BACKUP_TMP/db.dump") || die "pg_dump failed; nothing was kept"
   [[ -s $BACKUP_TMP/db.dump ]] || die "pg_dump wrote an empty dump; nothing was kept"
@@ -346,7 +401,7 @@ cmd_backup() {
   json_int "$state" migrations_applied_max > /dev/null && json_int "$state" ledger_event_schema_max > /dev/null || die "unexpected db-state output: $state"
   release_json=$(record_query entry)
   state_json=$state
-  RELEASE_JSON=$release_json DB_STATE_JSON=$state_json node "$MANIFEST_TOOL" create "$BACKUP_TMP" "$kind" || die "could not write the manifest; nothing was kept"
+  RECOVERY_HEAD=$BK_RECOVERY_HEAD RELEASE_JSON=$release_json DB_STATE_JSON=$state_json node "$MANIFEST_TOOL" create "$BACKUP_TMP" "$kind" || die "could not write the manifest; nothing was kept"
   rclone_run "" lsjson -R --files-only "pilot:$bucket" | node "$MANIFEST_TOOL" compare-listing "$BACKUP_TMP" \
     || die "the object copy does not match the bucket listing; nothing was kept"
   verify_dir "$BACKUP_TMP" || die "the new backup does not verify; nothing was kept"
@@ -423,17 +478,20 @@ restore_fail() {
 # restore: into the fresh, isolated Compose project selected by the environment. Holds the release lock throughout.
 cmd_restore() {
   local dir='' image='' asserted='' id numbers target_migrations target_schema running service relations events rows existing
-  local early applied ledger verdict diag candidate state out reported=0
+  local early applied ledger verdict diag candidate state out reported=0 import=0 accept=0 expected_head
   while (($#)); do
     case $1 in
       --image) (($# >= 2)) || usage; image=$2; shift 2 ;;
       --assert-embedded) (($# >= 3)) || usage; asserted="$2 $3"; shift 3 ;;
+      --import-record) import=1; shift ;;
+      --accept-unproven-cutoff) accept=1; shift ;;
       --pull) PULL_POLICY=missing; shift ;;
       -*) usage ;;
       *) [[ -z $dir ]] || usage; dir=$1; shift ;;
     esac
   done
   [[ -d $dir && -n $image ]] || usage
+  ((!accept || import)) || die "--accept-unproven-cutoff only goes with --import-record"
   dir=$(cd "$dir" && pwd -P)
   require_s3_env
   take_release_lock
@@ -458,6 +516,10 @@ cmd_restore() {
   # Early check against the state recorded in the backup (a manifest without it does not verify): nothing is touched
   # when the target cannot read it.
   early=$(node "$MANIFEST_TOOL" db-state "$dir") && [[ -n $early ]] || refuse "the manifest has no database state; nothing was restored"
+  # The cutoff of the restore: the head of the record at backup time. A backup without it (taken before the recovery
+  # record existed) cannot prove anything about later restrictions and is refused before anything is touched.
+  expected_head=$(node "$MANIFEST_TOOL" recovery-head "$dir" 2> /dev/null) && valid_head "$expected_head" \
+    || refuse "the manifest has no recovery_head (a backup taken before the recovery record existed): it cannot be restored through the replay gate; nothing was restored"
   applied=${early% *} ledger=${early#* }
   if ! verdict=$(guard_verdict "$applied" "$ledger" "$target_migrations" "$target_schema"); then
     refuse "the backup's database state (migrations $applied, event schema $ledger) is newer than the target image supports; nothing was restored and no service was touched:
@@ -516,9 +578,82 @@ $verdict"
   out=$(printf 'UPDATE auth_sessions SET revoked_at = now() WHERE revoked_at IS NULL;\n' | psql_stdin) || restore_fail "could not invalidate the restored sessions"
   [[ $(last_line "$out") =~ ^UPDATE\ [0-9]+$ ]] || restore_fail "unexpected answer when invalidating sessions: $out"
   echo "restore: invalidated $(last_line "$out" | cut -d' ' -f2) restored session(s)"
+  # The gate: the recovery record is proven (chain, and a head not older than the backup's) and replayed onto the restored
+  # database BEFORE the marker is cleared; any failure keeps the marker and exits non-zero.
+  restore_recovery_gate "$dir" "$expected_head" "$import"
+  # An imported record proves nothing about restrictions after the backup: refused unless explicitly accepted.
+  restore_cutoff_decision "$import" "$accept" "$expected_head"
   restore_marker_clear || die "the restore succeeded but the incomplete-restore marker $(restore_marker_path) could not be removed; remove it by hand"
   echo "restore complete: no serving process was started; reopen only through scripts/pilot-release.sh promote"
-  echo "WARNING: withdrawals, member removals, scope reductions and deletions made AFTER this backup are NOT re-applied (the recovery record and replay gate of 13.18 do not exist yet). Treat this instance as stale for sharing, members and withdrawn material; do not reopen it to participants until those effects are re-applied by hand (docs/pilot-operations.md, Restore)."
+  echo "restore: every restored session is revoked, serving is not started, and the recovery record was replayed up to head $GATE_HEAD with nothing pending (confirmed head $GATE_CONFIRMED)."
+  if ((import)); then
+    echo "WARNING: the record store was filled FROM THIS BACKUP (--import-record --accept-unproven-cutoff), so it ends at the backup's own head $expected_head. Restrictions (withdrawals, member removals, scope reductions) made AFTER the backup are NOT in it, were NOT re-applied and are NOT recoverable; you accepted that (recorded in $(cutoff_accept_path), shown by scripts/pilot-release.sh status). Do not reopen to participants before you have re-applied them from your own record of changes (docs/pilot-operations.md, Recovery record)."
+  else
+    echo "NOTE: the replay is authoritative only if the record store used here is the one the pilot wrote to: every restricting command was acknowledged there before it committed, so nothing it recorded after the backup's head $expected_head is missing; a copy or another store gives no such guarantee beyond its own head ($GATE_HEAD). Compare that head with the last head you saw. An effect recorded for a command that then failed to commit may have been applied although it never happened (the safe direction). Reopen only through scripts/pilot-release.sh promote (docs/pilot-operations.md, Recovery record)."
+  fi
+}
+
+# restore_cutoff_decision <import 0|1> <accept 0|1> <backup head>: after --import-record the record and the expected head both
+# come from the backup itself, so nothing proves what happened after it. Without --accept-unproven-cutoff the restore ends
+# here with the marker kept (exit 1); with it, the acceptance is written to the state dir. A normal restore passes.
+restore_cutoff_decision() {
+  local import=$1 accept=$2 head=$3
+  ((import)) || return 0
+  if ((!accept)); then
+    echo "pilot-backup: THE RESTORE IS NOT ACCEPTED: --import-record rebuilt the record store from this backup, so the record ends at the backup's own head $head and proves nothing about restrictions made after it (withdrawals, removals). The database was restored and the record replayed up to that head, but $(restore_marker_path) stays and blocks promote, rollback and service starts. Do NOT reopen this instance. If you accept that restrictions made after the backup are NOT recoverable, redo the restore in a fresh project (drop its database, empty the target bucket AND the recovery record store) with --import-record --accept-unproven-cutoff (docs/pilot-operations.md, Recovery record)." >&2
+    exit 1
+  fi
+  ( umask 077; printf 'project=%s\nbackup_head=%s\naccepted=%s\nnote=restrictions after the backup are NOT recoverable\n' "${COMPOSE_PROJECT_NAME:-default}" "$head" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$(cutoff_accept_path)" ) \
+    || die "could not record the acceptance in $(cutoff_accept_path); the marker stays"
+  chmod 0600 "$(cutoff_accept_path)"
+}
+
+# restore_recovery_fail <step> [detail]: a failed recovery step of a restore (RC_EXIT and RC_OUT hold the CLI's answer).
+# The database and the bucket are restored, but the cutoff was not proven or the replay is incomplete: the marker stays.
+restore_recovery_fail() {
+  local step=$1 detail=${2:-} hint
+  echo "pilot-backup: $step FAILED: $(recovery_exit_class "$RC_EXIT") (exit $RC_EXIT): ${detail:-$(last_line "$RC_OUT")}" >&2
+  case $RC_EXIT in
+    10) hint="the recovery record is not configured here: set the IDEAPOT_RECOVERY_S3_* variables of the record store" ;;
+    11) hint="the record store holds no initialised record; if the store was lost, redo the restore in a fresh project with --import-record (it covers only what the backup exported)" ;;
+    12 | 13) hint="the record in the store is damaged or discontinuous; do not reopen (docs/pilot-operations.md, Recovery record)" ;;
+    14) hint="the record is older than, or has forked from, the head in the backup manifest; this is not the store the pilot wrote to, or recent segments are lost" ;;
+    15) hint="the record store is unreachable or timed out; make it reachable and redo the restore" ;;
+    16 | 17) hint="effects of the record are not (all) applied to the restored database" ;;
+    18) hint="the record store is not empty, or the exported record of the backup is invalid" ;;
+    *) hint="unexpected failure of the recovery command" ;;
+  esac
+  echo "pilot-backup: THE RESTORE IS INCOMPLETE: the database and objects were restored but the recovery record was NOT proven and replayed, so access withdrawn after the backup may still be granted. $(restore_marker_path) stays and blocks promote, rollback and service starts through the release script. Do NOT reopen this instance. ($hint) To retry: drop this project's database (docker compose down -v for this project only) AND empty the target bucket ${IDEAPOT_S3_BUCKET:-}, then run restore again (omit --import-record when the store already holds the record)." >&2
+  exit 1
+}
+
+# restore_recovery_gate <backup-dir> <expected-head> <import 0|1>: with the restored database in place and the marker
+# still present: optionally import the backup's record into the empty store, replay it (`recovery-apply`, which checks the
+# chain and the head first) and require nothing pending with a second read-only check. Any failure exits through
+# restore_recovery_fail. Sets GATE_HEAD, GATE_APPLY and GATE_CHECK.
+GATE_HEAD= GATE_APPLY= GATE_CHECK= GATE_CONFIRMED=
+restore_recovery_gate() {
+  local dir=$1 head=$2 import=$3 line
+  if ((import)); then
+    echo "restore: importing the backup's recovery record into the empty record store"
+    recovery_cli "$CTX_IMAGE" "$CTX_CONFIG" -v "$dir/recovery-record:/recovery-in:ro" -- recovery-import --from /recovery-in
+    ((RC_EXIT == 0)) || restore_recovery_fail recovery-import
+    line=$(recovery_ok_line recovery-import "$RC_OUT") || restore_recovery_fail recovery-import "unexpected output: $(last_line "$RC_OUT")"
+    echo "restore: $line"
+  fi
+  echo "restore: replaying the recovery record up to its head (expected at least $head)"
+  recovery_cli "$CTX_IMAGE" "$CTX_CONFIG" -- recovery-apply --expected-head "$head"
+  ((RC_EXIT == 0)) || restore_recovery_fail recovery-apply
+  GATE_APPLY=$(recovery_ok_line recovery-apply "$RC_OUT") || restore_recovery_fail recovery-apply "unexpected output: $(last_line "$RC_OUT")"
+  GATE_HEAD=$(recovery_field "$GATE_APPLY" head) && valid_head "$GATE_HEAD" || restore_recovery_fail recovery-apply "no valid head in: $GATE_APPLY"
+  echo "restore: $GATE_APPLY"
+  recovery_cli "$CTX_IMAGE" "$CTX_CONFIG" -- recovery-check --with-db --require-applied --expected-head "$GATE_HEAD"
+  ((RC_EXIT == 0)) || restore_recovery_fail recovery-check
+  GATE_CHECK=$(recovery_ok_line recovery-check "$RC_OUT") || restore_recovery_fail recovery-check "unexpected output: $(last_line "$RC_OUT")"
+  GATE_CONFIRMED=$(recovery_field "$GATE_CHECK" head) || restore_recovery_fail recovery-check "no head in: $GATE_CHECK"
+  [[ $GATE_CONFIRMED == "$GATE_HEAD" ]] || restore_recovery_fail recovery-check "the confirmed head $GATE_CONFIRMED differs from the replayed head $GATE_HEAD"
+  echo "restore: $GATE_CHECK"
+  echo "restore: confirmed head $GATE_CONFIRMED"
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -528,13 +663,16 @@ $verdict"
 # manifest_selftest <dir>: returns the number of the first failing step (every command is checked explicitly: this runs
 # on the left of `||`, where errexit is off).
 manifest_selftest() {
-  local dir=$1 listing
-  mkdir -p "$dir/objects/a/b" || return 1
+  local dir=$1 listing rhead
+  rhead=1:$(printf 'a%.0s' {1..64})
+  mkdir -p "$dir/objects/a/b" "$dir/recovery-record" || return 1
   : > "$dir/.ideapot-backup" || return 1
   printf 'dump' > "$dir/db.dump" || return 1
   printf 'one' > "$dir/objects/a/b/k1" || return 1
   printf 'two' > "$dir/objects/k2" || return 1
-  RELEASE_JSON=null DB_STATE_JSON='{"migrations_applied_max":19,"ledger_event_schema_max":2}' node "$MANIFEST_TOOL" create "$dir" scheduled > /dev/null || return 2
+  printf 'seg0' > "$dir/recovery-record/00000000000000000000.seg" || return 1
+  printf 'seg1' > "$dir/recovery-record/00000000000000000001.seg" || return 1
+  RECOVERY_HEAD=$rhead RELEASE_JSON=null DB_STATE_JSON='{"migrations_applied_max":19,"ledger_event_schema_max":2}' node "$MANIFEST_TOOL" create "$dir" scheduled > /dev/null || return 2
   node "$MANIFEST_TOOL" verify "$dir" > /dev/null || return 3
   [[ $(node "$MANIFEST_TOOL" kind "$dir") == scheduled && $(node "$MANIFEST_TOOL" db-state "$dir") == "19 2" ]] || return 4
   [[ $(stat -c %a "$dir/manifest.json") == 600 ]] || return 5
@@ -567,12 +705,162 @@ manifest_selftest() {
   if node "$MANIFEST_TOOL" verify "$dir" 2> /dev/null; then return 23; fi
   rm "$dir/.ideapot-backup" && mv "$dir/marker.real" "$dir/.ideapot-backup" || return 1
   node "$MANIFEST_TOOL" verify "$dir" > /dev/null || return 7
+  # The recovery record copy: covered by the digests, named by the head, and the head is mandatory for a new manifest.
+  [[ $(node "$MANIFEST_TOOL" recovery-head "$dir") == "$rhead" ]] || return 31
+  printf 'x' >> "$dir/recovery-record/00000000000000000001.seg" || return 1
+  if node "$MANIFEST_TOOL" verify "$dir" 2> /dev/null; then return 32; fi
+  printf 'seg1' > "$dir/recovery-record/00000000000000000001.seg" || return 1
+  node "$MANIFEST_TOOL" verify "$dir" > /dev/null || return 7
+  mv "$dir/recovery-record/00000000000000000001.seg" "$dir/seg1.keep" || return 1
+  if node "$MANIFEST_TOOL" verify "$dir" 2> /dev/null; then return 33; fi
+  mv "$dir/seg1.keep" "$dir/recovery-record/00000000000000000001.seg" || return 1
+  printf 'y' > "$dir/recovery-record/00000000000000000002.seg" || return 1
+  if node "$MANIFEST_TOOL" verify "$dir" 2> /dev/null; then return 34; fi
+  rm "$dir/recovery-record/00000000000000000002.seg" || return 1
+  printf 'z' > "$dir/recovery-record/stray.txt" || return 1
+  if node "$MANIFEST_TOOL" verify "$dir" 2> /dev/null; then return 35; fi
+  rm "$dir/recovery-record/stray.txt" || return 1
+  mv "$dir/recovery-record" "$dir/recovery-record.real" && ln -s recovery-record.real "$dir/recovery-record" || return 1
+  if node "$MANIFEST_TOOL" verify "$dir" 2> /dev/null; then return 36; fi
+  rm "$dir/recovery-record" && mv "$dir/recovery-record.real" "$dir/recovery-record" || return 1
+  node "$MANIFEST_TOOL" verify "$dir" > /dev/null || return 7
+  if RELEASE_JSON=null DB_STATE_JSON='{"migrations_applied_max":19,"ledger_event_schema_max":2}' node "$MANIFEST_TOOL" create "$dir" scheduled > /dev/null 2>&1; then return 37; fi
+  if RECOVERY_HEAD=1:abc RELEASE_JSON=null DB_STATE_JSON='{"migrations_applied_max":19,"ledger_event_schema_max":2}' node "$MANIFEST_TOOL" create "$dir" scheduled > /dev/null 2>&1; then return 38; fi
+  # A version 1 manifest (before 13.18) still verifies, but it has no head to restore against.
+  cp "$dir/manifest.json" "$dir/manifest.v2" || return 1
+  node -e 'const f = process.argv[1] + "/manifest.json"; const fs = require("node:fs"); const m = JSON.parse(fs.readFileSync(f, "utf8")); m.version = 1; delete m.recovery_head; delete m.recovery_record; fs.writeFileSync(f, JSON.stringify(m));' "$dir" || return 1
+  mv "$dir/recovery-record" "$dir/recovery-record.away" || return 1
+  node "$MANIFEST_TOOL" verify "$dir" > /dev/null || return 39
+  if node "$MANIFEST_TOOL" recovery-head "$dir" > /dev/null 2>&1; then return 40; fi
+  mv "$dir/recovery-record.away" "$dir/recovery-record" || return 1
+  if node "$MANIFEST_TOOL" verify "$dir" 2> /dev/null; then return 29; fi
+  mv "$dir/manifest.v2" "$dir/manifest.json" || return 1
+  # Version 2 without a head is refused.
+  cp "$dir/manifest.json" "$dir/manifest.keep" || return 1
+  node -e 'const f = process.argv[1] + "/manifest.json"; const fs = require("node:fs"); const m = JSON.parse(fs.readFileSync(f, "utf8")); delete m.recovery_head; fs.writeFileSync(f, JSON.stringify(m));' "$dir" || return 1
+  if node "$MANIFEST_TOOL" verify "$dir" 2> /dev/null; then return 28; fi
+  mv "$dir/manifest.keep" "$dir/manifest.json" || return 1
+  node "$MANIFEST_TOOL" verify "$dir" > /dev/null || return 7
   # The database state is mandatory, when writing and when reading.
-  if RELEASE_JSON=null DB_STATE_JSON=null node "$MANIFEST_TOOL" create "$dir" scheduled > /dev/null 2>&1; then return 24; fi
-  if RELEASE_JSON=null DB_STATE_JSON='{"migrations_applied_max":"19","ledger_event_schema_max":2}' node "$MANIFEST_TOOL" create "$dir" scheduled > /dev/null 2>&1; then return 25; fi
+  if RECOVERY_HEAD=$rhead RELEASE_JSON=null DB_STATE_JSON=null node "$MANIFEST_TOOL" create "$dir" scheduled > /dev/null 2>&1; then return 24; fi
+  if RECOVERY_HEAD=$rhead RELEASE_JSON=null DB_STATE_JSON='{"migrations_applied_max":"19","ledger_event_schema_max":2}' node "$MANIFEST_TOOL" create "$dir" scheduled > /dev/null 2>&1; then return 25; fi
   node -e 'const f = process.argv[1] + "/manifest.json"; const fs = require("node:fs"); const m = JSON.parse(fs.readFileSync(f, "utf8")); delete m.db_state.ledger_event_schema_max; fs.writeFileSync(f, JSON.stringify(m));' "$dir" || return 1
   if node "$MANIFEST_TOOL" verify "$dir" 2> /dev/null; then return 26; fi
   if node "$MANIFEST_TOOL" db-state "$dir" > /dev/null 2>&1; then return 27; fi
+  return 0
+}
+
+# gate_selftest <dir>: the recovery paths of `backup` (check, export) and `restore` (import, apply, check) against a
+# scripted fake `docker` (a shell function shadows the binary; the real one is never called). Returns the number of the
+# first failing step. Every scenario runs in a subshell because the failure paths exit.
+gate_selftest() {
+  # The fake docker reads fake_head, never `head`: bash scoping is dynamic, so the `local head` of the functions under test
+  # (backup_recovery_step, restore_recovery_gate) would shadow it.
+  local dir=$1 head other out rc log fake_head
+  head=7:$(printf 'b%.0s' {1..64})
+  fake_head=$head
+  other=7:$(printf 'c%.0s' {1..64})
+  mkdir -p "$dir/gate/bk/recovery-record" "$dir/gate/tmp" || return 1
+  FAKE_LOG=$dir/gate/fake.log
+  docker() {
+    printf '%s\n' "$*" >> "$FAKE_LOG"
+    case "$*" in
+      *"/app/cli recovery-import"*) printf '%s\n' "${FAKE_IMPORT_OUT-recovery-import: ok head=$fake_head}"; return "${FAKE_IMPORT_RC:-0}" ;;
+      *"/app/cli recovery-apply"*) printf '%s\n' "${FAKE_APPLY_OUT-recovery-apply: ok head=$fake_head applied=1 skipped=0 noop=0}"; return "${FAKE_APPLY_RC:-0}" ;;
+      *"/app/cli recovery-check"*) printf '%s\n' "${FAKE_CHECK_OUT-recovery-check: ok head=$fake_head segments=3 effects=2 pending=0}"; return "${FAKE_CHECK_RC:-0}" ;;
+      *"/app/cli recovery-export"*) printf '%s\n' "${FAKE_EXPORT_OUT-recovery-export: ok head=$fake_head segments=8}"; return "${FAKE_EXPORT_RC:-0}" ;;
+    esac
+    return 0
+  }
+  # gate_scenario <import 0|1> [VAR=value...]: the restore gate with the marker begun; sets out, rc and log.
+  gate_scenario() {
+    local import=$1
+    shift
+    : > "$FAKE_LOG"
+    rc=0
+    out=$(
+      (
+        export IDEAPOT_PILOT_STATE_DIR=$dir/gate/st COMPOSE_PROJECT_NAME=gate IDEAPOT_S3_BUCKET=bucket "$@"
+        CTX_IMAGE=sha256:img CTX_CONFIG=$dir/gate/cfg
+        rm -rf -- "$IDEAPOT_PILOT_STATE_DIR"
+        restore_marker_begin "$dir/gate/bk" || exit 90
+        restore_recovery_gate "$dir/gate/bk" "$head" "$import"
+        [[ -e $(restore_marker_path) ]] || exit 91
+        echo GATE-RETURNED
+      ) 2>&1
+    ) || rc=$?
+    log=$(cat "$FAKE_LOG")
+  }
+  # backup_scenario [VAR=value...]: the backup's check and export; sets out, rc and log.
+  backup_scenario() {
+    : > "$FAKE_LOG"
+    rm -rf -- "$dir/gate/tmp/recovery-record"
+    rc=0
+    out=$(
+      (
+        export IDEAPOT_PILOT_STATE_DIR=$dir/gate/st "$@"
+        CTX_IMAGE=sha256:img CTX_CONFIG=$dir/gate/cfg
+        backup_recovery_step "$dir/gate/tmp"
+        echo "HEAD $BK_RECOVERY_HEAD"
+      ) 2>&1
+    ) || rc=$?
+    log=$(cat "$FAKE_LOG")
+  }
+
+  # Restore, clean record: apply, then the final check; the marker is the caller's to clear.
+  gate_scenario 0
+  [[ $rc == 0 && $out == *GATE-RETURNED* && $log != *recovery-import* ]] || return 41
+  [[ $log == *"recovery-apply --expected-head $head"* && $log == *"recovery-check --with-db --require-applied --expected-head $head"* ]] || return 42
+  [[ $(grep -n 'recovery-apply' <<< "$log" | head -n 1 | cut -d: -f1) -lt $(grep -n 'recovery-check' <<< "$log" | head -n 1 | cut -d: -f1) ]] || return 43
+  # A failing replay (stale record) keeps the marker, names the class and the exit code, and never reaches the final check.
+  gate_scenario 0 FAKE_APPLY_RC=14 'FAKE_APPLY_OUT=recovery-apply: FAIL stale: store head is older than expected'
+  [[ $rc == 1 && $out == *"stale-or-forked"* && $out == *"exit 14"* && $out == *"INCOMPLETE"* && $out != *GATE-RETURNED* && $log != *recovery-check* ]] || return 44
+  [[ -e $dir/gate/st/restore-incomplete ]] || return 45
+  # Every other class is named, and a failure of the final check (pending effects) refuses too.
+  gate_scenario 0 FAKE_APPLY_RC=12 'FAKE_APPLY_OUT=recovery-apply: FAIL corrupt: digest'
+  [[ $rc == 1 && $out == *"corrupt (exit 12)"* ]] || return 46
+  gate_scenario 0 FAKE_APPLY_RC=11 'FAKE_APPLY_OUT=recovery-apply: FAIL missing: not initialised'
+  [[ $rc == 1 && $out == *"missing (exit 11)"* && $out == *"--import-record"* ]] || return 47
+  gate_scenario 0 FAKE_CHECK_RC=16 'FAKE_CHECK_OUT=recovery-check: FAIL unapplied: 2 effect(s) pending'
+  [[ $rc == 1 && $out == *"unapplied-effects (exit 16)"* && $out != *GATE-RETURNED* && -e $dir/gate/st/restore-incomplete ]] || return 48
+  gate_scenario 0 FAKE_APPLY_OUT=garbage
+  [[ $rc == 1 && $out == *"unexpected"* && $out != *GATE-RETURNED* ]] || return 49
+  # --import-record: the import comes first, from the backup's directory mounted read-only; a rejected import stops the restore.
+  gate_scenario 1
+  [[ $rc == 0 && $log == *"/app/cli recovery-import --from /recovery-in"* && $log == *"/recovery-in:ro"* ]] || return 50
+  [[ $(grep -n 'recovery-import' <<< "$log" | head -n 1 | cut -d: -f1) -lt $(grep -n 'recovery-apply' <<< "$log" | head -n 1 | cut -d: -f1) ]] || return 51
+  gate_scenario 1 FAKE_IMPORT_RC=18 'FAKE_IMPORT_OUT=recovery-import: FAIL import-rejected: the record store is not empty'
+  [[ $rc == 1 && $out == *"import-rejected (exit 18)"* && $log != *recovery-apply* && -e $dir/gate/st/restore-incomplete ]] || return 52
+
+  # Backup: the check comes first, then the export; both must agree on the head, and any failure aborts.
+  backup_scenario
+  [[ $rc == 0 && $out == *"HEAD $head"* && -d $dir/gate/tmp/recovery-record ]] || return 61
+  [[ $(grep -n 'recovery-check' <<< "$log" | head -n 1 | cut -d: -f1) -lt $(grep -n 'recovery-export' <<< "$log" | head -n 1 | cut -d: -f1) ]] || return 62
+  [[ $log != *"--with-db"* && $log == *"recovery-export --out /recovery-out"* ]] || return 63
+  backup_scenario FAKE_CHECK_RC=11 'FAKE_CHECK_OUT=recovery-check: FAIL missing: the record is not initialised'
+  [[ $rc == 1 && $out == *"missing"* && $out == *"exit 11"* && $out == *"nothing was kept"* && $log != *recovery-export* ]] || return 64
+  backup_scenario FAKE_CHECK_RC=12 'FAKE_CHECK_OUT=recovery-check: FAIL corrupt: bad digest'
+  [[ $rc == 1 && $out == *"corrupt"* && $log != *recovery-export* ]] || return 65
+  backup_scenario "FAKE_EXPORT_OUT=recovery-export: ok head=$other segments=8"
+  [[ $rc == 1 && $out == *"changed between"* ]] || return 66
+  backup_scenario FAKE_EXPORT_RC=15 'FAKE_EXPORT_OUT=recovery-export: FAIL store-unavailable: timeout'
+  [[ $rc == 1 && $out == *"store-unavailable"* ]] || return 67
+  backup_scenario FAKE_CHECK_OUT=garbage
+  [[ $rc == 1 && $out == *"unexpected recovery-check output"* ]] || return 68
+  # The final check runs against the head recovery-apply reported, and the head it confirms is reported.
+  gate_scenario 0 "FAKE_APPLY_OUT=recovery-apply: ok head=$other applied=1 skipped=0 noop=0" "FAKE_CHECK_OUT=recovery-check: ok head=$other segments=3 effects=2 pending=0"
+  [[ $rc == 0 && $log == *"recovery-check --with-db --require-applied --expected-head $other"* && $out == *"confirmed head $other"* ]] || return 71
+  gate_scenario 0 "FAKE_CHECK_OUT=recovery-check: ok head=$other segments=3 effects=2 pending=0"
+  [[ $rc == 1 && $out == *"differs"* && $out != *GATE-RETURNED* ]] || return 72
+  # The recorded floor (release record) is passed to the backup's check; a malformed one aborts.
+  mkdir -p "$dir/gate/st" && printf '{"current":"r1","releases":{"r1":{}},"recovery_floor":"%s"}' "$head" > "$dir/gate/st/releases.json" || return 1
+  backup_scenario
+  [[ $rc == 0 && $log == *"recovery-check --expected-head $head"* ]] || return 73
+  printf '{"current":"r1","releases":{"r1":{}},"recovery_floor":"junk"}' > "$dir/gate/st/releases.json" || return 1
+  backup_scenario
+  [[ $rc == 1 && $out == *"recovery_floor"* && $log != *recovery-export* ]] || return 74
+  rm -f "$dir/gate/st/releases.json"
+  unset -f docker gate_scenario backup_scenario
   return 0
 }
 
@@ -638,6 +926,28 @@ self_test() {
     [[ ! -e $(restore_marker_path) ]] || exit 6
   ) || rc=$?
   ((rc == 0)) || { echo "self-test: restore marker step $rc" >&2; rm -rf -- "$dir"; return 1; }
+  # The unproven-cutoff decision of an --import-record restore: refused (marker kept) unless explicitly accepted; the
+  # acceptance is recorded with a timestamp and a new restore forgets an older acceptance.
+  rc=0
+  (
+    IDEAPOT_PILOT_STATE_DIR=$dir/cut
+    COMPOSE_PROJECT_NAME=c1
+    restore_marker_begin /some/backup || exit 1
+    restore_cutoff_decision 0 0 1:x || exit 2
+    [[ ! -e $(cutoff_accept_path) ]] || exit 3
+    out=$( ( restore_cutoff_decision 1 0 1:x; echo DECIDED ) 2>&1 ) && exit 4
+    [[ $out == *"--accept-unproven-cutoff"* && $out != *DECIDED* && -e $(restore_marker_path) && ! -e $(cutoff_accept_path) ]] || exit 5
+    restore_cutoff_decision 1 1 1:x || exit 6
+    [[ -e $(restore_marker_path) && $(stat -c %a "$(cutoff_accept_path)") == 600 ]] || exit 7
+    grep -q '^accepted=20' "$(cutoff_accept_path)" && grep -q '^backup_head=1:x$' "$(cutoff_accept_path)" || exit 8
+    restore_marker_begin /some/backup || exit 9
+    [[ ! -e $(cutoff_accept_path) ]] || exit 10
+  ) || rc=$?
+  ((rc == 0)) || { echo "self-test: cutoff decision step $rc" >&2; rm -rf -- "$dir"; return 1; }
+  # The recovery paths of backup and restore against a scripted fake docker.
+  rc=0
+  gate_selftest "$dir" || rc=$?
+  ((rc == 0)) || { echo "self-test: recovery gate step $rc" >&2; rm -rf -- "$dir"; return 1; }
   rm -rf -- "$dir"
   echo "pilot-backup self-test ok"
 }
@@ -647,7 +957,7 @@ usage() {
 usage: $0 backup <backup-root> [--kind scheduled|pre-promotion] [--pull]
        $0 verify <backup-dir>
        $0 prune <backup-root> [--keep-scheduled 12] [--keep-pre-promotion 5] [--apply]
-       $0 restore <backup-dir> --image <image> [--assert-embedded <migrations_max> <event_schema_max>] [--pull]
+       $0 restore <backup-dir> --image <image> [--assert-embedded <migrations_max> <event_schema_max>] [--import-record [--accept-unproven-cutoff]] [--pull]
        $0 --self-test
 EOF
   exit 2

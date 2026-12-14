@@ -24,6 +24,7 @@ pub mod presence;
 pub mod progress;
 pub mod projection;
 pub mod realtime;
+pub mod recovery_record;
 pub mod render;
 pub mod signing_key;
 pub mod topic;
@@ -71,6 +72,7 @@ pub use projection::{
     ProjectionReadError, ProjectionReaderPort, ProjectionWriteError, ProjectionWriterPort,
 };
 pub use realtime::{EventScope, ReplayBatch, ReplayGapError, SequencedEvent};
+pub use recovery_record::{RecoveryRecordError, RecoveryRecordPort};
 pub use render::{
     ContentProvenance, ContentRenderPort, DiagramError, RenderError, RenderInput, RenderedOutput,
 };
