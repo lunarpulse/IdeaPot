@@ -273,6 +273,10 @@ pub(crate) struct FrameReads {
     /// either (or a failure), the settings screen has opened.
     pub(crate) sharing_policy: Option<ideapot_wire::SharingPolicyWire>,
     pub(crate) sharing_policy_failed: bool,
+    /// The connector scopes the settings screen shows read only: given
+    /// them (or a failure), the read answered (or failed in passing).
+    pub(crate) connector_scopes: Option<ideapot_wire::connector::ConnectorScopesWire>,
+    pub(crate) connector_scopes_failed: bool,
     pub(crate) notifications: Option<ideapot_wire::NotificationSettingsWire>,
     pub(crate) notifications_failed: bool,
     /// The deployment's automation limit (a failure beside a given policy is
@@ -344,6 +348,7 @@ pub(crate) fn provide_frame_artifacts(
     data: &ideapot_wire::workbench::TopicWorkbenchWire,
     reads: FrameReads,
 ) -> crate::topic_frame::TopicFrameState {
+    use crate::topic_frame::ConnectorScopesSnapshot;
     use crate::topic_frame::{
         panel_read_refused, use_workbench_forms, AgreementSnapshot, ArtifactsSnapshot,
         ClientRelaySnapshot, ConceptsSnapshot, DetailRequest, ExecutionsSnapshot, FrameLatch,
@@ -367,6 +372,8 @@ pub(crate) fn provide_frame_artifacts(
         relay_summary_failed,
         sharing_policy,
         sharing_policy_failed,
+        connector_scopes,
+        connector_scopes_failed,
         notifications,
         notifications_failed,
         automation_policy,
@@ -580,6 +587,19 @@ pub(crate) fn provide_frame_artifacts(
         }),
         refusal: None,
     });
+    let connector_scopes_resource: Resource<ReadResult<ConnectorScopesSnapshot>> =
+        use_resource(move || pending_or_offline(connector_scopes_failed));
+    let connector_scopes_state = use_signal(move || ReadState {
+        last: connector_scopes.map(|data| {
+            Rc::new(PanelSnapshot {
+                data: Rc::new(data),
+                cursor: "c8".into(),
+                minimum: None,
+                reload: 0,
+            })
+        }),
+        refusal: None,
+    });
     // A failure beside given settings is a read again that failed: the
     // last successful read stays (see `NotificationRead`).
     let notifications_resource: Resource<ReadResult<ideapot_wire::NotificationSettingsWire>> =
@@ -741,6 +761,13 @@ pub(crate) fn provide_frame_artifacts(
         sharing_policy: PanelRead {
             resource: sharing_policy_resource,
             state: sharing_policy_state,
+            latch,
+            refused: panel_read_refused,
+            active: Some(settings_active),
+        },
+        connector_scopes: PanelRead {
+            resource: connector_scopes_resource,
+            state: connector_scopes_state,
             latch,
             refused: panel_read_refused,
             active: Some(settings_active),

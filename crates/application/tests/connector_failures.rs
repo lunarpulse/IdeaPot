@@ -25,7 +25,7 @@ use ideapot_application::{
     testkit::{
         blob_memory::MemoryBlobStore,
         commit_memory::MemoryCommitPort,
-        connector_stub::StubConnectorFetch,
+        connector_stub::{seed_connector_scope, StubConnectorFetch},
         determinism_fakes::{FakeClock, FakeId},
         extraction_stub::StubExtractionPort,
         log_capture::LogCapture,
@@ -233,6 +233,8 @@ struct World {
     stub: Arc<StubConnectorFetch>,
     ids: FakeId,
     clock: Arc<FakeClock>,
+    /// The grant of `fake-docs`, whole origin.
+    grant: Uuid,
     topic: Uuid,
     next_command: AtomicUsize,
     admission: ConnectorAdmission,
@@ -273,6 +275,28 @@ impl World {
             stub: Arc::new(StubConnectorFetch::new(
                 ConnectorsConfig::parse(CONFIG).expect("config"),
             )),
+            // Both configured connections are granted whole: these tests are
+            // not about scopes.
+            grant: {
+                seed_connector_scope(
+                    store.as_ref(),
+                    store.as_ref(),
+                    opened.topic_id,
+                    "fake-public",
+                    "http://public-web.connector-fake.test:8090",
+                    "/",
+                )
+                .await;
+                seed_connector_scope(
+                    store.as_ref(),
+                    store.as_ref(),
+                    opened.topic_id,
+                    "fake-docs",
+                    "http://connector-fake:8090",
+                    "/",
+                )
+                .await
+            },
             store,
             ids,
             clock,
@@ -330,6 +354,7 @@ impl World {
             fetch,
             ids: &self.ids,
             content: self.store.as_ref(),
+            ledger: self.store.as_ref(),
             admission: &self.admission,
             clock: self.clock.as_ref(),
         }
@@ -605,6 +630,7 @@ fn raw_online(w: &World, n: u128, issue: Option<ConnectorIssue>) -> MaterialRegi
                 .then(|| ideapot_application::ContentDigest::of(b"text")),
             issue,
             revision: None,
+            grant: Some(w.grant),
         }),
     }
 }
@@ -677,7 +703,7 @@ async fn store_revision(w: &World, event: MaterialRevised) {
     .await;
 }
 
-fn fetched_source(provider: u128, connection: &str) -> ConnectorSource {
+fn fetched_source(w: &World, provider: u128, connection: &str) -> ConnectorSource {
     ConnectorSource {
         kind: ConnectorKind::Web,
         connection: connection.into(),
@@ -689,6 +715,7 @@ fn fetched_source(provider: u128, connection: &str) -> ConnectorSource {
         body_sha256: Some(ideapot_application::ContentDigest::of(b"revised")),
         issue: None,
         revision: Some(reference(provider + 1)),
+        grant: Some(w.grant),
     }
 }
 
@@ -1275,7 +1302,7 @@ async fn a_lost_original_location_or_contradicting_revisions_make_import_again_u
         (
             "online material revised with another connection",
             52,
-            Some(fetched_source(5290, "fake-public")),
+            Some(fetched_source(&w, 5290, "fake-public")),
         ),
     ];
     for (name, material, connector) in cases {
@@ -1309,7 +1336,7 @@ async fn a_lost_original_location_or_contradicting_revisions_make_import_again_u
     store_raw(&w, &plain, false).await;
     store_revision(
         &w,
-        revision_event(&w, 53, 2, Some(fetched_source(5390, "fake-docs"))),
+        revision_event(&w, 53, 2, Some(fetched_source(&w, 5390, "fake-docs"))),
     )
     .await;
     assert_eq!(
@@ -1322,7 +1349,7 @@ async fn a_lost_original_location_or_contradicting_revisions_make_import_again_u
     store_raw(&w, &registered, true).await;
     store_revision(
         &w,
-        revision_event(&w, 54, 2, Some(fetched_source(5490, "fake-docs"))),
+        revision_event(&w, 54, 2, Some(fetched_source(&w, 5490, "fake-docs"))),
     )
     .await;
     let view = w.workbench().read(id(OWNER), w.topic).await.unwrap();

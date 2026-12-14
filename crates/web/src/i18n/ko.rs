@@ -573,13 +573,13 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::DefaultLoading => "공유 기본값을 불러오는 중…".into(),
         Msg::DefaultFailed => "공유 기본값을 불러오지 못했습니다. 공개 범위를 직접 고르세요.".into(),
         Msg::OnlineNotice => "온라인 자료는 미리 볼 때와 등록할 때 허용된 출처에서 가져옵니다. 나만 볼 수 있고 아직 공유할 수 없으며 AI에 보내지 않습니다.".into(),
-        Msg::OnlineNoSources => "이 배포에는 설정된 온라인 출처가 없습니다.".into(),
+        Msg::OnlineNoSources => "이 사안에 허용된 온라인 출처가 없습니다. 공유 관리자가 허용할 수 있습니다.".into(),
         Msg::OnlineStoredNote => "저장되는 것: 주소, 출처, 수집 시각, 버전과 아래의 글 사본입니다.".into(),
         Msg::OnlineUnconfirmedNote => "저장되는 것: 주소, 출처, 수집 시각과 이 이유입니다. 이 자료는 확인되지 않은 것으로 표시되어 근거나 AI 맥락으로 쓰이지 않습니다.".into(),
         Msg::OnlinePreviewUnknown => "미리보기를 끝내지 못했습니다. 다시 시도하세요.".into(),
         Msg::OnlineSourcesLoading => "온라인 출처를 불러오는 중…".into(),
         Msg::OnlineSourcesFailed => "온라인 출처를 불러오지 못했습니다.".into(),
-        Msg::OnlineAllowedPrefix { origins } => format!("허용된 주소의 시작: {origins}").into(),
+        Msg::OnlineAllowedPrefix { prefixes } => format!("허용된 주소의 시작: {prefixes}").into(),
         Msg::OnlineAddressLabel => "주소".into(),
         Msg::PreviewOnlineAction => "온라인 자료 미리보기".into(),
         Msg::PreviewHeading => "미리보기".into(),
@@ -2517,6 +2517,16 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::SummaryTitleDisagreements => "이견과 한계".into(),
         Msg::SummaryTitleNextActions => "다음 행동".into(),
         // </15.1>
+        // <11.4>
+        Msg::ConnectorScopesHeading => "커넥터 범위".into(),
+        Msg::ConnectorScopesNote => "커넥터 범위는 공유 관리자가 CLI로만 허용하고 철회합니다. 범위가 연결 자체로 닿을 수 있는 곳을 넓히지는 않습니다.".into(),
+        Msg::ConnectorScopesEmpty => "이 사안에 허용된 커넥터 범위가 없습니다.".into(),
+        Msg::ConnectorScopesFailed => "커넥터 범위를 불러오지 못했습니다.".into(),
+        Msg::ConnectorScopesLoading => "커넥터 범위를 불러오는 중…".into(),
+        Msg::ConnectorScopeLine { source, boundary, allowed } => format!("{source} — {boundary}: {allowed}").into(),
+        Msg::OnlineScopeRevoked => "커넥터 범위 철회됨".into(),
+        Msg::OnlineScopeRevokedNote => "관리자가 이 자료를 가져온 범위를 철회했습니다. 기록된 버전은 그대로 남지만 다시 가져오거나 새로 고치거나 새 근거로 인용할 수 없습니다.".into(),
+        // </11.4>
     }
 }
 

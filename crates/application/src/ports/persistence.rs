@@ -393,6 +393,7 @@ pub fn workbench_topic_of(event: &crate::DomainEvent) -> Option<Uuid> {
         DomainEvent::GeneratedArtifact(event) => Some(event.topic_id()),
         DomainEvent::Concept(event) => Some(event.topic_id()),
         DomainEvent::Delivery(event) => Some(event.topic_id()),
+        DomainEvent::ConnectorScope(event) => Some(event.topic_id()),
         DomainEvent::MaterialRegistered(event) => Some(event.topic_id),
         DomainEvent::ItemShared(event) => Some(event.topic_id),
         DomainEvent::ShareStopped(event) => Some(event.topic_id),

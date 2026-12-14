@@ -11,7 +11,9 @@
 //! so they are checked against the same table before the request.
 //!
 //! Redirects are followed by hand: every hop is checked again against the
-//! connection's allowed origins by the application's pure check, then against
+//! connection's allowed origins by the application's pure check and against
+//! the topic's scope grants (`WebFetchRequest::permitted`; a hop outside every
+//! grant is refused even on the same origin), then against
 //! the network policy when its name is resolved; more than `max_redirects`
 //! hops is an invalid response. The whole fetch (redirects and body) runs
 //! inside `web.timeout_ms`; the body is bounded by `Content-Length` and by
@@ -252,10 +254,17 @@ impl WebFetcher {
             budget,
             credential,
             forbidden,
+            permitted,
         } = request;
         let mut current = address.clone();
         let mut redirects = 0u32;
         loop {
+            // Every hop, the first included, must be inside one of the
+            // topic's grants: a redirect out of a grant, even on the same
+            // origin, is refused before its target is requested.
+            if permitted.permits(&connection.id, &current).is_none() {
+                return WebFetchOutcome::Refused;
+            }
             let Ok(url) = Url::parse(current.request_url()) else {
                 return WebFetchOutcome::Refused;
             };
@@ -562,6 +571,10 @@ mod tests {
         let run = |connection: &ideapot_application::connectors_config::WebConnection| {
             let address = check_address(connection, "http://auth.test:1/x").unwrap();
             let budget = budget();
+            let permitted = ideapot_application::PermittedWebScopes::whole_connection(
+                connection,
+                ideapot_application::Uuid::from_u128(1),
+            );
             let (client, guard) = (client.clone(), *guard);
             let fetcher = &fetcher;
             let connection = connection.clone();
@@ -577,6 +590,7 @@ mod tests {
                             budget: &budget,
                             credential: Some(secret),
                             forbidden: &[],
+                            permitted: &permitted,
                         },
                     )
                     .await

@@ -15,11 +15,11 @@ use std::sync::{Arc, Mutex};
 
 use ideapot_adapters::connector::fake::{DocumentSpec, FakeSource};
 use ideapot_adapters::connector::{FileCredentialStore, WebFetcher};
-use ideapot_application::connectors_config::{check_address, ConnectorsConfig};
+use ideapot_application::connectors_config::{check_address, ConnectorsConfig, WebConnection};
 use ideapot_application::input_budget::WebBudget;
 use ideapot_application::{
-    ConnectorFetchPort, ConnectorIssue, ConnectorSecret, SecretFileName, WebFetchOutcome,
-    WebFetchRequest,
+    ConnectorFetchPort, ConnectorIssue, ConnectorSecret, PermittedWebScopes, SecretFileName,
+    WebFetchOutcome, WebFetchRequest,
 };
 use tracing_subscriber::fmt::format::FmtSpan;
 
@@ -32,6 +32,12 @@ fn budget() -> WebBudget {
         timeout_ms: 3_000,
         max_redirects: 3,
     }
+}
+
+/// Every origin of the connection under one grant: the fetches that are not
+/// about scopes.
+fn permit(connection: &WebConnection) -> PermittedWebScopes {
+    PermittedWebScopes::whole_connection(connection, ideapot_application::Uuid::from_u128(1))
 }
 
 fn planted() -> String {
@@ -197,6 +203,7 @@ impl Lab {
                 budget: &budget(),
                 credential,
                 forbidden: &[],
+                permitted: &permit(connection),
             })
             .await
     }
@@ -309,6 +316,7 @@ async fn a_credentialed_request_carries_no_value_in_its_debug_text() {
         budget: &budget(),
         credential: Some(&secret),
         forbidden: &[],
+        permitted: &permit(connection),
     };
     let text = format!("{request:?} {secret:?}");
     assert!(text.contains("ConnectorSecret([redacted])"), "{text}");
@@ -477,6 +485,7 @@ async fn an_atomic_rotation_under_concurrent_fetches_never_presents_a_partial_va
                         budget: &budget(),
                         credential: Some(&secret),
                         forbidden: &[],
+                        permitted: &permit(connection),
                     })
                     .await;
                 assert!(
@@ -885,6 +894,7 @@ async fn send_with(
             budget: &budget(),
             credential: Some(current),
             forbidden,
+            permitted: &permit(connection),
         })
         .await
 }

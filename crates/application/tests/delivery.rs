@@ -2614,6 +2614,15 @@ async fn register_online(f: &Fixture, material: Uuid, base: u128, title: &str, f
         ConnectorIssue, ConnectorKind, ConnectorSource, ConnectorVersion, ContentDigest,
         DomainEvent, MaterialAudience, MaterialRegistered, OnlineFormat, SourceBoundary,
     };
+    let grant = ideapot_application::testkit::connector_stub::seed_connector_scope(
+        f.store.as_ref(),
+        f.store.as_ref(),
+        f.topic,
+        "fake-docs",
+        "http://connector-fake:8090",
+        "/",
+    )
+    .await;
     let event = DomainEvent::MaterialRegistered(MaterialRegistered {
         schema_version: 1,
         material_id: material,
@@ -2638,6 +2647,7 @@ async fn register_online(f: &Fixture, material: Uuid, base: u128, title: &str, f
             body_sha256: (!failed).then(|| ContentDigest::of(b"Online text")),
             issue: failed.then_some(ConnectorIssue::NotFound),
             revision: None,
+            grant: Some(grant),
         }),
     });
     commit_raw(

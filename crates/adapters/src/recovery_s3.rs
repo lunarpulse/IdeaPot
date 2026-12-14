@@ -684,6 +684,7 @@ mod tests {
             member_id: None,
             material_id: None,
             account_id: None,
+            grant_id: None,
             provider: None,
             purpose: None,
             actor_id: Some(uuid(3)),

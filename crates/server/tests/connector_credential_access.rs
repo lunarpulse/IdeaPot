@@ -8,26 +8,28 @@
 //! entry 1 are unchanged and a non-member's refusal reads no secret file.
 #![cfg(feature = "server")]
 
+use async_trait::async_trait;
 use ideapot_application::{
     connectors_config::ConnectorsConfig,
     handle_membership, handle_open_topic,
     ports::identity::{with_request_principal, RequestIdentity},
+    ports::realtime::{EventScope, ReplayBatch},
     testkit::{
         acquisition_stub::AcquisitionStub,
         commit_memory::MemoryCommitPort,
-        connector_stub::StubConnectorFetch,
+        connector_stub::{seed_connector_scope, StubConnectorFetch},
         determinism_fakes::{FakeClock, FakeId},
         fakes::make_in_memory_ledger,
         inspection::{assert_secret_absent, json_keys as keys},
         log_capture::LogCapture,
         render_stub::StubContentRenderPort,
     },
-    ConnectorFetchPort, FetchedBody, MembershipAction, MembershipRequest, OnlineFormat,
-    OpenTopicRequest, Principal, WebFetchOutcome,
+    ConnectorFetchPort, FetchedBody, LedgerReaderPort, MembershipAction, MembershipRequest,
+    OnlineFormat, OpenTopicRequest, PortError, Principal, RecordedDomainEvent, WebFetchOutcome,
 };
 use ideapot_kernel::{
     hashchain::{Actor, ActorKind},
-    Uuid,
+    LedgerPosition, Uuid,
 };
 use ideapot_web::{
     app_state::{init_app_state, AppState},
@@ -142,11 +144,31 @@ async fn a_planted_secret_reaches_no_response_error_log_or_span_on_any_server_pa
     stub.script(DOC, page(BODY.as_bytes()));
     stub.accept_only(&[&secret, &rotated]);
     stub.set_secret(FILE, &secret);
+    // Both configured connections are granted whole: this test is about the
+    // secret, not about scopes.
+    for (connection, origin) in [
+        ("fake-docs", "http://connector-fake:8090"),
+        (
+            "fake-auth-docs",
+            "http://auth-docs.connector-fake.test:8090",
+        ),
+    ] {
+        seed_connector_scope(
+            store.as_ref(),
+            store.as_ref(),
+            topic,
+            connection,
+            origin,
+            "/",
+        )
+        .await;
+    }
     let connector: Arc<dyn ConnectorFetchPort> = stub.clone();
-    let (writer, reader) = make_in_memory_ledger();
+    let (writer, _) = make_in_memory_ledger();
     init_app_state(AppState {
         ledger_writer: Box::new(writer),
-        ledger_reader: Box::new(reader),
+        // The scope stream is read from the same store the commits go to.
+        ledger_reader: Box::new(StoreLedger(store.clone())),
         renderer: Box::new(StubContentRenderPort::new()),
         acquisition: Box::new(AcquisitionStub::with_error(
             ideapot_application::ports::acquisition::AcquisitionError::InvalidFormat(
@@ -202,7 +224,7 @@ async fn a_planted_secret_reaches_no_response_error_log_or_span_on_any_server_pa
     assert!(first.contains("fake-auth-docs"));
     assert_eq!(
         keys(&first),
-        sorted(vec!["connection", "label", "boundary", "origins"])
+        sorted(vec!["connection", "label", "boundary", "allowed_prefixes"])
     );
     assert!(!json(&sources).contains(FILE));
     keep(&mut shown, "sources", json(&sources));
@@ -260,7 +282,8 @@ async fn a_planted_secret_reaches_no_response_error_log_or_span_on_any_server_pa
             "version_kind",
             "sha256",
             "issue",
-            "can_import_again"
+            "can_import_again",
+            "scope_revoked"
         ])
     );
     keep(&mut shown, "read after success", json(&read));
@@ -416,4 +439,29 @@ async fn a_planted_secret_reaches_no_response_error_log_or_span_on_any_server_pa
         .collect();
     assert!(values.contains(&secret) && values.contains(&rotated));
     assert_secret_absent(&[&secret, &rotated], &shown);
+}
+
+/// The ledger the commits went to, so the scope stream the service reads is
+/// the one the grants were recorded in.
+struct StoreLedger(Arc<MemoryCommitPort>);
+
+#[async_trait]
+impl LedgerReaderPort for StoreLedger {
+    async fn load_events(&self, stream_id: Uuid) -> Result<Vec<RecordedDomainEvent>, PortError> {
+        self.0.load_events(stream_id).await
+    }
+    async fn load_events_from(
+        &self,
+        stream_id: Uuid,
+        after_version: u64,
+    ) -> Result<Vec<RecordedDomainEvent>, PortError> {
+        self.0.load_events_from(stream_id, after_version).await
+    }
+    async fn load_events_after_global(
+        &self,
+        after_cursor: LedgerPosition,
+        scope: &EventScope,
+    ) -> Result<ReplayBatch, PortError> {
+        self.0.load_events_after_global(after_cursor, scope).await
+    }
 }

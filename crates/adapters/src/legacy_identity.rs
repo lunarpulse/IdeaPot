@@ -1354,6 +1354,41 @@ mod tests {
         }
     }
     #[test]
+    fn a_connector_scope_grant_and_revocation_carry_no_legacy_event_reference() {
+        use ideapot_application::{
+            ConnectorKind, ConnectorScopeEvent, ConnectorScopeGranted, ConnectorScopeRevoked,
+            ContentRef, WebScope,
+        };
+        let granted = ConnectorScopeEvent::ConnectorScopeGranted(ConnectorScopeGranted {
+            topic_id: Uuid::from_u128(90),
+            grant_id: Uuid::from_u128(91),
+            connection: "fake-docs".to_owned(),
+            kind: ConnectorKind::Web,
+            scope: ContentRef {
+                content_id: Uuid::from_u128(92),
+                version: 1,
+            },
+            scope_sha256: WebScope::new("http://connector-fake:8090", None)
+                .unwrap()
+                .digest(),
+            granted_by: Uuid::from_u128(93),
+        });
+        let revoked = ConnectorScopeEvent::ConnectorScopeRevoked(ConnectorScopeRevoked {
+            topic_id: Uuid::from_u128(90),
+            grant_id: Uuid::from_u128(91),
+            revoked_by: Uuid::from_u128(93),
+        });
+        for event in [granted, revoked] {
+            let original = json!({ "ConnectorScope": serde_json::to_value(&event).unwrap() });
+            let mut payload = original.clone();
+            rewrite_references(&mut payload, &mut |legacy| {
+                Err(format!("unexpected legacy reference {legacy}"))
+            })
+            .unwrap();
+            assert_eq!(payload, original);
+        }
+    }
+    #[test]
     fn a_handoff_export_delivery_and_link_carry_no_legacy_event_reference() {
         use ideapot_application::{
             ContentRef, DeliveryEvent, ExportInput, ExportedItem, ExportedMeaning,

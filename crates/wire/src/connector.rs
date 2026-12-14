@@ -37,6 +37,8 @@ pub const ONLINE_IMPORT_NOT_REGISTRANT: &str =
     "Only the member who registered this material can import it again.";
 pub const ONLINE_IMPORT_NOT_UNCONFIRMED: &str =
     "This material's current version is not an unconfirmed import.";
+/// Said only to the registrant who already sees the material.
+pub const ONLINE_IMPORT_SCOPE_REVOKED: &str = "The connector scope for this material was revoked.";
 /// The reason of the revision an import again records.
 pub const ONLINE_IMPORT_AGAIN_REASON: &str = "Imported again after an unconfirmed import.";
 /// What an unconfirmed version's detail shows in place of an empty copy.
@@ -91,8 +93,9 @@ pub struct OnlineSourceWire {
     pub label: String,
     /// `Public web` or `Connection-internal document`.
     pub boundary: String,
-    /// The allowed origins, in the operator's order.
-    pub origins: Vec<String>,
+    /// What the topic allows on this connection: `{origin}{path_prefix}` of
+    /// each active grant that the connection's origins also allow.
+    pub allowed_prefixes: Vec<String>,
 }
 
 /// The connections a member may fetch from; an empty list when the
@@ -100,6 +103,26 @@ pub struct OnlineSourceWire {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OnlineSourcesWire {
     pub sources: Vec<OnlineSourceWire>,
+}
+
+/// One connector scope a sharing administrator allowed for a topic, as a
+/// member reads it. No grant id, administrator or digest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectorScopeWire {
+    /// The connection's label, or its id when the deployment no longer
+    /// configures it.
+    pub source: String,
+    /// `Public web` or `Connection-internal document`; `Not configured` for
+    /// a connection the deployment no longer configures.
+    pub boundary: String,
+    /// `{origin}{path_prefix}`.
+    pub allowed: String,
+}
+
+/// The active connector scopes of one topic, in grant order of the ledger.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectorScopesWire {
+    pub scopes: Vec<ConnectorScopeWire>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,6 +211,11 @@ pub struct OnlineMaterialWire {
     /// The registrant can import the current, unconfirmed version again.
     #[serde(default)]
     pub can_import_again: bool,
+    /// The scope this material was fetched under is no longer granted for the
+    /// topic: its recorded versions stay, but it cannot be imported again,
+    /// refreshed or cited as new evidence.
+    #[serde(default)]
+    pub scope_revoked: bool,
 }
 
 /// Import an unconfirmed online material again from its recorded address.
@@ -318,6 +346,10 @@ mod tests {
         assert_eq!(
             ONLINE_IMPORT_NOT_UNCONFIRMED,
             "This material's current version is not an unconfirmed import."
+        );
+        assert_eq!(
+            ONLINE_IMPORT_SCOPE_REVOKED,
+            "The connector scope for this material was revoked."
         );
         assert_eq!(
             ONLINE_IMPORT_AGAIN_REASON,

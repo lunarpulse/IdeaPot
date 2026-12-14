@@ -647,7 +647,7 @@ pub(crate) enum Msg {
     OnlineSourcesLoading,
     OnlineSourcesFailed,
     OnlineAllowedPrefix {
-        origins: String,
+        prefixes: String,
     },
     OnlineAddressLabel,
     PreviewOnlineAction,
@@ -4125,6 +4125,22 @@ pub(crate) enum Msg {
     SummaryTitleDisagreements,
     SummaryTitleNextActions,
     // </15.1>
+    // <11.4> The read-only connector scopes of S-12 and the revoked-scope
+    // state of an online material in S-05.
+    ConnectorScopesHeading,
+    ConnectorScopesNote,
+    ConnectorScopesEmpty,
+    ConnectorScopesFailed,
+    ConnectorScopesLoading,
+    /// One active scope: `{source} — {boundary}: {allowed}`.
+    ConnectorScopeLine {
+        source: String,
+        boundary: String,
+        allowed: String,
+    },
+    OnlineScopeRevoked,
+    OnlineScopeRevokedNote,
+    // </11.4>
 }
 
 impl Msg {
@@ -4744,7 +4760,7 @@ impl Msg {
         Msg::OnlineSourcesLoading,
         Msg::OnlineSourcesFailed,
         Msg::OnlineAllowedPrefix {
-            origins: String::new(),
+            prefixes: String::new(),
         },
         Msg::OnlineAddressLabel,
         Msg::PreviewOnlineAction,
@@ -7775,6 +7791,20 @@ impl Msg {
         Msg::SummaryTitleDisagreements,
         Msg::SummaryTitleNextActions,
         // </15.1>
+        // <11.4>
+        Msg::ConnectorScopesHeading,
+        Msg::ConnectorScopesNote,
+        Msg::ConnectorScopesEmpty,
+        Msg::ConnectorScopesFailed,
+        Msg::ConnectorScopesLoading,
+        Msg::ConnectorScopeLine {
+            source: String::new(),
+            boundary: String::new(),
+            allowed: String::new(),
+        },
+        Msg::OnlineScopeRevoked,
+        Msg::OnlineScopeRevokedNote,
+        // </11.4>
     ];
 }
 
@@ -10232,6 +10262,16 @@ fn example_index(msg: &Msg) -> usize {
         Msg::SummaryTitleDisagreements => 2347,
         Msg::SummaryTitleNextActions => 2348,
         // </15.1>
+        // <11.4>
+        Msg::ConnectorScopesHeading => 2349,
+        Msg::ConnectorScopesNote => 2350,
+        Msg::ConnectorScopesEmpty => 2351,
+        Msg::ConnectorScopesFailed => 2352,
+        Msg::ConnectorScopesLoading => 2353,
+        Msg::ConnectorScopeLine { .. } => 2354,
+        Msg::OnlineScopeRevoked => 2355,
+        Msg::OnlineScopeRevokedNote => 2356,
+        // </11.4>
     }
 }
 
@@ -10267,6 +10307,8 @@ mod tests {
                 | Msg::HeldStatementLine { .. }
                 // S-12's applied default and its source.
                 | Msg::DefaultWithSource { .. }
+                // S-12's connector scope: source, boundary and allowed prefix.
+                | Msg::ConnectorScopeLine { .. }
                 // S-11's evidence choice: a material's title and version.
                 | Msg::EvidenceOption { .. }
                 | Msg::PointConditional { .. }
@@ -11103,7 +11145,7 @@ mod tests {
             (Msg::DefaultLoading, "Loading sharing default…"),
             (Msg::DefaultFailed, "Sharing defaults could not be loaded. Choose visibility explicitly."),
             (Msg::OnlineNotice, "Online material is fetched from an allowed source when you preview it and again when you register it. Only you can see it. It cannot be shared yet and is never sent to the AI."),
-            (Msg::OnlineNoSources, "No online sources are configured for this deployment."),
+            (Msg::OnlineNoSources, "No online sources are allowed for this topic. A sharing administrator can allow them."),
             (Msg::OnlineStoredNote, "What will be stored: the address, the source, the collection time, the version and the text copy below."),
             (Msg::OnlineUnconfirmedNote, "What will be stored: the address, the source, the collection time and this reason. The material is marked unconfirmed and is never offered as evidence or AI context."),
             (Msg::OnlinePreviewUnknown, "The preview could not be completed. Try again."),

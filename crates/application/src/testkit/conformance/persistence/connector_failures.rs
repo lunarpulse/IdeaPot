@@ -78,6 +78,15 @@ pub(super) async fn connector_failures(
     let admission = open_admission();
     let p = h.fresh().await;
     officialization_fixture(&p, owner, member).await;
+    crate::testkit::connector_stub::seed_connector_scope(
+        p.commit.as_ref(),
+        p.reader.as_ref(),
+        topic,
+        "fake-docs",
+        "http://connector-fake:8090",
+        "/",
+    )
+    .await;
     let ids = FakeId::new(0x121000, 0x121000);
     let ports = ConnectorPorts {
         commit: p.commit.as_ref(),
@@ -86,6 +95,7 @@ pub(super) async fn connector_failures(
         fetch: &stub,
         ids: &ids,
         content: p.content.as_ref(),
+        ledger: p.reader.as_ref(),
         admission: &admission,
         clock: clock.as_ref(),
     };
@@ -322,6 +332,15 @@ pub(super) async fn connector_failures(
         stub.script(DOC, WebFetchOutcome::Failed(ConnectorIssue::TimedOut));
         let p = h.fresh().await;
         officialization_fixture(&p, owner, member).await;
+        crate::testkit::connector_stub::seed_connector_scope(
+            p.commit.as_ref(),
+            p.reader.as_ref(),
+            topic,
+            "fake-docs",
+            "http://connector-fake:8090",
+            "/",
+        )
+        .await;
         let ids = FakeId::new(0x131000, 0x131000);
         let ports = ConnectorPorts {
             commit: p.commit.as_ref(),
@@ -330,6 +349,7 @@ pub(super) async fn connector_failures(
             fetch: &stub,
             ids: &ids,
             content: p.content.as_ref(),
+            ledger: p.reader.as_ref(),
             admission: &admission,
             clock: clock.as_ref(),
         };

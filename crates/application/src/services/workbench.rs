@@ -214,6 +214,10 @@ pub(crate) struct MaterialRefs {
     /// revised with one, or another kind, connection or an unfetched
     /// source): corrupt, so the material is excluded and its reads fail.
     pub(crate) revision_contradicts_source: bool,
+    /// An online material whose current version's grant is no longer active
+    /// for this topic (or that has none): excluded like any unavailable
+    /// material, with its recorded versions and citations untouched.
+    pub(crate) revoked_scope: bool,
 }
 impl MaterialRefs {
     /// The version entry recorded as `version`.
@@ -243,8 +247,13 @@ impl MaterialRefs {
         self.at_version(self.version)
             .and_then(|entry| entry.connector.as_ref())
     }
+    /// The connector scope this material was fetched under is revoked (or
+    /// never recorded, or the topic's scope stream is contradictory).
+    pub(crate) fn scope_revoked(&self) -> bool {
+        self.revoked_scope
+    }
     pub(crate) fn excluded(&self) -> bool {
-        self.unavailable() || self.is_unconfirmed() || self.malformed()
+        self.unavailable() || self.is_unconfirmed() || self.malformed() || self.scope_revoked()
     }
     /// Every AI input path (sessions, breadth and depth, assembled context)
     /// leaves out what is excluded and every online material: its fetched
@@ -326,6 +335,9 @@ impl Fold {
             related: BTreeMap::new(),
             versions: BTreeMap::new(),
         };
+        let mut scope =
+            ideapot_domain::connector::ConnectorScopeState::new(snapshot.access.facts.topic_id);
+        let mut scope_contradicted = false;
         for recorded in &snapshot.events {
             *fold.versions.entry(recorded.header.stream_id).or_default() += 1;
             match &recorded.event {
@@ -400,6 +412,7 @@ impl Fold {
                             registered_at: recorded.header.recorded_at,
                             withdrawal: None,
                             revision_contradicts_source: false,
+                            revoked_scope: false,
                             access_losses: Vec::new(),
                             history: vec![MaterialVersionRefs {
                                 version: 1,
@@ -501,9 +514,20 @@ impl Fold {
                         claim.current.review_result = Some(e.result.clone());
                     }
                 }
+                DomainEvent::ConnectorScope(e) => scope_contradicted |= scope.apply(e).is_err(),
                 DomainEvent::ClaimRelated(e) => fold.relations.push(e.clone()),
                 _ => {}
             }
+        }
+        for material in fold.materials.values_mut() {
+            let revoked = material.registration.connector.is_some()
+                && (scope_contradicted
+                    || material.current_connector().is_none_or(|source| {
+                        source.grant.is_none_or(|grant| {
+                            !scope.same_scope_is_active(&source.connection, grant)
+                        })
+                    }));
+            material.revoked_scope = revoked;
         }
         fold
     }
@@ -781,7 +805,9 @@ impl TopicWorkbenchService {
                         source,
                         principal == material.registered_by
                             && refs.withdrawal.is_none()
-                            && refs.is_unconfirmed(),
+                            && refs.is_unconfirmed()
+                            && !refs.scope_revoked(),
+                        refs.scope_revoked(),
                     )
                     .await?,
                 ),
@@ -797,6 +823,7 @@ impl TopicWorkbenchService {
         &self,
         source: &ConnectorSource,
         can_import_again: bool,
+        scope_revoked: bool,
     ) -> Result<ideapot_wire::connector::OnlineMaterialWire, WorkbenchError> {
         Ok(ideapot_wire::connector::OnlineMaterialWire {
             source: self.body(&source.provider).await?,
@@ -808,6 +835,7 @@ impl TopicWorkbenchService {
             sha256: source.body_sha256.map(|digest| digest.to_string()),
             issue: source.issue.map(|issue| issue.describe().into()),
             can_import_again,
+            scope_revoked,
         })
     }
     /// The binary original of version `version` (default: the current one)
@@ -1557,8 +1585,10 @@ fn citations(
             return Err(WorkbenchError::Invalid(
                 if material.unavailable() {
                     "Withdrawn or unavailable material cannot be cited as evidence"
-                } else if material.registration.connector.is_some() {
+                } else if material.registration.connector.is_some() && material.is_unconfirmed() {
                     "Online material whose source was not fetched cannot be cited as evidence"
+                } else if material.scope_revoked() {
+                    "Material whose connector scope was revoked cannot be cited as evidence"
                 } else {
                     "Material with unconfirmed extraction cannot be cited as evidence"
                 }
@@ -1575,6 +1605,21 @@ fn citations(
                 .copied()
                 .unwrap_or_default(),
         );
+        // A connector material is citable only while its scope is granted: the
+        // commit expects the scope stream at the version this snapshot saw, so
+        // a revocation committed meanwhile is a `Conflict`.
+        if material.registration.connector.is_some() {
+            let scope_stream = ideapot_domain::connector::connector_scope_stream_id(
+                material.registration.topic_id,
+            );
+            expected.insert(
+                scope_stream,
+                fold.versions
+                    .get(&scope_stream)
+                    .copied()
+                    .unwrap_or_default(),
+            );
+        }
         if seen.insert((citation.material_id, citation.version)) {
             result.push(MaterialCitation {
                 material_id: citation.material_id,

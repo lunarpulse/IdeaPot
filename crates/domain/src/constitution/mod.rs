@@ -258,6 +258,7 @@ pub fn evolve(state: &mut ConstitutionState, event: &crate::DomainEvent) -> Resu
         | crate::DomainEvent::GeneratedArtifact(_)
         | crate::DomainEvent::Concept(_)
         | crate::DomainEvent::Delivery(_)
+        | crate::DomainEvent::ConnectorScope(_)
         | crate::DomainEvent::TopicKeyQuestionPosed(_)
         | crate::DomainEvent::DataProcessingApproved(_)
         | crate::DomainEvent::DataProcessingApprovalSet(_)

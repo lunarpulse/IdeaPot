@@ -1826,6 +1826,7 @@ async fn summary_with_online_material(
                     .then(|| ideapot_application::ContentDigest::of(b"Online text")),
                 issue: failed.then_some(ideapot_application::ConnectorIssue::NotFound),
                 revision: None,
+                grant: None,
             }),
         }),
         online,

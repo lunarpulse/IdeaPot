@@ -24,7 +24,7 @@ use crate::ports::connector::{
     ConnectorCredentialPort, ConnectorFetchPort, ConnectorSecret, CredentialProblem,
     SecretFileName, WebFetchOutcome, WebFetchRequest,
 };
-use crate::ConnectorIssue;
+use crate::{ConnectorIssue, Uuid};
 
 type Hook = Box<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
@@ -232,4 +232,122 @@ pub fn open_admission() -> crate::ConnectorAdmission {
         member_fetches_per_window: u32::MAX,
         member_window_ms: 1,
     })
+}
+
+/// The administrator account `seed_connector_scope` records its grants for.
+pub const SEED_SCOPE_ADMIN: Uuid = Uuid::from_u128(0x5eed_5c0e);
+
+/// Allows one web scope of `connection` for `topic_id` straight through the
+/// commit port: the same `ConnectorScopeGranted` event, scope body and
+/// stream the CLI's grant records, without the administrator and membership
+/// set-up of that path (tests of fetching are not about who may grant).
+/// Returns the id of the grant that is active for this exact scope; when one
+/// already is, nothing is written. Every id is derived from the arguments,
+/// so the call takes nothing from a test's id counter.
+///
+/// # Panics
+/// When the scope is invalid or the store refuses the commit.
+pub async fn seed_connector_scope(
+    commit: &dyn crate::CommitPort,
+    ledger: &dyn crate::LedgerReaderPort,
+    topic_id: Uuid,
+    connection: &str,
+    origin: &str,
+    path_prefix: &str,
+) -> Uuid {
+    use crate::{
+        canonicalize, Actor, ActorKind, CommitBatch, ConnectorKind, ConnectorScopeEvent,
+        ConnectorScopeGranted, ConnectorScopeState, ContentRef, ContentWrite, DomainEvent,
+        EventHeader, ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, RecordedDomainEvent,
+        WebScope,
+    };
+    use ideapot_kernel::sha2::{Digest, Sha256};
+
+    let scope = WebScope::new(origin, Some(path_prefix)).expect("seed_connector_scope: scope");
+    let body = scope.to_body();
+    let scope_sha256 = scope.digest();
+    let stream = crate::connector_scope_stream_id(topic_id);
+    let events = ledger
+        .load_events(stream)
+        .await
+        .expect("seed_connector_scope: read");
+    let mut state = ConnectorScopeState::new(topic_id);
+    for recorded in &events {
+        state
+            .apply_domain(&recorded.event)
+            .expect("seed_connector_scope: stream");
+    }
+    if let Some(active) = state.active_with(connection, &scope_sha256) {
+        return active.grant_id;
+    }
+    let version = events.len() as u64;
+    let derive = |tag: &str| {
+        let mut hasher = Sha256::new();
+        hasher.update(tag.as_bytes());
+        hasher.update(topic_id.as_bytes());
+        hasher.update(version.to_be_bytes());
+        hasher.update(connection.as_bytes());
+        hasher.update([0]);
+        hasher.update(body.as_bytes());
+        let digest = hasher.finalize();
+        let mut bytes = [0u8; 16];
+        bytes.copy_from_slice(&digest[..16]);
+        Uuid::from_bytes(bytes)
+    };
+    let grant_id = derive("grant");
+    let reference = ContentRef {
+        content_id: derive("content"),
+        version: 1,
+    };
+    let event = DomainEvent::ConnectorScope(ConnectorScopeEvent::ConnectorScopeGranted(
+        ConnectorScopeGranted {
+            topic_id,
+            grant_id,
+            connection: connection.to_owned(),
+            kind: ConnectorKind::Web,
+            scope: reference.clone(),
+            scope_sha256,
+            granted_by: SEED_SCOPE_ADMIN,
+        },
+    ));
+    commit
+        .commit(CommitBatch {
+            expected_versions: vec![ExpectedStreamVersion {
+                stream_id: stream,
+                version,
+            }],
+            topic_guard: None,
+            events: vec![RecordedDomainEvent {
+                header: EventHeader {
+                    schema_version: 1,
+                    event_id: derive("event"),
+                    causation_id: grant_id,
+                    correlation_id: grant_id,
+                    actor: Actor {
+                        kind: ActorKind::Human,
+                        id: SEED_SCOPE_ADMIN.to_string(),
+                    },
+                    recorded_at: 1,
+                    stream_id: stream,
+                    payload: canonicalize(&event),
+                },
+                event,
+            }],
+            content_writes: vec![ContentWrite { reference, body }],
+            attachment_writes: Vec::new(),
+            reservation_judged_at_micros: None,
+            idempotency: IdempotencyRecord {
+                key: IdempotencyKey {
+                    principal_id: SEED_SCOPE_ADMIN,
+                    command_type: "SeedConnectorScope".into(),
+                    scope_marker: topic_id.to_string(),
+                    key: grant_id,
+                },
+                request_digest: [0; 32],
+                result_bytes: Vec::new(),
+            },
+        })
+        .await
+        .expect("seed_connector_scope: commit");
+    grant_id
 }

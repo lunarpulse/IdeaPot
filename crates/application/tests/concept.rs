@@ -2461,6 +2461,15 @@ async fn commit_online(
     issue: Option<ideapot_application::ConnectorIssue>,
 ) {
     use ideapot_application::IdPort as _;
+    let grant = ideapot_application::testkit::connector_stub::seed_connector_scope(
+        f.store.as_ref(),
+        f.store.as_ref(),
+        f.topic,
+        "fake-docs",
+        "http://connector-fake:8090",
+        "/",
+    )
+    .await;
     let reference = |n: u128| ContentRef {
         content_id: id(material * 16 + n),
         version: 1,
@@ -2491,6 +2500,7 @@ async fn commit_online(
             body_sha256: fetched.then(|| ideapot_application::ContentDigest::of(body.as_bytes())),
             issue,
             revision: None,
+            grant: Some(grant),
         }),
     });
     let mut texts = vec![

@@ -3677,6 +3677,98 @@ fn delivery_events_roundtrip_with_exact_payload_keys_and_the_three_golden_bytes(
 }
 
 #[test]
+fn connector_scope_events_roundtrip_with_exact_payload_keys_and_the_two_golden_bytes() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{
+        connector_scope_stream_id, ConnectorKind, ConnectorScopeEvent, ConnectorScopeGranted,
+        ConnectorScopeRevoked, ContentRef, WebScope,
+    };
+    let id = Uuid::from_u128;
+    let scope = WebScope::new("http://connector-fake:8090", Some("/docs/scoped/"))
+        .expect("a valid web scope");
+    // The fixtures of the static domain goldens.
+    let granted = ConnectorScopeEvent::ConnectorScopeGranted(ConnectorScopeGranted {
+        topic_id: id(1),
+        grant_id: id(2),
+        connection: "fake-docs".to_owned(),
+        kind: ConnectorKind::Web,
+        scope: ContentRef {
+            content_id: id(3),
+            version: 1,
+        },
+        scope_sha256: scope.digest(),
+        granted_by: id(4),
+    });
+    let revoked = ConnectorScopeEvent::ConnectorScopeRevoked(ConnectorScopeRevoked {
+        topic_id: id(1),
+        grant_id: id(2),
+        revoked_by: id(4),
+    });
+    let cases = [
+        (
+            granted,
+            "ConnectorScopeGranted",
+            include_str!("../../domain/tests/golden/connector_scope_granted.canonical.hex"),
+            vec![
+                "connection",
+                "grant_id",
+                "granted_by",
+                "kind",
+                "scope",
+                "scope_sha256",
+                "topic_id",
+            ],
+        ),
+        (
+            revoked,
+            "ConnectorScopeRevoked",
+            include_str!("../../domain/tests/golden/connector_scope_revoked.canonical.hex"),
+            vec!["grant_id", "revoked_by", "topic_id"],
+        ),
+    ];
+    for (event, name, golden, expected_keys) in cases {
+        let domain = DomainEvent::ConnectorScope(event);
+        let recorded = record_of(&domain, connector_scope_stream_id(id(1)));
+        assert_eq!(recorded.header.payload, golden_bytes(golden), "{name}");
+        let wire = recorded_event_to_wire(&recorded).expect("connector scope wire");
+        assert_eq!(wire.kind, "ConnectorScope");
+        let outer = wire.payload.as_object().expect("externally tagged event");
+        assert_eq!(outer.len(), 1);
+        let fields = outer[name].as_object().expect("event fields");
+        let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, expected_keys, "{name}");
+        if name == "ConnectorScopeGranted" {
+            // The digest is the text form, the scope a content reference.
+            assert_eq!(fields["scope_sha256"], scope.digest().to_string());
+            assert_eq!(fields["scope"]["content_id"], id(3).to_string());
+        }
+        let metadata = serde_json::json!({ "event": wire.payload });
+        let rebuilt = reconstruct_event(&wire.kind, &metadata).expect("carrier codec decodes");
+        assert_eq!(rebuilt, domain, "{name}");
+        verify_reconstructed_event_payload(&wire.kind, &rebuilt, &recorded.header.payload)
+            .expect("canonical payload preserved");
+        // Another aggregate's codec does not accept the payload.
+        assert!(reconstruct_event("Delivery", &metadata).is_err(), "{name}");
+    }
+    // An unknown variant or a bad digest is an error, never a skipped event.
+    for malformed in [
+        serde_json::json!({ "event": { "ConnectorScopeChanged": {} } }),
+        serde_json::json!({ "event": { "ConnectorScopeRevoked": { "topic_id": id(1) } } }),
+        serde_json::json!({ "event": { "ConnectorScopeGranted": {
+            "topic_id": id(1), "grant_id": id(2), "connection": "fake-docs", "kind": "Web",
+            "scope": { "content_id": id(3), "version": 1 },
+            "scope_sha256": "not-a-digest", "granted_by": id(4),
+        } } }),
+    ] {
+        assert!(
+            reconstruct_event("ConnectorScope", &malformed).is_err(),
+            "{malformed}"
+        );
+    }
+}
+
+#[test]
 fn online_material_registrations_roundtrip_the_ledger_codec_with_connector_payload_keys() {
     use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
     use ideapot_application::{
@@ -3711,6 +3803,7 @@ fn online_material_registrations_roundtrip_the_ledger_codec_with_connector_paylo
             body_sha256: (!failed).then(|| ContentDigest::of(b"text")),
             issue: failed.then_some(ConnectorIssue::TimedOut),
             revision: None,
+            grant: None,
         }),
     };
     for failed in [false, true] {
@@ -3777,6 +3870,7 @@ fn online_material_revisions_roundtrip_and_corrupt_connector_payloads_do_not_dec
         body_sha256: Some(ContentDigest::of(b"again")),
         issue: None,
         revision: Some(reference(23)),
+        grant: Some(Uuid::from_u128(77)),
     };
     let domain = DomainEvent::MaterialRevised(revised(Some(source.clone())));
     let recorded = record_of(&domain, Uuid::from_u128(9));

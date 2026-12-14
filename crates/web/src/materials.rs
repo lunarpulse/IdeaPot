@@ -725,6 +725,10 @@ pub(crate) fn SourceRecord(
                             p { class: "source-record__row", {t.get(Msg::OnlineUnconfirmedLine { issue: issue.clone() }).into_owned()} }
                             p { class: "source-record__row", "{t.get(Msg::OnlineNeverOffered)}" }
                         }
+                        if online.scope_revoked {
+                            p { id: "{anchor}-scope-revoked", class: "source-record__row", "{t.get(Msg::OnlineScopeRevoked)}" }
+                            p { class: "type-meta", "{t.get(Msg::OnlineScopeRevokedNote)}" }
+                        }
                         if online.can_import_again {
                             ImportAgain { material_id, version: current_version }
                         }
@@ -1196,6 +1200,7 @@ pub(crate) mod tests {
             sha256: None,
             issue: Some("The source denied access".into()),
             can_import_again: false,
+            scope_revoked: false,
         });
         let html = render(vec![image, pdf, offline, online]);
         for n in 1..=4 {
@@ -1229,6 +1234,7 @@ pub(crate) mod tests {
             sha256: Some("ab".repeat(32)),
             issue: None,
             can_import_again: false,
+            scope_revoked: false,
         });
         let html = render(vec![clean]);
         let record = record(&html, 5);
@@ -1476,6 +1482,7 @@ pub(crate) mod tests {
             sha256: None,
             issue: issue.map(Into::into),
             can_import_again,
+            scope_revoked: false,
         }
     }
 
@@ -1592,6 +1599,39 @@ pub(crate) mod tests {
             true,
         );
         assert!(!html.contains("Import again"), "{html}");
+    }
+
+    #[test]
+    fn a_material_whose_connector_scope_was_revoked_says_so_and_cannot_be_imported_again() {
+        let render = |scope_revoked: bool, locale: UiLocale| {
+            let wire = OnlineMaterialWire {
+                scope_revoked,
+                ..online(None, false)
+            };
+            let mut data = fixtures::topic_data(vec![]);
+            data.materials = vec![online_record(wire, vec![version(1, None)])];
+            render_in(data, locale, true)
+        };
+        let html = render(true, UiLocale::En);
+        assert!(
+            html.contains("id=\"material-000000000007-scope-revoked\""),
+            "{html}"
+        );
+        assert!(html.contains(">Connector scope revoked<"), "{html}");
+        assert!(
+            html.contains(
+                "An administrator revoked the scope this material was fetched under. It keeps its recorded versions, but it cannot be imported again, refreshed, or cited as new evidence."
+            ),
+            "{html}"
+        );
+        assert!(!html.contains("Import again"), "{html}");
+        let korean = render(true, UiLocale::Ko);
+        assert!(korean.contains("커넥터 범위 철회됨"), "{korean}");
+        assert!(!korean.contains(">Connector scope revoked<"), "{korean}");
+        // Positive control: a material under an active scope shows nothing of it.
+        let html = render(false, UiLocale::En);
+        assert!(!html.contains("Connector scope revoked"), "{html}");
+        assert!(!html.contains("-scope-revoked"), "{html}");
     }
 
     #[test]

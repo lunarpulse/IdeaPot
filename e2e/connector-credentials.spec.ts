@@ -6,7 +6,7 @@ import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
 import {
   captureResponses, commandId, connectorSecret, connectorSecretsCleanup, containsJsonString, events, fakeAuthStats, fakeDocument, fakeHits, fakeRemove,
-  onlinePreview, onlineRegister, openEvidence, openMembersFixture, probe, recordAnchor, run, secretForms, seedMembersTopic, signInMembers, neverOffered,
+  grantScope, onlinePreview, onlineRegister, openEvidence, openMembersFixture, probe, recordAnchor, run, secretForms, seedMembersTopic, signInMembers, neverOffered,
 } from "./support";
 import type { FakeDocument, MembersFixture } from "./support";
 
@@ -32,11 +32,12 @@ type Online = { fixture: MembersFixture; topic: string; owner: Page; observer: P
 /** A fresh random secret each run (never committed): `ideapot-planted-<32 hex>`. */
 const planted = () => `ideapot-planted-${randomBytes(16).toString("hex")}`;
 
-/** `tracer_owner` (owner) and `tracer_observer` (member) on the topic's S-02. */
+/** `tracer_owner` (owner) and `tracer_observer` (member) on the topic's S-02, with the authenticated docs connection allowed for the topic (`/`). */
 async function open(browser: Browser, label: string): Promise<Online> {
   const fixture = await openMembersFixture(browser, label);
   try {
-    const { topic } = seedMembersTopic(fixture, label);
+    const { topic, ownerId } = seedMembersTopic(fixture, label);
+    grantScope(topic, ownerId, "fake-auth-docs", authOrigin);
     await signInMembers(fixture.pages);
     const [owner, observer] = fixture.pages;
     for (const page of [owner, observer]) { await openEvidence(page, topic); }

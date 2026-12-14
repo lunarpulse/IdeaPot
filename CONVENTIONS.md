@@ -613,7 +613,8 @@ attachment and the shape, which fails the run.
   reads (the topic, the workbench, the understanding and the agreement) and,
   once their screens have opened, the concepts read, the impact and
   executions reads, the attention read, the artifacts and handoff reads, the
-  client relay and client relay summary reads, the sharing policy read and the
+  client relay and client relay summary reads, the sharing policy and
+  connector scopes reads (the latter follows `Topic` live changes) and the
   notification settings read; a transient failure of any of them keeps the last applied
   read and the drafts, a coded refusal of any of them except the notification
   settings read
@@ -621,8 +622,8 @@ attachment and the shape, which fails the run.
   the same refusal screen on all ten addresses, and `Read again` reads every
   started read again. The refusal lifts once every started read has succeeded
   again; a read that never started (the concepts, impact, executions,
-  attention, artifacts, handoff, client relay, client relay summary or sharing
-  policy read before its screen opened) neither holds it nor keeps a refusal of
+  attention, artifacts, handoff, client relay, client relay summary, sharing
+  policy or connector scopes read before its screen opened) neither holds it nor keeps a refusal of
   its own. A refusal that replaces the topic on screen (a live revocation,
   where the focused control goes with the content) is an alert: the heading
   and its sentences are one `role="alert"` region until the refusal lifts

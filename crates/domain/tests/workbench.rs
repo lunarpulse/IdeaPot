@@ -2,7 +2,10 @@
 use ideapot_domain::{
     access::{evolve_topic_access, TopicAccessFacts},
     claim::*,
-    source::{MaterialAudience, MaterialState, RegisterMaterial, ReviseMaterial, SourceError},
+    source::{
+        MaterialAudience, MaterialRegistered, MaterialState, RegisterMaterial, ReviseMaterial,
+        SourceError,
+    },
     topic::*,
     DomainEvent,
 };
@@ -766,6 +769,7 @@ fn online_command(failed: bool) -> RegisterMaterial {
             body_sha256: (!failed).then(|| ContentDigest::of(b"body")),
             issue: failed.then_some(ConnectorIssue::TimedOut),
             revision: None,
+            grant: None,
         }),
     }
 }
@@ -1000,6 +1004,35 @@ fn fetched_source() -> ideapot_domain::source::ConnectorSource {
     let mut source = online_command(false).connector.unwrap();
     source.revision = Some(r(30, 1));
     source
+}
+
+#[test]
+fn a_connector_grant_is_never_nil_and_is_omitted_from_stored_json_when_absent() {
+    let mut command = online_command(false);
+    command.connector.as_mut().unwrap().grant = Some(Uuid::nil());
+    assert!(
+        ideapot_domain::source::decide(&MaterialState::default(), command).is_err(),
+        "a nil grant id is a corrupt source"
+    );
+
+    let mut command = online_command(false);
+    command.connector.as_mut().unwrap().grant = Some(id(60));
+    let granted = ideapot_domain::source::decide(&MaterialState::default(), command).unwrap();
+    let json = serde_json::to_string(&granted).unwrap();
+    assert!(
+        json.contains(&format!("\"grant\":\"{}\"", id(60))),
+        "{json}"
+    );
+    let decoded: MaterialRegistered = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded, granted);
+
+    // Recorded before scopes existed: no key, and it still decodes.
+    let plain =
+        ideapot_domain::source::decide(&MaterialState::default(), online_command(false)).unwrap();
+    let json = serde_json::to_string(&plain).unwrap();
+    assert!(!json.contains("grant"), "{json}");
+    let decoded: MaterialRegistered = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded.connector.unwrap().grant, None);
 }
 
 fn online_revision(connector: Option<ideapot_domain::source::ConnectorSource>) -> ReviseMaterial {

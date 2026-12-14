@@ -393,7 +393,7 @@ exactly this: `postgres: ports: !reset []` and `proxy: ports: !override ["127.0.
 
 **What it is.** A content-free, append-only record of the restrictions made in the database (a share stopped, a member
 removed, material withdrawn or access lost, a sharing administrator or a data-processing approval revoked or **replaced**
-by another: on replay the replaced approval is revoked again, never re-granted), kept in a
+by another: on replay the replaced approval is revoked again, never re-granted; a connector scope grant revoked: it is revoked again, never re-granted), kept in a
 **separate S3 bucket with its own key**, outside the database and outside the attachment bucket. Each restricting command
 writes its effects (kind, subject, recipient, ids, versions, actor and time; never a reason, title or body) as one
 immutable segment: a format version, the installation id, a strictly increasing sequence number, the digest of the
@@ -471,6 +471,13 @@ idempotency key) and folds it into the projections; an effect whose target does 
 and creates nothing; a second run applies nothing. If any step exits non-zero the **marker stays**, the CLI's message,
 the class and the exit code are printed, the restore exits non-zero and nothing may be reopened. A restore of a version 1
 backup is refused before anything is touched.
+
+**A connector scope revocation is replayed; a grant never is.** For each recorded revocation of a connector scope the
+replay reads the topic's scope events and, when the cause event is not there and the named grant is still active in the
+restored database, appends a new `ConnectorScopeRevoked` for exactly that grant (the recorded actor, no content write).
+A grant that is absent or already revoked is a no-op, and a later, distinct grant of the same scope is another grant and
+is not touched. A grant is not a reduction, so the record holds none and a replay never creates one: after a restore,
+grants made after the backup are gone and must be granted again through `cli admin connector-scope grant`.
 
 **When the gate passes.** The restored instance is safe to reopen only because the record of the store it used was
 proven continuous up to a head not older than the backup's and everything in it is applied. That is an authoritative

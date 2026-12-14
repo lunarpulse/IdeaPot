@@ -284,6 +284,7 @@ fn scope_reduced() -> RecoveryEffect {
         member_id: Some(id(2)),
         material_id: None,
         account_id: None,
+        grant_id: None,
         provider: None,
         purpose: None,
         actor_id: Some(id(3)),
@@ -483,6 +484,309 @@ async fn a_replaced_approval_whose_cause_is_in_the_ledger_is_skipped() {
     );
     assert!(approval_active(&store).await, "the current approval stays");
     assert_eq!(store.event_count(), 1);
+}
+
+// ── Revoked connector scopes ─────────────────────────────────────────────────
+
+const SCOPE_TOPIC: u128 = 0x80;
+const GRANT_G: u128 = 0x91;
+const GRANT_G2: u128 = 0x92;
+
+fn scope_granted(grant: u128) -> ConnectorScopeEvent {
+    let scope = WebScope::new("http://connector-fake:8090", Some("/docs/")).unwrap();
+    ConnectorScopeEvent::ConnectorScopeGranted(ConnectorScopeGranted {
+        topic_id: id(SCOPE_TOPIC),
+        grant_id: id(grant),
+        connection: "fake-docs".into(),
+        kind: ideapot_domain::source::ConnectorKind::Web,
+        scope: ContentRef {
+            content_id: id(grant + 0x1000),
+            version: 1,
+        },
+        scope_sha256: scope.digest(),
+        granted_by: id(OWNER),
+    })
+}
+
+fn scope_revoked(grant: u128) -> ConnectorScopeEvent {
+    ConnectorScopeEvent::ConnectorScopeRevoked(ConnectorScopeRevoked {
+        topic_id: id(SCOPE_TOPIC),
+        grant_id: id(grant),
+        revoked_by: id(OWNER),
+    })
+}
+
+fn recorded_scope(event_id: u128, event: ConnectorScopeEvent) -> RecordedDomainEvent {
+    let event = DomainEvent::ConnectorScope(event);
+    RecordedDomainEvent {
+        header: ideapot_kernel::hashchain::EventHeader {
+            schema_version: 1,
+            event_id: id(event_id),
+            causation_id: id(0xdead),
+            correlation_id: id(0xdead),
+            actor: Actor {
+                kind: ActorKind::Human,
+                id: id(OWNER).to_string(),
+            },
+            recorded_at: 1,
+            stream_id: connector_scope_stream_id(id(SCOPE_TOPIC)),
+            payload: canonicalize(&event),
+        },
+        event,
+    }
+}
+
+/// Appends fixture events to the topic's scope stream, one commit each.
+async fn put_scope(store: &MemoryCommitPort, events: Vec<RecordedDomainEvent>) {
+    let stream = connector_scope_stream_id(id(SCOPE_TOPIC));
+    for (version, recorded) in events.into_iter().enumerate() {
+        let key = recorded.header.event_id;
+        store
+            .commit(CommitBatch {
+                topic_guard: None,
+                expected_versions: vec![ExpectedStreamVersion {
+                    stream_id: stream,
+                    version: version as u64,
+                }],
+                events: vec![recorded],
+                content_writes: Vec::new(),
+                attachment_writes: Vec::new(),
+                reservation_judged_at_micros: None,
+                idempotency: IdempotencyRecord {
+                    key: IdempotencyKey {
+                        principal_id: id(OWNER),
+                        command_type: "Fixture".into(),
+                        scope_marker: stream.to_string(),
+                        key,
+                    },
+                    request_digest: [0; 32],
+                    result_bytes: vec![],
+                },
+            })
+            .await
+            .unwrap();
+    }
+}
+
+async fn scope_state(store: &MemoryCommitPort) -> ConnectorScopeState {
+    let mut state = ConnectorScopeState::new(id(SCOPE_TOPIC));
+    for recorded in store
+        .load_events(connector_scope_stream_id(id(SCOPE_TOPIC)))
+        .await
+        .unwrap()
+    {
+        state.apply_domain(&recorded.event).unwrap();
+    }
+    state
+}
+
+/// The effect a recorded revocation of `grant` (cause event `cause`) leaves.
+fn revoke_effect(cause: u128, grant: u128) -> RecoveryEffect {
+    let effects =
+        ideapot_application::recovery::effects_of(&[recorded_scope(cause, scope_revoked(grant))]);
+    assert_eq!(effects[0].kind, EffectKind::ConnectorScopeRevoked);
+    effects.into_iter().next().unwrap()
+}
+
+#[tokio::test]
+async fn a_revoked_scope_is_revoked_again_and_a_later_grant_is_untouched() {
+    let store = Arc::new(MemoryCommitPort::default());
+    let ports = memory_ports(store.clone());
+    // The dump still holds G active (and a later, distinct grant G2).
+    put_scope(
+        &store,
+        vec![
+            recorded_scope(0xa1, scope_granted(GRANT_G)),
+            recorded_scope(0xa2, scope_granted(GRANT_G2)),
+        ],
+    )
+    .await;
+    let effects = vec![revoke_effect(0xc1, GRANT_G)];
+    let replayer = Replayer::default();
+    assert_eq!(
+        count_pending(replayer.plain(&ports), &effects)
+            .await
+            .unwrap(),
+        1
+    );
+
+    let report = replay(replayer.plain(&ports), &effects).await.unwrap();
+    assert_eq!(
+        report,
+        ReplayReport {
+            applied: 1,
+            skipped: 0,
+            noop: 0
+        }
+    );
+    let state = scope_state(&store).await;
+    assert!(state.grant(id(GRANT_G)).is_none(), "G is revoked");
+    assert!(state.grant(id(GRANT_G2)).is_some(), "G2 is untouched");
+    let revoked: Vec<_> = store
+        .load_events(connector_scope_stream_id(id(SCOPE_TOPIC)))
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e.event,
+                DomainEvent::ConnectorScope(ConnectorScopeEvent::ConnectorScopeRevoked(_))
+            )
+        })
+        .collect();
+    assert_eq!(revoked.len(), 1);
+    let event = &revoked[0];
+    assert_eq!(event.header.causation_id, id(0xc1));
+    assert_eq!(event.header.actor.kind, ActorKind::System);
+    assert!(matches!(
+        &event.event,
+        DomainEvent::ConnectorScope(ConnectorScopeEvent::ConnectorScopeRevoked(r))
+            if r.revoked_by == id(OWNER) && r.grant_id == id(GRANT_G) && r.topic_id == id(SCOPE_TOPIC)
+    ));
+    // Never grants: the two original grants are the only grants.
+    assert_eq!(
+        count_kind(&store, |e| matches!(
+            e,
+            DomainEvent::ConnectorScope(ConnectorScopeEvent::ConnectorScopeGranted(_))
+        )),
+        2
+    );
+
+    let before = store.event_count();
+    let again = replay(replayer.plain(&ports), &effects).await.unwrap();
+    assert_eq!(again.applied, 0);
+    assert_eq!(store.event_count(), before);
+    assert_eq!(
+        count_pending(replayer.plain(&ports), &effects)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_scope_revocation_whose_cause_is_in_the_ledger_is_skipped() {
+    let store = Arc::new(MemoryCommitPort::default());
+    let ports = memory_ports(store.clone());
+    let cause = recorded_scope(0xc1, scope_revoked(GRANT_G));
+    let effects = ideapot_application::recovery::effects_of(std::slice::from_ref(&cause));
+    put_scope(
+        &store,
+        vec![recorded_scope(0xa1, scope_granted(GRANT_G)), cause],
+    )
+    .await;
+    let replayer = Replayer::default();
+    let report = replay(replayer.plain(&ports), &effects).await.unwrap();
+    assert_eq!(
+        report,
+        ReplayReport {
+            applied: 0,
+            skipped: 1,
+            noop: 0
+        }
+    );
+    assert_eq!(store.event_count(), 2);
+}
+
+#[tokio::test]
+async fn a_scope_revocation_of_an_absent_or_already_revoked_grant_is_a_noop() {
+    let replayer = Replayer::default();
+    let noop = ReplayReport {
+        applied: 0,
+        skipped: 0,
+        noop: 1,
+    };
+
+    // The grant never reached the restored database.
+    let store = Arc::new(MemoryCommitPort::default());
+    let ports = memory_ports(store.clone());
+    let effects = vec![revoke_effect(0xc1, GRANT_G)];
+    assert_eq!(
+        replay(replayer.plain(&ports), &effects).await.unwrap(),
+        noop
+    );
+    assert_eq!(store.event_count(), 0);
+
+    // The restored database already holds another revocation of the grant,
+    // and a different grant stays active.
+    let store = Arc::new(MemoryCommitPort::default());
+    let ports = memory_ports(store.clone());
+    put_scope(
+        &store,
+        vec![
+            recorded_scope(0xa1, scope_granted(GRANT_G)),
+            recorded_scope(0xa2, scope_granted(GRANT_G2)),
+            recorded_scope(0xa3, scope_revoked(GRANT_G)),
+        ],
+    )
+    .await;
+    assert_eq!(
+        count_pending(replayer.plain(&ports), &effects)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        replay(replayer.plain(&ports), &effects).await.unwrap(),
+        noop
+    );
+    assert_eq!(store.event_count(), 3);
+    assert!(scope_state(&store).await.grant(id(GRANT_G2)).is_some());
+}
+
+#[tokio::test]
+async fn an_interrupted_scope_replay_resumes_without_duplicate_revocations() {
+    let store = Arc::new(MemoryCommitPort::default());
+    let ports = memory_ports(store.clone());
+    put_scope(
+        &store,
+        vec![
+            recorded_scope(0xa1, scope_granted(GRANT_G)),
+            recorded_scope(0xa2, scope_granted(GRANT_G2)),
+        ],
+    )
+    .await;
+    let effects = vec![revoke_effect(0xc1, GRANT_G), revoke_effect(0xc2, GRANT_G2)];
+    let replayer = Replayer::default();
+    let flaky = FailNth {
+        inner: store.clone(),
+        commits: AtomicUsize::new(0),
+        fail_at: 2,
+    };
+    let error = replay(replayer.ports(&ports, &flaky), &effects)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        ReplayError::Database(PortError::Unavailable(_))
+    ));
+    let state = scope_state(&store).await;
+    assert!(state.grant(id(GRANT_G)).is_none());
+    assert!(state.grant(id(GRANT_G2)).is_some());
+
+    let resumed = replay(replayer.plain(&ports), &effects).await.unwrap();
+    assert_eq!(
+        resumed,
+        ReplayReport {
+            applied: 1,
+            skipped: 1,
+            noop: 0
+        }
+    );
+    assert_eq!(scope_state(&store).await.active_count(), 0);
+    assert_eq!(
+        count_kind(&store, |e| matches!(
+            e,
+            DomainEvent::ConnectorScope(ConnectorScopeEvent::ConnectorScopeRevoked(_))
+        )),
+        2
+    );
+    assert_eq!(
+        count_pending(replayer.plain(&ports), &effects)
+            .await
+            .unwrap(),
+        0
+    );
 }
 // ── Gate ─────────────────────────────────────────────────────────────────────
 

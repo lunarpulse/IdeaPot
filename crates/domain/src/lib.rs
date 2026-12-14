@@ -21,6 +21,7 @@ pub mod claim;
 pub mod client_relay;
 pub mod comment;
 pub mod concept;
+pub mod connector;
 pub mod constitution;
 pub mod data_processing;
 pub mod deliberation;
@@ -204,6 +205,7 @@ pub enum DomainEvent {
     GeneratedArtifact(artifact::generated::GeneratedArtifactEvent),
     Concept(concept::ConceptEvent),
     Delivery(delivery::DeliveryEvent),
+    ConnectorScope(connector::ConnectorScopeEvent),
     MaterialRegistered(source::MaterialRegistered),
     MaterialRevised(source::MaterialRevised),
     MaterialWithdrawn(source::MaterialWithdrawn),
@@ -305,6 +307,7 @@ impl CanonicalEncode for DomainEvent {
             Self::GeneratedArtifact(event) => enc.field("GeneratedArtifact", event),
             Self::Concept(event) => enc.field("Concept", event),
             Self::Delivery(event) => enc.field("Delivery", event),
+            Self::ConnectorScope(event) => enc.field("ConnectorScope", event),
             Self::MaterialRegistered(event) => enc.field("MaterialRegistered", event),
             Self::MaterialRevised(event) => enc.field("MaterialRevised", event),
             Self::MaterialWithdrawn(event) => enc.field("MaterialWithdrawn", event),

@@ -19,7 +19,7 @@ use ideapot_application::{
     testkit::{
         blob_memory::MemoryBlobStore,
         commit_memory::MemoryCommitPort,
-        connector_stub::{open_admission, StubConnectorFetch},
+        connector_stub::{open_admission, seed_connector_scope, StubConnectorFetch},
         determinism_fakes::{FakeClock, FakeId},
         extraction_stub::StubExtractionPort,
         inspection::contains_uuid,
@@ -172,6 +172,8 @@ struct World {
     topic: Uuid,
     next_command: AtomicUsize,
     admission: ConnectorAdmission,
+    /// The grant of `fake-docs`, whole origin.
+    grant: Uuid,
 }
 
 impl World {
@@ -194,6 +196,26 @@ impl World {
         )
         .await
         .expect("open topic");
+        // Both configured connections are granted whole: these tests are not
+        // about scopes, and the scope tests live in `connector_scope`.
+        let grant = seed_connector_scope(
+            store.as_ref(),
+            store.as_ref(),
+            opened.topic_id,
+            "fake-docs",
+            "http://connector-fake:8090",
+            "/",
+        )
+        .await;
+        seed_connector_scope(
+            store.as_ref(),
+            store.as_ref(),
+            opened.topic_id,
+            "fake-public",
+            "http://public-web.connector-fake.test:8090",
+            "/",
+        )
+        .await;
         let world = Self {
             rec: Arc::new(Recording {
                 store: store.clone(),
@@ -209,6 +231,7 @@ impl World {
             topic: opened.topic_id,
             next_command: AtomicUsize::new(1),
             admission: open_admission(),
+            grant,
         };
         world.membership(OBSERVER, MembershipAction::Admit).await;
         world
@@ -244,6 +267,7 @@ impl World {
             fetch: self.stub.as_ref(),
             ids: &self.ids,
             content: self.store.as_ref(),
+            ledger: self.store.as_ref(),
             admission: &self.admission,
             clock: self.clock.as_ref(),
         }
@@ -347,7 +371,10 @@ async fn sources_list_the_configured_connections_to_members_only() {
         .unwrap();
     assert_eq!(listed.sources[0].label, "Fake team docs");
     assert_eq!(listed.sources[0].boundary, "Connection-internal document");
-    assert_eq!(listed.sources[0].origins, ["http://connector-fake:8090"]);
+    assert_eq!(
+        listed.sources[0].allowed_prefixes,
+        ["http://connector-fake:8090/"]
+    );
     assert_eq!(listed.sources[1].boundary, "Public web");
     assert_eq!(
         w.sources(human(OUTSIDER)).await,
@@ -851,6 +878,10 @@ async fn registering_records_one_event_five_contents_and_one_receipt() {
                     .access
                     .facts
                     .version
+            },
+            ExpectedStreamVersion {
+                stream_id: ideapot_application::connector_scope_stream_id(w.topic),
+                version: 2
             },
             ExpectedStreamVersion {
                 stream_id: receipt.material_id,
@@ -1415,6 +1446,7 @@ fn good_event(w: &World, material: u128) -> MaterialRegistered {
             body_sha256: Some(ideapot_application::ContentDigest::of(b"text")),
             issue: None,
             revision: None,
+            grant: Some(w.grant),
         }),
     }
 }

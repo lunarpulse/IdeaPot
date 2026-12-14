@@ -420,6 +420,7 @@ pub fn notification_topic(event: &crate::DomainEvent) -> Option<Uuid> {
         GeneratedArtifact(e) => Some(e.topic_id()),
         Concept(e) => Some(e.topic_id()),
         Delivery(e) => Some(e.topic_id()),
+        ConnectorScope(e) => Some(e.topic_id()),
         SharingDefaultSet(e) => match e.scope {
             crate::sharing_policy::SharingScope::Workspace => None,
             crate::sharing_policy::SharingScope::Topic { topic_id } => Some(topic_id),
@@ -500,6 +501,13 @@ pub fn notification_decision(
             }
         }
         ArtifactLinkedToTopic(_) | ArtifactImpactRecorded(_) => {
+            if member && notification_topic(event) == Some(topic.topic_id) {
+                N::Topic
+            } else {
+                N::None
+            }
+        }
+        ConnectorScope(_) => {
             if member && notification_topic(event) == Some(topic.topic_id) {
                 N::Topic
             } else {

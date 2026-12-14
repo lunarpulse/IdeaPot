@@ -43,6 +43,7 @@ where
             | DomainEvent::GeneratedArtifact(_)
             | DomainEvent::Concept(_)
             | DomainEvent::Delivery(_)
+            | DomainEvent::ConnectorScope(_)
             | DomainEvent::DataProcessingApproved(_)
             | DomainEvent::DataProcessingApprovalSet(_)
             | DomainEvent::DataProcessingApprovalRevoked(_)

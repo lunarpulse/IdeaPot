@@ -3,15 +3,15 @@ title: '사안별 connector 범위 허용과 원본 권한 비확대'
 type: 'feature'
 ticket: '4'
 created: '2026-11-11'
-status: draft
-baseline_revision: ''
+status: done
+baseline_revision: 'aa383d3'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
-lenses_ran: []
-review_loop_iteration: 0
+review: 'quick'
+review_source: 'pinned'
+lenses_ran: ['quick']
+review_loop_iteration: 1
 followup_review_recommended: false
 context:
   - '{project-root}/_bmad-output/initiative-ideapot-shared-context/epic-connector-inputs/epic-connector-inputs.md'
@@ -118,7 +118,53 @@ deferred: []
 
 ## Plan Change Log
 
+**Re-plan 2026-12-14 (baseline aa383d3).** The behaviour decisions of this plan (the Always/Never lists, the I/O matrix and USER-DECISION DEFAULTS 1-11) stand; the code map and verification numbers were written before 11.1-11.3, epic 12, 13.x and 15.1 and are superseded where listed here. Source: Scout114.
+
+- **Types already exist (11.1-11.3):** `ConnectorKind::Web`, `SourceBoundary::{PublicWeb, ConnectionInternal}` and `ConnectorSource` (plus `revision: Option<ContentRef>`) live in `crates/domain/src/source.rs`; `MaterialRevised.connector`, `current_connector`, admission, `import_online_material_again`, credentials (`credential`, `forbidden`, rotation retry in `attempt`) exist. Only the scope events, `ConnectorSource.grant` and the checks are new. `crates/domain/src/connector.rs` is new and owns only the scope module.
+- **Config and address API:** `ConnectorsConfig` is v2 (auth); `CheckedAddress` has a private `url` (no public `{ normalized, origin }`) and redirects use `check_redirect`; scope matching adds a deliberate public path/origin accessor. `ConnectorFetchPort` requests keep `credential` and `forbidden`; add `permitted` without weakening them. The source listing today returns every configured connection after membership authorisation; it becomes active-grant based.
+- **S-12 and S-05 structure:** S-12 is `SettingsArea` (`settings_area.rs`, `settings_forms.rs`), read by the topic frame (`topic_frame.rs`) with closed refusal codes (`MessageCodeWire`, `refusal::refused`, `topic_read_refusal`), not `SharingSettings`/`PolicyDetails`. The new read follows the frame's refusal/reset and single-flight rules (CONVENTIONS), not `policy_error`. All new visible text goes through `Msg` (next free example index **2349**, English and Korean, experience gate); the raw literals in this plan are the English texts to catalogue.
+- **Codec/golden anchors moved** (`ledger_codec.rs` golden table near :541, data-processing cases :602-635); the event checklist is the list in this plan's Execution step plus the recovery items below.
+- **e2e numbers:** README says 100 spec files, 333 tests per backend, 89 baseline; one new 3-test spec gives **101 / 90 / 336** (re-check at build time). Register it in the global `testMatch`. Screen structure and locators go in `e2e/support.ts`; no literal component selectors in specs.
+- **Recovery record (13.18) — new:** `ConnectorScopeRevoked` reduces what a topic may import, so it is a permission reduction the recovery record must hold; otherwise a dump taken before a revocation resurrects the grant. Add `EffectKind::ConnectorScopeRevoked` (tag 9), a `grant_id` field in `RecoveryEffect` (shape per kind, canonical codec, golden vectors regenerated; no pilot record exists yet, so v1 is extended in place and noted in the plan), `effects_of` mapping, replay planning in `recovery_replay.rs` (read `connector_scope_stream_id(topic)`, skip when the cause is present, no-op when the named grant is absent or already revoked, otherwise append a new `ConnectorScopeRevoked` with the original actor and no content write; never grants; a distinct later grant is never revoked because grant ids are unique), memory/PG/Turso replay coverage and `docs/pilot-operations.md` recovery sections. A grant is not a reduction and is never replayed; after a restore the operator re-grants through the CLI.
+- **Size:** at least 41 files; built in three gated batches (one commit, reviewed per the usual loop): (1) authority and recovery: scope domain and events, stream attribution, codec and goldens, CLI grant/revoke/list, recovery effect and replay, conformance for the events; (2) enforcement and material state: checks at preview, register and import-again, per-hop permission in the adapter, race handling, `ConnectorSource.grant`, fold/`scope_revoked` and exclusion consumers, application and server tests; (3) member surfaces and regression: S-12 read-only section and S-05 source list via the frame, catalogue and refusals, CLI-driven e2e and inventory. Enforcement is switched on only in batch 2, after batch 1 gives an operable grant path.
+- **Approvals (2026-12-14):** one ticket in three gated batches; recovery effect extends codec v1 in place (tag 9, `grant_id`); e2e grants through a seeded dedicated scope-administrator account (all as recommended).
+- **e2e grants (new):** the 64/63/176 inventory in Acceptance and Verification is obsolete (see above). Specs from 11.1-11.3 need grants before registering. They run in the parallel `existing` project, while the sharing-defaults project is serialised because it toggles the shared administrator designations; toggling designations from `existing` specs would race. Plan: a dedicated, seeded e2e scope-administrator account that is a sharing administrator from seed and is admitted to each test topic by the CLI helper; no toggling of shared designations; `sharing-defaults.spec.ts` keeps asserting what it asserts (the DTO never shows a roster).
+
 ## Review Triage Log
+
+QuickLens114Auth (authority, enforcement, recovery) and QuickLens114Surface (member surfaces, e2e, operability): 19 findings, 17 accepted and patched in one round, 2 declined.
+
+| # | Finding | Decision |
+|---|---|---|
+| A1 P1 | Preview rechecked only the original address after the scope stream moved; a redirect through a since-revoked grant still returned a body | Patched: if the stream moved the preview refuses any redirected result and any no-longer-permitted request (hops are not observable) |
+| A2 P1 | New citations were not guarded by the scope stream version | Patched: connector evidence adds the scope stream at the snapshot version to `expected_versions`; a revoke in between is a Conflict |
+| A3 P1 | Import-again judged eligibility and fetch permission from different reads | Patched: one `load_scopes` read decides both; the material's own grant must be active |
+| A4 P1 | Final membership check ran before the scope reload | Patched: it runs after the revalidation |
+| A5 P2 | URL normalisation removed encoded-dot evidence | Patched: the raw-path flag travels with `CheckedAddress` and redirect locations; non-root prefixes refuse it |
+| A6/S1 P1-P2 | Non-ASCII prefixes never matched the percent-encoded request path | Patched: the path is decoded (after refusing `%2F`, `%5C`, `%2E`, controls, invalid UTF-8) before matching |
+| A7 P2 | The grant parser refused origins the configuration accepts (IDN) | Patched: grants go through the configuration's origin parser first |
+| A8 P2 | A contradictory scope stream was reported as an ordinary revoke on import-again | Patched: the command path returns `Unavailable` first; the fold keeps the fail-closed flag |
+| A9 P2 | Memory snapshot attribution by payload topic | Declined: memory, PG and Turso all attribute by the payload topic; only reachable by writing outside the service |
+| A10/S6 P2 | The seed printed the scope administrator's UUID to the container log | Patched: stdout of both seed commands is discarded, stderr and exit status kept |
+| S2 P2 | A preview stayed registerable after the refreshed source list stopped permitting it | Patched: the preview is hidden, receipt recovery state untouched |
+| S3 P2 | The live source list restarted a plain resource per notification | Patched: single-flight read |
+| S4 P2 | No debounce for the Settings scope read | Patched: 300 ms pause for live changes (an explicit reload after a live change also waits, as the attention read does) |
+| S5 P2 | `${VAR:?}` made unrelated compose commands require the e2e-only variable | Patched: pass-through, validated inside the seed commands |
+| S7 P2 | Out-of-scope refusals were not compared whole | Patched: status and body compared to the first refusal |
+| S8 P2 | The narrower-regrant check could pass for the wrong reason | Patched: a material under `narrow/` too; only the identical scope clears the mark |
+| S9 P3 | README baseline should be 98 | Declined: the README's existing "baseline" definition (89 before this ticket) is kept and incremented by one |
+| S10 P3 | README mixed the not-found and policy refusals | Patched |
+
+## Auto Run Result
+
+**Built (three gated batches, one commit).**
+- **Authority and recovery:** `domain::connector` (scope events, `WebScope`, `ConnectorScopeState`, decisions), `DomainEvent::ConnectorScope` with every exhaustive arm, codec, attribution and goldens; `grant_connector_scope`, `revoke_connector_scope`, `read_connector_scopes`; CLI `admin connector-scope grant|revoke|list`; recovery effect `ConnectorScopeRevoked` (tag 9, `RecoveryEffect.grant_id`, codec v1 extended in place) with replay that revokes only the named grant and never grants; persistence conformance scenario on memory, PG and Turso.
+- **Enforcement and material state:** every preview, registration and import-again requires an active grant (config allow-list intersected with per-topic grants, per redirect hop, same refusal sentence, zero network, zero writes outside scope), revoke races end in `Conflict` or a dropped preview, `ConnectorSource.grant`, `MaterialRefs::scope_revoked` feeding `excluded()`, the citation guard.
+- **Member surfaces and regression:** S-12 read-only `Connector scopes` section and S-05 allowed prefixes and revoked row (`Msg` 2349-2356, EN and KO), a seeded dedicated e2e scope administrator, helpers, the existing connector specs now granting scopes, new `connector-scope.spec.ts` (3 tests); inventory 101 spec files, 336 tests per stack.
+
+**Verification (after the last edit):** `cargo fmt --check`; workspace clippy (pg, turso, test-kit) and wasm clippy; per-crate tests (domain, application, cli, wire, adapters with turso/connector features, server with test-kit, web lib 1467 passed); memory, Turso and PG persistence conformance and replay; `cargo xtask experience-check` and `verify`; e2e full suite on both stacks (see the commit).
+
+**Not covered / residual.** A narrower re-grant does not auto-rebind older materials (they keep the revoked mark until the identical scope is granted); a preview that crossed a redirect while the scope stream moved is refused rather than partially trusted; per-member source permission waits for OIDC/DF-3; scope revocation attention is 11.11; the Git, Slack and Teams scope forms are contracts only (11.7, 11.9).
 
 ## Design Notes
 

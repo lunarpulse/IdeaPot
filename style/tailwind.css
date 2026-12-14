@@ -167,6 +167,9 @@
     padding: 0;
     list-style: none;
   }
+  .item-list > li {
+    overflow-wrap: anywhere;
+  }
   .item {
     background-color: var(--ds-color-surface);
     color: var(--ds-color-ink-primary);

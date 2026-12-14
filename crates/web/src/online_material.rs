@@ -49,6 +49,7 @@ fn ports<'a>() -> Result<ideapot_application::ConnectorPorts<'a>, ServerFnError>
         fetch: state.connector.as_deref().ok_or_else(missing)?,
         ids: state.id_port.as_ref(),
         content: state.topic_content.as_deref().ok_or_else(missing)?,
+        ledger: state.ledger_reader.as_ref(),
         admission: ideapot_application::connector_admission(),
         clock: state.clock_port.as_ref(),
     })
@@ -530,8 +531,9 @@ impl OnlineForm {
     }
 }
 
-/// The online branch with the sources the deployment allows: they are read
-/// once the branch is drawn, so no other input asks for them.
+/// The online branch with the sources the topic allows: they are read once
+/// the branch is drawn and again with every live `Topic` change (a scope
+/// granted or revoked), so no other input asks for them.
 #[component]
 fn OnlineFormBody(
     base: String,
@@ -545,9 +547,33 @@ fn OnlineFormBody(
 ) -> Element {
     let t = use_text();
     let topic = topic_id.to_string();
-    let sources = use_resource(use_reactive!(
-        |topic| async move { online_sources(topic).await }
-    ));
+    let live = crate::live_updates::use_minimum(
+        Some(topic.clone()),
+        crate::topic_frame::CONNECTOR_SCOPE_KINDS,
+    );
+    // One request of the list on the wire at a time: a burst of live
+    // changes and resets makes one trailing read, not a restart per change.
+    let flight = crate::live_updates::use_read_flight();
+    let sources = use_resource(use_reactive!(|topic| {
+        let _live = live();
+        let flight = flight.clone();
+        async move {
+            flight
+                .read(0, move || {
+                    let topic = topic.clone();
+                    async move {
+                        online_sources(topic).await.map(|value| {
+                            ideapot_wire::ReflectedReadWire::Ready {
+                                value,
+                                cursor: String::new(),
+                            }
+                        })
+                    }
+                })
+                .await
+                .map(|(value, _)| value)
+        }
+    }));
     let listed = match &*sources.read_unchecked() {
         None => {
             return rsx! {
@@ -581,6 +607,23 @@ fn OnlineFormBody(
             onregister,
         }
     }
+}
+
+/// Whether the refreshed source list still permits what a preview was made
+/// for: its connection is listed and its address starts with one of that
+/// connection's allowed prefixes. A preview the list no longer permits is
+/// not shown, nor is its register action; the registration's own retained
+/// request (an unconfirmed receipt) lives in the form model and is untouched.
+fn preview_permitted(sources: &[OnlineSourceWire], shown: &Previewed) -> bool {
+    let address = match &shown.result {
+        OnlineMaterialPreviewWire::Fetched { address, .. }
+        | OnlineMaterialPreviewWire::Unconfirmed { address, .. } => address,
+    };
+    sources
+        .iter()
+        .filter(|source| source.connection == shown.connection)
+        .flat_map(|source| source.allowed_prefixes.iter())
+        .any(|prefix| address.starts_with(prefix.as_str()))
 }
 
 /// The online branch as drawn: the source, the address, the title, the
@@ -621,7 +664,7 @@ pub(crate) fn OnlineFormView(
     let allowed = sources
         .iter()
         .find(|source| source.connection == draft.source)
-        .map(|source| source.origins.join(", "));
+        .map(|source| source.allowed_prefixes.join(", "));
     rsx! {
         p { class: "type-meta", "{t.get(Msg::OnlineNotice)}" }
         SelectControl {
@@ -634,7 +677,7 @@ pub(crate) fn OnlineFormView(
             onchange: move |event: FormEvent| onedit.call(OnlineEdit::Source(event.value())),
         }
         if let Some(allowed) = allowed {
-            p { class: "type-meta", {t.get(Msg::OnlineAllowedPrefix { origins: allowed }).into_owned()} }
+            p { class: "type-meta", {t.get(Msg::OnlineAllowedPrefix { prefixes: allowed }).into_owned()} }
         }
         InputControl {
             id: id(OnlineField::Address),
@@ -667,7 +710,7 @@ pub(crate) fn OnlineFormView(
                 text: t.get(problem).into_owned(),
             }
         }
-        if let Some(shown) = draft.preview.clone() {
+        if let Some(shown) = draft.preview.clone().filter(|shown| preview_permitted(&sources, shown)) {
             section { "data-component": "online-preview", class: "source-record__group",
                 h4 { class: "type-label", "{t.get(Msg::PreviewHeading)}" }
                 match shown.result.clone() {
@@ -1259,7 +1302,7 @@ mod tests {
             connection: "fake-docs".into(),
             label: "Team docs".into(),
             boundary: "Connection-internal document".into(),
-            origins: vec!["http://a.test/".into()],
+            allowed_prefixes: vec!["http://a.test/".into()],
         }]
     }
 
@@ -1392,10 +1435,45 @@ mod tests {
         // No source is configured: the notice and the way it is.
         let html = render_view(OnlineDraft::default(), vec![], true);
         assert!(
-            html.contains("No online sources are configured for this deployment."),
+            html.contains("No online sources are allowed for this topic. A sharing administrator can allow them."),
             "{html}"
         );
         assert!(!html.contains("Preview online material"), "{html}");
+    }
+
+    #[test]
+    fn a_preview_the_refreshed_source_list_no_longer_permits_is_not_shown_or_registerable() {
+        let with = |allowed: Vec<String>, connection: &str| {
+            vec![OnlineSourceWire {
+                connection: connection.into(),
+                label: "Team docs".into(),
+                boundary: "Connection-internal document".into(),
+                allowed_prefixes: allowed,
+            }]
+        };
+        let draft = ready().draft;
+        // Positive control: the address is under an allowed prefix.
+        let html = render_view_in(
+            draft.clone(),
+            vec![],
+            with(vec!["http://a.test/".into()], "fake-docs"),
+            UiLocale::En,
+        );
+        assert!(html.contains("Register online material"), "{html}");
+        // The prefix was narrowed away, or the connection is gone: the
+        // preview and its action are not drawn; the fields keep their values.
+        for sources in [
+            with(vec!["http://a.test/other/".into()], "fake-docs"),
+            with(vec!["http://a.test/".into()], "fake-public"),
+        ] {
+            let html = render_view_in(draft.clone(), vec![], sources, UiLocale::En);
+            assert!(!html.contains("Register online material"), "{html}");
+            assert!(
+                !html.contains("data-component=\"online-preview\""),
+                "{html}"
+            );
+            assert!(html.contains("http://a.test/x.md"), "{html}");
+        }
     }
 
     #[test]

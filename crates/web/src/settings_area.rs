@@ -16,6 +16,7 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
+use ideapot_wire::connector::ConnectorScopesWire;
 use ideapot_wire::{NotificationDeliveryWire, NotificationSettingsWire, SharingPolicyWire};
 
 use crate::automation_policy::policy_rows;
@@ -177,6 +178,7 @@ fn SettingsBody(topic_id: Uuid, snapshot: Rc<SharingPolicySnapshot>, stale: bool
                 }
             }
             SharingPanel { topic_id, policy, reload_generation }
+            ConnectorScopesPanel {}
             AutomationPolicyPanel {}
             DataProcessingPanel { topic_id }
             NotificationsPanel { topic_id, reload_generation }
@@ -212,6 +214,88 @@ pub(crate) fn SharingPanel(
                 policy: Some(policy.clone()),
                 reload_generation,
             }
+        }
+    }
+}
+
+/// What the connector scopes section says for the frame's read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ScopesView {
+    /// The read failed: said as a failure, never drawn as an empty list.
+    Failed,
+    /// The read has not answered yet.
+    Loading,
+    /// The read answered with no active scope.
+    Empty,
+    /// One line per active scope, in the order the read gave them.
+    List(Vec<(String, String, String)>),
+}
+
+/// The view of a connector scopes read: a failed latest read hides whatever
+/// an earlier one held, so a scope that may have been revoked since is not
+/// shown as allowed.
+pub(crate) fn scopes_view(failed: bool, read: Option<&ConnectorScopesWire>) -> ScopesView {
+    match (failed, read) {
+        (true, _) => ScopesView::Failed,
+        (false, None) => ScopesView::Loading,
+        (false, Some(read)) if read.scopes.is_empty() => ScopesView::Empty,
+        (false, Some(read)) => ScopesView::List(
+            read.scopes
+                .iter()
+                .map(|scope| {
+                    (
+                        scope.source.clone(),
+                        scope.boundary.clone(),
+                        scope.allowed.clone(),
+                    )
+                })
+                .collect(),
+        ),
+    }
+}
+
+/// The connector scopes a sharing administrator allowed for this topic, read
+/// only: one line per active scope, or that none is allowed, or that the
+/// read failed. It names no way to change them on the screen: they are
+/// granted and revoked only through the CLI.
+#[component]
+fn ConnectorScopesPanel() -> Element {
+    let t = use_text();
+    let read = use_context::<TopicFrameState>().connector_scopes;
+    let snapshot = read.snapshot();
+    let view = scopes_view(
+        read.failed(),
+        snapshot.as_ref().map(|snapshot| &*snapshot.data),
+    );
+    rsx! {
+        section {
+            id: "settings-connector-scopes",
+            class: "section stack",
+            "aria-labelledby": "connector-scopes-heading",
+            h3 { id: "connector-scopes-heading", class: "type-label", "{t.get(Msg::ConnectorScopesHeading)}" }
+            match view {
+                ScopesView::Failed => rsx! {
+                    FeedbackMessage {
+                        id: "settings-connector-scopes-failed",
+                        tone: Tone::Error,
+                        text: t.get(Msg::ConnectorScopesFailed).into_owned(),
+                    }
+                },
+                ScopesView::Loading => rsx! {
+                    p { role: "status", class: "type-meta", "{t.get(Msg::ConnectorScopesLoading)}" }
+                },
+                ScopesView::Empty => rsx! {
+                    p { id: "settings-connector-scopes-empty", class: "type-body", "{t.get(Msg::ConnectorScopesEmpty)}" }
+                },
+                ScopesView::List(scopes) => rsx! {
+                    ul { id: "settings-connector-scopes-list", class: "item-list",
+                        for (index , (source , boundary , allowed)) in scopes.into_iter().enumerate() {
+                            li { key: "{index}", {t.get(Msg::ConnectorScopeLine { source, boundary, allowed }).into_owned()} }
+                        }
+                    }
+                },
+            }
+            p { class: "type-meta", "{t.get(Msg::ConnectorScopesNote)}" }
         }
     }
 }

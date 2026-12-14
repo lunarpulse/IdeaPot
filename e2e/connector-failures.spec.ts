@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
 import {
-  cliLive, commandId, containsJsonString, disclosureSummaryContaining, escape, events, fakeDocument, fakeHits, fakeRemove, form, formUnknown, importAgain, live, noLeaks,
+  cliLive, commandId, containsJsonString, disclosureSummaryContaining, escape, events, fakeDocument, fakeHits, fakeRemove, form, formUnknown, grantScope, importAgain, live, noLeaks,
   notified, onlinePreview, onlineRegister, openEvidence, openMembersFixture, probe, recordAnchor, register, seedMembersTopic, signInMembers, neverOffered,
 } from "./support";
 import type { FakeDocument, MembersFixture } from "./support";
@@ -44,11 +44,12 @@ const noStoredCopy = "No stored copy: the import is unconfirmed.";
 
 type Online = { fixture: MembersFixture; topic: string; owner: Page; observer: Page; paths: string[] };
 
-/** `tracer_owner` (owner) and `tracer_observer` (member) on the topic's S-02. */
+/** `tracer_owner` (owner) and `tracer_observer` (member) on the topic's S-02, with the team docs connection allowed for the topic (`/`). */
 async function open(browser: Browser, label: string): Promise<Online> {
   const fixture = await openMembersFixture(browser, label);
   try {
-    const { topic } = seedMembersTopic(fixture, label);
+    const { topic, ownerId } = seedMembersTopic(fixture, label);
+    grantScope(topic, ownerId, "fake-docs", docsOrigin);
     await signInMembers(fixture.pages);
     const [owner, observer] = fixture.pages;
     for (const page of [owner, observer]) { await openEvidence(page, topic); }

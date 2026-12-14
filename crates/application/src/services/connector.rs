@@ -9,11 +9,17 @@
 //! `register_online_material`: person check, input validation that needs no
 //! port, idempotency key and digest, command guard and one member snapshot
 //! (`not found` for a non-member or a missing topic), idempotent replay
-//! (served only after that authorization, with no new fetch), connection and
+//! (served only after that authorization, with no new fetch), scope decision
+//! (the topic's connector scope stream read at one version, every body
+//! verified; an address outside the connection's origins and the active
+//! grants is the one policy refusal, before any request), connection and
 //! origin check, fetch, expectation, domain decision, one atomic commit. The
-//! batch declares the topic stream at the snapshot's version and the new
-//! material stream; a topic change during the fetch (a removed member
-//! included) is a `Conflict` with nothing written.
+//! batch declares the topic stream at the snapshot's version, the scope stream
+//! at the version the decision read and the new material stream; a topic or
+//! scope change during the fetch (a removed member or a revoked grant
+//! included) is a `Conflict` with nothing written. A preview reads the scope
+//! stream again after its fetch and drops the document when the address is
+//! no longer inside a grant. The material records the permitting grant.
 //!
 //! No address, connection name, status, header or body is logged, put in a
 //! span or put in an error sentence; a refusal and a failure are closed
@@ -22,6 +28,7 @@ pub mod admission;
 mod digest;
 mod normalize;
 
+use super::connector_scope::{load_scopes, LoadedScopes};
 use super::topic_command::{member_snapshot, person, raw_line, topic_command_key};
 use super::workbench::{allowed_materials, commit_workbench_batch, Fold, WorkbenchBatch};
 use super::workbench::{content, domain_error, WorkbenchError};
@@ -30,16 +37,18 @@ use crate::connectors_config::{
 };
 use crate::input_budget::{input_budget, WebBudget};
 use crate::ports::connector::{
-    ConnectorFetchPort, ConnectorSecret, WebFetchOutcome, WebFetchRequest,
+    ConnectorFetchPort, ConnectorSecret, PermittedWebScopes, WebFetchOutcome, WebFetchRequest,
 };
 use crate::{
     AccessReadPort, AccessService, ClockPort, CommitBatch, CommitPort, ConnectorIssue,
     ConnectorKind, ConnectorSource, ContentDigest, DomainEvent, ExpectedStreamVersion, IdPort,
-    IdempotencyRecord, MaterialAudience, Principal, RecordedDomainEvent, Uuid, WorkbenchReadPort,
+    IdempotencyRecord, LedgerReaderPort, MaterialAudience, Principal, RecordedDomainEvent, Uuid,
+    WorkbenchReadPort,
 };
 use admission::ConnectorAdmission;
 use digest::import_again_digest;
 use digest::{register_digest, Expectation};
+use ideapot_domain::connector::connector_scope_stream_id;
 use ideapot_kernel::hashchain::EventHeader;
 use ideapot_wire::connector::{
     online_address_problem, online_refetch_failed, OnlineExpectationWire,
@@ -52,7 +61,7 @@ use ideapot_wire::connector::{
 use ideapot_wire::connector::{
     ImportOnlineMaterialAgainRequestWire, ImportOnlineMaterialAgainWire, ImportOnlineOutcomeWire,
     ONLINE_IMPORT_AGAIN_REASON, ONLINE_IMPORT_NOT_HUMAN, ONLINE_IMPORT_NOT_REGISTRANT,
-    ONLINE_IMPORT_NOT_UNCONFIRMED, ONLINE_MATERIAL_UNAVAILABLE,
+    ONLINE_IMPORT_NOT_UNCONFIRMED, ONLINE_IMPORT_SCOPE_REVOKED, ONLINE_MATERIAL_UNAVAILABLE,
 };
 use normalize::{document, Document};
 use std::collections::BTreeMap;
@@ -75,6 +84,8 @@ pub struct ConnectorPorts<'a> {
     pub ids: &'a dyn IdPort,
     /// Reads the stored original address of a recorded material.
     pub content: &'a dyn crate::ContentStorePort,
+    /// Reads the topic's connector scope stream (11.4).
+    pub ledger: &'a dyn LedgerReaderPort,
     /// The shared fetch limits; the process-wide one in operation.
     pub admission: &'a ConnectorAdmission,
     pub clock: &'a dyn ClockPort,
@@ -86,6 +97,19 @@ fn refused(problem: AddressProblem) -> WorkbenchError {
 
 fn not_allowed() -> WorkbenchError {
     WorkbenchError::Invalid(ONLINE_ADDRESS_NOT_ALLOWED.into())
+}
+
+/// The topic's scope grants, every active body read back and verified
+/// (`Unavailable` when any is missing, corrupt or contradicts the stream).
+/// Read before the connection is even looked at, so what a refusal costs
+/// does not depend on the address.
+async fn scopes(
+    ports: &ConnectorPorts<'_>,
+    topic_id: Uuid,
+) -> Result<LoadedScopes, WorkbenchError> {
+    load_scopes(ports.ledger, ports.content, topic_id)
+        .await
+        .map_err(|_| WorkbenchError::Unavailable)
 }
 
 /// The connection field every fetching command starts with.
@@ -131,6 +155,7 @@ async fn fetch_once(
     ports: &ConnectorPorts<'_>,
     connection: &WebConnection,
     address: &crate::connectors_config::CheckedAddress,
+    permitted: &PermittedWebScopes,
     budget: &WebBudget,
     credential: Option<&ConnectorSecret>,
     forbidden: &[&ConnectorSecret],
@@ -151,6 +176,7 @@ async fn fetch_once(
             budget,
             credential,
             forbidden,
+            permitted,
         })
         .await;
     match outcome {
@@ -182,6 +208,7 @@ async fn attempt(
     member: Uuid,
     connection: &WebConnection,
     address: &crate::connectors_config::CheckedAddress,
+    permitted: &PermittedWebScopes,
 ) -> Result<Attempt, WorkbenchError> {
     let budget = &input_budget().web;
     // The permit is the claim on the shared limits for the fetch alone: it is
@@ -208,6 +235,7 @@ async fn attempt(
             ports,
             connection,
             address,
+            permitted,
             budget,
             first.as_ref(),
             &first.iter().collect::<Vec<_>>(),
@@ -245,6 +273,7 @@ async fn attempt(
                         ports,
                         connection,
                         address,
+                        permitted,
                         &retry_budget,
                         Some(&second),
                         &[first, &second],
@@ -276,8 +305,11 @@ async fn attempt(
     }
 }
 
-/// The connections a member of the topic may fetch from. A non-member and a
-/// missing topic are the same `not found`.
+/// The connections a member of the topic may fetch from: only those with at
+/// least one active scope grant of this topic, each with the address
+/// prefixes (`{origin}{path_prefix}`) the connection's configuration and
+/// the grants both allow. A non-member and a missing topic are the same
+/// `not found`.
 pub async fn online_sources(
     ports: &ConnectorPorts<'_>,
     principal: &Principal,
@@ -286,16 +318,29 @@ pub async fn online_sources(
     super::observe::command(SERVICE, SOURCES, topic_id, async {
         let principal_id = person(principal, ONLINE_NOT_HUMAN)?;
         authorize(ports, principal_id, topic_id).await?;
+        let loaded = scopes(ports, topic_id).await?;
+        // A member removed while the bodies were read gets nothing.
+        authorize(ports, principal_id, topic_id).await?;
+        let permitted = loaded.permitted();
         let sources = ports
             .fetch
             .config()
             .connections()
             .iter()
-            .map(|connection| OnlineSourceWire {
-                connection: connection.id.clone(),
-                label: connection.label.clone(),
-                boundary: connection.boundary.describe().into(),
-                origins: connection.origin_texts(),
+            .filter_map(|connection| {
+                let origins = connection.origin_texts();
+                let allowed_prefixes: Vec<String> = permitted
+                    .grants(&connection.id)
+                    .iter()
+                    .filter(|(_, scope)| origins.iter().any(|origin| origin == scope.origin()))
+                    .map(|(_, scope)| format!("{}{}", scope.origin(), scope.path_prefix()))
+                    .collect();
+                (!allowed_prefixes.is_empty()).then(|| OnlineSourceWire {
+                    connection: connection.id.clone(),
+                    label: connection.label.clone(),
+                    boundary: connection.boundary.describe().into(),
+                    allowed_prefixes,
+                })
             })
             .collect();
         Ok((OnlineSourcesWire { sources }, false))
@@ -336,9 +381,34 @@ pub async fn preview_online_material(
         precheck(&request.address)?;
         let normalized = normalize_address(&request.address).map_err(refused)?;
         authorize(ports, principal_id, topic_id).await?;
+        let loaded = scopes(ports, topic_id).await?;
+        let permitted = loaded.permitted();
         let (connection, address) = admitted(ports.fetch, connection_id, normalized)?;
-        let attempted = attempt(ports, principal_id, connection, &address).await?;
-        // The fetch may have taken a while: a member removed meanwhile must not
+        // The scope decision comes before admission, credentials and any
+        // request; outside the grants is the same refusal as outside the
+        // configuration.
+        permitted
+            .permits(&connection.id, &address)
+            .ok_or_else(not_allowed)?;
+        let attempted = attempt(ports, principal_id, connection, &address, &permitted).await?;
+        // A scope granted or revoked meanwhile is judged again: what was
+        // fetched is dropped unless it is still inside the grants. The hops
+        // of a redirect are not carried back, so a document that came from
+        // another address than the one requested cannot be shown to have
+        // stayed inside them: it is dropped too.
+        let moved = ports
+            .ledger
+            .load_events_from(connector_scope_stream_id(topic_id), loaded.version)
+            .await?;
+        if !moved.is_empty() {
+            let redirected =
+                matches!(&attempted, Attempt::Fetched(found) if found.final_address != address.display());
+            let now = scopes(ports, topic_id).await?.permitted();
+            if redirected || now.permits(&connection.id, &address).is_none() {
+                return Err(not_allowed());
+            }
+        }
+        // Last: a member removed during the fetch or the reload must not
         // receive what it fetched (nothing of it, fetched or unconfirmed).
         authorize(ports, principal_id, topic_id).await?;
         let preview = match attempted {
@@ -452,8 +522,16 @@ async fn register_inner(
     if let Some(stored) = ports.commit.lookup_idempotent(&key, digest).await? {
         return Ok((receipt(&stored.result_bytes, stored.cursor_tokens)?, true));
     }
+    // The scope decision: after replay, before admission, credentials and
+    // any request. The commit expects the scope stream at this version, so a
+    // grant or revocation in between is a `Conflict` with nothing written.
+    let loaded = scopes(ports, topic_id).await?;
+    let permitted = loaded.permitted();
     let (connection, address) = admitted(ports.fetch, connection_id, normalized)?;
-    let attempted = attempt(ports, principal_id, connection, &address).await?;
+    let grant = permitted
+        .permits(&connection.id, &address)
+        .ok_or_else(not_allowed)?;
+    let attempted = attempt(ports, principal_id, connection, &address, &permitted).await?;
     let collected_at_micros = ports.clock.now_micros();
     let mut writes = Vec::with_capacity(5);
     let title = content(&mut writes, ports.ids, title.to_owned());
@@ -518,6 +596,7 @@ async fn register_inner(
                 body_sha256,
                 issue,
                 revision: None,
+                grant: Some(grant),
             }),
         },
     )
@@ -536,6 +615,10 @@ async fn register_inner(
                 ExpectedStreamVersion {
                     stream_id: topic_id,
                     version: snapshot.access.facts.version,
+                },
+                ExpectedStreamVersion {
+                    stream_id: connector_scope_stream_id(topic_id),
+                    version: loaded.version,
                 },
                 ExpectedStreamVersion {
                     stream_id: material_id,
@@ -662,6 +745,20 @@ async fn import_again_inner(
     if material.withdrawal.is_some() {
         return Err(domain_error(ideapot_domain::source::SourceError::Withdrawn));
     }
+    // One scope read decides both whether this material may be imported again
+    // and whether its address may be fetched: a contradictory or corrupt
+    // stream is `Unavailable` before any refusal of the material.
+    let loaded = scopes(ports, topic_id).await?;
+    let permitted = loaded.permitted();
+    if registration.connector.is_some()
+        && material.current_connector().is_none_or(|source| {
+            source
+                .grant
+                .is_none_or(|grant| !loaded.state.same_scope_is_active(&source.connection, grant))
+        })
+    {
+        return Err(WorkbenchError::Invalid(ONLINE_IMPORT_SCOPE_REVOKED.into()));
+    }
     let Some(current) = material
         .current_connector()
         .filter(|source| source.issue.is_some())
@@ -686,7 +783,10 @@ async fn import_again_inner(
     };
     let normalized = normalize_address(&address_text).map_err(|_| WorkbenchError::Unavailable)?;
     let address = admit(connection, normalized).map_err(refused)?;
-    let fetched = match attempt(ports, principal_id, connection, &address).await? {
+    let grant = permitted
+        .permits(&connection.id, &address)
+        .ok_or_else(not_allowed)?;
+    let fetched = match attempt(ports, principal_id, connection, &address, &permitted).await? {
         Attempt::Failed(issue) => return Ok((unconfirmed_import(issue), false)),
         Attempt::Fetched(fetched) => fetched,
     };
@@ -729,6 +829,7 @@ async fn import_again_inner(
                 body_sha256: Some(fetched.sha256),
                 issue: None,
                 revision: Some(marker),
+                grant: Some(grant),
             }),
         },
     )
@@ -755,6 +856,7 @@ async fn import_again_inner(
     let premise_claims = premise_graph.target_claims();
     let expected = BTreeMap::from([
         (topic_id, snapshot.access.facts.version),
+        (connector_scope_stream_id(topic_id), loaded.version),
         (
             material_id,
             fold.versions.get(&material_id).copied().unwrap_or_default(),

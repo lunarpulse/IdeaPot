@@ -1431,7 +1431,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 100 spec files and 333 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 101 spec files and 336 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `experience-tracer.spec.ts` (the experience contract end to end on sign-in, the home and a refused topic: catalog English with the display language fixed to English, 44px targets, visible focus and measured contrast on every action and input, the on-demand topic form, an identical coded refusal for an inaccessible, a missing and a malformed topic, and a language switch that changes only `html lang`; it prints a `[budget]` line per screen and does not fail on the default view budget),
 `experience-gate.spec.ts` (six whole-surface tests: all fourteen screens at desktop and phone widths, default and expanded content, private assistance and sharing preview, primary actions, keyboard-measured contract budgets, same-named-action reporting and planted floor/primary-action failures),
@@ -1467,6 +1467,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
 `online-material.spec.ts` (online documents from the allowed fake sources: preview and registration for the registrant only, policy refusals, unconfirmed fetch failures and lost-response recovery),
 `connector-credentials.spec.ts` (authenticated online documents: a missing, installed, revoked, rotated and world-readable secret file, a rotation retry under two members, and providers that reflect the token),
+`connector-scope.spec.ts` (connector scopes, three tests: a grant with a path prefix made by the seeded scope administrator shown to members on S-12 (live) and on the online form's **Allowed addresses start with: …** and to no nonmember, with an address inside it registered and one outside it refused with the policy sentence before any request; other paths, a sibling prefix, an encoded dot-dot, an unconfigured connection, another topic's grant and a redirect out of the grant all refused alike with no write; and a revoked scope marking its materials **Connector scope revoked** without taking back their versions or claim citations, closing new citations and **Import again**, a narrower re-grant leaving the mark and a re-grant of the same scope closing it),
 `withdrawal.spec.ts` (material withdrawal, original-location loss and independent-review limits),
 `private-revision.spec.ts` (Only-me revision privacy and active-share boundaries),
 `ai-stale.spec.ts` (AI derivative staleness, blocked reuse, regeneration and private-cause recipient isolation),
@@ -1545,7 +1546,7 @@ password is passed as `IDEAPOT_RESIDUAL_SCAN_PASSWORD` only in that seed CLI
 child's environment, so no new `.env`, Compose, CI or dummy-listing secret is
 required. The stylesheet test still uses `tracer_owner`.
 
-The `existing` Playwright project runs the 89 baseline specifications first;
+The `existing` Playwright project runs the 90 baseline specifications first;
 the `sharing-defaults` project (`sharing-defaults.spec.ts` and
 `data-processing-approval.spec.ts`) depends on it and changes deployment-global
 policy and administrator designations only afterwards. Both projects are rerunnable against the same dedicated
@@ -2226,12 +2227,14 @@ input** → **Online material**. The form says **Online material is fetched from
 an allowed source when you preview it and again when you register it. Only you
 can see it. It cannot be shared yet and is never sent to the AI.** and only then
 reads the deployment's sources (no new loading text when the page opens).
-**Online source** offers each configured web connection as `{label} —
-{boundary}` (**Public web** or **Connection-internal document**) with **Allowed
-addresses start with: …**; a deployment without connections shows **No online
-sources are configured for this deployment.** **Address** must be a full
+**Online source** offers each configured web connection the topic has an active
+scope for (below) as `{label} — {boundary}` (**Public web** or
+**Connection-internal document**) with **Allowed addresses start with: …**; a
+topic with no active scope shows **No online sources are allowed for this
+topic. A sharing administrator can allow them.** **Address** must be a full
 `http://` or `https://` address of at most 2048 characters whose origin (scheme,
-host and port) is exactly one of the source's allowed origins; the default port
+host and port) is exactly one of the source's allowed origins and whose path is
+inside one of the topic's scopes; the default port
 is normalized and a fragment dropped, while raw control characters (checked
 before trimming), a relative address, a user name or password and a query are
 refused (**Remove control characters from the address.**, **Enter a full address
@@ -2350,6 +2353,46 @@ only and no user name, query or fragment. Unset or empty means no online
 sources; a file that does not parse stops the server at startup without
 printing its content. The production `app` service sets none; the e2e profiles
 use `config/connectors-e2e.json`.
+
+**Connector scopes (S-12, S-05).** What a topic may import is the connection
+allow-list above **intersected with** the topic's own grants: a grant is one
+connection, one of its allowed origins and a path prefix (`/` when omitted;
+a prefix starts with `/` and has no `%`, `?`, `#`, `\`, whitespace, `.`/`..`
+segment or `//`, at most 512 characters). An address is in scope only when its
+normalized origin equals the grant's and its path equals the prefix or continues
+it at a `/` boundary (`/docs/scoped/` does not allow `/docs/scopedX/`); the
+match is case-sensitive, a prefix other than `/` refuses a path that hides a
+separator or dot behind `%2F`, `%5C` or `%2E`, and every redirect hop is judged
+the same way. A scope never widens what the connection itself allows. Grants
+exist only through the trusted CLI, as one ledger stream per topic, never over
+the web: `ideapot-cli admin connector-scope grant|revoke --as <handle> --topic
+<uuid> --connection <id> --origin <origin> [--path-prefix </prefix/>]
+[--command-id <uuid>]` and `admin connector-scope list --as <handle> --topic
+<uuid>` (JSON). Only a **designated sharing administrator who is also a member
+of the topic** may grant or revoke (`admin sharing admin add` designates one;
+topic ownership does not); granting a scope that is active already prints
+`connector scope already granted`, a scope the connection's configuration does
+not allow is refused before the database is opened, and a topic holds at most 64
+active grants. Members read the active scopes read-only in S-12 (**Connector
+scopes**, one `{source} — {boundary}: {allowed}` line each, or **No connector
+scopes are allowed for this topic.**) and, per source, on the online form;
+both follow the topic's live updates. **Revoking** a grant stops new use only:
+the materials it allowed keep their recorded versions and existing claim
+citations and show **Connector scope revoked** with an explanation, but they
+offer no **Import again**, are refused as new citations (**Material whose
+connector scope was revoked cannot be cited as evidence**) and stay out of AI
+context. A later grant of the same scope closes the mark; a narrower grant does
+not (it is not re-bound automatically). A nonmember, and an unknown topic, get `not found` for every request (the
+settings, the source list, a preview) and nothing else. Only a member sending
+an address the policy does not allow gets **This address is not among the
+allowed online sources.** and it does not say why: an address outside every
+grant, an unconfigured connection, a connection with no grant and an
+out-of-scope redirect are the same answer, with no request to the target and
+nothing written. The e2e deployment
+seeds `tracer_scope_admin` as such an administrator (its password variable is
+`TRACER_SCOPE_ADMIN_PASSWORD`; no spec signs in as it); the helpers `grantScope`
+and `revokeScope` in `e2e/support.ts` admit it to a test's topic as the owner
+and run the CLI as it, so no spec changes the shared administrator designations.
 
 Authenticated connections (`auth: bearer`) read an operator-owned secret file
 from `IDEAPOT_CONNECTOR_SECRETS_DIR` once per fetch; see
@@ -3333,7 +3376,9 @@ the stack and remove its database volume afterward with:
 ```bash
 docker compose --profile e2e down -v
 ```
-The tracer fixture creates `tracer_owner` and `tracer_observer`; the demo fixture
+The tracer fixture creates `tracer_owner` and `tracer_observer`; the Compose seed
+then creates `tracer_scope_admin` (`TRACER_SCOPE_ADMIN_PASSWORD`) and designates it
+a sharing administrator for the connector-scope specs; the demo fixture
 creates `jimin`, `junho` and `minseo`. Existing accounts are left unchanged.
 The residual-cleanup home scan additionally creates its own isolated
 `residual_scan_<random>` account; its fixture-scoped password is never a global

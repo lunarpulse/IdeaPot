@@ -18,7 +18,10 @@ use async_trait::async_trait;
 
 use crate::connectors_config::{CheckedAddress, ConnectorsConfig, WebConnection};
 use crate::input_budget::WebBudget;
-use crate::{ConnectorIssue, OnlineFormat};
+use crate::{ConnectorIssue, OnlineFormat, Uuid};
+use ideapot_domain::connector::WebScope;
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
 
 /// The longest secret file the operator may install, in bytes.
 pub const MAX_SECRET_BYTES: usize = 8192;
@@ -300,6 +303,69 @@ pub trait ConnectorCredentialPort: Send + Sync {
     async fn read(&self, name: &SecretFileName) -> Result<ConnectorSecret, CredentialProblem>;
 }
 
+/// The active scope grants of one topic that a fetch is judged against, per
+/// connection (11.4). Built only from verified scope bodies. This is the one
+/// place a web scope decision is made: the service checks the member's
+/// address with it before any request, and the adapter checks every redirect
+/// hop again, so a redirect out of a grant (even on the same origin) is as
+/// refused as an address that was never granted. It never widens a
+/// connection: an address must already be a `CheckedAddress` of that
+/// connection's allowed origins.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PermittedWebScopes {
+    scopes: BTreeMap<String, Vec<(Uuid, WebScope)>>,
+}
+
+impl PermittedWebScopes {
+    /// No grant at all: nothing is permitted.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// Adds one active grant of `connection`.
+    pub fn insert(&mut self, connection: &str, grant_id: Uuid, scope: WebScope) {
+        self.scopes
+            .entry(connection.to_owned())
+            .or_default()
+            .push((grant_id, scope));
+    }
+
+    /// Every origin of `connection` with the path prefix `/` under one grant
+    /// id: a fixture that lets a fetch through that is not about scopes.
+    pub fn whole_connection(connection: &WebConnection, grant_id: Uuid) -> Self {
+        let mut permitted = Self::none();
+        for origin in connection.origin_texts() {
+            if let Ok(scope) = WebScope::new(&origin, None) {
+                permitted.insert(&connection.id, grant_id, scope);
+            }
+        }
+        permitted
+    }
+
+    /// The grants of `connection`, in the order they were granted.
+    pub fn grants(&self, connection: &str) -> &[(Uuid, WebScope)] {
+        self.scopes.get(connection).map_or(&[], Vec::as_slice)
+    }
+
+    /// The grant that permits `address` on `connection`: the one with the
+    /// longest path prefix, the smallest grant id among equals; `None` when
+    /// no active grant of the connection covers it.
+    pub fn permits(&self, connection: &str, address: &CheckedAddress) -> Option<Uuid> {
+        let (origin, path) = address.origin_and_path()?;
+        self.grants(connection)
+            .iter()
+            .filter(|(_, scope)| {
+                // The raw address hid a dot or separator behind an encoding
+                // that URL normalization has since resolved: only a whole
+                // origin (`/`) is wide enough to permit it.
+                (!address.encoded_path_bypass() || scope.path_prefix() == "/")
+                    && scope.permits(&origin, &path)
+            })
+            .min_by_key(|(grant_id, scope)| (Reverse(scope.path_prefix().len()), *grant_id))
+            .map(|(grant_id, _)| *grant_id)
+    }
+}
+
 /// One document fetch inside the web budget. It may carry the connection's
 /// secret; `Debug` only (a secret-bearing request cannot be serialized).
 #[derive(Debug)]
@@ -314,6 +380,9 @@ pub struct WebFetchRequest<'a> {
     /// rotation retry, besides `credential`): none of them may appear in any
     /// request address, so a provider-chosen redirect cannot carry one.
     pub forbidden: &'a [&'a ConnectorSecret],
+    /// The topic's active scope grants: this request, and every redirect hop
+    /// of it, must be inside one (the adapter re-checks each hop).
+    pub permitted: &'a PermittedWebScopes,
 }
 
 /// A fetched document, before normalization. The bytes are within

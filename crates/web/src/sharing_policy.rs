@@ -6,6 +6,7 @@
 use dioxus::prelude::*;
 #[cfg(any(feature = "server", test))]
 use ideapot_kernel::Uuid;
+use ideapot_wire::connector::ConnectorScopesWire;
 use ideapot_wire::{SetSharingDefaultWire, SharingPolicyWire};
 
 #[cfg(feature = "server")]
@@ -38,6 +39,58 @@ pub async fn read_sharing_policy(topic_id: String) -> Result<SharingPolicyWire, 
     )
     .await
     .map_err(policy_error)
+}
+
+/// The topic's active connector scopes, read only (members of the topic
+/// only), reflecting at least `minimum`. A non-member, an unknown topic and
+/// a malformed id are the same coded refusal, so the frame latches them like
+/// every other topic read; a failure of the store is a transient
+/// `unavailable`. There is no write counterpart: scopes are granted and
+/// revoked only through the CLI.
+#[server(endpoint = "read_connector_scopes")]
+pub async fn read_connector_scopes_reflected(
+    topic_id: String,
+    minimum: Option<String>,
+) -> Result<ideapot_wire::ReflectedReadWire<ConnectorScopesWire>, ServerFnError> {
+    use ideapot_application::connectors_config::ConnectorsConfig;
+    use ideapot_application::ConnectorScopeError;
+    let principal = crate::workbench::principal().await?;
+    let topic_id = Uuid::parse_str(&topic_id)
+        .map_err(|_| crate::routes::topic_refused(crate::machine_text::NOT_FOUND))?;
+    let state = crate::app_state::app_state();
+    let unavailable = || ServerFnError::new(crate::machine_text::UNAVAILABLE);
+    let access = state.topic_access.as_deref().ok_or_else(unavailable)?;
+    // The ledger head is read before the scopes, so the answer reflects at
+    // least the position it is given.
+    let position = access
+        .topic_access_snapshot(topic_id)
+        .await
+        .map_err(|_| unavailable())?
+        .ok_or_else(|| crate::routes::topic_refused(crate::machine_text::NOT_FOUND))?
+        .authorization_position;
+    let empty = ConnectorsConfig::empty();
+    let config = state
+        .connector
+        .as_deref()
+        .map_or(&empty, |connector| connector.config());
+    let scopes = ideapot_application::read_connector_scopes(
+        state.ledger_reader.as_ref(),
+        access,
+        state.topic_content.as_deref().ok_or_else(unavailable)?,
+        config,
+        &principal,
+        topic_id,
+    )
+    .await
+    .map_err(|error| match error {
+        ConnectorScopeError::NotFound | ConnectorScopeError::Denied => {
+            crate::routes::topic_refused(crate::machine_text::NOT_FOUND)
+        }
+        ConnectorScopeError::Conflict
+        | ConnectorScopeError::Unavailable
+        | ConnectorScopeError::Invalid(_) => unavailable(),
+    })?;
+    crate::live_updates::reflected(scopes, position, minimum)
 }
 
 #[cfg(feature = "server")]

@@ -24,6 +24,7 @@ use ideapot_wire::agreement::TopicAgreementWire;
 use ideapot_wire::artifact::ArtifactsWire;
 use ideapot_wire::client_relay::{ClientRelaySummaryWire, ClientRelayWire};
 use ideapot_wire::concept::ConceptsWire;
+use ideapot_wire::connector::ConnectorScopesWire;
 use ideapot_wire::delivery::HandoffCandidatesWire;
 use ideapot_wire::execution::ExecutionsWire;
 use ideapot_wire::impact::ImpactReviewWire;
@@ -98,6 +99,7 @@ pub(crate) type ArtifactsSnapshot = PanelSnapshot<ArtifactsWire>;
 pub(crate) type HandoffSnapshot = PanelSnapshot<HandoffCandidatesWire>;
 pub(crate) type ClientRelaySnapshot = PanelSnapshot<ClientRelayWire>;
 pub(crate) type RelaySummarySnapshot = PanelSnapshot<ClientRelaySummaryWire>;
+pub(crate) type ConnectorScopesSnapshot = PanelSnapshot<ConnectorScopesWire>;
 
 /// One applied read of a read that is not reflected (it has no cursor and
 /// no live update): the wire value and the reload generation it was made
@@ -126,6 +128,7 @@ pub(crate) enum FrameRead {
     ClientRelay,
     ClientRelaySummary,
     SharingPolicy,
+    ConnectorScopes,
 }
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,7 +142,8 @@ struct Runs {
 /// One refusal for the whole frame. A coded refusal of ANY read (the topic,
 /// the workbench, the understanding, the agreement, the concepts, the impact,
 /// the executions, the attention, the artifacts, the handoff, the client
-/// relay, the client relay summary or the sharing policy read) latches it;
+/// relay, the client relay summary, the sharing policy or the connector
+/// scopes read) latches it;
 /// while latched nothing protected is shown, whatever any resource still
 /// holds. It lifts only when every read has produced a successful result from
 /// a run that started after the refusal, so a cached pre-refusal result can
@@ -149,7 +153,8 @@ struct Runs {
 /// impact area first opened, the artifacts and handoff reads before a screen
 /// of the artifacts area first opened, the client relay read before its
 /// screen first opened, the summary read before the overview first opened,
-/// the sharing policy read before the settings screen first opened) holds
+/// the sharing policy and connector scopes reads before the settings screen
+/// first opened) holds
 /// nothing back. The person's notification settings are no read of the
 /// topic and never latch it. A `Topic` change (a member admitted again is
 /// told by one) starts every started read again while the frame is refused:
@@ -158,7 +163,7 @@ struct Runs {
 /// reads again once by recovery too (see [`Recovery`]).
 #[derive(Default, Debug, Clone, PartialEq)]
 pub(crate) struct FrameLatch {
-    runs: [Runs; 13],
+    runs: [Runs; 14],
     refusal: Option<Refusal>,
     /// How many refusals have latched the frame: the refusal in force is the
     /// latest of them.
@@ -693,10 +698,15 @@ where
             recovery.run_started();
             latch.write().start(read)
         });
-        // The attention list waits briefly after a change it has not read, so
-        // the rest of a burst goes with the same request.
-        let pause = if read == FrameRead::Attention && asked.is_some() {
-            crate::attention::TOPIC_ATTENTION_PAUSE_MS
+        // The attention list and the connector scopes wait briefly after a
+        // change they have not read, so the rest of a burst goes with the
+        // same request.
+        let pause = if asked.is_some() {
+            match read {
+                FrameRead::Attention => crate::attention::TOPIC_ATTENTION_PAUSE_MS,
+                FrameRead::ConnectorScopes => CONNECTOR_SCOPES_PAUSE_MS,
+                _ => 0,
+            }
         } else {
             0
         };
@@ -1338,6 +1348,57 @@ where
     use_plain_panel_read_while(FrameRead::SharingPolicy, topic_id, triggers, latch, fetch)
 }
 
+/// The changes after which the connector scopes read reads again: a grant or
+/// a revocation tells the topic's members by a `Topic` change.
+pub(crate) const CONNECTOR_SCOPE_KINDS: &[ideapot_wire::ChangeKind] =
+    &[ideapot_wire::ChangeKind::Topic];
+
+/// How long the connector scopes read waits after a live change it has not
+/// read (the same pause as the attention list's).
+const CONNECTOR_SCOPES_PAUSE_MS: u32 = 300;
+
+/// The frame's connector scopes read (the settings screen's read-only
+/// section): it starts the first time the settings screen opens (`active`)
+/// and then again with the header's Read again and every live `Topic`
+/// change, one request on the wire at a time (see
+/// [`crate::live_updates::ReadFlight`]). A coded refusal drops it and latches
+/// the frame; any other failure is a transient one the section says.
+pub(crate) fn use_connector_scopes_read(
+    topic_id: String,
+    triggers: ReadTriggers,
+    latch: Signal<FrameLatch>,
+) -> PanelRead<ConnectorScopesSnapshot> {
+    use_connector_scopes_read_from(
+        topic_id,
+        triggers,
+        latch,
+        crate::sharing_policy::read_connector_scopes_reflected,
+    )
+}
+
+/// [`use_connector_scopes_read`] with the reflected read it makes (the tests
+/// stand in for the server's).
+pub(crate) fn use_connector_scopes_read_from<F, Fut>(
+    topic_id: String,
+    triggers: ReadTriggers,
+    latch: Signal<FrameLatch>,
+    fetch: F,
+) -> PanelRead<ConnectorScopesSnapshot>
+where
+    F: Fn(String, Option<String>) -> Fut + Copy + 'static,
+    Fut: Future<Output = Result<ideapot_wire::ReflectedReadWire<ConnectorScopesWire>, ServerFnError>>
+        + 'static,
+{
+    use_panel_read_while(
+        FrameRead::ConnectorScopes,
+        CONNECTOR_SCOPE_KINDS,
+        topic_id,
+        triggers,
+        latch,
+        fetch,
+    )
+}
+
 /// The person's own notification settings, read for the settings screen.
 /// They belong to the person, not to the topic: the read is outside the
 /// frame's latch and refusal (a failure is said in its panel and makes the
@@ -1651,13 +1712,15 @@ where
     }
 }
 
-/// The client relay, summary and sharing policy reads of a test frame whose
+/// The client relay, summary, sharing policy and connector scopes reads of a
+/// test frame whose
 /// screens never opened: they never start (and so never answer).
 #[cfg(test)]
 pub(crate) struct UnstartedReads {
     pub(crate) client_relay: PanelRead<ClientRelaySnapshot>,
     pub(crate) client_relay_summary: PanelRead<RelaySummarySnapshot>,
     pub(crate) sharing_policy: PanelRead<SharingPolicySnapshot>,
+    pub(crate) connector_scopes: PanelRead<ConnectorScopesSnapshot>,
 }
 
 /// [`UnstartedReads`] in `latch`, made the way the frame makes them.
@@ -1683,6 +1746,7 @@ pub(crate) fn use_unstarted_reads(latch: Signal<FrameLatch>) -> UnstartedReads {
             latch,
             |_topic: String| std::future::pending(),
         ),
+        connector_scopes: use_connector_scopes_read_from("topic".into(), triggers, latch, never),
     }
 }
 
@@ -1706,6 +1770,8 @@ pub(crate) struct PanelFrame {
     pub(crate) client_relay: PanelRead<ClientRelaySnapshot>,
     pub(crate) client_relay_summary: PanelRead<RelaySummarySnapshot>,
     pub(crate) sharing_policy: PanelRead<SharingPolicySnapshot>,
+    /// The connector scopes read (it may not have started yet).
+    pub(crate) connector_scopes: PanelRead<ConnectorScopesSnapshot>,
     pub(crate) understanding_forms: crate::understanding_forms::UnderstandingForms,
     pub(crate) agreement_forms: crate::agreement_forms::AgreementForms,
     pub(crate) concept_forms: crate::concept_forms::ConceptForms,
@@ -1760,6 +1826,7 @@ pub(crate) fn use_frame_refusal(
         client_relay,
         client_relay_summary,
         sharing_policy,
+        connector_scopes,
         understanding_forms,
         agreement_forms,
         concept_forms,
@@ -1787,7 +1854,8 @@ pub(crate) fn use_frame_refusal(
         .or(handoff_read.latest_refusal())
         .or(client_relay.latest_refusal())
         .or(client_relay_summary.latest_refusal())
-        .or(sharing_policy.latest_refusal());
+        .or(sharing_policy.latest_refusal())
+        .or(connector_scopes.latest_refusal());
     let in_force = reported()
         .or(fresh)
         .or(held)
@@ -1801,7 +1869,8 @@ pub(crate) fn use_frame_refusal(
         .or(handoff_read.refusal())
         .or(client_relay.refusal())
         .or(client_relay_summary.refusal())
-        .or(sharing_policy.refusal());
+        .or(sharing_policy.refusal())
+        .or(connector_scopes.refusal());
     let mut latch = latch;
     use_effect(use_reactive!(|fresh| {
         // A new report can carry the same refusal already displayed by a
@@ -1858,6 +1927,10 @@ pub(crate) fn use_frame_refusal(
                     let mut retained = sharing_policy.state;
                     retained.write().purge(refusal);
                 }
+                if connector_scopes.started() {
+                    let mut retained = connector_scopes.state;
+                    retained.write().purge(refusal);
+                }
                 attention.reset();
                 understanding_forms.reset();
                 agreement_forms.reset();
@@ -1911,10 +1984,10 @@ pub(crate) struct ReadStatus {
 }
 
 /// The header's one line of how current the screens are: a failed read of ANY
-/// of the frame's thirteen reads or of the person's notification settings
+/// of the frame's fourteen reads or of the person's notification settings
 /// makes it "not current" (the last read stays on screen), a read under way
 /// "updating" (a read that has not started is neither).
-pub(crate) fn frame_freshness(reads: [ReadStatus; 14]) -> crate::context_header::Freshness {
+pub(crate) fn frame_freshness(reads: [ReadStatus; 15]) -> crate::context_header::Freshness {
     use crate::context_header::Freshness;
     if reads.iter().any(|read| read.failed) {
         Freshness::NotCurrent
@@ -2089,6 +2162,9 @@ pub(crate) struct TopicFrameState {
     /// started the first time the settings screen opens (`settings_active`);
     /// a confirmed save reads both again (`settings_revision`).
     pub(crate) sharing_policy: PanelRead<SharingPolicySnapshot>,
+    /// The connector scopes read (the settings screen's read-only section),
+    /// started with the settings screen too.
+    pub(crate) connector_scopes: PanelRead<ConnectorScopesSnapshot>,
     pub(crate) notifications: NotificationRead,
     pub(crate) settings_active: Signal<bool>,
     /// The deployment's automation limit read, shown by the settings screen
@@ -2155,7 +2231,7 @@ pub(crate) fn AreaPending() -> Element {
 mod tests {
     use super::*;
 
-    const READS: [FrameRead; 13] = [
+    const READS: [FrameRead; 14] = [
         FrameRead::Topic,
         FrameRead::Workbench,
         FrameRead::Understanding,
@@ -2169,6 +2245,7 @@ mod tests {
         FrameRead::ClientRelay,
         FrameRead::ClientRelaySummary,
         FrameRead::SharingPolicy,
+        FrameRead::ConnectorScopes,
     ];
 
     /// A frame whose thirteen reads each finished well once.
@@ -2270,6 +2347,7 @@ mod tests {
             FrameRead::ClientRelay,
             FrameRead::ClientRelaySummary,
             FrameRead::SharingPolicy,
+            FrameRead::ConnectorScopes,
         ] {
             // Positive control: once the read has started, the refusal waits
             // for it too.
@@ -2401,11 +2479,11 @@ mod tests {
         use crate::context_header::Freshness;
         let fine = status(false, false);
         // Positive control: nothing failing or under way is current.
-        assert_eq!(frame_freshness([fine; 14]), Freshness::Current);
+        assert_eq!(frame_freshness([fine; 15]), Freshness::Current);
         // A failure of any one of the fourteen reads, the workbench read
         // being fine, is not current.
-        for failing in 0..14 {
-            let mut reads = [fine; 14];
+        for failing in 0..15 {
+            let mut reads = [fine; 15];
             reads[failing] = status(true, false);
             assert_eq!(
                 frame_freshness(reads),
@@ -2414,15 +2492,15 @@ mod tests {
             );
         }
         // A read under way is updating, and a failure wins over it.
-        for updating in 0..14 {
-            let mut reads = [fine; 14];
+        for updating in 0..15 {
+            let mut reads = [fine; 15];
             reads[updating] = status(false, true);
             assert_eq!(
                 frame_freshness(reads),
                 Freshness::Updating,
                 "read {updating}"
             );
-            reads[(updating + 1) % 14] = status(true, false);
+            reads[(updating + 1) % 15] = status(true, false);
             assert_eq!(frame_freshness(reads), Freshness::NotCurrent);
         }
     }
@@ -2910,6 +2988,21 @@ mod tests {
                 }
             },
         );
+        // The connector scopes read of the settings screen never opens here.
+        let connector_scopes = use_connector_scopes_read_from(
+            topic.clone(),
+            ReadTriggers {
+                revision: use_signal(|| 0_u64),
+                reload: probe.reload,
+                active: Some(use_signal(|| false)),
+            },
+            probe.latch,
+            |_topic: String, _minimum: Option<String>| {
+                std::future::pending::<
+                    Result<ideapot_wire::ReflectedReadWire<ConnectorScopesWire>, ServerFnError>,
+                >()
+            },
+        );
         let sharing_policy = use_sharing_policy_read_from(
             topic,
             ReadTriggers {
@@ -3030,6 +3123,7 @@ mod tests {
                 client_relay,
                 client_relay_summary,
                 sharing_policy,
+                connector_scopes,
                 understanding_forms,
                 agreement_forms,
                 concept_forms,
@@ -3792,6 +3886,7 @@ mod tests {
             fine,
             fine,
             fine,
+            fine,
         ]);
         rsx! {
             p { "freshness={freshness:?}" }
@@ -3916,6 +4011,7 @@ mod tests {
             fine,
             fine,
             concepts.status(),
+            fine,
             fine,
             fine,
             fine,
@@ -4284,6 +4380,7 @@ mod tests {
             fine,
             fine,
             fine,
+            fine,
         ]);
         rsx! {
             p { "freshness={freshness:?}" }
@@ -4497,6 +4594,7 @@ mod tests {
             fine,
             artifacts.status(),
             handoff_read.status(),
+            fine,
             fine,
             fine,
             fine,
@@ -4967,6 +5065,7 @@ mod tests {
             summary.status(),
             policy.status(),
             notifications.status(),
+            fine,
         ]);
         let shown = policy
             .snapshot()
@@ -6078,7 +6177,7 @@ mod tests {
             failed: false,
             updating: false,
         };
-        let mut reads = [fine; 14];
+        let mut reads = [fine; 15];
         reads[13] = notifications.status();
         let freshness = frame_freshness(reads);
         rsx! {
@@ -6176,7 +6275,7 @@ mod tests {
             failed: false,
             updating: false,
         };
-        let mut reads = [fine; 14];
+        let mut reads = [fine; 15];
         reads[13] = notifications.status();
         let freshness = frame_freshness(reads);
         let shown = notifications

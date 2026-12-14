@@ -5,8 +5,8 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
 import {
-  commit, commitWorkbench, expectExperienceFloor, form, formOutcome, formUnconfirmedEdited, formUnknown, goToArea, loseNextResponse, materialAction, materialName, materialState, noLeaks,
-  openEvidence, permissionPanel, recordAnchor, recordTail, seedTopic, signIn, versionReason, workbench, limit,
+  commit, commitWorkbench, expectExperienceFloor, form, formOutcome, formUnconfirmedEdited, formUnknown, goToArea, grantScope, loseNextResponse, materialAction, materialName, materialState, noLeaks,
+  openEvidence, permissionPanel, recordAnchor, recordTail, seedTopicAccounts, signIn, versionReason, workbench, limit,
 } from "./support";
 import type { LostResponse, TopicArea } from "./support";
 
@@ -31,14 +31,15 @@ function countPosts(page: Page, fragment: string): () => number {
 
 /** A tracer topic with `tracer_observer` as a member; returns its id and a CLI command runner as `tracer_owner`. */
 function seedMaterialsTopic(directory: string, unique: string, label: string) {
-  const topic = seedTopic(directory, `materials-screen-${label}-${unique}`, {
+  const seeded = seedTopicAccounts(directory, `materials-screen-${label}-${unique}`, {
     owner: "tracer_owner", title: `Materials screen ${label} ${unique}`, purpose: `Keep sources apart ${unique}`, members: ["tracer_observer"], related: [],
   });
+  const topic = seeded.topic;
   const material = (title: string, audience: "Topic members" | "Only me") =>
     workbench(directory, topic, "tracer_owner", { RegisterMaterial: { filename: "source.md", title, body: `# ${title}`, audience, original_location: null, source_revision: null, authored_at_micros: null } }).target_id;
   const claim = (body: string, material_id: string) =>
     workbench(directory, topic, "tracer_owner", { RecordClaim: { body, form: "Claim", state: "Uncertainty", evidence: [{ material_id, version: 1 }], condition: null, scope: null, review_result: null } }).target_id;
-  return { topic, material, claim };
+  return { topic, ownerId: seeded.accountId("tracer_owner"), material, claim };
 }
 
 /** Each named control of `scope` is invalid and described by its problem. */
@@ -245,6 +246,8 @@ test("offline and online inputs follow the same conventions", async ({ browser }
   try {
     const unique = randomUUID();
     const seeded = seedMaterialsTopic(directory, unique, "offline");
+    // The online form lists only the sources a sharing administrator allowed for the topic.
+    grantScope(seeded.topic, seeded.ownerId, "fake-docs", "http://connector-fake:8090");
     const page = await context.newPage();
     await signIn(page, "tracer_owner", ownerPassword!);
     await openEvidence(page, seeded.topic);

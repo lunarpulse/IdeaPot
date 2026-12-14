@@ -9,10 +9,11 @@ use std::sync::{Arc, Mutex};
 
 use ideapot_adapters::connector::fake::{DocumentSpec, FakeSource};
 use ideapot_adapters::connector::WebFetcher;
-use ideapot_application::connectors_config::{check_address, ConnectorsConfig};
+use ideapot_application::connectors_config::{check_address, ConnectorsConfig, WebConnection};
 use ideapot_application::input_budget::WebBudget;
 use ideapot_application::{
-    ConnectorFetchPort, ConnectorIssue, OnlineFormat, WebFetchOutcome, WebFetchRequest,
+    ConnectorFetchPort, ConnectorIssue, OnlineFormat, PermittedWebScopes, WebFetchOutcome,
+    WebFetchRequest,
 };
 
 const FIXTURE: &str = include_str!("../../../e2e/fixtures/connector-web.json");
@@ -27,6 +28,12 @@ fn budget() -> WebBudget {
         timeout_ms: 3_000,
         max_redirects: 3,
     }
+}
+
+/// Every origin of the connection under one grant: the fetches that are not
+/// about scopes.
+fn permit(connection: &WebConnection) -> PermittedWebScopes {
+    PermittedWebScopes::whole_connection(connection, ideapot_application::Uuid::from_u128(1))
 }
 
 struct Lab {
@@ -118,6 +125,7 @@ impl Lab {
                 budget,
                 credential: None,
                 forbidden: &[],
+                permitted: &permit(connection),
             })
             .await
     }
@@ -778,6 +786,7 @@ async fn a_redirect_target_that_resolves_to_a_blocked_address_is_refused_without
             budget: &budget(),
             credential: None,
             forbidden: &[],
+            permitted: &permit(connection),
         })
         .await;
     assert_eq!(outcome, WebFetchOutcome::Refused);
@@ -817,6 +826,7 @@ async fn the_operational_guard_refuses_loopback_names_and_literals() {
             budget: &budget(),
             credential: None,
             forbidden: &[],
+            permitted: &permit(connection),
         })
         .await;
     assert_eq!(outcome, WebFetchOutcome::Refused);
@@ -846,6 +856,7 @@ async fn a_connection_that_is_not_the_configured_one_is_refused() {
                 budget: &budget(),
                 credential: None,
                 forbidden: &[],
+                permitted: &permit(&forged),
             })
             .await,
         WebFetchOutcome::Refused
@@ -860,6 +871,7 @@ async fn a_connection_that_is_not_the_configured_one_is_refused() {
                 budget: &budget(),
                 credential: None,
                 forbidden: &[],
+                permitted: &permit(&unknown),
             })
             .await,
         WebFetchOutcome::Refused
@@ -1009,6 +1021,7 @@ async fn fetch_raw(
             budget: &budget(),
             credential: None,
             forbidden: &[],
+            permitted: &permit(connection),
         })
         .await
 }
@@ -1188,4 +1201,75 @@ async fn planted_provider_text_reaches_no_outcome_log_or_span() {
         "no log or span carries provider text: {}",
         capture.text()
     );
+}
+
+#[tokio::test]
+async fn a_redirect_out_of_the_grant_is_refused_even_on_the_same_origin() {
+    let lab = lab().await;
+    let fetcher = lab.loopback();
+    let connection = lab.config.web("fake-docs").unwrap();
+    let origin = format!("http://connector-fake:{}", lab.port);
+    let mut permitted = PermittedWebScopes::none();
+    permitted.insert(
+        "fake-docs",
+        ideapot_application::Uuid::from_u128(7),
+        ideapot_application::WebScope::new(&origin, Some("/docs/scoped/")).unwrap(),
+    );
+    let redirect = |location: &str| DocumentSpec {
+        status: 302,
+        location: Some(location.into()),
+        ..DocumentSpec::default()
+    };
+    lab.docs.put(
+        "/docs/scoped/ok.md",
+        DocumentSpec {
+            body: "# Scoped\n".into(),
+            etag: Some("\"s1\"".into()),
+            ..DocumentSpec::default()
+        },
+    );
+    lab.docs
+        .put("/docs/scoped/inside", redirect("/docs/scoped/ok.md"));
+    lab.docs
+        .put("/docs/scoped/out", redirect("/docs/tracer.md"));
+    lab.docs
+        .put("/docs/scoped/sibling", redirect("/docs/scopedX/ok.md"));
+    lab.docs
+        .put("/docs/scoped/two-hops", redirect("/docs/scoped/out"));
+    let fetch = |path: &str| {
+        let checked = check_address(connection, &lab.url(path)).unwrap();
+        let fetcher = &fetcher;
+        let permitted = &permitted;
+        async move {
+            fetcher
+                .fetch_web(WebFetchRequest {
+                    connection,
+                    address: &checked,
+                    budget: &budget(),
+                    credential: None,
+                    forbidden: &[],
+                    permitted,
+                })
+                .await
+        }
+    };
+
+    // The control: a hop that stays inside the grant is followed.
+    let body = fetched(fetch("/docs/scoped/inside").await);
+    assert_eq!(body.final_address, lab.url("/docs/scoped/ok.md"));
+    assert_eq!(lab.docs.hits("/docs/scoped/ok.md"), 1);
+
+    // A hop to the same origin but outside the grant is refused and its
+    // target is never requested; so is a hop later in the chain.
+    for (path, target) in [
+        ("/docs/scoped/out", "/docs/tracer.md"),
+        ("/docs/scoped/sibling", "/docs/scopedX/ok.md"),
+        ("/docs/scoped/two-hops", "/docs/tracer.md"),
+    ] {
+        assert_eq!(fetch(path).await, WebFetchOutcome::Refused, "{path}");
+        assert_eq!(lab.docs.hits(target), 0, "{target} was requested");
+    }
+    // The first hop is judged too: an address outside the grant is never requested.
+    assert_eq!(fetch("/docs/tracer.md").await, WebFetchOutcome::Refused);
+    assert_eq!(lab.docs.hits("/docs/tracer.md"), 0);
 }

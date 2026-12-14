@@ -447,6 +447,12 @@ pub struct ConnectorSource {
     /// stored JSON when absent so existing bytes are unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<ContentRef>,
+    /// The connector scope grant that permitted this fetch (11.4); `None`
+    /// only on a material recorded before scopes existed, which then counts
+    /// as revoked. Omitted from canonical and stored JSON when absent so
+    /// existing bytes are unchanged; never the nil id when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<Uuid>,
 }
 
 /// The longest accepted connection id.
@@ -469,6 +475,7 @@ impl ConnectorSource {
         connection_id_is_valid(&self.connection)
             && self.provider.version >= 1
             && self.collected_at_micros > 0
+            && self.grant != Some(Uuid::nil())
     }
 
     /// A source of a document that was fetched, without the version marker
@@ -500,6 +507,7 @@ impl CanonicalEncode for ConnectorSource {
         enc.field("collected_at_micros", &self.collected_at_micros);
         enc.field("connection", self.connection.as_str());
         enc.field("format", &self.format);
+        enc.field("grant", &self.grant);
         enc.field("issue", &self.issue);
         enc.field("kind", &self.kind);
         enc.field("provider", &self.provider);

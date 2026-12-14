@@ -2113,6 +2113,20 @@ fn FrameTopic(id: String) -> Element {
         },
         latch,
     );
+    // The connector scopes read is the settings screen's too (a read-only
+    // section): it starts with that screen and follows the topic's live
+    // changes; nothing on the screen writes it, so it has no revision of its
+    // own.
+    let connector_scopes_revision = use_signal(|| 0_u64);
+    let connector_scopes = crate::topic_frame::use_connector_scopes_read(
+        id.clone(),
+        crate::topic_frame::ReadTriggers {
+            revision: connector_scopes_revision,
+            reload: read_again,
+            active: Some(settings_active),
+        },
+        latch,
+    );
     let notifications =
         crate::topic_frame::use_notification_read(settings_revision, read_again, settings_active);
     // The deployment's automation limit starts once the settings screen or
@@ -2259,6 +2273,7 @@ fn FrameTopic(id: String) -> Element {
         client_relay_summary,
         relay_summary_active,
         sharing_policy,
+        connector_scopes,
         notifications,
         settings_active,
         automation_policy,
@@ -2336,6 +2351,7 @@ fn FrameTopic(id: String) -> Element {
             client_relay,
             client_relay_summary,
             sharing_policy,
+            connector_scopes,
             understanding_forms,
             agreement_forms,
             concept_forms,
@@ -2414,6 +2430,7 @@ fn FrameTopic(id: String) -> Element {
         client_relay.status(),
         client_relay_summary.status(),
         sharing_policy.status(),
+        connector_scopes.status(),
         notifications.status(),
     ]);
     // The header's purpose and versions: the applied workbench read of this

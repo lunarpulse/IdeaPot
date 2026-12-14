@@ -1336,3 +1336,159 @@ fn the_screen_draws_the_data_processing_panel_between_automation_and_notificatio
         crate::test_support::repeated_ids(&html)
     );
 }
+
+// ── The connector scopes section ───────────────────────────────────────────
+
+use ideapot_wire::connector::{ConnectorScopeWire, ConnectorScopesWire};
+
+/// What the frame's connector scopes read holds for the section.
+#[derive(Clone, PartialEq)]
+enum ScopesSeen {
+    Unstarted,
+    Failed,
+    /// A read again that failed after an applied read.
+    Stale(ConnectorScopesWire),
+    Read(ConnectorScopesWire),
+}
+
+fn scope(source: &str, boundary: &str, allowed: &str) -> ConnectorScopeWire {
+    ConnectorScopeWire {
+        source: source.into(),
+        boundary: boundary.into(),
+        allowed: allowed.into(),
+    }
+}
+
+#[component]
+fn ScopesHarness(seen: ScopesSeen, text: Text) -> Element {
+    use_context_provider(|| text.locale());
+    let data = crate::form::tests::fixtures::topic_data(vec![]);
+    let (connector_scopes, connector_scopes_failed) = match seen {
+        ScopesSeen::Unstarted => (None, false),
+        ScopesSeen::Failed => (None, true),
+        ScopesSeen::Stale(read) => (Some(read), true),
+        ScopesSeen::Read(read) => (Some(read), false),
+    };
+    crate::test_support::provide_frame_artifacts(
+        &data,
+        crate::test_support::FrameReads {
+            connector_scopes,
+            connector_scopes_failed,
+            ..crate::test_support::FrameReads::default()
+        },
+    );
+    rsx! { ConnectorScopesPanel {} }
+}
+
+fn render_scopes(seen: ScopesSeen, text: Text) -> String {
+    let mut dom = VirtualDom::new_with_props(ScopesHarness, ScopesHarnessProps { seen, text });
+    crate::test_support::provide_frame_roots(&mut dom);
+    dom.rebuild_in_place();
+    for _ in 0..4 {
+        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+    }
+    dioxus_ssr::render(&dom)
+}
+
+const SCOPES_NOTE: &str = "Connector scopes are granted and revoked only through the CLI by a sharing administrator. A scope never widens what the connection itself can reach.";
+
+#[test]
+fn the_connector_scopes_section_lists_each_active_scope_in_a_labelled_section() {
+    let html = render_scopes(
+        ScopesSeen::Read(ConnectorScopesWire {
+            scopes: vec![
+                scope(
+                    "Team docs",
+                    "Connection-internal document",
+                    "http://connector-fake:8090/docs/scoped/",
+                ),
+                scope("Public pages", "Public web", "https://example.org/"),
+            ],
+        }),
+        Text::english(),
+    );
+    assert_in_order(
+        &html,
+        &[
+            "<section id=\"settings-connector-scopes\"",
+            "aria-labelledby=\"connector-scopes-heading\"",
+            "<h3 id=\"connector-scopes-heading\"",
+            ">Connector scopes</h3>",
+            "<ul id=\"settings-connector-scopes-list\"",
+            "<li>Team docs — Connection-internal document: http://connector-fake:8090/docs/scoped/</li>",
+            "<li>Public pages — Public web: https://example.org/</li>",
+            SCOPES_NOTE,
+        ],
+    );
+    assert_eq!(html.matches("<li").count(), 2, "{html}");
+    assert!(!html.contains("No connector scopes are allowed"), "{html}");
+    assert!(!html.contains("could not be loaded"), "{html}");
+    // Read only: nothing on the section changes a scope.
+    assert!(
+        !html.contains("<button") && !html.contains("<input"),
+        "{html}"
+    );
+}
+
+#[test]
+fn a_topic_without_scopes_says_none_is_allowed_and_a_failed_read_is_never_an_empty_list() {
+    let empty = render_scopes(
+        ScopesSeen::Read(ConnectorScopesWire { scopes: vec![] }),
+        Text::english(),
+    );
+    assert!(
+        empty.contains("No connector scopes are allowed for this topic."),
+        "{empty}"
+    );
+    assert!(empty.contains(SCOPES_NOTE), "{empty}");
+    assert!(
+        !empty.contains("<ul") && !empty.contains("could not be loaded"),
+        "{empty}"
+    );
+
+    for failed in [
+        ScopesSeen::Failed,
+        // The earlier read is not shown beside the failure: the scope may
+        // have been revoked since.
+        ScopesSeen::Stale(ConnectorScopesWire {
+            scopes: vec![scope("Team docs", "Public web", "https://example.org/")],
+        }),
+    ] {
+        let html = render_scopes(failed, Text::english());
+        assert!(
+            html.contains("id=\"settings-connector-scopes-failed\"")
+                && html.contains("Connector scopes could not be loaded."),
+            "{html}"
+        );
+        assert!(!html.contains("No connector scopes are allowed"), "{html}");
+        assert!(
+            !html.contains("<li") && !html.contains("example.org"),
+            "{html}"
+        );
+    }
+
+    let loading = render_scopes(ScopesSeen::Unstarted, Text::english());
+    assert!(loading.contains("Loading connector scopes…"), "{loading}");
+    assert!(
+        !loading.contains("No connector scopes are allowed"),
+        "{loading}"
+    );
+}
+
+#[test]
+fn the_screen_draws_the_connector_scopes_after_sharing_and_before_automation() {
+    let html = render_screen_in(Text::english());
+    assert_in_order(
+        &html,
+        &[
+            "id=\"settings-sharing\"",
+            "id=\"settings-connector-scopes\"",
+            "id=\"settings-automation\"",
+        ],
+    );
+    assert!(
+        crate::test_support::repeated_ids(&html).is_empty(),
+        "{:?}",
+        crate::test_support::repeated_ids(&html)
+    );
+}

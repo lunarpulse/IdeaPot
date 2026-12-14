@@ -27,6 +27,7 @@ fn effect(kind: EffectKind) -> RecoveryEffect {
         member_id: None,
         material_id: None,
         account_id: None,
+        grant_id: None,
         provider: None,
         purpose: None,
         actor_id: None,
@@ -76,12 +77,17 @@ fn effect(kind: EffectKind) -> RecoveryEffect {
             e.purpose = Some("summaries".to_owned());
             e.actor_id = Some(id(3));
         }
+        EffectKind::ConnectorScopeRevoked => {
+            e.topic_id = Some(id(2));
+            e.grant_id = Some(id(7));
+            e.actor_id = Some(id(3));
+        }
     }
     e
 }
 
 fn all_kinds() -> Vec<RecoveryEffect> {
-    (1..=8u8)
+    (1..=9u8)
         .filter_map(EffectKind::from_tag)
         .map(effect)
         .collect()
@@ -255,5 +261,5 @@ fn recovery_vectors_match_committed_files_and_fail_as_expected() {
 #[test]
 fn all_kinds_vector_holds_every_kind_once() {
     let kinds: Vec<u8> = full().effects.iter().map(|e| e.kind.tag()).collect();
-    assert_eq!(kinds, vec![1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(kinds, vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
 }

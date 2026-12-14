@@ -1017,6 +1017,21 @@ async fn share_summary_of(
             .then_some(ExtractionIssue::PageWithoutText),
     };
     let material = Uuid::from_u128(30);
+    let grant = if online {
+        Some(
+            ideapot_application::testkit::connector_stub::seed_connector_scope(
+                store.as_ref(),
+                store.as_ref(),
+                topic,
+                "fake-docs",
+                "http://connector-fake:8090",
+                "/",
+            )
+            .await,
+        )
+    } else {
+        None
+    };
     append(
         store.as_ref(),
         &ids,
@@ -1052,6 +1067,7 @@ async fn share_summary_of(
                 body_sha256: Some(ContentDigest::of(b"[page 1]\nExtracted")),
                 issue: None,
                 revision: None,
+                grant,
             }),
         }),
         material,
@@ -2586,6 +2602,15 @@ async fn online_material_cannot_be_selected_for_sharing() {
     .await
     .unwrap();
     let material = Uuid::from_u128(30);
+    let grant = ideapot_application::testkit::connector_stub::seed_connector_scope(
+        store.as_ref(),
+        store.as_ref(),
+        topic,
+        "fake-docs",
+        "http://connector-fake:8090",
+        "/",
+    )
+    .await;
     append(
         store.as_ref(),
         &ids,
@@ -2613,6 +2638,7 @@ async fn online_material_cannot_be_selected_for_sharing() {
                 body_sha256: Some(ContentDigest::of(b"Online text")),
                 issue: None,
                 revision: None,
+                grant: Some(grant),
             }),
         }),
         material,
@@ -2826,6 +2852,7 @@ async fn a_shared_material_with_a_contradicting_revision_is_unavailable_on_both_
                 body_sha256: Some(ContentDigest::of(b"online")),
                 issue: None,
                 revision: Some(reference(86)),
+                grant: None,
             }),
         }),
         material,

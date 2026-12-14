@@ -143,6 +143,11 @@ pub use ideapot_domain::ai_session::{
     BREADTH_DEPTH_CHECK_PURPOSE, CLAIM_DRAFT_PROPOSAL_PURPOSE, WORDING_CLARIFICATION_PURPOSE,
 };
 pub use ideapot_domain::automatic_questions::AutomaticRunStatus;
+pub use ideapot_domain::connector::{
+    connector_scope_stream_id, ActiveScopeGrant, ConnectorScopeEvent, ConnectorScopeGranted,
+    ConnectorScopeRevoked, ConnectorScopeState, ScopeContradiction, WebScope, WebScopeError,
+    CONNECTOR_SCOPE_NAMESPACE, MAX_ACTIVE_SCOPES,
+};
 pub use ideapot_domain::delivery::{
     decide_confirm_delivery, decide_export, decide_redelivery_link, delivery_stream_id,
     ConfirmDelivery, DeliveryError, DeliveryEvent, DeliveryState, ExportHandoff, ExportInput,
@@ -179,7 +184,8 @@ pub use ports::automatic_questions::{AutomaticQuestionView, AutomaticRunView};
 pub use ports::blob_store::{BlobStoreError, BlobStorePort};
 pub use ports::connector::{
     secret_forms, ConnectorCredentialPort, ConnectorFetchPort, ConnectorSecret, CredentialProblem,
-    FetchedBody, SecretFileName, WebFetchOutcome, WebFetchRequest, MAX_SECRET_BYTES,
+    FetchedBody, PermittedWebScopes, SecretFileName, WebFetchOutcome, WebFetchRequest,
+    MAX_SECRET_BYTES,
 };
 pub use ports::constitution_store::{ConstitutionStoreError, ConstitutionStorePort};
 pub use ports::determinism::{ClockPort, IdPort, RngPort};
@@ -259,6 +265,11 @@ pub use services::connector::admission::{
 pub use services::connector::{
     import_online_material_again, online_sources, preview_online_material,
     register_online_material, version_kind_label, ConnectorPorts,
+};
+pub use services::connector_scope::{
+    check_connector_scope_request, grant_connector_scope, read_connector_scopes,
+    revoke_connector_scope, ConnectorScopeCommandPorts, ConnectorScopeError, ConnectorScopeOutcome,
+    ConnectorScopeRequest,
 };
 pub use services::context_assembler::{
     BREADTH_DEPTH_ASSEMBLY_VERSION, BREADTH_DEPTH_PROMPT_PREFIX,

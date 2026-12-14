@@ -36,12 +36,12 @@ async fn main() {
         ) => std::process::exit(recovery::run(cmd, &args[2..]).await),
         Some(cmd) => {
             eprintln!("ideapot-cli: unknown subcommand '{cmd}'");
-            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing · blob-bucket create · connectors check · db-state [--embedded] · migrate · recovery-init|check|apply|export|import · seed");
+            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing|connector-scope · blob-bucket create · connectors check · db-state [--embedded] · migrate · recovery-init|check|apply|export|import · seed");
             std::process::exit(1);
         }
         None => {
             eprintln!("ideapot-cli: subcommand required");
-            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing · blob-bucket create · connectors check · db-state [--embedded] · migrate · recovery-init|check|apply|export|import · seed");
+            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing|connector-scope · blob-bucket create · connectors check · db-state [--embedded] · migrate · recovery-init|check|apply|export|import · seed");
             std::process::exit(1);
         }
     };
@@ -294,13 +294,14 @@ async fn admin(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         Some("workbench") => admin_workbench(args).await,
         Some("artifact") => admin_artifact(args).await,
         Some("sharing") => admin_sharing(args).await,
+        Some("connector-scope") => admin_connector_scope(args).await,
         Some("data-processing") if args.get(1).map(String::as_str) == Some("approve") => {
             admin_approve_data_processing(args).await
         }
         Some("data-processing") if args.get(1).map(String::as_str) == Some("revoke") => {
             admin_revoke_data_processing(args).await
         }
-        _ => Err("expected: admin account create|reset, admin session-limit, admin topic-member admit|remove|relate, admin workbench --as <handle> --command <file>, admin artifact import|link|impacts, admin sharing admin add|remove or default get|set, or admin data-processing approve|revoke".into()),
+        _ => Err("expected: admin account create|reset, admin session-limit, admin topic-member admit|remove|relate, admin workbench --as <handle> --command <file>, admin artifact import|link|impacts, admin sharing admin add|remove or default get|set, admin connector-scope grant|revoke|list, or admin data-processing approve|revoke".into()),
     }
 }
 
@@ -806,6 +807,483 @@ async fn admin_sharing(args: &[String]) -> Result<(), Box<dyn std::error::Error>
     }
     backend.finish().await?;
     Ok(())
+}
+
+/// The usage of `admin connector-scope`; a malformed command exits 2.
+const CONNECTOR_SCOPE_USAGE: &str = "expected: admin connector-scope grant|revoke --as <handle> --topic <uuid> --connection <id> --origin <origin> [--path-prefix <prefix>] [--command-id <uuid>]; admin connector-scope list --as <handle> --topic <uuid>";
+
+#[derive(Debug)]
+struct ConnectorScopeCommand<'a> {
+    handle: &'a str,
+    topic_id: Uuid,
+    operation: ConnectorScopeOperation<'a>,
+}
+
+#[derive(Debug)]
+enum ConnectorScopeOperation<'a> {
+    Change {
+        grant: bool,
+        connection: &'a str,
+        origin: &'a str,
+        path_prefix: Option<&'a str>,
+        command_id: Option<Uuid>,
+    },
+    List,
+}
+
+/// Validate the complete connector-scope command before opening any backend:
+/// an unknown, duplicate, inapplicable or empty flag is refused.
+fn parse_connector_scope_command(args: &[String]) -> Result<ConnectorScopeCommand<'_>, String> {
+    let (action, flags) = match args {
+        [group, action, flags @ ..]
+            if group == "connector-scope"
+                && matches!(action.as_str(), "grant" | "revoke" | "list") =>
+        {
+            (action.as_str(), flags)
+        }
+        _ => return Err(CONNECTOR_SCOPE_USAGE.into()),
+    };
+    let list = action == "list";
+    let mut handle = None;
+    let mut topic = None;
+    let mut connection = None;
+    let mut origin = None;
+    let mut path_prefix = None;
+    let mut command_id = None;
+    let mut remaining = flags;
+    while let Some((flag, rest)) = remaining.split_first() {
+        let slot = match flag.as_str() {
+            "--as" => &mut handle,
+            "--topic" => &mut topic,
+            "--connection" if !list => &mut connection,
+            "--origin" if !list => &mut origin,
+            "--path-prefix" if !list => &mut path_prefix,
+            "--command-id" if !list => &mut command_id,
+            "--connection" | "--origin" | "--path-prefix" | "--command-id" => {
+                return Err(format!(
+                    "{flag} is not supported for connector-scope {action}"
+                ));
+            }
+            _ => return Err(format!("unknown connector-scope argument {flag}")),
+        };
+        if slot.is_some() {
+            return Err(format!("duplicate {flag}"));
+        }
+        let (value, rest) = rest
+            .split_first()
+            .filter(|(value, _)| !value.starts_with("--") && !value.trim().is_empty())
+            .ok_or_else(|| format!("missing value for {flag}"))?;
+        *slot = Some(value.as_str());
+        remaining = rest;
+    }
+    let handle = handle.ok_or("missing --as")?;
+    let topic_text = topic.ok_or("missing --topic")?;
+    let operation = if list {
+        ConnectorScopeOperation::List
+    } else {
+        ConnectorScopeOperation::Change {
+            grant: action == "grant",
+            connection: connection.ok_or("missing --connection")?,
+            origin: origin.ok_or("missing --origin")?,
+            path_prefix,
+            command_id: command_id
+                .map(|value: &str| {
+                    value
+                        .parse::<Uuid>()
+                        .map_err(|_| "invalid --command-id UUID")
+                })
+                .transpose()?,
+        }
+    };
+    let topic_id = topic_text
+        .parse::<Uuid>()
+        .map_err(|_| "invalid --topic UUID")?;
+    Ok(ConnectorScopeCommand {
+        handle,
+        topic_id,
+        operation,
+    })
+}
+
+/// A usage or configuration error: one line on stderr, exit status 2.
+fn usage_exit(message: &str) -> ! {
+    eprintln!("ideapot-cli: {message}");
+    std::process::exit(2)
+}
+
+/// The operator's connection configuration, or exit status 2 with one line.
+async fn connector_scope_config() -> ideapot_application::connectors_config::ConnectorsConfig {
+    let Some(path) = std::env::var("IDEAPOT_CONNECTORS_CONFIG")
+        .ok()
+        .filter(|path| !path.trim().is_empty())
+    else {
+        usage_exit("connector configuration is not set (IDEAPOT_CONNECTORS_CONFIG)");
+    };
+    let Ok(text) = tokio::fs::read_to_string(&path).await else {
+        usage_exit("connectors config: the file could not be read");
+    };
+    ideapot_application::connectors_config::ConnectorsConfig::parse(&text)
+        .unwrap_or_else(|error| usage_exit(&error))
+}
+
+/// What a failed scope command says: nothing but the fixed sentence of a
+/// refused input.
+fn connector_scope_failure(
+    error: &ideapot_application::ConnectorScopeError,
+) -> Box<dyn std::error::Error> {
+    match error {
+        ideapot_application::ConnectorScopeError::Invalid(sentence) => {
+            format!("connector scope request failed: {sentence}").into()
+        }
+        _ => "connector scope request failed".into(),
+    }
+}
+
+/// Allows, withdraws or lists the connector scopes of a topic. The account
+/// handle is resolved here, inside the trusted CLI boundary; the service
+/// requires it to be a sharing administrator and a member of the topic.
+async fn admin_connector_scope(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    use ideapot_application::{
+        check_connector_scope_request, grant_connector_scope, read_connector_scopes,
+        revoke_connector_scope, ConnectorScopeCommandPorts, ConnectorScopeOutcome,
+        ConnectorScopeRequest,
+    };
+    let command = parse_connector_scope_command(args).unwrap_or_else(|error| usage_exit(&error));
+    let config = connector_scope_config().await;
+    let change = match command.operation {
+        ConnectorScopeOperation::Change {
+            grant,
+            connection,
+            origin,
+            path_prefix,
+            command_id,
+        } => {
+            let request = ConnectorScopeRequest {
+                topic_id: command.topic_id,
+                command_id: command_id
+                    .unwrap_or_else(|| ideapot_application::IdPort::next_uuid(&UuidV7Id)),
+                connection: connection.to_owned(),
+                origin: origin.to_owned(),
+                path_prefix: path_prefix.map(str::to_owned),
+            };
+            // A refused input never opens a backend.
+            check_connector_scope_request(&config, &request)
+                .map_err(|error| connector_scope_failure(&error))?;
+            Some((grant, request))
+        }
+        ConnectorScopeOperation::List => None,
+    };
+    let backend = Backend::open().await?;
+    let principal_id = backend
+        .accounts
+        .account_id(command.handle)
+        .await
+        .map_err(|error| std::io::Error::other(error.to_string()))?
+        .ok_or("connector scope request failed")?;
+    let principal = admin_principal(principal_id);
+    let clock = SystemClock::default();
+    let ports = ConnectorScopeCommandPorts {
+        commit: backend.commit.as_ref(),
+        reads: backend.workbench.as_ref(),
+        ledger: backend.ledger_reader.as_ref(),
+        content: backend.content.as_ref(),
+        ids: &UuidV7Id,
+        clock: &clock,
+    };
+    match change {
+        Some((grant, request)) => {
+            let outcome = if grant {
+                grant_connector_scope(&ports, &config, &principal, request).await
+            } else {
+                revoke_connector_scope(&ports, &config, &principal, request).await
+            }
+            .map_err(|error| connector_scope_failure(&error))?;
+            println!(
+                "{}",
+                match outcome {
+                    ConnectorScopeOutcome::Granted => "connector scope grant recorded",
+                    ConnectorScopeOutcome::AlreadyGranted => "connector scope already granted",
+                    ConnectorScopeOutcome::Revoked => "connector scope revoke recorded",
+                }
+            );
+        }
+        None => {
+            let scopes = read_connector_scopes(
+                backend.ledger_reader.as_ref(),
+                backend.access.as_ref(),
+                backend.content.as_ref(),
+                &config,
+                &principal,
+                command.topic_id,
+            )
+            .await
+            .map_err(|error| connector_scope_failure(&error))?;
+            println!("{}", serde_json::to_string(&scopes)?);
+        }
+    }
+    backend.finish().await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod connector_scope_command_tests {
+    use super::{parse_connector_scope_command, ConnectorScopeOperation};
+    use ideapot_kernel::Uuid;
+
+    const TOPIC: &str = "00000000-0000-4000-8000-000000000001";
+    const COMMAND_ID: &str = "00000000-0000-4000-8000-000000000002";
+    /// Each command in its shortest valid form and every flag it supports.
+    const COMMANDS: &[(&[&str], &[&str])] = &[
+        (
+            &[
+                "connector-scope",
+                "grant",
+                "--as",
+                "admin",
+                "--topic",
+                TOPIC,
+                "--connection",
+                "fake-docs",
+                "--origin",
+                "http://connector-fake:8090",
+            ],
+            &[
+                "--as",
+                "--topic",
+                "--connection",
+                "--origin",
+                "--path-prefix",
+                "--command-id",
+            ],
+        ),
+        (
+            &[
+                "connector-scope",
+                "revoke",
+                "--as",
+                "admin",
+                "--topic",
+                TOPIC,
+                "--connection",
+                "fake-docs",
+                "--origin",
+                "http://connector-fake:8090",
+            ],
+            &[
+                "--as",
+                "--topic",
+                "--connection",
+                "--origin",
+                "--path-prefix",
+                "--command-id",
+            ],
+        ),
+        (
+            &["connector-scope", "list", "--as", "admin", "--topic", TOPIC],
+            &["--as", "--topic"],
+        ),
+    ];
+    const ALL_FLAGS: [&str; 6] = [
+        "--as",
+        "--topic",
+        "--connection",
+        "--origin",
+        "--path-prefix",
+        "--command-id",
+    ];
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn grant_and_revoke_parse_every_optional_flag() {
+        for action in ["grant", "revoke"] {
+            let input = args(&[
+                "connector-scope",
+                action,
+                "--command-id",
+                COMMAND_ID,
+                "--path-prefix",
+                "/docs/scoped/",
+                "--origin",
+                "http://connector-fake:8090",
+                "--connection",
+                "fake-docs",
+                "--topic",
+                TOPIC,
+                "--as",
+                "admin",
+            ]);
+            let parsed = parse_connector_scope_command(&input).unwrap();
+            assert_eq!(parsed.handle, "admin");
+            assert_eq!(parsed.topic_id, TOPIC.parse::<Uuid>().unwrap());
+            match parsed.operation {
+                ConnectorScopeOperation::Change {
+                    grant,
+                    connection,
+                    origin,
+                    path_prefix,
+                    command_id,
+                } => {
+                    assert_eq!(grant, action == "grant");
+                    assert_eq!(connection, "fake-docs");
+                    assert_eq!(origin, "http://connector-fake:8090");
+                    assert_eq!(path_prefix, Some("/docs/scoped/"));
+                    assert_eq!(command_id, Some(COMMAND_ID.parse::<Uuid>().unwrap()));
+                }
+                other => panic!("expected a change, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn optional_flags_default_to_none() {
+        let binding = args(COMMANDS[0].0);
+        let parsed = parse_connector_scope_command(&binding).unwrap();
+        match parsed.operation {
+            ConnectorScopeOperation::Change {
+                path_prefix,
+                command_id,
+                ..
+            } => assert_eq!((path_prefix, command_id), (None, None)),
+            other => panic!("expected a change, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn list_parses_with_handle_and_topic_only() {
+        let binding = args(COMMANDS[2].0);
+        let parsed = parse_connector_scope_command(&binding).unwrap();
+        assert_eq!(parsed.handle, "admin");
+        assert_eq!(parsed.topic_id, TOPIC.parse::<Uuid>().unwrap());
+        assert!(matches!(parsed.operation, ConnectorScopeOperation::List));
+    }
+
+    #[test]
+    fn every_operation_rejects_unknown_and_positional_arguments() {
+        for (command, _) in COMMANDS {
+            for unknown in ["--unknown", "--topics", "--topic=bad", "-x", "extra"] {
+                let mut input = args(command);
+                input.push(unknown.to_owned());
+                assert_eq!(
+                    parse_connector_scope_command(&input).unwrap_err(),
+                    format!("unknown connector-scope argument {unknown}")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_operation_rejects_duplicate_supported_flags() {
+        for (command, supported) in COMMANDS {
+            for &flag in *supported {
+                let mut input = args(command);
+                // An optional flag needs its first occurrence before the duplicate.
+                if !input.iter().any(|value| value == flag) {
+                    input.extend(args(&[flag, "/docs/"]));
+                }
+                input.extend(args(&[flag, "/docs/"]));
+                assert_eq!(
+                    parse_connector_scope_command(&input).unwrap_err(),
+                    format!("duplicate {flag}")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_operation_rejects_inapplicable_flags() {
+        for (command, supported) in COMMANDS {
+            for flag in ALL_FLAGS {
+                if supported.contains(&flag) {
+                    continue;
+                }
+                let mut input = args(command);
+                input.extend(args(&[flag, "/docs/"]));
+                assert_eq!(
+                    parse_connector_scope_command(&input).unwrap_err(),
+                    format!("{flag} is not supported for connector-scope {}", command[1])
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_operation_requires_its_required_arguments() {
+        for (command, _) in COMMANDS {
+            for omitted in command[2..].as_chunks::<2>().0 {
+                let mut input = args(&command[..2]);
+                for pair in command[2..].as_chunks::<2>().0 {
+                    if pair[0] != omitted[0] {
+                        input.extend(args(pair));
+                    }
+                }
+                assert_eq!(
+                    parse_connector_scope_command(&input).unwrap_err(),
+                    format!("missing {}", omitted[0])
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_supported_flag_requires_a_nonempty_value_not_another_flag() {
+        for (command, supported) in COMMANDS {
+            for &flag in *supported {
+                for suffix in [&[][..], &[""][..], &["   "][..], &["--as", "admin"][..]] {
+                    let mut input = args(&command[..2]);
+                    input.push(flag.to_owned());
+                    input.extend(args(suffix));
+                    assert_eq!(
+                        parse_connector_scope_command(&input).unwrap_err(),
+                        format!("missing value for {flag}")
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_ids_are_rejected() {
+        let with = |flag: &str, value: &str| {
+            let mut input = args(COMMANDS[0].0);
+            let position = input.iter().position(|item| item == flag);
+            match position {
+                Some(position) => input[position + 1] = value.to_owned(),
+                None => input.extend(args(&[flag, value])),
+            }
+            input
+        };
+        for flag in ["--topic", "--command-id"] {
+            assert_eq!(
+                parse_connector_scope_command(&with(flag, "not-a-uuid")).unwrap_err(),
+                format!("invalid {flag} UUID")
+            );
+        }
+        let list = args(&["connector-scope", "list", "--as", "admin", "--topic", "x"]);
+        assert_eq!(
+            parse_connector_scope_command(&list).unwrap_err(),
+            "invalid --topic UUID"
+        );
+    }
+
+    #[test]
+    fn incomplete_or_unknown_operations_are_rejected() {
+        for input in [
+            &[][..],
+            &["connector-scope"][..],
+            &["connector-scope", "get"][..],
+            &["connector-scope", "add", "--as", "admin"][..],
+            &["sharing", "grant"][..],
+            &["other", "list"][..],
+        ] {
+            assert!(
+                parse_connector_scope_command(&args(input)).is_err(),
+                "{input:?}"
+            );
+        }
+    }
 }
 
 async fn admin_workbench(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {

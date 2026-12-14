@@ -66,6 +66,15 @@ pub(super) async fn connector_credentials(
     let admission = open_admission();
     let p = h.fresh().await;
     officialization_fixture(&p, owner, member).await;
+    crate::testkit::connector_stub::seed_connector_scope(
+        p.commit.as_ref(),
+        p.reader.as_ref(),
+        topic,
+        "fake-auth-docs",
+        "http://auth-docs.connector-fake.test:8090",
+        "/",
+    )
+    .await;
     let ids = FakeId::new(0x141000, 0x141000);
     let ports = ConnectorPorts {
         commit: p.commit.as_ref(),
@@ -74,6 +83,7 @@ pub(super) async fn connector_credentials(
         fetch: &stub,
         ids: &ids,
         content: p.content.as_ref(),
+        ledger: p.reader.as_ref(),
         admission: &admission,
         clock: clock.as_ref(),
     };

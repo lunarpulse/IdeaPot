@@ -1,0 +1,620 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! Connector scope grants: the web scope, the stream id, the fold, the
+//! decisions and the notification verdicts.
+use ideapot_domain::{
+    access::{notification_decision, notification_topic, NotificationDecision, TopicAccessFacts},
+    agreement::{decision_stream_id, official_stream_id},
+    canonicalize,
+    concept::concept_stream_id,
+    connector::*,
+    delivery::delivery_stream_id,
+    execution::execution_stream_id,
+    sharing_policy::{topic_policy_stream_id, workspace_policy_stream_id},
+    source::ConnectorKind,
+    topic::ContentRef,
+    DomainEvent,
+};
+use ideapot_kernel::blob::ContentDigest;
+use ideapot_kernel::Uuid;
+use std::collections::BTreeSet;
+
+const ORIGIN: &str = "http://connector-fake:8090";
+
+fn id(n: u128) -> Uuid {
+    Uuid::from_u128(n)
+}
+
+fn content(n: u128) -> ContentRef {
+    ContentRef {
+        content_id: id(n),
+        version: 1,
+    }
+}
+
+fn scope(origin: &str, prefix: &str) -> WebScope {
+    WebScope::new(origin, Some(prefix)).expect("a valid scope")
+}
+
+fn grant(topic: u128, grant_id: u128, connection: &str, scope: &WebScope) -> GrantConnectorScope {
+    GrantConnectorScope {
+        topic_id: id(topic),
+        grant_id: id(grant_id),
+        connection: connection.to_owned(),
+        kind: ConnectorKind::Web,
+        scope: content(grant_id + 1_000),
+        scope_sha256: scope.digest(),
+        granted_by: id(9),
+    }
+}
+
+fn revoke(topic: u128, connection: &str, scope: &WebScope) -> RevokeConnectorScope {
+    RevokeConnectorScope {
+        topic_id: id(topic),
+        connection: connection.to_owned(),
+        scope_sha256: scope.digest(),
+        revoked_by: id(9),
+    }
+}
+
+fn granted(topic: u128, grant_id: u128, connection: &str, scope: &WebScope) -> ConnectorScopeEvent {
+    match decide_grant(
+        &ConnectorScopeState::new(id(topic)),
+        grant(topic, grant_id, connection, scope),
+    ) {
+        Ok(GrantDecision::Granted(event)) => event,
+        other => panic!("expected a grant, got {other:?}"),
+    }
+}
+
+fn revoked(topic: u128, grant_id: u128) -> ConnectorScopeEvent {
+    ConnectorScopeEvent::ConnectorScopeRevoked(ConnectorScopeRevoked {
+        topic_id: id(topic),
+        grant_id: id(grant_id),
+        revoked_by: id(9),
+    })
+}
+
+#[test]
+fn permits_follows_origin_and_segment_boundaries_case_sensitively() {
+    let scoped = scope(ORIGIN, "/docs/scoped/");
+    let bare = scope(ORIGIN, "/docs");
+    let root = WebScope::new(ORIGIN, None).unwrap();
+    // (scope, origin, path, permitted)
+    let cases: &[(&WebScope, &str, &str, bool)] = &[
+        // A prefix ending in `/` covers the directory and everything below.
+        (&scoped, ORIGIN, "/docs/scoped/", true),
+        (&scoped, ORIGIN, "/docs/scoped/a.md", true),
+        (&scoped, ORIGIN, "/docs/scoped/deep/er/a.md", true),
+        (&scoped, ORIGIN, "/docs/scoped/a%20b.md", true),
+        // The directory without its slash, a sibling and a longer name are out.
+        (&scoped, ORIGIN, "/docs/scoped", false),
+        (&scoped, ORIGIN, "/docs/scopedX/a.md", false),
+        (&scoped, ORIGIN, "/docs/other.md", false),
+        (&scoped, ORIGIN, "/docs/", false),
+        (&scoped, ORIGIN, "/", false),
+        (&scoped, ORIGIN, "", false),
+        // Case matters in the path.
+        (&scoped, ORIGIN, "/Docs/scoped/a.md", false),
+        (&scoped, ORIGIN, "/docs/Scoped/a.md", false),
+        // An encoded dot or separator never passes a non-root prefix.
+        (&scoped, ORIGIN, "/docs/scoped/%2E%2E/x", false),
+        (&scoped, ORIGIN, "/docs/scoped/%2e%2e/x", false),
+        (&scoped, ORIGIN, "/docs/scoped/..%2fx", false),
+        (&scoped, ORIGIN, "/docs/scoped/a%2Fb", false),
+        (&scoped, ORIGIN, "/docs/scoped/a%5Cb", false),
+        (&scoped, ORIGIN, "/docs/scoped/a%5cb", false),
+        (&scoped, ORIGIN, "/docs/scoped/a%2", true),
+        // A prefix without a trailing slash matches whole segments only.
+        (&bare, ORIGIN, "/docs", true),
+        (&bare, ORIGIN, "/docs/", true),
+        (&bare, ORIGIN, "/docs/a.md", true),
+        (&bare, ORIGIN, "/docsx", false),
+        (&bare, ORIGIN, "/docs.md", false),
+        (&bare, ORIGIN, "/doc", false),
+        (&bare, ORIGIN, "/docs%2Fa", false),
+        // The root prefix covers the whole origin.
+        (&root, ORIGIN, "/", true),
+        (&root, ORIGIN, "/anything/at/all", true),
+        // The origin is exact: scheme, host and port.
+        (
+            &scoped,
+            "https://connector-fake:8090",
+            "/docs/scoped/a.md",
+            false,
+        ),
+        (
+            &scoped,
+            "http://connector-fake:8091",
+            "/docs/scoped/a.md",
+            false,
+        ),
+        (&scoped, "http://connector-fake", "/docs/scoped/a.md", false),
+        (&scoped, "http://other:8090", "/docs/scoped/a.md", false),
+        (&root, "http://connector-fake:8091", "/", false),
+    ];
+    for (candidate, origin, path, expected) in cases {
+        assert_eq!(
+            candidate.permits(origin, path),
+            *expected,
+            "{} + {origin}{path}",
+            candidate.path_prefix()
+        );
+    }
+}
+
+#[test]
+fn a_scope_body_round_trips_and_digests_its_exact_bytes() {
+    let scoped = scope(ORIGIN, "/docs/scoped/");
+    assert_eq!(
+        scoped.to_body(),
+        "web-scope-v1\nhttp://connector-fake:8090\n/docs/scoped/"
+    );
+    assert_eq!(WebScope::parse_body(&scoped.to_body()), Ok(scoped.clone()));
+    // The digest is over the UTF-8 body bytes, nothing else.
+    assert_eq!(
+        scoped.digest(),
+        ContentDigest::of(b"web-scope-v1\nhttp://connector-fake:8090\n/docs/scoped/")
+    );
+    // No prefix means `/`; the origin is written normalized.
+    let root = WebScope::new("HTTPS://Docs.Example.com:443/", None).unwrap();
+    assert_eq!(root.origin(), "https://docs.example.com");
+    assert_eq!(root.path_prefix(), "/");
+    assert_eq!(root.to_body(), "web-scope-v1\nhttps://docs.example.com\n/");
+    assert_eq!(WebScope::parse_body(&root.to_body()), Ok(root));
+    assert_ne!(scoped.digest(), scope(ORIGIN, "/docs/scoped").digest());
+}
+
+#[test]
+fn stored_bodies_that_are_not_exactly_canonical_are_refused() {
+    for body in [
+        "",
+        "web-scope-v1",
+        "web-scope-v1\nhttp://connector-fake:8090",
+        "web-scope-v1\nhttp://connector-fake:8090\n/docs/\n",
+        "web-scope-v1\nhttp://connector-fake:8090\n/docs/\nextra",
+        "web-scope-v2\nhttp://connector-fake:8090\n/docs/",
+        "git-scope-v1\nhttp://connector-fake:8090\n/docs/",
+        // A readable origin that is not the canonical text.
+        "web-scope-v1\nHTTP://connector-fake:8090\n/docs/",
+        "web-scope-v1\nhttp://connector-fake:8090/\n/docs/",
+        "web-scope-v1\nhttp://connector-fake:80\n/docs/",
+        "web-scope-v1\nhttp://connector-fake:8090/docs\n/docs/",
+        // A prefix the grant path would have refused.
+        "web-scope-v1\nhttp://connector-fake:8090\n",
+        "web-scope-v1\nhttp://connector-fake:8090\ndocs",
+        "web-scope-v1\nhttp://connector-fake:8090\n/a/../b",
+        "web-scope-v1\nhttp://connector-fake:8090\n/a%2Fb",
+        "web-scope-v1\r\nhttp://connector-fake:8090\r\n/",
+    ] {
+        assert_eq!(
+            WebScope::parse_body(body),
+            Err(WebScopeError::Body),
+            "{body:?}"
+        );
+    }
+}
+
+#[test]
+fn prefixes_and_origins_the_grant_command_refuses_are_named() {
+    let long = format!("/{}", "a".repeat(MAX_PATH_PREFIX_CHARS));
+    let longest = format!("/{}", "a".repeat(MAX_PATH_PREFIX_CHARS - 1));
+    assert!(WebScope::new(ORIGIN, Some(&longest)).is_ok());
+    let prefixes: &[(&str, WebScopeError)] = &[
+        ("", WebScopeError::PrefixNotAbsolute),
+        ("docs", WebScopeError::PrefixNotAbsolute),
+        ("http://x/", WebScopeError::PrefixNotAbsolute),
+        (&long, WebScopeError::PrefixTooLong),
+        ("/a%2Fb", WebScopeError::PrefixCharacters),
+        ("/a%", WebScopeError::PrefixCharacters),
+        ("/a?b", WebScopeError::PrefixCharacters),
+        ("/a#b", WebScopeError::PrefixCharacters),
+        ("/a\\b", WebScopeError::PrefixCharacters),
+        ("/a b", WebScopeError::PrefixCharacters),
+        ("/a\tb", WebScopeError::PrefixCharacters),
+        ("/a\u{7f}b", WebScopeError::PrefixCharacters),
+        ("/a\u{3000}b", WebScopeError::PrefixCharacters),
+        ("/a//b", WebScopeError::PrefixSegments),
+        ("//", WebScopeError::PrefixSegments),
+        ("/./a", WebScopeError::PrefixSegments),
+        ("/a/.", WebScopeError::PrefixSegments),
+        ("/a/../b", WebScopeError::PrefixSegments),
+        ("/..", WebScopeError::PrefixSegments),
+    ];
+    for (prefix, error) in prefixes {
+        assert_eq!(
+            WebScope::new(ORIGIN, Some(prefix)),
+            Err(*error),
+            "{prefix:?}"
+        );
+    }
+    // Dots inside a segment name are not dot segments.
+    for prefix in ["/.hidden/", "/a.b/", "/...", "/a..b"] {
+        assert!(WebScope::new(ORIGIN, Some(prefix)).is_ok(), "{prefix:?}");
+    }
+    for origin in [
+        "",
+        "connector-fake:8090",
+        "ftp://connector-fake",
+        "http://connector-fake:8090/docs",
+        "http://connector-fake:8090?x=1",
+        "http://connector-fake:8090#a",
+        "http://user@connector-fake:8090",
+        "http://127.0.0.1:8090",
+        "http://127.1",
+        "http://0x7f.0x1",
+        "http://[::1]:8090",
+        "http://connector-fake:0",
+        "http://connector-fake:65536",
+        "http://connector-fake:",
+        "http://connector-fake:80a",
+        "http://connector fake",
+        "http://-fake.example.com",
+        "http://fake_.example.com",
+        "http://\u{e9}.example.com",
+    ] {
+        assert_eq!(
+            WebScope::new(origin, None),
+            Err(WebScopeError::Origin),
+            "{origin:?}"
+        );
+    }
+}
+
+/// The list `connectors_config` of the application tests against too.
+#[test]
+fn origin_normalization_matches_the_shared_vectors() {
+    for (input, expected) in WEB_ORIGIN_VECTORS {
+        assert_eq!(
+            normalize_web_origin(input).as_deref(),
+            *expected,
+            "{input:?}"
+        );
+    }
+}
+
+#[test]
+fn the_fold_keeps_active_grants_and_finds_them_by_connection_and_digest() {
+    let docs = scope(ORIGIN, "/docs/");
+    let other = scope(ORIGIN, "/other/");
+    let mut state = ConnectorScopeState::new(id(1));
+    assert_eq!(state.active_count(), 0);
+    assert!(state.active_with("fake-docs", &docs.digest()).is_none());
+
+    state.apply(&granted(1, 20, "fake-docs", &docs)).unwrap();
+    state.apply(&granted(1, 10, "fake-docs", &other)).unwrap();
+    state.apply(&granted(1, 30, "fake-public", &docs)).unwrap();
+    assert_eq!(state.active_count(), 3);
+    // Grant-id order, not insertion order.
+    let order: Vec<Uuid> = state.active().map(|grant| grant.grant_id).collect();
+    assert_eq!(order, [id(10), id(20), id(30)]);
+    let found = state.active_with("fake-docs", &docs.digest()).unwrap();
+    assert_eq!(found.grant_id, id(20));
+    assert_eq!(found.scope, content(1_020));
+    assert_eq!(found.kind, ConnectorKind::Web);
+    // The connection is part of the identity.
+    assert_eq!(
+        state
+            .active_with("fake-public", &docs.digest())
+            .unwrap()
+            .grant_id,
+        id(30)
+    );
+    assert!(state.active_with("fake-auth", &docs.digest()).is_none());
+
+    state.apply(&revoked(1, 20)).unwrap();
+    assert_eq!(state.active_count(), 2);
+    assert!(state.grant(id(20)).is_none());
+    assert!(state.active_with("fake-docs", &docs.digest()).is_none());
+    // The same scope can be allowed again under a new grant id.
+    state.apply(&granted(1, 40, "fake-docs", &docs)).unwrap();
+    assert_eq!(
+        state
+            .active_with("fake-docs", &docs.digest())
+            .unwrap()
+            .grant_id,
+        id(40)
+    );
+}
+
+#[test]
+fn the_fold_detects_contradictions_and_keeps_its_state_when_it_does() {
+    let docs = scope(ORIGIN, "/docs/");
+    let mut state = ConnectorScopeState::new(id(1));
+    state.apply(&granted(1, 20, "fake-docs", &docs)).unwrap();
+    let before = state.clone();
+
+    // Another topic's event in this topic's stream.
+    assert_eq!(
+        state.apply(&granted(2, 21, "fake-docs", &docs)),
+        Err(ScopeContradiction::WrongTopic)
+    );
+    assert_eq!(
+        state.apply(&revoked(2, 20)),
+        Err(ScopeContradiction::WrongTopic)
+    );
+    // The same grant id twice.
+    assert_eq!(
+        state.apply(&granted(1, 20, "fake-docs", &scope(ORIGIN, "/b/"))),
+        Err(ScopeContradiction::GrantReused)
+    );
+    // A grant that never existed.
+    assert_eq!(
+        state.apply(&revoked(1, 99)),
+        Err(ScopeContradiction::UnknownGrant)
+    );
+    assert_eq!(state, before);
+
+    // A revoked grant cannot be revoked again, nor its id granted again.
+    state.apply(&revoked(1, 20)).unwrap();
+    assert_eq!(
+        state.apply(&revoked(1, 20)),
+        Err(ScopeContradiction::UnknownGrant)
+    );
+    assert_eq!(
+        state.apply(&granted(1, 20, "fake-docs", &docs)),
+        Err(ScopeContradiction::GrantReused)
+    );
+    assert_eq!(state.active_count(), 0);
+}
+
+#[test]
+fn apply_domain_folds_scope_events_and_ignores_every_other_event() {
+    let docs = scope(ORIGIN, "/docs/");
+    let mut state = ConnectorScopeState::new(id(1));
+    let other = DomainEvent::SharingAdminRevoked(ideapot_domain::SharingAdminRevoked {
+        account: id(7),
+        revoked_by: id(8),
+    });
+    state.apply_domain(&other).unwrap();
+    assert_eq!(state.active_count(), 0);
+    state
+        .apply_domain(&DomainEvent::ConnectorScope(granted(
+            1,
+            20,
+            "fake-docs",
+            &docs,
+        )))
+        .unwrap();
+    assert_eq!(state.active_count(), 1);
+    assert_eq!(
+        state.apply_domain(&DomainEvent::ConnectorScope(revoked(1, 99))),
+        Err(ScopeContradiction::UnknownGrant)
+    );
+}
+
+#[test]
+fn deciding_a_grant_records_once_and_refuses_the_65th_scope() {
+    let docs = scope(ORIGIN, "/docs/");
+    let mut state = ConnectorScopeState::new(id(1));
+
+    let Ok(GrantDecision::Granted(event)) = decide_grant(&state, grant(1, 20, "fake-docs", &docs))
+    else {
+        panic!("a first grant is recorded");
+    };
+    let ConnectorScopeEvent::ConnectorScopeGranted(recorded) = &event else {
+        panic!("a grant event");
+    };
+    assert_eq!(
+        (
+            recorded.topic_id,
+            recorded.grant_id,
+            recorded.connection.as_str(),
+            recorded.kind,
+            recorded.scope.clone(),
+            recorded.scope_sha256,
+            recorded.granted_by
+        ),
+        (
+            id(1),
+            id(20),
+            "fake-docs",
+            ConnectorKind::Web,
+            content(1_020),
+            docs.digest(),
+            id(9)
+        )
+    );
+    state.apply(&event).unwrap();
+
+    // The same scope again records nothing and names the active grant, even
+    // under a different fresh id.
+    assert_eq!(
+        decide_grant(&state, grant(1, 21, "fake-docs", &docs)),
+        Ok(GrantDecision::AlreadyGranted { grant_id: id(20) })
+    );
+    // Another connection or another prefix is a new scope.
+    assert!(matches!(
+        decide_grant(&state, grant(1, 21, "fake-public", &docs)),
+        Ok(GrantDecision::Granted(_))
+    ));
+    assert!(matches!(
+        decide_grant(&state, grant(1, 21, "fake-docs", &scope(ORIGIN, "/docs"))),
+        Ok(GrantDecision::Granted(_))
+    ));
+    // Another topic, a reused grant id.
+    assert_eq!(
+        decide_grant(&state, grant(2, 21, "fake-public", &docs)),
+        Err(ScopeRefusal::WrongTopic)
+    );
+    assert_eq!(
+        decide_grant(&state, grant(1, 20, "fake-public", &docs)),
+        Err(ScopeRefusal::GrantIdReused)
+    );
+
+    // Fill to the limit with distinct prefixes.
+    for n in 1..MAX_ACTIVE_SCOPES {
+        let prefix = format!("/p{n}/");
+        let next = scope(ORIGIN, &prefix);
+        let event = match decide_grant(&state, grant(1, 100 + n as u128, "fake-docs", &next)) {
+            Ok(GrantDecision::Granted(event)) => event,
+            other => panic!("grant {n}: {other:?}"),
+        };
+        state.apply(&event).unwrap();
+    }
+    assert_eq!(state.active_count(), MAX_ACTIVE_SCOPES);
+    let extra = scope(ORIGIN, "/one-too-many/");
+    assert_eq!(
+        decide_grant(&state, grant(1, 900, "fake-docs", &extra)),
+        Err(ScopeRefusal::LimitReached)
+    );
+    // An already active scope is still answered at the limit.
+    assert_eq!(
+        decide_grant(&state, grant(1, 901, "fake-docs", &docs)),
+        Ok(GrantDecision::AlreadyGranted { grant_id: id(20) })
+    );
+    // A revocation frees one place.
+    let event = decide_revoke(&state, revoke(1, "fake-docs", &docs)).unwrap();
+    state.apply(&event).unwrap();
+    assert!(matches!(
+        decide_grant(&state, grant(1, 900, "fake-docs", &extra)),
+        Ok(GrantDecision::Granted(_))
+    ));
+}
+
+#[test]
+fn deciding_a_revoke_names_the_active_grant_or_refuses() {
+    let docs = scope(ORIGIN, "/docs/");
+    let mut state = ConnectorScopeState::new(id(1));
+    assert_eq!(
+        decide_revoke(&state, revoke(1, "fake-docs", &docs)),
+        Err(ScopeRefusal::NoActiveScope)
+    );
+    state.apply(&granted(1, 20, "fake-docs", &docs)).unwrap();
+    assert_eq!(
+        decide_revoke(&state, revoke(1, "fake-public", &docs)),
+        Err(ScopeRefusal::NoActiveScope)
+    );
+    assert_eq!(
+        decide_revoke(&state, revoke(1, "fake-docs", &scope(ORIGIN, "/docs"))),
+        Err(ScopeRefusal::NoActiveScope)
+    );
+    assert_eq!(
+        decide_revoke(&state, revoke(2, "fake-docs", &docs)),
+        Err(ScopeRefusal::WrongTopic)
+    );
+    let event = decide_revoke(&state, revoke(1, "fake-docs", &docs)).unwrap();
+    assert_eq!(event, revoked(1, 20));
+    state.apply(&event).unwrap();
+    // Revoked once: nothing left to revoke.
+    assert_eq!(
+        decide_revoke(&state, revoke(1, "fake-docs", &docs)),
+        Err(ScopeRefusal::NoActiveScope)
+    );
+}
+
+#[test]
+fn scope_streams_are_deterministic_and_distinct_from_every_reserved_stream() {
+    for n in 0..64u128 {
+        let topic = id(n);
+        let stream = connector_scope_stream_id(topic);
+        assert_eq!(stream, connector_scope_stream_id(topic));
+        for other in [
+            topic,
+            workspace_policy_stream_id(),
+            topic_policy_stream_id(topic),
+            delivery_stream_id(topic),
+            concept_stream_id(topic),
+            execution_stream_id(topic),
+            decision_stream_id(topic),
+            official_stream_id(topic),
+        ] {
+            assert_ne!(stream, other, "topic {n}");
+        }
+        assert_ne!(stream, connector_scope_stream_id(id(n + 1)));
+    }
+    // The namespace is its own: the v5 id is exactly the hash under it.
+    assert_eq!(
+        connector_scope_stream_id(id(1)),
+        Uuid::new_v5(&CONNECTOR_SCOPE_NAMESPACE, id(1).as_bytes())
+    );
+}
+
+#[test]
+fn scope_events_notify_current_members_of_that_topic_only() {
+    let docs = scope(ORIGIN, "/docs/");
+    let facts = |topic: u128, members: &[u128]| TopicAccessFacts {
+        topic_id: id(topic),
+        members: members.iter().copied().map(id).collect::<BTreeSet<_>>(),
+        related: BTreeSet::new(),
+        version: 1,
+    };
+    let events = [
+        DomainEvent::ConnectorScope(granted(1, 20, "fake-docs", &docs)),
+        DomainEvent::ConnectorScope(revoked(1, 20)),
+    ];
+    for event in &events {
+        assert_eq!(notification_topic(event), Some(id(1)));
+        let members = facts(1, &[2, 3]);
+        // Members hear it as a plain topic change.
+        for member in [2, 3] {
+            assert_eq!(
+                notification_decision(id(member), event, &members, &[], &[], None),
+                NotificationDecision::Topic
+            );
+        }
+        // A person who was never a member, or was removed, hears nothing.
+        for outsider in [4, 9] {
+            assert_eq!(
+                notification_decision(id(outsider), event, &members, &[], &[], None),
+                NotificationDecision::None
+            );
+        }
+        // Facts of another topic never judge this topic's event.
+        let other = facts(2, &[2, 3]);
+        assert_eq!(
+            notification_decision(id(2), event, &other, &[], &[], None),
+            NotificationDecision::None
+        );
+    }
+}
+
+#[test]
+fn the_two_events_nest_under_one_name_and_differ_by_event_type() {
+    let docs = scope(ORIGIN, "/docs/");
+    let granted = DomainEvent::ConnectorScope(granted(1, 20, "fake-docs", &docs));
+    let revoked = DomainEvent::ConnectorScope(revoked(1, 20));
+    let contains = |haystack: &[u8], needle: &str| {
+        haystack
+            .windows(needle.len())
+            .any(|window| window == needle.as_bytes())
+    };
+    let granted_bytes = canonicalize(&granted);
+    let revoked_bytes = canonicalize(&revoked);
+    assert!(contains(granted_bytes.as_bytes(), "ConnectorScope"));
+    assert!(contains(granted_bytes.as_bytes(), "ConnectorScopeGranted"));
+    assert!(contains(revoked_bytes.as_bytes(), "ConnectorScope"));
+    assert!(contains(revoked_bytes.as_bytes(), "ConnectorScopeRevoked"));
+    assert!(!contains(revoked_bytes.as_bytes(), "ConnectorScopeGranted"));
+    assert_ne!(granted_bytes.as_bytes(), revoked_bytes.as_bytes());
+}
+
+#[test]
+fn a_unicode_prefix_permits_its_percent_encoded_request_path() {
+    let scope = WebScope::new(ORIGIN, Some("/자료/")).unwrap();
+    // The prefix stays as entered.
+    assert_eq!(scope.path_prefix(), "/자료/");
+    let encoded = "/%EC%9E%90%EB%A3%8C/";
+    // The exact granted address, a document under it, a lowercase spelling.
+    assert!(scope.permits(ORIGIN, encoded));
+    assert!(scope.permits(ORIGIN, "/%EC%9E%90%EB%A3%8C/x.md"));
+    assert!(scope.permits(ORIGIN, "/%ec%9e%90%eb%a3%8c/x.md"));
+    // Siblings: another directory with the same lead, another file name.
+    assert!(!scope.permits(ORIGIN, "/%EC%9E%90%EB%A3%8C2/x.md"));
+    assert!(!scope.permits(ORIGIN, "/%EC%9E%90%EB%A3%8Cx"));
+    assert!(!scope.permits(ORIGIN, "/%EC%9E%90/x.md"));
+    // Encoded dots and separators are refused before anything is decoded.
+    assert!(!scope.permits(ORIGIN, "/%EC%9E%90%EB%A3%8C/%2e%2e/x"));
+    assert!(!scope.permits(ORIGIN, "/%EC%9E%90%EB%A3%8C%2Fx"));
+    assert!(!scope.permits(ORIGIN, "/%EC%9E%90%EB%A3%8C%5Cx"));
+    // Invalid UTF-8 and encoded control characters are not permitted.
+    let ascii = WebScope::new(ORIGIN, Some("/a/")).unwrap();
+    assert!(ascii.permits(ORIGIN, "/a/%41"));
+    assert!(!ascii.permits(ORIGIN, "/a/%FF"));
+    assert!(!ascii.permits(ORIGIN, "/a/%00"));
+    assert!(!ascii.permits(ORIGIN, "/a/%0A"));
+    // A prefix without a trailing slash matches whole segments only.
+    let bare = WebScope::new(ORIGIN, Some("/자료")).unwrap();
+    assert!(bare.permits(ORIGIN, "/%EC%9E%90%EB%A3%8C"));
+    assert!(bare.permits(ORIGIN, "/%EC%9E%90%EB%A3%8C/x"));
+    assert!(!bare.permits(ORIGIN, "/%EC%9E%90%EB%A3%8Cx"));
+}

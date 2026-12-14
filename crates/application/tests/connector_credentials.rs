@@ -24,7 +24,7 @@ use ideapot_application::{
     preview_online_material, register_online_material,
     testkit::{
         commit_memory::MemoryCommitPort,
-        connector_stub::{Presented, StubConnectorFetch},
+        connector_stub::{seed_connector_scope, Presented, StubConnectorFetch},
         determinism_fakes::{FakeClock, FakeId},
         inspection::assert_secret_absent,
         log_capture::LogCapture,
@@ -226,6 +226,25 @@ impl World {
         )
         .await
         .expect("open topic");
+        // Both configured connections are granted whole: these tests are not
+        // about scopes.
+        for (connection, origin) in [
+            (
+                "fake-auth-docs",
+                "http://auth-docs.connector-fake.test:8090",
+            ),
+            ("fake-docs", "http://connector-fake:8090"),
+        ] {
+            seed_connector_scope(
+                store.as_ref(),
+                store.as_ref(),
+                opened.topic_id,
+                connection,
+                origin,
+                "/",
+            )
+            .await;
+        }
         let world = Self {
             rec: Arc::new(Recording {
                 store: store.clone(),
@@ -275,6 +294,7 @@ impl World {
             fetch: self.stub.as_ref(),
             ids: &self.ids,
             content: self.store.as_ref(),
+            ledger: self.store.as_ref(),
             admission: &self.admission,
             clock: self.clock.as_ref(),
         }

@@ -224,7 +224,7 @@ services:
       context: .
       dockerfile: Dockerfile
     entrypoint: ["/bin/sh", "-ec"]
-    command: ["/app/cli migrate && /app/cli seed --fixture /demo/fixture.json --json && first=$$(/app/cli seed --fixture /e2e/fixtures/tracer.json --json) && second=$$(/app/cli seed --fixture /e2e/fixtures/tracer.json --json) && [ \"$$first\" = \"$$second\" ] && printf '%s\\n' \"$$second\""]
+    command: ["/app/cli migrate && /app/cli seed --fixture /demo/fixture.json --json && first=$$(/app/cli seed --fixture /e2e/fixtures/tracer.json --json) && second=$$(/app/cli seed --fixture /e2e/fixtures/tracer.json --json) && [ \"$$first\" = \"$$second\" ] && printf '%s\\n' \"$$second\" && { [ -n \"$$TRACER_SCOPE_ADMIN_PASSWORD\" ] || { echo 'Set TRACER_SCOPE_ADMIN_PASSWORD in .env' >&2; exit 1; }; } && /app/cli admin account create --handle tracer_scope_admin --password-env TRACER_SCOPE_ADMIN_PASSWORD > /dev/null && /app/cli admin sharing admin add --as tracer_owner --account tracer_scope_admin > /dev/null"]
     environment:
       DATABASE_URL: postgres://postgres:5432
       PGUSER: ${POSTGRES_USER:-ideapot}
@@ -233,6 +233,7 @@ services:
       CURSOR_KEY: ${CURSOR_KEY:?Set CURSOR_KEY in .env to 32-byte hex}
       TRACER_OWNER_PASSWORD: ${TRACER_OWNER_PASSWORD:?Set TRACER_OWNER_PASSWORD in .env}
       TRACER_OBSERVER_PASSWORD: ${TRACER_OBSERVER_PASSWORD:?Set TRACER_OBSERVER_PASSWORD in .env}
+      TRACER_SCOPE_ADMIN_PASSWORD: ${TRACER_SCOPE_ADMIN_PASSWORD:-}
       DEMO_JIMIN_PASSWORD: ${DEMO_JIMIN_PASSWORD:?Set DEMO_JIMIN_PASSWORD in .env}
       DEMO_JUNHO_PASSWORD: ${DEMO_JUNHO_PASSWORD:?Set DEMO_JUNHO_PASSWORD in .env}
       DEMO_MINSEO_PASSWORD: ${DEMO_MINSEO_PASSWORD:?Set DEMO_MINSEO_PASSWORD in .env}
@@ -319,6 +320,7 @@ services:
       IDEAPOT_CONNECTOR_SECRETS_DIR: /run/secrets/ideapot-connectors
       TRACER_OWNER_PASSWORD: ${TRACER_OWNER_PASSWORD:?Set TRACER_OWNER_PASSWORD in .env}
       TRACER_OBSERVER_PASSWORD: ${TRACER_OBSERVER_PASSWORD:?Set TRACER_OBSERVER_PASSWORD in .env}
+      TRACER_SCOPE_ADMIN_PASSWORD: ${TRACER_SCOPE_ADMIN_PASSWORD:-}
       TRACER_CONSULTANT_PASSWORD: ${TRACER_CONSULTANT_PASSWORD:?Set TRACER_CONSULTANT_PASSWORD in .env}
       DEMO_JIMIN_PASSWORD: ${DEMO_JIMIN_PASSWORD:?Set DEMO_JIMIN_PASSWORD in .env}
       DEMO_JUNHO_PASSWORD: ${DEMO_JUNHO_PASSWORD:?Set DEMO_JUNHO_PASSWORD in .env}
@@ -334,7 +336,7 @@ services:
         condition: service_completed_successfully
       connector-fake:
         condition: service_started
-    command: ["/bin/sh", "-ec", "/app/cli migrate && /app/cli seed --fixture /demo/fixture.json --json && first=$$(/app/cli seed --fixture /e2e/fixtures/tracer.json --json) && second=$$(/app/cli seed --fixture /e2e/fixtures/tracer.json --json) && [ \"$$first\" = \"$$second\" ] && printf '%s\\n' \"$$second\" && exec /app/server"]
+    command: ["/bin/sh", "-ec", "/app/cli migrate && /app/cli seed --fixture /demo/fixture.json --json && first=$$(/app/cli seed --fixture /e2e/fixtures/tracer.json --json) && second=$$(/app/cli seed --fixture /e2e/fixtures/tracer.json --json) && [ \"$$first\" = \"$$second\" ] && printf '%s\\n' \"$$second\" && { [ -n \"$$TRACER_SCOPE_ADMIN_PASSWORD\" ] || { echo 'Set TRACER_SCOPE_ADMIN_PASSWORD in .env' >&2; exit 1; }; } && /app/cli admin account create --handle tracer_scope_admin --password-env TRACER_SCOPE_ADMIN_PASSWORD > /dev/null && /app/cli admin sharing admin add --as tracer_owner --account tracer_scope_admin > /dev/null && exec /app/server"]
 
   playwright-turso:
     profiles: ["turso-e2e"]

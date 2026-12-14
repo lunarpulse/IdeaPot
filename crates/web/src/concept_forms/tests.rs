@@ -1193,6 +1193,7 @@ fn StoresHarness() -> Element {
         client_relay: unstarted.client_relay,
         client_relay_summary: unstarted.client_relay_summary,
         sharing_policy: unstarted.sharing_policy,
+        connector_scopes: unstarted.connector_scopes,
         understanding_forms: crate::understanding_forms::use_understanding_forms(
             understanding_revision,
         ),

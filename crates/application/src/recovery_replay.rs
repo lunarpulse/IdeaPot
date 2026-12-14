@@ -36,6 +36,14 @@
 //! A `ScopeReduced` effect (reserved, no event produces it) cannot be applied
 //! safely and fails the whole replay before anything is written.
 //!
+//! A `ConnectorScopeRevoked` effect reads the topic's scope stream (the cause
+//! check and the receipt check are the same as above); it is a **noop** when
+//! the named grant is not active in the restored state (absent or already
+//! revoked), and otherwise appends a new `ConnectorScopeRevoked` for exactly
+//! that grant with the effect's actor, without any content write. A grant is
+//! never replayed: after a restore it is re-granted through
+//! `cli admin connector-scope grant`.
+//!
 //! The material reason of a re-applied `MaterialWithdrawn` or
 //! `MaterialAccessLost` is the fixed, content-free [`REPLAY_REASON`]: the
 //! record deliberately never held the original reason.
@@ -44,6 +52,9 @@ use std::collections::BTreeMap;
 
 use ideapot_domain::{
     access::{evolve_topic_access, TopicAccessFacts},
+    connector::{
+        connector_scope_stream_id, ConnectorScopeEvent, ConnectorScopeRevoked, ConnectorScopeState,
+    },
     data_processing::{self, RevokeDataProcessingApproval},
     recovery::{
         verify_chain, verify_chain_not_older, ChainError, EffectKind, RecordHead, RecoveryEffect,
@@ -714,6 +725,45 @@ impl ReplayPorts<'_> {
                 Ok(Decision::Apply(Box::new(Planned {
                     target: Target::NewStream,
                     event: DomainEvent::DataProcessingApprovalRevoked(event),
+                    writes_reason: false,
+                })))
+            }
+            // A revoked connector scope is withdrawn again. The replay reads
+            // the topic's scope stream, appends a new revocation only for a
+            // grant that is still active and never grants anything: a later,
+            // distinct grant is another grant id and stays untouched.
+            EffectKind::ConnectorScopeRevoked => {
+                let topic_id = need(effect.topic_id, "a topic")?;
+                let grant_id = need(effect.grant_id, "a grant")?;
+                let actor = need(effect.actor_id, "an actor")?;
+                let stream_id = connector_scope_stream_id(topic_id);
+                let events = self.ledger.load_events(stream_id).await?;
+                if has_cause(&events, cause) || self.already_replayed(effect).await? {
+                    return Ok(Decision::Skipped);
+                }
+                let mut state = ConnectorScopeState::new(topic_id);
+                for recorded in &events {
+                    state.apply_domain(&recorded.event).map_err(|error| {
+                        ReplayError::Inconsistent(format!(
+                            "the connector scope stream contradicts itself: {error:?}"
+                        ))
+                    })?;
+                }
+                if state.grant(grant_id).is_none() {
+                    return Ok(Decision::Noop);
+                }
+                Ok(Decision::Apply(Box::new(Planned {
+                    target: Target::Stream {
+                        stream_id,
+                        version: events.len() as u64,
+                    },
+                    event: DomainEvent::ConnectorScope(ConnectorScopeEvent::ConnectorScopeRevoked(
+                        ConnectorScopeRevoked {
+                            topic_id,
+                            grant_id,
+                            revoked_by: actor,
+                        },
+                    )),
                     writes_reason: false,
                 })))
             }

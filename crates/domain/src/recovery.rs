@@ -24,6 +24,7 @@
 //! | `SharingAdminRevoked` | `SharingAdminRevoked` | `account` (revoked account), `revoked_by` (actor) |
 //! | `DataProcessingApprovalRevoked` | `DataProcessingApprovalRevoked` | `topic_id`, `provider`, `purpose` (operator configuration labels, the approval's key, never user text), `revoked_by` (actor) |
 //! | `DataProcessingApprovalReplaced` | `DataProcessingApprovalSet` | `topic_id`, `provider`, `purpose` (the approval's key), `approver_id` (actor); the model, criteria and flags are NOT copied. It says "the approval of this key was replaced": a replay revokes what is active for the key and never grants |
+//! | `ConnectorScopeRevoked` | `ConnectorScopeRevoked` | `topic_id`, `grant_id`, `revoked_by` (actor); the connection name and the scope body and hash are NOT copied (they are not even in the revocation event). A `ConnectorScopeGranted` produces no effect: a grant is not a reduction, and a replay never grants |
 //! | `ScopeReduced` | reserved: no event produces it | `topic_id`, `member_id`, actor (shape only) |
 //!
 //! Every effect also carries the cause event id (`header.event_id`), the cause
@@ -38,7 +39,13 @@
 //! maps, no self-describing format. The digest is SHA-256 (the kernel's single
 //! hashing entry point) over a domain separation tag followed by every byte of
 //! the encoding except the trailing digest.
+//!
+//! Codec v1 was extended in place for `ConnectorScopeRevoked` (kind tag 9 and
+//! the `grant_id` option after `account_id`). That is valid only until a real
+//! installation's record exists; once one does, any further addition needs a
+//! new codec version.
 
+use crate::connector::ConnectorScopeEvent;
 use crate::{DomainEvent, RecordedDomainEvent};
 use ideapot_kernel::canonical::{sha256, CanonicalBytes};
 use ideapot_kernel::hashchain::ActorKind;
@@ -68,6 +75,9 @@ pub enum EffectKind {
     /// A `DataProcessingApprovalSet` replaced (or first set) the approval of a
     /// key: an older dump would still hold the previous approval.
     DataProcessingApprovalReplaced = 8,
+    /// A `ConnectorScopeRevoked` withdrew a connector scope grant: an older
+    /// dump would still hold the grant active.
+    ConnectorScopeRevoked = 9,
 }
 
 impl EffectKind {
@@ -85,6 +95,7 @@ impl EffectKind {
             6 => Self::DataProcessingApprovalRevoked,
             7 => Self::ScopeReduced,
             8 => Self::DataProcessingApprovalReplaced,
+            9 => Self::ConnectorScopeRevoked,
             _ => return None,
         })
     }
@@ -102,6 +113,8 @@ pub struct RecoveryEffect {
     pub material_id: Option<Uuid>,
     /// The account whose sharing administration was revoked.
     pub account_id: Option<Uuid>,
+    /// The scope grant a [`EffectKind::ConnectorScopeRevoked`] withdrew.
+    pub grant_id: Option<Uuid>,
     pub provider: Option<String>,
     pub purpose: Option<String>,
     /// The acting account named by the cause event.
@@ -121,6 +134,7 @@ struct Shape {
     member: bool,
     material: bool,
     account: bool,
+    grant: bool,
     label: bool,
     actor: bool,
     /// The actor may be present for a kind that does not require it.
@@ -134,6 +148,7 @@ const fn shape_of(kind: EffectKind) -> Shape {
         member: false,
         material: false,
         account: false,
+        grant: false,
         label: false,
         actor: false,
         actor_optional: false,
@@ -180,6 +195,12 @@ const fn shape_of(kind: EffectKind) -> Shape {
             actor: true,
             ..none
         },
+        EffectKind::ConnectorScopeRevoked => Shape {
+            topic: true,
+            grant: true,
+            actor: true,
+            ..none
+        },
     }
 }
 
@@ -191,6 +212,7 @@ impl RecoveryEffect {
             && self.member_id.is_some() == s.member
             && self.material_id.is_some() == s.material
             && self.account_id.is_some() == s.account
+            && self.grant_id.is_some() == s.grant
             && self.provider.is_some() == s.label
             && self.purpose.is_some() == s.label
             && (s.actor_optional || self.actor_id.is_some() == s.actor)
@@ -204,6 +226,7 @@ impl RecoveryEffect {
             member_id: None,
             material_id: None,
             account_id: None,
+            grant_id: None,
             provider: None,
             purpose: None,
             actor_id: None,
@@ -267,6 +290,14 @@ fn effect_of(recorded: &RecordedDomainEvent) -> Option<RecoveryEffect> {
             actor_id: Some(e.approver_id),
             ..RecoveryEffect::base(EffectKind::DataProcessingApprovalReplaced, recorded)
         },
+        DomainEvent::ConnectorScope(ConnectorScopeEvent::ConnectorScopeRevoked(e)) => {
+            RecoveryEffect {
+                topic_id: Some(e.topic_id),
+                grant_id: Some(e.grant_id),
+                actor_id: Some(e.revoked_by),
+                ..RecoveryEffect::base(EffectKind::ConnectorScopeRevoked, recorded)
+            }
+        }
         _ => return None,
     })
 }
@@ -482,6 +513,7 @@ fn encode_effect(out: &mut Vec<u8>, e: &RecoveryEffect) {
     put_opt_uuid(out, &e.member_id);
     put_opt_uuid(out, &e.material_id);
     put_opt_uuid(out, &e.account_id);
+    put_opt_uuid(out, &e.grant_id);
     put_opt_str(out, &e.provider);
     put_opt_str(out, &e.purpose);
     put_opt_uuid(out, &e.actor_id);
@@ -572,6 +604,7 @@ fn decode_effect(r: &mut Reader<'_>) -> Result<RecoveryEffect, DecodeError> {
     let member_id = r.opt_uuid()?;
     let material_id = r.opt_uuid()?;
     let account_id = r.opt_uuid()?;
+    let grant_id = r.opt_uuid()?;
     let provider = r.opt_str()?;
     let purpose = r.opt_str()?;
     let actor_id = r.opt_uuid()?;
@@ -585,6 +618,7 @@ fn decode_effect(r: &mut Reader<'_>) -> Result<RecoveryEffect, DecodeError> {
         member_id,
         material_id,
         account_id,
+        grant_id,
         provider,
         purpose,
         actor_id,
@@ -691,11 +725,13 @@ pub fn verify_chain_not_older(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connector::{ConnectorScopeGranted, ConnectorScopeRevoked};
     use crate::data_processing::{DataProcessingApprovalRevoked, DataProcessingApprovalSet};
     use crate::sharing::ShareStopped;
     use crate::sharing_policy::SharingAdminRevoked;
-    use crate::source::{MaterialAccessLost, MaterialWithdrawn};
+    use crate::source::{ConnectorKind, MaterialAccessLost, MaterialWithdrawn};
     use crate::topic::{ContentRef, TopicMemberAdmitted, TopicMemberRemoved};
+    use ideapot_kernel::blob::ContentDigest;
     use ideapot_kernel::hashchain::{Actor, ActorKind, EventHeader};
 
     fn id(n: u128) -> Uuid {
@@ -794,6 +830,7 @@ mod tests {
             member_id: Some(id(72)),
             material_id: None,
             account_id: None,
+            grant_id: None,
             provider: None,
             purpose: None,
             actor_id: Some(id(73)),
@@ -805,6 +842,7 @@ mod tests {
 
     fn all_effects() -> Vec<RecoveryEffect> {
         let mut effects = effects_of(&restricting());
+        effects.extend(effects_of(&[scope_revoked_event(9)]));
         effects.push(scope_reduced());
         effects
     }
@@ -941,11 +979,11 @@ mod tests {
 
     #[test]
     fn kind_tags_are_stable() {
-        for tag in 1..=8u8 {
+        for tag in 1..=9u8 {
             assert_eq!(EffectKind::from_tag(tag).map(EffectKind::tag), Some(tag));
         }
         assert_eq!(EffectKind::from_tag(0), None);
-        assert_eq!(EffectKind::from_tag(9), None);
+        assert_eq!(EffectKind::from_tag(10), None);
     }
 
     #[test]
@@ -1014,6 +1052,89 @@ mod tests {
         effect.member_id = Some(id(1));
         let bytes = Segment::seal(id(1), 1, [1u8; 32], vec![effect]).encode();
         assert_eq!(Segment::decode(&bytes), Err(DecodeError::BadShape));
+    }
+
+    fn scope_revoked_event(n: u128) -> RecordedDomainEvent {
+        recorded(
+            n,
+            DomainEvent::ConnectorScope(ConnectorScopeEvent::ConnectorScopeRevoked(
+                ConnectorScopeRevoked {
+                    topic_id: id(91),
+                    grant_id: id(92),
+                    revoked_by: id(93),
+                },
+            )),
+        )
+    }
+
+    #[test]
+    fn a_scope_revocation_copies_only_ids_and_a_grant_is_not_a_reduction() {
+        let effects = effects_of(&[scope_revoked_event(9)]);
+        assert_eq!(effects.len(), 1);
+        let e = &effects[0];
+        assert_eq!(e.kind, EffectKind::ConnectorScopeRevoked);
+        assert_eq!(
+            (e.topic_id, e.grant_id, e.actor_id, e.cause_event_id),
+            (Some(id(91)), Some(id(92)), Some(id(93)), id(9))
+        );
+        assert_eq!(
+            (e.share_id, e.member_id, e.material_id, e.account_id),
+            (None, None, None, None)
+        );
+        assert_eq!(
+            (&e.provider, &e.purpose, e.cause_position),
+            (&None, &None, None)
+        );
+        assert!(e.shape_ok());
+
+        let granted = recorded(
+            10,
+            DomainEvent::ConnectorScope(ConnectorScopeEvent::ConnectorScopeGranted(
+                ConnectorScopeGranted {
+                    topic_id: id(91),
+                    grant_id: id(94),
+                    connection: "secret-connection-name".to_owned(),
+                    kind: ConnectorKind::Web,
+                    scope: reason(),
+                    scope_sha256: ContentDigest::of(b"scope"),
+                    granted_by: id(93),
+                },
+            )),
+        );
+        assert!(effects_of(&[granted]).is_empty());
+    }
+
+    #[test]
+    fn a_scope_revocation_encodes_no_connection_or_scope_content() {
+        let bytes = Segment::genesis(id(1))
+            .next(effects_of(&[scope_revoked_event(9)]))
+            .encode();
+        for needle in [&b"secret-connection-name"[..], b"web-scope-v1", b"http"] {
+            assert!(!bytes.windows(needle.len()).any(|w| w == needle));
+        }
+        assert!(Segment::decode(&bytes).is_ok());
+    }
+
+    #[test]
+    fn grant_id_is_required_for_and_only_for_a_scope_revocation() {
+        let mut missing = effects_of(&[scope_revoked_event(9)]).remove(0);
+        missing.grant_id = None;
+        assert!(!missing.shape_ok());
+        let bytes = Segment::seal(id(1), 1, [1u8; 32], vec![missing]).encode();
+        assert_eq!(Segment::decode(&bytes), Err(DecodeError::BadShape));
+
+        let mut extra = effects_of(&restricting()).remove(0);
+        extra.grant_id = Some(id(1));
+        assert!(!extra.shape_ok());
+        let bytes = Segment::seal(id(1), 1, [1u8; 32], vec![extra]).encode();
+        assert_eq!(Segment::decode(&bytes), Err(DecodeError::BadShape));
+
+        let mut no_topic = effects_of(&[scope_revoked_event(9)]).remove(0);
+        no_topic.topic_id = None;
+        assert!(!no_topic.shape_ok());
+        let mut no_actor = effects_of(&[scope_revoked_event(9)]).remove(0);
+        no_actor.actor_id = None;
+        assert!(!no_actor.shape_ok());
     }
 
     #[test]

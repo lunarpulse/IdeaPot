@@ -6235,9 +6235,7 @@ const onlinePreviewSection = (page: Page) => page.locator('section[data-componen
  * browser sent with the server's answer, whatever it is.
  */
 export async function onlinePreview(page: Page, input: { source: string; address: string; title?: string }): Promise<OnlineExchange<OnlinePreviewRequest> & { form: Locator; preview: Locator }> {
-  const registration = await form(page, "Register material");
-  await registration.getByRole("radio", { name: "Online material", exact: true }).check();
-  await registration.getByRole("combobox", { name: "Online source", exact: true }).selectOption({ label: input.source });
+  const registration = await chooseOnlineSource(page, input.source);
   await registration.getByRole("textbox", { name: "Address", exact: true }).fill(input.address);
   if (input.title !== undefined) await registration.getByLabel("Material title").fill(input.title);
   const [response] = await Promise.all([
@@ -6275,6 +6273,96 @@ export async function importAgain<P = object>(record: Locator): Promise<OnlineEx
     record.getByRole("button", { name: "Import again", exact: true }).click(),
   ]);
   return { payload: response.request().postDataJSON(), request: response.request(), response, text: await response.text() };
+}
+
+// Connector scopes (ticket 11.4; crates/application/src/services/connector_scope.rs, crates/web/src/{settings_area,online_material,materials}.rs). An online source
+// is offered to a topic's members only under a grant a sharing administrator who is a member made through the CLI. The e2e deployment seeds one
+// such account (`tracer_scope_admin`, designated a sharing administrator by the seed, never signed in); the helpers admit it to the topic the
+// test owns and run the grant as it, so no spec toggles the deployment-global designations the `sharing-defaults` project owns.
+/** The seeded e2e scope administrator: a sharing administrator from seed time that no spec signs in as. */
+export const scopeAdmin = "tracer_scope_admin";
+/** The one sentence every refusal of an address outside the topic's grants carries (an unknown connection, another path, a redirect, a missing grant). */
+export const addressNotAllowed = "This address is not among the allowed online sources.";
+/** The reader's sentence for an online material whose scope was revoked, and the claim refusal of a new citation of it. */
+export const scopeRevokedMark = "Connector scope revoked";
+export const scopeRevokedCitation = "Material whose connector scope was revoked cannot be cited as evidence";
+/** The S-05 online form's sentence when no source is allowed for the topic. */
+export const noOnlineSources = "No online sources are allowed for this topic. A sharing administrator can allow them.";
+/** The S-12 section's sentence when the topic has no active grant. */
+export const noConnectorScopes = "No connector scopes are allowed for this topic.";
+
+const admittedScopeAdmin = new Set<string>();
+
+/**
+ * Makes `tracer_scope_admin` a member of `topic` through the CLI as the topic's owner (`ownerId`, the owner's account id), once per topic and
+ * process. A topic the account already belongs to answers the admission with a conflict; the grant that follows proves membership either way.
+ */
+export function admitScopeAdmin(topic: string, ownerId: string): void {
+  if (admittedScopeAdmin.has(topic)) return;
+  try {
+    run(["admin", "topic-member", "admit", "--topic", topic, "--actor-id", ownerId, "--member-handle", scopeAdmin]);
+  } catch (error) {
+    const stderr = error instanceof Error && "stderr" in error ? String(error.stderr) : "";
+    if (!stderr.includes("topic membership changed; retry")) throw error;
+  }
+  admittedScopeAdmin.add(topic);
+}
+
+function changeScope(action: "grant" | "revoke", topic: string, ownerId: string, connection: string, origin: string, pathPrefix?: string): string {
+  admitScopeAdmin(topic, ownerId);
+  return run([
+    "admin", "connector-scope", action, "--as", scopeAdmin, "--topic", topic, "--connection", connection, "--origin", origin,
+    ...(pathPrefix === undefined ? [] : ["--path-prefix", pathPrefix]),
+  ]).trim();
+}
+
+/**
+ * Allows the scope `origin` + `pathPrefix` (the whole origin when omitted) of the configured `connection` for `topic`, as the seeded scope
+ * administrator (admitted to the topic first by its owner `ownerId`). Returns the CLI's line: `connector scope grant recorded`, or
+ * `connector scope already granted` for a scope that is active already.
+ */
+export function grantScope(topic: string, ownerId: string, connection: string, origin: string, pathPrefix?: string): string {
+  return changeScope("grant", topic, ownerId, connection, origin, pathPrefix);
+}
+
+/** Withdraws the active grant of that scope (the same arguments as the grant): the CLI's line `connector scope revoke recorded`. */
+export function revokeScope(topic: string, ownerId: string, connection: string, origin: string, pathPrefix?: string): string {
+  return changeScope("revoke", topic, ownerId, connection, origin, pathPrefix);
+}
+
+/** S-12's `Connector scopes` section (read only) and its lines, one per active scope: `{source} — {boundary}: {allowed}`. */
+export const connectorScopes = (page: Page) => page.getByRole("region", { name: "Connector scopes", exact: true });
+export const connectorScopeLines = (page: Page) => connectorScopes(page).getByRole("listitem");
+export const connectorScopeLine = (source: string, boundary: string, allowed: string) => `${source} — ${boundary}: ${allowed}`;
+
+/**
+ * Opens **Register material** and chooses **Online material** and, when given, the source whose option label is `source`; returns the form.
+ * Without a source allowed for the topic the form holds only `noOnlineSources`.
+ */
+export async function chooseOnlineSource(page: Page, source?: string): Promise<Locator> {
+  const registration = await form(page, "Register material");
+  await registration.getByRole("radio", { name: "Online material", exact: true }).check();
+  if (source !== undefined) await registration.getByRole("combobox", { name: "Online source", exact: true }).selectOption({ label: source });
+  return registration;
+}
+
+/** The online form's source choice and its options (the sources the topic's grants allow). */
+export const onlineSourceChoice = (registration: Locator) => registration.getByRole("combobox", { name: "Online source", exact: true });
+/** The line under the chosen source: the address prefixes the connection and the grants both allow. */
+export const allowedPrefixes = (registration: Locator, prefixes: string[]) => registration.getByText(`Allowed addresses start with: ${prefixes.join(", ")}`, { exact: true });
+
+/** The reader's mark on an online material whose connector scope was revoked, its explanation and its (absent) **Import again**. */
+export const scopeRevoked = (record: Locator) => record.getByText(scopeRevokedMark, { exact: true });
+export const scopeRevokedNote = (record: Locator) => record.getByText(/^An administrator revoked the scope this material was fetched under\. /);
+export const importAgainButton = (record: Locator) => record.getByRole("button", { name: "Import again", exact: true });
+
+/** What `online_sources` answers `page` for `topic` (its address drawn from a preview request the app sent): the status and text. */
+export async function onlineSourcesDirect(page: Page, preview: Request, topic: string): Promise<{ ok: boolean; status: number; text: string }> {
+  const response = await page.request.post(preview.url().replace("preview_online_material", "online_sources"), {
+    headers: { Origin: new URL(page.url()).origin, "Content-Type": "application/json" },
+    data: JSON.stringify({ topic_id: topic }),
+  });
+  return { ok: response.ok(), status: response.status(), text: await response.text() };
 }
 
 /** Marks `page` and returns a check that it was neither reloaded nor routed elsewhere since: what it shows then arrived live. */

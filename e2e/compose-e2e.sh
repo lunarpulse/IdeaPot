@@ -237,7 +237,7 @@ self_test() (
   generated=$(cat "$directory/.env")
   [[ "$generated" != *replace-with-* && "$generated" == *COOKIE_SECURE=false* ]] || { echo 'self-test FAILED: generated environment' >&2; return 1; }
   for key in CURSOR_KEY POSTGRES_PASSWORD IDEAPOT_E2E_S3_SECRET_ACCESS_KEY TRACER_OWNER_PASSWORD \
-    TRACER_OBSERVER_PASSWORD TRACER_CONSULTANT_PASSWORD DEMO_JIMIN_PASSWORD DEMO_JUNHO_PASSWORD DEMO_MINSEO_PASSWORD; do
+    TRACER_OBSERVER_PASSWORD TRACER_CONSULTANT_PASSWORD TRACER_SCOPE_ADMIN_PASSWORD DEMO_JIMIN_PASSWORD DEMO_JUNHO_PASSWORD DEMO_MINSEO_PASSWORD; do
     value=$(while IFS='=' read -r name rest; do if [[ "$name" == "$key" ]]; then printf '%s' "$rest"; fi; done < "$directory/.env")
     [[ "$value" =~ ^[0-9a-f]{64}$ ]] || { echo "self-test FAILED: random value for $key" >&2; return 1; }
   done

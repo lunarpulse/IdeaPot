@@ -192,6 +192,7 @@ pub(super) async fn notification_policy_snapshot(
                 body_sha256: None,
                 issue: Some(ConnectorIssue::NotFound),
                 revision: None,
+                grant: None,
             };
             let mut event = registered(
                 online,

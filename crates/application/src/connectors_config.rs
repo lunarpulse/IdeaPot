@@ -382,6 +382,11 @@ impl AddressProblem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckedAddress {
     url: String,
+    /// The raw text this address came from carried an encoded dot, slash or
+    /// backslash in its path (`%2e`, `%2f`, `%5c`, any case). URL
+    /// normalization resolves such dot segments away, so the evidence is kept
+    /// here for web scope matching.
+    encoded_bypass: bool,
 }
 
 impl CheckedAddress {
@@ -394,9 +399,28 @@ impl CheckedAddress {
     pub fn display(&self) -> &str {
         &self.url
     }
+
+    /// The raw path of the member's address (or of the redirect `Location`
+    /// this one came from) hid a dot or separator behind an encoding.
+    pub fn encoded_path_bypass(&self) -> bool {
+        self.encoded_bypass
+    }
+
+    /// The normalized origin text and the still percent-encoded path of this
+    /// address: what a web scope is matched against. `None` only for a URL
+    /// that has no http(s) domain origin, which no checked address is.
+    pub fn origin_and_path(&self) -> Option<(String, String)> {
+        let url = Url::parse(&self.url).ok()?;
+        let origin = Origin::of(&url)?;
+        Some((origin.text, url.path().to_owned()))
+    }
 }
 
-fn checked(connection: &WebConnection, mut url: Url) -> Option<CheckedAddress> {
+fn checked(
+    connection: &WebConnection,
+    mut url: Url,
+    encoded_bypass: bool,
+) -> Option<CheckedAddress> {
     let origin = Origin::of(&url)?;
     if !connection.allows(&origin) || !url.username().is_empty() || url.password().is_some() {
         return None;
@@ -407,6 +431,32 @@ fn checked(connection: &WebConnection, mut url: Url) -> Option<CheckedAddress> {
     url.set_fragment(None);
     Some(CheckedAddress {
         url: url.as_str().to_owned(),
+        encoded_bypass,
+    })
+}
+
+/// Whether the path part of a raw address or `Location` carries `%2e`, `%2f`
+/// or `%5c` in any case. Looks at the text as written: parsing has already
+/// resolved encoded dot segments by the time a URL exists.
+fn raw_path_has_encoded_bypass(raw: &str) -> bool {
+    let end = raw.find(['?', '#']).unwrap_or(raw.len());
+    let raw = &raw[..end];
+    fn after_authority(rest: &str) -> &str {
+        &rest[rest.find('/').unwrap_or(rest.len())..]
+    }
+    let path = match raw.find("://") {
+        Some(at) if !raw[..at].contains('/') => after_authority(&raw[at + 3..]),
+        _ => match raw.strip_prefix("//") {
+            Some(rest) => after_authority(rest),
+            None => raw,
+        },
+    };
+    path.as_bytes().windows(3).any(|window| {
+        window[0] == b'%'
+            && matches!(
+                (window[1], window[2].to_ascii_lowercase()),
+                (b'2', b'f' | b'e') | (b'5', b'c')
+            )
     })
 }
 
@@ -417,6 +467,7 @@ fn checked(connection: &WebConnection, mut url: Url) -> Option<CheckedAddress> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NormalizedAddress {
     url: Url,
+    encoded_bypass: bool,
 }
 
 impl NormalizedAddress {
@@ -456,7 +507,10 @@ pub fn normalize_address(raw: &str) -> Result<NormalizedAddress, AddressProblem>
         return Err(AddressProblem::Query);
     }
     url.set_fragment(None);
-    Ok(NormalizedAddress { url })
+    Ok(NormalizedAddress {
+        url,
+        encoded_bypass: raw_path_has_encoded_bypass(text),
+    })
 }
 
 /// Checks a normalized address against the connection's allowed origins
@@ -466,7 +520,7 @@ pub fn admit(
     connection: &WebConnection,
     address: NormalizedAddress,
 ) -> Result<CheckedAddress, AddressProblem> {
-    checked(connection, address.url).ok_or(AddressProblem::NotAllowed)
+    checked(connection, address.url, address.encoded_bypass).ok_or(AddressProblem::NotAllowed)
 }
 
 /// [`normalize_address`] then [`admit`].
@@ -490,7 +544,18 @@ pub fn check_redirect(
     }
     let base = Url::parse(from.request_url()).ok()?;
     let target = base.join(location.trim()).ok()?;
-    checked(connection, target)
+    checked(
+        connection,
+        target,
+        raw_path_has_encoded_bypass(location.trim()),
+    )
+}
+
+/// An origin as the operator's configuration reads it (IDN hosts become
+/// punycode, the default port is left out): the one parser the configuration
+/// and a scope grant's `--origin` share. `None` for anything it refuses.
+pub fn normalize_origin(text: &str) -> Option<String> {
+    parse_origin(text).map(|origin| origin.text)
 }
 
 #[cfg(test)]

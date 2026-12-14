@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request, Response } from "@playwright/test";
 import {
-  cliLive, commandId, containsJsonString, escape, events, fakeDocument, fakeHits, fakeRemove, form, formUnknown, goToArea, live, materialAction, noLeaks, notified, onlinePreview,
+  cliLive, commandId, containsJsonString, escape, events, fakeDocument, fakeHits, fakeRemove, form, formUnknown, goToArea, grantScope, live, materialAction, noLeaks, notified, onlinePreview,
   onlineRegister, onlineRegistered, openEvidence, openMembersFixture, openSession, probe, readAgainButton, ready, recordAnchor, register, reloadWorkbench, replay, routes, seedMembersTopic,
   signInMembers, neverOffered,
 } from "./support";
@@ -58,11 +58,13 @@ const normalize = (body: string) => body.replace(/^\uFEFF/, "").replace(/\r\n?/g
 /** An independent oracle for the stored copy's digest: SHA-256 of the normalized text's UTF-8 bytes. */
 const sha256 = (text: string) => createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex");
 
-/** `tracer_owner` (owner) and `tracer_observer` (member) on the topic's S-02; `tracer_consultant` is signed in but no member. */
+/** `tracer_owner` (owner) and `tracer_observer` (member) on the topic's S-02; `tracer_consultant` is signed in but no member. Both web connections are allowed for the topic (`/`). */
 async function open(browser: Browser, label: string): Promise<Online> {
   const fixture = await openMembersFixture(browser, label);
   try {
-    const { topic } = seedMembersTopic(fixture, label);
+    const { topic, ownerId } = seedMembersTopic(fixture, label);
+    grantScope(topic, ownerId, "fake-docs", docsOrigin);
+    grantScope(topic, ownerId, "fake-public", publicOrigin);
     await signInMembers(fixture.pages);
     const [owner, observer, consultant] = fixture.pages;
     for (const page of [owner, observer]) { await openEvidence(page, topic); }

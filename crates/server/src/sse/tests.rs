@@ -222,6 +222,7 @@ fn online_material(position: u64, failed: bool) -> SequencedEvent {
         body_sha256: (!failed).then(|| ideapot_application::ContentDigest::of(b"text")),
         issue: failed.then_some(ideapot_application::ConnectorIssue::NotFound),
         revision: None,
+        grant: None,
     });
     let stored = sequenced.recorded.event.clone();
     sequenced.recorded.header.payload = canonicalize(&stored);
@@ -3193,6 +3194,95 @@ async fn delivery_replays_a_content_free_notification_to_current_members_only() 
                 "viewer {viewer}, removed {removed}"
             );
         }
+    }
+}
+
+/// Topic 100's connector scope stream: a grant and its revocation, then the
+/// topic 101 fence at position 3. The envelope carries only the kind (`topic`)
+/// and the topic: never the connection, the scope, a digest or who.
+fn connector_scope_page() -> Vec<SequencedEvent> {
+    use ideapot_application::{
+        connector_scope_stream_id, ConnectorKind, ConnectorScopeEvent, ConnectorScopeGranted,
+        ConnectorScopeRevoked,
+    };
+    let topic = Uuid::from_u128(100);
+    let events = [
+        ConnectorScopeEvent::ConnectorScopeGranted(ConnectorScopeGranted {
+            topic_id: topic,
+            grant_id: Uuid::from_u128(5_001),
+            connection: "fake-docs".to_owned(),
+            kind: ConnectorKind::Web,
+            scope: ContentRef {
+                content_id: Uuid::from_u128(5_002),
+                version: 1,
+            },
+            scope_sha256: ideapot_kernel::blob::ContentDigest::of(b"web-scope-v1"),
+            granted_by: Uuid::from_u128(2),
+        }),
+        ConnectorScopeEvent::ConnectorScopeRevoked(ConnectorScopeRevoked {
+            topic_id: topic,
+            grant_id: Uuid::from_u128(5_001),
+            revoked_by: Uuid::from_u128(2),
+        }),
+    ];
+    let mut page: Vec<SequencedEvent> = events
+        .into_iter()
+        .enumerate()
+        .map(|(index, event)| {
+            let version = index as u64 + 1;
+            let mut sequenced = material(version, false);
+            sequenced.stream_version = version;
+            sequenced.recorded.header.stream_id = connector_scope_stream_id(topic);
+            sequenced.recorded.event = DomainEvent::ConnectorScope(event);
+            sequenced.recorded.header.payload = canonicalize(&sequenced.recorded.event);
+            sequenced
+        })
+        .collect();
+    page.push(other_topic_sentinel(3));
+    page
+}
+
+#[tokio::test]
+async fn connector_scope_replays_a_topic_notification_to_current_members_only() {
+    for viewer in [1, 2, 4] {
+        let (state, _, reads) = fixture_as(connector_scope_page(), 3, viewer);
+        set_two_topic_membership(&reads, false);
+        let mut body = subscribe(Extension(state), resume(0))
+            .await
+            .unwrap()
+            .into_response()
+            .into_body()
+            .into_data_stream();
+        let recheck = next_exact_notification(&mut body).await;
+        assert_eq!(
+            (recheck.kind, recheck.topic_id),
+            (ChangeKind::AccessRecheck, None)
+        );
+        // Viewer 4 is not a member of topic 100 and hears no scope change.
+        if viewer != 4 {
+            for position in 1..=2 {
+                let change = next_exact_notification(&mut body).await;
+                assert_eq!(
+                    (decoded(&change), change.kind, change.topic_id),
+                    (
+                        LedgerPosition(position),
+                        ChangeKind::Topic,
+                        Some(Uuid::from_u128(100))
+                    ),
+                    "viewer {viewer}"
+                );
+            }
+        }
+        let fence = next_exact_notification(&mut body).await;
+        assert_eq!(
+            (decoded(&fence), fence.kind, fence.topic_id),
+            (
+                LedgerPosition(3),
+                ChangeKind::Material,
+                Some(Uuid::from_u128(101))
+            ),
+            "viewer {viewer}"
+        );
     }
 }
 

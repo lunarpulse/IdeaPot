@@ -588,13 +588,13 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::DefaultLoading => "Loading sharing default…".into(),
         Msg::DefaultFailed => "Sharing defaults could not be loaded. Choose visibility explicitly.".into(),
         Msg::OnlineNotice => "Online material is fetched from an allowed source when you preview it and again when you register it. Only you can see it. It cannot be shared yet and is never sent to the AI.".into(),
-        Msg::OnlineNoSources => "No online sources are configured for this deployment.".into(),
+        Msg::OnlineNoSources => "No online sources are allowed for this topic. A sharing administrator can allow them.".into(),
         Msg::OnlineStoredNote => "What will be stored: the address, the source, the collection time, the version and the text copy below.".into(),
         Msg::OnlineUnconfirmedNote => "What will be stored: the address, the source, the collection time and this reason. The material is marked unconfirmed and is never offered as evidence or AI context.".into(),
         Msg::OnlinePreviewUnknown => "The preview could not be completed. Try again.".into(),
         Msg::OnlineSourcesLoading => "Loading online sources…".into(),
         Msg::OnlineSourcesFailed => "Online sources could not be loaded.".into(),
-        Msg::OnlineAllowedPrefix { origins } => format!("Allowed addresses start with: {origins}").into(),
+        Msg::OnlineAllowedPrefix { prefixes } => format!("Allowed addresses start with: {prefixes}").into(),
         Msg::OnlineAddressLabel => "Address".into(),
         Msg::PreviewOnlineAction => "Preview online material".into(),
         Msg::PreviewHeading => "Preview".into(),
@@ -2537,6 +2537,16 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::SummaryTitleDisagreements => "Disagreements and limits".into(),
         Msg::SummaryTitleNextActions => "Next actions".into(),
         // </15.1>
+        // <11.4>
+        Msg::ConnectorScopesHeading => "Connector scopes".into(),
+        Msg::ConnectorScopesNote => "Connector scopes are granted and revoked only through the CLI by a sharing administrator. A scope never widens what the connection itself can reach.".into(),
+        Msg::ConnectorScopesEmpty => "No connector scopes are allowed for this topic.".into(),
+        Msg::ConnectorScopesFailed => "Connector scopes could not be loaded.".into(),
+        Msg::ConnectorScopesLoading => "Loading connector scopes…".into(),
+        Msg::ConnectorScopeLine { source, boundary, allowed } => format!("{source} — {boundary}: {allowed}").into(),
+        Msg::OnlineScopeRevoked => "Connector scope revoked".into(),
+        Msg::OnlineScopeRevokedNote => "An administrator revoked the scope this material was fetched under. It keeps its recorded versions, but it cannot be imported again, refreshed, or cited as new evidence.".into(),
+        // </11.4>
     }
 }
 

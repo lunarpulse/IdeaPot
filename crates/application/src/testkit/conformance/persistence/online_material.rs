@@ -67,6 +67,17 @@ pub(super) async fn online_material(
     let clock = Arc::new(FakeClock::new(111));
     let p = h.fresh().await;
     officialization_fixture(&p, owner, member).await;
+    // The scope this scenario registers under (11.4): enforcement refuses an
+    // address no grant of the topic covers.
+    let grant = crate::testkit::connector_stub::seed_connector_scope(
+        p.commit.as_ref(),
+        p.reader.as_ref(),
+        topic,
+        "fake-docs",
+        "http://connector-fake:8090",
+        "/",
+    )
+    .await;
     let ids = FakeId::new(0x111000, 0x111000);
     let admission = crate::testkit::connector_stub::open_admission();
     let ports = ConnectorPorts {
@@ -76,6 +87,7 @@ pub(super) async fn online_material(
         fetch: &stub,
         ids: &ids,
         content: p.content.as_ref(),
+        ledger: p.reader.as_ref(),
         admission: &admission,
         clock: clock.as_ref(),
     };
@@ -103,6 +115,11 @@ pub(super) async fn online_material(
     let source = registered.connector.as_ref().expect("connector");
     assert_eq!(source.body_sha256, Some(sha256));
     assert_eq!(source.issue, None);
+    assert_eq!(
+        source.grant,
+        Some(grant),
+        "online_material: the permitting grant is recorded"
+    );
     let read = |reference: ContentRef| {
         let content = p.content.clone();
         async move { content.get(&reference).await.unwrap() }
@@ -320,6 +337,7 @@ pub(super) async fn online_material(
             body_sha256: Some(crate::ContentDigest::of(b"x")),
             issue: None,
             revision: None,
+            grant: None,
         }),
     });
     let mut corrupt = batch(owner, 0x111901, &[(broken, 0, 1)]);
