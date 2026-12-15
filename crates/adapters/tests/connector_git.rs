@@ -48,7 +48,7 @@ struct Lab {
 
 fn config_for(api_base: &str, network: &str) -> ConnectorsConfig {
     ConnectorsConfig::parse(&format!(
-        r#"{{ "version": 3, "basis": "fixture", "connections": [
+        r#"{{ "version": 4, "basis": "fixture", "connections": [
           {{ "id": "plain-git", "kind": "git", "label": "Plain Git host",
              "network": "{network}", "api_base": "{api_base}",
              "repositories": ["team/handbook", "team/locked", "team/forbidden", "team/ungranted", "team/sha256"],

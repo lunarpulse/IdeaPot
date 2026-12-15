@@ -8,6 +8,10 @@ use crate::command::{failure, use_controller, Command, Controller, Failure};
 use crate::controls::{
     ActionControl, ActionKind, FeedbackMessage, InputControl, SelectControl, Tone,
 };
+use crate::conversation::{
+    begin_conversation_preview, fetch_conversation_preview, finish_conversation_preview,
+    register_conversation, ConversationDraft, ConversationEdit, ConversationPreviewStart,
+};
 use crate::form::{
     use_form, FormHandle, FormModel, FormRequest, FormSpec, FormStatus, FormStore, Issue, Issues,
     Landing,
@@ -868,6 +872,17 @@ pub(crate) struct OnlineMaterial {
     pub(crate) send_git_preview: Callback<(Uuid, String)>,
     /// How many Git registrations were confirmed; the form closes on each.
     pub(crate) git_registered: Signal<u64>,
+    /// The conversation branch of the registration: what was entered and the
+    /// preview it earned, kept by the page like the Git branch's.
+    pub(crate) conversation_draft: Signal<ConversationDraft>,
+    /// The conversation registration's controller: one retained request for
+    /// the page.
+    pub(crate) conversation_register: Controller<ConversationRegisterWire>,
+    pub(crate) send_conversation_register: Callback<ConversationRegisterWire>,
+    /// Fetches the preview of the conversation draft for `(topic, form base)`.
+    pub(crate) send_conversation_preview: Callback<(Uuid, String)>,
+    /// How many conversation registrations were confirmed; the form closes on each.
+    pub(crate) conversation_registered: Signal<u64>,
     /// The comparison panel each material keeps open. Asked for by the
     /// button only; it holds no command and never touches the adoption.
     pub(crate) diffs: Signal<std::collections::HashMap<Uuid, crate::version_diff::DiffRead>>,
@@ -880,13 +895,10 @@ fn held_by<T>(retry: &crate::command::Retry<T>) -> u32 {
     u32::from(retry.pending || retry.unknown)
 }
 
-/// What the Git branch holds, counted once: a request in flight or without a
-/// known result is the unconfirmed step and the draft it was made from is not
-/// also unsent input.
-fn git_held(
-    draft: &GitDraft,
-    retry: &crate::command::Retry<GitDocumentRegisterWire>,
-) -> crate::work_mode::Held {
+/// What a connector branch holds, counted once: a request in flight or
+/// without a known result is the unconfirmed step and the draft it was made
+/// from is not also unsent input.
+fn branch_held<T>(holds_input: bool, retry: &crate::command::Retry<T>) -> crate::work_mode::Held {
     if held_by(retry) > 0 {
         crate::work_mode::Held {
             unsent: 0,
@@ -894,10 +906,17 @@ fn git_held(
         }
     } else {
         crate::work_mode::Held {
-            unsent: u32::from(draft.holds_input()),
+            unsent: u32::from(holds_input),
             unconfirmed: 0,
         }
     }
+}
+
+fn git_held(
+    draft: &GitDraft,
+    retry: &crate::command::Retry<GitDocumentRegisterWire>,
+) -> crate::work_mode::Held {
+    branch_held(draft.holds_input(), retry)
 }
 
 /// Whether `command_id` is still the request the page retains.
@@ -925,6 +944,26 @@ pub(crate) fn told_git_registered(
     revision += 1;
     if *shown.peek() {
         register.report(true, t.get(Msg::OutcomeGitRegistered).into_owned());
+    }
+}
+
+/// What a confirmed conversation registration does: the draft it was made
+/// from is gone, the records read again whatever the screen, and the sentence
+/// is told only while the section that draws it is here.
+pub(crate) fn told_conversation_registered(
+    register: Controller<ConversationRegisterWire>,
+    draft: Signal<ConversationDraft>,
+    registered: Signal<u64>,
+    shown: Signal<bool>,
+    revision: Signal<u64>,
+    t: Text,
+) {
+    let (mut draft, mut registered, mut revision) = (draft, registered, revision);
+    draft.write().registered();
+    registered += 1;
+    revision += 1;
+    if *shown.peek() {
+        register.report(true, t.get(Msg::OutcomeConversationRegistered).into_owned());
     }
 }
 
@@ -983,6 +1022,7 @@ pub(crate) fn told_refresh(
         RefreshOnlineOutcomeWire::ReviewedUnavailable => Msg::RefreshReviewedUnavailable,
         RefreshOnlineOutcomeWire::ReviewedAvailable => Msg::RefreshReviewedAvailable,
         RefreshOnlineOutcomeWire::StillReviewedUnavailable => Msg::RefreshStillReviewedUnavailable,
+        RefreshOnlineOutcomeWire::BoundaryChanged => Msg::RefreshBoundaryChanged,
         RefreshOnlineOutcomeWire::Unchanged => {
             let text = match answer.reason {
                 Some(reason) => t.get(Msg::RefreshCouldNot { reason }),
@@ -1186,6 +1226,45 @@ pub(crate) fn use_online_material(
             }
         }
     });
+    let conversation_draft = use_signal(ConversationDraft::default);
+    let conversation_register = use_controller::<ConversationRegisterWire>(reload_generation);
+    let conversation_registered = use_signal(|| 0_u64);
+    let send_conversation_register = use_callback(move |request: ConversationRegisterWire| {
+        conversation_register.sending();
+        let command_id = request.command_id();
+        spawn(async move {
+            let sent = register_conversation(request).await;
+            if !retains(&conversation_register.retry.peek(), command_id) {
+                return;
+            }
+            if settle_online(conversation_register, sent).is_some() {
+                told_conversation_registered(
+                    conversation_register,
+                    conversation_draft,
+                    conversation_registered,
+                    shown,
+                    revision,
+                    t,
+                );
+            }
+        });
+    });
+    let send_conversation_preview = use_callback(move |(topic_id, base): (Uuid, String)| {
+        let mut draft = conversation_draft;
+        let start = begin_conversation_preview(&mut draft.write());
+        match start {
+            ConversationPreviewStart::Busy => {}
+            ConversationPreviewStart::Invalid(field) => {
+                crate::section_scroll::focus_field_when_drawn(&field.id(&base));
+            }
+            ConversationPreviewStart::Go { target, attempt } => {
+                spawn(async move {
+                    let answer = fetch_conversation_preview(topic_id, &target).await;
+                    finish_conversation_preview(&mut draft.write(), attempt, target, answer);
+                });
+            }
+        }
+    });
     // A command the page keeps — on its way or without a confirmed result —
     // is a step the simple view would hide.
     crate::work_mode::use_held_input(move || {
@@ -1195,6 +1274,10 @@ pub(crate) fn use_online_material(
                 + held_by(&refresh.retry.read())
                 + held_by(&adopt.retry.read()),
         } + git_held(&git_draft.read(), &git_register.retry.read())
+            + branch_held(
+                conversation_draft.read().holds_input(),
+                &conversation_register.retry.read(),
+            )
     });
     let state = OnlineMaterial {
         topic_id,
@@ -1212,6 +1295,11 @@ pub(crate) fn use_online_material(
         send_git_register,
         send_git_preview,
         git_registered,
+        conversation_draft,
+        conversation_register,
+        send_conversation_register,
+        send_conversation_preview,
+        conversation_registered,
         diffs,
         send_diff,
     };
@@ -1415,6 +1503,68 @@ impl OnlineMaterial {
         let mut draft = self.git_draft;
         let mut retry = self.git_register.retry;
         let mut outcome = self.git_register.outcome;
+        draft.write().registered();
+        retry.set(crate::command::Retry::new());
+        outcome.set(None);
+    }
+
+    /// Whether a conversation registration is in flight or its outcome is
+    /// unknown, so no other starts.
+    pub(crate) fn conversation_registering(self) -> bool {
+        in_progress(self.conversation_register.retry)
+    }
+
+    /// Whether the conversation branch is working: fetching a preview or registering.
+    pub(crate) fn conversation_busy(self) -> bool {
+        self.conversation_draft.read().previewing || self.conversation_registering()
+    }
+
+    /// The status line of the conversation branch: how many problems the last
+    /// attempt found, until they are corrected.
+    pub(crate) fn conversation_status(self) -> Option<FormStatus> {
+        let draft = self.conversation_draft.read();
+        (!draft.issues.is_empty()).then(|| FormStatus::Invalid(draft.issues.len()))
+    }
+
+    pub(crate) fn edit_conversation(self, edit: ConversationEdit) {
+        let mut draft = self.conversation_draft;
+        draft.write().apply(edit);
+    }
+
+    /// Previews the conversation draft (Enter in the branch's fields does the same).
+    pub(crate) fn preview_conversation(self, base: String) {
+        self.send_conversation_preview.call((self.topic_id, base));
+    }
+
+    /// Registers the previewed conversation; unchanged input reuses the
+    /// retained command, so the same preview and title are the same request.
+    pub(crate) fn register_conversation(self, base: String) {
+        let mut draft = self.conversation_draft;
+        let candidate = draft.peek().register_candidate(self.topic_id);
+        match candidate {
+            Err(issues) => {
+                let first = issues.first().map(|issue| issue.field);
+                draft.write().issues = issues;
+                if let Some(field) = first {
+                    crate::section_scroll::focus_field_when_drawn(&field.id(&base));
+                }
+            }
+            Ok(candidate) => {
+                let mut retained = self.conversation_register.retry;
+                let request = retained.write().submit(0, |_| candidate);
+                if let Some(request) = request {
+                    self.send_conversation_register.call(request);
+                }
+            }
+        }
+    }
+
+    /// What a coded refusal of the topic does to the conversation branch, as
+    /// for the Git one.
+    pub(crate) fn reset_conversation(self) {
+        let mut draft = self.conversation_draft;
+        let mut retry = self.conversation_register.retry;
+        let mut outcome = self.conversation_register.outcome;
         draft.write().registered();
         retry.set(crate::command::Retry::new());
         outcome.set(None);

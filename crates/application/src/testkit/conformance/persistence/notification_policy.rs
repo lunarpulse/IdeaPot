@@ -194,6 +194,7 @@ pub(super) async fn notification_policy_snapshot(
                 revision: None,
                 grant: None,
                 git: None,
+                conversation: None,
             };
             let mut event = registered(
                 online,

@@ -315,17 +315,16 @@ impl MaterialRefs {
         let current = self.current_attachment();
         let offline = self.registration.offline.as_ref();
         let (extraction, extraction_reason) = extraction_labels(current);
+        let online_kind = self
+            .registration
+            .connector
+            .as_ref()
+            .map(|source| source.kind);
         Ok(MaterialStatus {
             channel: match current.map(|a| a.channel) {
-                None if self
-                    .registration
-                    .connector
-                    .as_ref()
-                    .is_some_and(|source| source.kind == crate::ConnectorKind::Git) =>
-                {
-                    GIT_CHANNEL
-                }
-                None if self.registration.connector.is_some() => ONLINE_CHANNEL,
+                None if online_kind == Some(crate::ConnectorKind::Git) => GIT_CHANNEL,
+                None if online_kind == Some(crate::ConnectorKind::Slack) => CONVERSATION_CHANNEL,
+                None if online_kind.is_some() => ONLINE_CHANNEL,
                 None if offline.is_some() => OFFLINE_CHANNEL,
                 None => "Markdown",
                 Some(InputChannel::Pdf) => "PDF",
@@ -575,6 +574,11 @@ impl Fold {
                             && material.current_connector().is_some_and(|current| {
                                 current.git.as_ref().map(|git| &git.reference)
                                     == e.connector.git.as_ref().map(|git| &git.reference)
+                                    && current.conversation.as_ref().map(|conversation| {
+                                        (conversation.unit, &conversation.scope)
+                                    }) == e.connector.conversation.as_ref().map(|conversation| {
+                                        (conversation.unit, &conversation.scope)
+                                    })
                             });
                         if consistent {
                             let current = material
@@ -997,6 +1001,23 @@ impl TopicWorkbenchService {
             (Some(git), true) => Some(self.git_material_wire(refs, git).await?),
             _ => None,
         };
+        let conversation = match (&source.conversation, registrant_view) {
+            (Some(conversation), true) => Some(ideapot_wire::connector::ConversationMaterialWire {
+                provider: CONVERSATION_PROVIDER.into(),
+                unit: match conversation.unit {
+                    crate::ConversationUnit::Thread => {
+                        ideapot_wire::connector::ConversationUnitKindWire::Thread
+                    }
+                    crate::ConversationUnit::Window => {
+                        ideapot_wire::connector::ConversationUnitKindWire::Window
+                    }
+                },
+                scope_label: self.body(&conversation.label).await?,
+                messages: conversation.messages,
+                speakers: conversation.speakers,
+            }),
+            _ => None,
+        };
         Ok(ideapot_wire::connector::OnlineMaterialWire {
             source: self.body(&source.provider).await?,
             boundary: source.boundary.describe().into(),
@@ -1022,6 +1043,7 @@ impl TopicWorkbenchService {
             newer,
             access_restored,
             git,
+            conversation,
         })
     }
     /// The registrant's view of a Git document: its location (parsed from the
@@ -1712,6 +1734,9 @@ fn summarize(view: &TopicWorkbenchWire, denied: usize) -> Vec<SummarySectionWire
 const OFFLINE_CHANNEL: &str = "Offline record";
 const ONLINE_CHANNEL: &str = "Online material";
 const GIT_CHANNEL: &str = "Git document";
+const CONVERSATION_CHANNEL: &str = "Slack conversation";
+/// `ConversationMaterialWire::provider` of a Slack conversation.
+const CONVERSATION_PROVIDER: &str = "Slack";
 
 /// `OfflineMaterialWire::kind` of an offline record.
 fn offline_kind_label(kind: OfflineKind) -> &'static str {
@@ -3992,6 +4017,7 @@ mod refresh_fact_tests {
                 revision: marker.map(reference),
                 git: None,
                 grant: Some(self.grant),
+                conversation: None,
             }
         }
 

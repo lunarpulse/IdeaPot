@@ -3,8 +3,8 @@
 //!
 //! A sharing administrator who is also a topic member allows a *scope* of one
 //! configured connection for one topic: for the web, an origin plus a path
-//! prefix; for Git, a repository plus a path prefix. The grant and its
-//! revocation are ledger facts of one stream per topic
+//! prefix; for Git, a repository plus a path prefix; for Slack, one channel.
+//! The grant and its revocation are ledger facts of one stream per topic
 //! ([`connector_scope_stream_id`]); the scope text itself is a content body
 //! (AD-4) and the event carries its reference and its SHA-256, which is what
 //! comparison, de-duplication and revocation use. A scope never widens
@@ -40,6 +40,8 @@ pub const MAX_PATH_PREFIX_CHARS: usize = 512;
 pub const WEB_SCOPE_HEADER: &str = "web-scope-v1";
 /// First line of a Git scope body.
 pub const GIT_SCOPE_HEADER: &str = "git-scope-v1";
+/// First line of a channel scope body.
+pub const CHANNEL_SCOPE_HEADER: &str = "channel-scope-v1";
 /// Most characters of the path of a Git document.
 pub const MAX_GIT_PATH_CHARS: usize = 1024;
 
@@ -65,7 +67,7 @@ pub struct ConnectorScopeGranted {
     pub connection: String,
     pub kind: ConnectorKind,
     /// The scope body: [`WebScope::to_body`] for the web, [`GitScope::to_body`]
-    /// for Git; `kind` says which.
+    /// for Git, [`ChannelScope::to_body`] for Slack; `kind` says which.
     pub scope: ContentRef,
     /// SHA-256 of the scope body's UTF-8 bytes.
     pub scope_sha256: ContentDigest,
@@ -441,6 +443,91 @@ impl GitScope {
         repository == self.repository
             && git_path_is_valid(path)
             && path_prefix_permits(&self.path_prefix, &format!("/{path}"))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Channel scope
+// ---------------------------------------------------------------------------
+
+/// Why a channel scope's channel id or body is refused. Each value maps to
+/// one fixed sentence in the application.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelScopeError {
+    /// Not `[CG]` followed by 8 to 20 of `[A-Z0-9]`.
+    Channel,
+    /// A direct-message id (`D…`): conversations of that kind are never
+    /// imported, so no scope may name one.
+    DirectConversation,
+    /// The stored body is not `channel-scope-v1\n{channel id}` of a valid id.
+    Body,
+}
+
+/// Whether `id` is a public or private channel id: `[CG]` followed by 8 to
+/// 20 of `[A-Z0-9]`. Case matters.
+pub fn slack_channel_id_is_valid(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    matches!(bytes.first(), Some(b'C' | b'G'))
+        && (9..=21).contains(&bytes.len())
+        && bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+}
+
+/// Whether `id` names a direct message by its prefix, valid syntax or not.
+pub fn slack_channel_id_is_direct(id: &str) -> bool {
+    id.starts_with('D')
+}
+
+/// A channel scope: one exact channel id, no wildcard. Built only through
+/// [`ChannelScope::new`] or [`ChannelScope::parse_body`], so the id is
+/// always valid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelScope {
+    channel: String,
+}
+
+impl ChannelScope {
+    pub fn new(channel: &str) -> Result<Self, ChannelScopeError> {
+        if slack_channel_id_is_direct(channel) {
+            return Err(ChannelScopeError::DirectConversation);
+        }
+        if !slack_channel_id_is_valid(channel) {
+            return Err(ChannelScopeError::Channel);
+        }
+        Ok(Self {
+            channel: channel.to_owned(),
+        })
+    }
+
+    /// Reads a stored body. Anything but the exact canonical form is `Body`.
+    pub fn parse_body(body: &str) -> Result<Self, ChannelScopeError> {
+        let mut lines = body.split('\n');
+        let (Some(CHANNEL_SCOPE_HEADER), Some(channel), None) =
+            (lines.next(), lines.next(), lines.next())
+        else {
+            return Err(ChannelScopeError::Body);
+        };
+        Self::new(channel).map_err(|_| ChannelScopeError::Body)
+    }
+
+    /// `channel-scope-v1\n{channel id}`, no trailing newline.
+    pub fn to_body(&self) -> String {
+        format!("{CHANNEL_SCOPE_HEADER}\n{}", self.channel)
+    }
+
+    /// SHA-256 of the body's UTF-8 bytes: the `scope_sha256` of the event.
+    pub fn digest(&self) -> ContentDigest {
+        ContentDigest::of(self.to_body().as_bytes())
+    }
+
+    pub fn channel(&self) -> &str {
+        &self.channel
+    }
+
+    /// Whether `channel` is exactly this scope's channel.
+    pub fn permits(&self, channel: &str) -> bool {
+        self.channel == channel
     }
 }
 

@@ -287,6 +287,8 @@ pub enum ConnectorKind {
     Web,
     /// A document read from an allowed Git repository at a pinned commit.
     Git,
+    /// A thread or time window read from an allowed Slack channel.
+    Slack,
 }
 
 impl CanonicalEncode for ConnectorKind {
@@ -294,6 +296,7 @@ impl CanonicalEncode for ConnectorKind {
         enc.encode_enum_tag(match self {
             Self::Web => "Web",
             Self::Git => "Git",
+            Self::Slack => "Slack",
         });
     }
 }
@@ -303,6 +306,10 @@ impl CanonicalEncode for ConnectorKind {
 pub enum SourceBoundary {
     PublicWeb,
     ConnectionInternal,
+    /// A Slack channel the workspace lists publicly when it was read.
+    PublicChannel,
+    /// A private Slack channel, or one whose privacy could not be observed.
+    PrivateChannel,
 }
 
 impl SourceBoundary {
@@ -311,6 +318,8 @@ impl SourceBoundary {
         match self {
             Self::PublicWeb => "Public web",
             Self::ConnectionInternal => "Connection-internal document",
+            Self::PublicChannel => "Public channel",
+            Self::PrivateChannel => "Private channel",
         }
     }
 }
@@ -320,6 +329,8 @@ impl CanonicalEncode for SourceBoundary {
         enc.encode_enum_tag(match self {
             Self::PublicWeb => "PublicWeb",
             Self::ConnectionInternal => "ConnectionInternal",
+            Self::PublicChannel => "PublicChannel",
+            Self::PrivateChannel => "PrivateChannel",
         });
     }
 }
@@ -350,6 +361,8 @@ impl CanonicalEncode for ConnectorVersion {
 pub enum OnlineFormat {
     Markdown,
     PlainText,
+    /// The normalized transcript of a chat conversation.
+    Conversation,
 }
 
 impl OnlineFormat {
@@ -358,6 +371,7 @@ impl OnlineFormat {
         match self {
             Self::Markdown => "Markdown",
             Self::PlainText => "Plain text",
+            Self::Conversation => "Conversation transcript",
         }
     }
 }
@@ -367,6 +381,7 @@ impl CanonicalEncode for OnlineFormat {
         enc.encode_enum_tag(match self {
             Self::Markdown => "Markdown",
             Self::PlainText => "PlainText",
+            Self::Conversation => "Conversation",
         });
     }
 }
@@ -395,6 +410,10 @@ pub enum ConnectorIssue {
     NotAFile,
     /// The document is a Git LFS pointer, not the document.
     LfsPointer,
+    /// The conversation is a direct or group direct message, which is never
+    /// imported. Only ever a response sentence: it is never stored (stored
+    /// events are refused).
+    DirectConversation,
 }
 
 impl ConnectorIssue {
@@ -415,6 +434,7 @@ impl ConnectorIssue {
                 "The path is not a regular file (a directory, symbolic link or submodule)"
             }
             Self::LfsPointer => "The document is stored in Git LFS, which is not supported",
+            Self::DirectConversation => "The conversation is a direct message",
         }
     }
 }
@@ -434,6 +454,7 @@ impl CanonicalEncode for ConnectorIssue {
             Self::CredentialsMissing => "CredentialsMissing",
             Self::NotAFile => "NotAFile",
             Self::LfsPointer => "LfsPointer",
+            Self::DirectConversation => "DirectConversation",
         });
     }
 }
@@ -475,6 +496,11 @@ pub struct ConnectorSource {
     /// JSON when absent so existing bytes are unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git: Option<GitSource>,
+    /// The scope and counts of a conversation; present exactly for
+    /// [`ConnectorKind::Slack`]. Omitted from canonical and stored JSON when
+    /// absent so existing bytes are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<ConversationSource>,
 }
 
 /// A git object id: 40 (SHA-1) or 64 (SHA-256) lowercase hexadecimal digits.
@@ -621,6 +647,156 @@ pub fn git_format_for_path(path: &str) -> Option<OnlineFormat> {
     }
 }
 
+/// What a conversation material covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConversationUnit {
+    /// One thread: its first message and every reply.
+    Thread,
+    /// The top-level messages of a channel inside a time window.
+    Window,
+}
+
+impl CanonicalEncode for ConversationUnit {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.encode_enum_tag(match self {
+            Self::Thread => "Thread",
+            Self::Window => "Window",
+        });
+    }
+}
+
+/// The conversation part of a [`ConnectorSource`]. A source that carries an
+/// issue read nothing: its counts are zero but its scope is kept, so the
+/// same range can be fetched again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationSource {
+    pub unit: ConversationUnit,
+    /// The scope body ([`ConversationScope::to_body`], content): the only
+    /// record of exactly which range a refresh fetches again.
+    pub scope: ContentRef,
+    /// The scope as a sentence members read (content).
+    pub label: ContentRef,
+    pub messages: u32,
+    pub speakers: u32,
+}
+
+impl CanonicalEncode for ConversationSource {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("label", &self.label);
+        enc.field("messages", &self.messages);
+        enc.field("scope", &self.scope);
+        enc.field("speakers", &self.speakers);
+        enc.field("unit", &self.unit);
+        enc.finish_map();
+    }
+}
+
+/// First line of a thread scope body.
+pub const SLACK_THREAD_SCOPE_HEADER: &str = "slack-thread-v1";
+/// First line of a time-window scope body.
+pub const SLACK_WINDOW_SCOPE_HEADER: &str = "slack-window-v1";
+
+/// Whether `text` is a Slack message timestamp: ten digits, a dot, six
+/// digits.
+pub fn slack_ts_is_valid(text: &str) -> bool {
+    text.split_once('.').is_some_and(|(seconds, micros)| {
+        seconds.len() == 10
+            && micros.len() == 6
+            && seconds
+                .bytes()
+                .chain(micros.bytes())
+                .all(|b| b.is_ascii_digit())
+    })
+}
+
+/// The range a conversation material covers, as the scope body stores it.
+/// The channel id is the provider's own reference, never a person's id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConversationScope {
+    /// The thread whose first message has timestamp `root`.
+    Thread { channel: String, root: String },
+    /// Top-level messages from `from_micros` (inclusive) to `to_micros`.
+    Window {
+        channel: String,
+        from_micros: i64,
+        to_micros: i64,
+    },
+}
+
+impl ConversationScope {
+    /// Whether every part has its documented syntax and a window ends after
+    /// it starts. The one check shared by parsing and by callers that build
+    /// a scope from input.
+    pub fn is_valid(&self) -> bool {
+        match self {
+            Self::Thread { channel, root } => {
+                crate::connector::slack_channel_id_is_valid(channel) && slack_ts_is_valid(root)
+            }
+            Self::Window {
+                channel,
+                from_micros,
+                to_micros,
+            } => {
+                crate::connector::slack_channel_id_is_valid(channel)
+                    && *from_micros > 0
+                    && to_micros > from_micros
+            }
+        }
+    }
+
+    pub fn unit(&self) -> ConversationUnit {
+        match self {
+            Self::Thread { .. } => ConversationUnit::Thread,
+            Self::Window { .. } => ConversationUnit::Window,
+        }
+    }
+
+    pub fn channel(&self) -> &str {
+        match self {
+            Self::Thread { channel, .. } | Self::Window { channel, .. } => channel,
+        }
+    }
+
+    /// `slack-thread-v1\n{channel}\n{root}` or
+    /// `slack-window-v1\n{channel}\n{from_micros}\n{to_micros}`, no trailing
+    /// newline.
+    pub fn to_body(&self) -> String {
+        match self {
+            Self::Thread { channel, root } => {
+                format!("{SLACK_THREAD_SCOPE_HEADER}\n{channel}\n{root}")
+            }
+            Self::Window {
+                channel,
+                from_micros,
+                to_micros,
+            } => format!("{SLACK_WINDOW_SCOPE_HEADER}\n{channel}\n{from_micros}\n{to_micros}"),
+        }
+    }
+
+    /// Reads a stored body; anything but the exact canonical form is `None`.
+    pub fn parse_body(body: &str) -> Option<Self> {
+        fn micros(text: &str) -> Option<i64> {
+            let value: i64 = text.parse().ok()?;
+            (value.to_string() == text).then_some(value)
+        }
+        let mut lines = body.split('\n');
+        let scope = match lines.next()? {
+            SLACK_THREAD_SCOPE_HEADER => Self::Thread {
+                channel: lines.next()?.to_owned(),
+                root: lines.next()?.to_owned(),
+            },
+            SLACK_WINDOW_SCOPE_HEADER => Self::Window {
+                channel: lines.next()?.to_owned(),
+                from_micros: micros(lines.next()?)?,
+                to_micros: micros(lines.next()?)?,
+            },
+            _ => return None,
+        };
+        (lines.next().is_none() && scope.is_valid()).then_some(scope)
+    }
+}
+
 /// The longest accepted connection id.
 pub const CONNECTION_ID_MAX_CHARS: usize = 40;
 
@@ -642,16 +818,27 @@ impl ConnectorSource {
             && self.provider.version >= 1
             && self.collected_at_micros > 0
             && self.grant != Some(Uuid::nil())
-            && self.git_is_valid()
+            && self.kind_is_valid()
     }
 
-    /// `kind == Git` exactly when `git` is present; a Git source is
-    /// connection-internal, its version (when it has one) is the commit, and
-    /// its pin is present exactly when nothing failed.
-    fn git_is_valid(&self) -> bool {
-        match (self.kind, &self.git) {
-            (ConnectorKind::Web, None) => self.version != Some(ConnectorVersion::GitCommit),
-            (ConnectorKind::Git, Some(git)) => {
+    /// `kind == Git` exactly when `git` is present and `kind == Slack`
+    /// exactly when `conversation` is. A Git source is connection-internal,
+    /// its version (when it has one) is the commit, and its pin is present
+    /// exactly when nothing failed. A conversation source is a channel's,
+    /// versioned by content digest, with counts exactly when it was read; an
+    /// unread one assumes the stricter boundary.
+    fn kind_is_valid(&self) -> bool {
+        if self.format == Some(OnlineFormat::Conversation) && self.kind != ConnectorKind::Slack {
+            return false;
+        }
+        match (self.kind, &self.git, &self.conversation) {
+            (ConnectorKind::Web, None, None) => {
+                matches!(
+                    self.boundary,
+                    SourceBoundary::PublicWeb | SourceBoundary::ConnectionInternal
+                ) && self.version != Some(ConnectorVersion::GitCommit)
+            }
+            (ConnectorKind::Git, Some(git), None) => {
                 self.boundary == SourceBoundary::ConnectionInternal
                     && matches!(self.version, None | Some(ConnectorVersion::GitCommit))
                     && git.reference.is_valid()
@@ -667,19 +854,50 @@ impl ConnectorSource {
                             }
                     })
             }
+            (ConnectorKind::Slack, None, Some(conversation)) => {
+                conversation.scope.version >= 1
+                    && conversation.label.version >= 1
+                    && matches!(self.version, None | Some(ConnectorVersion::ContentDigest))
+                    && match self.issue {
+                        None => {
+                            self.format == Some(OnlineFormat::Conversation)
+                                && matches!(
+                                    self.boundary,
+                                    SourceBoundary::PublicChannel | SourceBoundary::PrivateChannel
+                                )
+                                && conversation.messages >= 1
+                                && conversation.speakers >= 1
+                                && conversation.speakers <= conversation.messages
+                        }
+                        Some(_) => {
+                            self.boundary == SourceBoundary::PrivateChannel
+                                && conversation.messages == 0
+                                && conversation.speakers == 0
+                        }
+                    }
+            }
             _ => false,
         }
     }
 
     /// Whether this source, a later version of the document `registered`
-    /// registered, keeps what registration fixed: the kind, the connection
-    /// and (for Git) the branch, tag or commit reference. The one comparison
+    /// registered, keeps what registration fixed: the kind, the connection,
+    /// (for Git) the branch, tag or commit reference and (for a
+    /// conversation) the unit and the stored scope. The one comparison
     /// shared by the revise command and the replay of a stored revision.
     pub fn keeps_registration_of(&self, registered: &ConnectorSource) -> bool {
         self.kind == registered.kind
             && self.connection == registered.connection
             && self.git.as_ref().map(|git| &git.reference)
                 == registered.git.as_ref().map(|git| &git.reference)
+            && self
+                .conversation
+                .as_ref()
+                .map(|conversation| (conversation.unit, &conversation.scope))
+                == registered
+                    .conversation
+                    .as_ref()
+                    .map(|conversation| (conversation.unit, &conversation.scope))
     }
 
     /// A source of a document that was fetched, without the version marker
@@ -710,6 +928,7 @@ impl CanonicalEncode for ConnectorSource {
         enc.field("boundary", &self.boundary);
         enc.field("collected_at_micros", &self.collected_at_micros);
         enc.field("connection", self.connection.as_str());
+        enc.field("conversation", &self.conversation);
         enc.field("format", &self.format);
         enc.field("git", &self.git);
         enc.field("grant", &self.grant);
@@ -845,11 +1064,13 @@ impl MaterialRegistered {
                     && connector.format.is_some()
                     && self.source_revision.is_some()
             }
-            // `ConnectionNotConfigured` is a response sentence only; a stored
-            // one is corrupt.
+            // `ConnectionNotConfigured` and `DirectConversation` are response
+            // sentences only; a stored one is corrupt.
             Some(issue) => {
-                issue != ConnectorIssue::ConnectionNotConfigured
-                    && connector.body_sha256.is_none()
+                !matches!(
+                    issue,
+                    ConnectorIssue::ConnectionNotConfigured | ConnectorIssue::DirectConversation
+                ) && connector.body_sha256.is_none()
                     && connector.version.is_none()
                     && connector.format.is_none()
                     && self.source_revision.is_none()

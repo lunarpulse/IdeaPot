@@ -297,6 +297,7 @@ async fn selected_material_publication_retry_and_stop_apply_to_new_reads() {
             unconfirmed: false,
             offline: None,
             online_boundary: None,
+            conversation_scope: None,
         })
     );
     assert!(preview.blocks.is_empty());
@@ -1070,6 +1071,7 @@ async fn share_summary_of(
                 revision: None,
                 grant,
                 git: None,
+                conversation: None,
             }),
         }),
         material,
@@ -2703,6 +2705,7 @@ async fn a_shared_material_with_a_contradicting_revision_is_unavailable_on_both_
                 revision: Some(reference(86)),
                 grant: None,
                 git: None,
+                conversation: None,
             }),
         }),
         material,

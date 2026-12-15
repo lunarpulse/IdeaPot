@@ -55,7 +55,7 @@ async fn lab() -> Lab {
         let _ = axum_serve(listener, router).await;
     });
     let config = ConnectorsConfig::parse(&format!(
-        r#"{{ "version": 3, "basis": "fixture", "connections": [
+        r#"{{ "version": 4, "basis": "fixture", "connections": [
           {{ "id": "fake-docs", "kind": "web", "label": "Fake team docs",
              "boundary": "connection_internal", "network": "private",
              "auth": {{"scheme": "none"}}, "origins": ["http://connector-fake:{port}"] }},
@@ -753,7 +753,7 @@ async fn a_redirect_target_that_resolves_to_a_blocked_address_is_refused_without
     // name resolves to a private address.
     let port = lab.port;
     let config = ConnectorsConfig::parse(&format!(
-        r#"{{ "version": 3, "basis": "fixture", "connections": [
+        r#"{{ "version": 4, "basis": "fixture", "connections": [
           {{ "id": "two-names", "kind": "web", "label": "Two names",
              "boundary": "public_web", "network": "public",
              "auth": {{"scheme": "none"}}, "origins": ["http://first.docs.test:{port}", "http://second.docs.test:{port}"] }} ] }}"#
@@ -803,7 +803,7 @@ async fn the_operational_guard_refuses_loopback_names_and_literals() {
     let router = docs.documents_router();
     tokio::spawn(async move { axum_serve(listener, router).await });
     let config = ConnectorsConfig::parse(&format!(
-        r#"{{ "version": 3, "basis": "fixture", "connections": [
+        r#"{{ "version": 4, "basis": "fixture", "connections": [
           {{ "id": "local", "kind": "web", "label": "Local", "boundary": "connection_internal",
              "network": "private", "auth": {{"scheme": "none"}}, "origins": ["http://localhost:{port}"] }} ] }}"#
     ))
@@ -995,7 +995,7 @@ async fn raw_source(reply: &'static [u8]) -> u16 {
 /// A fetcher for one private connection whose origin is `origin` on `port`.
 fn single(scheme: &str, port: u16) -> (WebFetcher, ConnectorsConfig) {
     let config = ConnectorsConfig::parse(&format!(
-        r#"{{ "version": 3, "basis": "fixture", "connections": [
+        r#"{{ "version": 4, "basis": "fixture", "connections": [
           {{ "id": "raw", "kind": "web", "label": "Raw", "boundary": "connection_internal",
              "network": "private", "auth": {{"scheme": "none"}}, "origins": ["{scheme}://connector-fake:{port}"] }} ] }}"#
     ))

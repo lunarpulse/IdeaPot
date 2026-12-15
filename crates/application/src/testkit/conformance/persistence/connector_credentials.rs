@@ -42,7 +42,7 @@ pub(super) async fn connector_credentials(
     };
     let stub = StubConnectorFetch::new(
         ConnectorsConfig::parse(
-            r#"{ "version": 3, "basis": "fixture", "connections": [
+            r#"{ "version": 4, "basis": "fixture", "connections": [
               { "id": "fake-auth-docs", "kind": "web", "label": "Fake authenticated docs",
                 "boundary": "connection_internal", "network": "private",
                 "origins": ["http://auth-docs.connector-fake.test:8090"],

@@ -41,7 +41,7 @@ pub(super) async fn git_material(
     };
     let stub = StubConnectorFetch::new(
         ConnectorsConfig::parse(
-            r#"{ "version": 3, "basis": "fixture", "connections": [
+            r#"{ "version": 4, "basis": "fixture", "connections": [
               { "id": "fake-git", "kind": "git", "label": "Fake Git host",
                 "network": "private", "api_base": "http://git.connector-fake.test:8092/api/v3",
                 "repositories": ["team/handbook"], "auth": {"scheme": "none"} } ] }"#,

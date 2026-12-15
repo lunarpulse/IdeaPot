@@ -294,6 +294,7 @@ pub(crate) enum InputKind {
     Offline,
     Online,
     Git,
+    Conversation,
 }
 
 impl InputKind {
@@ -303,6 +304,7 @@ impl InputKind {
             Self::Offline => crate::machine_text::OFFLINE_INPUT,
             Self::Online => crate::machine_text::ONLINE_INPUT,
             Self::Git => crate::machine_text::GIT_INPUT,
+            Self::Conversation => crate::machine_text::CONVERSATION_INPUT,
         }
     }
 
@@ -312,6 +314,7 @@ impl InputKind {
             Self::Offline => "offline",
             Self::Online => "online",
             Self::Git => "git",
+            Self::Conversation => "conversation",
         }
     }
 
@@ -321,7 +324,14 @@ impl InputKind {
             Self::Offline => Msg::ChannelOffline,
             Self::Online => Msg::ChannelOnline,
             Self::Git => Msg::ChannelGit,
+            Self::Conversation => Msg::ChannelConversation,
         }
+    }
+
+    /// Whether the branch is drawn by a connector (its own title, preview and
+    /// register action), not by this form's fields.
+    pub(crate) fn is_connector(self) -> bool {
+        matches!(self, Self::Online | Self::Git | Self::Conversation)
     }
 }
 
@@ -420,9 +430,7 @@ impl RegisterDraft {
             | RegisterField::Audience
             | RegisterField::OriginalLocation
             | RegisterField::OriginalVersion
-            | RegisterField::AuthoredOn => {
-                !matches!(self.input, InputKind::Online | InputKind::Git)
-            }
+            | RegisterField::AuthoredOn => !self.input.is_connector(),
             RegisterField::File => file,
             RegisterField::Interpretation | RegisterField::Position => file && self.file.is_image(),
             RegisterField::OfflineKind | RegisterField::Context => offline,
@@ -1537,7 +1545,7 @@ pub(crate) fn RegisterMaterialFormView(
             .map(|message| t.get(message.clone()).into_owned())
     };
     let id = |field: RegisterField| RegisterSpec::field_id(field, &base);
-    let connector_input = matches!(draft.input, InputKind::Online | InputKind::Git);
+    let connector_input = draft.input.is_connector();
     let group = format!("{base}-input");
     {
         let machine_audience_only_me = crate::machine_text::AUDIENCE_ONLY_ME;
@@ -1558,7 +1566,7 @@ pub(crate) fn RegisterMaterialFormView(
                     id: id(RegisterField::Input),
                     legend: t.get(Msg::MaterialInputLegend).into_owned(),
                     error: error(RegisterField::Input),
-                    for input in [InputKind::File, InputKind::Offline, InputKind::Online, InputKind::Git] {
+                    for input in [InputKind::File, InputKind::Offline, InputKind::Online, InputKind::Git, InputKind::Conversation] {
                         RadioOption {
                             key: "{input.token()}",
                             id: "{group}-{input.slug()}",
@@ -1833,13 +1841,17 @@ pub(crate) fn RegisterMaterialForm(
         base.clone(),
         reload_generation,
     );
-    let git = try_use_context::<crate::online_material::OnlineMaterial>();
+    let page = try_use_context::<crate::online_material::OnlineMaterial>();
     let input = draft.input;
     let (status, busy) = match input {
         InputKind::Online => (online.status(), online.busy()),
         InputKind::Git => (
-            git.and_then(|page| page.git_status()),
-            git.is_some_and(|page| page.git_busy()),
+            page.and_then(|page| page.git_status()),
+            page.is_some_and(|page| page.git_busy()),
+        ),
+        InputKind::Conversation => (
+            page.and_then(|page| page.conversation_status()),
+            page.is_some_and(|page| page.conversation_busy()),
         ),
         InputKind::File | InputKind::Offline => (status, busy),
     };
@@ -1847,6 +1859,9 @@ pub(crate) fn RegisterMaterialForm(
         InputKind::Online => online.view(),
         InputKind::Git => rsx! {
             crate::git_material::GitBranch { base: base.clone(), topic_id: data.topic_id }
+        },
+        InputKind::Conversation => rsx! {
+            crate::conversation::ConversationBranch { base: base.clone(), topic_id: data.topic_id }
         },
         InputKind::File | InputKind::Offline => rsx! {},
     };
@@ -1896,8 +1911,13 @@ pub(crate) fn RegisterMaterialForm(
             onsubmit: move |_| match input {
                 InputKind::Online => previewing.preview(),
                 InputKind::Git => {
-                    if let Some(page) = git {
+                    if let Some(page) = page {
                         page.preview_git(git_base.clone());
+                    }
+                }
+                InputKind::Conversation => {
+                    if let Some(page) = page {
+                        page.preview_conversation(git_base.clone());
                     }
                 }
                 InputKind::File | InputKind::Offline => submitting.submit(&()),
@@ -2609,6 +2629,7 @@ pub(crate) mod tests {
             InputKind::Offline,
             InputKind::Online,
             InputKind::Git,
+            InputKind::Conversation,
             InputKind::File,
         ] {
             choose_input(&mut model, input);
@@ -2633,7 +2654,12 @@ pub(crate) mod tests {
         // An upload's reference is dropped with the file.
         model.draft.file.attachment = Some(crate::form::tests::sample_attachment());
         let control = model.draft.file.control;
-        for input in [InputKind::Offline, InputKind::Online, InputKind::Git] {
+        for input in [
+            InputKind::Offline,
+            InputKind::Online,
+            InputKind::Git,
+            InputKind::Conversation,
+        ] {
             model.edit(RegisterEdit::Input(input));
             assert_eq!(model.draft.file.picked, None, "{input:?}");
             assert_eq!(model.draft.file.attachment, None, "{input:?}");
@@ -3470,13 +3496,19 @@ pub(crate) mod tests {
             !original[..original.find('>').unwrap()].contains("aria-invalid"),
             "{original}"
         );
-        // The group of inputs names its four choices; the online and the Git
-        // one draw their branch and no file, title or audience.
+        // The group of inputs names its five choices; the online, the Git and
+        // the conversation one draw their branch and no file, title or audience.
         assert!(
             html.contains("<legend class=\"input-control__label\">Material input</legend>"),
             "{html}"
         );
-        for label in ["File", "Offline record", "Online material", "Git document"] {
+        for label in [
+            "File",
+            "Offline record",
+            "Online material",
+            "Git document",
+            "Slack conversation",
+        ] {
             assert!(
                 html.contains(&format!("{label}</label>")),
                 "{label}: {html}"
@@ -3509,6 +3541,34 @@ pub(crate) mod tests {
         assert!(!git.contains("register-material-title"), "{git}");
         assert!(!git.contains("register-material-submit"), "{git}");
         assert!(!git.contains("register-material-audience"), "{git}");
+        let conversation = render_register(
+            RegisterDraft {
+                input: InputKind::Conversation,
+                ..RegisterDraft::default()
+            },
+            vec![],
+            None,
+        );
+        assert!(
+            conversation.contains("id=\"online-branch\""),
+            "{conversation}"
+        );
+        assert!(
+            !conversation.contains("register-material-file"),
+            "{conversation}"
+        );
+        assert!(
+            !conversation.contains("register-material-title"),
+            "{conversation}"
+        );
+        assert!(
+            !conversation.contains("register-material-submit"),
+            "{conversation}"
+        );
+        assert!(
+            !conversation.contains("register-material-audience"),
+            "{conversation}"
+        );
 
         // A new version: the file's label follows what the material takes.
         for (original, label) in [

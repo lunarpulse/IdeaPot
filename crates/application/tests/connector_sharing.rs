@@ -177,6 +177,9 @@ impl World {
             SourceBoundary::PublicWeb => {
                 ("fake-public", "http://public-web.connector-fake.test:8090")
             }
+            SourceBoundary::PublicChannel | SourceBoundary::PrivateChannel => {
+                panic!("a web registration has a web boundary")
+            }
         };
         let grant = seed_connector_scope(
             self.store.as_ref(),
@@ -228,6 +231,7 @@ impl World {
                 revision: None,
                 grant: Some(grant),
                 git: None,
+                conversation: None,
             }),
         });
         let write = |n: u128, body: &str| ContentWrite {
@@ -341,6 +345,7 @@ impl World {
                 revision: Some(reference(4)),
                 grant: Some(grant),
                 git: None,
+                conversation: None,
             }),
         });
         let write = |n: u128, body: &str| ContentWrite {
@@ -621,6 +626,20 @@ async fn the_boundary_follows_the_source_and_a_file_material_carries_none() {
     assert_eq!(
         serde_json::to_value(SourceBoundaryWire::PublicWeb).unwrap(),
         "public_web"
+    );
+    assert_eq!(
+        serde_json::to_value(SourceBoundaryWire::PublicChannel).unwrap(),
+        "public_channel"
+    );
+    assert_eq!(
+        serde_json::to_value(SourceBoundaryWire::PrivateChannel).unwrap(),
+        "private_channel"
+    );
+    // The scope label is a conversation's alone: another material's metadata
+    // keeps its key set.
+    assert!(
+        !keys.iter().any(|key| key.contains("conversation")),
+        "{keys:?}"
     );
 }
 
@@ -1075,6 +1094,137 @@ async fn a_git_material_is_registrant_only_shareable_like_a_web_copy_and_ends_wi
             .online
             .as_ref()
             .is_none_or(|online| online.git.is_none())));
+
+    // Revoking its grant excludes it for the registrant as for any online copy.
+    w.revoke(grant).await;
+    let owner_view = w.workbench_for(OWNER).await;
+    let mine = owner_view
+        .materials
+        .iter()
+        .find(|item| item.material_id == material)
+        .unwrap();
+    let online = mine.online.as_ref().unwrap();
+    assert!(online.scope_revoked && !online.can_refresh);
+    assert_eq!(
+        w.preview(OWNER, material, &[OTHER]).await.map(|_| ()),
+        Err(SharingError::Invalid(
+            ideapot_wire::connector::ONLINE_IMPORT_SCOPE_REVOKED.into()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn a_slack_conversation_is_registrant_only_shareable_like_a_web_copy_and_ends_with_its_grant()
+{
+    use ideapot_application::testkit::connector_stub::seed_slack_material;
+    use ideapot_wire::connector::ConversationUnitKindWire;
+    let w = World::new().await;
+    let material = id(41);
+    let grant = seed_slack_material(
+        w.store.as_ref(),
+        w.store.as_ref(),
+        w.topic,
+        material,
+        id(OWNER),
+        "Design thread",
+        STORED,
+    )
+    .await;
+
+    // The registrant sees the conversation, its scope and its counts.
+    let owner_view = w.workbench_for(OWNER).await;
+    let mine = owner_view
+        .materials
+        .iter()
+        .find(|item| item.material_id == material)
+        .expect("the registrant's own conversation");
+    assert_eq!(mine.channel, "Slack conversation");
+    assert_eq!(
+        mine.original_location,
+        "https://fake-workspace.slack.test/archives/C0ABCDEFGH/p1762765920000100"
+    );
+    let online = mine.online.as_ref().expect("an online source");
+    assert_eq!(online.source, "Fake Slack");
+    assert_eq!(online.boundary, "Private channel");
+    assert_eq!(online.version_kind.as_deref(), Some("content digest"));
+    assert_eq!(online.issue, None);
+    assert!(online.git.is_none());
+    assert!(!online.scope_revoked);
+    let conversation = online.conversation.as_ref().expect("the conversation");
+    assert_eq!(conversation.provider, "Slack");
+    assert_eq!(conversation.unit, ConversationUnitKindWire::Thread);
+    assert_eq!(
+        conversation.scope_label,
+        "Thread started 2025-11-10 09:12 UTC"
+    );
+    assert_eq!((conversation.messages, conversation.speakers), (4, 3));
+
+    // Nobody else reads it, and it is no common input.
+    for viewer in [MEMBER, OTHER] {
+        let view = w.workbench_for(viewer).await;
+        assert!(
+            view.materials
+                .iter()
+                .all(|item| item.material_id != material),
+            "{viewer}"
+        );
+    }
+    let (snapshot, registration) = w.workbench(material).await;
+    assert_eq!(registration.audience, MaterialAudience::Registrant);
+    assert!(
+        !AccessService::<dyn AccessReadPort>::material_common_visible(
+            &snapshot,
+            &registration,
+            false
+        )
+    );
+
+    // It is shared like a web copy: the preview names the channel's boundary
+    // and what the copy covers, and the web screen warns for both channel
+    // boundaries.
+    let request = w.request(material, &[MEMBER]);
+    let preview = w.preview(OWNER, material, &[MEMBER]).await.unwrap();
+    assert_eq!(preview.content[0].body, STORED);
+    assert_eq!(
+        metadata(&preview.content[0]).online_boundary,
+        Some(SourceBoundaryWire::PrivateChannel)
+    );
+    assert_eq!(
+        metadata(&preview.content[0]).conversation_scope.as_deref(),
+        Some("Thread started 2025-11-10 09:12 UTC")
+    );
+    w.share(OWNER, &request, &preview).await.unwrap();
+    let received = w.received(MEMBER).await;
+    assert_eq!(received.len(), 1);
+    let json = serde_json::to_string(&received).unwrap();
+    for hidden in [
+        grant.to_string(),
+        "fake-slack".to_owned(),
+        id(OWNER).to_string(),
+        "\"conversation\"".to_owned(),
+        "messages".to_owned(),
+        "speakers".to_owned(),
+    ] {
+        assert!(!json.contains(&hidden), "{hidden}: {json}");
+    }
+    // The recipient does read what the copy covers, beside the boundary.
+    assert_eq!(
+        metadata(&received[0].content).conversation_scope.as_deref(),
+        Some("Thread started 2025-11-10 09:12 UTC")
+    );
+    // The recipient does see the source address of the stored copy: the
+    // permalink names the channel and message by design.
+    assert!(json.contains("https://fake-workspace.slack.test/archives/C0ABCDEFGH/"));
+    // The recipient's own read of the shared material carries no conversation.
+    let shared_view = w.workbench_for(MEMBER).await;
+    assert!(shared_view
+        .materials
+        .iter()
+        .filter(|item| item.material_id == material)
+        .all(|item| item
+            .online
+            .as_ref()
+            .is_none_or(|online| online.conversation.is_none())));
 
     // Revoking its grant excludes it for the registrant as for any online copy.
     w.revoke(grant).await;

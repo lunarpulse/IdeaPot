@@ -37,7 +37,7 @@ pub(super) async fn online_material(
     };
     let stub = StubConnectorFetch::new(
         ConnectorsConfig::parse(
-            r#"{ "version": 3, "basis": "fixture", "connections": [
+            r#"{ "version": 4, "basis": "fixture", "connections": [
               { "id": "fake-docs", "kind": "web", "label": "Fake team docs",
                 "boundary": "connection_internal", "network": "private",
                 "auth": {"scheme": "none"}, "origins": ["http://connector-fake:8090"] } ] }"#,
@@ -339,6 +339,7 @@ pub(super) async fn online_material(
             revision: None,
             grant: None,
             git: None,
+            conversation: None,
         }),
     });
     let mut corrupt = batch(owner, 0x111901, &[(broken, 0, 1)]);

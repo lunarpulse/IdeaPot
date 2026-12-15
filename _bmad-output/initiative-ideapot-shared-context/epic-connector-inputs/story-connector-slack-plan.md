@@ -3,15 +3,15 @@ title: 'Slack 대화 범위 connector: 발화자·시각·범위·접근 경계�
 type: 'feature'
 ticket: '9'
 created: '2026-11-11'
-status: draft
-baseline_revision: ''
+status: done
+baseline_revision: '5c1b343'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
-lenses_ran: []
-review_loop_iteration: 0
+review: 'quick'
+review_source: 'pinned'
+lenses_ran: ['quick']
+review_loop_iteration: 1
 followup_review_recommended: false
 context:
   - '{project-root}/_bmad-output/initiative-ideapot-shared-context/epic-connector-inputs/epic-connector-inputs.md'
@@ -147,7 +147,58 @@ deferred: []
 
 ## Plan Change Log
 
+### Re-plan 2026-12-15 (baseline 5c1b343, after 11.1-11.8)
+
+The checkpoint is resolved by adopting the recommended option for every open point (standing instruction: build the chain autonomously). A scout found no blocker needing a user-only fact or a real Slack workspace: everything is built and verified against a fake Slack host; compatibility with the real service is ticket 11.14 (hitl) and is not claimed here. Anchors in the draft are stale; the implementer re-locates symbols by name. The text above stays authoritative except for these amendments:
+
+- **Real names today.** `ConnectorKind` has `Web` and `Git`; `SourceBoundary` has `PublicWeb` and `ConnectionInternal`; `ConnectorSource` already carries `revision`, `grant` and `git`; the application scope types are `LoadedScopes`, `ActiveScope::{Web, Git}`, `PermittedWebScopes`, `PermittedGitScopes` (no universal `PermittedScopes`): this entry adds `ConnectorKind::Slack`, `SourceBoundary::{PublicChannel, PrivateChannel}`, `ConnectorSource.conversation: Option<ConversationSource>` (additive canonical field, None omitted, every existing golden unchanged), `channel-scope-v1` (`ActiveScope::Channel`, `PermittedChannelScopes`), `ConnectorIssue::DirectConversation` (not storable), `ConnectorFormat::Conversation`. Existing exhaustive matches over kind/boundary/format get explicit Slack arms (workbench label, sharing boundary wording, lineage, delivery items, import-again and refresh dispatch).
+- **Config.** `connectors_config.rs` is at version 3 (kind-tagged web and git); this entry makes it version 4 adding `slack` connections as specified, adapting every consumer; the e2e config gets a `fake-slack` connection.
+- **Port.** A conversation fetch call beside `fetch`, `fetch_git` and `track_git` in `ConnectorFetchPort` (`ConversationFetchRequest` carries the connection, the closed scope unit, budget, credential, permitted channel scopes and the `forbidden` credential set exactly like `GitFetchRequest`), returning a provider-neutral `FetchedConversation` with no identifiers (the type has no user, bot, team, e-mail, reaction, file or cursor fields). `WebFetcher` and `GitFetcher` answer `Refused`; the composite routes to `SlackFetcher`. Every 11.7 protection applies to each request: closed enum errors, no redirects, one deadline, size bounds before buffering, echo defence over headers and bodies for the credential and every forbidden value, nothing logged.
+- **Refresh and boundary change (decision 11 adopted).** Refresh and Import again dispatch on the stored kind with a Slack arm over the stored scope body. A public/private switch observed on refresh records no event and reports a new closed outcome `boundary_changed` (wire enum extension, key sets of existing answers stable); the registrant registers again to record the new boundary. The 11.6/11.8 observation, loss and restoration rules otherwise apply unchanged (recheck before eventless results, scope stream in every commit).
+- **Teams.** Teams (11.10) is dropped; nothing here names or prepares it beyond keeping the conversation commands connector-kind neutral.
+- **Marker/representation.** Version marker is the normalized body SHA-256 as in 11.6 (`ConnectorVersion::ContentDigest`); no separate source-revision field.
+- **Compose/CI.** The e2e override is the repo file `e2e/compose-gate-override.yml` via `e2e/compose-e2e.sh`; the Slack fake is a third listener (port 8093, alias `slack.connector-fake.test`) of the same `connector_fake` binary with its control routes merged into :8091, fixture mounted like the Git one; compose edits are insertions only. The global e2e setup (`e2e/global-setup.ts`) provisions the baseline `fake-slack` bearer secret so `connectors check` keeps exiting 0; specs use their own seeded members (per-member connector admission rate budget is shared by `tracer_owner` across specs).
+- **Numbers.** Start from 105 spec files / 102 baseline / 349 tests per stack after 11.8; this entry adds 1 / 1 / 4: 106 / 103 / 353. `Msg` last used 2475; next free 2476. Exactly four new goldens as listed.
+- **Recovery.** No new `DomainEvent`; `MaterialAccessLost`, withdrawal and scope revoke keep their effects; a Slack channel grant revoke is the existing `ConnectorScopeRevoked` effect; a regression test replays a Slack grant revoke.
+- **Batches (each gated before the next, one commit):** (1) contracts and scope: domain `source.rs`/`connector.rs`, goldens, config v4, `conversation` input budget, `channel-scope-v1` grants through `admin connector-scope` and `PermittedChannelScopes`, wire DTO foundations, codec/persistence arms, recovery regression; (2) fetch and lifecycle: port, `SlackFetcher`, fake Slack host, server composition and fake binary, `conversation_sources`/`preview_conversation`/`register_conversation`, `render_conversation`, `conversation_events_only`, Import again/refresh arms, `boundary_changed`, application/adapter/server/conformance tests; (3) member surface and e2e: web conversation input and preview/registration with retained requests, S-05/S-04 blocks and the fixed non-agreement sentence, `Msg`, compose fixture/alias, global-setup secret, `connector-slack.spec.ts` (4 tests), README, runbook, deferred-work.
+
 ## Review Triage Log
+
+Lens119Authority (privacy, acquisition, authority) and Lens119Surfaces (UI, tests, catalogue, operability): 25 findings, 24 accepted and patched in one round, 1 declined.
+
+| # | Finding | Decision |
+|---|---|---|
+| A1 P2 | The window path accepted reply records and out-of-range or off-thread timestamps | Patched: broadcast replies are dropped before user lookup, records outside the range or thread are `InvalidResponse`, excluded authors are never looked up |
+| A2 P2 | A partial `conversations.info` authorised a fetch without positively excluding a DM | Patched: matching id and explicit DM flags are required; a missing membership flag is `InvalidResponse`, only an explicit false is `AccessDenied` |
+| A3 P2 | Mention expansion multiplied a response before the character budget | Patched: budget charged while expanding |
+| A4 P2 | Distinct-user discovery was quadratic and unbounded | Patched: a set plus order list, `TooLarge` before the first lookup |
+| A5 P2 | A profile or account name equal to an id or an e-mail became the display name | Patched: identifying candidates are skipped, `Unknown member` otherwise, apps included |
+| A6 P2 | A reread selected any grant for the stored channel | Patched: the recorded grant must permit that exact channel, else `Unavailable` before acquisition |
+| A7 P2 | Import again returned a provider reason without the eventless authority recheck | Patched |
+| A8/S1 P2 | S-04 showed both channel boundaries as a connection-internal document and carried no scope or non-agreement notice | Patched: closed boundary values `public_channel`/`private_channel`, the private-source warning for both, scope label and the fixed notice on the sender's preview and the recipient's copy |
+| A9 P3 | A reply link or raw reply timestamp could be stored as an unconfirmed thread | Patched: a non-storable outcome with the fixed refusal for preview and registration |
+| A10 P3 | System records were not counted against the message budget | Patched |
+| A11 P3 | Credential reflections on non-200 responses were classified by status first | Patched: echo checks run before classification |
+| A12 P3 | A decoded app name could carry an escaped credential across the port | Patched |
+| A13 P3 | An entity-escaped mention crossed the port as raw notation | Patched: refused at the adapter boundary |
+| A14 P3 | A transient user lookup failure fails the import | Declined: only 429, rate-limit and 5xx fail it so a flickering name never reads as an edit; ordinary lookup failures are `Unknown member`; documented in the adapter |
+| S2 P3 | The non-agreement notice was missing on unconfirmed previews | Patched |
+| S3 P3 | The S-05 group was named by the channel label | Patched: `Conversation source` |
+| S4 P3 | The client diagnosed a channel before validating the link origin | Patched: same order as the server |
+| S5-S9 P3 | e2e lookup counts, unreadable bodies counted as leak-free, token in assertion titles, missing stance and alignment snapshots, a fixed nine-day over-budget window | Patched where the fake's control API allows (per-user lookup count stays a lower bound: workspace-wide counter shared by both backends) |
+| S10, S11, S12 P3 | Runbook bot removal vs grant revocation, README tombstone wording, CLI usage line | Patched |
+| e2e | `first_at_micros`/`last_at_micros` expectations used whole seconds | Patched |
+
+## Auto Run Result
+
+**Built (three gated batches plus one review patch round, one commit).**
+- **Contracts and scope:** `ConnectorKind::Slack`, `PublicChannel`/`PrivateChannel`, `ConversationSource`/`ConversationScope`, `DirectConversation` (never stored), `channel-scope-v1` grants (`admin connector-scope --channel`), config v4 `slack` connections, the `conversation` input budget, four new goldens, wire DTOs.
+- **Fetch and lifecycle:** `SlackFetcher` (POST form only, four methods, DMs stop after the info read, identifiers never cross the port, bounded budgets, echo defence on every request), a Slack fake host on :8093 with a control API, `conversation_sources`, `preview_conversation`, `register_conversation`, deterministic `render_conversation`, `conversation_events_only`, Import again and refresh over the stored scope, `boundary_changed`, conformance.
+- **Member surface:** the conversation input, preview and registration with retained requests and recovery, the S-05 conversation group, S-04 boundary/scope/non-agreement notice, `Msg` 2476-2517 in English and Korean, compose fixture and alias, `connector-slack.spec.ts` (4 tests), runbook and README; inventory 106 spec files, 103 baseline, 353 tests per stack.
+
+**Verification (after the last edit):** `cargo fmt --check`; workspace clippy (pg, turso, test-kit) and wasm clippy; every test target with `--no-fail-fast`; Turso and PG persistence conformance; `cargo xtask experience-check` and `verify`; e2e typecheck and helper check; focused and full e2e on both stacks (see the commit).
+
+**Not covered / residual.** Compatibility with the real Slack service (scopes, error codes, notation, rate limits) is verified only against the fake and belongs to ticket 11.14; Teams is dropped; Slack Connect and Enterprise Grid are not distinguished; window replies are not fetched; grants show channel ids only.
 
 ## Design Notes
 

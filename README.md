@@ -1431,7 +1431,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 105 spec files and 349 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 106 spec files and 353 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `experience-tracer.spec.ts` (the experience contract end to end on sign-in, the home and a refused topic: catalog English with the display language fixed to English, 44px targets, visible focus and measured contrast on every action and input, the on-demand topic form, an identical coded refusal for an inaccessible, a missing and a malformed topic, and a language switch that changes only `html lang`; it prints a `[budget]` line per screen and does not fail on the default view budget),
 `experience-gate.spec.ts` (six whole-surface tests: all fourteen screens at desktop and phone widths, default and expanded content, private assistance and sharing preview, primary actions, keyboard-measured contract budgets, same-named-action reporting and planted floor/primary-action failures),
@@ -1472,6 +1472,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `connector-refresh.spec.ts` (refreshing online material from its source, three tests: a refresh that finds a changed document recording one observation shown only to the registrant — both version markers, **Show the newer version** with the text as written and **Adopt this version** — while the topic version, other members' claims and every other member's screen and stream stay as they were, a repeated refresh recording nothing, and an **Adopt this version** whose response is lost keeping its request through a live update and a Reload until **Retry adopting the newer version** confirms the one revision and the registrant's own citing claim shows **Cited material revised: v1 → v2 (your Only-me material) — review needed**; a refused source recording one access loss with the fixed reason even when the refresh's response is lost, **The source still gives no access. Nothing was changed.** and **Could not refresh: … Nothing was changed.** writing nothing, and the answering source closing only that loss with **Access to the source was restored.** and returning the material as evidence; and a document removed at its source recorded as lost with **If the document was removed at its source, you can withdraw this material.** for its registrant alone, withdrawn only by the registrant's own **Withdraw**, after which no refresh is offered),
 `connector-git.spec.ts` (Git documents, four tests against the fake Git host with one branch, one set of paths and three accounts (owner, observer, nonmember, with their own per-member connector budget) of each test's own: a preview and registration at a branch whose **Pinned commit** equals the commit the host reported and whose SHA-256 equals an independently computed digest of the normalized text, shown as **Channel: Git document** with its repository, path, **Reviewed commit**, tracked branch and **Only me** to the registrant alone, a tag registration that is **Not tracked: registered at a tag.**, and no trace for another member or a nonmember; one fixed refusal for paths outside the grant, encoded and malformed paths, repositories outside the configuration or the topic's grants and other connections, before any request to the host, and a nonmember's `not found`; closed reasons for a symbolic link, a submodule, a directory, an LFS pointer, an oversized file and a format that is not text, an unconfirmed registration of a repository that denies the connection that is kept out of evidence and AI context and becomes a confirmed Git document by **Import again**, and a branch that moved after the preview refused without a write; and a lost registration response recovered with **Retry registering the Git document** after a live update, a closed form and Reload, with the byte-identical request, one material and no second read),
 `connector-git-versions.spec.ts` (versions of a tracked Git document, three tests against the fake Git host with a branch and paths of each test's own and two accounts (owner, observer) made for it: a commit that changed only another file asks the host and records nothing, a commit that changed the document is shown as **Latest at the source** beside the **Reviewed version** with the topic unmoved, **Compare with the newer version** draws the hand-worked rows as text (a line of markup stays text, each line isolated) from the stored copies without asking the host, a third version turns the open comparison into **A newer version was found since this comparison. Compare again.**, a document over `version_diff.max_lines` says so without rows, the adoption whose response was lost is confirmed by the byte-identical retry and moves the reviewed commit, and nothing reaches the observer's stream, responses or screen; a force push that keeps the text, one that changes it and a reviewed commit removed at the host say **Reviewed version unavailable at the source** and keep the stored copy, a document registered at a tag has no **Refresh from source** and its refresh is refused without asking the host, and closing the comparison returns the focus to its button; a document deleted, moved or renamed is an access loss whose response was lost and retried once, never names the new path and says **If the document was moved or renamed, register it again from its new path.**, a failing host changes nothing and the document's return is a restoration),
+`connector-slack.spec.ts` (Slack conversations, four tests against the fake Slack workspace with channels, members, messages and three accounts (owner, observer, nonmember, with their own per-member connector budget) of each test's own: a private thread previewed and registered for the registrant alone, shown as **Channel: Slack conversation** with its **Conversation scope**, **4 messages from 3 speakers**, **Source boundary: Private channel**, the permalink as text and the fixed **Agreement in a message is not team agreement**, whose stored text equals a hand-rendered transcript and whose SHA-256 equals an independently computed digest, while a thread full of "I agree", "LGTM", "동의합니다" and reactions leaves the stream with one material notification, the decision panel unchanged and no member ID, e-mail address, reaction name or token on any screen, answer or event stream of the owner, the observer or a nonmember; one fixed refusal for a channel without a grant, another topic's grant, a direct-message ID, a connection that is not Slack and a value that is no channel, with no request to the workspace, a group direct message refused with **Could not fetch: The conversation is a direct message.** and no **Register as unconfirmed**, a channel the bot has not joined, a window longer than `conversation.max_window_days` and a form that judges an end before the start or a link to another channel without sending; a public channel's two-hour window registered with its reply-count and system-message lines and **Source boundary: Public channel**; a reply edited at the source shown as a newer version beside an unmoved topic and adopted as version 2, a channel that turned public reported as **The channel changed between public and private at the source. Nothing was changed. Register the conversation again to record the new boundary.** with nothing recorded, and a first message deleted at the source recorded once as an access loss; and a lost registration response kept by **Retry registering the conversation** through a live update, a closed form and Reload until the byte-identical retry returns the one material without reading the workspace again),
 `withdrawal.spec.ts` (material withdrawal, original-location loss and independent-review limits),
 `private-revision.spec.ts` (Only-me revision privacy and active-share boundaries),
 `ai-stale.spec.ts` (AI derivative staleness, blocked reuse, regeneration and private-cause recipient isolation),
@@ -1550,7 +1551,7 @@ password is passed as `IDEAPOT_RESIDUAL_SCAN_PASSWORD` only in that seed CLI
 child's environment, so no new `.env`, Compose, CI or dummy-listing secret is
 required. The stylesheet test still uses `tracer_owner`.
 
-The `existing` Playwright project runs the 102 baseline specifications first (every spec of the global
+The `existing` Playwright project runs the 103 baseline specifications first (every spec of the global
 `testMatch` except the three the project excludes);
 the `sharing-defaults` project (`sharing-defaults.spec.ts` and
 `data-processing-approval.spec.ts`) depends on it and changes deployment-global
@@ -2455,7 +2456,7 @@ that wrote something replays it without asking the source; one that wrote
 nothing has no receipt, so its retry is a new attempt.
 
 The operator configures the sources in a versioned JSON file named by
-`IDEAPOT_CONNECTORS_CONFIG` (no secrets): `{"version": 3, "basis": …,
+`IDEAPOT_CONNECTORS_CONFIG` (no secrets): `{"version": 4, "basis": …,
 "connections": [{"id", "kind": "web", "label", "boundary": "public_web" |
 "connection_internal", "network": "public" | "private", "origins": [...],
 "auth": {"scheme": "none"} | {"scheme": "bearer", "secret_file": "<name>"}}]}`.
@@ -2561,7 +2562,7 @@ a member previews and registers one Markdown (`.md`, `.markdown`) or text
 (`.txt`) file of a repository the operator listed and a sharing administrator
 allowed for the topic, as a **Connection-internal document** that only the
 registrant can see until it is shared. The operator's connection file (version
-3) gets a `git` connection beside the `web` ones: `id`, `kind`, `label`,
+4) gets a `git` connection beside the `web` ones: `id`, `kind`, `label`,
 `network`, `api_base` (`http`/`https`, a domain name, no user name, query or
 fragment, a path that is empty or like `/api/v3` without a trailing `/`),
 `repositories` (1–64 `owner/name`) and `auth` (see
@@ -2676,6 +2677,85 @@ verified: the unit, adapter and e2e tests run against the fake Git host that the
 `fake-git-token` so `ideapot-cli connectors check` reports the Git connection
 whichever spec runs first; `connector-git.spec.ts` replaces it with a random
 token of its own and only adds tokens to the fake repositories.
+
+**Slack conversations (S-05).** **Register a material** also offers **Slack
+conversation**: a member previews and registers one thread or one time window
+of a channel a sharing administrator allowed for the topic. The operator's
+connection file (version 4) gets a `slack` connection beside the `web` and
+`git` ones: `id`, `kind`, `label`, `network`, `api_origin` (an origin with a
+domain name; the real service is `https://slack.com`), `workspace_url` (an
+`https` origin used only to write permalinks as text, never fetched) and `auth`,
+which must be `bearer` (see [`docs/connector-credentials.md`](docs/connector-credentials.md)
+for the bot token, its scopes `channels:read`, `groups:read`,
+`channels:history`, `groups:history` and `users:read`, and inviting the bot to
+each channel). A sharing administrator allows a channel with `ideapot-cli admin
+connector-scope grant --as <handle> --topic <uuid> --connection <id> --channel
+C0123ABCD` (`revoke` takes the same arguments; `--channel` excludes `--origin`
+and `--repository`, and a direct-message ID such as `D0123ABCD` is refused with
+**Direct messages cannot be allowed.**).
+
+The member chooses the source and the channel (`Channel {id}`) and then **One
+thread** (the link to its first message, or its timestamp) or **A time window**
+(**From** and **To** in UTC as `YYYY-MM-DD HH:MM`, at most
+`conversation.max_window_days` days, not in the future). A thread is its first
+message and every reply; a window is the channel's top-level messages only, and
+a message that has replies says how many were left out. The preview reads the
+channel once (`conversations.info`), then the thread or the history, then each
+speaker's display name once, and shows the channel name, **Source boundary:
+Public channel** or **Private channel** as the bot observed it when it read,
+the scope, the counts, the SHA-256 and the text exactly as it will be stored.
+The bot must be a member of the channel even when the channel is public, and a
+direct message or group direct message is a closed refusal that cannot be kept
+as unconfirmed. More messages, characters, requests or bytes than the
+`conversation` budget allows are refused, never cut. Registering reads again and
+refuses with **The conversation changed since your preview. Preview it
+again.** when the text differs. A channel without a grant, another topic's
+grant, a direct-message ID and a connection that is not Slack get one fixed
+sentence before any request.
+
+What is stored is the scope, the source, the collection time and the text copy
+with each speaker's display name, the message's UTC minute, its permalink
+(built from `workspace_url`, shown as text), the edited mark and the counts of
+files, replies left out and system messages left out. Slack member IDs, bot
+IDs, e-mail addresses, reactions, file contents and cursors are neither stored
+nor shown. An unconfirmed registration (the workspace could not be read) is
+recorded with the assumed boundary **Private channel (assumed: the source could
+not be read)** and is never offered as evidence or AI context; the first
+successful **Import again** records the observed boundary.
+
+**Agreement in a message is not team agreement.** The preview and the material
+always say so: messages that agree, and reactions, never become claims,
+stances, decision agreement or alignment, no code reads them for agreement and
+IdeaPot never asks the AI to look for it. A conversation commit can only hold
+material events, and the text is never sent to the AI or shared externally.
+Record your own position in the topic. The registrant can share the stored
+copy as any online material (both the sender's preview and the recipient's
+copy show the **Public channel** or **Private channel** label, what the copy
+covers and the statement above, with the non-public warning for either kind of
+channel).
+
+**Refresh from source** reads the same scope again: an edited or new reply, a
+deleted reply or a changed display or channel name is a newer version the
+registrant may adopt (**Adopt this version**); a thread's first message that
+was deleted with no replies left is an access loss recorded once (as is a bot
+removed from the channel), while a first message deleted but still holding
+replies stays as a tombstone, observed as a newer version; a
+channel that moved between public and private records nothing and says **The
+channel changed between public and private at the source. Nothing was changed.
+Register the conversation again to record the new boundary.** The fetch
+budgets are the `conversation` section of `config/input-budget.json` (version
+5; 200 messages, 7 days, 200 000 characters, 1 MiB per answer, 5 000 ms and 24
+requests in the fixture); the real values are chosen before a pilot.
+
+Compatibility with the real Slack service is not verified: the unit, adapter and
+e2e tests run against the fake Slack workspace that the `connector-fake`
+service also serves (`slack.connector-fake.test`, port 8093, from
+`e2e/fixtures/connector-slack.json`, with its control routes on 8091 under
+`/__control/slack`). `e2e/global-setup.ts` installs a baseline `fake-slack-token`
+so `ideapot-cli connectors check` reports the Slack connection whichever spec
+runs first; `connector-slack.spec.ts` installs a random token of its own and
+only adds tokens to the fake workspace. A smoke test against a real workspace
+is a deferred check.
 
 **Material forms (S-05).** **Register a material** (beside the **Materials**
 heading) and, in each source-record, **Register a new version**, **Withdraw

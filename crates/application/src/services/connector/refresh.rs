@@ -18,12 +18,13 @@
 //! streams with no topic guard (a member removed or a grant revoked while the
 //! fetch ran is a `Conflict`); a loss and an adoption go through the
 //! workbench's reaction path like any material change.
+use super::conversation::{reread, Reread};
 use super::digest::{adopt_digest, refresh_digest};
 use super::git::{track, Tracked, Tracking};
 use super::SERVICE;
 use super::{attempt, material_unavailable, not_allowed, refused, scopes, Attempt, ConnectorPorts};
 use crate::connectors_config::{admit, normalize_address};
-use crate::ports::connector::{PermittedGitScopes, PermittedWebScopes};
+use crate::ports::connector::{PermittedChannelScopes, PermittedGitScopes, PermittedWebScopes};
 use crate::services::connector_scope::LoadedScopes;
 use crate::services::observe;
 use crate::services::topic_command::{member_snapshot, person, topic_command_key};
@@ -33,10 +34,10 @@ use crate::services::workbench::{
 };
 use crate::{
     AccessReadPort, AccessService, CommitBatch, CommitReceipt, ConnectorIssue, ConnectorKind,
-    ConnectorSource, ConnectorVersion, ContentDigest, ContentWrite, DomainEvent,
-    ExpectedStreamVersion, GitPin, GitReference, GitSource, IdempotencyKey, IdempotencyRecord,
-    MaterialAudience, OnlineFormat, Principal, RecordedDomainEvent, ReviewedAtSource,
-    SourceBoundary, Uuid, WorkbenchSnapshot,
+    ConnectorSource, ConnectorVersion, ContentDigest, ContentWrite, ConversationSource,
+    DomainEvent, ExpectedStreamVersion, GitPin, GitReference, GitSource, IdempotencyKey,
+    IdempotencyRecord, MaterialAudience, OnlineFormat, Principal, RecordedDomainEvent,
+    ReviewedAtSource, SourceBoundary, Uuid, WorkbenchSnapshot,
 };
 use ideapot_domain::connector::connector_scope_stream_id;
 use ideapot_domain::source::{
@@ -76,6 +77,8 @@ struct Found {
     /// The reviewed commit's state: always settled for a Git document, absent
     /// for a web page.
     reviewed: Option<ReviewedAtSource>,
+    /// A conversation's counts of messages and speakers.
+    counts: Option<(u32, u32)>,
 }
 
 enum Looked {
@@ -111,6 +114,7 @@ async fn look_web(
                 grant,
                 pin: None,
                 reviewed: None,
+                counts: None,
             }),
             Attempt::Failed(issue) => Looked::Failed(issue),
         },
@@ -150,10 +154,37 @@ async fn look_git(
                     boundary: SourceBoundary::ConnectionInternal,
                     grant,
                     reviewed: Some(reviewed),
+                    counts: None,
                 })
             }
         },
     )
+}
+
+async fn look_conversation(
+    ports: &ConnectorPorts<'_>,
+    member: Uuid,
+    current: &ConnectorSource,
+    loaded: &LoadedScopes,
+) -> Result<Looked, WorkbenchError> {
+    let permitted = PermittedChannelScopes::from_loaded(loaded);
+    Ok(match reread(ports, member, current, &permitted).await? {
+        Reread::NotConfigured => Looked::NotConfigured,
+        Reread::Failed(issue) => Looked::Failed(issue),
+        Reread::Found(reading) => Looked::Found(Found {
+            // The marker is the transcript's digest, like at registration.
+            revision: format!("sha256:{}", reading.sha256),
+            text: reading.text,
+            sha256: reading.sha256,
+            version: ConnectorVersion::ContentDigest,
+            format: OnlineFormat::Conversation,
+            boundary: reading.boundary,
+            grant: reading.grant,
+            pin: None,
+            reviewed: None,
+            counts: Some((reading.messages, reading.speakers)),
+        }),
+    })
 }
 
 fn answer(
@@ -245,6 +276,9 @@ async fn commit_through_workbench(
         scope_version,
         material_id,
     } = judged;
+    if !super::conversation::conversation_events_only(std::slice::from_ref(&event)) {
+        return Err(WorkbenchError::Unavailable);
+    }
     let topic_id = snapshot.access.facts.topic_id;
     let mut topic_state = ideapot_domain::topic::TopicWorkbenchState::default();
     for recorded in snapshot
@@ -322,7 +356,7 @@ pub async fn refresh_online_material(
 /// only true if the topic, scope and material streams are still where that
 /// state was read (the heads the commit would have expected), else the caller
 /// would be told about a state it can no longer see.
-async fn unmoved(
+pub(super) async fn unmoved(
     ports: &ConnectorPorts<'_>,
     snapshot: &WorkbenchSnapshot,
     material_id: Uuid,
@@ -422,19 +456,23 @@ async fn refresh_inner(
         return Err(WorkbenchError::Conflict);
     }
     let version = material.version;
-    let address_text = match &registration.original_location {
-        Some(location) => ports.content.get(location).await?,
-        None => None,
-    }
-    .ok_or(WorkbenchError::Unavailable)?;
     let state = material_state(&snapshot, material_id);
     let newer_waiting = state.pending_upstream.is_some();
-    let looked = match current.kind {
-        ConnectorKind::Git => {
-            look_git(ports, principal_id, current, &address_text, &loaded).await?
+    let looked = if current.kind == ConnectorKind::Slack {
+        look_conversation(ports, principal_id, current, &loaded).await?
+    } else {
+        // A conversation's range is its scope body; every other kind is read
+        // from its stored original location.
+        let address_text = match &registration.original_location {
+            Some(location) => ports.content.get(location).await?,
+            None => None,
         }
-        ConnectorKind::Web => {
-            look_web(ports, principal_id, current, &address_text, &permitted).await?
+        .ok_or(WorkbenchError::Unavailable)?;
+        match current.kind {
+            ConnectorKind::Git => {
+                look_git(ports, principal_id, current, &address_text, &loaded).await?
+            }
+            _ => look_web(ports, principal_id, current, &address_text, &permitted).await?,
         }
     };
     let found = match looked {
@@ -514,6 +552,19 @@ async fn refresh_inner(
             ));
         }
     };
+    // A channel that moved between public and private records nothing: the
+    // registrant registers the conversation again to record the new boundary.
+    if current.kind == ConnectorKind::Slack && found.boundary != current.boundary {
+        unmoved(ports, &snapshot, material_id, loaded.version).await?;
+        return Ok((
+            answer(
+                RefreshOnlineOutcomeWire::BoundaryChanged,
+                newer_waiting,
+                version,
+            ),
+            false,
+        ));
+    }
     let collected_at_micros = ports.clock.now_micros();
     let in_use = current.body_sha256;
     let restored = state.access_lost_by.contains(&principal_id);
@@ -595,6 +646,13 @@ async fn refresh_inner(
                         reference: git.reference.clone(),
                         pin: Some(pin),
                     }),
+                conversation: current.conversation.as_ref().zip(found.counts).map(
+                    |(conversation, (messages, speakers))| ConversationSource {
+                        messages,
+                        speakers,
+                        ..conversation.clone()
+                    },
+                ),
             },
             reviewed_at_source: found.reviewed,
         };
@@ -605,6 +663,9 @@ async fn refresh_inner(
     }
     let result_bytes = serde_json::to_vec(&answer(outcome, newer_after, version))
         .map_err(|_| WorkbenchError::Unavailable)?;
+    if !super::conversation::conversation_events_only(&events) {
+        return Err(WorkbenchError::Unavailable);
+    }
     let command_id = key.key;
     let recorded_at = ports.clock.now_micros();
     let events = events

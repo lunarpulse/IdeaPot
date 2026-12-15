@@ -492,6 +492,7 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
             unconfirmed: false,
             offline: None,
             online_boundary: None,
+            conversation_scope: None,
         })
     );
     let source_share = share(

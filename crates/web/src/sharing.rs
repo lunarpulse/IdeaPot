@@ -490,6 +490,7 @@ mod tests {
                 unconfirmed: false,
                 offline: None,
                 online_boundary: None,
+                conversation_scope: None,
             }),
         };
         assert_eq!(

@@ -17,14 +17,17 @@
 use async_trait::async_trait;
 
 use crate::connectors_config::{
-    CheckedAddress, ConnectorsConfig, GitConnection, GitRepository, WebConnection,
+    CheckedAddress, ConnectorsConfig, GitConnection, GitRepository, SlackConnection, WebConnection,
 };
-use crate::input_budget::{GitBudget, WebBudget};
+use crate::input_budget::{ConversationBudget, GitBudget, WebBudget};
 use crate::services::connector_scope::{
     load_scopes, ActiveScope, ConnectorScopeError, LoadedScopes,
 };
-use crate::{ConnectorIssue, GitObjectId, OnlineFormat, ReviewedAtSource, Uuid};
-use ideapot_domain::connector::{GitScope, WebScope};
+use crate::{
+    ConnectorIssue, ConversationScope, GitObjectId, OnlineFormat, ReviewedAtSource, SourceBoundary,
+    Uuid,
+};
+use ideapot_domain::connector::{ChannelScope, GitScope, WebScope};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
@@ -452,6 +455,77 @@ impl PermittedGitScopes {
     }
 }
 
+/// A topic's active channel grants: the one place that decides whether a
+/// read of `(connection, channel)` is inside what an administrator allowed.
+/// Checked before any request is made. A channel id is granted by name, so
+/// there is no wildcard and no longest-match: the grant is the one that names
+/// the channel.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PermittedChannelScopes {
+    scopes: BTreeMap<String, Vec<(Uuid, ChannelScope)>>,
+}
+
+impl PermittedChannelScopes {
+    /// No grant at all: nothing is permitted.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// The topic's active channel grants and the version of its scope stream
+    /// they were read at (what a commit that relies on them expects). Every
+    /// active scope body is read back and verified; a corrupt one fails the
+    /// load.
+    pub async fn load(
+        ledger: &dyn crate::LedgerReaderPort,
+        content: &dyn crate::ContentStorePort,
+        topic_id: Uuid,
+    ) -> Result<(Self, u64), ConnectorScopeError> {
+        let loaded = load_scopes(ledger, content, topic_id).await?;
+        Ok((Self::from_loaded(&loaded), loaded.version))
+    }
+
+    /// The channel grants among the loaded scopes, in the order they were
+    /// granted.
+    pub(crate) fn from_loaded(loaded: &LoadedScopes) -> Self {
+        let mut permitted = Self::none();
+        for (grant_id, connection, scope) in &loaded.active {
+            if let ActiveScope::Channel(scope) = scope {
+                permitted.insert(connection, *grant_id, scope.clone());
+            }
+        }
+        permitted
+    }
+
+    /// Adds one active grant of `connection`.
+    pub fn insert(&mut self, connection: &str, grant_id: Uuid, scope: ChannelScope) {
+        self.scopes
+            .entry(connection.to_owned())
+            .or_default()
+            .push((grant_id, scope));
+    }
+
+    /// The grants of `connection`, in the order they were granted.
+    pub fn grants(&self, connection: &str) -> &[(Uuid, ChannelScope)] {
+        self.scopes.get(connection).map_or(&[], Vec::as_slice)
+    }
+
+    /// The grant that names `channel` on `connection`, the smallest grant id
+    /// if a corrupt stream holds several; `None` when no active grant of the
+    /// connection names it.
+    pub fn grant_for(&self, connection: &str, channel: &str) -> Option<Uuid> {
+        self.grants(connection)
+            .iter()
+            .filter(|(_, scope)| scope.permits(channel))
+            .map(|(grant_id, _)| *grant_id)
+            .min()
+    }
+
+    /// Whether an active grant of `connection` names `channel`.
+    pub fn permits(&self, connection: &str, channel: &str) -> bool {
+        self.grant_for(connection, channel).is_some()
+    }
+}
+
 /// One document fetch inside the web budget. It may carry the connection's
 /// secret; `Debug` only (a secret-bearing request cannot be serialized).
 #[derive(Debug)]
@@ -614,6 +688,82 @@ pub enum GitTrackOutcome {
     Refused,
 }
 
+/// Who wrote a message, as the provider displays them. A name only: the
+/// provider's user, bot and team identifiers never cross this port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpeakerName {
+    Member(String),
+    /// An application or integration posting under its own name.
+    App(String),
+    /// The provider named no one, or the name could not be looked up.
+    Unknown,
+}
+
+/// One message of a fetched conversation. No user, bot, team, e-mail,
+/// reaction or file-content field exists: the type cannot carry them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchedMessage {
+    pub speaker: SpeakerName,
+    /// The message's own timestamp.
+    pub posted_at_micros: i64,
+    pub permalink: String,
+    /// The text with the provider's notation resolved to names.
+    pub text: String,
+    pub edited: bool,
+    /// Only a tombstone is left of it.
+    pub deleted: bool,
+    /// Replies in the message's thread; only a time window shows them.
+    pub reply_count: u32,
+    /// Attached files, counted and never read.
+    pub files: u32,
+}
+
+/// A conversation range read from the provider, before rendering. Messages
+/// are in the order the provider gave them; the renderer orders them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchedConversation {
+    pub channel_name: String,
+    /// What the provider said about the channel's openness when it was read.
+    pub boundary: SourceBoundary,
+    pub messages: Vec<FetchedMessage>,
+    /// Join, leave and similar notices the adapter left out, counted.
+    pub system_messages_omitted: u32,
+}
+
+/// One conversation read inside the conversation budget. It may carry the
+/// connection's secret; `Debug` only (a secret-bearing request cannot be
+/// serialized).
+#[derive(Debug)]
+pub struct ConversationFetchRequest<'a> {
+    pub connection: &'a SlackConnection,
+    pub scope: &'a ConversationScope,
+    pub budget: &'a ConversationBudget,
+    /// Present only for a connection that authenticates.
+    pub credential: Option<&'a ConnectorSecret>,
+    /// The topic's active channel grants: the adapter judges the read against
+    /// them again.
+    pub permitted: &'a PermittedChannelScopes,
+    /// Every credential this read has used (the earlier value after a
+    /// rotation retry, besides `credential`): none may come back in any
+    /// response header or body.
+    pub forbidden: &'a [&'a ConnectorSecret],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConversationFetchOutcome {
+    Fetched(FetchedConversation),
+    /// The provider did not give the conversation; this is the member-visible
+    /// reason and may be recorded as an unconfirmed material.
+    Failed(ConnectorIssue),
+    /// The connection, channel or a resolved network address is not allowed.
+    /// Never recorded and never an unconfirmed material.
+    Refused,
+    /// A thread read was asked for a reply, not a thread's first message.
+    /// Never recorded and never an unconfirmed material: the member is told
+    /// to link the first message.
+    NotFirstMessage,
+}
+
 #[async_trait]
 pub trait ConnectorFetchPort: Send + Sync {
     /// The operator's validated connections.
@@ -635,6 +785,13 @@ pub trait ConnectorFetchPort: Send + Sync {
     /// reachable from the head. Never fails with an error value: every
     /// refusal and failure is an outcome.
     async fn track_git(&self, request: GitTrackRequest<'_>) -> GitTrackOutcome;
+
+    /// Reads one thread or time window of an allowed channel. Never fails
+    /// with an error value: every refusal and failure is an outcome.
+    async fn fetch_conversation(
+        &self,
+        request: ConversationFetchRequest<'_>,
+    ) -> ConversationFetchOutcome;
 }
 
 #[cfg(test)]

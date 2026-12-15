@@ -57,7 +57,7 @@ const OUTSIDER: u128 = 99;
 const NOW_MS: i64 = 1_700_000_000_000;
 const FILE: &str = "fake-auth-docs-token";
 
-const CONFIG: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
+const CONFIG: &str = r#"{ "version": 4, "basis": "fixture", "connections": [
   { "id": "fake-docs", "kind": "web", "label": "Fake team docs", "boundary": "connection_internal",
     "network": "private", "origins": ["http://connector-fake:8090"],
     "auth": {"scheme": "none"} },
@@ -67,12 +67,12 @@ const CONFIG: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
     "auth": {"scheme": "bearer", "secret_file": "fake-auth-docs-token"},
     "allow_http_credentials": true } ] }"#;
 
-const ELSEWHERE_CONFIG: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
+const ELSEWHERE_CONFIG: &str = r#"{ "version": 4, "basis": "fixture", "connections": [
   { "id": "fake-docs", "kind": "web", "label": "Fake team docs", "boundary": "connection_internal",
     "network": "private", "origins": ["http://elsewhere.test:8090"],
     "auth": {"scheme": "none"} } ] }"#;
 
-const NO_PLAIN_CONFIG: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
+const NO_PLAIN_CONFIG: &str = r#"{ "version": 4, "basis": "fixture", "connections": [
   { "id": "fake-auth-docs", "kind": "web", "label": "Fake authenticated docs",
     "boundary": "connection_internal", "network": "private",
     "origins": ["http://auth-docs.connector-fake.test:8090"],

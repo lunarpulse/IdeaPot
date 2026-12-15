@@ -311,7 +311,7 @@ mod tests {
 
     fn config() -> ConnectorsConfig {
         ConnectorsConfig::parse(
-            r#"{"version":3,"basis":"b","connections":[{"id":"c1","kind":"web","label":"L",
+            r#"{"version":4,"basis":"b","connections":[{"id":"c1","kind":"web","label":"L",
             "boundary":"public_web","network":"public","origins":["https://a.test"],
             "auth":{"scheme":"bearer","secret_file":"tok"}}]}"#,
         )

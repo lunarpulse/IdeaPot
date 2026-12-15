@@ -56,7 +56,7 @@ async fn lab() -> Lab {
     let api_base = format!("http://git.connector-fake.test:{port}/api/v3");
     let repositories = r#"["team/handbook", "team/locked", "team/ungranted", "team/sha256"]"#;
     let config = ConnectorsConfig::parse(&format!(
-        r#"{{ "version": 3, "basis": "fixture", "connections": [
+        r#"{{ "version": 4, "basis": "fixture", "connections": [
           {{ "id": "plain-git", "kind": "git", "label": "Plain Git host",
              "network": "private", "api_base": "{api_base}",
              "repositories": {repositories}, "auth": {{"scheme": "none"}} }},

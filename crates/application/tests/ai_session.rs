@@ -1828,6 +1828,7 @@ async fn summary_with_online_material(
                 revision: None,
                 grant: None,
                 git: None,
+                conversation: None,
             }),
         }),
         online,

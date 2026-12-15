@@ -1,6 +1,8 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Composition of the online-source fetcher (epic 11).
-use ideapot_adapters::connector::{ConnectorFetcher, FileCredentialStore, GitFetcher, WebFetcher};
+use ideapot_adapters::connector::{
+    ConnectorFetcher, FileCredentialStore, GitFetcher, SlackFetcher, WebFetcher,
+};
 use ideapot_application::connectors_config::ConnectorsConfig;
 use ideapot_application::ConnectorFetchPort;
 use std::sync::Arc;
@@ -35,20 +37,29 @@ pub async fn connector_from_path(
         .await
         .map_err(|problem| problem.to_string())?;
     let git = GitFetcher::new(config.clone())?;
+    let slack = config
+        .slack_connections()
+        .next()
+        .map(|_| SlackFetcher::new(config.clone()))
+        .transpose()?;
     let web = WebFetcher::new(config, credentials)?;
-    Ok(Arc::new(ConnectorFetcher::new(web, git)))
+    let fetcher = ConnectorFetcher::new(web, git);
+    Ok(Arc::new(match slack {
+        Some(slack) => fetcher.with_slack(slack),
+        None => fetcher,
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const VALID: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
+    const VALID: &str = r#"{ "version": 4, "basis": "fixture", "connections": [
       { "id": "fake-docs", "kind": "web", "label": "Fake team docs",
         "boundary": "connection_internal", "network": "private",
         "origins": ["http://connector-fake:8090"], "auth": {"scheme": "none"} } ] }"#;
 
-    const CREDENTIALED: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
+    const CREDENTIALED: &str = r#"{ "version": 4, "basis": "fixture", "connections": [
       { "id": "fake-auth-docs", "kind": "web", "label": "Fake authenticated docs",
         "boundary": "connection_internal", "network": "private",
         "origins": ["http://auth-docs.connector-fake.test:8090"],
@@ -92,7 +103,7 @@ mod tests {
     async fn a_git_connection_is_composed_beside_the_web_ones() {
         let path = temp_file(
             "git",
-            r#"{ "version": 3, "basis": "fixture", "connections": [
+            r#"{ "version": 4, "basis": "fixture", "connections": [
               { "id": "fake-docs", "kind": "web", "label": "Fake team docs",
                 "boundary": "connection_internal", "network": "private",
                 "origins": ["http://connector-fake:8090"], "auth": {"scheme": "none"} },
@@ -110,11 +121,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_slack_connection_needs_a_secrets_directory_and_a_version_three_file_is_refused() {
+        let slack = temp_file(
+            "slack",
+            r#"{ "version": 4, "basis": "fixture", "connections": [
+              { "id": "fake-slack", "kind": "slack", "label": "Fake Slack", "network": "private",
+                "api_origin": "http://slack.connector-fake.test:8093",
+                "workspace_url": "https://fake-workspace.slack.test",
+                "auth": {"scheme": "bearer", "secret_file": "fake-slack-token"},
+                "allow_http_credentials": true } ] }"#,
+        )
+        .await;
+        // Its bearer credential makes the secrets directory a startup need.
+        let error = connector_from_path(slack.to_str(), None)
+            .await
+            .err()
+            .expect("a startup error");
+        assert_eq!(
+            error,
+            "IDEAPOT_CONNECTOR_SECRETS_DIR must name a directory when a connector needs credentials"
+        );
+        let old = temp_file(
+            "version-three",
+            r#"{ "version": 3, "basis": "fixture", "connections": [] }"#,
+        )
+        .await;
+        let error = connector_from_path(old.to_str(), None)
+            .await
+            .err()
+            .expect("a startup error");
+        assert_eq!(
+            error,
+            "connectors config: unsupported version 3 (expected 4)"
+        );
+        let _ = tokio::fs::remove_file(slack).await;
+        let _ = tokio::fs::remove_file(old).await;
+    }
+
+    #[tokio::test]
     async fn an_unreadable_or_invalid_file_stops_startup_without_echoing_its_content() {
         let secret = "SECRET-CONNECTOR-VALUE";
         let invalid = temp_file(
             "invalid",
-            &format!(r#"{{"version":3,"basis":"b","connections":[],"token":"{secret}"}}"#),
+            &format!(r#"{{"version":4,"basis":"b","connections":[],"token":"{secret}"}}"#),
         )
         .await;
         let garbage = temp_file("garbage", &format!("not json {secret}")).await;

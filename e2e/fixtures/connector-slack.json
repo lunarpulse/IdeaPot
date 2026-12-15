@@ -1,0 +1,220 @@
+{
+  "accept_bearer": ["fake-slack-bot-token"],
+  "users": {
+    "U0MINA0001": {
+      "name": "mina",
+      "display_name": "Mina",
+      "real_name": "Mina Kim",
+      "email": "mina.kim@fake-workspace.example"
+    },
+    "U0JOON0001": {
+      "name": "joon",
+      "display_name": "",
+      "real_name": "Joon Park",
+      "email": "joon.park@fake-workspace.example"
+    },
+    "U0SEO00001": {
+      "name": "seo",
+      "email": "seo@fake-workspace.example"
+    },
+    "U0GONE0001": {
+      "name": "gone",
+      "fault": { "error": "user_not_found" }
+    },
+    "U0DENIED01": {
+      "name": "denied",
+      "fault": { "status": 403 }
+    }
+  },
+  "channels": {
+    "C0PRIVATE01": {
+      "name": "secret-plans",
+      "kind": "private",
+      "messages": [
+        {
+          "ts": "1762765920.000100",
+          "user": "U0MINA0001",
+          "text": "Shall we go with option A? <@U0JOON0001> please check &amp; confirm",
+          "files": 1,
+          "reactions": ["+1", "eyes"]
+        },
+        {
+          "ts": "1762766040.000200",
+          "user": "U0JOON0001",
+          "thread_ts": "1762765920.000100",
+          "text": "I agree :+1:",
+          "edited": true,
+          "reactions": ["+1"]
+        },
+        {
+          "ts": "1762766100.000300",
+          "user": "U0SEO00001",
+          "thread_ts": "1762765920.000100",
+          "text": "LGTM :+1:"
+        },
+        {
+          "ts": "1762766160.000400",
+          "user": "U0MINA0001",
+          "thread_ts": "1762765920.000100",
+          "text": "동의합니다"
+        }
+      ]
+    },
+    "C0PUBLIC001": {
+      "name": "design",
+      "kind": "public",
+      "messages": [
+        {
+          "ts": "1762765920.000100",
+          "user": "U0MINA0001",
+          "text": "Kickoff notes"
+        },
+        {
+          "ts": "1762766040.000200",
+          "user": "U0JOON0001",
+          "thread_ts": "1762765920.000100",
+          "text": "Reply one"
+        },
+        {
+          "ts": "1762766100.000300",
+          "user": "U0SEO00001",
+          "thread_ts": "1762765920.000100",
+          "text": "Reply two"
+        },
+        {
+          "ts": "1762766400.000400",
+          "user": "U0JOON0001",
+          "text": "Second item, see <https://docs.fake-workspace.example/spec?a=1&amp;b=2|the spec> and <#C0PRIVATE01|secret-plans>"
+        },
+        {
+          "ts": "1762766460.000500",
+          "user": "U0SEO00001",
+          "subtype": "channel_join",
+          "text": "<@U0SEO00001> has joined the channel"
+        },
+        {
+          "ts": "1762766520.000600",
+          "subtype": "bot_message",
+          "bot_name": "Deploy Bot",
+          "text": "Deployed build 42"
+        },
+        {
+          "ts": "1762766580.000700",
+          "user": "U0MINA0001",
+          "subtype": "thread_broadcast",
+          "thread_ts": "1762765920.000100",
+          "text": "Also visible in the channel"
+        },
+        {
+          "ts": "1762766640.000800",
+          "user": "U0JOON0001",
+          "text": "<!here> <!channel> <!everyone> <!subteam^S0TEAM0001|@designers> <!date^1762766640^{date_short}|Nov 10> <@U0GONE0001> <@U0DENIED01> 5 &gt; 3"
+        }
+      ]
+    },
+    "C0OUTSIDE01": {
+      "name": "random",
+      "kind": "public",
+      "bot_member": false,
+      "messages": [
+        { "ts": "1762765920.000100", "user": "U0MINA0001", "text": "The bot was never invited here" }
+      ]
+    },
+    "D0DIRECT001": {
+      "kind": "im",
+      "messages": [
+        { "ts": "1762765920.000100", "user": "U0MINA0001", "text": "A private word" }
+      ]
+    },
+    "G0GROUPDM01": {
+      "name": "mpdm-mina--joon-1",
+      "kind": "mpim",
+      "messages": [
+        { "ts": "1762765920.000100", "user": "U0MINA0001", "text": "A group private word" }
+      ]
+    },
+    "C0PAGED0001": {
+      "name": "paged",
+      "kind": "public",
+      "page_size": 2,
+      "messages": [
+        { "ts": "1762765920.000100", "user": "U0MINA0001", "text": "Paged root" },
+        { "ts": "1762765980.000100", "user": "U0JOON0001", "thread_ts": "1762765920.000100", "text": "Paged reply 1" },
+        { "ts": "1762766040.000100", "user": "U0SEO00001", "thread_ts": "1762765920.000100", "text": "Paged reply 2" },
+        { "ts": "1762766100.000100", "user": "U0MINA0001", "thread_ts": "1762765920.000100", "text": "Paged reply 3" },
+        { "ts": "1762766160.000100", "user": "U0JOON0001", "thread_ts": "1762765920.000100", "text": "Paged reply 4" },
+        { "ts": "1762766400.000100", "user": "U0SEO00001", "text": "Paged top-level 1" },
+        { "ts": "1762766460.000100", "user": "U0MINA0001", "text": "Paged top-level 2" },
+        { "ts": "1762766520.000100", "user": "U0JOON0001", "text": "Paged top-level 3" }
+      ]
+    },
+    "C0TOMBSTONE1": {
+      "name": "tombstones",
+      "kind": "public",
+      "messages": [
+        {
+          "ts": "1762765920.000100",
+          "deleted": true,
+          "thread_ts": "1762765920.000100"
+        },
+        {
+          "ts": "1762766040.000200",
+          "user": "U0JOON0001",
+          "thread_ts": "1762765920.000100",
+          "text": "Replying to something that is gone"
+        },
+        {
+          "ts": "1762766100.000300",
+          "user": "U0SEO00001",
+          "thread_ts": "1762765920.000100",
+          "text": "Same here"
+        }
+      ]
+    },
+    "C0SYSTEM001": {
+      "name": "system-notes",
+      "kind": "public",
+      "messages": [
+        { "ts": "1762765920.000100", "user": "U0MINA0001", "text": "A thread with housekeeping" },
+        {
+          "ts": "1762766040.000200",
+          "user": "U0SEO00001",
+          "subtype": "channel_topic",
+          "thread_ts": "1762765920.000100",
+          "text": "set the channel topic"
+        },
+        {
+          "ts": "1762766100.000300",
+          "user": "U0JOON0001",
+          "subtype": "me_message",
+          "thread_ts": "1762765920.000100",
+          "text": "waves"
+        }
+      ]
+    },
+    "C0BIGTHREAD1": {
+      "name": "big-thread",
+      "kind": "public",
+      "messages": [
+        { "ts": "1762765920.000100", "user": "U0MINA0001", "text": "A thread longer than any budget" }
+      ],
+      "filler": {
+        "count": 210,
+        "start_ts": "1762766000.000000",
+        "user": "U0JOON0001",
+        "text": "Filler reply",
+        "thread_ts": "1762765920.000100"
+      }
+    },
+    "C0BIGWINDOW1": {
+      "name": "big-window",
+      "kind": "public",
+      "filler": {
+        "count": 210,
+        "start_ts": "1762766000.000000",
+        "user": "U0JOON0001",
+        "text": "Filler message"
+      }
+    }
+  }
+}

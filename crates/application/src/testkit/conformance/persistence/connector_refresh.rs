@@ -81,6 +81,7 @@ pub(super) async fn connector_refresh_facts(
         revision: marker.map(reference),
         grant: Some(grant),
         git: None,
+        conversation: None,
     };
     let service = TopicWorkbenchService::new(
         p.workbench.clone(),

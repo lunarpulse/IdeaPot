@@ -158,6 +158,8 @@ pub(crate) const CHANNEL_ONLINE: &str = "Online material";
 
 pub(crate) const CHANNEL_GIT: &str = "Git document";
 
+pub(crate) const CHANNEL_CONVERSATION: &str = "Slack conversation";
+
 pub(crate) const AUDIENCE_TOPIC_MEMBERS: &str = "Topic members";
 
 pub(crate) const AUDIENCE_ONLY_ME: &str = "Only me";
@@ -213,6 +215,16 @@ pub(crate) const OFFLINE_INPUT: &str = "Offline record";
 pub(crate) const ONLINE_INPUT: &str = "Online material";
 
 pub(crate) const GIT_INPUT: &str = "Git document";
+
+pub(crate) const CONVERSATION_INPUT: &str = "Slack conversation";
+
+/// What a preview of a direct or group direct message says it could not
+/// fetch: the one failure that cannot be registered as unconfirmed.
+pub(crate) const CONVERSATION_DIRECT_REASON: &str = "The conversation is a direct message";
+
+/// The boundary an unconfirmed conversation is recorded with: the channel
+/// could not be observed, so it is assumed private.
+pub(crate) const CONVERSATION_ASSUMED_BOUNDARY: &str = "Private channel";
 
 /// The offline record controls; only an offline registration renders them.
 pub(crate) const OFFLINE_KIND: &str = "Offline record kind";

@@ -7,7 +7,7 @@
 //! for an unconfirmed registration. A length prefix is the u64 big-endian byte
 //! length of the UTF-8 text.
 use crate::services::topic_command::length_prefixed;
-use crate::{GitObjectId, Uuid};
+use crate::{ConversationScope, GitObjectId, Uuid};
 use ideapot_kernel::blob::ContentDigest;
 use ideapot_kernel::sha2::{Digest, Sha256};
 
@@ -80,6 +80,51 @@ pub(super) fn git_register_digest(
             length_prefixed(&mut hasher, commit.as_str());
         }
         GitExpectation::Unconfirmed => hasher.update([0x01]),
+    }
+    hasher.finalize().into()
+}
+
+/// The idempotency digest of `RegisterConversation`: SHA-256 of
+/// `"conversation-material-v1"`, the topic id (16 bytes), the length-prefixed
+/// connection id and channel, the range (`0x00` and the length-prefixed root
+/// timestamp for a thread, `0x01` and the window's start and end as i64
+/// big-endian microseconds), the length-prefixed trimmed title, then the
+/// expectation like [`register_digest`]. A thread is identified by its
+/// timestamp alone, so two links to the same thread are the same request.
+pub(super) fn conversation_register_digest(
+    topic_id: Uuid,
+    connection: &str,
+    scope: &ConversationScope,
+    title: &str,
+    expectation: &Expectation,
+) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"conversation-material-v1");
+    hasher.update(topic_id.as_bytes());
+    length_prefixed(&mut hasher, connection);
+    length_prefixed(&mut hasher, scope.channel());
+    match scope {
+        ConversationScope::Thread { root, .. } => {
+            hasher.update([0x00]);
+            length_prefixed(&mut hasher, root);
+        }
+        ConversationScope::Window {
+            from_micros,
+            to_micros,
+            ..
+        } => {
+            hasher.update([0x01]);
+            hasher.update(from_micros.to_be_bytes());
+            hasher.update(to_micros.to_be_bytes());
+        }
+    }
+    length_prefixed(&mut hasher, title);
+    match expectation {
+        Expectation::Fetched(sha256) => {
+            hasher.update([0x00]);
+            hasher.update(sha256.as_bytes());
+        }
+        Expectation::Unconfirmed => hasher.update([0x01]),
     }
     hasher.finalize().into()
 }
@@ -418,6 +463,66 @@ mod tests {
         assert_ne!(
             refresh_digest(topic, material, 7),
             refresh_digest(material, topic, 7)
+        );
+    }
+
+    #[test]
+    fn the_conversation_digest_matches_the_documented_layout() {
+        let topic = Uuid::from_u128(7);
+        let sha = ContentDigest::of(b"text");
+        let lp = |bytes: &mut Vec<u8>, text: &str| {
+            bytes.extend_from_slice(&(text.len() as u64).to_be_bytes());
+            bytes.extend_from_slice(text.as_bytes());
+        };
+        let oracle = |bytes: &[u8]| {
+            let mut out = [0u8; 32];
+            out.copy_from_slice(&Sha256::digest(bytes));
+            out
+        };
+        let mut thread = b"conversation-material-v1".to_vec();
+        thread.extend_from_slice(topic.as_bytes());
+        lp(&mut thread, "fake-slack");
+        lp(&mut thread, "C0ABCDEFGH");
+        thread.push(0x00);
+        lp(&mut thread, "1762765920.000100");
+        lp(&mut thread, "Title");
+        thread.push(0x00);
+        thread.extend_from_slice(sha.as_bytes());
+        assert_eq!(
+            conversation_register_digest(
+                topic,
+                "fake-slack",
+                &ConversationScope::Thread {
+                    channel: "C0ABCDEFGH".into(),
+                    root: "1762765920.000100".into()
+                },
+                "Title",
+                &Expectation::Fetched(sha)
+            ),
+            oracle(&thread)
+        );
+        let mut window = b"conversation-material-v1".to_vec();
+        window.extend_from_slice(topic.as_bytes());
+        lp(&mut window, "fake-slack");
+        lp(&mut window, "C0ABCDEFGH");
+        window.push(0x01);
+        window.extend_from_slice(&60_000_000i64.to_be_bytes());
+        window.extend_from_slice(&120_000_000i64.to_be_bytes());
+        lp(&mut window, "Title");
+        window.push(0x01);
+        assert_eq!(
+            conversation_register_digest(
+                topic,
+                "fake-slack",
+                &ConversationScope::Window {
+                    channel: "C0ABCDEFGH".into(),
+                    from_micros: 60_000_000,
+                    to_micros: 120_000_000
+                },
+                "Title",
+                &Expectation::Unconfirmed
+            ),
+            oracle(&window)
         );
     }
 }

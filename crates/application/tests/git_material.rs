@@ -41,7 +41,7 @@ const OUTSIDER: u128 = 99;
 const NOW_MS: i64 = 1_700_000_000_000;
 const COMMITTED_AT: i64 = 1_699_999_000_000_000;
 
-const CONFIG: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
+const CONFIG: &str = r#"{ "version": 4, "basis": "fixture", "connections": [
   { "id": "fake-git", "kind": "git", "label": "Fake Git host", "network": "private",
     "api_base": "http://git.connector-fake.test:8092/api/v3",
     "repositories": ["team/handbook", "team/locked", "team/ungranted"],

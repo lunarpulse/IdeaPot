@@ -46,7 +46,7 @@ use ideapot_wire::{
 };
 use std::sync::Arc;
 
-const CONFIG: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
+const CONFIG: &str = r#"{ "version": 4, "basis": "fixture", "connections": [
   { "id": "fake-git", "kind": "git", "label": "Fake Git host", "network": "private",
     "api_base": "http://git.connector-fake.test:8092/api/v3",
     "repositories": ["team/handbook", "team/ungranted"], "auth": { "scheme": "none" } } ] }"#;

@@ -741,6 +741,83 @@ async fn a_revoked_git_scope_is_revoked_again_and_a_web_grant_is_untouched() {
     );
 }
 
+fn channel_scope_granted(grant: u128) -> ConnectorScopeEvent {
+    let scope = ChannelScope::new("C0ABCDEFGH").unwrap();
+    ConnectorScopeEvent::ConnectorScopeGranted(ConnectorScopeGranted {
+        topic_id: id(SCOPE_TOPIC),
+        grant_id: id(grant),
+        connection: "fake-slack".into(),
+        kind: ideapot_domain::source::ConnectorKind::Slack,
+        scope: ContentRef {
+            content_id: id(grant + 0x1000),
+            version: 1,
+        },
+        scope_sha256: scope.digest(),
+        granted_by: id(OWNER),
+    })
+}
+
+/// A channel grant revokes through the same grant-id effect as every other
+/// kind: the effect carries no connection, kind or scope body.
+#[tokio::test]
+async fn a_revoked_channel_scope_is_revoked_again_and_a_web_grant_is_untouched() {
+    let store = Arc::new(MemoryCommitPort::default());
+    let ports = memory_ports(store.clone());
+    put_scope(
+        &store,
+        vec![
+            recorded_scope(0xa1, channel_scope_granted(GRANT_G)),
+            recorded_scope(0xa2, scope_granted(GRANT_G2)),
+        ],
+    )
+    .await;
+    let effects = vec![revoke_effect(0xc1, GRANT_G)];
+    let replayer = Replayer::default();
+    assert_eq!(
+        count_pending(replayer.plain(&ports), &effects)
+            .await
+            .unwrap(),
+        1
+    );
+
+    let report = replay(replayer.plain(&ports), &effects).await.unwrap();
+    assert_eq!(
+        report,
+        ReplayReport {
+            applied: 1,
+            skipped: 0,
+            noop: 0
+        }
+    );
+    let state = scope_state(&store).await;
+    assert!(
+        state.grant(id(GRANT_G)).is_none(),
+        "the channel grant is revoked"
+    );
+    assert!(
+        state.grant(id(GRANT_G2)).is_some(),
+        "the web grant is untouched"
+    );
+    let before = store.event_count();
+    let again = replay(replayer.plain(&ports), &effects).await.unwrap();
+    assert_eq!(again.applied, 0);
+    assert_eq!(store.event_count(), before);
+    assert_eq!(
+        count_pending(replayer.plain(&ports), &effects)
+            .await
+            .unwrap(),
+        0
+    );
+    // Never grants.
+    assert_eq!(
+        count_kind(&store, |e| matches!(
+            e,
+            DomainEvent::ConnectorScope(ConnectorScopeEvent::ConnectorScopeGranted(_))
+        )),
+        2
+    );
+}
+
 #[tokio::test]
 async fn a_scope_revocation_whose_cause_is_in_the_ledger_is_skipped() {
     let store = Arc::new(MemoryCommitPort::default());
@@ -1090,6 +1167,7 @@ fn refresh_source(body: &[u8], marker: Option<u128>) -> ConnectorSource {
         revision: marker.map(refresh_reference),
         grant: Some(id(0x6299)),
         git: None,
+        conversation: None,
     }
 }
 

@@ -5,7 +5,7 @@
 //! [`ConnectorsConfig::parse`].
 //!
 //! ```json
-//! { "version": 3, "basis": "fixture", "connections": [
+//! { "version": 4, "basis": "fixture", "connections": [
 //!   { "id": "fake-docs", "kind": "web", "label": "Fake team docs",
 //!     "boundary": "connection_internal", "network": "private",
 //!     "origins": ["http://connector-fake:8090"],
@@ -24,6 +24,11 @@
 //! `http`/`https`, a domain name, a path that is empty or like `/api/v3`)
 //! and 1 to 64 exact `owner/name` repositories; it has no boundary (its
 //! documents are always connection-internal) and no origins.
+//! A `slack` connection names an `api_origin` (an origin like any other:
+//! domain name, no path; `https://slack.com` for the real service) and a
+//! `workspace_url` (an https origin used only to show permalinks, never
+//! fetched). It authenticates with a bearer secret file and has no boundary:
+//! whether a channel is public is observed when it is read.
 //!
 //! The config holds no secret and a parse error never echoes the file's text.
 
@@ -39,7 +44,7 @@ use serde::Deserialize;
 use url::{Host, Url};
 
 /// Highest config version this build understands.
-pub const SUPPORTED_VERSION: u32 = 3;
+pub const SUPPORTED_VERSION: u32 = 4;
 const MAX_CONNECTIONS: usize = 32;
 const MAX_ORIGINS: usize = 32;
 const MAX_REPOSITORIES: usize = 64;
@@ -219,11 +224,30 @@ impl GitConnection {
     }
 }
 
+/// One operator-configured Slack connection. Its boundary is observed per
+/// channel when it is read, so none is configured; it always has a bearer
+/// credential.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlackConnection {
+    pub id: String,
+    pub label: String,
+    pub network: NetworkPolicy,
+    /// Where `POST /api/{method}` goes.
+    pub api_origin: Origin,
+    /// The workspace's own address; permalinks are shown under it and it is
+    /// never requested.
+    pub workspace_url: Origin,
+    pub auth: ConnectorAuth,
+    /// Credentials may go to this connection's `http` API (test fakes).
+    pub allow_http_credentials: bool,
+}
+
 /// One operator-configured connection of any kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Connection {
     Web(WebConnection),
     Git(GitConnection),
+    Slack(SlackConnection),
 }
 
 impl Connection {
@@ -231,6 +255,7 @@ impl Connection {
         match self {
             Self::Web(connection) => &connection.id,
             Self::Git(connection) => &connection.id,
+            Self::Slack(connection) => &connection.id,
         }
     }
 
@@ -238,6 +263,7 @@ impl Connection {
         match self {
             Self::Web(connection) => &connection.label,
             Self::Git(connection) => &connection.label,
+            Self::Slack(connection) => &connection.label,
         }
     }
 
@@ -245,6 +271,7 @@ impl Connection {
         match self {
             Self::Web(connection) => connection.network,
             Self::Git(connection) => connection.network,
+            Self::Slack(connection) => connection.network,
         }
     }
 
@@ -252,6 +279,7 @@ impl Connection {
         match self {
             Self::Web(connection) => &connection.auth,
             Self::Git(connection) => &connection.auth,
+            Self::Slack(connection) => &connection.auth,
         }
     }
 
@@ -259,6 +287,7 @@ impl Connection {
         match self {
             Self::Web(_) => ConnectorKind::Web,
             Self::Git(_) => ConnectorKind::Git,
+            Self::Slack(_) => ConnectorKind::Slack,
         }
     }
 }
@@ -282,6 +311,7 @@ struct RawConfig {
 enum RawConnection {
     Web(RawWebConnection),
     Git(RawGitConnection),
+    Slack(RawSlackConnection),
 }
 
 #[derive(Debug, Deserialize)]
@@ -314,6 +344,19 @@ struct RawGitConnection {
     boundary: bool,
     #[serde(default, deserialize_with = "is_present")]
     origins: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSlackConnection {
+    id: String,
+    label: String,
+    network: RawNetwork,
+    api_origin: String,
+    workspace_url: String,
+    auth: RawAuth,
+    #[serde(default)]
+    allow_http_credentials: bool,
 }
 
 fn is_present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
@@ -488,6 +531,42 @@ fn parse_git(
     })
 }
 
+fn parse_slack(
+    index: usize,
+    connection: RawSlackConnection,
+    known: &[Connection],
+) -> Result<SlackConnection, String> {
+    check_identity(index, &connection.id, &connection.label, known)?;
+    let id = &connection.id;
+    let api_origin = parse_origin(&connection.api_origin)
+        .ok_or_else(|| fail(&format!("connector {id}: invalid api_origin")))?;
+    // The workspace address only appears in permalinks members read; a plain
+    // http one would show a link that sends their session over the wire.
+    let workspace_url = parse_origin(&connection.workspace_url)
+        .filter(|origin| origin.scheme == "https")
+        .ok_or_else(|| fail(&format!("connector {id}: invalid workspace_url")))?;
+    if connection.auth.scheme == "none" {
+        return Err(fail(&format!(
+            "connector {id}: a Slack connection needs a bearer credential"
+        )));
+    }
+    let auth = parse_auth(
+        id,
+        &connection.auth,
+        connection.allow_http_credentials,
+        api_origin.scheme == "http",
+    )?;
+    Ok(SlackConnection {
+        id: connection.id,
+        label: connection.label,
+        network: connection.network.into(),
+        api_origin,
+        workspace_url,
+        auth,
+        allow_http_credentials: connection.allow_http_credentials,
+    })
+}
+
 impl ConnectorsConfig {
     /// A deployment without online sources.
     pub fn empty() -> Self {
@@ -521,6 +600,9 @@ impl ConnectorsConfig {
             let connection = match connection {
                 RawConnection::Web(web) => Connection::Web(parse_web(index, web, &connections)?),
                 RawConnection::Git(git) => Connection::Git(parse_git(index, git, &connections)?),
+                RawConnection::Slack(slack) => {
+                    Connection::Slack(parse_slack(index, slack, &connections)?)
+                }
             };
             connections.push(connection);
         }
@@ -538,7 +620,7 @@ impl ConnectorsConfig {
             .iter()
             .filter_map(|connection| match connection {
                 Connection::Web(web) => Some(web),
-                Connection::Git(_) => None,
+                Connection::Git(_) | Connection::Slack(_) => None,
             })
     }
 
@@ -548,7 +630,17 @@ impl ConnectorsConfig {
             .iter()
             .filter_map(|connection| match connection {
                 Connection::Git(git) => Some(git),
-                Connection::Web(_) => None,
+                Connection::Web(_) | Connection::Slack(_) => None,
+            })
+    }
+
+    /// The Slack connections in the operator's order.
+    pub fn slack_connections(&self) -> impl Iterator<Item = &SlackConnection> {
+        self.connections
+            .iter()
+            .filter_map(|connection| match connection {
+                Connection::Slack(slack) => Some(slack),
+                Connection::Web(_) | Connection::Git(_) => None,
             })
     }
 
@@ -568,6 +660,12 @@ impl ConnectorsConfig {
     /// The Git connection with this id; `None` for a web connection's id.
     pub fn git(&self, id: &str) -> Option<&GitConnection> {
         self.git_connections()
+            .find(|connection| connection.id == id)
+    }
+
+    /// The Slack connection with this id; `None` for another kind's id.
+    pub fn slack(&self, id: &str) -> Option<&SlackConnection> {
+        self.slack_connections()
             .find(|connection| connection.id == id)
     }
 }
@@ -847,7 +945,7 @@ pub fn normalize_origin(text: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    const CONFIG: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
+    const CONFIG: &str = r#"{ "version": 4, "basis": "fixture", "connections": [
       { "id": "fake-docs", "kind": "web", "label": "Fake team docs",
         "boundary": "connection_internal", "network": "private",
         "origins": ["http://connector-fake:8090"], "auth": {"scheme": "none"} },
@@ -884,17 +982,18 @@ mod tests {
     fn invalid_configs_are_refused_without_echoing_values() {
         let secret = "SECRET-VALUE-9f3";
         let one = |connection: &str| {
-            format!(r#"{{"version":3,"basis":"b","connections":[{connection}]}}"#)
+            format!(r#"{{"version":4,"basis":"b","connections":[{connection}]}}"#)
         };
         let good = r#""id":"a","kind":"web","label":"L","boundary":"public_web","network":"public","origins":["http://a.test"],"auth":{"scheme":"none"}"#;
         let with = |from: &str, to: &str| one(&format!("{{{}}}", good.replace(from, to)));
         let cases = vec![
             "not json".to_owned(),
             r#"{"version":1,"basis":"b","connections":[]}"#.into(),
-            r#"{"version":4,"basis":"b","connections":[]}"#.into(),
+            r#"{"version":5,"basis":"b","connections":[]}"#.into(),
+            r#"{"version":3,"basis":"b","connections":[]}"#.into(),
             r#"{"version":2,"basis":"b","connections":[]}"#.into(),
-            r#"{"version":3,"basis":" ","connections":[]}"#.into(),
-            r#"{"version":3,"basis":"b","connections":[],"extra":1}"#.into(),
+            r#"{"version":4,"basis":" ","connections":[]}"#.into(),
+            r#"{"version":4,"basis":"b","connections":[],"extra":1}"#.into(),
             one(&format!("{{{good},\"token\":\"{secret}\"}}")),
             with(r#""id":"a""#, r#""id":"A""#),
             with(r#""id":"a""#, r#""id":"a/b""#),
@@ -934,7 +1033,7 @@ mod tests {
             assert!(!error.contains("a.test"), "{error}");
         }
         // Duplicate ids and too many connections.
-        let dup = format!(r#"{{"version":3,"basis":"b","connections":[{{{good}}},{{{good}}}]}}"#);
+        let dup = format!(r#"{{"version":4,"basis":"b","connections":[{{{good}}},{{{good}}}]}}"#);
         assert!(ConnectorsConfig::parse(&dup).is_err());
         let many = (0..33)
             .map(|index| {
@@ -945,7 +1044,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join(",");
         assert!(ConnectorsConfig::parse(&format!(
-            r#"{{"version":3,"basis":"b","connections":[{many}]}}"#
+            r#"{{"version":4,"basis":"b","connections":[{many}]}}"#
         ))
         .is_err());
         let origins = (0..33)
@@ -956,12 +1055,12 @@ mod tests {
             ConnectorsConfig::parse(&with(r#"["http://a.test"]"#, &format!("[{origins}]")))
                 .is_err()
         );
-        assert!(ConnectorsConfig::parse(r#"{"version":3,"basis":"b","connections":[]}"#).is_ok());
+        assert!(ConnectorsConfig::parse(r#"{"version":4,"basis":"b","connections":[]}"#).is_ok());
     }
 
     fn with_auth(origin: &str, auth: &str, extra: &str) -> String {
         format!(
-            r#"{{"version":3,"basis":"b","connections":[{{"id":"conn-1","kind":"web","label":"L","boundary":"public_web","network":"public","origins":["{origin}"]{auth}{extra}}}]}}"#
+            r#"{{"version":4,"basis":"b","connections":[{{"id":"conn-1","kind":"web","label":"L","boundary":"public_web","network":"public","origins":["{origin}"]{auth}{extra}}}]}}"#
         )
     }
 
@@ -1191,7 +1290,7 @@ mod tests {
     const WEB_DOCS: &str = r#"{"id":"docs","kind":"web","label":"L","boundary":"public_web","network":"public","origins":["http://a.test"],"auth":{"scheme":"none"}}"#;
 
     fn one(connection: &str) -> String {
-        format!(r#"{{"version":3,"basis":"b","connections":[{connection}]}}"#)
+        format!(r#"{{"version":4,"basis":"b","connections":[{connection}]}}"#)
     }
 
     #[test]
@@ -1250,7 +1349,7 @@ mod tests {
     fn a_version_two_file_is_refused_with_the_supported_version() {
         assert_eq!(
             ConnectorsConfig::parse(r#"{"version":2,"basis":"b","connections":[]}"#).unwrap_err(),
-            "connectors config: unsupported version 2 (expected 3)"
+            "connectors config: unsupported version 2 (expected 4)"
         );
     }
 
@@ -1369,7 +1468,7 @@ mod tests {
         assert!(ConnectorsConfig::parse(&one(&web)).is_err());
         // An unknown kind and a missing kind are refused.
         for text in [
-            GIT.replace(r#""kind": "git""#, r#""kind": "slack""#),
+            GIT.replace(r#""kind": "git""#, r#""kind": "teams""#),
             GIT.replace(r#""kind": "git","#, ""),
         ] {
             assert!(ConnectorsConfig::parse(&one(&text)).is_err());
@@ -1410,6 +1509,157 @@ mod tests {
         assert_eq!(
             ConnectorsConfig::parse(&one(&scheme)).unwrap_err(),
             "connectors config: connector fake-git: unsupported auth scheme"
+        );
+    }
+
+    const SLACK: &str = r#"{ "id": "fake-slack", "kind": "slack", "label": "Fake Slack",
+        "network": "private", "api_origin": "http://slack.connector-fake.test:8093",
+        "workspace_url": "https://fake-workspace.slack.test",
+        "auth": { "scheme": "bearer", "secret_file": "fake-slack-token" },
+        "allow_http_credentials": true }"#;
+
+    #[test]
+    fn a_slack_connection_parses_beside_the_other_kinds() {
+        let config = ConnectorsConfig::parse(&one(&format!("{GIT},{SLACK},{WEB_DOCS}"))).unwrap();
+        assert_eq!(config.connections().len(), 3);
+        let slack = config.slack("fake-slack").unwrap();
+        assert_eq!(slack.label, "Fake Slack");
+        assert_eq!(slack.network, NetworkPolicy::Private);
+        assert_eq!(
+            slack.api_origin.as_str(),
+            "http://slack.connector-fake.test:8093"
+        );
+        assert_eq!(
+            slack.workspace_url.as_str(),
+            "https://fake-workspace.slack.test"
+        );
+        assert!(slack.allow_http_credentials);
+        assert_eq!(
+            slack.auth,
+            ConnectorAuth::Bearer {
+                secret_file: SecretFileName::new("fake-slack-token").unwrap()
+            }
+        );
+        assert!(config.web("fake-slack").is_none());
+        assert!(config.git("fake-slack").is_none());
+        assert!(config.slack("fake-git").is_none());
+        assert_eq!(config.slack_connections().count(), 1);
+        assert_eq!(config.web_connections().count(), 1);
+        assert_eq!(config.git_connections().count(), 1);
+        let connection = config.connection("fake-slack").unwrap();
+        assert_eq!(connection.kind(), ConnectorKind::Slack);
+        assert_eq!(connection.id(), "fake-slack");
+        assert_eq!(connection.label(), "Fake Slack");
+        assert_eq!(connection.network(), NetworkPolicy::Private);
+        assert_eq!(connection.auth(), &slack.auth);
+        // The real service: an https origin and no flag.
+        let real = SLACK
+            .replace(
+                "http://slack.connector-fake.test:8093",
+                "https://Slack.com/",
+            )
+            .replace(",\n        \"allow_http_credentials\": true", "");
+        assert_eq!(
+            ConnectorsConfig::parse(&one(&real))
+                .unwrap()
+                .slack("fake-slack")
+                .unwrap()
+                .api_origin
+                .as_str(),
+            "https://slack.com"
+        );
+        // One id across kinds.
+        assert_eq!(
+            ConnectorsConfig::parse(&one(&format!("{SLACK},{SLACK}"))).unwrap_err(),
+            "connectors config: connections[1].id is not unique"
+        );
+    }
+
+    #[test]
+    fn a_slack_connection_follows_the_fixed_rules() {
+        let refused = |text: String, reason: &str| {
+            assert_eq!(
+                ConnectorsConfig::parse(&one(&text)).unwrap_err(),
+                format!("connectors config: {reason}"),
+                "{text}"
+            );
+        };
+        // The auth must be a bearer credential, whatever else is right.
+        refused(
+            SLACK.replace(
+                r#"{ "scheme": "bearer", "secret_file": "fake-slack-token" }"#,
+                r#"{ "scheme": "none" }"#,
+            ),
+            "connector fake-slack: a Slack connection needs a bearer credential",
+        );
+        for origin in [
+            "",
+            "slack.com",
+            "ftp://slack.com",
+            "https://127.0.0.1",
+            "https://[::1]",
+            "https://slack.com/api",
+            "https://slack.com?x=1",
+            "https://u:p@slack.com",
+            "https://slack.com.",
+        ] {
+            refused(
+                SLACK.replace("http://slack.connector-fake.test:8093", origin),
+                "connector fake-slack: invalid api_origin",
+            );
+        }
+        for url in [
+            "",
+            "http://fake-workspace.slack.test",
+            "https://fake-workspace.slack.test/team",
+            "https://127.0.0.1",
+            "fake-workspace.slack.test",
+        ] {
+            refused(
+                SLACK.replace("https://fake-workspace.slack.test", url),
+                "connector fake-slack: invalid workspace_url",
+            );
+        }
+        refused(
+            SLACK.replace(",\n        \"allow_http_credentials\": true", ""),
+            "connector fake-slack: credentials over http need allow_http_credentials",
+        );
+        refused(
+            SLACK.replace("fake-slack-token", "../x"),
+            "connector fake-slack: invalid secret file name",
+        );
+        refused(
+            SLACK.replace(r#""scheme": "bearer""#, r#""scheme": "basic""#),
+            "connector fake-slack: unsupported auth scheme",
+        );
+        // A Slack connection has no boundary, origins or other keys, and a
+        // parse error never echoes a value.
+        for extra in [
+            r#","boundary":"public_web""#,
+            r#","origins":["http://a.test"]"#,
+            r#","token":"SECRET-VALUE-9f3""#,
+        ] {
+            let error =
+                ConnectorsConfig::parse(&one(&SLACK.replace("true }", &format!("true{extra} }}"))))
+                    .unwrap_err();
+            assert!(error.starts_with("connectors config: not a valid config document"));
+            assert!(!error.contains("SECRET"), "{error}");
+        }
+        for missing in [r#""api_origin""#, r#""workspace_url""#] {
+            let text = SLACK
+                .lines()
+                .filter(|line| !line.contains(missing))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(ConnectorsConfig::parse(&one(&text)).is_err(), "{missing}");
+        }
+    }
+
+    #[test]
+    fn a_version_three_file_is_refused_with_the_supported_version() {
+        assert_eq!(
+            ConnectorsConfig::parse(r#"{"version":3,"basis":"b","connections":[]}"#).unwrap_err(),
+            "connectors config: unsupported version 3 (expected 4)"
         );
     }
 }

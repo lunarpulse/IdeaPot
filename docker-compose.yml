@@ -167,6 +167,7 @@ services:
   # Epic 11: fake online sources for the e2e profiles (D3, D9); internal only.
   # Documents on 8090 (allowed origins), control API on 8091 (Playwright only).
   # Git API on 8092 (alias git.connector-fake.test), its control routes on 8091.
+  # Slack API on 8093 (alias slack.connector-fake.test), its control routes on 8091.
   connector-fake:
     profiles: ["e2e", "turso-e2e"]
     build: *rustfs-init-build
@@ -174,6 +175,7 @@ services:
     environment:
       CONNECTOR_FAKE_FIXTURE: /e2e/fixtures/connector-web.json
       CONNECTOR_FAKE_GIT_FIXTURE: /e2e/fixtures/connector-git.json
+      CONNECTOR_FAKE_SLACK_FIXTURE: /e2e/fixtures/connector-slack.json
     volumes:
       - ./e2e:/e2e:ro
     networks:
@@ -182,6 +184,7 @@ services:
           - public-web.connector-fake.test
           - auth-docs.connector-fake.test
           - git.connector-fake.test
+          - slack.connector-fake.test
 
   app-e2e:
     profiles: ["e2e"]

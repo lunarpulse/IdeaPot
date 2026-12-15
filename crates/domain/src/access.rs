@@ -2701,6 +2701,7 @@ mod tests {
             revision: None,
             grant: None,
             git: None,
+            conversation: None,
         });
         assert!(!material_common_visible(&facts, &connector, false));
         connector.audience = MaterialAudience::Registrant;

@@ -58,7 +58,7 @@ const NOW_MS: i64 = 1_700_000_000_000;
 const ORIGIN: &str = "http://connector-fake:8090";
 const PUBLIC_ORIGIN: &str = "http://public-web.connector-fake.test:8090";
 
-const CONFIG: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
+const CONFIG: &str = r#"{ "version": 4, "basis": "fixture", "connections": [
   { "id": "fake-docs", "kind": "web", "label": "Fake team docs", "boundary": "connection_internal",
     "network": "private", "auth": {"scheme": "none"}, "origins": ["http://connector-fake:8090"] },
   { "id": "fake-public", "kind": "web", "label": "Fake public web", "boundary": "public_web",
@@ -584,6 +584,7 @@ impl World {
                 revision: None,
                 grant,
                 git: None,
+                conversation: None,
             }),
         });
         let texts = [
@@ -1510,7 +1511,7 @@ async fn a_unicode_prefix_permits_the_encoded_address_the_url_carries() {
 async fn an_origin_the_configuration_accepts_can_be_granted_whatever_its_spelling() {
     let w = World::new().await;
     let idn = ConnectorsConfig::parse(
-        r#"{ "version": 3, "basis": "fixture", "connections": [
+        r#"{ "version": 4, "basis": "fixture", "connections": [
           { "id": "idn-docs", "kind": "web", "label": "IDN docs", "boundary": "public_web",
             "network": "public", "auth": {"scheme": "none"},
             "origins": ["https://bücher.example.test"] } ] }"#,

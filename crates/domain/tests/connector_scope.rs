@@ -868,3 +868,199 @@ fn a_git_grant_decides_like_any_other_grant_with_the_kind_recorded() {
     assert_eq!(event.kind, ConnectorKind::Git);
     assert_eq!(event.scope_sha256, scope.digest());
 }
+
+#[test]
+fn a_channel_scope_body_round_trips_and_names_what_it_refuses() {
+    let scope = ChannelScope::new("C0ABCDEFGH").unwrap();
+    assert_eq!(scope.channel(), "C0ABCDEFGH");
+    assert_eq!(scope.to_body(), "channel-scope-v1\nC0ABCDEFGH");
+    assert_eq!(
+        ChannelScope::parse_body(&scope.to_body()),
+        Ok(scope.clone())
+    );
+    assert_eq!(
+        scope.digest(),
+        ContentDigest::of(b"channel-scope-v1\nC0ABCDEFGH")
+    );
+    assert_ne!(
+        scope.digest(),
+        ChannelScope::new("G0ABCDEFGH").unwrap().digest()
+    );
+
+    for body in [
+        "",
+        "channel-scope-v1",
+        "channel-scope-v1\n",
+        "channel-scope-v1\nC0ABCDEFGH\n",
+        "channel-scope-v1\nC0ABCDEFGH\nextra",
+        "channel-scope-v2\nC0ABCDEFGH",
+        "web-scope-v1\nC0ABCDEFGH",
+        "git-scope-v1\nC0ABCDEFGH",
+        "channel-scope-v1\nD0ABCDEFGH",
+        "channel-scope-v1\nc0abcdefgh",
+        "channel-scope-v1\nC0ABCDEFGH ",
+        "channel-scope-v1\r\nC0ABCDEFGH",
+        "channel-scope-v1\n*",
+    ] {
+        assert_eq!(
+            ChannelScope::parse_body(body),
+            Err(ChannelScopeError::Body),
+            "{body:?}"
+        );
+    }
+    // No other kind reads a channel body, and the channel header is never one
+    // of theirs.
+    assert_eq!(
+        WebScope::parse_body(&scope.to_body()),
+        Err(WebScopeError::Body)
+    );
+    assert_eq!(
+        GitScope::parse_body(&scope.to_body()),
+        Err(GitScopeError::Body)
+    );
+    assert_eq!(
+        GitScope::parse_body("channel-scope-v1\nteam/handbook\n/docs/"),
+        Err(GitScopeError::Body)
+    );
+    assert_eq!(
+        WebScope::parse_body("channel-scope-v1\nhttp://connector-fake:8090\n/docs/"),
+        Err(WebScopeError::Body)
+    );
+}
+
+#[test]
+fn channel_ids_follow_the_fixed_syntax_and_direct_ids_are_named() {
+    let longest = format!("C{}", "A1".repeat(10));
+    let shortest = "C".to_owned() + &"A".repeat(8);
+    for valid in [
+        "C0ABCDEFGH",
+        "G0ABCDEFGH",
+        longest.as_str(),
+        shortest.as_str(),
+    ] {
+        assert!(slack_channel_id_is_valid(valid), "{valid}");
+        assert!(ChannelScope::new(valid).is_ok(), "{valid}");
+    }
+    let too_long = format!("C{}", "A".repeat(21));
+    let too_short = "C".to_owned() + &"A".repeat(7);
+    for invalid in [
+        "",
+        "C",
+        "0ABCDEFGH",
+        "c0abcdefgh",
+        "C0abcdefgh",
+        "C0ABCDEFG-",
+        "C0ABCDEFG\n",
+        "C0ABCDEF\u{FF21}H",
+        "C0ABCDEFGH ",
+        " C0ABCDEFGH",
+        "#general",
+        "T0ABCDEFGH",
+        too_long.as_str(),
+        too_short.as_str(),
+    ] {
+        assert!(!slack_channel_id_is_valid(invalid), "{invalid:?}");
+        assert_eq!(
+            ChannelScope::new(invalid),
+            Err(ChannelScopeError::Channel),
+            "{invalid:?}"
+        );
+    }
+    // A direct-message id is named whatever follows the `D`.
+    for direct in ["D0ABCDEFGH", "D", "D0", "Dnot an id"] {
+        assert!(slack_channel_id_is_direct(direct), "{direct}");
+        assert!(!slack_channel_id_is_valid(direct), "{direct}");
+        assert_eq!(
+            ChannelScope::new(direct),
+            Err(ChannelScopeError::DirectConversation),
+            "{direct}"
+        );
+    }
+    assert!(!slack_channel_id_is_direct("C0ABCDEFGH"));
+}
+
+#[test]
+fn a_channel_scope_permits_exactly_its_own_id() {
+    let scope = ChannelScope::new("C0ABCDEFGH").unwrap();
+    assert!(scope.permits("C0ABCDEFGH"));
+    for other in [
+        "C0ABCDEFGI",
+        "c0abcdefgh",
+        "G0ABCDEFGH",
+        "D0ABCDEFGH",
+        "C0ABCDEFG",
+        "C0ABCDEFGHI",
+        "C0ABCDEFGH ",
+        "",
+        "*",
+        "C*",
+    ] {
+        assert!(!scope.permits(other), "{other:?}");
+    }
+}
+
+#[test]
+fn a_channel_grant_decides_like_any_other_grant_with_the_kind_recorded() {
+    let scope = ChannelScope::new("C0ABCDEFGH").unwrap();
+    let state = ConnectorScopeState::new(id(1));
+    let command = GrantConnectorScope {
+        topic_id: id(1),
+        grant_id: id(2),
+        connection: "fake-slack".to_owned(),
+        kind: ConnectorKind::Slack,
+        scope: content(3),
+        scope_sha256: scope.digest(),
+        granted_by: id(4),
+    };
+    let GrantDecision::Granted(ConnectorScopeEvent::ConnectorScopeGranted(event)) =
+        decide_grant(&state, command.clone()).unwrap()
+    else {
+        panic!("a new channel scope is granted");
+    };
+    assert_eq!(event.kind, ConnectorKind::Slack);
+    assert_eq!(event.scope_sha256, scope.digest());
+    // The same channel granted again records nothing; another channel does.
+    let mut state = ConnectorScopeState::new(id(1));
+    state
+        .apply(&ConnectorScopeEvent::ConnectorScopeGranted(event))
+        .unwrap();
+    assert_eq!(
+        decide_grant(&state, command),
+        Ok(GrantDecision::AlreadyGranted { grant_id: id(2) })
+    );
+    let other = ChannelScope::new("C0ABCDEFGI").unwrap();
+    assert!(matches!(
+        decide_grant(
+            &state,
+            GrantConnectorScope {
+                topic_id: id(1),
+                grant_id: id(5),
+                connection: "fake-slack".to_owned(),
+                kind: ConnectorKind::Slack,
+                scope: content(6),
+                scope_sha256: other.digest(),
+                granted_by: id(4),
+            }
+        ),
+        Ok(GrantDecision::Granted(_))
+    ));
+    // Revoking names the active grant by connection and digest.
+    let revoked = decide_revoke(
+        &state,
+        RevokeConnectorScope {
+            topic_id: id(1),
+            connection: "fake-slack".to_owned(),
+            scope_sha256: scope.digest(),
+            revoked_by: id(4),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        revoked,
+        ConnectorScopeEvent::ConnectorScopeRevoked(ConnectorScopeRevoked {
+            topic_id: id(1),
+            grant_id: id(2),
+            revoked_by: id(4),
+        })
+    );
+}

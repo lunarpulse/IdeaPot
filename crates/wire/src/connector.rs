@@ -231,6 +231,143 @@ pub struct OnlineMaterialWire {
     /// a Git material and never in another member's read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git: Option<GitMaterialWire>,
+    /// The scope and counts of a conversation; present exactly for a
+    /// conversation material and never in another member's read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<ConversationMaterialWire>,
+}
+
+pub const CONVERSATION_NOT_HUMAN: &str = "Only a person can register a conversation.";
+pub const CONVERSATION_CHOOSE_SOURCE: &str = "Choose a conversation source.";
+pub const CONVERSATION_CHOOSE_CHANNEL: &str = "Choose an allowed channel.";
+pub const CONVERSATION_CHOOSE_UNIT: &str = "Choose what to import.";
+pub const CONVERSATION_LINK_INVALID: &str = "Paste the link to the first message of the thread.";
+pub const CONVERSATION_LINK_OTHER_CHANNEL: &str = "The link points to a different channel.";
+pub const CONVERSATION_LINK_IS_REPLY: &str =
+    "This link points to a reply. Link the first message of the thread.";
+pub const CONVERSATION_WINDOW_FORMAT: &str =
+    "Enter the start and end of the time window as YYYY-MM-DD HH:MM in UTC.";
+pub const CONVERSATION_WINDOW_ORDER: &str = "The time window must end after it starts.";
+pub const CONVERSATION_WINDOW_FUTURE: &str = "The time window cannot end in the future.";
+pub const CONVERSATION_PREVIEW_FIRST: &str = "Preview the conversation before registering.";
+pub const CONVERSATION_NOT_ALLOWED: &str = "This conversation is not among the allowed sources.";
+pub const CONVERSATION_CHANGED: &str =
+    "The conversation changed since your preview. Preview it again.";
+pub const CONVERSATION_NOW_FETCHABLE: &str =
+    "The conversation can be fetched now. Preview it again before registering.";
+pub const CONVERSATION_DIRECT_REFUSED: &str =
+    "Direct messages and group direct messages cannot be imported.";
+/// Shown beside every conversation material and preview: a message that
+/// agrees is not the team's agreement.
+pub const CONVERSATION_AGREEMENT_NOTICE: &str = "Agreement in a message is not team agreement";
+pub const CONVERSATION_AGREEMENT_NOTE: &str = "Messages that agree, and reactions, never become claims, stances, decision agreement or alignment, and IdeaPot never asks the AI to look for agreement in them. Record your own position in the topic.";
+
+/// The sentence for a time window longer than the budget allows.
+pub fn conversation_window_too_long(max_window_days: u32) -> String {
+    format!("The time window is too long ({max_window_days} days at most).")
+}
+
+/// The sentence for a registration whose second fetch failed.
+pub fn conversation_refetch_failed(reason: &str) -> String {
+    format!("The conversation could not be fetched again: {reason}. Preview it again.")
+}
+
+/// One Slack connection with at least one channel allowed for the topic.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationSourceWire {
+    pub connection: String,
+    pub label: String,
+    /// The provider's name, such as `Slack`.
+    pub provider: String,
+    /// The channel id of each active grant of the connection.
+    pub channels: Vec<String>,
+}
+
+/// The conversation connections a member may read from for one topic; empty
+/// when the deployment or the topic allows none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationSourcesWire {
+    pub sources: Vec<ConversationSourceWire>,
+}
+
+/// What a conversation request covers, as the member typed it: the link of
+/// a thread's first message or a UTC time window (`YYYY-MM-DD HH:MM`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ConversationUnitWire {
+    Thread { link: String },
+    Window { from_utc: String, to_utc: String },
+}
+
+/// The closed unit of a stored conversation material.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationUnitKindWire {
+    Thread,
+    Window,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationPreviewRequestWire {
+    pub topic_id: Uuid,
+    pub connection: String,
+    pub channel: String,
+    pub unit: ConversationUnitWire,
+}
+
+/// What a conversation preview found; nothing is stored. A failed fetch is
+/// `Unconfirmed`, never an empty conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum ConversationPreviewWire {
+    Fetched {
+        source: String,
+        channel_name: String,
+        /// `Public channel` or `Private channel`.
+        boundary: String,
+        scope_label: String,
+        collected_at_micros: i64,
+        messages: u32,
+        speakers: u32,
+        first_at_micros: i64,
+        last_at_micros: i64,
+        /// Lowercase SHA-256 hex of the stored text.
+        sha256: String,
+        chars: u64,
+        body: String,
+    },
+    Unconfirmed {
+        source: String,
+        scope_label: String,
+        collected_at_micros: i64,
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationRegisterWire {
+    pub topic_id: Uuid,
+    pub command_id: Uuid,
+    pub connection: String,
+    pub channel: String,
+    pub unit: ConversationUnitWire,
+    pub title: String,
+    pub expectation: OnlineExpectationWire,
+}
+
+/// What a conversation material covers, as its registrant reads it. No
+/// speaker, provider identifier or connection id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationMaterialWire {
+    /// The provider's name, such as `Slack`.
+    pub provider: String,
+    pub unit: ConversationUnitKindWire,
+    pub scope_label: String,
+    /// Zero while unconfirmed.
+    pub messages: u32,
+    pub speakers: u32,
 }
 
 pub const GIT_MAX_PATH_CHARS: usize = 1024;
@@ -593,6 +730,9 @@ pub enum RefreshOnlineOutcomeWire {
     ReviewedAvailable,
     /// The reviewed commit was already recorded as gone; nothing was changed.
     StillReviewedUnavailable,
+    /// A conversation's channel moved between public and private at the
+    /// source; nothing was recorded.
+    BoundaryChanged,
 }
 
 /// The answer of a refresh. Only an outcome that wrote something carries a
@@ -878,6 +1018,10 @@ mod tests {
             (
                 RefreshOnlineOutcomeWire::StillReviewedUnavailable,
                 "still_reviewed_unavailable",
+            ),
+            (
+                RefreshOnlineOutcomeWire::BoundaryChanged,
+                "boundary_changed",
             ),
         ] {
             assert_eq!(
@@ -1220,6 +1364,7 @@ mod tests {
             newer: None,
             access_restored: Vec::new(),
             git: None,
+            conversation: None,
         };
         assert!(!keys(&web).contains(&"git".to_owned()));
         let json = serde_json::to_string(&web).unwrap();
@@ -1462,6 +1607,133 @@ mod tests {
         assert_eq!(
             ONLINE_COMPARE_NO_NEWER,
             "There is no newer version to compare."
+        );
+    }
+
+    #[test]
+    fn the_conversation_wires_keep_their_keys_and_reject_unknown_fields() {
+        let topic = Uuid::from_u128(1);
+        let request = ConversationPreviewRequestWire {
+            topic_id: topic,
+            connection: "c".into(),
+            channel: "C0ABCDEFGH".into(),
+            unit: ConversationUnitWire::Window {
+                from_utc: "2026-11-10 09:00".into(),
+                to_utc: "2026-11-10 11:00".into(),
+            },
+        };
+        let text = serde_json::to_string(&request).unwrap();
+        assert_eq!(
+            text,
+            format!(
+                r#"{{"topic_id":"{topic}","connection":"c","channel":"C0ABCDEFGH","unit":{{"kind":"window","from_utc":"2026-11-10 09:00","to_utc":"2026-11-10 11:00"}}}}"#
+            )
+        );
+        assert_eq!(
+            serde_json::from_str::<ConversationPreviewRequestWire>(&text).unwrap(),
+            request
+        );
+        let extra = format!(r#"{},"extra":1}}"#, &text[..text.len() - 1]);
+        assert!(serde_json::from_str::<ConversationPreviewRequestWire>(&extra).is_err());
+        assert!(
+            serde_json::from_str::<ConversationPreviewRequestWire>(&text.replace(
+                r#""to_utc":"2026-11-10 11:00""#,
+                r#""to_utc":"2026-11-10 11:00","extra":1"#
+            ))
+            .is_err()
+        );
+
+        let register = ConversationRegisterWire {
+            topic_id: topic,
+            command_id: Uuid::from_u128(2),
+            connection: "c".into(),
+            channel: "C0ABCDEFGH".into(),
+            unit: ConversationUnitWire::Thread {
+                link: "1762765920.000100".into(),
+            },
+            title: "t".into(),
+            expectation: OnlineExpectationWire::Unconfirmed,
+        };
+        let text = serde_json::to_string(&register).unwrap();
+        assert!(text.contains(r#""unit":{"kind":"thread","link":"1762765920.000100"}"#));
+        assert_eq!(
+            serde_json::from_str::<ConversationRegisterWire>(&text).unwrap(),
+            register
+        );
+        let extra = format!(r#"{},"extra":1}}"#, &text[..text.len() - 1]);
+        assert!(serde_json::from_str::<ConversationRegisterWire>(&extra).is_err());
+
+        let fetched = ConversationPreviewWire::Fetched {
+            source: "s".into(),
+            channel_name: "design".into(),
+            boundary: "Private channel".into(),
+            scope_label: "l".into(),
+            collected_at_micros: 1,
+            messages: 4,
+            speakers: 3,
+            first_at_micros: 2,
+            last_at_micros: 3,
+            sha256: "0".repeat(64),
+            chars: 9,
+            body: "b".into(),
+        };
+        assert_eq!(
+            serde_json::to_string(&fetched).unwrap(),
+            format!(
+                concat!(
+                    r#"{{"outcome":"fetched","source":"s","channel_name":"design","#,
+                    r#""boundary":"Private channel","scope_label":"l","collected_at_micros":1,"#,
+                    r#""messages":4,"speakers":3,"first_at_micros":2,"last_at_micros":3,"#,
+                    r#""sha256":"{zeros}","chars":9,"body":"b"}}"#
+                ),
+                zeros = "0".repeat(64)
+            )
+        );
+        assert_eq!(
+            serde_json::to_string(&ConversationPreviewWire::Unconfirmed {
+                source: "s".into(),
+                scope_label: "l".into(),
+                collected_at_micros: 1,
+                reason: "r".into(),
+            })
+            .unwrap(),
+            r#"{"outcome":"unconfirmed","source":"s","scope_label":"l","collected_at_micros":1,"reason":"r"}"#
+        );
+
+        assert_eq!(
+            serde_json::to_string(&ConversationMaterialWire {
+                provider: "Slack".into(),
+                unit: ConversationUnitKindWire::Thread,
+                scope_label: "l".into(),
+                messages: 4,
+                speakers: 3,
+            })
+            .unwrap(),
+            r#"{"provider":"Slack","unit":"thread","scope_label":"l","messages":4,"speakers":3}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&ConversationSourcesWire {
+                sources: vec![ConversationSourceWire {
+                    connection: "c".into(),
+                    label: "L".into(),
+                    provider: "Slack".into(),
+                    channels: vec!["C0ABCDEFGH".into()],
+                }]
+            })
+            .unwrap(),
+            r#"{"sources":[{"connection":"c","label":"L","provider":"Slack","channels":["C0ABCDEFGH"]}]}"#
+        );
+        assert_eq!(
+            conversation_window_too_long(7),
+            "The time window is too long (7 days at most)."
+        );
+        assert_eq!(
+            conversation_refetch_failed("The source denied access"),
+            "The conversation could not be fetched again: The source denied access. Preview it again."
+        );
+        assert_eq!(
+            CONVERSATION_AGREEMENT_NOTICE,
+            "Agreement in a message is not team agreement"
         );
     }
 }

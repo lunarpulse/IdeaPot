@@ -145,7 +145,7 @@ async fn lab() -> Lab {
     let port = serve_elsewhere(docs.documents_router());
     let outside_port = serve_elsewhere(outside.documents_router());
     let config = ConnectorsConfig::parse(&format!(
-        r#"{{ "version": 3, "basis": "fixture", "connections": [
+        r#"{{ "version": 4, "basis": "fixture", "connections": [
           {{ "id": "fake-auth-docs", "kind": "web", "label": "Fake authenticated docs",
              "boundary": "connection_internal", "network": "private",
              "origins": ["http://auth-docs.connector-fake.test:{port}",

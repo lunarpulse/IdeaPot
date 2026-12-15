@@ -28,6 +28,7 @@ pub struct InputBudget {
     pub connector: ConnectorBudget,
     pub web: WebBudget,
     pub git: GitBudget,
+    pub conversation: ConversationBudget,
     pub version_diff: VersionDiffBudget,
 }
 
@@ -113,6 +114,26 @@ pub struct GitBudget {
     pub timeout_ms: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationBudget {
+    /// More messages in one import make the fetch fail as too large; nothing
+    /// is cut off.
+    pub max_messages: u32,
+    /// A time window longer than this many days is refused before any request.
+    pub max_window_days: u32,
+    /// More characters in the normalized transcript make the fetch fail as
+    /// too large.
+    pub max_chars: u64,
+    /// Largest single provider response accepted.
+    pub max_response_bytes: u64,
+    /// Wall-clock limit of one import: every request and body together.
+    pub timeout_ms: u64,
+    /// More provider requests than this in one import make it fail as too
+    /// large.
+    pub max_requests: u32,
+}
+
 /// Limits of the line difference between two stored versions of an online
 /// document. It is derived on request from stored text, never fetched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -128,7 +149,7 @@ pub struct VersionDiffBudget {
 
 /// Limits every connector shares (online, Git, conversation): in-process
 /// admission of the fetches that start from a member's request. The per-kind
-/// sections (`web`, `git`, later `conversation`) own sizes, characters,
+/// sections (`web`, `git`, `conversation`) own sizes, characters,
 /// times and redirects.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -206,6 +227,24 @@ impl InputBudget {
             ("git.max_bytes", budget.git.max_bytes),
             ("git.max_chars", budget.git.max_chars),
             ("git.timeout_ms", budget.git.timeout_ms),
+            (
+                "conversation.max_messages",
+                u64::from(budget.conversation.max_messages),
+            ),
+            (
+                "conversation.max_window_days",
+                u64::from(budget.conversation.max_window_days),
+            ),
+            ("conversation.max_chars", budget.conversation.max_chars),
+            (
+                "conversation.max_response_bytes",
+                budget.conversation.max_response_bytes,
+            ),
+            ("conversation.timeout_ms", budget.conversation.timeout_ms),
+            (
+                "conversation.max_requests",
+                u64::from(budget.conversation.max_requests),
+            ),
             (
                 "version_diff.max_lines",
                 u64::from(budget.version_diff.max_lines),
@@ -300,6 +339,7 @@ mod tests {
         "connector":{"max_concurrent":1,"max_concurrent_per_connection":1,"max_concurrent_per_member":1,"member_fetches_per_window":1,"member_window_ms":1},
         "web":{"max_bytes":1,"max_chars":1,"timeout_ms":1,"max_redirects":1},
         "git":{"max_bytes":1,"max_chars":1,"timeout_ms":1},
+        "conversation":{"max_messages":1,"max_window_days":1,"max_chars":1,"max_response_bytes":1,"timeout_ms":1,"max_requests":1},
         "version_diff":{"max_lines":1,"max_changed_lines":1,"context_lines":1}}"#;
 
     #[test]
@@ -362,6 +402,17 @@ mod tests {
                 max_bytes: 1_048_576,
                 max_chars: 200_000,
                 timeout_ms: 5000
+            }
+        );
+        assert_eq!(
+            budget.conversation,
+            ConversationBudget {
+                max_messages: 200,
+                max_window_days: 7,
+                max_chars: 200_000,
+                max_response_bytes: 1_048_576,
+                timeout_ms: 5000,
+                max_requests: 24
             }
         );
         assert_eq!(
@@ -448,6 +499,19 @@ mod tests {
                 r#""git":{"max_bytes":1,"max_chars":1}"#,
             ),
             VALID.replace(r#""git":{"max_bytes":1,"#, r#""git":{"extra":1,"max_bytes":1,"#),
+            // Version 5 requires the conversation section.
+            VALID.replace(
+                ",\n        \"conversation\":{\"max_messages\":1,\"max_window_days\":1,\"max_chars\":1,\"max_response_bytes\":1,\"timeout_ms\":1,\"max_requests\":1}",
+                "",
+            ),
+            VALID.replace(
+                r#""conversation":{"max_messages":1,"max_window_days":1,"max_chars":1,"max_response_bytes":1,"timeout_ms":1,"max_requests":1}"#,
+                r#""conversation":{"max_messages":1,"max_window_days":1,"max_chars":1,"max_response_bytes":1,"timeout_ms":1}"#,
+            ),
+            VALID.replace(
+                r#""conversation":{"max_messages":1,"#,
+                r#""conversation":{"extra":1,"max_messages":1,"#,
+            ),
             // Version 5 requires the version_diff section.
             VALID.replace(
                 ",\n        \"version_diff\":{\"max_lines\":1,\"max_changed_lines\":1,\"context_lines\":1}",
@@ -492,6 +556,12 @@ mod tests {
             ("git", "max_bytes"),
             ("git", "max_chars"),
             ("git", "timeout_ms"),
+            ("conversation", "max_messages"),
+            ("conversation", "max_window_days"),
+            ("conversation", "max_chars"),
+            ("conversation", "max_response_bytes"),
+            ("conversation", "timeout_ms"),
+            ("conversation", "max_requests"),
             ("version_diff", "max_lines"),
             ("version_diff", "max_changed_lines"),
             ("version_diff", "context_lines"),
@@ -534,6 +604,7 @@ mod connector_tests {
             "connector":{connector},
             "web":{{"max_bytes":1,"max_chars":1,"timeout_ms":1,"max_redirects":1}},
             "git":{{"max_bytes":1,"max_chars":1,"timeout_ms":1}},
+            "conversation":{{"max_messages":1,"max_window_days":1,"max_chars":1,"max_response_bytes":1,"timeout_ms":1,"max_requests":1}},
             "version_diff":{{"max_lines":1,"max_changed_lines":1,"context_lines":1}}}}"#
         )
     }

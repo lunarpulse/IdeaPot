@@ -811,6 +811,7 @@ async fn register_inner(
                 revision: None,
                 grant: Some(target.grant),
                 git: Some(GitSource { reference, pin }),
+                conversation: None,
             }),
         },
     )
@@ -909,6 +910,7 @@ pub(super) async fn import_again(
                 committed_at_micros: fetched.committed_at_micros,
             }),
         }),
+        conversation: None,
     };
     revise_imported(context, writes, body, reason, connector).await
 }

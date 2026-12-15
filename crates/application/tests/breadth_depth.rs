@@ -2452,6 +2452,7 @@ async fn store_online_material(w: &World, failed: bool) {
             revision: None,
             grant: None,
             git: None,
+            conversation: None,
         }),
     });
     let text = |n: u128, body: &str| ContentWrite {
@@ -2665,6 +2666,47 @@ async fn only_answer(w: &World) -> ModelAnswer {
     let mut turns = w.view().await.turns;
     assert_eq!(turns.len(), 1);
     serde_json::from_str(&turns.remove(0).answer).expect("a stored answer")
+}
+
+#[tokio::test]
+async fn a_conversation_and_the_claim_citing_it_are_withheld_from_the_check_prompt() {
+    use ideapot_application::services::context_assembler::WITHHELD_RECORDS_NOTICE;
+
+    let w = World::new(3).await;
+    let doc = id(711);
+    ideapot_application::testkit::connector_stub::seed_slack_material(
+        w.store.as_ref(),
+        w.store.as_ref(),
+        w.topic,
+        doc,
+        id(OWNER),
+        "CONVERSATION-TITLE",
+        "CONVERSATION-BODY I agree",
+    )
+    .await;
+    let cited = w.claim(OWNER, "CITING-CLAIM-BODY", vec![cite(doc)]).await;
+    w.claim(OWNER, "PLAIN-CLAIM-BODY", Vec::new()).await;
+    w.check(vec![area("Cost", AreaImportance::High)])
+        .await
+        .expect("check");
+    let request = w.model.last();
+    let sent = format!("{}\n{}", request.instructions, request.data);
+    for absent in [
+        "CONVERSATION-BODY",
+        "CONVERSATION-TITLE",
+        "CITING-CLAIM-BODY",
+    ] {
+        assert!(!sent.contains(absent), "{absent}");
+    }
+    assert!(request.data.contains("PLAIN-CLAIM-BODY"));
+    assert!(request.instructions.contains(WITHHELD_RECORDS_NOTICE));
+    let stored = output(&w.only_check().await);
+    let missing = &stored.answer.partial_perspective.missing;
+    assert!(!missing.is_empty(), "{missing:?}");
+    assert!(missing
+        .iter()
+        .all(|record| record.kind == PerspectiveKind::SourceNotSent));
+    assert_eq!(missing[0].target, PerspectiveTarget::Claim { id: cited });
 }
 
 #[tokio::test]

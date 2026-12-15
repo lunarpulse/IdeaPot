@@ -56,6 +56,7 @@ fn observed_source(body: &[u8], marker: u128) -> ConnectorSource {
         revision: Some(r(marker, 1)),
         grant: None,
         git: None,
+        conversation: None,
     }
 }
 
@@ -122,6 +123,7 @@ fn git_source(body: &[u8], commit: char, marker: u128) -> ConnectorSource {
                 committed_at_micros: 1_700_000_050_000_000,
             }),
         }),
+        conversation: None,
     }
 }
 

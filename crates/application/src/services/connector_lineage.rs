@@ -403,6 +403,7 @@ mod tests {
                     revision: None,
                     grant: None,
                     git: None,
+                    conversation: None,
                 }),
             }),
         )

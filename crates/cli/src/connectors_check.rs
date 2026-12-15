@@ -100,7 +100,7 @@ mod tests {
 
     const PLANTED: &str = "ideapot-planted-0123456789abcdef0123456789abcdef";
 
-    const CONFIG: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
+    const CONFIG: &str = r#"{ "version": 4, "basis": "fixture", "connections": [
       { "id": "fake-docs", "kind": "web", "label": "Docs", "boundary": "connection_internal",
         "network": "private", "origins": ["http://connector-fake:8090"], "auth": {"scheme": "none"} },
       { "id": "fake-auth-docs", "kind": "web", "label": "Auth docs",
@@ -285,7 +285,7 @@ mod tests {
         // A config that carries a value-looking key is refused without echo.
         tokio::fs::write(
             lab.config(),
-            format!(r#"{{"version":3,"basis":"b","connections":[],"token":"{PLANTED}"}}"#),
+            format!(r#"{{"version":4,"basis":"b","connections":[],"token":"{PLANTED}"}}"#),
         )
         .await
         .unwrap();
@@ -294,7 +294,7 @@ mod tests {
         assert!(!format!("{report:?}").contains(PLANTED));
         let _ = tokio::fs::remove_dir_all(&lab.0).await;
     }
-    const GIT_CONFIG: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
+    const GIT_CONFIG: &str = r#"{ "version": 4, "basis": "fixture", "connections": [
       { "id": "fake-git", "kind": "git", "label": "Git", "network": "private",
         "api_base": "http://git.connector-fake.test:8092/api/v3",
         "repositories": ["team/handbook"],
@@ -355,6 +355,47 @@ mod tests {
             assert_eq!(report.stderr, [line]);
             assert!(!format!("{report:?}").contains(PLANTED));
         }
+        let _ = tokio::fs::remove_dir_all(&lab.0).await;
+    }
+
+    const SLACK_CONFIG: &str = r#"{ "version": 4, "basis": "fixture", "connections": [
+      { "id": "fake-slack", "kind": "slack", "label": "Slack", "network": "private",
+        "api_origin": "http://slack.connector-fake.test:8093",
+        "workspace_url": "https://fake-workspace.slack.test",
+        "auth": {"scheme": "bearer", "secret_file": "fake-auth-docs-token"},
+        "allow_http_credentials": true } ] }"#;
+
+    #[tokio::test]
+    async fn a_slack_connection_is_checked_like_the_others_and_needs_a_credential() {
+        let lab = Lab::new().await;
+        tokio::fs::write(lab.config(), SLACK_CONFIG).await.unwrap();
+        let report = lab.check(Some(&lab.0)).await;
+        assert_eq!(
+            report.stdout,
+            ["fake-slack: no credential \u{2014} file not found"]
+        );
+        assert_eq!(report.code, 1);
+        lab.secret(format!("{PLANTED}\n").as_bytes(), 0o600).await;
+        let report = lab.check(Some(&lab.0)).await;
+        assert_eq!(report.stdout, ["fake-slack: credential ready"]);
+        assert_eq!(report.code, 0);
+        assert!(!format!("{report:?}").contains(PLANTED));
+        // A Slack connection without a credential is a configuration error.
+        tokio::fs::write(
+            lab.config(),
+            SLACK_CONFIG.replace(
+                r#"{"scheme": "bearer", "secret_file": "fake-auth-docs-token"}"#,
+                r#"{"scheme": "none"}"#,
+            ),
+        )
+        .await
+        .unwrap();
+        let report = lab.check(Some(&lab.0)).await;
+        assert_eq!(report.code, 2);
+        assert_eq!(
+            report.stderr,
+            ["connectors config: connector fake-slack: a Slack connection needs a bearer credential"]
+        );
         let _ = tokio::fs::remove_dir_all(&lab.0).await;
     }
 }

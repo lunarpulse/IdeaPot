@@ -59,19 +59,19 @@ const THIRD: u128 = 3;
 const OUTSIDER: u128 = 99;
 const NOW_MS: i64 = 1_700_000_000_000;
 
-const CONFIG: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
+const CONFIG: &str = r#"{ "version": 4, "basis": "fixture", "connections": [
   { "id": "fake-docs", "kind": "web", "label": "Fake team docs", "boundary": "connection_internal",
     "network": "private", "auth": {"scheme": "none"}, "origins": ["http://connector-fake:8090"] },
   { "id": "fake-public", "kind": "web", "label": "Fake public web", "boundary": "public_web",
     "network": "public", "auth": {"scheme": "none"}, "origins": ["http://public-web.connector-fake.test:8090"] } ] }"#;
 
 /// `fake-docs` is gone; `fake-public` remains.
-const CONFIG_WITHOUT_DOCS: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
+const CONFIG_WITHOUT_DOCS: &str = r#"{ "version": 4, "basis": "fixture", "connections": [
   { "id": "fake-public", "kind": "web", "label": "Fake public web", "boundary": "public_web",
     "network": "public", "auth": {"scheme": "none"}, "origins": ["http://public-web.connector-fake.test:8090"] } ] }"#;
 
 /// `fake-docs` now allows another origin only.
-const CONFIG_MOVED: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
+const CONFIG_MOVED: &str = r#"{ "version": 4, "basis": "fixture", "connections": [
   { "id": "fake-docs", "kind": "web", "label": "Fake team docs", "boundary": "connection_internal",
     "network": "private", "auth": {"scheme": "none"}, "origins": ["http://moved.connector-fake:8090"] } ] }"#;
 
@@ -140,6 +140,7 @@ fn sentence(issue: ConnectorIssue) -> &'static str {
             "The path is not a regular file (a directory, symbolic link or submodule)"
         }
         ConnectorIssue::LfsPointer => "The document is stored in Git LFS, which is not supported",
+        ConnectorIssue::DirectConversation => "The conversation is a direct message",
     }
 }
 
@@ -636,6 +637,7 @@ fn raw_online(w: &World, n: u128, issue: Option<ConnectorIssue>) -> MaterialRegi
             revision: None,
             grant: Some(w.grant),
             git: None,
+            conversation: None,
         }),
     }
 }
@@ -722,6 +724,7 @@ fn fetched_source(w: &World, provider: u128, connection: &str) -> ConnectorSourc
         revision: Some(reference(provider + 1)),
         git: None,
         grant: Some(w.grant),
+        conversation: None,
     }
 }
 

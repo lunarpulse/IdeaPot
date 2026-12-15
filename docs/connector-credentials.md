@@ -1,6 +1,7 @@
 # Connector credentials: who owns them, where they live, how to rotate them
 
-IdeaPot reads documents from external connections (today: web documents).
+IdeaPot reads documents and conversations from external connections (web
+documents, Git documents and Slack conversations).
 A connection that needs a credential gets it from a **secret file the operator
 owns**. The product never stores, shows, logs or asks for the value.
 
@@ -19,12 +20,12 @@ owns**. The product never stores, shows, logs or asks for the value.
 
 ## Configuration
 
-`IDEAPOT_CONNECTORS_CONFIG` names a versioned JSON file (version **3**; an
+`IDEAPOT_CONNECTORS_CONFIG` names a versioned JSON file (version **4**; an
 older file stops startup). Each connection says how it authenticates and
 names a secret **file**, never a value:
 
 ```json
-{ "version": 3, "basis": "fixture", "connections": [
+{ "version": 4, "basis": "fixture", "connections": [
   { "id": "docs", "kind": "web", "label": "Team docs",
     "boundary": "connection_internal", "network": "private",
     "origins": ["https://docs.example.org"],
@@ -90,6 +91,49 @@ REST API. It takes `api_base` and `repositories` instead of `boundary` and
   `fake-git-token` before any spec runs (`e2e/global-setup.ts`), so the check
   reports the Git connection whichever spec runs first; the Git spec replaces
   it with a random token of its own.
+
+### A Slack connection
+
+A `slack` connection reads one thread or one time window of an allowed
+channel through the Slack Web API (`conversations.info`,
+`conversations.replies`, `conversations.history`, `users.info`; display names
+only). It takes `api_origin` and `workspace_url` and a `bearer` credential:
+
+```json
+  { "id": "workspace", "kind": "slack", "label": "Team Slack", "network": "public",
+    "api_origin": "https://slack.com",
+    "workspace_url": "https://example.slack.com",
+    "auth": { "scheme": "bearer", "secret_file": "slack-bot-token" } }
+```
+
+- `api_origin` is an origin (domain host, no IP address, no path); the real
+  Slack service is `https://slack.com`. `workspace_url` is an `https` origin
+  used only to build the permalinks members read as text: it is never fetched.
+  `auth` must be `bearer` (`none` stops startup with
+  `connector {id}: a Slack connection needs a bearer credential`).
+- Create a Slack app and give its **bot token** these scopes and no others:
+  `channels:read`, `groups:read`, `channels:history`, `groups:history` and
+  `users:read`. Do not add `users:read.email`, `chat:write` or any `im:*` /
+  `mpim:*` scope: without them the provider itself cannot return a direct or
+  group direct message, which is the first line of defence behind IdeaPot's
+  own refusal of those.
+- **Invite the bot to each channel** a sharing administrator will allow
+  (`/invite @bot`). IdeaPot reads a channel only when the bot is a member **and**
+  the topic has a grant for that channel
+  (`admin connector-scope grant … --channel C0123ABCD`); a channel the bot
+  has not joined is `The source denied access` even when it is public.
+- A bot token can read every channel the bot joined, so the provider-side
+  membership is the ceiling of what any member can import. Revoking a grant
+  stops new previews and registrations for the topic at once. Removing the
+  bot from the channel stops every content read, but while the topic's grant is
+  active a member can still preview the resulting `The source denied access`
+  answer and register it as an unconfirmed material: revoke the topic's grant
+  to stop both.
+- Wiring, file rules, rotation, revocation and `ideapot-cli connectors check`
+  are the same as for a web connection. The e2e profiles install a baseline
+  `fake-slack-token` before any spec runs (`e2e/global-setup.ts`). Only the
+  fake Slack host of the e2e profiles has been exercised: compatibility with
+  the real Slack service is checked separately (deferred-work).
 
 ## Wiring the files
 

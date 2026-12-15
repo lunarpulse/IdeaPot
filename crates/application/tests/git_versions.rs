@@ -57,7 +57,7 @@ const OUTSIDER: u128 = 99;
 const NOW_MS: i64 = 1_700_000_000_000;
 const COMMITTED_AT: i64 = 1_699_999_000_000_000;
 
-const CONFIG: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
+const CONFIG: &str = r#"{ "version": 4, "basis": "fixture", "connections": [
   { "id": "fake-git", "kind": "git", "label": "Fake Git host", "network": "private",
     "api_base": "http://git.connector-fake.test:8092/api/v3",
     "repositories": ["team/handbook"],
@@ -1314,7 +1314,7 @@ async fn a_connection_gone_from_the_configuration_is_answered_only_while_the_sco
     let w = World::new().await;
     let material = w.register().await;
     let without = Arc::new(StubConnectorFetch::new(
-        ConnectorsConfig::parse(r#"{ "version": 3, "basis": "fixture", "connections": [] }"#)
+        ConnectorsConfig::parse(r#"{ "version": 4, "basis": "fixture", "connections": [] }"#)
             .expect("config"),
     ));
     let reads = RevokesOnSecondRead {

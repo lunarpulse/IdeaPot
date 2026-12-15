@@ -1,4 +1,4 @@
-{ "version": 3, "basis": "fixture", "connections": [
+{ "version": 4, "basis": "fixture", "connections": [
   { "id": "fake-docs", "kind": "web", "label": "Fake team docs", "boundary": "connection_internal",
     "network": "private", "origins": ["http://connector-fake:8090"],
     "auth": { "scheme": "none" } },
@@ -12,4 +12,9 @@
     "api_base": "http://git.connector-fake.test:8092/api/v3",
     "repositories": ["team/handbook", "team/locked", "team/ungranted"],
     "auth": { "scheme": "bearer", "secret_file": "fake-git-token" },
+    "allow_http_credentials": true },
+  { "id": "fake-slack", "kind": "slack", "label": "Fake Slack", "network": "private",
+    "api_origin": "http://slack.connector-fake.test:8093",
+    "workspace_url": "https://fake-workspace.slack.test",
+    "auth": { "scheme": "bearer", "secret_file": "fake-slack-token" },
     "allow_http_credentials": true } ] }

@@ -21,9 +21,10 @@ use parking_lot::Mutex;
 
 use crate::connectors_config::{ConnectorAuth, ConnectorsConfig};
 use crate::ports::connector::{
-    ConnectorCredentialPort, ConnectorFetchPort, ConnectorSecret, CredentialProblem, GitAt,
-    GitFetchOutcome, GitFetchRequest, GitTrackOutcome, GitTrackRequest, SecretFileName,
-    WebFetchOutcome, WebFetchRequest,
+    ConnectorCredentialPort, ConnectorFetchPort, ConnectorSecret, ConversationFetchOutcome,
+    ConversationFetchRequest, CredentialProblem, GitAt, GitFetchOutcome, GitFetchRequest,
+    GitTrackOutcome, GitTrackRequest, SecretFileName, SpeakerName, WebFetchOutcome,
+    WebFetchRequest,
 };
 use crate::{ConnectorIssue, GitObjectId, Uuid};
 
@@ -70,6 +71,27 @@ pub struct GitTrackHits {
     pub history: usize,
     pub compare: usize,
     pub contents: usize,
+}
+
+/// One conversation read that reached the port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConversationCall {
+    pub channel: String,
+    /// The range's scope body (`slack-thread-v1\n…` or `slack-window-v1\n…`).
+    pub scope: String,
+}
+
+/// How many requests of each Slack method the reads would have sent a real
+/// workspace, as far as a scripted outcome tells: every read asks for the
+/// channel (`info`); only a read that found a conversation went on to the
+/// thread's `replies` or the window's `history` and looked up each distinct
+/// named speaker once (`users`). A failure is counted as `info` only.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ConversationHits {
+    pub info: usize,
+    pub replies: usize,
+    pub history: usize,
+    pub users: usize,
 }
 
 /// A valid git object id derived from `seed`: 40 hexadecimal digits.
@@ -139,6 +161,11 @@ pub struct StubConnectorFetch {
     track_sequences: Mutex<BTreeMap<GitKey, VecDeque<GitTrackOutcome>>>,
     track_calls: Mutex<Vec<GitTrackCall>>,
     track_hits: Mutex<GitTrackHits>,
+    conversation_scripts: Mutex<BTreeMap<String, ConversationFetchOutcome>>,
+    conversation_sequences: Mutex<BTreeMap<String, VecDeque<ConversationFetchOutcome>>>,
+    conversation_calls: Mutex<Vec<ConversationCall>>,
+    conversation_hits: Mutex<ConversationHits>,
+    conversation_forbidden: Mutex<Vec<Vec<String>>>,
 }
 
 impl StubConnectorFetch {
@@ -160,6 +187,11 @@ impl StubConnectorFetch {
             track_sequences: Mutex::new(BTreeMap::new()),
             track_calls: Mutex::new(Vec::new()),
             track_hits: Mutex::new(GitTrackHits::default()),
+            conversation_scripts: Mutex::new(BTreeMap::new()),
+            conversation_sequences: Mutex::new(BTreeMap::new()),
+            conversation_calls: Mutex::new(Vec::new()),
+            conversation_hits: Mutex::new(ConversationHits::default()),
+            conversation_forbidden: Mutex::new(Vec::new()),
             timeouts: Mutex::new(Vec::new()),
             echo: Mutex::new(false),
         }
@@ -325,6 +357,45 @@ impl StubConnectorFetch {
         self.track_sequences
             .lock()
             .insert(git_key(repository, path, branch), outcomes.into());
+    }
+
+    /// The outcome of every later read of the conversation range whose scope
+    /// body is `scope_body` ([`crate::ConversationScope::to_body`]). A read
+    /// without a script fails as `NotFound`.
+    pub fn script_conversation(&self, scope_body: &str, outcome: ConversationFetchOutcome) {
+        self.conversation_scripts
+            .lock()
+            .insert(scope_body.to_owned(), outcome);
+    }
+
+    /// The outcomes of the next reads of one range, one per call in order;
+    /// the last one answers every later call. A sequence takes precedence over
+    /// a plain [`script_conversation`](Self::script_conversation).
+    pub fn script_conversation_sequence(
+        &self,
+        scope_body: &str,
+        outcomes: Vec<ConversationFetchOutcome>,
+    ) {
+        self.conversation_sequences
+            .lock()
+            .insert(scope_body.to_owned(), outcomes.into());
+    }
+
+    /// Every conversation read that reached the port, in order.
+    pub fn conversation_calls(&self) -> Vec<ConversationCall> {
+        self.conversation_calls.lock().clone()
+    }
+
+    /// The requests of each Slack method the conversation reads would have
+    /// sent.
+    pub fn conversation_hits(&self) -> ConversationHits {
+        *self.conversation_hits.lock()
+    }
+
+    /// The forbidden credential values each conversation read was given, in
+    /// order (a scripted test double: real code never keeps them).
+    pub fn conversation_forbidden(&self) -> Vec<Vec<String>> {
+        self.conversation_forbidden.lock().clone()
     }
 
     /// Every tracking read that reached the port, in order.
@@ -545,6 +616,87 @@ impl ConnectorFetchPort for StubConnectorFetch {
         }
         outcome
     }
+
+    async fn fetch_conversation(
+        &self,
+        request: ConversationFetchRequest<'_>,
+    ) -> ConversationFetchOutcome {
+        self.conversation(request).await
+    }
+}
+
+impl StubConnectorFetch {
+    async fn conversation(
+        &self,
+        request: ConversationFetchRequest<'_>,
+    ) -> ConversationFetchOutcome {
+        let body = request.scope.to_body();
+        let sequenced = {
+            let mut sequences = self.conversation_sequences.lock();
+            sequences.get_mut(&body).and_then(|queue| {
+                if queue.len() > 1 {
+                    queue.pop_front()
+                } else {
+                    queue.front().cloned()
+                }
+            })
+        };
+        let mut outcome = sequenced.unwrap_or_else(|| {
+            self.conversation_scripts
+                .lock()
+                .get(&body)
+                .cloned()
+                .unwrap_or(ConversationFetchOutcome::Failed(ConnectorIssue::NotFound))
+        });
+        self.timeouts.lock().push(request.budget.timeout_ms);
+        self.conversation_forbidden.lock().push(
+            request
+                .forbidden
+                .iter()
+                .map(|secret| secret.expose().to_owned())
+                .collect(),
+        );
+        let value = request.credential.map(|secret| secret.expose().to_owned());
+        let judged = matches!(request.connection.auth, ConnectorAuth::Bearer { .. });
+        let seen = self.present(judged, value.as_deref());
+        self.presented.lock().push((seen, value.clone()));
+        if judged && self.accepted.lock().is_some() && seen != Presented::Accepted {
+            outcome = ConversationFetchOutcome::Failed(ConnectorIssue::AccessDenied);
+        } else if let (ConversationFetchOutcome::Fetched(fetched), Some(value), true) =
+            (&mut outcome, &value, *self.echo.lock())
+        {
+            if let Some(message) = fetched.messages.first_mut() {
+                message.text.push_str(value);
+            }
+        }
+        {
+            let mut hits = self.conversation_hits.lock();
+            hits.info += 1;
+            if let ConversationFetchOutcome::Fetched(fetched) = &outcome {
+                match request.scope {
+                    crate::ConversationScope::Thread { .. } => hits.replies += 1,
+                    crate::ConversationScope::Window { .. } => hits.history += 1,
+                }
+                let mut named: Vec<&SpeakerName> = Vec::new();
+                for message in &fetched.messages {
+                    if message.speaker != SpeakerName::Unknown && !named.contains(&&message.speaker)
+                    {
+                        named.push(&message.speaker);
+                    }
+                }
+                hits.users += named.len();
+            }
+        }
+        self.conversation_calls.lock().push(ConversationCall {
+            channel: request.scope.channel().to_owned(),
+            scope: body,
+        });
+        let pending = self.hook.lock().as_ref().map(|hook| hook());
+        if let Some(pending) = pending {
+            pending.await;
+        }
+        outcome
+    }
 }
 
 /// An admission whose limits never refuse, for tests that are not about
@@ -614,6 +766,31 @@ pub async fn seed_git_scope(
         topic_id,
         connection,
         crate::ConnectorKind::Git,
+        scope.to_body(),
+        scope.digest(),
+    )
+    .await
+}
+
+/// [`seed_connector_scope`] for one Slack channel: the `channel-scope-v1`
+/// body of `channel`, granted with kind Slack.
+///
+/// # Panics
+/// When the channel is invalid or the store refuses the commit.
+pub async fn seed_channel_scope(
+    commit: &dyn crate::CommitPort,
+    ledger: &dyn crate::LedgerReaderPort,
+    topic_id: Uuid,
+    connection: &str,
+    channel: &str,
+) -> Uuid {
+    let scope = crate::ChannelScope::new(channel).expect("seed_channel_scope: scope");
+    seed_scope_body(
+        commit,
+        ledger,
+        topic_id,
+        connection,
+        crate::ConnectorKind::Slack,
         scope.to_body(),
         scope.digest(),
     )
@@ -786,6 +963,7 @@ pub async fn seed_connector_material(
             revision: None,
             grant: Some(grant),
             git: None,
+            conversation: None,
         }),
     });
     let write = |n: u128, text: &str| ContentWrite {
@@ -912,6 +1090,7 @@ pub async fn seed_git_material(
                     committed_at_micros: 1_699_999_000_000_000,
                 }),
             }),
+            conversation: None,
         }),
     });
     let write = |n: u128, text: &str| ContentWrite {
@@ -964,5 +1143,166 @@ pub async fn seed_git_material(
         })
         .await
         .expect("seed_git_material: commit");
+    grant
+}
+
+/// The channel and thread [`seed_slack_material`] registers.
+pub const SEED_SLACK_CHANNEL: &str = "C0ABCDEFGH";
+pub const SEED_SLACK_THREAD_ROOT: &str = "1762765920.000100";
+
+/// [`seed_connector_material`] for a Slack conversation: a confirmed thread
+/// registration of `registrant` for the connection `fake-slack` (4 messages
+/// from 3 speakers in the private channel [`SEED_SLACK_CHANNEL`]), under a
+/// channel grant it seeds. `body` is the stored transcript. Returns the grant.
+///
+/// # Panics
+/// When the store refuses a commit.
+pub async fn seed_slack_material(
+    commit: &dyn crate::CommitPort,
+    ledger: &dyn crate::LedgerReaderPort,
+    topic_id: Uuid,
+    material_id: Uuid,
+    registrant: Uuid,
+    title: &str,
+    body: &str,
+) -> Uuid {
+    seed_slack_material_in(
+        commit,
+        ledger,
+        topic_id,
+        material_id,
+        registrant,
+        (title, body),
+        SEED_SLACK_CHANNEL,
+    )
+    .await
+}
+
+/// [`seed_slack_material`] whose stored scope body names `scope_channel`
+/// instead of the channel the seeded grant names: a record that contradicts
+/// its own grant. `texts` is the title and the stored transcript.
+///
+/// # Panics
+/// When the store refuses a commit.
+pub async fn seed_slack_material_in(
+    commit: &dyn crate::CommitPort,
+    ledger: &dyn crate::LedgerReaderPort,
+    topic_id: Uuid,
+    material_id: Uuid,
+    registrant: Uuid,
+    texts: (&str, &str),
+    scope_channel: &str,
+) -> Uuid {
+    use crate::{
+        canonicalize, Actor, ActorKind, CommitBatch, ConnectorKind, ConnectorSource,
+        ConnectorVersion, ContentDigest, ContentRef, ContentWrite, ConversationScope,
+        ConversationSource, ConversationUnit, DomainEvent, EventHeader, ExpectedStreamVersion,
+        IdempotencyKey, IdempotencyRecord, MaterialAudience, MaterialRegistered, OnlineFormat,
+        RecordedDomainEvent, SourceBoundary,
+    };
+
+    let (title, body) = texts;
+    let grant =
+        seed_channel_scope(commit, ledger, topic_id, "fake-slack", SEED_SLACK_CHANNEL).await;
+    let reference = |n: u128| ContentRef {
+        content_id: Uuid::from_u128(0x5eed_0000_0000_0000_0000 | (material_id.as_u128() << 8) | n),
+        version: 1,
+    };
+    let digest = ContentDigest::of(body.as_bytes());
+    let scope = ConversationScope::Thread {
+        channel: scope_channel.into(),
+        root: SEED_SLACK_THREAD_ROOT.into(),
+    };
+    let event = DomainEvent::MaterialRegistered(MaterialRegistered {
+        schema_version: 1,
+        material_id,
+        topic_id,
+        title: reference(0),
+        body: reference(1),
+        original_location: Some(reference(2)),
+        source_revision: Some(reference(3)),
+        authored_at_micros: None,
+        audience: MaterialAudience::Registrant,
+        registered_by: registrant,
+        attachment: None,
+        offline: None,
+        connector: Some(ConnectorSource {
+            kind: ConnectorKind::Slack,
+            connection: "fake-slack".into(),
+            provider: reference(4),
+            boundary: SourceBoundary::PrivateChannel,
+            collected_at_micros: 1_700_000_000_000_000,
+            version: Some(ConnectorVersion::ContentDigest),
+            format: Some(OnlineFormat::Conversation),
+            body_sha256: Some(digest),
+            issue: None,
+            revision: None,
+            grant: Some(grant),
+            git: None,
+            conversation: Some(ConversationSource {
+                unit: ConversationUnit::Thread,
+                scope: reference(5),
+                label: reference(6),
+                messages: 4,
+                speakers: 3,
+            }),
+        }),
+    });
+    let write = |n: u128, text: &str| ContentWrite {
+        reference: reference(n),
+        body: text.to_owned(),
+    };
+    commit
+        .commit(CommitBatch {
+            expected_versions: vec![ExpectedStreamVersion {
+                stream_id: material_id,
+                version: 0,
+            }],
+            topic_guard: None,
+            events: vec![RecordedDomainEvent {
+                header: EventHeader {
+                    schema_version: 1,
+                    event_id: Uuid::from_u128(0x5eed_0001_0000_0000_0000 | material_id.as_u128()),
+                    causation_id: material_id,
+                    correlation_id: material_id,
+                    actor: Actor {
+                        kind: ActorKind::Human,
+                        id: registrant.to_string(),
+                    },
+                    recorded_at: 1,
+                    stream_id: material_id,
+                    payload: canonicalize(&event),
+                },
+                event,
+            }],
+            content_writes: vec![
+                write(0, title),
+                write(1, body),
+                write(
+                    2,
+                    &format!(
+                        "https://fake-workspace.slack.test/archives/{scope_channel}/p1762765920000100"
+                    ),
+                ),
+                write(3, &format!("sha256:{digest}")),
+                write(4, "Fake Slack"),
+                write(5, &scope.to_body()),
+                write(6, "Thread started 2025-11-10 09:12 UTC"),
+            ],
+            attachment_writes: Vec::new(),
+            reservation_judged_at_micros: None,
+            idempotency: IdempotencyRecord {
+                key: IdempotencyKey {
+                    principal_id: registrant,
+                    command_type: "SeedSlackMaterial".into(),
+                    scope_marker: material_id.to_string(),
+                    key: material_id,
+                },
+                request_digest: [0; 32],
+                result_bytes: Vec::new(),
+            },
+        })
+        .await
+        .expect("seed_slack_material: commit");
     grant
 }

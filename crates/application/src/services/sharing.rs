@@ -484,18 +484,23 @@ impl SharingService {
                 // The same current body, channel and status S-05 shows.
                 // Sharing later explicitly authorizes the revised material.
                 let status = current.status().map_err(|_| SharingError::Unavailable)?;
+                let source = current.current_connector().or(item.connector.as_ref());
                 // The closed boundary of the stored copy, from the version
                 // shown; nothing else of the connector source is exposed.
-                let online_boundary =
-                    current
-                        .current_connector()
-                        .or(item.connector.as_ref())
-                        .map(|source| match source.boundary {
-                            crate::SourceBoundary::PublicWeb => SourceBoundaryWire::PublicWeb,
-                            crate::SourceBoundary::ConnectionInternal => {
-                                SourceBoundaryWire::ConnectionInternal
-                            }
-                        });
+                let online_boundary = source.map(|source| match source.boundary {
+                    crate::SourceBoundary::PublicWeb => SourceBoundaryWire::PublicWeb,
+                    crate::SourceBoundary::ConnectionInternal => {
+                        SourceBoundaryWire::ConnectionInternal
+                    }
+                    crate::SourceBoundary::PublicChannel => SourceBoundaryWire::PublicChannel,
+                    crate::SourceBoundary::PrivateChannel => SourceBoundaryWire::PrivateChannel,
+                });
+                // What the copy covers, never who spoke or which connection.
+                let conversation_scope =
+                    match source.and_then(|source| source.conversation.as_ref()) {
+                        Some(conversation) => Some(self.text(&conversation.label).await?),
+                        None => None,
+                    };
                 result.material_metadata = Some(SharingMaterialMetadataWire {
                     original_location: match &item.original_location {
                         Some(reference) => self.text(reference).await?,
@@ -521,6 +526,7 @@ impl SharingService {
                         None => None,
                     },
                     online_boundary,
+                    conversation_scope,
                 });
             }
             SharedItem::Insight { body, .. } => {

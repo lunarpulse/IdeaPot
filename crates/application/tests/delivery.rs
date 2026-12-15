@@ -2649,6 +2649,7 @@ async fn register_online(f: &Fixture, material: Uuid, base: u128, title: &str, f
             revision: None,
             grant: Some(grant),
             git: None,
+            conversation: None,
         }),
     });
     commit_raw(

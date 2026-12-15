@@ -42,9 +42,9 @@ use ideapot_application::connectors_config::{
 };
 use ideapot_application::input_budget::WebBudget;
 use ideapot_application::{
-    ConnectorCredentialPort, ConnectorFetchPort, ConnectorIssue, FetchedBody, GitFetchOutcome,
-    GitFetchRequest, GitTrackOutcome, GitTrackRequest, OnlineFormat, WebFetchOutcome,
-    WebFetchRequest,
+    ConnectorCredentialPort, ConnectorFetchPort, ConnectorIssue, ConversationFetchOutcome,
+    ConversationFetchRequest, FetchedBody, GitFetchOutcome, GitFetchRequest, GitTrackOutcome,
+    GitTrackRequest, OnlineFormat, WebFetchOutcome, WebFetchRequest,
 };
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{
@@ -517,6 +517,14 @@ impl ConnectorFetchPort for WebFetcher {
     async fn track_git(&self, _request: GitTrackRequest<'_>) -> GitTrackOutcome {
         GitTrackOutcome::Refused
     }
+
+    /// A web fetcher serves no Slack connection either.
+    async fn fetch_conversation(
+        &self,
+        _request: ConversationFetchRequest<'_>,
+    ) -> ConversationFetchOutcome {
+        ConversationFetchOutcome::Refused
+    }
 }
 
 /// Fixture constructors for the adapter tests and the test-kit's fake
@@ -585,7 +593,7 @@ mod tests {
     #[tokio::test]
     async fn credentials_never_go_over_http_unless_the_connection_allows_it() {
         let config = ConnectorsConfig::parse(
-            r#"{"version":3,"basis":"b","connections":[{"id":"c1","kind":"web","label":"L",
+            r#"{"version":4,"basis":"b","connections":[{"id":"c1","kind":"web","label":"L",
             "boundary":"connection_internal","network":"private","origins":["http://auth.test:1"],
             "auth":{"scheme":"bearer","secret_file":"tok"},"allow_http_credentials":true}]}"#,
         )

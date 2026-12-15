@@ -149,8 +149,9 @@ pub use ideapot_domain::connector::{
     CONNECTOR_SCOPE_NAMESPACE, MAX_ACTIVE_SCOPES,
 };
 pub use ideapot_domain::connector::{
-    git_path_is_valid, git_repository_is_valid, path_prefix_permits, GitScope, GitScopeError,
-    GIT_SCOPE_HEADER, MAX_GIT_PATH_CHARS,
+    git_path_is_valid, git_repository_is_valid, path_prefix_permits, slack_channel_id_is_direct,
+    slack_channel_id_is_valid, ChannelScope, ChannelScopeError, GitScope, GitScopeError,
+    CHANNEL_SCOPE_HEADER, GIT_SCOPE_HEADER, MAX_GIT_PATH_CHARS,
 };
 pub use ideapot_domain::delivery::{
     decide_confirm_delivery, decide_export, decide_redelivery_link, delivery_stream_id,
@@ -187,10 +188,12 @@ pub use ports::anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, Anchori
 pub use ports::automatic_questions::{AutomaticQuestionView, AutomaticRunView};
 pub use ports::blob_store::{BlobStoreError, BlobStorePort};
 pub use ports::connector::{
-    secret_forms, ConnectorCredentialPort, ConnectorFetchPort, ConnectorSecret, CredentialProblem,
-    FetchedBody, GitAt, GitDocument, GitFetchOutcome, GitFetchRequest, GitTrackOutcome,
-    GitTrackRequest, GitTracked, PermittedGitScopes, PermittedWebScopes, SecretFileName,
-    WebFetchOutcome, WebFetchRequest, MAX_SECRET_BYTES,
+    secret_forms, ConnectorCredentialPort, ConnectorFetchPort, ConnectorSecret,
+    ConversationFetchOutcome, ConversationFetchRequest, CredentialProblem, FetchedBody,
+    FetchedConversation, FetchedMessage, GitAt, GitDocument, GitFetchOutcome, GitFetchRequest,
+    GitTrackOutcome, GitTrackRequest, GitTracked, PermittedChannelScopes, PermittedGitScopes,
+    PermittedWebScopes, SecretFileName, SpeakerName, WebFetchOutcome, WebFetchRequest,
+    MAX_SECRET_BYTES,
 };
 pub use ports::constitution_store::{ConstitutionStoreError, ConstitutionStorePort};
 pub use ports::determinism::{ClockPort, IdPort, RngPort};
@@ -268,10 +271,11 @@ pub use services::connector::admission::{
     connector_admission, AdmissionPermit, AdmissionRefusal, ConnectorAdmission,
 };
 pub use services::connector::{
-    adopt_online_material_version, compare_online_versions, git_sources,
-    import_online_material_again, online_sources, preview_git_document, preview_online_material,
-    refresh_online_material, register_git_document, register_online_material, version_kind_label,
-    ConnectorPorts,
+    adopt_online_material_version, compare_online_versions, conversation_events_only,
+    conversation_sources, git_sources, import_online_material_again, online_sources,
+    preview_conversation, preview_git_document, preview_online_material, refresh_online_material,
+    register_conversation, register_git_document, register_online_material, render_conversation,
+    version_kind_label, ConnectorPorts, RenderedConversation,
 };
 pub use services::connector_scope::{
     check_connector_scope_request, grant_connector_scope, read_connector_scopes,
@@ -387,13 +391,13 @@ pub use ideapot_domain::concept::{
 };
 pub use ideapot_domain::source::{
     git_format_for_path, git_location_body, original_kind, parse_git_location,
-    signature_media_type, version_is_unconfirmed, ConnectorIssue, ConnectorKind, ConnectorSource,
-    ConnectorVersion, ExtractionIssue, ExtractionState, GitObjectId, GitPin, GitReference,
-    GitSource, InputChannel, MaterialAccessLost, MaterialAccessRestored, MaterialAttachment,
-    MaterialAudience, MaterialRegistered, MaterialRevised, MaterialUpstreamChanged,
-    MaterialWithdrawn, OfflineKind, OfflineRecord, OnlineFormat, ReviewedAtSource, SourceBoundary,
-    DOCX_MEDIA_TYPE, IMAGE_MEDIA_TYPES, JPEG_MEDIA_TYPE, PDF_MEDIA_TYPE, PNG_MEDIA_TYPE,
-    WEBP_MEDIA_TYPE,
+    signature_media_type, slack_ts_is_valid, version_is_unconfirmed, ConnectorIssue, ConnectorKind,
+    ConnectorSource, ConnectorVersion, ConversationScope, ConversationSource, ConversationUnit,
+    ExtractionIssue, ExtractionState, GitObjectId, GitPin, GitReference, GitSource, InputChannel,
+    MaterialAccessLost, MaterialAccessRestored, MaterialAttachment, MaterialAudience,
+    MaterialRegistered, MaterialRevised, MaterialUpstreamChanged, MaterialWithdrawn, OfflineKind,
+    OfflineRecord, OnlineFormat, ReviewedAtSource, SourceBoundary, DOCX_MEDIA_TYPE,
+    IMAGE_MEDIA_TYPES, JPEG_MEDIA_TYPE, PDF_MEDIA_TYPE, PNG_MEDIA_TYPE, WEBP_MEDIA_TYPE,
 };
 pub use ideapot_domain::topic::scope_objection::{
     scope_objection_stream_id, JudgeScopeObjection, ObjectionRecord, RaiseScopeObjection,

@@ -71,6 +71,11 @@ pub struct SharingMaterialMetadataWire {
     /// every other material.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub online_boundary: Option<SourceBoundaryWire>,
+    /// What a conversation copy covers, such as `Thread started 2025-11-10
+    /// 09:12 UTC`; present exactly for a conversation material. The screen
+    /// adds the fixed agreement notice beside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_scope: Option<String>,
 }
 fn markdown_channel() -> String {
     "Markdown".into()
@@ -83,6 +88,10 @@ fn markdown_channel() -> String {
 pub enum SourceBoundaryWire {
     PublicWeb,
     ConnectionInternal,
+    /// A conversation in a public channel.
+    PublicChannel,
+    /// A conversation in a private channel.
+    PrivateChannel,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharingContentWire {

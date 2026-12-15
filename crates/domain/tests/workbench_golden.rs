@@ -209,6 +209,7 @@ fn workbench_events_replay_static_canonical_goldens() {
                     revision: None,
                     grant: None,
                     git: None,
+                    conversation: None,
                 }),
             }),
             include_str!("golden/workbench_material_registered_web.canonical.hex"),
@@ -241,6 +242,7 @@ fn workbench_events_replay_static_canonical_goldens() {
                     revision: None,
                     grant: Some(id(60)),
                     git: None,
+                    conversation: None,
                 }),
             }),
             include_str!("golden/workbench_material_registered_web_granted.canonical.hex"),
@@ -273,6 +275,7 @@ fn workbench_events_replay_static_canonical_goldens() {
                     revision: None,
                     grant: None,
                     git: None,
+                    conversation: None,
                 }),
             }),
             include_str!("golden/workbench_material_registered_web_unconfirmed.canonical.hex"),
@@ -305,6 +308,7 @@ fn workbench_events_replay_static_canonical_goldens() {
                     revision: None,
                     grant: None,
                     git: None,
+                    conversation: None,
                 }),
             }),
             include_str!(
@@ -335,6 +339,7 @@ fn workbench_events_replay_static_canonical_goldens() {
                     revision: Some(r(53, 1)),
                     grant: None,
                     git: None,
+                    conversation: None,
                 }),
             }),
             include_str!("golden/material_revised_web.canonical.hex"),
@@ -467,6 +472,7 @@ fn git_registered(unconfirmed: bool) -> MaterialRegistered {
                     committed_at_micros: 1_699_999_000_000_000,
                 }),
             }),
+            conversation: None,
         }),
     }
 }
@@ -521,5 +527,119 @@ fn git_source_json_round_trips_and_web_json_carries_no_git_key() {
     assert_eq!(
         serde_json::from_str::<MaterialRegistered>(&json).unwrap(),
         web
+    );
+}
+
+fn slack_registered(
+    unit: ConversationUnit,
+    boundary: SourceBoundary,
+    issue: Option<ConnectorIssue>,
+) -> MaterialRegistered {
+    let read = issue.is_none();
+    MaterialRegistered {
+        schema_version: 1,
+        topic_id: id(1),
+        material_id: id(80),
+        title: r(81, 1),
+        body: r(82, 1),
+        original_location: Some(r(83, 1)),
+        source_revision: read.then(|| r(84, 1)),
+        authored_at_micros: None,
+        audience: MaterialAudience::Registrant,
+        registered_by: id(2),
+        attachment: None,
+        offline: None,
+        connector: Some(ConnectorSource {
+            kind: ConnectorKind::Slack,
+            connection: "fake-slack".into(),
+            provider: r(85, 1),
+            boundary,
+            collected_at_micros: 1_700_000_000_000_000,
+            version: read.then_some(ConnectorVersion::ContentDigest),
+            format: read.then_some(OnlineFormat::Conversation),
+            body_sha256: read.then(|| ContentDigest::of(b"Slack conversation in #design")),
+            issue,
+            revision: None,
+            grant: Some(id(60)),
+            git: None,
+            conversation: Some(ConversationSource {
+                unit,
+                scope: r(86, 1),
+                label: r(87, 1),
+                messages: if read { 4 } else { 0 },
+                speakers: if read { 3 } else { 0 },
+            }),
+        }),
+    }
+}
+
+/// The Slack goldens are additive: `IDEAPOT_UPDATE_GOLDEN=1` writes a missing
+/// file, a plain run only compares.
+#[test]
+fn slack_material_events_have_additive_static_goldens() {
+    let cases = [
+        (
+            "workbench_material_registered_slack_thread",
+            slack_registered(
+                ConversationUnit::Thread,
+                SourceBoundary::PrivateChannel,
+                None,
+            ),
+        ),
+        (
+            "workbench_material_registered_slack_window",
+            slack_registered(
+                ConversationUnit::Window,
+                SourceBoundary::PublicChannel,
+                None,
+            ),
+        ),
+        (
+            "workbench_material_registered_slack_unconfirmed",
+            slack_registered(
+                ConversationUnit::Thread,
+                SourceBoundary::PrivateChannel,
+                Some(ConnectorIssue::ProviderError),
+            ),
+        ),
+    ];
+    let update = std::env::var_os("IDEAPOT_UPDATE_GOLDEN").is_some();
+    for (name, event) in cases {
+        assert!(event.connector_is_consistent(), "{name}");
+        let event = DomainEvent::MaterialRegistered(event);
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/golden")
+            .join(format!("{name}.canonical.hex"));
+        let rendered = encode_hex(&event);
+        if update {
+            std::fs::write(&path, format!("{rendered}\n")).expect("write golden vector");
+        }
+        let committed = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+            panic!("missing vector {name} ({error}); run with IDEAPOT_UPDATE_GOLDEN=1")
+        });
+        assert_eq!(committed.trim(), rendered, "{name}");
+    }
+}
+
+#[test]
+fn slack_source_json_round_trips_and_other_kinds_carry_no_conversation_key() {
+    let slack = slack_registered(
+        ConversationUnit::Window,
+        SourceBoundary::PublicChannel,
+        None,
+    );
+    let json = serde_json::to_string(&slack).unwrap();
+    assert!(json.contains("\"conversation\""), "{json}");
+    assert_eq!(
+        serde_json::from_str::<MaterialRegistered>(&json).unwrap(),
+        slack
+    );
+    // A Git source (and so every non-Slack one) stores no conversation key.
+    let git = git_registered(false);
+    let json = serde_json::to_string(&git).unwrap();
+    assert!(!json.contains("\"conversation\""), "{json}");
+    assert_eq!(
+        serde_json::from_str::<MaterialRegistered>(&json).unwrap(),
+        git
     );
 }

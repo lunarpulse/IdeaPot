@@ -219,6 +219,7 @@ fn channel_msg(channel: &str) -> Msg {
         crate::machine_text::CHANNEL_OFFLINE => Msg::ChannelOffline,
         crate::machine_text::CHANNEL_ONLINE => Msg::ChannelOnline,
         crate::machine_text::CHANNEL_GIT => Msg::ChannelGit,
+        crate::machine_text::CHANNEL_CONVERSATION => Msg::ChannelConversation,
         other => Msg::ServerSentence(other.to_owned()),
     }
 }
@@ -411,6 +412,7 @@ pub(crate) fn MaterialsSection(
             RefreshFeedback {}
             AdoptFeedback {}
             GitFeedback {}
+            ConversationFeedback {}
             // <12.29> One gloss above the first material card, not one per card.
             if gloss && show_list && !data.materials.is_empty() {
                 p { class: "type-meta", "data-gloss": "material", "{t.get(Msg::MaterialVersionGloss)}" }
@@ -558,6 +560,49 @@ fn GitFeedback() -> Element {
         crate::command::OutcomeLine {
             id: "git-register".to_owned(),
             slot: online.git_register.outcome,
+        }
+    }
+}
+
+/// What the page's one conversation registration says, drawn once whatever
+/// the form shows, as [`GitFeedback`] does for a Git document: a registration
+/// whose answer was lost may already have been recorded, so its recovery is
+/// outside the form.
+#[component]
+fn ConversationFeedback() -> Element {
+    let Some(online) = try_use_context::<crate::online_material::OnlineMaterial>() else {
+        return rsx! {};
+    };
+    let frame = use_context::<TopicFrameState>();
+    let mut on_demand = frame.material_forms.register.slot(Uuid::nil()).on_demand;
+    use_success_lifetime(online.shown, online.conversation_register.outcome);
+    let registered = (online.conversation_registered)();
+    let mut seen = use_signal(move || registered);
+    use_effect(use_reactive!(|registered| {
+        if registered != *seen.peek() {
+            seen.set(registered);
+            on_demand.write().closed();
+        }
+    }));
+    let retry = online.conversation_register.retry.read().clone();
+    rsx! {
+        if retry.unknown {
+            UnknownOutcome {
+                id: "conversation-register",
+                unknown: Msg::ConversationRegisterUnknown,
+                reason: Msg::ConversationRegisterRecoveryReason,
+                action: Msg::ConversationRegisterRecoveryAction,
+                pending: retry.pending,
+                onretry: move |()| {
+                    if let Some(request) = online.conversation_register.recover() {
+                        online.send_conversation_register.call(request);
+                    }
+                },
+            }
+        }
+        crate::command::OutcomeLine {
+            id: "conversation-register".to_owned(),
+            slot: online.conversation_register.outcome,
         }
     }
 }
@@ -1008,12 +1053,15 @@ pub(crate) fn SourceRecord(
                 if let Some(online) = &material.online {
                     div {
                         role: "group",
-                        "aria-label": if online.git.is_some() { t.get(Msg::GitSourceLabel).into_owned() } else { t.get(Msg::OnlineSourceLabel).into_owned() },
+                        "aria-label": if online.conversation.is_some() { t.get(Msg::ConversationSourceLabel).into_owned() } else if online.git.is_some() { t.get(Msg::GitSourceLabel).into_owned() } else { t.get(Msg::OnlineSourceLabel).into_owned() },
                         class: "source-record__group",
                         p { class: "source-record__row", {t.get(Msg::OnlineSourceLine { source: online.source.clone() }).into_owned()} }
-                        p { class: "source-record__row", {t.get(Msg::OnlineBoundaryLine { boundary: online.boundary.clone() }).into_owned()} }
+                        p { class: "source-record__row", {t.get(crate::conversation::boundary_msg(online)).into_owned()} }
                         if let Some(git) = &online.git {
                             {crate::git_material::record_lines(t, git, online.newer.is_some())}
+                        }
+                        if let Some(conversation) = &online.conversation {
+                            {crate::conversation::record_lines(t, conversation, online.issue.is_some())}
                         }
                         p { class: "source-record__row", {t.get(Msg::OnlineCollectedLine { at: utc(online.collected_at_micros, &t) }).into_owned()} }
                         if let Some(kind) = &online.version_kind {
@@ -1027,6 +1075,9 @@ pub(crate) fn SourceRecord(
                         if let Some(issue) = &online.issue {
                             p { class: "source-record__row", {t.get(Msg::OnlineUnconfirmedLine { issue: issue.clone() }).into_owned()} }
                             p { class: "source-record__row", "{t.get(Msg::OnlineNeverOffered)}" }
+                        }
+                        if online.conversation.is_some() {
+                            {crate::conversation::agreement_lines(t)}
                         }
                         if online.scope_revoked {
                             p { id: "{anchor}-scope-revoked", class: "source-record__row", "{t.get(Msg::OnlineScopeRevoked)}" }
@@ -1545,6 +1596,7 @@ pub(crate) mod tests {
             newer: None,
             access_restored: Vec::new(),
             git: None,
+            conversation: None,
         });
         let html = render(vec![image, pdf, offline, online]);
         for n in 1..=4 {
@@ -1583,6 +1635,7 @@ pub(crate) mod tests {
             newer: None,
             access_restored: Vec::new(),
             git: None,
+            conversation: None,
         });
         let html = render(vec![clean]);
         let record = record(&html, 5);
@@ -1838,6 +1891,7 @@ pub(crate) mod tests {
             newer: None,
             access_restored: Vec::new(),
             git: None,
+            conversation: None,
         }
     }
 
@@ -2274,6 +2328,159 @@ pub(crate) mod tests {
             .expect("the form's close");
         assert!(
             html.find("id=\"git-register-recovery\"").unwrap() > closed,
+            "{html}"
+        );
+    }
+
+    fn conversation_material(unconfirmed: bool, conversation: bool) -> MaterialWire {
+        let wire = OnlineMaterialWire {
+            boundary: "Private channel".into(),
+            version_kind: (!unconfirmed).then(|| "content digest".into()),
+            issue: unconfirmed.then(|| "The source is unavailable".into()),
+            conversation: conversation.then(|| ideapot_wire::connector::ConversationMaterialWire {
+                provider: "Slack".into(),
+                unit: ideapot_wire::connector::ConversationUnitKindWire::Thread,
+                scope_label: "Thread started 2025-11-10 09:12 UTC".into(),
+                messages: if unconfirmed { 0 } else { 4 },
+                speakers: if unconfirmed { 0 } else { 3 },
+            }),
+            ..online(None, false)
+        };
+        MaterialWire {
+            channel: crate::machine_text::CHANNEL_CONVERSATION.into(),
+            original_location:
+                "https://fake-workspace.slack.test/archives/C0ABCDEFGH/p1762765920000100".into(),
+            unconfirmed,
+            excluded: unconfirmed,
+            ..online_record(wire, vec![version(1, None)])
+        }
+    }
+
+    #[test]
+    fn a_conversation_names_its_scope_counts_and_boundary_and_never_agreement_to_its_registrant_only(
+    ) {
+        let html = render_material(conversation_material(false, true), UiLocale::En);
+        for text in [
+            "Channel: Slack conversation",
+            "aria-label=\"Conversation source\"",
+            "Source boundary: Private channel",
+            "Conversation scope: Thread started 2025-11-10 09:12 UTC",
+            "4 messages from 3 speakers",
+            "Version kind: content digest",
+            "Original location: https://fake-workspace.slack.test/archives/C0ABCDEFGH/p1762765920000100",
+            "Agreement in a message is not team agreement",
+            "Messages that agree, and reactions, never become claims, stances, decision agreement or alignment, and IdeaPot never asks the AI to look for agreement in them. Record your own position in the topic.",
+        ] {
+            assert!(html.contains(text), "{text}: {html}");
+        }
+        assert!(!html.contains("aria-label=\"Online source\""), "{html}");
+        assert!(
+            !html.contains("href=\"https://fake-workspace"),
+            "the permalink is text, never a link: {html}"
+        );
+        assert!(!html.contains("assumed"), "{html}");
+
+        // Unconfirmed: the boundary is an assumption and nothing was counted.
+        let html = render_material(conversation_material(true, true), UiLocale::En);
+        for text in [
+            "Source boundary: Private channel (assumed: the source could not be read)",
+            "Conversation scope: Thread started 2025-11-10 09:12 UTC",
+            "Unconfirmed: The source is unavailable",
+            "Agreement in a message is not team agreement",
+        ] {
+            assert!(html.contains(text), "{text}: {html}");
+        }
+        assert!(!html.contains("messages from"), "{html}");
+
+        // A recipient of a share sees the online block of 11.5 and nothing of the range or counts.
+        let shared = render_material(conversation_material(false, false), UiLocale::En);
+        assert!(shared.contains("aria-label=\"Online source\""), "{shared}");
+        for absent in [
+            "Conversation scope",
+            "messages from",
+            "Agreement in a message",
+            "assumed",
+        ] {
+            assert!(!shared.contains(absent), "{absent}: {shared}");
+        }
+
+        let korean = render_material(conversation_material(false, true), UiLocale::Ko);
+        for text in [
+            "Slack 대화",
+            "aria-label=\"대화 출처\"",
+            "대화 범위: Thread started 2025-11-10 09:12 UTC",
+            "발화자 3명의 메시지 4개",
+            "메시지 속 동의는 팀의 합의가 아닙니다",
+        ] {
+            assert!(korean.contains(text), "{text}: {korean}");
+        }
+        assert!(!korean.contains("Agreement in a message"), "{korean}");
+    }
+
+    #[test]
+    fn a_conversation_registration_whose_answer_was_lost_keeps_its_recovery_outside_the_form() {
+        #[component]
+        fn LostConversation() -> Element {
+            use_context_provider(|| crate::live_updates::LiveState {
+                notification: Signal::new(None),
+                epoch: Signal::new(0),
+                applied: Signal::new(None),
+            });
+            let data = fixtures::topic_data(vec![]);
+            let frame = crate::test_support::provide_frame(&data);
+            let online = crate::online_material::use_online_material(
+                data.topic_id,
+                0,
+                frame.workbench_revision,
+            );
+            let mut retry = online.conversation_register.retry;
+            retry
+                .write()
+                .submit(0, |_| ideapot_wire::connector::ConversationRegisterWire {
+                    topic_id: data.topic_id,
+                    command_id: Uuid::from_u128(5),
+                    connection: "fake-slack".into(),
+                    channel: "C0ABCDEFGH".into(),
+                    unit: ideapot_wire::connector::ConversationUnitWire::Thread {
+                        link: "1762765920.000100".into(),
+                    },
+                    title: "Design thread".into(),
+                    expectation: ideapot_wire::connector::OnlineExpectationWire::Unconfirmed,
+                });
+            retry.write().failed(&crate::command::Failure::Unknown);
+            rsx! {
+                MaterialsSection {
+                    data: Rc::new(data.clone()),
+                    reload: 0,
+                    onshare: |_| {},
+                    show_list: true,
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(LostConversation);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(
+            html.contains("Outcome unknown: the conversation may have been registered."),
+            "{html}"
+        );
+        let recovery = &html[html
+            .find("id=\"conversation-register-recovery\"")
+            .expect("the recovery")..];
+        let recovery = &recovery[..recovery.find("</button>").expect("end")];
+        assert!(
+            recovery.contains("aria-describedby=\"conversation-register-recovery-reason\""),
+            "{recovery}"
+        );
+        assert!(
+            recovery.ends_with("Retry registering the conversation"),
+            "{recovery}"
+        );
+        let closed = html
+            .find("id=\"register-material-close\"")
+            .expect("the form's close");
+        assert!(
+            html.find("id=\"conversation-register-recovery\"").unwrap() > closed,
             "{html}"
         );
     }

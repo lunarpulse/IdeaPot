@@ -2403,6 +2403,7 @@ fn FrameTopic(id: String) -> Element {
             workbench_forms.reset();
             material_forms.reset();
             online_material.reset_git();
+            online_material.reset_conversation();
         }
     } else if let Some(Ok(((loaded_id, _title, _purpose, loaded_session), cursor))) =
         &*resource.read_unchecked()

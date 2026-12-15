@@ -1,8 +1,9 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
-//! Per-topic connector scopes (epic 11, tickets 11.4 and 11.7): the CLI-only
-//! commands that allow and withdraw one scope of a configured connection for
-//! a topic (a web origin with a path prefix, or a Git repository with a path
-//! prefix), and the member-readable list of the active scopes.
+//! Per-topic connector scopes (epic 11, tickets 11.4, 11.7 and 11.9): the
+//! CLI-only commands that allow and withdraw one scope of a configured
+//! connection for a topic (a web origin with a path prefix, a Git repository
+//! with a path prefix, or a Slack channel), and the member-readable list of
+//! the active scopes.
 //!
 //! Trust boundary: only a sharing administrator who is also a member of the
 //! topic may grant or revoke (`Denied` for a non-administrator and for a
@@ -36,9 +37,10 @@ use crate::{
     TopicSnapshotGuard, Uuid, WorkbenchReadPort,
 };
 use ideapot_domain::connector::{
-    connector_scope_stream_id, decide_grant, decide_revoke, ConnectorScopeEvent,
-    ConnectorScopeState, GitScope, GitScopeError, GrantConnectorScope, GrantDecision,
-    RevokeConnectorScope, ScopeRefusal, WebScope, WebScopeError, MAX_PATH_PREFIX_CHARS,
+    connector_scope_stream_id, decide_grant, decide_revoke, ChannelScope, ChannelScopeError,
+    ConnectorScopeEvent, ConnectorScopeState, GitScope, GitScopeError, GrantConnectorScope,
+    GrantDecision, RevokeConnectorScope, ScopeRefusal, WebScope, WebScopeError,
+    MAX_PATH_PREFIX_CHARS,
 };
 use ideapot_domain::source::SourceBoundary;
 use ideapot_kernel::sha2::{Digest, Sha256};
@@ -73,6 +75,16 @@ pub const SCOPE_GIT_PREFIX_CHARACTERS: &str =
 pub const SCOPE_LIMIT_REACHED: &str =
     "This topic already has 64 connector scopes. Revoke one first.";
 pub const SCOPE_NONE_ACTIVE: &str = "No active connector scope matches.";
+pub const SCOPE_ENTER_CHANNEL: &str = "Enter a Slack channel ID such as C0123ABCD.";
+pub const SCOPE_DIRECT_NOT_ALLOWED: &str = "Direct messages cannot be allowed.";
+pub const SCOPE_CHANNEL_NO_PREFIX: &str = "A channel scope takes no path prefix.";
+pub const SCOPE_WEB_NOT_CHANNEL: &str = "A web connection needs --origin, not --channel.";
+pub const SCOPE_GIT_NOT_CHANNEL: &str = "A Git connection needs --repository, not --channel.";
+pub const SCOPE_SLACK_NEEDS_CHANNEL: &str =
+    "A Slack connection needs --channel, not --origin or --repository.";
+/// What the scope list says for a channel grant: whether a channel is public
+/// is observed when it is read, so no boundary is configured to show.
+pub const SCOPE_CHANNEL_BOUNDARY: &str = "Public or private channel";
 
 // The sentence above says 64 and 512; keep them in step with the domain.
 const _: () = assert!(ideapot_domain::connector::MAX_ACTIVE_SCOPES == 64);
@@ -183,12 +195,13 @@ pub struct ConnectorScopeCommandPorts<'a> {
     pub clock: &'a dyn ClockPort,
 }
 
-/// What a scope names inside its connection: a web origin or a Git
-/// repository, as a person typed it.
+/// What a scope names inside its connection: a web origin, a Git repository
+/// or a Slack channel id, as a person typed it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScopeTarget {
     Origin(String),
     Repository(String),
+    Channel(String),
 }
 
 /// One scope to allow or withdraw. `path_prefix` `None` means `/`.
@@ -205,6 +218,7 @@ pub struct ConnectorScopeRequest {
 enum ResolvedScope {
     Web(WebScope),
     Git(GitScope),
+    Channel(ChannelScope),
 }
 
 impl ResolvedScope {
@@ -212,6 +226,7 @@ impl ResolvedScope {
         match self {
             Self::Web(_) => ConnectorKind::Web,
             Self::Git(_) => ConnectorKind::Git,
+            Self::Channel(_) => ConnectorKind::Slack,
         }
     }
 
@@ -219,6 +234,7 @@ impl ResolvedScope {
         match self {
             Self::Web(scope) => scope.to_body(),
             Self::Git(scope) => scope.to_body(),
+            Self::Channel(scope) => scope.to_body(),
         }
     }
 
@@ -226,6 +242,7 @@ impl ResolvedScope {
         match self {
             Self::Web(scope) => scope.digest(),
             Self::Git(scope) => scope.digest(),
+            Self::Channel(scope) => scope.digest(),
         }
     }
 }
@@ -296,8 +313,24 @@ fn resolve(
             }
             Ok(ResolvedScope::Git(scope))
         }
+        (Connection::Slack(_), ScopeTarget::Channel(channel)) => {
+            let scope = ChannelScope::new(channel).map_err(|problem| match problem {
+                ChannelScopeError::Channel => invalid(SCOPE_ENTER_CHANNEL),
+                ChannelScopeError::DirectConversation => invalid(SCOPE_DIRECT_NOT_ALLOWED),
+                ChannelScopeError::Body => ConnectorScopeError::Unavailable,
+            })?;
+            if request.path_prefix.is_some() {
+                return Err(invalid(SCOPE_CHANNEL_NO_PREFIX));
+            }
+            Ok(ResolvedScope::Channel(scope))
+        }
         (Connection::Git(_), ScopeTarget::Origin(_)) => Err(invalid(SCOPE_GIT_NEEDS_REPOSITORY)),
         (Connection::Web(_), ScopeTarget::Repository(_)) => Err(invalid(SCOPE_WEB_NEEDS_ORIGIN)),
+        (Connection::Web(_), ScopeTarget::Channel(_)) => Err(invalid(SCOPE_WEB_NOT_CHANNEL)),
+        (Connection::Git(_), ScopeTarget::Channel(_)) => Err(invalid(SCOPE_GIT_NOT_CHANNEL)),
+        (Connection::Slack(_), ScopeTarget::Origin(_) | ScopeTarget::Repository(_)) => {
+            Err(invalid(SCOPE_SLACK_NEEDS_CHANNEL))
+        }
     }
 }
 
@@ -314,8 +347,8 @@ fn person(principal: &Principal) -> Result<Uuid, ConnectorScopeError> {
 }
 
 /// The digest of a scope command. A Git repository takes the origin's place
-/// as `git:{repository}`; no origin starts with `git:`, so the two kinds
-/// never collide.
+/// as `git:{repository}` and a channel as `slack:{channel}` (with an empty
+/// prefix); no origin starts with either, so the kinds never collide.
 fn request_digest(tag: &[u8], topic_id: Uuid, connection: &str, scope: &ResolvedScope) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(tag);
@@ -330,6 +363,10 @@ fn request_digest(tag: &[u8], topic_id: Uuid, connection: &str, scope: &Resolved
             length_prefixed(&mut hasher, &format!("git:{}", scope.repository()));
             length_prefixed(&mut hasher, scope.path_prefix());
         }
+        ResolvedScope::Channel(scope) => {
+            length_prefixed(&mut hasher, &format!("slack:{}", scope.channel()));
+            length_prefixed(&mut hasher, "");
+        }
     }
     hasher.finalize().into()
 }
@@ -339,6 +376,7 @@ fn request_digest(tag: &[u8], topic_id: Uuid, connection: &str, scope: &Resolved
 pub(crate) enum ActiveScope {
     Web(WebScope),
     Git(GitScope),
+    Channel(ChannelScope),
 }
 
 /// A topic's scope stream folded, with every active body verified.
@@ -403,6 +441,9 @@ pub(crate) async fn load_scopes(
             ),
             ConnectorKind::Git => ActiveScope::Git(
                 GitScope::parse_body(&body).map_err(|_| ConnectorScopeError::Unavailable)?,
+            ),
+            ConnectorKind::Slack => ActiveScope::Channel(
+                ChannelScope::parse_body(&body).map_err(|_| ConnectorScopeError::Unavailable)?,
             ),
         };
         active.push((grant_id, grant.connection.clone(), scope));
@@ -637,6 +678,9 @@ pub async fn read_connector_scopes(
                     configured.label.clone(),
                     SourceBoundary::ConnectionInternal.describe().to_owned(),
                 ),
+                (Some(Connection::Slack(configured)), ActiveScope::Channel(_)) => {
+                    (configured.label.clone(), SCOPE_CHANNEL_BOUNDARY.to_owned())
+                }
                 _ => (connection.clone(), "Not configured".to_owned()),
             };
             let allowed = match scope {
@@ -644,6 +688,7 @@ pub async fn read_connector_scopes(
                 ActiveScope::Git(scope) => {
                     format!("{}:{}", scope.repository(), scope.path_prefix())
                 }
+                ActiveScope::Channel(scope) => format!("Channel {}", scope.channel()),
             };
             ConnectorScopeWire {
                 source,

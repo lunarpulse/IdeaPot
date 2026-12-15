@@ -512,6 +512,7 @@ mod tests {
             newer: None,
             access_restored: Vec::new(),
             git: None,
+            conversation: None,
         }
     }
 

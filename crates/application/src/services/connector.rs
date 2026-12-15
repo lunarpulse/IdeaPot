@@ -25,12 +25,17 @@
 //! span or put in an error sentence; a refusal and a failure are closed
 //! values with fixed sentences.
 pub mod admission;
+mod conversation;
 mod diff;
 mod digest;
 mod git;
 mod normalize;
 mod refresh;
 
+pub use conversation::{
+    conversation_events_only, conversation_sources, preview_conversation, register_conversation,
+    render_conversation, RenderedConversation,
+};
 pub use diff::compare_online_versions;
 pub use git::{git_sources, preview_git_document, register_git_document};
 pub use refresh::{adopt_online_material_version, refresh_online_material};
@@ -43,10 +48,10 @@ use crate::connectors_config::{
     admit, normalize_address, AddressProblem, ConnectorAuth, WebConnection,
 };
 use crate::input_budget::{input_budget, WebBudget};
-use crate::ports::connector::PermittedGitScopes;
 use crate::ports::connector::{
     ConnectorFetchPort, ConnectorSecret, PermittedWebScopes, WebFetchOutcome, WebFetchRequest,
 };
+use crate::ports::connector::{PermittedChannelScopes, PermittedGitScopes};
 use crate::{
     AccessReadPort, AccessService, ClockPort, CommitBatch, CommitPort, ConnectorIssue,
     ConnectorKind, ConnectorSource, ContentDigest, DomainEvent, ExpectedStreamVersion, IdPort,
@@ -665,6 +670,7 @@ async fn register_inner(
                 revision: None,
                 grant: Some(grant),
                 git: None,
+                conversation: None,
             }),
         },
     )
@@ -898,6 +904,15 @@ async fn import_again_inner(
         audience: registration.audience,
         scope_version: loaded.version,
     };
+    if current.kind == ConnectorKind::Slack {
+        return conversation::import_again(
+            context,
+            current,
+            &PermittedChannelScopes::from_loaded(&loaded),
+        )
+        .await
+        .map(|answer| (answer, false));
+    }
     if current.kind == ConnectorKind::Git {
         return git::import_again(
             context,
@@ -951,6 +966,7 @@ async fn import_again_inner(
         revision: Some(marker),
         grant: Some(grant),
         git: None,
+        conversation: None,
     };
     let answer = revise_imported(context, writes, body, reason, connector).await?;
     Ok((answer, false))
@@ -1036,6 +1052,10 @@ async fn revise_imported(
     {
         ideapot_domain::topic::evolve_workbench(&mut topic_state, &recorded.event);
     }
+    let event = DomainEvent::MaterialRevised(revised);
+    if !conversation::conversation_events_only(std::slice::from_ref(&event)) {
+        return Err(WorkbenchError::Unavailable);
+    }
     let premise_graph = super::premise::premise_graph(snapshot);
     let premise_claims = premise_graph.target_claims();
     let expected = BTreeMap::from([
@@ -1071,7 +1091,7 @@ async fn revise_imported(
             audience,
         }),
         target_id: material_id,
-        event: DomainEvent::MaterialRevised(revised),
+        event,
         result_bytes: Some(result_bytes),
     }))
     .await?;

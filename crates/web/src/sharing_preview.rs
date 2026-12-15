@@ -207,6 +207,8 @@ fn boundary_label(t: Text, boundary: SourceBoundaryWire) -> String {
     t.get(match boundary {
         SourceBoundaryWire::PublicWeb => Msg::SourceBoundaryPublicWeb,
         SourceBoundaryWire::ConnectionInternal => Msg::SourceBoundaryConnectionInternal,
+        SourceBoundaryWire::PublicChannel => Msg::SourceBoundaryPublicChannel,
+        SourceBoundaryWire::PrivateChannel => Msg::SourceBoundaryPrivateChannel,
     })
     .into_owned()
 }
@@ -1069,6 +1071,14 @@ pub(crate) fn SharedContent(
                 }
                 if metadata.online_boundary.is_some() {
                     p { class: "type-meta", "{t.get(Msg::SharedOnlineNote)}" }
+                }
+                // What a conversation copy covers, and that a message that
+                // agrees is not the team's agreement.
+                if let Some(scope) = &metadata.conversation_scope {
+                    p { class: "source-record__row", "data-component": "shared-conversation-scope",
+                        {t.get(Msg::ConversationScopeLine { label: scope.clone() }).into_owned()}
+                    }
+                    {crate::conversation::agreement_lines(t)}
                 }
                 // The status S-05 shows travels with the shared material.
                 if let Some(extraction) = &metadata.extraction {
@@ -3282,6 +3292,7 @@ mod tests {
                 unconfirmed: channel != "Markdown",
                 offline,
                 online_boundary: None,
+                conversation_scope: None,
             }),
         };
         let mut vdom = VirtualDom::new_with_props(SharedHarness, SharedHarnessProps { content });
@@ -3377,6 +3388,7 @@ mod tests {
                 unconfirmed: false,
                 offline: None,
                 online_boundary: Some(boundary),
+                conversation_scope: None,
             }),
         }
     }
@@ -3653,5 +3665,74 @@ mod tests {
             "연결 내부 문서"
         );
         assert_eq!(ko.get(Msg::SharingBoundaryHeading), "출처 경계");
+    }
+
+    fn conversation_content(boundary: SourceBoundaryWire) -> SharingContentWire {
+        let mut content = online_content(boundary);
+        content
+            .material_metadata
+            .as_mut()
+            .expect("metadata")
+            .conversation_scope = Some("Thread started 2025-11-10 09:12 UTC".into());
+        content
+    }
+
+    #[test]
+    fn a_conversation_names_its_channel_scope_and_non_agreement_for_the_sender_and_the_recipient() {
+        use ideapot_wire::connector::{CONVERSATION_AGREEMENT_NOTE, CONVERSATION_AGREEMENT_NOTICE};
+        for boundary in [
+            SourceBoundaryWire::PublicChannel,
+            SourceBoundaryWire::PrivateChannel,
+        ] {
+            let label = boundary_label(Text::new(ideapot_wire::UiLocale::En), boundary);
+            let mut props = ready(vec![id(20)], vec![id(20)], true);
+            props.value.content = vec![conversation_content(boundary)];
+            let sender = render_ready(props);
+            let content = conversation_content(boundary);
+            let mut vdom =
+                VirtualDom::new_with_props(SharedHarness, SharedHarnessProps { content });
+            vdom.rebuild_in_place();
+            let recipient = dioxus_ssr::render(&vdom);
+            for html in [&sender, &recipient] {
+                for line in [
+                    label.as_str(),
+                    "Conversation scope: Thread started 2025-11-10 09:12 UTC",
+                    CONVERSATION_AGREEMENT_NOTICE,
+                    CONVERSATION_AGREEMENT_NOTE,
+                ] {
+                    assert!(html.contains(line), "{line}: {html}");
+                }
+            }
+            // Both channel boundaries carry the private-source warning.
+            assert!(
+                sender.contains("id=\"sharing-boundary-warning\""),
+                "{sender}"
+            );
+        }
+        let web = ready_online(SourceBoundaryWire::PublicWeb);
+        assert!(!web.contains(CONVERSATION_AGREEMENT_NOTICE), "{web}");
+    }
+
+    #[test]
+    fn the_channel_boundaries_are_labelled_from_their_closed_values_in_both_languages() {
+        use ideapot_wire::UiLocale;
+        let en = Text::new(UiLocale::En);
+        let ko = Text::new(UiLocale::Ko);
+        assert_eq!(
+            boundary_label(en, SourceBoundaryWire::PublicChannel),
+            "Public channel"
+        );
+        assert_eq!(
+            boundary_label(en, SourceBoundaryWire::PrivateChannel),
+            "Private channel"
+        );
+        assert_eq!(
+            boundary_label(ko, SourceBoundaryWire::PublicChannel),
+            "공개 채널"
+        );
+        assert_eq!(
+            boundary_label(ko, SourceBoundaryWire::PrivateChannel),
+            "비공개 채널"
+        );
     }
 }

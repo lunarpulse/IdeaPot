@@ -21,8 +21,8 @@ use ideapot_application::{
     ConnectorScopeError, ConnectorScopeEvent, ConnectorScopeGranted, ConnectorScopeOutcome,
     ConnectorScopeRequest, ContentDigest, ContentRef, ContentWrite, DomainEvent, EventHeader,
     ExpectedStreamVersion, IdPort, IdempotencyKey, IdempotencyRecord, LedgerReaderPort,
-    MembershipAction, MembershipRequest, OpenTopicRequest, PortError, Principal,
-    RecordedDomainEvent, ScopeTarget, Uuid,
+    MembershipAction, MembershipRequest, OpenTopicRequest, PermittedChannelScopes, PortError,
+    Principal, RecordedDomainEvent, ScopeTarget, Uuid,
 };
 use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_wire::connector::{ConnectorScopeWire, ConnectorScopesWire};
@@ -36,7 +36,7 @@ const NOW_MS: i64 = 1_700_000_000_000;
 const ORIGIN: &str = "http://connector-fake:8090";
 const PREFIX: &str = "/docs/scoped/";
 
-const CONFIG: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
+const CONFIG: &str = r#"{ "version": 4, "basis": "fixture", "connections": [
   { "id": "fake-docs", "kind": "web", "label": "Fake team docs", "boundary": "connection_internal",
     "network": "private", "auth": {"scheme": "none"}, "origins": ["http://connector-fake:8090"] },
   { "id": "fake-public", "kind": "web", "label": "Fake public web", "boundary": "public_web",
@@ -44,7 +44,12 @@ const CONFIG: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
     "origins": ["http://public-web.connector-fake.test:8090"] },
   { "id": "fake-git", "kind": "git", "label": "Fake Git host", "network": "private",
     "api_base": "http://git.connector-fake.test:8092/api/v3",
-    "repositories": ["team/handbook", "team/locked"], "auth": {"scheme": "none"} } ] }"#;
+    "repositories": ["team/handbook", "team/locked"], "auth": {"scheme": "none"} },
+  { "id": "fake-slack", "kind": "slack", "label": "Fake Slack", "network": "private",
+    "api_origin": "http://slack.connector-fake.test:8093",
+    "workspace_url": "https://fake-workspace.slack.test",
+    "auth": {"scheme": "bearer", "secret_file": "fake-slack-token"},
+    "allow_http_credentials": true } ] }"#;
 
 // The fixed sentences, written out here independently of the service.
 const CHOOSE_CONNECTION: &str = "Choose a configured connection.";
@@ -61,6 +66,13 @@ const GIT_NEEDS_REPOSITORY: &str = "A Git connection needs --repository, not --o
 const WEB_NEEDS_ORIGIN: &str = "A web connection needs --origin, not --repository.";
 const GIT_PREFIX_CHARACTERS: &str =
     "The path prefix cannot contain %, ?, #, \\, :, spaces or control characters.";
+const ENTER_CHANNEL: &str = "Enter a Slack channel ID such as C0123ABCD.";
+const DIRECT_NOT_ALLOWED: &str = "Direct messages cannot be allowed.";
+const CHANNEL_NO_PREFIX: &str = "A channel scope takes no path prefix.";
+const WEB_NOT_CHANNEL: &str = "A web connection needs --origin, not --channel.";
+const GIT_NOT_CHANNEL: &str = "A Git connection needs --repository, not --channel.";
+const SLACK_NEEDS_CHANNEL: &str =
+    "A Slack connection needs --channel, not --origin or --repository.";
 const LIMIT: &str = "This topic already has 64 connector scopes. Revoke one first.";
 const NONE_ACTIVE: &str = "No active connector scope matches.";
 
@@ -177,6 +189,16 @@ impl World {
             connection: "fake-git".into(),
             target: ScopeTarget::Repository(repository.into()),
             path_prefix: Some(prefix.into()),
+        }
+    }
+
+    fn slack_request(&self, command: u128, channel: &str) -> ConnectorScopeRequest {
+        ConnectorScopeRequest {
+            topic_id: self.topic,
+            command_id: id(0xC000_0000 + command),
+            connection: "fake-slack".into(),
+            target: ScopeTarget::Channel(channel.into()),
+            path_prefix: None,
         }
     }
 
@@ -1513,7 +1535,7 @@ async fn a_git_grant_of_a_connection_that_is_now_another_kind_reads_as_not_confi
         .await
         .unwrap();
     let web_only = ConnectorsConfig::parse(
-        r#"{ "version": 3, "basis": "fixture", "connections": [
+        r#"{ "version": 4, "basis": "fixture", "connections": [
           { "id": "fake-git", "kind": "web", "label": "Now web", "boundary": "public_web",
             "network": "public", "auth": {"scheme": "none"},
             "origins": ["http://connector-fake:8090"] } ] }"#,
@@ -1537,4 +1559,476 @@ async fn a_git_grant_of_a_connection_that_is_now_another_kind_reads_as_not_confi
             allowed: "team/handbook:/docs/".into(),
         }]
     );
+}
+
+#[tokio::test]
+async fn a_slack_grant_records_its_kind_and_body_and_lists_by_channel() {
+    let world = World::new().await;
+    let owner = human(OWNER);
+    let baseline = world.total();
+    assert_eq!(
+        world
+            .grant(&owner, world.slack_request(1, "C0ABCDEFGH"))
+            .await,
+        Ok(ConnectorScopeOutcome::Granted)
+    );
+    assert_eq!(world.total(), baseline + 1);
+    let events = world.scope_events().await;
+    let DomainEvent::ConnectorScope(ConnectorScopeEvent::ConnectorScopeGranted(granted)) =
+        &events[0].event
+    else {
+        panic!("a grant is recorded");
+    };
+    assert_eq!(granted.connection, "fake-slack");
+    assert_eq!(granted.kind, ConnectorKind::Slack);
+    let body = "channel-scope-v1\nC0ABCDEFGH";
+    assert_eq!(world.store.content(&granted.scope).as_deref(), Some(body));
+    assert_eq!(
+        granted.scope_sha256.as_bytes(),
+        &<[u8; 32]>::from(Sha256::digest(body.as_bytes()))
+    );
+
+    let wire = world.list(&human(MEMBER), world.topic).await.unwrap();
+    assert_eq!(
+        wire.scopes,
+        vec![ConnectorScopeWire {
+            source: "Fake Slack".into(),
+            boundary: "Public or private channel".into(),
+            allowed: "Channel C0ABCDEFGH".into(),
+        }]
+    );
+    let text = serde_json::to_string(&wire).unwrap();
+    assert!(!contains_uuid(&text), "no identity in {text}");
+
+    // The same channel again records nothing; another channel and another
+    // kind's grant do not collide with it.
+    assert_eq!(
+        world
+            .grant(&owner, world.slack_request(2, "C0ABCDEFGH"))
+            .await,
+        Ok(ConnectorScopeOutcome::AlreadyGranted)
+    );
+    assert_eq!(
+        world
+            .grant(&owner, world.slack_request(3, "G0ABCDEFGH"))
+            .await,
+        Ok(ConnectorScopeOutcome::Granted)
+    );
+    assert_eq!(
+        world.grant(&owner, world.request(4, "/docs/")).await,
+        Ok(ConnectorScopeOutcome::Granted)
+    );
+    assert_eq!(
+        world.allowed().await,
+        [
+            "Channel C0ABCDEFGH",
+            "Channel G0ABCDEFGH",
+            "http://connector-fake:8090/docs/"
+        ]
+    );
+    let before = world.total();
+    assert_eq!(
+        world
+            .revoke(&owner, world.slack_request(5, "C0ABCDEFGH"))
+            .await,
+        Ok(ConnectorScopeOutcome::Revoked)
+    );
+    assert_eq!(world.total(), before + 1);
+    assert_eq!(
+        world
+            .revoke(&owner, world.slack_request(6, "C0ABCDEFGH"))
+            .await,
+        Err(invalid(NONE_ACTIVE))
+    );
+    assert_eq!(
+        world.allowed().await,
+        ["Channel G0ABCDEFGH", "http://connector-fake:8090/docs/"]
+    );
+}
+
+#[tokio::test]
+async fn refused_slack_input_has_a_fixed_sentence_and_writes_nothing() {
+    let world = World::new().await;
+    let owner = human(OWNER);
+    let with_prefix = ConnectorScopeRequest {
+        path_prefix: Some("/".into()),
+        ..world.slack_request(1, "C0ABCDEFGH")
+    };
+    let cases: Vec<(ConnectorScopeRequest, &str)> = vec![
+        // A direct-message id is named whatever follows the `D`.
+        (world.slack_request(1, "D0ABCDEFGH"), DIRECT_NOT_ALLOWED),
+        (world.slack_request(1, "D"), DIRECT_NOT_ALLOWED),
+        (world.slack_request(1, "Dnot an id"), DIRECT_NOT_ALLOWED),
+        // Channel syntax.
+        (world.slack_request(1, ""), ENTER_CHANNEL),
+        (world.slack_request(1, "C"), ENTER_CHANNEL),
+        (world.slack_request(1, "c0abcdefgh"), ENTER_CHANNEL),
+        (world.slack_request(1, "#general"), ENTER_CHANNEL),
+        (world.slack_request(1, "C0ABCDEFG-"), ENTER_CHANNEL),
+        (world.slack_request(1, " C0ABCDEFGH"), ENTER_CHANNEL),
+        (world.slack_request(1, "C0ABCDEFGH\n"), ENTER_CHANNEL),
+        (world.slack_request(1, "*"), ENTER_CHANNEL),
+        (world.slack_request(1, "T0ABCDEFGH"), ENTER_CHANNEL),
+        (
+            world.slack_request(1, &format!("C{}", "A".repeat(21))),
+            ENTER_CHANNEL,
+        ),
+        (
+            world.slack_request(1, &format!("C{}", "A".repeat(7))),
+            ENTER_CHANNEL,
+        ),
+        // A channel has no path prefix.
+        (with_prefix, CHANNEL_NO_PREFIX),
+        // The kind of target must match the connection's kind.
+        (
+            ConnectorScopeRequest {
+                connection: "fake-docs".into(),
+                ..world.slack_request(1, "C0ABCDEFGH")
+            },
+            WEB_NOT_CHANNEL,
+        ),
+        (
+            ConnectorScopeRequest {
+                connection: "fake-git".into(),
+                ..world.slack_request(1, "C0ABCDEFGH")
+            },
+            GIT_NOT_CHANNEL,
+        ),
+        (
+            ConnectorScopeRequest {
+                target: ScopeTarget::Origin(ORIGIN.into()),
+                ..world.slack_request(1, "C0ABCDEFGH")
+            },
+            SLACK_NEEDS_CHANNEL,
+        ),
+        (
+            ConnectorScopeRequest {
+                target: ScopeTarget::Repository("team/handbook".into()),
+                ..world.slack_request(1, "C0ABCDEFGH")
+            },
+            SLACK_NEEDS_CHANNEL,
+        ),
+        // A connection the deployment does not configure.
+        (
+            ConnectorScopeRequest {
+                connection: "missing".into(),
+                ..world.slack_request(1, "C0ABCDEFGH")
+            },
+            CHOOSE_CONNECTION,
+        ),
+    ];
+    let baseline = world.total();
+    for (request, sentence) in cases {
+        for (what, result) in [
+            ("grant", world.grant(&owner, request.clone()).await),
+            ("revoke", world.revoke(&owner, request.clone()).await),
+            (
+                "check",
+                check_connector_scope_request(&world.config, &request)
+                    .map(|()| ConnectorScopeOutcome::Granted),
+            ),
+        ] {
+            assert_eq!(
+                result,
+                Err(invalid(sentence)),
+                "{what} {:?} {:?}",
+                request.target,
+                request.connection
+            );
+        }
+    }
+    assert_eq!(world.total(), baseline);
+    // Refused input is judged before who asks.
+    assert_eq!(
+        world
+            .grant(&human(MEMBER), world.slack_request(1, "D0ABCDEFGH"))
+            .await,
+        Err(invalid(DIRECT_NOT_ALLOWED))
+    );
+}
+
+#[tokio::test]
+async fn the_64_scope_limit_counts_channels_with_the_other_kinds() {
+    let world = World::new().await;
+    let owner = human(OWNER);
+    for n in 0..32u128 {
+        assert_eq!(
+            world
+                .grant(&owner, world.slack_request(n, &format!("C0ABCDE{n:03}")))
+                .await,
+            Ok(ConnectorScopeOutcome::Granted)
+        );
+        assert_eq!(
+            world
+                .grant(&owner, world.request(100 + n, &format!("/p{n}/")))
+                .await,
+            Ok(ConnectorScopeOutcome::Granted)
+        );
+    }
+    assert_eq!(
+        world
+            .grant(&owner, world.slack_request(300, "C0ABCDEF99"))
+            .await,
+        Err(invalid(LIMIT))
+    );
+    assert_eq!(
+        world
+            .grant(&owner, world.git_request(301, "team/locked", "/"))
+            .await,
+        Err(invalid(LIMIT))
+    );
+    // Revoking one channel makes room for exactly one grant.
+    assert_eq!(
+        world
+            .revoke(&owner, world.slack_request(302, "C0ABCDE000"))
+            .await,
+        Ok(ConnectorScopeOutcome::Revoked)
+    );
+    assert_eq!(
+        world
+            .grant(&owner, world.slack_request(303, "C0ABCDEF99"))
+            .await,
+        Ok(ConnectorScopeOutcome::Granted)
+    );
+    assert_eq!(world.allowed().await.len(), 64);
+}
+
+/// The channel digests against bytes written out here, not the service's code.
+#[tokio::test]
+async fn the_channel_scope_digest_and_request_digest_match_hand_written_bytes() {
+    let world = World::new().await;
+    let owner = human(OWNER);
+    let request = world.slack_request(1, "C0ABCDEFGH");
+    world.grant(&owner, request.clone()).await.unwrap();
+
+    // The request digest puts `slack:{channel}` where a web grant has the
+    // origin and an empty prefix where it has the path prefix.
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"connector-scope-grant-v1");
+    bytes.extend_from_slice(world.topic.as_bytes());
+    for part in ["fake-slack", "slack:C0ABCDEFGH", ""] {
+        bytes.extend_from_slice(&(part.len() as u64).to_be_bytes());
+        bytes.extend_from_slice(part.as_bytes());
+    }
+    let digest: [u8; 32] = Sha256::digest(&bytes).into();
+    let key = IdempotencyKey {
+        principal_id: id(OWNER),
+        command_type: "GrantConnectorScope".into(),
+        scope_marker: world.topic.to_string(),
+        key: request.command_id,
+    };
+    let stored = world
+        .store
+        .lookup_idempotent(&key, digest)
+        .await
+        .unwrap()
+        .expect("the receipt is stored under the hand-computed digest");
+    assert_eq!(stored.result_bytes, vec![0]);
+
+    // Another channel under the same command id is a conflict.
+    let other = ConnectorScopeRequest {
+        target: ScopeTarget::Channel("C0ABCDEFGI".into()),
+        ..request
+    };
+    assert_eq!(
+        world.grant(&owner, other).await,
+        Err(ConnectorScopeError::Conflict)
+    );
+}
+
+#[tokio::test]
+async fn a_corrupt_stored_channel_scope_makes_every_read_and_command_unavailable() {
+    const CHANNEL_BODY: &str = "channel-scope-v1\nC0ABCDEFGH";
+    const WEB_BODY: &str = "web-scope-v1\nhttp://connector-fake:8090\n/x/";
+    const GIT_BODY: &str = "git-scope-v1\nteam/handbook\n/x/";
+    let corrupt: Vec<(&str, ConnectorKind, Option<&str>, ContentDigest)> = vec![
+        (
+            "digest",
+            ConnectorKind::Slack,
+            Some(CHANNEL_BODY),
+            ContentDigest::of(b"other"),
+        ),
+        (
+            "garbage",
+            ConnectorKind::Slack,
+            Some("garbage"),
+            ContentDigest::of(b"garbage"),
+        ),
+        // A channel grant whose body belongs to another kind, and the other
+        // way round.
+        (
+            "web body",
+            ConnectorKind::Slack,
+            Some(WEB_BODY),
+            ContentDigest::of(WEB_BODY.as_bytes()),
+        ),
+        (
+            "git body",
+            ConnectorKind::Slack,
+            Some(GIT_BODY),
+            ContentDigest::of(GIT_BODY.as_bytes()),
+        ),
+        (
+            "channel body under the web kind",
+            ConnectorKind::Web,
+            Some(CHANNEL_BODY),
+            ContentDigest::of(CHANNEL_BODY.as_bytes()),
+        ),
+        (
+            "channel body under the git kind",
+            ConnectorKind::Git,
+            Some(CHANNEL_BODY),
+            ContentDigest::of(CHANNEL_BODY.as_bytes()),
+        ),
+        (
+            "direct id",
+            ConnectorKind::Slack,
+            Some("channel-scope-v1\nD0ABCDEFGH"),
+            ContentDigest::of(b"channel-scope-v1\nD0ABCDEFGH"),
+        ),
+        (
+            "trailing newline",
+            ConnectorKind::Slack,
+            Some("channel-scope-v1\nC0ABCDEFGH\n"),
+            ContentDigest::of(b"channel-scope-v1\nC0ABCDEFGH\n"),
+        ),
+        (
+            "missing",
+            ConnectorKind::Slack,
+            None,
+            ContentDigest::of(CHANNEL_BODY.as_bytes()),
+        ),
+    ];
+    for (label, kind, body, sha) in corrupt {
+        let world = World::new().await;
+        let owner = human(OWNER);
+        world.plant_as(1, "fake-slack", kind, body, sha).await;
+        let total = world.total();
+        assert_eq!(
+            world.list(&human(MEMBER), world.topic).await,
+            Err(ConnectorScopeError::Unavailable),
+            "{label}: read"
+        );
+        assert_eq!(
+            world
+                .grant(&owner, world.slack_request(1, "C0ABCDEFGH"))
+                .await,
+            Err(ConnectorScopeError::Unavailable),
+            "{label}: grant"
+        );
+        assert!(
+            PermittedChannelScopes::load(world.store.as_ref(), world.store.as_ref(), world.topic)
+                .await
+                .is_err(),
+            "{label}: load"
+        );
+        assert_eq!(world.total(), total, "{label}: nothing written");
+    }
+}
+
+#[tokio::test]
+async fn a_slack_grant_of_a_connection_that_is_now_another_kind_reads_as_not_configured() {
+    let world = World::new().await;
+    world
+        .grant(&human(OWNER), world.slack_request(1, "C0ABCDEFGH"))
+        .await
+        .unwrap();
+    let web_only = ConnectorsConfig::parse(
+        r#"{ "version": 4, "basis": "fixture", "connections": [
+          { "id": "fake-slack", "kind": "web", "label": "Now web", "boundary": "public_web",
+            "network": "public", "auth": {"scheme": "none"},
+            "origins": ["http://connector-fake:8090"] } ] }"#,
+    )
+    .unwrap();
+    let read = read_connector_scopes(
+        world.store.as_ref(),
+        world.store.as_ref(),
+        world.store.as_ref(),
+        &web_only,
+        &human(MEMBER),
+        world.topic,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        read.scopes,
+        vec![ConnectorScopeWire {
+            source: "fake-slack".into(),
+            boundary: "Not configured".into(),
+            allowed: "Channel C0ABCDEFGH".into(),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn permitted_channels_follow_the_active_grants_of_the_connection_exactly() {
+    let world = World::new().await;
+    let owner = human(OWNER);
+    let permitted = || async {
+        PermittedChannelScopes::load(world.store.as_ref(), world.store.as_ref(), world.topic)
+            .await
+            .expect("load")
+    };
+    let (none, version) = permitted().await;
+    assert_eq!(version, 0);
+    assert!(!none.permits("fake-slack", "C0ABCDEFGH"));
+    assert_eq!(none.grant_for("fake-slack", "C0ABCDEFGH"), None);
+
+    world
+        .grant(&owner, world.slack_request(1, "C0ABCDEFGH"))
+        .await
+        .unwrap();
+    world
+        .grant(&owner, world.slack_request(2, "G0ABCDEFGH"))
+        .await
+        .unwrap();
+    // Web and Git grants of the same stream are not channels.
+    world.grant(&owner, world.request(3, "/")).await.unwrap();
+    world
+        .grant(&owner, world.git_request(4, "team/handbook", "/"))
+        .await
+        .unwrap();
+    let (loaded, version) = permitted().await;
+    assert_eq!(version, 4);
+    assert!(loaded.permits("fake-slack", "C0ABCDEFGH"));
+    assert!(loaded.permits("fake-slack", "G0ABCDEFGH"));
+    // Exact id, exact connection: nothing else is permitted.
+    for (connection, channel) in [
+        ("fake-slack", "C0ABCDEFGI"),
+        ("fake-slack", "c0abcdefgh"),
+        ("fake-slack", "D0ABCDEFGH"),
+        ("fake-slack", "C0ABCDEFGH "),
+        ("fake-slack", "*"),
+        ("fake-slack", ""),
+        ("fake-other", "C0ABCDEFGH"),
+        ("fake-docs", "C0ABCDEFGH"),
+        ("fake-git", "C0ABCDEFGH"),
+    ] {
+        assert!(
+            !loaded.permits(connection, channel),
+            "{connection} {channel:?}"
+        );
+    }
+    let first = loaded.grant_for("fake-slack", "C0ABCDEFGH").unwrap();
+    let second = loaded.grant_for("fake-slack", "G0ABCDEFGH").unwrap();
+    assert_ne!(first, second);
+    assert_eq!(loaded.grants("fake-slack").len(), 2);
+    assert!(loaded.grants("fake-docs").is_empty());
+
+    // A revoked grant stops permitting, and a regrant is a new grant id.
+    world
+        .revoke(&owner, world.slack_request(5, "C0ABCDEFGH"))
+        .await
+        .unwrap();
+    let (loaded, version) = permitted().await;
+    assert_eq!(version, 5);
+    assert!(!loaded.permits("fake-slack", "C0ABCDEFGH"));
+    assert!(loaded.permits("fake-slack", "G0ABCDEFGH"));
+    world
+        .grant(&owner, world.slack_request(6, "C0ABCDEFGH"))
+        .await
+        .unwrap();
+    let (loaded, _) = permitted().await;
+    assert_ne!(loaded.grant_for("fake-slack", "C0ABCDEFGH"), Some(first));
+    assert!(loaded.grant_for("fake-slack", "C0ABCDEFGH").is_some());
 }

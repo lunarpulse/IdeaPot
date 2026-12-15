@@ -1983,8 +1983,10 @@ export function run(args: string[], env: NodeJS.ProcessEnv = process.env): strin
 }
 
 export async function noLeaks(page: Page, secrets: string[]) {
-  for (const surface of [await page.content(), await page.locator("body").ariaSnapshot(), await page.title()]) {
-    for (const secret of secrets) expect(surface).not.toContain(secret);
+  // A failure names the surface and the position of the value, never the value: it may be a credential.
+  for (const [surface, text] of [["page content", await page.content()], ["accessibility snapshot", await page.locator("body").ariaSnapshot()], ["title", await page.title()]]) {
+    const found = secrets.flatMap((secret, index) => (text.includes(secret) ? [`${surface} #${index}`] : []));
+    expect(found).toEqual([]);
   }
 }
 
@@ -6282,7 +6284,7 @@ export async function importAgain<P = object>(record: Locator): Promise<OnlineEx
 export type RefreshRequest = { topic_id: string; command_id: string; material_id: string; expected_version: number };
 export type AdoptRequest = RefreshRequest & { sha256: string };
 export type RefreshAnswer = {
-  outcome: "up_to_date" | "newer_version" | "still_newer" | "access_lost" | "still_unavailable" | "access_restored" | "unchanged" | "reviewed_unavailable" | "reviewed_available" | "still_reviewed_unavailable";
+  outcome: "up_to_date" | "newer_version" | "still_newer" | "access_lost" | "still_unavailable" | "access_restored" | "unchanged" | "reviewed_unavailable" | "reviewed_available" | "still_reviewed_unavailable" | "boundary_changed";
   newer: boolean; version: number; reason: string | null; cursor: string | null;
 };
 export type AdoptAnswer = { version: number; cursor: string };
@@ -6301,6 +6303,8 @@ export const refreshSentences = {
   stillReviewedUnavailable: "The reviewed version is still unavailable at the source. Nothing was changed.",
   reviewedAvailable: "The reviewed version is available at the source again. Nothing else was changed.",
   pinned: "This document is pinned to a fixed revision and is not tracked.",
+  /** A conversation whose channel moved between public and private at the source: nothing was recorded. */
+  boundaryChanged: "The channel changed between public and private at the source. Nothing was changed. Register the conversation again to record the new boundary.",
 };
 export const adoptedLine = (version: number) => `Adopted as version ${version}.`;
 export const adoptUnknown = "Outcome unknown: the newer version may have been adopted.";
@@ -6450,6 +6454,7 @@ export async function onlineSourcesDirect(page: Page, preview: Request, topic: s
 // connection needs its bearer token in the operator's secret file; the deployment-wide baseline is installed by `global-setup.ts`.
 /** The operator's secret file of the `fake-git` connection (`config/connectors-e2e.json`). */
 export const gitSecretFile = "fake-git-token";
+export const slackSecretFile = "fake-slack-token";
 /** The fixed sentence of every refusal of a Git connection, repository or path outside what the operator and the topic allow. */
 export const gitNotAllowed = "This document is not among the allowed Git sources.";
 /** The S-05 Git form's sentence when no Git source is allowed for the topic. */
@@ -6563,6 +6568,175 @@ export async function gitRegistered(page: Page, receipt: { material_id: string }
 /** What a Git server function answers `page` for `data`, sent straight to its endpoint (a value the form's choices never offer); `preview` is a preview request the app sent. */
 export async function gitDirect(page: Page, preview: Request, endpoint: "preview_git_document" | "register_git_document" | "git_sources", data: object): Promise<{ ok: boolean; status: number; text: string }> {
   const response = await page.request.post(preview.url().replace("preview_git_document", endpoint), {
+    headers: { Origin: new URL(page.url()).origin, "Content-Type": "application/json" },
+    data: JSON.stringify(data),
+  });
+  return { ok: response.ok(), status: response.status(), text: await response.text() };
+}
+
+// Slack conversations (ticket 11.9; crates/web/src/conversation.rs, crates/wire/src/connector.rs) and the test-kit fake Slack workspace that
+// `connector-fake` serves beside the others (API on 8093 behind `slack.connector-fake.test`, control routes under `/__control/slack` on the same
+// 8091 control port). A Slack connection needs its bot token in the operator's secret file (`slackSecretFile`); `global-setup.ts` installs the baseline.
+/** The fixed sentence of every refusal of a connection, channel or range outside what the operator and the topic allow. */
+export const conversationNotAllowed = "This conversation is not among the allowed sources.";
+/** The S-05 conversation form's sentence when no channel is allowed for the topic. */
+export const noConversationSources = "No conversations are allowed for this topic. A sharing administrator can allow channels.";
+/** The fixed statement of every conversation, and what it says it never does. */
+export const agreementNotice = "Agreement in a message is not team agreement";
+export const agreementNote = "Messages that agree, and reactions, never become claims, stances, decision agreement or alignment, and IdeaPot never asks the AI to look for agreement in them. Record your own position in the topic.";
+export const conversationChanged = "The conversation changed since your preview. Preview it again.";
+export const conversationDirectRefused = "Direct messages and group direct messages cannot be imported.";
+export const conversationUnknown = "Outcome unknown: the conversation may have been registered.";
+
+/** One message of a fake channel; omitted keys: no author, empty text, a top-level message, not edited, no files, no reactions. */
+export type FakeSlackMessage = {
+  user?: string; bot_name?: string; username?: string; subtype?: string; text?: string; thread_ts?: string; edited?: boolean; files?: number; reactions?: string[]; deleted?: boolean;
+};
+/** A fake channel; omitted keys: public, the bot is a member, no page cut. */
+export type FakeSlackChannel = { name?: string; kind?: "public" | "private" | "im" | "mpim"; bot_member?: boolean; page_size?: number };
+/** A fake workspace member; omitted keys: blank names, no e-mail, not deactivated. */
+export type FakeSlackUser = { name?: string; display_name?: string; real_name?: string; email?: string; deleted?: boolean };
+/** The Web API methods the fake counts per channel. */
+export type FakeSlackStats = { info: number; replies: number; history: number };
+
+async function fakeSlackControl(method: "GET" | "PUT" | "PATCH" | "DELETE", suffix: string, body?: object) {
+  const response = await fetch(`${connectorControl}/__control/slack${suffix}`, {
+    method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!response.ok) throw new Error(`connector-fake ${method} slack${suffix}: ${response.status} ${await response.text()}`);
+  return response;
+}
+
+/** Accepts `tokens` as bot tokens too; tokens are only ever added, so two runs never take each other's away. */
+export async function fakeSlackTokens(tokens: string[]): Promise<void> {
+  await fakeSlackControl("PUT", "/tokens", { tokens });
+}
+
+/** Creates or replaces the workspace member `id`. */
+export async function fakeSlackUser(id: string, user: FakeSlackUser): Promise<void> {
+  await fakeSlackControl("PUT", `/users/${id}`, user);
+}
+
+/** Creates the channel `id` or replaces its attributes; messages already there stay. */
+export async function fakeSlackChannel(id: string, channel: FakeSlackChannel): Promise<void> {
+  await fakeSlackControl("PUT", `/channels/${id}`, channel);
+}
+
+/** Changes only the given attributes of the channel `id` (its name, its privacy or the bot's membership). */
+export async function fakeSlackPatch(id: string, patch: Pick<FakeSlackChannel, "name" | "kind" | "bot_member">): Promise<void> {
+  await fakeSlackControl("PATCH", `/channels/${id}`, patch);
+}
+
+/** Creates or replaces the message `ts` of the channel (an edit is the same message put again with `edited`). */
+export async function fakeSlackMessage(channel: string, ts: string, message: FakeSlackMessage): Promise<void> {
+  await fakeSlackControl("PUT", `/channels/${channel}/messages/${ts}`, message);
+}
+
+/** Deletes the message as Slack does: a thread's first message that has replies stays as a tombstone, any other message is gone. */
+export async function fakeSlackDelete(channel: string, ts: string): Promise<void> {
+  await fakeSlackControl("DELETE", `/channels/${channel}/messages/${ts}`);
+}
+
+/** The requests that named `channel`, per method (every run of both backends shares the fake, so only a channel of one test counts exactly). */
+export async function fakeSlackStats(channel: string): Promise<FakeSlackStats> {
+  const { methods } = await (await fakeSlackControl("GET", `/hits/${channel}`)).json() as { methods: Record<string, number> };
+  return { info: methods["conversations.info"] ?? 0, replies: methods["conversations.replies"] ?? 0, history: methods["conversations.history"] ?? 0 };
+}
+
+/** How many `users.info` requests reached the fake in all (the fake counts them per workspace, not per channel). */
+export async function fakeSlackUserRequests(): Promise<number> {
+  const { users } = await (await fakeSlackControl("GET", "/hits")).json() as { users: number };
+  return users;
+}
+
+/** The fake's authentication counts (never a token). */
+export async function fakeSlackAuth(): Promise<{ accepted: number; rejected: number; missing: number }> {
+  return await (await fakeSlackControl("GET", "/auth")).json() as { accepted: number; rejected: number; missing: number };
+}
+
+/** Allows `channel` of the configured Slack `connection` for `topic`, as the seeded scope administrator. */
+export function grantChannelScope(topic: string, ownerId: string, connection: string, channel: string): string {
+  admitScopeAdmin(topic, ownerId);
+  return run(["admin", "connector-scope", "grant", "--as", scopeAdmin, "--topic", topic, "--connection", connection, "--channel", channel]).trim();
+}
+
+/** Withdraws the active grant of `channel` (the same arguments as the grant). */
+export function revokeChannelScope(topic: string, ownerId: string, connection: string, channel: string): string {
+  admitScopeAdmin(topic, ownerId);
+  return run(["admin", "connector-scope", "revoke", "--as", scopeAdmin, "--topic", topic, "--connection", connection, "--channel", channel]).trim();
+}
+
+/** The conversation form's section of the preview of what would be stored. */
+const conversationPreviewSection = (page: Page) => page.locator('section[data-component="conversation-preview"]');
+/** The conversation form's source and channel choices (the options are what the topic's grants allow). */
+export const conversationSourceChoice = (registration: Locator) => registration.getByRole("combobox", { name: "Conversation source", exact: true });
+export const conversationChannelChoice = (registration: Locator) => registration.getByRole("combobox", { name: "Channel", exact: true });
+/** An S-05 record's conversation block: scope, counts, boundary and the fixed statement about agreement. */
+export const conversationRecordSource = (record: Locator) => record.getByRole("group", { name: "Conversation source", exact: true });
+/** The result line of the page's conversation registration (it stands outside the form, so it is there whether the form is open or not) and its refusal. */
+export const conversationResult = (page: Page) => page.locator("#conversation-register-result");
+export const conversationFailure = (page: Page) => page.locator("#conversation-register-error");
+/** The recovery of a conversation registration whose answer was lost, outside the form. */
+export const retryRegisteringConversation = (page: Page) => page.getByRole("button", { name: "Retry registering the conversation", exact: true });
+
+/** Opens **Register material**, chooses **Slack conversation** and, when given, the source whose option label is `source`; returns the form. */
+export async function chooseConversationSource(page: Page, source?: string): Promise<Locator> {
+  const registration = await form(page, "Register material");
+  await registration.getByRole("radio", { name: "Slack conversation", exact: true }).check();
+  if (source !== undefined) await conversationSourceChoice(registration).selectOption({ label: source });
+  return registration;
+}
+
+export type ConversationPreviewRequest = {
+  topic_id: string; connection: string; channel: string; unit: { kind: "thread"; link: string } | { kind: "window"; from_utc: string; to_utc: string };
+};
+/** What to import: a thread by its link (or timestamp), or a UTC time window as `YYYY-MM-DD HH:MM`. */
+export type SlackPreviewInput = { source: string; channel: string; title?: string } & ({ thread: string } | { from: string; to: string });
+
+/**
+ * Chooses **Slack conversation**, the source, channel and range (and **Material title** when given) and presses **Preview conversation**; returns the
+ * form, the preview section and the request the browser sent with the server's answer, whatever it is.
+ */
+export async function slackPreview(page: Page, input: SlackPreviewInput): Promise<OnlineExchange<ConversationPreviewRequest> & { form: Locator; preview: Locator }> {
+  const registration = await chooseConversationSource(page, input.source);
+  await conversationChannelChoice(registration).selectOption({ label: `Channel ${input.channel}` });
+  if ("thread" in input) {
+    await registration.getByRole("radio", { name: "One thread", exact: true }).check();
+    await registration.getByRole("textbox", { name: "Thread link", exact: true }).fill(input.thread);
+  } else {
+    await registration.getByRole("radio", { name: "A time window", exact: true }).check();
+    await registration.getByRole("textbox", { name: "From (UTC, YYYY-MM-DD HH:MM)", exact: true }).fill(input.from);
+    await registration.getByRole("textbox", { name: "To (UTC, YYYY-MM-DD HH:MM)", exact: true }).fill(input.to);
+  }
+  if (input.title !== undefined) await registration.getByLabel("Material title", { exact: true }).fill(input.title);
+  const [{ response, text }] = await Promise.all([
+    responseText(page, candidate => candidate.request().method() === "POST" && candidate.url().includes("preview_conversation")),
+    registration.getByRole("button", { name: "Preview conversation", exact: true }).click(),
+  ]);
+  return { form: registration, preview: conversationPreviewSection(page), payload: response.request().postDataJSON(), request: response.request(), response, text };
+}
+
+/** Presses `button` under the shown conversation preview and returns the register request the browser sent and the server's answer, whatever it is. */
+export async function slackRegister<P = object>(page: Page, button: "Register conversation" | "Register as unconfirmed"): Promise<OnlineExchange<P>> {
+  const [{ response, text }] = await Promise.all([
+    responseText(page, candidate => candidate.request().method() === "POST" && candidate.url().includes("register_conversation")),
+    conversationPreviewSection(page).getByRole("button", { name: button, exact: true }).click(),
+  ]);
+  return { payload: response.request().postDataJSON(), request: response.request(), response, text };
+}
+
+/** After a confirmed conversation registration (`receipt` is its answer): the registration form closed and the page says so beside the records, one of which is the new material's. */
+export async function slackRegistered(page: Page, receipt: { material_id: string }): Promise<void> {
+  const toggle = page.locator("#register-material-toggle");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator(`[id="${await toggle.getAttribute("aria-controls")}"]`)).toBeHidden();
+  await expect(conversationResult(page)).toHaveText("Conversation registered.");
+  await expect(page.locator(`[id="${recordAnchor("material", receipt.material_id)}"]`)).toBeVisible();
+}
+
+/** What a conversation server function answers `page` for `data`, sent straight to its endpoint (a value the form's choices never offer); `preview` is a preview request the app sent. */
+export async function slackDirect(page: Page, preview: Request, endpoint: "preview_conversation" | "register_conversation" | "conversation_sources", data: object): Promise<{ ok: boolean; status: number; text: string }> {
+  const response = await page.request.post(preview.url().replace("preview_conversation", endpoint), {
     headers: { Origin: new URL(page.url()).origin, "Content-Type": "application/json" },
     data: JSON.stringify(data),
   });
@@ -7420,4 +7594,9 @@ export async function stopSharingTo(page: Page, text: string, recipient: string)
   await own.getByRole("button", { name: "Confirm stop sharing", exact: true }).click();
   await expect(page.getByRole("status").filter({ hasText: /^Sharing stopped\.$/ })).toBeVisible();
   await expect(record).toHaveCount(0);
+}
+
+/** The text of the understanding area's collapsed shared-stances list (hidden text, which `innerText` leaves out), for before/after comparisons. */
+export async function sharedStancesText(page: Page): Promise<Array<string | null>> {
+  return understanding(page).locator("details#shared-stances").evaluateAll(lists => lists.map(list => list.textContent));
 }

@@ -224,6 +224,7 @@ fn online_material(position: u64, failed: bool) -> SequencedEvent {
         revision: None,
         grant: None,
         git: None,
+        conversation: None,
     });
     let stored = sequenced.recorded.event.clone();
     sequenced.recorded.header.payload = canonicalize(&stored);
@@ -4755,6 +4756,7 @@ fn git_observation(
                     committed_at_micros: 1,
                 }),
             }),
+            conversation: None,
         },
         reviewed_at_source: Some(reviewed),
     });

@@ -3805,6 +3805,7 @@ fn online_material_registrations_roundtrip_the_ledger_codec_with_connector_paylo
             revision: None,
             grant: None,
             git: None,
+            conversation: None,
         }),
     };
     for failed in [false, true] {
@@ -3873,6 +3874,7 @@ fn online_material_revisions_roundtrip_and_corrupt_connector_payloads_do_not_dec
         revision: Some(reference(23)),
         grant: Some(Uuid::from_u128(77)),
         git: None,
+        conversation: None,
     };
     let domain = DomainEvent::MaterialRevised(revised(Some(source.clone())));
     let recorded = record_of(&domain, Uuid::from_u128(9));
@@ -3983,6 +3985,7 @@ fn refresh_facts_roundtrip_the_ledger_codec_with_exact_payload_keys_and_the_thre
         revision: Some(reference(marker)),
         grant: None,
         git: None,
+        conversation: None,
     };
     // The fixtures of the static domain goldens.
     let observed = MaterialUpstreamChanged {
@@ -4137,6 +4140,7 @@ fn git_version_facts_roundtrip_the_ledger_codec_with_the_three_golden_bytes() {
                 committed_at_micros: 1_700_000_050_000_000,
             }),
         }),
+        conversation: None,
     };
     let newer = MaterialUpstreamChanged {
         schema_version: 1,
@@ -4311,6 +4315,7 @@ fn git_material_and_scope_events_roundtrip_the_ledger_codec_with_the_three_golde
                 committed_at_micros: 1_699_999_000_000_000,
             }),
         }),
+        conversation: None,
     };
     // The fixtures of the static domain goldens.
     let registered = |failed: bool| MaterialRegistered {
@@ -4447,4 +4452,215 @@ fn git_material_and_scope_events_roundtrip_the_ledger_codec_with_the_three_golde
     rejects!("short commit", p => p["event"]["connector"]["git"]["pin"]["commit"] = "abc1234".into());
     rejects!("uppercase blob", p => p["event"]["connector"]["git"]["pin"]["blob"] = "B".repeat(40).into());
     rejects!("zero commit time", p => p["event"]["connector"]["git"]["pin"]["committed_at_micros"] = 0.into());
+}
+
+#[test]
+fn slack_material_and_scope_events_roundtrip_the_ledger_codec_with_the_four_golden_bytes() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{
+        connector_scope_stream_id, ChannelScope, ConnectorIssue, ConnectorKind,
+        ConnectorScopeEvent, ConnectorScopeGranted, ConnectorSource, ConnectorVersion,
+        ContentDigest, ContentRef, ConversationSource, ConversationUnit, MaterialAudience,
+        MaterialRegistered, MaterialRevised, OnlineFormat, SourceBoundary,
+    };
+    let id = Uuid::from_u128;
+    let reference = |n: u128| ContentRef {
+        content_id: id(n),
+        version: 1,
+    };
+    let source =
+        |unit: ConversationUnit, boundary: SourceBoundary, issue: Option<ConnectorIssue>| {
+            let read = issue.is_none();
+            ConnectorSource {
+                kind: ConnectorKind::Slack,
+                connection: "fake-slack".into(),
+                provider: reference(85),
+                boundary,
+                collected_at_micros: 1_700_000_000_000_000,
+                version: read.then_some(ConnectorVersion::ContentDigest),
+                format: read.then_some(OnlineFormat::Conversation),
+                body_sha256: read.then(|| ContentDigest::of(b"Slack conversation in #design")),
+                issue,
+                revision: None,
+                grant: Some(id(60)),
+                git: None,
+                conversation: Some(ConversationSource {
+                    unit,
+                    scope: reference(86),
+                    label: reference(87),
+                    messages: if read { 4 } else { 0 },
+                    speakers: if read { 3 } else { 0 },
+                }),
+            }
+        };
+    // The fixtures of the static domain goldens.
+    let registered = |connector: ConnectorSource| MaterialRegistered {
+        schema_version: 1,
+        topic_id: id(1),
+        material_id: id(80),
+        title: reference(81),
+        body: reference(82),
+        original_location: Some(reference(83)),
+        source_revision: connector.issue.is_none().then(|| reference(84)),
+        authored_at_micros: None,
+        audience: MaterialAudience::Registrant,
+        registered_by: id(2),
+        attachment: None,
+        offline: None,
+        connector: Some(connector),
+    };
+    let thread = source(
+        ConversationUnit::Thread,
+        SourceBoundary::PrivateChannel,
+        None,
+    );
+    let window = source(
+        ConversationUnit::Window,
+        SourceBoundary::PublicChannel,
+        None,
+    );
+    let unconfirmed = source(
+        ConversationUnit::Thread,
+        SourceBoundary::PrivateChannel,
+        Some(ConnectorIssue::ProviderError),
+    );
+    let revised = MaterialRevised {
+        schema_version: 1,
+        material_id: id(80),
+        topic_id: id(1),
+        version: 2,
+        body: reference(90),
+        reason: reference(91),
+        revised_by: id(2),
+        attachment: None,
+        connector: Some(ConnectorSource {
+            revision: Some(reference(92)),
+            collected_at_micros: 1_700_000_100_000_000,
+            boundary: SourceBoundary::PublicChannel,
+            ..thread.clone()
+        }),
+    };
+    let channel = ChannelScope::new("C0ABCDEFGH").expect("a valid channel scope");
+    let granted = DomainEvent::ConnectorScope(ConnectorScopeEvent::ConnectorScopeGranted(
+        ConnectorScopeGranted {
+            topic_id: id(1),
+            grant_id: id(2),
+            connection: "fake-slack".to_owned(),
+            kind: ConnectorKind::Slack,
+            scope: reference(3),
+            scope_sha256: channel.digest(),
+            granted_by: id(4),
+        },
+    ));
+    let cases = [
+        (
+            DomainEvent::MaterialRegistered(registered(thread.clone())),
+            "MaterialRegistered",
+            id(80),
+            Some(include_str!(
+                "../../domain/tests/golden/workbench_material_registered_slack_thread.canonical.hex"
+            )),
+        ),
+        (
+            DomainEvent::MaterialRegistered(registered(window)),
+            "MaterialRegistered",
+            id(80),
+            Some(include_str!(
+                "../../domain/tests/golden/workbench_material_registered_slack_window.canonical.hex"
+            )),
+        ),
+        (
+            DomainEvent::MaterialRegistered(registered(unconfirmed)),
+            "MaterialRegistered",
+            id(80),
+            Some(include_str!(
+                "../../domain/tests/golden/workbench_material_registered_slack_unconfirmed.canonical.hex"
+            )),
+        ),
+        (
+            DomainEvent::MaterialRevised(revised),
+            "MaterialRevised",
+            id(80),
+            None,
+        ),
+        (
+            granted,
+            "ConnectorScope",
+            connector_scope_stream_id(id(1)),
+            Some(include_str!(
+                "../../domain/tests/golden/connector_scope_granted_slack_channel.canonical.hex"
+            )),
+        ),
+    ];
+    for (domain, kind, stream, golden) in cases {
+        let recorded = record_of(&domain, stream);
+        if let Some(golden) = golden {
+            assert_eq!(recorded.header.payload, golden_bytes(golden), "{kind}");
+        }
+        let wire = recorded_event_to_wire(&recorded).expect("translates");
+        assert_eq!(wire.kind, kind);
+        let metadata = serde_json::json!({ "event": wire.payload });
+        let rebuilt = reconstruct_event(kind, &metadata).expect("decodes");
+        assert_eq!(rebuilt, domain, "{kind}");
+        verify_reconstructed_event_payload(kind, &rebuilt, &recorded.header.payload)
+            .expect("rebuilt event keeps its canonical bytes");
+    }
+    // The conversation rides inside the connector with exactly its keys, and
+    // an unconfirmed registration keeps its scope with zero counts.
+    let wire = recorded_event_to_wire(&record_of(
+        &DomainEvent::MaterialRegistered(registered(thread.clone())),
+        id(80),
+    ))
+    .expect("translates");
+    let conversation = wire.payload["connector"]["conversation"]
+        .as_object()
+        .expect("conversation");
+    let mut keys: Vec<&str> = conversation.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["label", "messages", "scope", "speakers", "unit"]);
+    assert_eq!(wire.payload["connector"]["kind"], "Slack");
+    assert_eq!(wire.payload["connector"]["boundary"], "PrivateChannel");
+    assert_eq!(wire.payload["connector"]["format"], "Conversation");
+    let unread = recorded_event_to_wire(&record_of(
+        &DomainEvent::MaterialRegistered(registered(source(
+            ConversationUnit::Thread,
+            SourceBoundary::PrivateChannel,
+            Some(ConnectorIssue::ProviderError),
+        ))),
+        id(80),
+    ))
+    .expect("translates");
+    assert_eq!(unread.payload["connector"]["conversation"]["messages"], 0);
+    assert_eq!(unread.payload["connector"]["conversation"]["speakers"], 0);
+
+    // A stored Slack source that breaks a rule is corrupt: it does not decode
+    // and the error names no stored value.
+    let read_metadata = serde_json::json!({ "event": wire.payload });
+    let unread_metadata = serde_json::json!({ "event": unread.payload });
+    macro_rules! rejects {
+        ($base:expr, $name:expr, $p:ident => $edit:expr) => {{
+            let mut $p = $base.clone();
+            $edit;
+            let error = reconstruct_event("MaterialRegistered", &$p).expect_err($name);
+            assert!(
+                error.contains("an online material record is inconsistent"),
+                "{}: {error}",
+                $name
+            );
+            assert!(!error.contains("fake-slack"), "{}: {error}", $name);
+        }};
+    }
+    // The two bases decode as they are.
+    reconstruct_event("MaterialRegistered", &read_metadata).expect("read source decodes");
+    reconstruct_event("MaterialRegistered", &unread_metadata).expect("unread source decodes");
+    rejects!(read_metadata, "kind web", p => p["event"]["connector"]["kind"] = "Web".into());
+    rejects!(read_metadata, "no conversation", p => p["event"]["connector"]["conversation"] = serde_json::json!(null));
+    rejects!(read_metadata, "web boundary", p => p["event"]["connector"]["boundary"] = "PublicWeb".into());
+    rejects!(read_metadata, "etag version", p => p["event"]["connector"]["version"] = "ETag".into());
+    rejects!(read_metadata, "markdown format", p => p["event"]["connector"]["format"] = "Markdown".into());
+    rejects!(read_metadata, "no messages", p => p["event"]["connector"]["conversation"]["messages"] = 0.into());
+    rejects!(read_metadata, "more speakers than messages", p => p["event"]["connector"]["conversation"]["speakers"] = 9.into());
+    rejects!(unread_metadata, "unread on a public channel", p => p["event"]["connector"]["boundary"] = "PublicChannel".into());
+    rejects!(unread_metadata, "unread with messages", p => p["event"]["connector"]["conversation"]["messages"] = 1.into());
+    rejects!(unread_metadata, "direct conversation", p => p["event"]["connector"]["issue"] = "DirectConversation".into());
 }

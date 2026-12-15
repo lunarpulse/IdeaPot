@@ -771,6 +771,7 @@ fn online_command(failed: bool) -> RegisterMaterial {
             revision: None,
             grant: None,
             git: None,
+            conversation: None,
         }),
     }
 }

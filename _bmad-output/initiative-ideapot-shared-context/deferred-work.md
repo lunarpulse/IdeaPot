@@ -833,3 +833,15 @@
 - `compare`의 404·422가 "검토 commit이 원본에 없음"이라는 가정과 실제 호스트 확인: 어댑터는 head 조회가 성공한 뒤의 compare 404·422와 `behind`·`diverged`를 검토 버전 소실로 기록한다. 접근을 404로 가리는 호스트에서는 이 가정이 맞지 않을 수 있고, 5xx·시간 초과·알 수 없는 상태는 상태 불변이다. GitHub·GitHub Enterprise Server에 대한 hitl smoke(D9)에서 compare·경로 이력의 실제 응답을 확인한다.
 - 경로 이력의 부모 의미: 가짜 호스트의 `commits?sha=&path=`는 GitHub처럼 병합의 모든 부모를 따라간다(어느 부모와도 다를 때만 그 경로를 바꾼 commit). 첫 부모만 따라가는 호스트나 설정에서는 병합으로 들어온 변경이 '최신'에서 빠지거나 다른 commit이 최신이 될 수 있다. 실제 호스트 smoke에서 확인한다.
 - 검토 버전 소실의 알림: 소실·복귀는 S-05 등록자 화면에만 보이며 attention 항목이나 알림 묶음이 없다(11.11).
+
+## 11.9 connector Slack 대화 이월 (2026-12-15)
+
+- 실제 Slack hitl smoke와 scope 확인(11.14): 어댑터와 e2e는 `connector-fake`의 가짜 Slack 워크스페이스만 읽는다(D9). `conversations.info`·`conversations.replies`·`conversations.history`·`users.info` 응답 모양, `ok:false` 오류 코드 대응, 429·`Retry-After`, 그리고 runbook의 bot scope(`channels:read`, `groups:read`, `channels:history`, `groups:history`, `users:read`)만으로 이 네 호출이 실제로 되는지는 실제 워크스페이스 smoke에서 확인한다. 그 전에는 실제 Slack 호환을 주장하지 않는다.
+- Teams: 11.10은 이 연결 계획에서 뺐다. 대화 명령은 연결 kind에 중립이지만 Teams 연결·어댑터·범위 본문(`team id/channel id`)·경계 규칙은 만들지 않았다.
+- grant의 채널 표시 이름: S-05 채널 선택지는 grant의 채널 id(`Channel {id}`)로만 보이고 이름은 미리보기에서 Slack 관찰로 처음 보인다. grant에 표시 이름을 두려면 grant 이벤트·golden 변경이 먼저다.
+- Slack Connect 외부 공유 채널과 Enterprise Grid 조직 범위: 두 경우를 구별해 처리하지 않는다. 외부 공유 채널은 다른 조직 구성원의 메시지를 담을 수 있으므로 경계 표지와 경고를 따로 정해야 하고, Grid는 워크스페이스 간 채널 id와 권한 모델이 달라 연결 설정부터 다시 정해야 한다.
+- 시간 창 안 답글 가져오기: 시간 창은 최상위 메시지만 가져오고 답글은 개수 줄로만 드러낸다(요청 수가 메시지 수에 비례하는 것을 피한다). 필요한 스레드는 따로 등록한다.
+- blocks·파일 내용·canvas·huddle 렌더, 첨부 이름 표시: 파일은 개수 줄만 남기고 blocks는 읽지 않는다.
+- 경계 전환의 자동 재기록: 새로고침에서 공개와 비공개 사이 전환을 관찰하면 이벤트 없이 `boundary_changed`로 알리고 등록자가 다시 등록해야 새 경계가 기록된다. 전환을 관찰 사실로 기록하는 11.6 확장은 만들지 않았다.
+- 표시 이름이나 채널 이름 변경만으로 생기는 새 버전 관찰의 완화: 이름 변경도 본문이 바뀌므로 새 버전으로 관찰된다. 이름만 바뀐 경우를 걸러 내려면 본문 digest와 별개의 판정이 필요하다.
+- 메시지 속 동의의 단어 단위 탐지: 하지 않는다(CAP-21). 키워드·휴리스틱·AI 어느 것도 동의 표현을 읽지 않으며 이 결정은 이월이 아니라 영구 제외다. 추가 요구가 생겨도 별도 결정 없이 만들지 않는다.

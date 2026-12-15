@@ -4848,6 +4848,7 @@ async fn commit_unconfirmed_online_material(f: &Fixture, registrant: u128, title
             revision: None,
             grant: None,
             git: None,
+            conversation: None,
         }),
     };
     assert!(

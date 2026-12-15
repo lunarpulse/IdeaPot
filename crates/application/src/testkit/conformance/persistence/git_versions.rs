@@ -73,6 +73,7 @@ pub(super) async fn git_versions(
                 committed_at_micros: 1_699_999_000_000_000,
             }),
         }),
+        conversation: None,
     };
     let observation =
         |body: u128, connector: ConnectorSource, reviewed: Option<ReviewedAtSource>| {

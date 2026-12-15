@@ -810,7 +810,7 @@ async fn admin_sharing(args: &[String]) -> Result<(), Box<dyn std::error::Error>
 }
 
 /// The usage of `admin connector-scope`; a malformed command exits 2.
-const CONNECTOR_SCOPE_USAGE: &str = "expected: admin connector-scope grant|revoke --as <handle> --topic <uuid> --connection <id> (--origin <origin> | --repository <owner/name>) [--path-prefix <prefix>] [--command-id <uuid>]; admin connector-scope list --as <handle> --topic <uuid>";
+const CONNECTOR_SCOPE_USAGE: &str = "expected: admin connector-scope grant|revoke --as <handle> --topic <uuid> --connection <id> (--origin <origin> [--path-prefix <prefix>] | --repository <owner/name> [--path-prefix <prefix>] | --channel <id>) [--command-id <uuid>]; admin connector-scope list --as <handle> --topic <uuid>";
 
 #[derive(Debug)]
 struct ConnectorScopeCommand<'a> {
@@ -849,6 +849,7 @@ fn parse_connector_scope_command(args: &[String]) -> Result<ConnectorScopeComman
     let mut connection = None;
     let mut origin = None;
     let mut repository = None;
+    let mut channel = None;
     let mut path_prefix = None;
     let mut command_id = None;
     let mut remaining = flags;
@@ -859,9 +860,11 @@ fn parse_connector_scope_command(args: &[String]) -> Result<ConnectorScopeComman
             "--connection" if !list => &mut connection,
             "--origin" if !list => &mut origin,
             "--repository" if !list => &mut repository,
+            "--channel" if !list => &mut channel,
             "--path-prefix" if !list => &mut path_prefix,
             "--command-id" if !list => &mut command_id,
-            "--connection" | "--origin" | "--repository" | "--path-prefix" | "--command-id" => {
+            "--connection" | "--origin" | "--repository" | "--channel" | "--path-prefix"
+            | "--command-id" => {
                 return Err(format!(
                     "{flag} is not supported for connector-scope {action}"
                 ));
@@ -886,15 +889,20 @@ fn parse_connector_scope_command(args: &[String]) -> Result<ConnectorScopeComman
         ConnectorScopeOperation::Change {
             grant: action == "grant",
             connection: connection.ok_or("missing --connection")?,
-            target: match (origin, repository) {
-                (Some(origin), None) => ideapot_application::ScopeTarget::Origin(origin.to_owned()),
-                (None, Some(repository)) => {
+            target: match (origin, repository, channel) {
+                (Some(origin), None, None) => {
+                    ideapot_application::ScopeTarget::Origin(origin.to_owned())
+                }
+                (None, Some(repository), None) => {
                     ideapot_application::ScopeTarget::Repository(repository.to_owned())
                 }
-                (Some(_), Some(_)) => {
-                    return Err("--origin and --repository exclude each other".into())
+                (None, None, Some(channel)) => {
+                    ideapot_application::ScopeTarget::Channel(channel.to_owned())
                 }
-                (None, None) => return Err("missing --origin or --repository".into()),
+                (None, None, None) => {
+                    return Err("missing --origin, --repository or --channel".into())
+                }
+                _ => return Err("--origin, --repository and --channel exclude each other".into()),
             },
             path_prefix,
             command_id: command_id
@@ -1065,6 +1073,7 @@ mod connector_scope_command_tests {
                 "--connection",
                 "--origin",
                 "--repository",
+                "--channel",
                 "--path-prefix",
                 "--command-id",
             ],
@@ -1088,6 +1097,7 @@ mod connector_scope_command_tests {
                 "--connection",
                 "--origin",
                 "--repository",
+                "--channel",
                 "--path-prefix",
                 "--command-id",
             ],
@@ -1097,12 +1107,13 @@ mod connector_scope_command_tests {
             &["--as", "--topic"],
         ),
     ];
-    const ALL_FLAGS: [&str; 7] = [
+    const ALL_FLAGS: [&str; 8] = [
         "--as",
         "--topic",
         "--connection",
         "--origin",
         "--repository",
+        "--channel",
         "--path-prefix",
         "--command-id",
     ];
@@ -1185,16 +1196,17 @@ mod connector_scope_command_tests {
             }
             other => panic!("expected a change, got {other:?}"),
         }
-        // Both targets at once is refused whichever comes first.
+        // Two targets at once are refused whichever comes first.
         for extra in [
             ["--origin", "http://connector-fake:8090"],
             ["--repository", "team/other"],
+            ["--channel", "C0ABCDEFGH"],
         ] {
             let mut both = input.clone();
             both.extend(args(&extra));
             let error = parse_connector_scope_command(&both).unwrap_err();
             assert!(
-                error == "--origin and --repository exclude each other"
+                error == "--origin, --repository and --channel exclude each other"
                     || error == "duplicate --repository",
                 "{error}"
             );
@@ -1205,6 +1217,65 @@ mod connector_scope_command_tests {
             parse_connector_scope_command(&list).unwrap_err(),
             "--repository is not supported for connector-scope list"
         );
+    }
+
+    #[test]
+    fn a_slack_scope_names_a_channel() {
+        for channel in ["C0ABCDEFGH", "D0ABCDEFGH", "not an id"] {
+            // The parser only separates the flags; the id is judged against the
+            // configuration by the command that runs next.
+            let input = args(&[
+                "connector-scope",
+                "revoke",
+                "--as",
+                "admin",
+                "--topic",
+                TOPIC,
+                "--connection",
+                "fake-slack",
+                "--channel",
+                channel,
+            ]);
+            let parsed = parse_connector_scope_command(&input).unwrap();
+            match parsed.operation {
+                ConnectorScopeOperation::Change {
+                    grant,
+                    connection,
+                    target,
+                    path_prefix,
+                    ..
+                } => {
+                    assert!(!grant);
+                    assert_eq!(connection, "fake-slack");
+                    assert_eq!(target, ScopeTarget::Channel(channel.into()));
+                    assert_eq!(path_prefix, None);
+                }
+                other => panic!("expected a change, got {other:?}"),
+            }
+        }
+        let mut list = args(COMMANDS[2].0);
+        list.extend(args(&["--channel", "C0ABCDEFGH"]));
+        assert_eq!(
+            parse_connector_scope_command(&list).unwrap_err(),
+            "--channel is not supported for connector-scope list"
+        );
+    }
+
+    #[test]
+    fn the_usage_offers_a_path_prefix_only_beside_an_origin_or_a_repository() {
+        let usage =
+            parse_connector_scope_command(&args(&["connector-scope", "bogus"])).unwrap_err();
+        assert_eq!(usage, crate::CONNECTOR_SCOPE_USAGE);
+        assert!(
+            usage.contains("--origin <origin> [--path-prefix <prefix>] |"),
+            "{usage}"
+        );
+        assert!(
+            usage.contains("--repository <owner/name> [--path-prefix <prefix>] |"),
+            "{usage}"
+        );
+        assert!(usage.contains("| --channel <id>)"), "{usage}");
+        assert_eq!(usage.matches("--path-prefix").count(), 2, "{usage}");
     }
 
     #[test]
@@ -1290,7 +1361,7 @@ mod connector_scope_command_tests {
                     }
                 }
                 let expected = match omitted[0] {
-                    "--origin" => "missing --origin or --repository".to_owned(),
+                    "--origin" => "missing --origin, --repository or --channel".to_owned(),
                     flag => format!("missing {flag}"),
                 };
                 assert_eq!(parse_connector_scope_command(&input).unwrap_err(), expected);
