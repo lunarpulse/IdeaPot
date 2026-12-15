@@ -255,15 +255,16 @@ fn follow_link(event: &MouseEvent, target: &str, context: Option<TopicContext>) 
 }
 
 /// The record anchor a link to a record carries: the server names an expert
-/// request or a claim by its identifier in the anchor it puts on an attention
-/// item, and the page names the record by a pseudonym ([`record_anchor`])
-/// that never carries the identifier. Any other anchor, and a tail that is
-/// not an identifier, is the anchor as it is.
+/// request, a claim or a material by its identifier in the anchor it puts on
+/// an attention item, and the page names the record by a pseudonym
+/// ([`record_anchor`]) that never carries the identifier. Any other anchor,
+/// and a tail that is not an identifier, is the anchor as it is.
 pub(crate) fn record_link_anchor(anchor: &str) -> Cow<'_, str> {
     for (prefix, kind) in [
         ("sent-expert-question-", "sent-request"),
         ("incoming-expert-question-", "incoming-request"),
         ("claim-", "claim"),
+        ("material-", "material"),
     ] {
         if let Some(tail) = anchor.strip_prefix(prefix) {
             if let Ok(id) = Uuid::parse_str(tail) {
@@ -658,11 +659,16 @@ mod tests {
             record_link_anchor(&format!("claim-{id}")),
             record_anchor("claim", &id)
         );
+        assert_eq!(
+            record_link_anchor(&format!("material-{id}")),
+            record_anchor("material", &id)
+        );
         // The rewritten anchor carries no identifier.
         for anchor in [
             format!("sent-expert-question-{id}"),
             format!("incoming-expert-question-{id}"),
             format!("claim-{id}"),
+            format!("material-{id}"),
         ] {
             assert!(
                 !record_link_anchor(&anchor).contains(&id.to_string()),
@@ -676,6 +682,9 @@ mod tests {
             "claim-history-0123456789ab",
             "claim-0123456789ab",
             "material-c1",
+            "material-",
+            "material-0123456789ab",
+            "material-not-an-identifier-at-all-0000000000",
             "understanding",
             "sent-expert-question-r1",
             "incoming-expert-question-r1",
@@ -684,5 +693,37 @@ mod tests {
         ] {
             assert_eq!(record_link_anchor(anchor), anchor, "{anchor}");
         }
+    }
+
+    #[test]
+    fn a_material_attention_link_lands_on_the_material_record_in_the_evidence_area() {
+        let id = Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
+        let given = format!("material-{id}");
+        let anchor = record_link_anchor(&given);
+        assert_eq!(anchor, record_anchor("material", &id));
+        assert_eq!(anchor, "material-456789abcdef");
+        // The home list and a topic's own list build the address from the
+        // translated anchor: the evidence area from anywhere, and the
+        // fragment is the element id S-05 draws.
+        for current in [Area::Overview, Area::Impact, Area::Decision] {
+            assert_eq!(anchor_area(&anchor, current), Area::Evidence);
+            assert_eq!(
+                anchor_href(T, &anchor, current),
+                "/topics/t1/evidence#material-456789abcdef"
+            );
+        }
+        assert_eq!(
+            record_href(T, &anchor),
+            "/topics/t1/evidence#material-456789abcdef"
+        );
+        assert_eq!(
+            anchor_href(T, &anchor, Area::Evidence),
+            "#material-456789abcdef"
+        );
+        // A foreign identifier keeps the evidence area and stays as it is.
+        assert_eq!(
+            anchor_area("material-foreign", Area::Overview),
+            Area::Evidence
+        );
     }
 }

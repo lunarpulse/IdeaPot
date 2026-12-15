@@ -3,15 +3,15 @@ title: 'connector 변경 attention과 알림'
 type: 'feature'
 ticket: '11'
 created: '2026-11-11'
-status: draft
-baseline_revision: ''
+status: done
+baseline_revision: '0199e81'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
-review: ''
-review_source: ''
-lenses_ran: []
-review_loop_iteration: 0
+review: 'quick'
+review_source: 'pinned'
+lenses_ran: ['quick']
+review_loop_iteration: 1
 followup_review_recommended: false
 context:
   - '{project-root}/_bmad-output/initiative-ideapot-shared-context/epic-connector-inputs/epic-connector-inputs.md'
@@ -134,7 +134,48 @@ deferred: []
 
 ## Plan Change Log
 
+### Re-plan 2026-12-15 (baseline 0199e81, after 11.1-11.9)
+
+The checkpoint is resolved by adopting the recommended option for every open point (standing instruction: build the chain autonomously). A scout found no blocker needing a user-only fact or a real account. Teams (11.10) is dropped: every Teams row, dependency and variant of this draft is removed. Anchors in the draft are stale; the implementer re-locates symbols by name. The text above stays authoritative except for these amendments:
+
+- **Ticket interpretation recorded.** The ticket text tells 'currently authorized viewers' about a newer version and mentions unconfirmed refresh results. This entry narrows them as the draft does: a newer version, a reviewed-version loss and an unconfirmed material are shown only to the registrant (the only person who can act, and the registrant-only data of 11.6/11.8), loss and scope revoke to the registrant and the members the copy is currently shared with; failed or eventless refresh attempts and the Slack `boundary_changed` outcome record no durable fact and therefore create no item.
+- **Fold facts and names today.** Items are derived from the one snapshot the attention read already folds: `pending_upstream`, `known_reviewed`, the registrant's open `access_losses`, `access_restorations`, `unconfirmed`, `scope_revoked()` (11.4), in `services/workbench.rs` (`MaterialRefs`). The Git DTO is `GitMaterialWire.reviewed_at_source` (`Reachable`/`Unavailable`); the draft's `GitVersionsWire`/`OnTrackedBranch` names are stale. Extract the S-05 predicates (`can_import_again`, which are inline today) into reusable `MaterialRefs` methods so an item exists exactly when S-05 draws the state for that viewer. `scope_revoked()` folds a missing grant AND a contradictory scope stream into one boolean: expose enough validity to tell them apart; a contradictory stream yields the existing `Storage`/unavailable result, never a normal revoked item and never a leak of a hidden material.
+- **Transition keys.** Item keys derive from the transition event (and grant identity for scope), not from the latest observation: the reviewed-version-unavailable key keeps the start of the current unavailable interval across later observations; the newer-version key follows the pending observation's event; keys are stable across reads and change only on a real new transition. Fold structs lack event ids today: add what is needed to `MaterialRefs` without changing persisted data.
+- **Delivery.** Items are derived on read, never persisted; the existing `ChangesAffectingMe` category and 4.7 delivery settings apply; live updates use the existing `Topic` and `Material` kinds (no new `ChangeKind`, no `Share` subscription); no new `DomainEvent` and therefore no recovery effect (a regression test confirms `effects_of` is unchanged for the facts used). Ordering follows the real sort (`redo` before importance/since/key); one connector item per material with priority scope revoke > access loss > unconfirmed > newer version > reviewed version unavailable; the existing C2 cited-claim item is independent.
+- **Surfaces and links.** S-09 filters to links reaching impact, so an evidence-only connector item will not appear there; S-03 is the assistance panel; the items appear in the existing home and topic attention lists. The link target is the S-05 material anchor produced by `record_anchor` (not a raw `material-{uuid}`): `topic_links.rs` gets a material anchor translation (it only translates claim and expert anchors today) with a real-navigation test from home and topic.
+- **Wording.** Server-built attention sentences stay English per the existing deferred-work decision for attention prose: fixed sentences and version numbers only; no title, location, provider, marker, reason or UUID in an item; Korean catalog entries only for client-built labels, if any are added (`Msg` next free 2518).
+- **Numbers.** Start from 106 spec files / 103 baseline / 353 tests per stack after 11.9; this entry adds 1 / 1 / 3: 107 / 104 / 356.
+- **Batches (each gated before the next, one commit):** (1) fact and privacy gate plus delivery: `workbench.rs` predicates/fold facts, `attention/items/connector.rs` (new) and `items.rs`/`tags.rs`/`mod.rs`, priority/keys/viewer filtering, application tests, persistence conformance scenario `connector_attention`, server attention-access and SSE tests; (2) navigation and end-to-end: `topic_links.rs` material anchor translation and tests, web attention tests, `e2e/connector-attention.spec.ts` (3 tests over fake Web, Git and Slack), support helpers, README and deferred-work.
+
 ## Review Triage Log
+
+Lens1111Authority (privacy, authority, derivation) and Lens1111Surfaces (navigation, e2e, docs): 12 findings, 11 accepted and patched in one round, 1 declined.
+
+| # | Finding | Decision |
+|---|---|---|
+| A1 P1 | A recipient's item could survive a share stop between the two attention reads | Patched: a share-dependent item forces a retry when the authorization position moved; the recipient gets no item after the share ended |
+| A2 P1 | A malformed connector audience (`TopicMembers`) made one unshared registration fail an unrelated member's whole read | Patched: visibility of a connector material comes from the registrant or a current share by that registrant, never from the stored audience; corruption is reported only to those who may see the material |
+| A3 P2 | A recipient's loss item carried the version number | Patched: a recipient-worded impact sentence without the number |
+| A4, A5 P2 | Per-item rescans of share states and the revocation history | Patched: shares folded once per read, latest revocation indexed per scope, timestamps kept beside event ids |
+| A6 P2 | The SSE routing test used a malformed Web-plus-Git history | Patched: a valid Git registration |
+| S1 P2 | A contradictory scope stream gave Storage in attention but a normal revoked record in S-05 | Resolved by matching the established 11.4 contract: a contradictory stream marks materials scope-revoked on both surfaces (fail closed, reads keep working); only malformed provenance is `Storage`; the earlier proposal to make S-05 fail was reverted because it broke the 11.4 reads |
+| S2 P2 | The e2e privacy fence opened its probes after the private action | Patched: probes before the action, fence cursor required, complete key sets and frame kinds compared |
+| S3 P3 | The Git test never shared the copy | Patched: shared with the recipient, unshared bystander as control, stop sharing before adoption |
+| S4 P3 | No browser test for revoke and regrant | Patched |
+| S6 P3 | Earlier deferred entries still read as pending | Patched: an append-only resolution note |
+| S5 P3 | Two material links with the same 12-hex tail open the same record | Declined: the 12-hex tail is the repository-wide record anchor design shared by every record kind |
+| e2e | The share helper expected the first reflected cursor while live updates caused later reads | Patched in this spec's share step only |
+
+## Auto Run Result
+
+**Built (two gated batches plus one review patch round, one commit).**
+- **Derivation and delivery:** reusable S-05 predicates and transition ids in the workbench fold, five derived connector attention items (scope revoked, access lost, unconfirmed, newer version, Git reviewed version unavailable) with priority, transition-based keys, registrant-only and recipient rules, recheck of share authority, no new event, kind or storage, `connector_attention` persistence conformance, server access and SSE tests.
+- **Navigation and end-to-end:** the material anchor translation in the topic links (home and topic lists land on the S-05 record), attention list documentation and tests, `connector-attention.spec.ts` (3 tests over the fake Web, Git and Slack hosts), README and deferred work; inventory 107 spec files, 104 baseline, 356 tests per stack.
+
+**Verification (after the last edit):** `cargo fmt --check`; workspace clippy (pg, turso, test-kit) and wasm clippy; every test target with `--no-fail-fast`; Turso and PG persistence conformance; `cargo xtask experience-check` and `verify`; e2e typecheck and helper check; focused and full e2e on both stacks (see the commit).
+
+**Not covered / residual.** Failed or eventless attempts, Slack boundary changes, manual loss reports by other members and connection removal create no item; recipients created by a new share see items at the next change (no `Share` subscription); two material anchors with the same 12-hex tail would share a link target; items are in-product only (no external notification).
+
 
 ## Design Notes
 

@@ -38,6 +38,12 @@ pub(in crate::services::attention) const DELIVERED_VERSION_CHANGED: &str =
     "delivered_version_changed";
 pub(in crate::services::attention) const DELIVERY_CONFIRMATION_PENDING: &str =
     "delivery_confirmation_pending";
+pub(in crate::services::attention) const CONNECTOR_SCOPE_REVOKED: &str = "connector_scope_revoked";
+pub(in crate::services::attention) const CONNECTOR_ACCESS_LOST: &str = "connector_access_lost";
+pub(in crate::services::attention) const CONNECTOR_UNCONFIRMED: &str = "connector_unconfirmed";
+pub(in crate::services::attention) const CONNECTOR_NEWER_VERSION: &str = "connector_newer_version";
+pub(in crate::services::attention) const CONNECTOR_REVIEWED_VERSION_UNAVAILABLE: &str =
+    "connector_reviewed_version_unavailable";
 
 /// Every tag, for the collision test.
 #[cfg(test)]
@@ -67,6 +73,11 @@ pub(in crate::services::attention) const ALL: &[&str] = &[
     ARTIFACT_DRAFT_REVIEW_NEEDED,
     DELIVERED_VERSION_CHANGED,
     DELIVERY_CONFIRMATION_PENDING,
+    CONNECTOR_SCOPE_REVOKED,
+    CONNECTOR_ACCESS_LOST,
+    CONNECTOR_UNCONFIRMED,
+    CONNECTOR_NEWER_VERSION,
+    CONNECTOR_REVIEWED_VERSION_UNAVAILABLE,
 ];
 
 #[cfg(test)]

@@ -96,7 +96,10 @@ fn resolve_client_citations(
 pub(crate) struct ChangeRefs {
     reason: ContentRef,
     pub(crate) by: Uuid,
-    at: i64,
+    pub(crate) at: i64,
+    /// The ledger event that recorded the change, for consumers that key a
+    /// transition on it.
+    pub(crate) event_id: Uuid,
 }
 #[derive(Clone)]
 struct InvariantHistoryRefs {
@@ -183,6 +186,9 @@ pub(crate) struct MaterialVersionRefs {
     pub(crate) reason: Option<ContentRef>,
     pub(crate) by: Uuid,
     pub(crate) at: i64,
+    /// The event that recorded this version (the registration or the
+    /// revision).
+    pub(crate) event_id: Uuid,
     /// This version's binary original; `None` for Markdown.
     pub(crate) attachment: Option<MaterialAttachment>,
     /// The offline record of the only version an offline material has.
@@ -207,6 +213,13 @@ pub(crate) struct RestorationRefs {
     pub(crate) by: Uuid,
     pub(crate) at: i64,
 }
+/// A state-beginning event with its recording time, so a consumer that keys
+/// and dates an item on it needs no search of the ledger.
+#[derive(Clone, Copy)]
+pub(crate) struct Transition {
+    pub(crate) event_id: Uuid,
+    pub(crate) at: i64,
+}
 /// The latest observed state of the online source that differs from the
 /// current version.
 #[derive(Clone)]
@@ -214,6 +227,10 @@ pub(crate) struct PendingUpstream {
     pub(crate) compared_version: u64,
     pub(crate) body: ContentRef,
     pub(crate) connector: ConnectorSource,
+    /// The observation that first showed this text; later observations of
+    /// the same text keep it.
+    pub(crate) event_id: Uuid,
+    pub(crate) at: i64,
 }
 pub(crate) struct MaterialRefs {
     pub(crate) registration: MaterialRegistered,
@@ -247,6 +264,12 @@ pub(crate) struct MaterialRefs {
     /// for this topic (or that has none): excluded like any unavailable
     /// material, with its recorded versions and citations untouched.
     pub(crate) revoked_scope: bool,
+    /// The revocation that made this material's scope inactive: the latest
+    /// one of a grant of the same connection and scope.
+    scope_revocation: Option<Transition>,
+    /// The observation that started the current interval in which the
+    /// reviewed commit was not on the tracked branch.
+    pub(crate) reviewed_unavailable_since: Option<Transition>,
 }
 impl MaterialRefs {
     /// The version entry recorded as `version`.
@@ -296,6 +319,57 @@ impl MaterialRefs {
     /// never recorded, or the topic's scope stream is contradictory).
     pub(crate) fn scope_revoked(&self) -> bool {
         self.revoked_scope
+    }
+    /// The transition that recorded the current version.
+    pub(crate) fn current_version_transition(&self) -> Option<Transition> {
+        self.at_version(self.version).map(|entry| Transition {
+            event_id: entry.event_id,
+            at: entry.at,
+        })
+    }
+    /// The transition a scope revocation is told apart by: the revocation of
+    /// the scope, or the current version for a material whose grant is unknown.
+    pub(crate) fn scope_revocation_transition(&self) -> Option<Transition> {
+        self.scope_revocation
+            .or_else(|| self.current_version_transition())
+    }
+    /// The registrant can still import again or refresh from the source.
+    pub(crate) fn source_actionable(&self) -> bool {
+        self.withdrawal.is_none() && !self.scope_revoked()
+    }
+    /// S-05's `can_import_again`.
+    pub(crate) fn can_import_again(&self, registrant_view: bool) -> bool {
+        registrant_view && self.source_actionable() && self.is_unconfirmed()
+    }
+    /// The newer online version, which only the registrant is shown.
+    pub(crate) fn newer_upstream(&self, registrant_view: bool) -> Option<&PendingUpstream> {
+        self.pending_upstream.as_ref().filter(|_| registrant_view)
+    }
+    /// The registrant's own open access loss (the one a refresh recorded);
+    /// another member's report is not it.
+    pub(crate) fn registrant_access_loss(&self) -> Option<&ChangeRefs> {
+        self.access_losses
+            .iter()
+            .rev()
+            .find(|loss| loss.by == self.registration.registered_by)
+    }
+    /// Whether the reviewed commit was last seen on the tracked branch; only
+    /// a confirmed branch document has one.
+    pub(crate) fn reviewed_at_source(
+        &self,
+        git: &crate::GitSource,
+    ) -> Option<crate::ReviewedAtSource> {
+        (matches!(git.reference, crate::GitReference::Branch(_)) && git.pin.is_some())
+            .then_some(self.known_reviewed)
+    }
+    /// S-05's `reviewed_at_source: Unavailable`, drawn for the registrant.
+    pub(crate) fn reviewed_unavailable(&self, registrant_view: bool) -> bool {
+        registrant_view
+            && self
+                .current_connector()
+                .and_then(|source| source.git.as_ref())
+                .and_then(|git| self.reviewed_at_source(git))
+                == Some(crate::ReviewedAtSource::Unavailable)
     }
     pub(crate) fn excluded(&self) -> bool {
         self.unavailable() || self.is_unconfirmed() || self.malformed() || self.scope_revoked()
@@ -390,6 +464,10 @@ impl Fold {
         let mut scope =
             ideapot_domain::connector::ConnectorScopeState::new(snapshot.access.facts.topic_id);
         let mut scope_contradicted = false;
+        // The grants and revocations the scope stream made, so a material can
+        // name the revocation that closed its scope.
+        let mut grants = BTreeMap::new();
+        let mut latest_revocation = BTreeMap::new();
         for recorded in &snapshot.events {
             *fold.versions.entry(recorded.header.stream_id).or_default() += 1;
             match &recorded.event {
@@ -403,6 +481,7 @@ impl Fold {
                         reason: e.reason.clone(),
                         by: e.revised_by,
                         at: recorded.header.recorded_at,
+                        event_id: recorded.header.event_id,
                     });
                 }
                 DomainEvent::TopicInvariantProposed(e) => {
@@ -436,6 +515,7 @@ impl Fold {
                             reason: e.reason.clone(),
                             by: e.revised_by,
                             at: recorded.header.recorded_at,
+                            event_id: recorded.header.event_id,
                         });
                         invariant.history.push(InvariantHistoryRefs {
                             version: invariant.version,
@@ -466,6 +546,8 @@ impl Fold {
                             revision_contradicts_source: false,
                             refresh_contradicts_source: false,
                             revoked_scope: false,
+                            scope_revocation: None,
+                            reviewed_unavailable_since: None,
                             access_losses: Vec::new(),
                             access_restorations: Vec::new(),
                             pending_upstream: None,
@@ -476,6 +558,7 @@ impl Fold {
                                 reason: None,
                                 by: e.registered_by,
                                 at: recorded.header.recorded_at,
+                                event_id: recorded.header.event_id,
                                 attachment: e.attachment.clone(),
                                 offline: e.offline.clone(),
                                 connector: e.connector.clone(),
@@ -497,6 +580,7 @@ impl Fold {
                         material.body = e.body.clone();
                         material.pending_upstream = None;
                         material.known_reviewed = crate::ReviewedAtSource::Reachable;
+                        material.reviewed_unavailable_since = None;
                         material.version = e.version;
                         material.history.push(MaterialVersionRefs {
                             version: e.version,
@@ -504,6 +588,7 @@ impl Fold {
                             reason: Some(e.reason.clone()),
                             by: e.revised_by,
                             at: recorded.header.recorded_at,
+                            event_id: recorded.header.event_id,
                             attachment: e.attachment.clone(),
                             offline: None,
                             connector: e.connector.clone(),
@@ -516,6 +601,7 @@ impl Fold {
                             reason: e.reason.clone(),
                             by: e.withdrawn_by,
                             at: recorded.header.recorded_at,
+                            event_id: recorded.header.event_id,
                         });
                     }
                 }
@@ -525,6 +611,7 @@ impl Fold {
                             reason: e.reason.clone(),
                             by: e.reported_by,
                             at: recorded.header.recorded_at,
+                            event_id: recorded.header.event_id,
                         });
                     }
                 }
@@ -584,13 +671,43 @@ impl Fold {
                             let current = material
                                 .current_connector()
                                 .and_then(|source| source.body_sha256);
+                            let carried = material
+                                .pending_upstream
+                                .as_ref()
+                                .filter(|pending| {
+                                    pending.connector.body_sha256 == e.connector.body_sha256
+                                })
+                                .map(|pending| (pending.event_id, pending.at));
                             material.pending_upstream =
-                                (current != e.connector.body_sha256).then(|| PendingUpstream {
-                                    compared_version: e.compared_version,
-                                    body: e.body.clone(),
-                                    connector: e.connector.clone(),
+                                (current != e.connector.body_sha256).then(|| {
+                                    let (event_id, at) = carried.unwrap_or((
+                                        recorded.header.event_id,
+                                        recorded.header.recorded_at,
+                                    ));
+                                    PendingUpstream {
+                                        compared_version: e.compared_version,
+                                        body: e.body.clone(),
+                                        connector: e.connector.clone(),
+                                        event_id,
+                                        at,
+                                    }
                                 });
                             if let Some(reviewed) = e.reviewed_at_source {
+                                match reviewed {
+                                    crate::ReviewedAtSource::Unavailable
+                                        if material.known_reviewed
+                                            != crate::ReviewedAtSource::Unavailable =>
+                                    {
+                                        material.reviewed_unavailable_since = Some(Transition {
+                                            event_id: recorded.header.event_id,
+                                            at: recorded.header.recorded_at,
+                                        });
+                                    }
+                                    crate::ReviewedAtSource::Reachable => {
+                                        material.reviewed_unavailable_since = None;
+                                    }
+                                    crate::ReviewedAtSource::Unavailable => {}
+                                }
                                 material.known_reviewed = reviewed;
                             }
                         } else {
@@ -641,13 +758,39 @@ impl Fold {
                         claim.current.review_result = Some(e.result.clone());
                     }
                 }
-                DomainEvent::ConnectorScope(e) => scope_contradicted |= scope.apply(e).is_err(),
+                DomainEvent::ConnectorScope(e) => {
+                    use ideapot_domain::connector::ConnectorScopeEvent as ScopeEvent;
+                    if scope.apply(e).is_err() {
+                        scope_contradicted = true;
+                    } else {
+                        match e {
+                            ScopeEvent::ConnectorScopeGranted(granted) => {
+                                grants.insert(
+                                    granted.grant_id,
+                                    (granted.connection.clone(), granted.scope_sha256),
+                                );
+                            }
+                            ScopeEvent::ConnectorScopeRevoked(revoked) => {
+                                if let Some(scope_of) = grants.get(&revoked.grant_id) {
+                                    latest_revocation.insert(
+                                        scope_of.clone(),
+                                        Transition {
+                                            event_id: recorded.header.event_id,
+                                            at: recorded.header.recorded_at,
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
                 DomainEvent::ClaimRelated(e) => fold.relations.push(e.clone()),
                 _ => {}
             }
         }
         for material in fold.materials.values_mut() {
-            let revoked = material.registration.connector.is_some()
+            let online = material.registration.connector.is_some();
+            let revoked = online
                 && (scope_contradicted
                     || material.current_connector().is_none_or(|source| {
                         source.grant.is_none_or(|grant| {
@@ -655,6 +798,16 @@ impl Fold {
                         })
                     }));
             material.revoked_scope = revoked;
+            material.scope_revocation = (revoked && !scope_contradicted)
+                .then(|| {
+                    let source = material.current_connector()?;
+                    let scope_of = grants.get(&source.grant?)?;
+                    if scope_of.0 != source.connection {
+                        return None;
+                    }
+                    latest_revocation.get(scope_of).copied()
+                })
+                .flatten();
         }
         fold
     }
@@ -686,6 +839,23 @@ pub(crate) fn handle(snapshot: &WorkbenchSnapshot, id: Uuid) -> String {
         .get(&id)
         .cloned()
         .unwrap_or_else(|| id.to_string())
+}
+/// Whether a Registrant-audience material is shared with someone right now
+/// (a share that was not stopped): revising it, adopting a newer version and
+/// the attention wording all ask this.
+pub(crate) fn material_actively_shared(snapshot: &WorkbenchSnapshot, material_id: Uuid) -> bool {
+    AccessService::<dyn AccessReadPort>::sharing_states(snapshot)
+        .iter()
+        .any(|state| {
+            !state.stopped
+                && state.share.as_ref().is_some_and(|share| {
+                    matches!(
+                        share.item,
+                        ideapot_domain::sharing::SharedItem::Material { material_id: id }
+                            if id == material_id
+                    )
+                })
+        })
 }
 pub(crate) fn allowed_materials(
     principal: Uuid,
@@ -945,8 +1115,8 @@ impl TopicWorkbenchService {
         source: &ConnectorSource,
         registrant_view: bool,
     ) -> Result<ideapot_wire::connector::OnlineMaterialWire, WorkbenchError> {
-        let actionable = registrant_view && refs.withdrawal.is_none() && !refs.scope_revoked();
-        let newer = match refs.pending_upstream.as_ref().filter(|_| registrant_view) {
+        let actionable = registrant_view && refs.source_actionable();
+        let newer = match refs.newer_upstream(registrant_view) {
             Some(pending) => {
                 let revision = self
                     .optional_body(pending.connector.revision.as_ref())
@@ -1031,7 +1201,7 @@ impl TopicWorkbenchService {
                 .filter(|_| registrant_view)
                 .map(|digest| digest.to_string()),
             issue: source.issue.map(|issue| issue.describe().into()),
-            can_import_again: actionable && refs.is_unconfirmed(),
+            can_import_again: refs.can_import_again(registrant_view),
             scope_revoked: refs.scope_revoked(),
             // Only a document registered on a branch has later versions.
             can_refresh: actionable
@@ -1079,11 +1249,10 @@ impl TopicWorkbenchService {
             blob: git.pin.as_ref().map(|pin| pin.blob.as_str().to_owned()),
             // Only a confirmed branch document has a reviewed commit to find
             // again.
-            reviewed_at_source: (ref_kind == GitRefKindWire::Branch && git.pin.is_some())
-                .then_some(match refs.known_reviewed {
-                    crate::ReviewedAtSource::Reachable => ReviewedAtSourceWire::Reachable,
-                    crate::ReviewedAtSource::Unavailable => ReviewedAtSourceWire::Unavailable,
-                }),
+            reviewed_at_source: refs.reviewed_at_source(git).map(|reviewed| match reviewed {
+                crate::ReviewedAtSource::Reachable => ReviewedAtSourceWire::Reachable,
+                crate::ReviewedAtSource::Unavailable => ReviewedAtSourceWire::Unavailable,
+            }),
         })
     }
     /// The binary original of version `version` (default: the current one)
@@ -1167,14 +1336,11 @@ impl TopicWorkbenchService {
         let selected = material
             .at_version(version.unwrap_or(material.version))
             .ok_or(WorkbenchError::NotFound)?;
-        let newer_body = match material
-            .pending_upstream
-            .as_ref()
-            .filter(|_| principal == material.registration.registered_by)
-        {
-            Some(pending) => Some(self.body(&pending.body).await?),
-            None => None,
-        };
+        let newer_body =
+            match material.newer_upstream(principal == material.registration.registered_by) {
+                Some(pending) => Some(self.body(&pending.body).await?),
+                None => None,
+            };
         let detail = MaterialDetailWire {
             material: self
                 .material_metadata(principal, &snapshot, material)
@@ -2807,14 +2973,7 @@ async fn handle_workbench_inner(
                 ));
             }
             if material.registration.audience == MaterialAudience::Registrant
-                && AccessService::<dyn AccessReadPort>::sharing_states(&snapshot)
-                    .iter()
-                    .any(|state| {
-                        !state.stopped
-                            && state.share.as_ref().is_some_and(|share| {
-                                matches!(share.item, ideapot_domain::sharing::SharedItem::Material { material_id: id } if id == material_id)
-                            })
-                    })
+                && material_actively_shared(&snapshot, material_id)
             {
                 return Err(WorkbenchError::Invalid(
                     "Stop sharing this material before revising it".into(),

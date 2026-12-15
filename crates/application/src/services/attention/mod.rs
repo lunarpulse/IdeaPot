@@ -610,6 +610,21 @@ impl AttentionService<'_> {
         items.extend(premise_items(&read, ports.content.as_ref()).await?);
         items.extend(execution_request_items(&read)?);
         items.extend(scope_objection_items(&read)?);
+        if s0.events.iter().any(|record| {
+            matches!(&record.event, DomainEvent::MaterialRegistered(event) if event.connector.is_some())
+        }) {
+            let connector = items::connector::connector_items(&read, &fold)?;
+            // A share stopped after the snapshot lands on its own stream, so
+            // the topic version above cannot show it; the ledger position,
+            // which any write moves, can. An item that holds by a share is
+            // never told from a snapshot older than the last write.
+            if connector.share_dependent
+                && s2.authorization_position != s0.access.authorization_position
+            {
+                return Err(AttentionError::Conflict);
+            }
+            items.extend(connector.items);
+        }
         if s0
             .events
             .iter()

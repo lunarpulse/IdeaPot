@@ -34,6 +34,7 @@ mod client_relay_result_review;
 mod client_relay_review;
 mod client_relay_support;
 mod concept;
+mod connector_attention;
 mod connector_credentials;
 mod connector_failures;
 mod connector_refresh;
@@ -63,6 +64,7 @@ use client_relay_record::client_relay_record;
 use client_relay_result_review::client_relay_result_review;
 use client_relay_review::client_relay_review;
 use concept::{concept, concept_correction, concept_relations};
+use connector_attention::connector_attention;
 use connector_refresh::connector_refresh_facts;
 use connector_scope::connector_scope;
 use conversation_material::conversation_material;
@@ -1261,6 +1263,13 @@ async fn scenarios(h: &impl PersistenceHarness) -> String {
     ))
     .await;
     Box::pin(artifact_attention(
+        h,
+        owner,
+        second_principal,
+        &mut transcript,
+    ))
+    .await;
+    Box::pin(connector_attention(
         h,
         owner,
         second_principal,

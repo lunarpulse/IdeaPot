@@ -4768,12 +4768,43 @@ fn git_observation(
     sequenced
 }
 
+/// The tracked Git document member 2 registers: the history
+/// [`git_observation`] continues, on the same connection, scope and pin.
+fn git_material(position: u64) -> SequencedEvent {
+    use ideapot_application::{ConnectorVersion, GitObjectId, GitPin, GitReference, GitSource};
+    let mut sequenced = online_material(position, false);
+    let DomainEvent::MaterialRegistered(event) = &mut sequenced.recorded.event else {
+        unreachable!("material fixture")
+    };
+    let reference = ContentRef {
+        content_id: Uuid::from_u128(910),
+        version: 1,
+    };
+    let id = |digit: &str| GitObjectId::parse(&digit.repeat(40)).expect("full id");
+    let connector = event.connector.as_mut().expect("online fixture");
+    connector.kind = ideapot_application::ConnectorKind::Git;
+    connector.connection = "fake-git".into();
+    connector.version = Some(ConnectorVersion::GitCommit);
+    connector.grant = Some(Uuid::from_u128(902));
+    connector.git = Some(GitSource {
+        reference: GitReference::Branch(reference),
+        pin: Some(GitPin {
+            commit: id("b"),
+            blob: id("c"),
+            committed_at_micros: 1,
+        }),
+    });
+    let stored = sequenced.recorded.event.clone();
+    sequenced.recorded.header.payload = canonicalize(&stored);
+    sequenced
+}
+
 #[tokio::test]
 async fn a_git_observation_notifies_only_its_registrant_once_each_even_for_a_status_only_change() {
     use ideapot_application::ReviewedAtSource::{Reachable, Unavailable};
     let events = || {
         vec![
-            online_material(1, false),
+            git_material(1),
             git_observation(2, Unavailable),
             git_observation(3, Reachable),
         ]
@@ -4818,4 +4849,120 @@ async fn a_git_observation_notifies_only_its_registrant_once_each_even_for_a_sta
     assert!(tokio::time::timeout(Duration::from_millis(20), body.next())
         .await
         .is_err());
+}
+
+/// The facts connector attention items are made of, on the ledger of a shared
+/// online material: no new notification kind and no new recipient. The
+/// registrant hears of the registration, the observation, the loss and its
+/// restoration; the member it is shared with hears of the share, the loss and
+/// the restoration; another member hears of none of them.
+#[tokio::test]
+async fn connector_changes_reach_exactly_the_viewers_the_existing_rules_name() {
+    use ideapot_application::{
+        ItemShared, MaterialAccessLost, MaterialAccessRestored, ReviewedAtSource, SharedItem,
+    };
+    let topic = Uuid::from_u128(100);
+    let material_id = Uuid::from_u128(1);
+    let reason = ContentRef {
+        content_id: Uuid::from_u128(906),
+        version: 1,
+    };
+    let page = || {
+        renumbered(vec![
+            git_material(1),
+            world_fact(DomainEvent::ItemShared(ItemShared {
+                schema_version: 1,
+                share_id: Uuid::from_u128(6_100),
+                topic_id: topic,
+                sharer: Uuid::from_u128(2),
+                recipients: vec![Uuid::from_u128(3)],
+                item: SharedItem::Material { material_id },
+            })),
+            git_observation(3, ReviewedAtSource::Unavailable),
+            world_fact(DomainEvent::MaterialAccessLost(MaterialAccessLost {
+                schema_version: 1,
+                material_id,
+                topic_id: topic,
+                reported_by: Uuid::from_u128(2),
+                reason: reason.clone(),
+            })),
+            world_fact(DomainEvent::MaterialAccessRestored(
+                MaterialAccessRestored {
+                    schema_version: 1,
+                    material_id,
+                    topic_id: topic,
+                    restored_by: Uuid::from_u128(2),
+                },
+            )),
+            other_topic_sentinel(6),
+        ])
+    };
+    // What each member is told, by position: the registrant everything, the
+    // member the copy is shared with the registration it can now see, the
+    // share and the loss pair.
+    let expected: [(u128, Vec<(u64, ChangeKind)>); 3] = [
+        (
+            2,
+            vec![
+                (1, ChangeKind::Material),
+                (2, ChangeKind::Share),
+                (3, ChangeKind::Material),
+                (4, ChangeKind::Material),
+                (5, ChangeKind::Material),
+            ],
+        ),
+        (
+            3,
+            vec![
+                (1, ChangeKind::Material),
+                (2, ChangeKind::Share),
+                (4, ChangeKind::Material),
+                (5, ChangeKind::Material),
+            ],
+        ),
+        (1, Vec::new()),
+    ];
+    for (viewer, told) in expected {
+        let (state, _, reads) = fixture_as(page(), 6, viewer);
+        reads
+            .topics
+            .lock()
+            .get_mut(&topic)
+            .unwrap()
+            .access
+            .facts
+            .members
+            .insert(Uuid::from_u128(3));
+        set_two_topic_membership(&reads, false);
+        let mut body = subscribe(Extension(state), resume(0))
+            .await
+            .unwrap()
+            .into_response()
+            .into_body()
+            .into_data_stream();
+        let recheck = next_exact_notification(&mut body).await;
+        assert_eq!(
+            (recheck.kind, recheck.topic_id),
+            (ChangeKind::AccessRecheck, None)
+        );
+        for (position, kind) in told {
+            let change = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (decoded(&change), change.kind, change.topic_id),
+                (LedgerPosition(position), kind, Some(topic)),
+                "viewer {viewer}"
+            );
+        }
+        // The fence proves nothing was skipped by timing alone.
+        let fence = next_exact_notification(&mut body).await;
+        assert_eq!(
+            (decoded(&fence), fence.kind, fence.topic_id),
+            (
+                LedgerPosition(6),
+                ChangeKind::Material,
+                Some(Uuid::from_u128(101))
+            ),
+            "viewer {viewer}"
+        );
+    }
 }

@@ -29,15 +29,14 @@ use crate::services::connector_scope::LoadedScopes;
 use crate::services::observe;
 use crate::services::topic_command::{member_snapshot, person, topic_command_key};
 use crate::services::workbench::{
-    allowed_materials, commit_workbench_batch, content, domain_error, marker_matches_pin, Fold,
-    WorkbenchBatch, WorkbenchError,
+    allowed_materials, commit_workbench_batch, content, domain_error, marker_matches_pin,
+    material_actively_shared, Fold, WorkbenchBatch, WorkbenchError,
 };
 use crate::{
-    AccessReadPort, AccessService, CommitBatch, CommitReceipt, ConnectorIssue, ConnectorKind,
-    ConnectorSource, ConnectorVersion, ContentDigest, ContentWrite, ConversationSource,
-    DomainEvent, ExpectedStreamVersion, GitPin, GitReference, GitSource, IdempotencyKey,
-    IdempotencyRecord, MaterialAudience, OnlineFormat, Principal, RecordedDomainEvent,
-    ReviewedAtSource, SourceBoundary, Uuid, WorkbenchSnapshot,
+    CommitBatch, CommitReceipt, ConnectorIssue, ConnectorKind, ConnectorSource, ConnectorVersion,
+    ContentDigest, ContentWrite, ConversationSource, DomainEvent, ExpectedStreamVersion, GitPin,
+    GitReference, GitSource, IdempotencyKey, IdempotencyRecord, MaterialAudience, OnlineFormat,
+    Principal, RecordedDomainEvent, ReviewedAtSource, SourceBoundary, Uuid, WorkbenchSnapshot,
 };
 use ideapot_domain::connector::connector_scope_stream_id;
 use ideapot_domain::source::{
@@ -787,18 +786,7 @@ async fn adopt_inner(
     // The existing revision rule, stated here because this path builds the
     // revision itself.
     if registration.audience == MaterialAudience::Registrant
-        && AccessService::<dyn AccessReadPort>::sharing_states(&snapshot)
-            .iter()
-            .any(|state| {
-                !state.stopped
-                    && state.share.as_ref().is_some_and(|share| {
-                        matches!(
-                            share.item,
-                            ideapot_domain::sharing::SharedItem::Material { material_id: id }
-                                if id == material_id
-                        )
-                    })
-            })
+        && material_actively_shared(&snapshot, material_id)
     {
         return Err(invalid(ONLINE_ADOPT_SHARED));
     }

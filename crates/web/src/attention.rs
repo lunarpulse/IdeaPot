@@ -34,7 +34,11 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::rc::Rc;
 
-/// Every change that can create, change or end an attention item.
+/// Every change that can create, change or end an attention item. A
+/// connector material's items follow its observation, adoption, access loss
+/// and recovery and unconfirmed import (`Material`) and a scope grant or
+/// revoke (`Topic`); a new share is not listened to (`Share`), so a
+/// recipient sees such an item at the next change.
 pub(crate) const ATTENTION_KINDS: &[ChangeKind] = &[
     ChangeKind::Topic,
     ChangeKind::Material,
@@ -2135,6 +2139,15 @@ mod tests {
     }
 
     #[test]
+    fn connector_changes_refresh_the_list() {
+        // An observation, adoption, loss, recovery or unconfirmed import is a
+        // material change; a scope grant or revoke is a topic change.
+        assert!(ATTENTION_KINDS.contains(&ChangeKind::Material));
+        assert!(ATTENTION_KINDS.contains(&ChangeKind::Topic));
+        assert!(!ATTENTION_KINDS.contains(&ChangeKind::Share));
+    }
+
+    #[test]
     fn client_relay_links_open_the_s11_record_from_both_lists() {
         let mut answer = item("k", AttentionCategoryWire::ChangesAffectingMe, 3);
         answer.links = vec![
@@ -2447,6 +2460,9 @@ mod tests {
         // The server names a claim by its identifier; the page, by its pseudonym.
         let claim = Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
         let claim_anchor = crate::form::record_anchor("claim", &claim);
+        // A connector item names its material the same way.
+        let material = Uuid::from_u128(0xfedc_ba98_7654_3210_fedc_ba98_7654_3210);
+        let material_anchor = crate::form::record_anchor("material", &material);
         let same = |address: String| [address.clone(), address.clone(), address.clone(), address];
         // The destinations per place: home, overview, evidence, impact.
         let rows: Vec<(AttentionScreenWire, String, [String; 4])> = vec![
@@ -2468,6 +2484,26 @@ mod tests {
                     format!("{t}/evidence#{claim_anchor}"),
                     format!("#{claim_anchor}"),
                     format!("{t}/evidence#{claim_anchor}"),
+                ],
+            ),
+            (
+                AttentionScreenWire::Topic,
+                format!("material-{material}"),
+                [
+                    format!("{t}/evidence#{material_anchor}"),
+                    format!("{t}/evidence#{material_anchor}"),
+                    format!("#{material_anchor}"),
+                    format!("{t}/evidence#{material_anchor}"),
+                ],
+            ),
+            (
+                AttentionScreenWire::Topic,
+                "material-not-a-uuid".into(),
+                [
+                    format!("{t}/evidence#material-not-a-uuid"),
+                    format!("{t}/evidence#material-not-a-uuid"),
+                    "#material-not-a-uuid".into(),
+                    format!("{t}/evidence#material-not-a-uuid"),
                 ],
             ),
             (
@@ -2542,6 +2578,7 @@ mod tests {
                 assert_eq!(href, expected, "{place:?} {anchor}");
                 assert!(!href.contains(&request.to_string()), "{href}");
                 assert!(!href.contains(&claim.to_string()), "{href}");
+                assert!(!href.contains(&material.to_string()), "{href}");
             }
         }
     }
@@ -2573,6 +2610,10 @@ mod tests {
             link(
                 AttentionScreenWire::Topic,
                 &format!("incoming-expert-question-{request}"),
+            ),
+            link(
+                AttentionScreenWire::Topic,
+                &format!("material-{}", Uuid::from_u128(0x0abc_def0_1234)),
             ),
             link(AttentionScreenWire::Impact, "impact-change-v5"),
             link(AttentionScreenWire::ClientRelay, "client-statement-1"),

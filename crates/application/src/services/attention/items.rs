@@ -27,6 +27,7 @@ use crate::services::{
 use crate::{AccessReadPort, ContentStorePort, DomainEvent, Uuid, WorkbenchSnapshot};
 
 pub(super) mod artifacts;
+pub(super) mod connector;
 pub(super) mod tags;
 
 // ── Item vocabulary ──────────────────────────────────────────────────────────

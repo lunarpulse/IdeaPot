@@ -2873,6 +2873,70 @@ export type AttentionListRead = { scope_topic_id: string | null; settings: Setti
 /** Whether `item` is one the impact area lists: one of its links opens an S-09 row, or a record the impact area shows (an `impact-…` or `execution-…` anchor). */
 export const reachesImpact = (item: { links: AttentionLink[] }) =>
   item.links.some(link => link.screen === "impact" || (link.screen === undefined && /^(impact|execution)-/.test(link.anchor)));
+
+// Connector attention items (ticket 11.11; crates/application/src/services/attention/items/connector.rs): at most one item per connector material,
+// of one of five kinds, drawn in the same home and topic lists as every other item. They carry fixed sentences and version numbers only, and one
+// link, `Open the material`, to the material's record in the evidence area.
+export type ConnectorSentences = { reason: string; impact: string; action: string };
+export const connectorLinkLabel = "Open the material";
+/** The fixed sentences of the five kinds; `who` is the viewer: the registrant, or a member the copy is shared with. */
+export const connectorSentences = {
+  newer: (version: number, { reviewedGone = false, shared = false } = {}): ConnectorSentences => ({
+    reason: `A newer version of a material you imported was found at its source. The topic still uses version ${version}.${reviewedGone ? " The reviewed commit is no longer on the tracked branch." : ""}`,
+    impact: `Nothing changes until you adopt it: your claims that cite this material still rely on version ${version}.`,
+    action: shared
+      ? "This material is shared. To adopt the newer version, stop sharing it first, then compare and adopt."
+      : "Compare the newer version with the one in use, then adopt it if it should replace it.",
+  }),
+  reviewedUnavailable: (version: number): ConnectorSentences => ({
+    reason: "The reviewed version of a material you imported is no longer on its tracked branch at the source.",
+    impact: `The topic keeps using the stored copy of version ${version}, but it can no longer be checked against the source.`,
+    action: "Refresh from the source later, or keep relying on the stored copy.",
+  }),
+  accessLost: (who: "registrant" | "recipient", version: number): ConnectorSentences => ({
+    reason: who === "registrant" ? "The source of a material you imported no longer gives access to it." : "The source of a material shared with you no longer gives access to it.",
+    impact: who === "registrant" ? `Version ${version} stays stored, but it is unavailable as evidence until access is restored.` : "The stored copy is unavailable as evidence until access is restored.",
+    action: who === "registrant"
+      ? "Refresh from the source when access may be back. If the document was removed at its source, withdraw the material."
+      : "Do not rely on it as current evidence until access is restored.",
+  }),
+  scopeRevoked: (who: "registrant" | "recipient"): ConnectorSentences => ({
+    reason: who === "registrant" ? "The connector scope of a material you imported was revoked." : "The connector scope of a material shared with you was revoked.",
+    impact: "Its recorded versions stay, but it cannot be imported again, refreshed, or cited as new evidence.",
+    action: who === "registrant"
+      ? "Ask a sharing administrator to allow the scope again if you still need this material."
+      : "Rely only on its recorded versions; it cannot be cited as new evidence.",
+  }),
+  unconfirmed: (): ConnectorSentences => ({
+    reason: "A material you imported was recorded as unconfirmed because its source could not be fetched.",
+    impact: "It cannot be cited as evidence or used as input until an import succeeds.",
+    action: "Use Import again on the material when the source may be reachable.",
+  }),
+};
+const attentionSince = /^Since -?\d{4,}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC$/;
+/** The lines of a connector item (`itemLines`): its category, the topic line the home list adds, the three sentences, the time and the read state. */
+export const connectorItemLines = (sentences: ConnectorSentences, { topicTitle, read = false }: { topicTitle?: string; read?: boolean } = {}): (string | RegExp)[] => [
+  "Normal · Changes that affect you",
+  ...(topicTitle === undefined ? [] : [`Topic: ${topicTitle}`]),
+  `Reason: ${sentences.reason}`, `Impact: ${sentences.impact}`, `Needed action: ${sentences.action}`,
+  attentionSince, read ? "Read" : "Unread",
+];
+/** The viewer's item for the material `materialId` in the page's list (found by its one link, which names the record the page draws). */
+export const connectorItem = (page: Page, materialId: string) => attentionItems(page).filter({ has: page.locator(`a[href$="#${recordAnchor("material", materialId)}"]`) });
+export const connectorLink = (item: Locator) => item.getByRole("link", { name: connectorLinkLabel, exact: true });
+/** The item of `list` (an attention read) for the material `materialId`, and every connector item of it. */
+export const connectorItemOf = (list: AttentionListRead, materialId: string) => list.items.find(item => item.links.some(link => link.anchor === `material-${materialId}`));
+export const connectorItemsOf = (list: AttentionListRead) => list.items.filter(item => item.links.some(link => link.anchor.startsWith("material-")));
+/** Follows the item's link: a router move to the evidence area, which draws the material's record and scrolls to it. */
+export async function followConnectorLink(page: Page, item: Locator, topic: string, materialId: string): Promise<void> {
+  await connectorLink(item).click();
+  await page.waitForURL(url => url.pathname === routes.evidence(topic) && url.hash === `#${recordAnchor("material", materialId)}`);
+  await ready(page);
+  const record = page.locator(`[id="${recordAnchor("material", materialId)}"]`);
+  await expect(record).toBeVisible();
+  await expect(record).toBeInViewport();
+}
+
 /** The text of the page's attention list; assert on it with `expect.poll(() => attentionText(page))`. */
 export async function attentionText(page: Page): Promise<string> {
   const list = attention(page);
