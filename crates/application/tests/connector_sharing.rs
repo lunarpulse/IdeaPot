@@ -8,7 +8,7 @@
 use async_trait::async_trait;
 use ideapot_application::testkit::{
     commit_memory::MemoryCommitPort,
-    connector_stub::seed_connector_scope,
+    connector_stub::{seed_connector_scope, seed_git_material},
     determinism_fakes::{FakeClock, FakeId},
 };
 use ideapot_application::*;
@@ -227,6 +227,7 @@ impl World {
                 issue: (!fetched).then_some(ConnectorIssue::TimedOut),
                 revision: None,
                 grant: Some(grant),
+                git: None,
             }),
         });
         let write = |n: u128, body: &str| ContentWrite {
@@ -339,6 +340,7 @@ impl World {
                 issue: None,
                 revision: Some(reference(4)),
                 grant: Some(grant),
+                git: None,
             }),
         });
         let write = |n: u128, body: &str| ContentWrite {
@@ -981,4 +983,113 @@ async fn a_revocation_after_sharing_keeps_the_copy_readable_and_blocks_a_new_sha
     .await
     .unwrap();
     assert!(w.received(MEMBER).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_git_material_is_registrant_only_shareable_like_a_web_copy_and_ends_with_its_grant() {
+    use ideapot_wire::connector::GitRefKindWire;
+    let w = World::new().await;
+    let material = id(40);
+    let grant = seed_git_material(
+        w.store.as_ref(),
+        w.store.as_ref(),
+        w.topic,
+        material,
+        id(OWNER),
+        "Guide",
+        STORED,
+    )
+    .await;
+
+    // The registrant sees where it came from and what was reviewed.
+    let owner_view = w.workbench_for(OWNER).await;
+    let mine = owner_view
+        .materials
+        .iter()
+        .find(|item| item.material_id == material)
+        .expect("the registrant's own Git material");
+    assert_eq!(mine.channel, "Git document");
+    assert_eq!(mine.original_location, "team/handbook:docs/guide.md");
+    let online = mine.online.as_ref().expect("an online source");
+    assert_eq!(online.version_kind.as_deref(), Some("Git commit"));
+    assert!(!online.can_refresh);
+    assert!(!online.scope_revoked);
+    let git = online.git.as_ref().expect("the Git source");
+    assert_eq!(git.repository, "team/handbook");
+    assert_eq!(git.path, "docs/guide.md");
+    assert_eq!(git.ref_kind, GitRefKindWire::Branch);
+    assert_eq!(git.reference, "main");
+    assert!(git.tracked);
+    assert_eq!(git.commit.as_deref(), Some("a".repeat(40).as_str()));
+    assert_eq!(git.blob.as_deref(), Some("b".repeat(40).as_str()));
+    assert_eq!(git.committed_at_micros, Some(1_699_999_000_000_000));
+
+    // Nobody else reads it, and it is no common input.
+    for viewer in [MEMBER, OTHER] {
+        let view = w.workbench_for(viewer).await;
+        assert!(
+            view.materials
+                .iter()
+                .all(|item| item.material_id != material),
+            "{viewer}"
+        );
+    }
+    let (snapshot, registration) = w.workbench(material).await;
+    assert_eq!(registration.audience, MaterialAudience::Registrant);
+    assert!(
+        !AccessService::<dyn AccessReadPort>::material_common_visible(
+            &snapshot,
+            &registration,
+            false
+        )
+    );
+
+    // It is shared like a web copy: its stored text and closed boundary.
+    let request = w.request(material, &[MEMBER]);
+    let preview = w.preview(OWNER, material, &[MEMBER]).await.unwrap();
+    assert_eq!(preview.content[0].body, STORED);
+    assert_eq!(
+        metadata(&preview.content[0]).online_boundary,
+        Some(SourceBoundaryWire::ConnectionInternal)
+    );
+    w.share(OWNER, &request, &preview).await.unwrap();
+    let received = w.received(MEMBER).await;
+    assert_eq!(received.len(), 1);
+    let json = serde_json::to_string(&received).unwrap();
+    for hidden in [
+        grant.to_string(),
+        "a".repeat(40),
+        "b".repeat(40),
+        "fake-git".to_owned(),
+        id(OWNER).to_string(),
+    ] {
+        assert!(!json.contains(&hidden), "{hidden}: {json}");
+    }
+    // The recipient's own read of the shared material carries no Git source.
+    let shared_view = w.workbench_for(MEMBER).await;
+    assert!(shared_view
+        .materials
+        .iter()
+        .filter(|item| item.material_id == material)
+        .all(|item| item
+            .online
+            .as_ref()
+            .is_none_or(|online| online.git.is_none())));
+
+    // Revoking its grant excludes it for the registrant as for any online copy.
+    w.revoke(grant).await;
+    let owner_view = w.workbench_for(OWNER).await;
+    let mine = owner_view
+        .materials
+        .iter()
+        .find(|item| item.material_id == material)
+        .unwrap();
+    let online = mine.online.as_ref().unwrap();
+    assert!(online.scope_revoked && !online.can_refresh);
+    assert_eq!(
+        w.preview(OWNER, material, &[OTHER]).await.map(|_| ()),
+        Err(SharingError::Invalid(
+            ideapot_wire::connector::ONLINE_IMPORT_SCOPE_REVOKED.into()
+        ))
+    );
 }

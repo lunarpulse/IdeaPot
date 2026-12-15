@@ -1431,7 +1431,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 103 spec files and 342 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 104 spec files and 346 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `experience-tracer.spec.ts` (the experience contract end to end on sign-in, the home and a refused topic: catalog English with the display language fixed to English, 44px targets, visible focus and measured contrast on every action and input, the on-demand topic form, an identical coded refusal for an inaccessible, a missing and a malformed topic, and a language switch that changes only `html lang`; it prints a `[budget]` line per screen and does not fail on the default view budget),
 `experience-gate.spec.ts` (six whole-surface tests: all fourteen screens at desktop and phone widths, default and expanded content, private assistance and sharing preview, primary actions, keyboard-measured contract budgets, same-named-action reporting and planted floor/primary-action failures),
@@ -1470,6 +1470,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `connector-scope.spec.ts` (connector scopes, three tests: a grant with a path prefix made by the seeded scope administrator shown to members on S-12 (live) and on the online form's **Allowed addresses start with: …** and to no nonmember, with an address inside it registered and one outside it refused with the policy sentence before any request; other paths, a sibling prefix, an encoded dot-dot, an unconfigured connection, another topic's grant and a redirect out of the grant all refused alike with no write; and a revoked scope marking its materials **Connector scope revoked** without taking back their versions or claim citations, closing new citations and **Import again**, a narrower re-grant leaving the mark and a re-grant of the same scope closing it),
 `connector-sharing.spec.ts` (sharing the stored copy of online material, three tests with four accounts made for each test alone — the registrant, a member recipient, a member who is not chosen and a nonmember: the registrant's **Share** on a fetched, in-scope document (an unconfirmed import offers none) opening a preview that names the **Source boundary**, the no-access and no-onward-use sentences and the non-public warning, with **Share** disabled until a recipient is chosen and **I am giving the members I choose a copy of this material. They do not get access to its source.** is checked, that check ending with any change of the recipients, and the share leaving the recipient with the stored copy, the **Source boundary** row and the stored-copy note while the other member and the nonmember find nothing and the fake source receives no further request; the recipient's private question and summary withholding the claim that cites the shared document (one **View withheld record 1** and no other missing kind, none of the document or claim text in the answer) while the claim on a shared file material is not withheld; and a scope revoked after a preview refusing the held commit with nothing shared, an earlier share staying readable and stoppable, and **Share** no longer offered for the revoked materials),
 `connector-refresh.spec.ts` (refreshing online material from its source, three tests: a refresh that finds a changed document recording one observation shown only to the registrant — both version markers, **Show the newer version** with the text as written and **Adopt this version** — while the topic version, other members' claims and every other member's screen and stream stay as they were, a repeated refresh recording nothing, and an **Adopt this version** whose response is lost keeping its request through a live update and a Reload until **Retry adopting the newer version** confirms the one revision and the registrant's own citing claim shows **Cited material revised: v1 → v2 (your Only-me material) — review needed**; a refused source recording one access loss with the fixed reason even when the refresh's response is lost, **The source still gives no access. Nothing was changed.** and **Could not refresh: … Nothing was changed.** writing nothing, and the answering source closing only that loss with **Access to the source was restored.** and returning the material as evidence; and a document removed at its source recorded as lost with **If the document was removed at its source, you can withdraw this material.** for its registrant alone, withdrawn only by the registrant's own **Withdraw**, after which no refresh is offered),
+`connector-git.spec.ts` (Git documents, four tests against the fake Git host with one branch, one set of paths and three accounts (owner, observer, nonmember, with their own per-member connector budget) of each test's own: a preview and registration at a branch whose **Pinned commit** equals the commit the host reported and whose SHA-256 equals an independently computed digest of the normalized text, shown as **Channel: Git document** with its repository, path, **Reviewed commit**, tracked branch and **Only me** to the registrant alone, a tag registration that is **Not tracked: registered at a tag.**, and no trace for another member or a nonmember; one fixed refusal for paths outside the grant, encoded and malformed paths, repositories outside the configuration or the topic's grants and other connections, before any request to the host, and a nonmember's `not found`; closed reasons for a symbolic link, a submodule, a directory, an LFS pointer, an oversized file and a format that is not text, an unconfirmed registration of a repository that denies the connection that is kept out of evidence and AI context and becomes a confirmed Git document by **Import again**, and a branch that moved after the preview refused without a write; and a lost registration response recovered with **Retry registering the Git document** after a live update, a closed form and Reload, with the byte-identical request, one material and no second read),
 `withdrawal.spec.ts` (material withdrawal, original-location loss and independent-review limits),
 `private-revision.spec.ts` (Only-me revision privacy and active-share boundaries),
 `ai-stale.spec.ts` (AI derivative staleness, blocked reuse, regeneration and private-cause recipient isolation),
@@ -1548,7 +1549,8 @@ password is passed as `IDEAPOT_RESIDUAL_SCAN_PASSWORD` only in that seed CLI
 child's environment, so no new `.env`, Compose, CI or dummy-listing secret is
 required. The stylesheet test still uses `tracer_owner`.
 
-The `existing` Playwright project runs the 92 baseline specifications first;
+The `existing` Playwright project runs the 101 baseline specifications first (every spec of the global
+`testMatch` except the three the project excludes);
 the `sharing-defaults` project (`sharing-defaults.spec.ts` and
 `data-processing-approval.spec.ts`) depends on it and changes deployment-global
 policy and administrator designations only afterwards. Both projects are rerunnable against the same dedicated
@@ -2450,7 +2452,7 @@ that wrote something replays it without asking the source; one that wrote
 nothing has no receipt, so its retry is a new attempt.
 
 The operator configures the sources in a versioned JSON file named by
-`IDEAPOT_CONNECTORS_CONFIG` (no secrets): `{"version": 2, "basis": …,
+`IDEAPOT_CONNECTORS_CONFIG` (no secrets): `{"version": 3, "basis": …,
 "connections": [{"id", "kind": "web", "label", "boundary": "public_web" |
 "connection_internal", "network": "public" | "private", "origins": [...],
 "auth": {"scheme": "none"} | {"scheme": "bearer", "secret_file": "<name>"}}]}`.
@@ -2550,6 +2552,64 @@ out of claim evidence and AI materials, and refusals after a change or a
 recovery; and a lost registration response recovered with the byte-identical
 request after live updates and Reload. It needs the compose profiles; a native
 Playwright run outside compose has no fake source.
+
+**Git documents (S-05).** **Register a material** also offers **Git document**:
+a member previews and registers one Markdown (`.md`, `.markdown`) or text
+(`.txt`) file of a repository the operator listed and a sharing administrator
+allowed for the topic, as a **Connection-internal document** that only the
+registrant can see until it is shared. The operator's connection file (version
+3) gets a `git` connection beside the `web` ones: `id`, `kind`, `label`,
+`network`, `api_base` (`http`/`https`, a domain name, no user name, query or
+fragment, a path that is empty or like `/api/v3` without a trailing `/`),
+`repositories` (1–64 `owner/name`) and `auth` (see
+[`docs/connector-credentials.md`](docs/connector-credentials.md)); `boundary`
+and `origins` are not accepted. A sharing administrator allows a repository,
+and optionally a path prefix, with `ideapot-cli admin connector-scope grant
+--as <handle> --topic <uuid> --connection <id> --repository owner/name
+[--path-prefix /docs/]` (`revoke` takes the same arguments, `--origin` is for
+web connections and excludes `--repository`).
+
+The member chooses the source, the repository, the path and a reference: a
+branch, a tag or a full commit SHA (40 or 64 hexadecimal characters). The
+preview resolves the reference to a commit (`commits/heads/{branch}`,
+`commits/tags/{tag}` or `commits/{sha}`) and reads the file at that commit
+(`contents/{path}?ref={sha}`); that **Pinned commit** is the reviewed version,
+kept as the material's original version, with the repository and path as its
+original location. A branch is the **Tracking** reference; a tag or a commit is
+**Not tracked**. Registering reads again and refuses with **The document
+changed since your preview. Preview it again.** when the reference now names
+another commit or the text differs. A path outside the topic's grants, an
+encoded or malformed path, a repository that is not listed or not granted and a
+connection that is not a Git one get one fixed sentence before any request.
+
+A path whose answer reports a symbolic link, a submodule or a directory as its
+type, a Git LFS pointer, a file larger than
+`git.max_bytes`, a path whose extension is not text, a repository that denies
+the connection and a host failure each show one reason; the member may keep
+the path as an unconfirmed material, which is never offered as evidence or AI
+context and can be imported again. Redirects are not followed and a renamed
+repository is fixed in the configuration. The size, character and time limits
+are the `git` section of `config/input-budget.json`. A Git document cannot be
+refreshed yet.
+
+The adapter rejects an answer whose `path` is not the requested one, whose type
+is not a file, or whose shape is not the supported one (a missing size, an
+encoding other than base64, a malformed object id); such an answer is never decoded, stored or shown. It
+cannot detect a host that follows a symbolic link inside the repository and
+answers the requested path with `type: file` and the target's bytes. Before
+relying on a path-prefix grant, an operator must verify that the host reports
+such a link with the type `symlink` (or with the target's path); against a host
+that does not, a grant on `/docs/` does not keep a link in `/docs/` from reading
+a file outside it.
+
+Compatibility with a real GitHub or GitHub Enterprise Server host is not
+verified: the unit, adapter and e2e tests run against the fake Git host that the
+`connector-fake` service also serves (`git.connector-fake.test`, port 8092, from
+`e2e/fixtures/connector-git.json`, with its control routes on 8091 under
+`/__control/git/{owner}/{name}`). `e2e/global-setup.ts` installs a baseline
+`fake-git-token` so `ideapot-cli connectors check` reports the Git connection
+whichever spec runs first; `connector-git.spec.ts` replaces it with a random
+token of its own and only adds tokens to the fake repositories.
 
 **Material forms (S-05).** **Register a material** (beside the **Materials**
 heading) and, in each source-record, **Register a new version**, **Withdraw

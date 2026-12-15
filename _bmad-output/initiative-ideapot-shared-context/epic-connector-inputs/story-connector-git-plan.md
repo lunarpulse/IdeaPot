@@ -3,15 +3,15 @@ title: 'Git 문서 connector: 허용된 repo·경로·revision 등록'
 type: 'feature'
 ticket: '7'
 created: '2026-11-11'
-status: draft
-baseline_revision: ''
+status: done
+baseline_revision: 'dc378c7'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
-lenses_ran: []
-review_loop_iteration: 0
+review: 'quick'
+review_source: 'pinned'
+lenses_ran: ['quick']
+review_loop_iteration: 1
 followup_review_recommended: false
 context:
   - '{project-root}/_bmad-output/initiative-ideapot-shared-context/epic-connector-inputs/epic-connector-inputs.md'
@@ -136,7 +136,54 @@ deferred: []
 
 ## Plan Change Log
 
+### Re-plan 2026-12-15 (baseline dc378c7, after 11.1-11.6)
+
+The checkpoint is resolved by adopting the recommended option for every open point (standing instruction: build the chain autonomously). A scout compared this draft with main; the Code Map anchors are stale in many places, so the implementer re-locates symbols by name. The text above stays authoritative except for these amendments:
+
+- **Marker representation.** The reviewed commit SHA is stored in the existing `ConnectorSource.revision: Option<ContentRef>` marker (what 11.1-11.6 already use for ETag and content-digest markers, resolved by S-05 with a registration fallback), with `version: Some(GitCommit)`. There is no separate `MaterialRevised.source_revision` field. `ConnectorSource` already carries `revision` and `grant`; the new `git: Option<GitSource>` is added with canonical position after `"format"` and before `"issue"` (None omitted) and leaves every existing golden unchanged.
+- **Config.** `connectors_config.rs` is at version 2 (bearer auth from 11.3) with web-only `RawKind`; this entry makes it version 3 with kind-tagged connections (`web`, `git`) and adapts every consumer of `connections()`/`web()`, `server/src/connectors.rs` (`WebFetcher::new(config, credentials)` pattern; add the Git fetcher beside it), `crates/cli/src/connectors_check.rs` and the CLI scope admin parser. `ConnectorIssue` has 10 variants today (`ConnectionNotConfigured` is response-only, `CredentialsMissing` recordable); the two new ones (`NotAFile`, `LfsPointer`) make 12.
+- **Scope.** `domain::connector` implements only `WEB_SCOPE_HEADER`/`WebScope`; `GitScope` (`git-scope-v1`) is new here and reuses a shared pure `path_prefix_permits`. `domain/tests/connector_scope.rs` pins that the Git header is rejected as a web scope: keep that true. A Git grant needs a new golden `connector_scope_granted_git`.
+- **Symlink acquisition claim (resolved).** The adapter validates `type == "file"` and byte-equal `path` before decoding, and never decodes, stores, hashes into an event or exposes a body whose response fails those checks. The product claim is exactly "never decoded, stored or shown"; it does NOT claim the provider never transmitted those bytes to the IdeaPot server (a host that follows a symlink and reports the requested path with the target's bytes cannot be detected from the response: such a host is outside the documented contract, recorded in deferred-work with the real-host smoke). Size, encoding and blob-id checks run before decoding to bound the buffered bytes.
+- **Refresh and adoption of 11.6 for Git.** `refresh_online_material` and `adopt_online_material_version` (in `services/connector/refresh.rs`) refuse Git materials with `Refreshing a Git document is not available yet.` / the adoption twin (`Invalid`, fetch 0, writes 0) and `OnlineMaterialWire.can_refresh` is false for Git; this must be covered by a test per command.
+- **Compose/CI.** The e2e override is the repo file `e2e/compose-gate-override.yml` driven by `e2e/compose-e2e.sh`, not `/tmp`. `Dockerfile` already packages the `connector_fake` binary and `docker-compose.yml` already has the per-stack fake aliases and credential volumes: the Git fake listens on its own port (8092) in the same process, with its control routes merged into the control router, plus a DNS alias and env for the fixture. No workflow change is expected. The user pre-commit hunks mentioned in the shared-files bullet are committed; keep edits to shared files insertion-only and minimal anyway.
+- **Numbers.** Start from 103 spec files / 92 existing / 342 tests per stack (11.6); this entry adds 1 / 1 / 4 for 104 / 93 / 346. `Msg` last used 2397; next free 2398. Golden count: exactly three new (`workbench_material_registered_git`, `workbench_material_registered_git_unconfirmed`, `connector_scope_granted_git`).
+- **Recovery.** No new `DomainEvent`; existing `MaterialAccessLost`, withdrawal and scope revoke keep their recovery effects; a Git grant revoke is the existing `ConnectorScopeRevoked` effect (grant id based, kind agnostic). A regression test replays a Git grant revoke.
+- **Dependencies.** `sha1` 0.10 as an optional direct dependency of `ideapot-adapters` under feature `connector` (already in `Cargo.lock`; the lock also holds 0.11 as another crate's dependency); no new crate enters the lock.
+- **Batches (each gated before the next, one commit):** (1) durable contracts and scope: domain `source.rs`/`connector.rs`, goldens, canonical/consistency rules, application re-exports, config v3 and budget, scope service and CLI (Git grant/revoke/list/check), wire foundations, codec/persistence arms, recovery regression; (2) acquisition and services: connector port/stub, Git adapter and fake host, server composition and fake binary, `git_sources`, preview, register, Import again for Git, explicit 11.6 refusals, application/server/adapter/conformance tests; (3) member surface and e2e: web Git module and registration/recovery arrangement in `online_material.rs`, S-05 Git row, `Msg`, compose fixture/alias, `connector-git.spec.ts` (4 tests), README, runbook, deferred-work.
+
 ## Review Triage Log
+
+Lens117Authority (acquisition safety, authority, races) and Lens117Surfaces (UI, tests, catalogue, operability): 17 findings, 17 accepted and patched in one round.
+
+| # | Finding | Decision |
+|---|---|---|
+| A1 P2 | A credential rotation retry checked only the new value in headers | Patched: the old and new values travel in the request and both responses' headers and bodies are checked |
+| A2 P2 | The provider's commit SHA reached the contents URL before the credential-echo check | Patched: checked against every forbidden value (including encoded forms) before the URL is built |
+| A3 P2 | The fold did not apply the Git reference invariant on replay | Patched: one domain comparison is shared by the command and the fold |
+| A4 P2 | The fake host allocated declared sizes | Patched: over-limit files are reported without being materialised |
+| A5 P3 | Commit and blob ids could mix algorithms | Patched: equal lengths in acquisition and stored validation; a SHA-256 repository mode in the fake |
+| A6 P3 | A pinned commit reference could differ from the pin | Patched: decode requires equality |
+| A7 P3 | A stored location was not validated on both halves | Patched |
+| A8 P3 | `feature/./guide` passed the shared ref validator | Patched: per-component rules |
+| S1 P1 | The failure-matrix e2e used extension-less fixtures that never reach the host | Patched: `.md` names for the shape cases plus a separate zero-hit unsupported-extension group |
+| S2 P2 | A lost response after a topic-access reset left a dead recovery button | Patched: the settle checks the retained command id |
+| S3 P2 | README claimed a followed symlink becomes unconfirmed | Patched: README and deferred work state that a host reporting the requested path with the target's bytes cannot be detected and what operators must verify |
+| S4 P3 | The simple-view guard counted a Git registration twice | Patched |
+| S5 P3 | Preview was not the form's submit action | Patched |
+| S6-S8 P3 | e2e hit counts, ready response and non-member denial assertions | Patched |
+| S9 P3 | README `existing` baseline count | Patched: 101 |
+| e2e budget | The Git spec spent `tracer_owner`'s per-member import rate budget and broke `online-material.spec.ts` in a combined run | Patched: its own seeded members |
+
+## Auto Run Result
+
+**Built (three gated batches plus one review patch round, one commit).**
+- **Contracts and scope:** `ConnectorKind::Git`, `GitCommit`, `NotAFile`, `LfsPointer`, `GitSource` and its consistency rules (additive canonical field, three new goldens), `GitScope` (`git-scope-v1`) with a shared prefix rule, config version 3 with kind-tagged `web` and `git` connections, the `git` input budget, Git grants through `admin connector-scope` (`--repository`), `PermittedGitScopes`, wire DTOs.
+- **Acquisition and services:** `GitFetcher` (commit pin, `contents` read, type, path, size, encoding and blob-id checks, LFS detection, no redirects, one deadline, credential echo defence), the composite fetcher, a GitHub-shaped fake host on :8092 with a control API, `git_sources`, `preview_git_document`, `register_git_document`, Import again for Git, explicit refusals of Git refresh and adoption, shared credentialed fetch flow with web.
+- **Member surface:** the `Git document` input, preview and registration with retained requests and recovery, the S-05 Git source block, `Msg` 2398-2442 in English and Korean, a global e2e setup that provisions the baseline Git secret, `connector-git.spec.ts` (4 tests), README, runbook and deferred work; inventory 104 spec files, 346 tests per stack.
+
+**Verification (after the last edit):** `cargo fmt --check`; workspace clippy (pg, turso, test-kit) and wasm clippy; every test target with `--no-fail-fast` for domain, wire, application, cli, adapters, server and web; Turso and PG persistence conformance; `cargo xtask experience-check` and `verify`; e2e typecheck and helper check; focused e2e on both stacks and the full e2e on both stacks (see the commit).
+
+**Not covered / residual.** Compatibility with a real GitHub, GHES or Gitea host (including the `commits/heads/...` form and a host that follows symlinks) is verified only against the fake; files over 1 MiB, LFS objects and in-repo symlinks are refused; Git refresh and adoption wait for 11.8; repository visibility does not set the boundary.
 
 ## Design Notes
 

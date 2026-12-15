@@ -41,6 +41,7 @@ mod connector_scope;
 mod delivery;
 mod delivery_export;
 mod execution;
+mod git_material;
 mod model_admission_guard;
 mod notification_policy;
 mod officialization;
@@ -65,6 +66,7 @@ use connector_scope::connector_scope;
 use delivery::delivery;
 use delivery_export::{delivery_export, delivery_redelivery};
 use execution::{execution_freeze, execution_records};
+use git_material::git_material;
 use model_admission_guard::model_admission_guard;
 use notification_policy::notification_policy_snapshot;
 use officialization::{
@@ -1195,6 +1197,7 @@ async fn scenarios(h: &impl PersistenceHarness) -> String {
     decision_officialization(h, owner, second_principal, &mut transcript).await;
     execution_records(h, owner, second_principal, &mut transcript).await;
     Box::pin(online_material(h, owner, second_principal, &mut transcript)).await;
+    Box::pin(git_material(h, owner, second_principal, &mut transcript)).await;
     Box::pin(connector_scope(h, owner, second_principal, &mut transcript)).await;
     Box::pin(connector_refresh_facts(
         h,

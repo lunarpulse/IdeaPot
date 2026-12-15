@@ -293,6 +293,7 @@ pub(crate) enum InputKind {
     File,
     Offline,
     Online,
+    Git,
 }
 
 impl InputKind {
@@ -301,6 +302,7 @@ impl InputKind {
             Self::File => crate::machine_text::FILE_INPUT,
             Self::Offline => crate::machine_text::OFFLINE_INPUT,
             Self::Online => crate::machine_text::ONLINE_INPUT,
+            Self::Git => crate::machine_text::GIT_INPUT,
         }
     }
 
@@ -309,6 +311,7 @@ impl InputKind {
             Self::File => "file",
             Self::Offline => "offline",
             Self::Online => "online",
+            Self::Git => "git",
         }
     }
 
@@ -317,6 +320,7 @@ impl InputKind {
             Self::File => Msg::InputFile,
             Self::Offline => Msg::ChannelOffline,
             Self::Online => Msg::ChannelOnline,
+            Self::Git => Msg::ChannelGit,
         }
     }
 }
@@ -416,7 +420,9 @@ impl RegisterDraft {
             | RegisterField::Audience
             | RegisterField::OriginalLocation
             | RegisterField::OriginalVersion
-            | RegisterField::AuthoredOn => self.input != InputKind::Online,
+            | RegisterField::AuthoredOn => {
+                !matches!(self.input, InputKind::Online | InputKind::Git)
+            }
             RegisterField::File => file,
             RegisterField::Interpretation | RegisterField::Position => file && self.file.is_image(),
             RegisterField::OfflineKind | RegisterField::Context => offline,
@@ -1508,7 +1514,8 @@ fn OfflineBranch(
 
 /// The registration as drawn: the choice of input, and for the branch chosen
 /// its fields, then the audience (with what is the default and what is chosen)
-/// and the record's provenance. The online branch is drawn by `online`.
+/// and the record's provenance. The online and Git branches are drawn by
+/// `connector`.
 #[component]
 pub(crate) fn RegisterMaterialFormView(
     base: String,
@@ -1517,8 +1524,8 @@ pub(crate) fn RegisterMaterialFormView(
     issues: Issues<RegisterField>,
     status: Option<FormStatus>,
     busy: bool,
-    /// What the online branch draws, with the state of its own model.
-    online: Element,
+    /// What the online or the Git branch draws, with the state of its own.
+    connector: Element,
     #[props(default)] onedit: EventHandler<RegisterEdit>,
     #[props(default)] onpick: EventHandler<FormEvent>,
     #[props(default)] onsubmit: EventHandler<()>,
@@ -1530,7 +1537,7 @@ pub(crate) fn RegisterMaterialFormView(
             .map(|message| t.get(message.clone()).into_owned())
     };
     let id = |field: RegisterField| RegisterSpec::field_id(field, &base);
-    let online_input = draft.input == InputKind::Online;
+    let connector_input = matches!(draft.input, InputKind::Online | InputKind::Git);
     let group = format!("{base}-input");
     {
         let machine_audience_only_me = crate::machine_text::AUDIENCE_ONLY_ME;
@@ -1545,13 +1552,13 @@ pub(crate) fn RegisterMaterialFormView(
                 busy,
                 status,
                 onsubmit,
-                submit_shown: !online_input,
+                submit_shown: !connector_input,
                 p { class: "type-meta", "{t.get(Msg::MaterialAudienceNote)}" }
                 ChoiceGroup {
                     id: id(RegisterField::Input),
                     legend: t.get(Msg::MaterialInputLegend).into_owned(),
                     error: error(RegisterField::Input),
-                    for input in [InputKind::File, InputKind::Offline, InputKind::Online] {
+                    for input in [InputKind::File, InputKind::Offline, InputKind::Online, InputKind::Git] {
                         RadioOption {
                             key: "{input.token()}",
                             id: "{group}-{input.slug()}",
@@ -1563,7 +1570,7 @@ pub(crate) fn RegisterMaterialFormView(
                         }
                     }
                 }
-                if !online_input {
+                if !connector_input {
                     InputControl {
                         id: id(RegisterField::Title),
                         label: t.get(Msg::MaterialTitleLabel).into_owned(),
@@ -1609,8 +1616,8 @@ pub(crate) fn RegisterMaterialFormView(
                         onedit,
                     }
                 }
-                if online_input {
-                    {online}
+                if connector_input {
+                    {connector}
                 } else {
                     SelectControl {
                         id: id(RegisterField::Audience),
@@ -1790,6 +1797,16 @@ pub(crate) fn SourceChangeFormView(
     }
 }
 
+/// Chooses the input branch. The choice is no input of this form: the
+/// starting baseline follows it, so only what the member wrote elsewhere
+/// keeps counting (a Git draft is counted once, by its own branch).
+pub(crate) fn choose_input(model: &mut crate::form::FormModel<RegisterSpec>, next: InputKind) {
+    model.edit_implied(RegisterEdit::Input(next));
+    // How often the file control was emptied is a drawing detail, not
+    // something the member wrote.
+    model.start.file.control = model.draft.file.control;
+}
+
 // ── The forms on the frame's state ────────────────────────────────────────
 
 /// The registration form on the frame's state: the file branch's picks, the
@@ -1816,9 +1833,26 @@ pub(crate) fn RegisterMaterialForm(
         base.clone(),
         reload_generation,
     );
-    let online_input = draft.input == InputKind::Online;
+    let git = try_use_context::<crate::online_material::OnlineMaterial>();
+    let input = draft.input;
+    let (status, busy) = match input {
+        InputKind::Online => (online.status(), online.busy()),
+        InputKind::Git => (
+            git.and_then(|page| page.git_status()),
+            git.is_some_and(|page| page.git_busy()),
+        ),
+        InputKind::File | InputKind::Offline => (status, busy),
+    };
+    let connector = match input {
+        InputKind::Online => online.view(),
+        InputKind::Git => rsx! {
+            crate::git_material::GitBranch { base: base.clone(), topic_id: data.topic_id }
+        },
+        InputKind::File | InputKind::Offline => rsx! {},
+    };
     let (editing, picking, submitting) = (form.clone(), form.clone(), form.clone());
     let previewing = online.clone();
+    let git_base = base.clone();
     let reading = frame.material_forms.read_register;
     rsx! {
         RegisterMaterialFormView {
@@ -1826,19 +1860,22 @@ pub(crate) fn RegisterMaterialForm(
             topic_id: data.topic_id,
             draft,
             issues,
-            status: if online_input { online.status() } else { status },
-            busy: if online_input { online.busy() } else { busy },
-            online: online.view(),
+            status,
+            busy,
+            connector,
             // The panel's default is the policy's choice, not the member's:
             // an untouched form takes it into its baseline and so never
             // reports itself as holding unsent input (a member's explicit
             // choice still does).
-            onedit: move |edit| {
-                if matches!(edit, RegisterEdit::AudienceDefault(_)) {
-                    editing.edit_implied(&(), edit);
-                } else {
-                    editing.edit(&(), edit);
+            onedit: move |edit| match edit {
+                RegisterEdit::AudienceDefault(_) => editing.edit_implied(&(), edit),
+                RegisterEdit::Input(next) => {
+                    let mut model = editing.slot.model;
+                    let mut model = model.write();
+                    model.pin(&());
+                    choose_input(&mut model, next);
                 }
+                _ => editing.edit(&(), edit),
             },
             onpick: move |event: FormEvent| {
                 let Some(file) = event.files().into_iter().next() else {
@@ -1856,12 +1893,14 @@ pub(crate) fn RegisterMaterialForm(
                     generation,
                 });
             },
-            onsubmit: move |_| {
-                if online_input {
-                    previewing.preview();
-                } else {
-                    submitting.submit(&());
+            onsubmit: move |_| match input {
+                InputKind::Online => previewing.preview(),
+                InputKind::Git => {
+                    if let Some(page) = git {
+                        page.preview_git(git_base.clone());
+                    }
                 }
+                InputKind::File | InputKind::Offline => submitting.submit(&()),
             },
         }
     }
@@ -2557,13 +2596,44 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn choosing_the_git_branch_is_no_input_of_the_registration_form() {
+        let mut model = FormModel::<RegisterSpec>::default();
+        choose_input(&mut model, InputKind::Git);
+        assert_eq!(model.draft.input, InputKind::Git);
+        assert!(!model.holds_input());
+        choose_input(&mut model, InputKind::File);
+        assert_eq!(model.draft.input, InputKind::File);
+        assert!(!model.holds_input());
+        // Any branch chosen without a word is still what it was.
+        for input in [
+            InputKind::Offline,
+            InputKind::Online,
+            InputKind::Git,
+            InputKind::File,
+        ] {
+            choose_input(&mut model, input);
+            assert_eq!(model.draft.input, input);
+            assert!(!model.holds_input(), "{input:?}");
+        }
+        // What the member wrote elsewhere keeps counting through the Git
+        // branch and after it.
+        let mut written = FormModel::<RegisterSpec>::default();
+        written.edit(RegisterEdit::Title("Kept".into()));
+        choose_input(&mut written, InputKind::Git);
+        assert!(written.holds_input());
+        choose_input(&mut written, InputKind::Offline);
+        assert!(written.holds_input());
+        assert_eq!(written.draft.title, "Kept");
+    }
+
+    #[test]
     fn leaving_the_file_branch_drops_the_chosen_file() {
         let mut model = picked_model(pdf());
         model.edit(RegisterEdit::Title("T".into()));
         // An upload's reference is dropped with the file.
         model.draft.file.attachment = Some(crate::form::tests::sample_attachment());
         let control = model.draft.file.control;
-        for input in [InputKind::Offline, InputKind::Online] {
+        for input in [InputKind::Offline, InputKind::Online, InputKind::Git] {
             model.edit(RegisterEdit::Input(input));
             assert_eq!(model.draft.file.picked, None, "{input:?}");
             assert_eq!(model.draft.file.attachment, None, "{input:?}");
@@ -2988,7 +3058,7 @@ pub(crate) mod tests {
                 issues: Issues::new(shown.issues.clone()),
                 status: shown.status.clone(),
                 busy: false,
-                online: rsx! { p { id: "online-branch", "the online branch" } },
+                connector: rsx! { p { id: "online-branch", "the connector branch" } },
             }
         }
     }
@@ -3400,13 +3470,13 @@ pub(crate) mod tests {
             !original[..original.find('>').unwrap()].contains("aria-invalid"),
             "{original}"
         );
-        // The group of inputs names its three choices; the online one draws
-        // the online branch and no file, title or audience.
+        // The group of inputs names its four choices; the online and the Git
+        // one draw their branch and no file, title or audience.
         assert!(
             html.contains("<legend class=\"input-control__label\">Material input</legend>"),
             "{html}"
         );
-        for label in ["File", "Offline record", "Online material"] {
+        for label in ["File", "Offline record", "Online material", "Git document"] {
             assert!(
                 html.contains(&format!("{label}</label>")),
                 "{label}: {html}"
@@ -3426,6 +3496,19 @@ pub(crate) mod tests {
         assert!(!online.contains("register-material-title"), "{online}");
         assert!(!online.contains("register-material-submit"), "{online}");
         assert!(!online.contains("register-material-audience"), "{online}");
+        let git = render_register(
+            RegisterDraft {
+                input: InputKind::Git,
+                ..RegisterDraft::default()
+            },
+            vec![],
+            None,
+        );
+        assert!(git.contains("id=\"online-branch\""), "{git}");
+        assert!(!git.contains("register-material-file"), "{git}");
+        assert!(!git.contains("register-material-title"), "{git}");
+        assert!(!git.contains("register-material-submit"), "{git}");
+        assert!(!git.contains("register-material-audience"), "{git}");
 
         // A new version: the file's label follows what the material takes.
         for (original, label) in [

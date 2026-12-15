@@ -807,3 +807,18 @@
 - 원본 삭제와 거절의 구별: 401·403·404·410은 구별하지 않고 하나의 고정 사유로 기록한다. S-05의 철회 안내는 그래서 삭제와 거절을 가리지 않고 등록자 자신의 상실이 열려 있으면 보인다. 구별이 필요하면 사유 변형과 golden이 필요한 별도 엔트리다.
 - 예약·백그라운드 새로고침: 새로고침은 등록자가 누를 때만 한다(D3). 주기적 갱신은 시스템 행위자와 예산 모델이 필요하므로 이월한다.
 - The `connector_refresh` conformance scenario appends one event at a time; a commit-fault injection that proves a combined restoration and observation batch rolls back whole on PG and Turso is not covered beyond the commit port's own atomicity scenarios.
+
+## 11.7 connector Git 문서 이월 (2026-12-15)
+
+- 실제 Git 호스트 hitl smoke: 어댑터와 e2e는 `connector-fake`의 가짜 Git 호스트만 읽는다(D9). GitHub·GitHub Enterprise Server 호환, 특히 `commits/heads/{branch}`·`commits/tags/{tag}` 형식이 commit 조회에서 실제로 받아들여지는지는 DF-3 뒤 smoke로 확인한다. Gitea 등 다른 호스트의 호환은 주장하지 않는다.
+- 호스트가 저장소 안 symlink를 따라가면서 응답 `path`에 요청 경로를 그대로 적고 `type: file`과 대상 파일의 바이트를 돌려주는 경우: 어댑터는 `path` 불일치, 파일이 아닌 `type`, 지원하지 않는 응답 형태(size 없음, base64가 아닌 encoding, 잘못된 객체 id)를 거부하지만 이 경우는 응답만으로 구별할 수 없다. 제품이 주장하는 것은 검사에 걸린 응답은 디코드·저장·표시하지 않는다는 것까지다. 운영자는 경로 접두사 grant에 기대기 전에 호스트가 저장소 안 symlink를 `type: symlink`(또는 대상 경로)로 돌려주는지 확인해야 하며, 그렇지 않은 호스트에서는 `/docs/` grant가 `/docs/` 안 링크를 통한 범위 밖 파일 읽기를 막지 못한다. 실제 호스트 smoke는 계속 이월한다(위 항목).
+- 1 MiB 초과 파일: contents 응답이 `encoding: none`이 되는 파일은 `TooLarge`다. raw media type으로 읽는 경로는 만들지 않았다.
+- Git LFS 객체 가져오기: LFS 포인터는 `LfsPointer` 미확인 사유로만 닫는다.
+- 저장소 안 symlink 허용: 접두사 안에서 접두사 안으로 가는 symlink도 `NotAFile`이다. 허용하려면 대상 경로의 범위 판정과 존재 oracle 검토가 먼저다.
+- 저장소 visibility 기반 경계: Git 자료의 원본 경계는 항상 `Connection-internal document`이며 공개 저장소를 `Public web`으로 판정하지 않는다.
+- 브랜치·tag 선택 목록: 구성원은 참조 이름을 직접 입력한다. 목록 API와 이름 자동 완성은 없다.
+- 이름이 바뀐 저장소: 3xx는 따르지 않고 `InvalidResponse`다. 운영자가 설정을 고친다.
+- 제공자 웹 링크: 저장소 URL·commit URL·blob URL은 표시하지도 저장하지도 않는다.
+- 비 UTF-8 문서와 `.md`·`.markdown`·`.txt` 밖의 형식(`.rst` 등).
+- Git 새로고침·채택은 11.8이다. 그 전까지 `Refreshing a Git document is not available yet.`로 거절하고 S-05는 새로고침 동작을 보이지 않는다.
+- Git 등록의 성공은 폼 밖 결과 줄 `Git document registered.`가 말하고 포커스를 받는다. 온라인 자료처럼 새 기록으로 포커스를 옮기는 착지(Landing)는 하지 않는다. 두 입력의 착지를 하나로 맞추려면 등록 재시도 소유를 폼 저장소로 옮기거나 페이지 상태가 착지를 알려야 한다.

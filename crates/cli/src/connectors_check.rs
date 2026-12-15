@@ -69,15 +69,15 @@ pub async fn run(args: &[String], config_path: Option<&str>, secrets_dir: Option
     let mut stdout = Vec::new();
     let mut code = 0;
     for connection in config.connections() {
-        match &connection.auth {
-            ConnectorAuth::None => stdout.push(format!("{}: no credential needed", connection.id)),
+        let id = connection.id();
+        match connection.auth() {
+            ConnectorAuth::None => stdout.push(format!("{id}: no credential needed")),
             ConnectorAuth::Bearer { secret_file } => match store.read(secret_file).await {
-                Ok(_) => stdout.push(format!("{}: credential ready", connection.id)),
+                Ok(_) => stdout.push(format!("{id}: credential ready")),
                 Err(problem) => {
                     code = 1;
                     stdout.push(format!(
-                        "{}: no credential \u{2014} {}",
-                        connection.id,
+                        "{id}: no credential \u{2014} {}",
                         problem.describe()
                     ));
                 }
@@ -100,7 +100,7 @@ mod tests {
 
     const PLANTED: &str = "ideapot-planted-0123456789abcdef0123456789abcdef";
 
-    const CONFIG: &str = r#"{ "version": 2, "basis": "fixture", "connections": [
+    const CONFIG: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
       { "id": "fake-docs", "kind": "web", "label": "Docs", "boundary": "connection_internal",
         "network": "private", "origins": ["http://connector-fake:8090"], "auth": {"scheme": "none"} },
       { "id": "fake-auth-docs", "kind": "web", "label": "Auth docs",
@@ -285,13 +285,76 @@ mod tests {
         // A config that carries a value-looking key is refused without echo.
         tokio::fs::write(
             lab.config(),
-            format!(r#"{{"version":2,"basis":"b","connections":[],"token":"{PLANTED}"}}"#),
+            format!(r#"{{"version":3,"basis":"b","connections":[],"token":"{PLANTED}"}}"#),
         )
         .await
         .unwrap();
         let report = run(&args(&["check"]), config.to_str(), lab.0.to_str()).await;
         assert_eq!(report.code, 2);
         assert!(!format!("{report:?}").contains(PLANTED));
+        let _ = tokio::fs::remove_dir_all(&lab.0).await;
+    }
+    const GIT_CONFIG: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
+      { "id": "fake-git", "kind": "git", "label": "Git", "network": "private",
+        "api_base": "http://git.connector-fake.test:8092/api/v3",
+        "repositories": ["team/handbook"],
+        "auth": {"scheme": "bearer", "secret_file": "fake-auth-docs-token"},
+        "allow_http_credentials": true },
+      { "id": "open-git", "kind": "git", "label": "Open Git", "network": "public",
+        "api_base": "https://git.example.test", "repositories": ["team/open"],
+        "auth": {"scheme": "none"} } ] }"#;
+
+    #[tokio::test]
+    async fn a_git_connection_is_checked_like_a_web_one() {
+        let lab = Lab::new().await;
+        tokio::fs::write(lab.config(), GIT_CONFIG).await.unwrap();
+        let report = lab.check(Some(&lab.0)).await;
+        assert_eq!(
+            report.stdout,
+            [
+                "fake-git: no credential \u{2014} file not found",
+                "open-git: no credential needed"
+            ]
+        );
+        assert_eq!(report.code, 1);
+        lab.secret(format!("{PLANTED}\n").as_bytes(), 0o600).await;
+        let report = lab.check(Some(&lab.0)).await;
+        assert_eq!(
+            report.stdout,
+            [
+                "fake-git: credential ready",
+                "open-git: no credential needed"
+            ]
+        );
+        assert_eq!(report.code, 0);
+        assert!(!format!("{report:?}").contains(PLANTED));
+        let _ = tokio::fs::remove_dir_all(&lab.0).await;
+    }
+
+    #[tokio::test]
+    async fn a_bad_git_connection_is_reported_without_echoing_its_values() {
+        let lab = Lab::new().await;
+        let args = ["check".to_owned()];
+        for (from, to, line) in [
+            (
+                "http://git.connector-fake.test:8092/api/v3",
+                &format!("https://user:{PLANTED}@git.example.test"),
+                "connectors config: connector fake-git: invalid api_base",
+            ),
+            (
+                r#"["team/handbook"]"#,
+                &format!(r#"["{PLANTED}"]"#),
+                "connectors config: connector fake-git: invalid repository",
+            ),
+        ] {
+            tokio::fs::write(lab.config(), GIT_CONFIG.replace(from, to))
+                .await
+                .unwrap();
+            let report = run(&args, lab.config().to_str(), lab.0.to_str()).await;
+            assert_eq!(report.code, 2);
+            assert_eq!(report.stderr, [line]);
+            assert!(!format!("{report:?}").contains(PLANTED));
+        }
         let _ = tokio::fs::remove_dir_all(&lab.0).await;
     }
 }

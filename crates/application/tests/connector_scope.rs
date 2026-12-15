@@ -22,7 +22,7 @@ use ideapot_application::{
     ConnectorScopeRequest, ContentDigest, ContentRef, ContentWrite, DomainEvent, EventHeader,
     ExpectedStreamVersion, IdPort, IdempotencyKey, IdempotencyRecord, LedgerReaderPort,
     MembershipAction, MembershipRequest, OpenTopicRequest, PortError, Principal,
-    RecordedDomainEvent, Uuid,
+    RecordedDomainEvent, ScopeTarget, Uuid,
 };
 use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_wire::connector::{ConnectorScopeWire, ConnectorScopesWire};
@@ -36,12 +36,15 @@ const NOW_MS: i64 = 1_700_000_000_000;
 const ORIGIN: &str = "http://connector-fake:8090";
 const PREFIX: &str = "/docs/scoped/";
 
-const CONFIG: &str = r#"{ "version": 2, "basis": "fixture", "connections": [
+const CONFIG: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
   { "id": "fake-docs", "kind": "web", "label": "Fake team docs", "boundary": "connection_internal",
     "network": "private", "auth": {"scheme": "none"}, "origins": ["http://connector-fake:8090"] },
   { "id": "fake-public", "kind": "web", "label": "Fake public web", "boundary": "public_web",
     "network": "public", "auth": {"scheme": "none"},
-    "origins": ["http://public-web.connector-fake.test:8090"] } ] }"#;
+    "origins": ["http://public-web.connector-fake.test:8090"] },
+  { "id": "fake-git", "kind": "git", "label": "Fake Git host", "network": "private",
+    "api_base": "http://git.connector-fake.test:8092/api/v3",
+    "repositories": ["team/handbook", "team/locked"], "auth": {"scheme": "none"} } ] }"#;
 
 // The fixed sentences, written out here independently of the service.
 const CHOOSE_CONNECTION: &str = "Choose a configured connection.";
@@ -52,6 +55,12 @@ const PREFIX_CHARACTERS: &str =
     "The path prefix cannot contain %, ?, #, \\, spaces or control characters.";
 const PREFIX_SEGMENTS: &str = "The path prefix cannot contain . or .. segments or //.";
 const PREFIX_LONG: &str = "The path prefix is too long (512 characters at most).";
+const ENTER_REPOSITORY: &str = "Enter a repository such as owner/name.";
+const REPOSITORY_NOT_ALLOWED: &str = "This repository is not allowed for the connection.";
+const GIT_NEEDS_REPOSITORY: &str = "A Git connection needs --repository, not --origin.";
+const WEB_NEEDS_ORIGIN: &str = "A web connection needs --origin, not --repository.";
+const GIT_PREFIX_CHARACTERS: &str =
+    "The path prefix cannot contain %, ?, #, \\, :, spaces or control characters.";
 const LIMIT: &str = "This topic already has 64 connector scopes. Revoke one first.";
 const NONE_ACTIVE: &str = "No active connector scope matches.";
 
@@ -161,12 +170,22 @@ impl World {
         }
     }
 
+    fn git_request(&self, command: u128, repository: &str, prefix: &str) -> ConnectorScopeRequest {
+        ConnectorScopeRequest {
+            topic_id: self.topic,
+            command_id: id(0xC000_0000 + command),
+            connection: "fake-git".into(),
+            target: ScopeTarget::Repository(repository.into()),
+            path_prefix: Some(prefix.into()),
+        }
+    }
+
     fn request(&self, command: u128, prefix: &str) -> ConnectorScopeRequest {
         ConnectorScopeRequest {
             topic_id: self.topic,
             command_id: id(0xC000_0000 + command),
             connection: "fake-docs".into(),
-            origin: ORIGIN.into(),
+            target: ScopeTarget::Origin(ORIGIN.into()),
             path_prefix: Some(prefix.into()),
         }
     }
@@ -227,6 +246,18 @@ impl World {
 
     /// A scope event written behind the service's back.
     async fn plant(&self, n: u128, body: Option<&str>, stored_sha: ContentDigest) {
+        self.plant_as(n, "fake-docs", ConnectorKind::Web, body, stored_sha)
+            .await;
+    }
+
+    async fn plant_as(
+        &self,
+        n: u128,
+        connection: &str,
+        kind: ConnectorKind,
+        body: Option<&str>,
+        stored_sha: ContentDigest,
+    ) {
         let reference = ContentRef {
             content_id: id(0xBAD0_0000 + n),
             version: 1,
@@ -235,8 +266,8 @@ impl World {
             ConnectorScopeGranted {
                 topic_id: self.topic,
                 grant_id: id(0xBAD1_0000 + n),
-                connection: "fake-docs".into(),
-                kind: ConnectorKind::Web,
+                connection: connection.into(),
+                kind,
                 scope: reference.clone(),
                 scope_sha256: stored_sha,
                 granted_by: id(OWNER),
@@ -371,7 +402,7 @@ async fn an_omitted_prefix_is_the_whole_origin_and_the_origin_is_normalized() {
     let world = World::new().await;
     let mut request = world.request(1, "");
     request.path_prefix = None;
-    request.origin = "HTTP://Connector-Fake:8090/".into();
+    request.target = ScopeTarget::Origin("HTTP://Connector-Fake:8090/".into());
     assert_eq!(
         world.grant(&human(OWNER), request).await,
         Ok(ConnectorScopeOutcome::Granted)
@@ -541,7 +572,7 @@ async fn a_replay_is_the_same_result_and_a_changed_request_is_a_conflict() {
     for changed in [
         world.request(1, "/docs/other/"),
         ConnectorScopeRequest {
-            origin: "http://public-web.connector-fake.test:8090".into(),
+            target: ScopeTarget::Origin("http://public-web.connector-fake.test:8090".into()),
             connection: "fake-public".into(),
             ..granted.clone()
         },
@@ -651,7 +682,8 @@ async fn revoking_what_is_not_active_has_one_fixed_sentence() {
     // Another connection's identical origin text is another scope.
     let mut other_connection = world.request(3, PREFIX);
     other_connection.connection = "fake-public".into();
-    other_connection.origin = "http://public-web.connector-fake.test:8090".into();
+    other_connection.target =
+        ScopeTarget::Origin("http://public-web.connector-fake.test:8090".into());
     assert_eq!(
         world.revoke(&owner, other_connection).await,
         Err(invalid(NONE_ACTIVE))
@@ -751,7 +783,7 @@ async fn refused_input_has_a_fixed_sentence_and_writes_nothing() {
     for (connection, origin, prefix, sentence) in cases {
         let request = ConnectorScopeRequest {
             connection: connection.into(),
-            origin: origin.into(),
+            target: ScopeTarget::Origin(origin.into()),
             path_prefix: prefix.map(str::to_owned),
             ..world.request(1, "/")
         };
@@ -773,7 +805,7 @@ async fn refused_input_has_a_fixed_sentence_and_writes_nothing() {
     }
     // The sentence does not depend on who asks: refused input is judged first.
     let mut bad = world.request(1, PREFIX);
-    bad.origin = "http://other.example".into();
+    bad.target = ScopeTarget::Origin("http://other.example".into());
     assert_eq!(
         world.grant(&human(MEMBER), bad).await,
         Err(invalid(ORIGIN_NOT_ALLOWED))
@@ -900,7 +932,7 @@ async fn the_list_hides_identities_and_names_unconfigured_connections() {
     world.grant(&owner, world.request(1, PREFIX)).await.unwrap();
     let mut public = world.request(2, "/");
     public.connection = "fake-public".into();
-    public.origin = "http://public-web.connector-fake.test:8090".into();
+    public.target = ScopeTarget::Origin("http://public-web.connector-fake.test:8090".into());
     world.grant(&owner, public).await.unwrap();
 
     let events = world.scope_events().await;
@@ -1068,4 +1100,441 @@ async fn the_scope_digest_and_the_request_digest_match_hand_written_bytes() {
         .unwrap()
         .expect("the revoke receipt is stored under the hand-computed digest");
     assert_eq!(stored.result_bytes, vec![2]);
+}
+
+#[tokio::test]
+async fn a_git_grant_records_its_kind_and_body_and_lists_by_repository_and_prefix() {
+    let world = World::new().await;
+    let owner = human(OWNER);
+    let baseline = world.total();
+    assert_eq!(
+        world
+            .grant(&owner, world.git_request(1, "team/handbook", "/docs/"))
+            .await,
+        Ok(ConnectorScopeOutcome::Granted)
+    );
+    assert_eq!(world.total(), baseline + 1);
+    let events = world.scope_events().await;
+    let DomainEvent::ConnectorScope(ConnectorScopeEvent::ConnectorScopeGranted(granted)) =
+        &events[0].event
+    else {
+        panic!("a grant is recorded");
+    };
+    assert_eq!(granted.connection, "fake-git");
+    assert_eq!(granted.kind, ConnectorKind::Git);
+    let body = "git-scope-v1\nteam/handbook\n/docs/";
+    assert_eq!(world.store.content(&granted.scope).as_deref(), Some(body));
+    assert_eq!(
+        granted.scope_sha256.as_bytes(),
+        &<[u8; 32]>::from(Sha256::digest(body.as_bytes()))
+    );
+
+    let wire = world.list(&human(MEMBER), world.topic).await.unwrap();
+    assert_eq!(
+        wire.scopes,
+        vec![ConnectorScopeWire {
+            source: "Fake Git host".into(),
+            boundary: "Connection-internal document".into(),
+            allowed: "team/handbook:/docs/".into(),
+        }]
+    );
+    let text = serde_json::to_string(&wire).unwrap();
+    assert!(!contains_uuid(&text), "no identity in {text}");
+
+    // The same scope again records nothing; an omitted prefix is `/`.
+    let again = world.git_request(2, "team/handbook", "/docs/");
+    assert_eq!(
+        world.grant(&owner, again).await,
+        Ok(ConnectorScopeOutcome::AlreadyGranted)
+    );
+    let mut whole = world.git_request(3, "team/locked", "/");
+    whole.path_prefix = None;
+    assert_eq!(
+        world.grant(&owner, whole).await,
+        Ok(ConnectorScopeOutcome::Granted)
+    );
+    assert_eq!(
+        world.allowed().await,
+        ["team/handbook:/docs/", "team/locked:/"]
+    );
+
+    // A web grant and a Git grant never collide, and a revoke names its own.
+    assert_eq!(
+        world.grant(&owner, world.request(4, "/docs/")).await,
+        Ok(ConnectorScopeOutcome::Granted)
+    );
+    let before = world.total();
+    assert_eq!(
+        world
+            .revoke(&owner, world.git_request(5, "team/handbook", "/docs/"))
+            .await,
+        Ok(ConnectorScopeOutcome::Revoked)
+    );
+    assert_eq!(world.total(), before + 1);
+    assert_eq!(
+        world.allowed().await,
+        ["team/locked:/", "http://connector-fake:8090/docs/"]
+    );
+    assert_eq!(
+        world
+            .revoke(&owner, world.git_request(6, "team/handbook", "/docs/"))
+            .await,
+        Err(invalid(NONE_ACTIVE))
+    );
+}
+
+#[tokio::test]
+async fn refused_git_input_has_a_fixed_sentence_and_writes_nothing() {
+    let world = World::new().await;
+    let owner = human(OWNER);
+    let long = format!("/{}", "a".repeat(512));
+    let cases: Vec<(&str, ScopeTarget, Option<&str>, &str)> = vec![
+        // The kind of target must match the connection's kind.
+        (
+            "fake-git",
+            ScopeTarget::Origin("http://connector-fake:8090".into()),
+            Some("/"),
+            GIT_NEEDS_REPOSITORY,
+        ),
+        (
+            "fake-docs",
+            ScopeTarget::Repository("team/handbook".into()),
+            Some("/"),
+            WEB_NEEDS_ORIGIN,
+        ),
+        // Repository syntax.
+        (
+            "fake-git",
+            ScopeTarget::Repository("".into()),
+            Some("/"),
+            ENTER_REPOSITORY,
+        ),
+        (
+            "fake-git",
+            ScopeTarget::Repository("team".into()),
+            Some("/"),
+            ENTER_REPOSITORY,
+        ),
+        (
+            "fake-git",
+            ScopeTarget::Repository("team/".into()),
+            Some("/"),
+            ENTER_REPOSITORY,
+        ),
+        (
+            "fake-git",
+            ScopeTarget::Repository("../x".into()),
+            Some("/"),
+            ENTER_REPOSITORY,
+        ),
+        (
+            "fake-git",
+            ScopeTarget::Repository("a/b/c".into()),
+            Some("/"),
+            ENTER_REPOSITORY,
+        ),
+        (
+            "fake-git",
+            ScopeTarget::Repository("te am/x".into()),
+            Some("/"),
+            ENTER_REPOSITORY,
+        ),
+        (
+            "fake-git",
+            ScopeTarget::Repository(" team/handbook".into()),
+            Some("/"),
+            ENTER_REPOSITORY,
+        ),
+        // Well formed, but not in the connection's list (case matters).
+        (
+            "fake-git",
+            ScopeTarget::Repository("team/other".into()),
+            Some("/"),
+            REPOSITORY_NOT_ALLOWED,
+        ),
+        (
+            "fake-git",
+            ScopeTarget::Repository("Team/handbook".into()),
+            Some("/"),
+            REPOSITORY_NOT_ALLOWED,
+        ),
+        (
+            "fake-git",
+            ScopeTarget::Repository("team/handbook2".into()),
+            Some("/"),
+            REPOSITORY_NOT_ALLOWED,
+        ),
+        // Prefix syntax.
+        (
+            "fake-git",
+            ScopeTarget::Repository("team/handbook".into()),
+            Some(""),
+            PREFIX_ABSOLUTE,
+        ),
+        (
+            "fake-git",
+            ScopeTarget::Repository("team/handbook".into()),
+            Some("docs/"),
+            PREFIX_ABSOLUTE,
+        ),
+        (
+            "fake-git",
+            ScopeTarget::Repository("team/handbook".into()),
+            Some("/a b"),
+            GIT_PREFIX_CHARACTERS,
+        ),
+        (
+            "fake-git",
+            ScopeTarget::Repository("team/handbook".into()),
+            Some("/a%2Fb"),
+            GIT_PREFIX_CHARACTERS,
+        ),
+        (
+            "fake-git",
+            ScopeTarget::Repository("team/handbook".into()),
+            Some("/a?b"),
+            GIT_PREFIX_CHARACTERS,
+        ),
+        (
+            "fake-git",
+            ScopeTarget::Repository("team/handbook".into()),
+            Some("/a#b"),
+            GIT_PREFIX_CHARACTERS,
+        ),
+        (
+            "fake-git",
+            ScopeTarget::Repository("team/handbook".into()),
+            Some("/a\\b"),
+            GIT_PREFIX_CHARACTERS,
+        ),
+        (
+            "fake-git",
+            ScopeTarget::Repository("team/handbook".into()),
+            Some("/a:b"),
+            GIT_PREFIX_CHARACTERS,
+        ),
+        (
+            "fake-git",
+            ScopeTarget::Repository("team/handbook".into()),
+            Some("/a/../b"),
+            PREFIX_SEGMENTS,
+        ),
+        (
+            "fake-git",
+            ScopeTarget::Repository("team/handbook".into()),
+            Some("/a//b"),
+            PREFIX_SEGMENTS,
+        ),
+        (
+            "fake-git",
+            ScopeTarget::Repository("team/handbook".into()),
+            Some(long.as_str()),
+            PREFIX_LONG,
+        ),
+    ];
+    let baseline = world.total();
+    for (connection, target, prefix, sentence) in cases {
+        let request = ConnectorScopeRequest {
+            connection: connection.into(),
+            target: target.clone(),
+            path_prefix: prefix.map(str::to_owned),
+            ..world.request(1, "/")
+        };
+        for (what, result) in [
+            ("grant", world.grant(&owner, request.clone()).await),
+            ("revoke", world.revoke(&owner, request.clone()).await),
+            (
+                "check",
+                check_connector_scope_request(&world.config, &request)
+                    .map(|()| ConnectorScopeOutcome::Granted),
+            ),
+        ] {
+            assert_eq!(
+                result,
+                Err(invalid(sentence)),
+                "{what} {connection:?} {target:?} {prefix:?}"
+            );
+        }
+    }
+    assert_eq!(world.total(), baseline);
+}
+
+#[tokio::test]
+async fn a_topic_holds_at_most_64_active_scopes_across_both_kinds() {
+    let world = World::new().await;
+    let owner = human(OWNER);
+    for n in 0..32u128 {
+        assert_eq!(
+            world
+                .grant(&owner, world.request(n, &format!("/p{n}/")))
+                .await,
+            Ok(ConnectorScopeOutcome::Granted)
+        );
+        assert_eq!(
+            world
+                .grant(
+                    &owner,
+                    world.git_request(100 + n, "team/handbook", &format!("/p{n}/"))
+                )
+                .await,
+            Ok(ConnectorScopeOutcome::Granted)
+        );
+    }
+    assert_eq!(
+        world
+            .grant(&owner, world.git_request(300, "team/locked", "/"))
+            .await,
+        Err(invalid(LIMIT))
+    );
+    assert_eq!(world.allowed().await.len(), 64);
+}
+
+/// The Git digests against bytes written out here, not the service's code.
+#[tokio::test]
+async fn the_git_scope_digest_and_request_digest_match_hand_written_bytes() {
+    let world = World::new().await;
+    let owner = human(OWNER);
+    let request = world.git_request(1, "team/handbook", "/docs/");
+    world.grant(&owner, request.clone()).await.unwrap();
+
+    // The request digest puts `git:{repository}` where a web grant has the origin.
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"connector-scope-grant-v1");
+    bytes.extend_from_slice(world.topic.as_bytes());
+    for part in ["fake-git", "git:team/handbook", "/docs/"] {
+        bytes.extend_from_slice(&(part.len() as u64).to_be_bytes());
+        bytes.extend_from_slice(part.as_bytes());
+    }
+    let digest: [u8; 32] = Sha256::digest(&bytes).into();
+    let key = IdempotencyKey {
+        principal_id: id(OWNER),
+        command_type: "GrantConnectorScope".into(),
+        scope_marker: world.topic.to_string(),
+        key: request.command_id,
+    };
+    let stored = world
+        .store
+        .lookup_idempotent(&key, digest)
+        .await
+        .unwrap()
+        .expect("the receipt is stored under the hand-computed digest");
+    assert_eq!(stored.result_bytes, vec![0]);
+
+    // The repository changes the digest, and so does the kind of target:
+    // the same command id with another repository is a conflict.
+    let other = ConnectorScopeRequest {
+        target: ScopeTarget::Repository("team/locked".into()),
+        ..request
+    };
+    assert_eq!(
+        world.grant(&owner, other).await,
+        Err(ConnectorScopeError::Conflict)
+    );
+}
+
+#[tokio::test]
+async fn a_corrupt_stored_git_scope_makes_every_read_and_command_unavailable() {
+    const GIT_BODY: &str = "git-scope-v1\nteam/handbook\n/x/";
+    const WEB_BODY: &str = "web-scope-v1\nhttp://connector-fake:8090\n/x/";
+    let corrupt: Vec<(&str, ConnectorKind, Option<&str>, ContentDigest)> = vec![
+        (
+            "digest",
+            ConnectorKind::Git,
+            Some(GIT_BODY),
+            ContentDigest::of(b"other"),
+        ),
+        (
+            "garbage",
+            ConnectorKind::Git,
+            Some("garbage"),
+            ContentDigest::of(b"garbage"),
+        ),
+        // A Git grant whose body is a web scope, and the other way round.
+        (
+            "web body",
+            ConnectorKind::Git,
+            Some(WEB_BODY),
+            ContentDigest::of(WEB_BODY.as_bytes()),
+        ),
+        (
+            "git body",
+            ConnectorKind::Web,
+            Some(GIT_BODY),
+            ContentDigest::of(GIT_BODY.as_bytes()),
+        ),
+        (
+            "non-canonical repository",
+            ConnectorKind::Git,
+            Some("git-scope-v1\nteam\n/x/"),
+            ContentDigest::of(b"git-scope-v1\nteam\n/x/"),
+        ),
+        (
+            "trailing newline",
+            ConnectorKind::Git,
+            Some("git-scope-v1\nteam/handbook\n/x/\n"),
+            ContentDigest::of(b"git-scope-v1\nteam/handbook\n/x/\n"),
+        ),
+        (
+            "missing",
+            ConnectorKind::Git,
+            None,
+            ContentDigest::of(GIT_BODY.as_bytes()),
+        ),
+    ];
+    for (label, kind, body, sha) in corrupt {
+        let world = World::new().await;
+        let owner = human(OWNER);
+        world.plant_as(1, "fake-git", kind, body, sha).await;
+        let total = world.total();
+        assert_eq!(
+            world.list(&human(MEMBER), world.topic).await,
+            Err(ConnectorScopeError::Unavailable),
+            "{label}: read"
+        );
+        assert_eq!(
+            world
+                .grant(&owner, world.git_request(1, "team/handbook", "/docs/"))
+                .await,
+            Err(ConnectorScopeError::Unavailable),
+            "{label}: grant"
+        );
+        assert_eq!(world.total(), total, "{label}: nothing written");
+    }
+}
+
+#[tokio::test]
+async fn a_git_grant_of_a_connection_that_is_now_another_kind_reads_as_not_configured() {
+    let world = World::new().await;
+    world
+        .grant(
+            &human(OWNER),
+            world.git_request(1, "team/handbook", "/docs/"),
+        )
+        .await
+        .unwrap();
+    let web_only = ConnectorsConfig::parse(
+        r#"{ "version": 3, "basis": "fixture", "connections": [
+          { "id": "fake-git", "kind": "web", "label": "Now web", "boundary": "public_web",
+            "network": "public", "auth": {"scheme": "none"},
+            "origins": ["http://connector-fake:8090"] } ] }"#,
+    )
+    .unwrap();
+    let read = read_connector_scopes(
+        world.store.as_ref(),
+        world.store.as_ref(),
+        world.store.as_ref(),
+        &web_only,
+        &human(MEMBER),
+        world.topic,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        read.scopes,
+        vec![ConnectorScopeWire {
+            source: "fake-git".into(),
+            boundary: "Not configured".into(),
+            allowed: "team/handbook:/docs/".into(),
+        }]
+    );
 }

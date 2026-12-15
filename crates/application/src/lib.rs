@@ -148,6 +148,10 @@ pub use ideapot_domain::connector::{
     ConnectorScopeRevoked, ConnectorScopeState, ScopeContradiction, WebScope, WebScopeError,
     CONNECTOR_SCOPE_NAMESPACE, MAX_ACTIVE_SCOPES,
 };
+pub use ideapot_domain::connector::{
+    git_path_is_valid, git_repository_is_valid, path_prefix_permits, GitScope, GitScopeError,
+    GIT_SCOPE_HEADER, MAX_GIT_PATH_CHARS,
+};
 pub use ideapot_domain::delivery::{
     decide_confirm_delivery, decide_export, decide_redelivery_link, delivery_stream_id,
     ConfirmDelivery, DeliveryError, DeliveryEvent, DeliveryState, ExportHandoff, ExportInput,
@@ -184,8 +188,8 @@ pub use ports::automatic_questions::{AutomaticQuestionView, AutomaticRunView};
 pub use ports::blob_store::{BlobStoreError, BlobStorePort};
 pub use ports::connector::{
     secret_forms, ConnectorCredentialPort, ConnectorFetchPort, ConnectorSecret, CredentialProblem,
-    FetchedBody, PermittedWebScopes, SecretFileName, WebFetchOutcome, WebFetchRequest,
-    MAX_SECRET_BYTES,
+    FetchedBody, GitAt, GitDocument, GitFetchOutcome, GitFetchRequest, PermittedGitScopes,
+    PermittedWebScopes, SecretFileName, WebFetchOutcome, WebFetchRequest, MAX_SECRET_BYTES,
 };
 pub use ports::constitution_store::{ConstitutionStoreError, ConstitutionStorePort};
 pub use ports::determinism::{ClockPort, IdPort, RngPort};
@@ -263,14 +267,14 @@ pub use services::connector::admission::{
     connector_admission, AdmissionPermit, AdmissionRefusal, ConnectorAdmission,
 };
 pub use services::connector::{
-    adopt_online_material_version, import_online_material_again, online_sources,
-    preview_online_material, refresh_online_material, register_online_material, version_kind_label,
-    ConnectorPorts,
+    adopt_online_material_version, git_sources, import_online_material_again, online_sources,
+    preview_git_document, preview_online_material, refresh_online_material, register_git_document,
+    register_online_material, version_kind_label, ConnectorPorts,
 };
 pub use services::connector_scope::{
     check_connector_scope_request, grant_connector_scope, read_connector_scopes,
     revoke_connector_scope, ConnectorScopeCommandPorts, ConnectorScopeError, ConnectorScopeOutcome,
-    ConnectorScopeRequest,
+    ConnectorScopeRequest, ScopeTarget,
 };
 pub use services::context_assembler::{
     BREADTH_DEPTH_ASSEMBLY_VERSION, BREADTH_DEPTH_PROMPT_PREFIX,
@@ -380,12 +384,13 @@ pub use ideapot_domain::concept::{
     RetractLink, RetractRelation, Retraction,
 };
 pub use ideapot_domain::source::{
-    original_kind, signature_media_type, version_is_unconfirmed, ConnectorIssue, ConnectorKind,
-    ConnectorSource, ConnectorVersion, ExtractionIssue, ExtractionState, InputChannel,
-    MaterialAccessLost, MaterialAccessRestored, MaterialAttachment, MaterialAudience,
-    MaterialRegistered, MaterialRevised, MaterialUpstreamChanged, MaterialWithdrawn, OfflineKind,
-    OfflineRecord, OnlineFormat, SourceBoundary, DOCX_MEDIA_TYPE, IMAGE_MEDIA_TYPES,
-    JPEG_MEDIA_TYPE, PDF_MEDIA_TYPE, PNG_MEDIA_TYPE, WEBP_MEDIA_TYPE,
+    git_format_for_path, git_location_body, original_kind, parse_git_location,
+    signature_media_type, version_is_unconfirmed, ConnectorIssue, ConnectorKind, ConnectorSource,
+    ConnectorVersion, ExtractionIssue, ExtractionState, GitObjectId, GitPin, GitReference,
+    GitSource, InputChannel, MaterialAccessLost, MaterialAccessRestored, MaterialAttachment,
+    MaterialAudience, MaterialRegistered, MaterialRevised, MaterialUpstreamChanged,
+    MaterialWithdrawn, OfflineKind, OfflineRecord, OnlineFormat, SourceBoundary, DOCX_MEDIA_TYPE,
+    IMAGE_MEDIA_TYPES, JPEG_MEDIA_TYPE, PDF_MEDIA_TYPE, PNG_MEDIA_TYPE, WEBP_MEDIA_TYPE,
 };
 pub use ideapot_domain::topic::scope_objection::{
     scope_objection_stream_id, JudgeScopeObjection, ObjectionRecord, RaiseScopeObjection,

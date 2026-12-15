@@ -2501,6 +2501,7 @@ async fn commit_online(
             issue,
             revision: None,
             grant: Some(grant),
+            git: None,
         }),
     });
     let mut texts = vec![

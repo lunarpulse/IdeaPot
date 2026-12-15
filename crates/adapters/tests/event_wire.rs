@@ -3804,6 +3804,7 @@ fn online_material_registrations_roundtrip_the_ledger_codec_with_connector_paylo
             issue: failed.then_some(ConnectorIssue::TimedOut),
             revision: None,
             grant: None,
+            git: None,
         }),
     };
     for failed in [false, true] {
@@ -3871,6 +3872,7 @@ fn online_material_revisions_roundtrip_and_corrupt_connector_payloads_do_not_dec
         issue: None,
         revision: Some(reference(23)),
         grant: Some(Uuid::from_u128(77)),
+        git: None,
     };
     let domain = DomainEvent::MaterialRevised(revised(Some(source.clone())));
     let recorded = record_of(&domain, Uuid::from_u128(9));
@@ -3980,6 +3982,7 @@ fn refresh_facts_roundtrip_the_ledger_codec_with_exact_payload_keys_and_the_thre
         issue: None,
         revision: Some(reference(marker)),
         grant: None,
+        git: None,
     };
     // The fixtures of the static domain goldens.
     let observed = MaterialUpstreamChanged {
@@ -4096,4 +4099,181 @@ fn refresh_facts_roundtrip_the_ledger_codec_with_exact_payload_keys_and_the_thre
     // Another kind's codec does not accept either payload.
     assert!(reconstruct_event("MaterialAccessLost", &metadata).is_err());
     assert!(reconstruct_event("MaterialAccessRestored", &metadata).is_err());
+}
+
+#[test]
+fn git_material_and_scope_events_roundtrip_the_ledger_codec_with_the_three_golden_bytes() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{
+        connector_scope_stream_id, ConnectorIssue, ConnectorKind, ConnectorScopeEvent,
+        ConnectorScopeGranted, ConnectorSource, ConnectorVersion, ContentDigest, ContentRef,
+        GitObjectId, GitPin, GitReference, GitScope, GitSource, MaterialAudience,
+        MaterialRegistered, MaterialRevised, OnlineFormat, SourceBoundary,
+    };
+    let id = Uuid::from_u128;
+    let reference = |n: u128| ContentRef {
+        content_id: id(n),
+        version: 1,
+    };
+    let git_id = |digit: &str| GitObjectId::parse(&digit.repeat(40)).expect("a git object id");
+    let source = |failed: bool| ConnectorSource {
+        kind: ConnectorKind::Git,
+        connection: "fake-git".into(),
+        provider: reference(75),
+        boundary: SourceBoundary::ConnectionInternal,
+        collected_at_micros: 1_700_000_000_000_000,
+        version: (!failed).then_some(ConnectorVersion::GitCommit),
+        format: (!failed).then_some(OnlineFormat::Markdown),
+        body_sha256: (!failed).then(|| ContentDigest::of(b"# Guide\n")),
+        issue: failed.then_some(ConnectorIssue::NotAFile),
+        revision: None,
+        grant: Some(id(60)),
+        git: Some(GitSource {
+            reference: if failed {
+                GitReference::Tag(reference(76))
+            } else {
+                GitReference::Branch(reference(76))
+            },
+            pin: (!failed).then(|| GitPin {
+                commit: git_id("a"),
+                blob: git_id("b"),
+                committed_at_micros: 1_699_999_000_000_000,
+            }),
+        }),
+    };
+    // The fixtures of the static domain goldens.
+    let registered = |failed: bool| MaterialRegistered {
+        schema_version: 1,
+        topic_id: id(1),
+        material_id: id(70),
+        title: reference(71),
+        body: reference(72),
+        original_location: Some(reference(73)),
+        source_revision: (!failed).then(|| reference(74)),
+        authored_at_micros: None,
+        audience: MaterialAudience::Registrant,
+        registered_by: id(2),
+        attachment: None,
+        offline: None,
+        connector: Some(source(failed)),
+    };
+    let revised = MaterialRevised {
+        schema_version: 1,
+        material_id: id(70),
+        topic_id: id(1),
+        version: 2,
+        body: reference(80),
+        reason: reference(81),
+        revised_by: id(2),
+        attachment: None,
+        connector: Some(ConnectorSource {
+            revision: Some(reference(82)),
+            collected_at_micros: 1_700_000_100_000_000,
+            ..source(false)
+        }),
+    };
+    let scope = GitScope::new("team/handbook", Some("/docs/")).expect("a valid Git scope");
+    let granted = DomainEvent::ConnectorScope(ConnectorScopeEvent::ConnectorScopeGranted(
+        ConnectorScopeGranted {
+            topic_id: id(1),
+            grant_id: id(2),
+            connection: "fake-git".to_owned(),
+            kind: ConnectorKind::Git,
+            scope: reference(3),
+            scope_sha256: scope.digest(),
+            granted_by: id(4),
+        },
+    ));
+    let cases = [
+        (
+            DomainEvent::MaterialRegistered(registered(false)),
+            "MaterialRegistered",
+            id(70),
+            Some(include_str!(
+                "../../domain/tests/golden/workbench_material_registered_git.canonical.hex"
+            )),
+        ),
+        (
+            DomainEvent::MaterialRegistered(registered(true)),
+            "MaterialRegistered",
+            id(70),
+            Some(include_str!(
+                "../../domain/tests/golden/workbench_material_registered_git_unconfirmed.canonical.hex"
+            )),
+        ),
+        (
+            DomainEvent::MaterialRevised(revised),
+            "MaterialRevised",
+            id(70),
+            None,
+        ),
+        (
+            granted,
+            "ConnectorScope",
+            connector_scope_stream_id(id(1)),
+            Some(include_str!(
+                "../../domain/tests/golden/connector_scope_granted_git.canonical.hex"
+            )),
+        ),
+    ];
+    for (domain, kind, stream, golden) in cases {
+        let recorded = record_of(&domain, stream);
+        if let Some(golden) = golden {
+            assert_eq!(recorded.header.payload, golden_bytes(golden), "{kind}");
+        }
+        let wire = recorded_event_to_wire(&recorded).expect("translates");
+        assert_eq!(wire.kind, kind);
+        let metadata = serde_json::json!({ "event": wire.payload });
+        let rebuilt = reconstruct_event(kind, &metadata).expect("decodes");
+        assert_eq!(rebuilt, domain, "{kind}");
+        verify_reconstructed_event_payload(kind, &rebuilt, &recorded.header.payload)
+            .expect("rebuilt event keeps its canonical bytes");
+    }
+    // The Git source rides inside the connector with exactly its keys.
+    let wire = recorded_event_to_wire(&record_of(
+        &DomainEvent::MaterialRegistered(registered(false)),
+        id(70),
+    ))
+    .expect("translates");
+    let git = wire.payload["connector"]["git"].as_object().expect("git");
+    let mut keys: Vec<&str> = git.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["pin", "reference"]);
+    let pin = git["pin"].as_object().expect("pin");
+    let mut keys: Vec<&str> = pin.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["blob", "commit", "committed_at_micros"]);
+    let unconfirmed = recorded_event_to_wire(&record_of(
+        &DomainEvent::MaterialRegistered(registered(true)),
+        id(70),
+    ))
+    .expect("translates");
+    assert!(unconfirmed.payload["connector"]["git"].get("pin").is_none());
+
+    // A stored Git source that breaks a rule is corrupt: it does not decode
+    // and the error names no stored value.
+    let metadata = serde_json::json!({ "event": wire.payload });
+    macro_rules! rejects {
+        ($name:expr, $p:ident => $edit:expr) => {{
+            let mut $p = metadata.clone();
+            $edit;
+            let error = reconstruct_event("MaterialRegistered", &$p).expect_err($name);
+            assert!(
+                error.contains("an online material record is inconsistent")
+                    || error.contains("a git object id is invalid"),
+                "{}: {error}",
+                $name
+            );
+            assert!(!error.contains(&"a".repeat(8)), "{}: {error}", $name);
+        }};
+    }
+    rejects!("kind web", p => p["event"]["connector"]["kind"] = "Web".into());
+    rejects!("no git", p => p["event"]["connector"]["git"] = serde_json::json!(null));
+    rejects!("public boundary", p => p["event"]["connector"]["boundary"] = "PublicWeb".into());
+    rejects!("etag version", p => p["event"]["connector"]["version"] = "ETag".into());
+    rejects!("pin and issue", p => p["event"]["connector"]["issue"] = "NotAFile".into());
+    rejects!("no pin", p => p["event"]["connector"]["git"]["pin"] = serde_json::json!(null));
+    rejects!("short commit", p => p["event"]["connector"]["git"]["pin"]["commit"] = "abc1234".into());
+    rejects!("uppercase blob", p => p["event"]["connector"]["git"]["pin"]["blob"] = "B".repeat(40).into());
+    rejects!("zero commit time", p => p["event"]["connector"]["git"]["pin"]["committed_at_micros"] = 0.into());
 }

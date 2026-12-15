@@ -4211,6 +4211,78 @@ pub(crate) enum Msg {
     AdoptRecoveryReason,
     AdoptRecoveryAction,
     // </11.6>
+    // <11.7>
+    GitNotice,
+    GitNoSources,
+    GitSourcesLoading,
+    GitSourcesFailed,
+    GitSourceLabel,
+    GitRepositoryLabel,
+    GitRefKindLabel,
+    GitRefKindBranch,
+    GitRefKindTag,
+    GitRefKindCommit,
+    GitPathLabel,
+    GitReferenceLabel,
+    GitAllowedPaths {
+        repository: String,
+        prefixes: String,
+    },
+    PreviewGitAction,
+    RegisterGitAction,
+    GitRepositoryLine {
+        repository: String,
+    },
+    GitPathLine {
+        path: String,
+    },
+    GitRequestedBranch {
+        name: String,
+    },
+    GitRequestedTag {
+        name: String,
+    },
+    GitRequestedCommit {
+        commit: String,
+    },
+    GitPinnedLine {
+        commit: String,
+    },
+    GitReviewedLine {
+        commit: String,
+    },
+    GitCommittedLine {
+        at: String,
+    },
+    GitBlobLine {
+        blob: String,
+    },
+    GitBlobPrefixLine {
+        prefix: String,
+    },
+    GitTrackingBranch {
+        name: String,
+    },
+    GitNotTrackedTag,
+    GitNotTrackedCommit,
+    GitStoredNote,
+    GitUnconfirmedNote,
+    GitChooseSource,
+    GitChooseRepository,
+    GitPathEmpty,
+    GitPathControl,
+    GitPathTooLong,
+    GitChooseRefKind,
+    GitRefEmpty,
+    GitRefControl,
+    GitRefNameInvalid,
+    GitRefCommitInvalid,
+    GitRegisterUnknown,
+    GitRegisterRecoveryReason,
+    GitRegisterRecoveryAction,
+    OutcomeGitRegistered,
+    ChannelGit,
+    // </11.7>
 }
 
 impl Msg {
@@ -7936,6 +8008,76 @@ impl Msg {
         Msg::AdoptRecoveryReason,
         Msg::AdoptRecoveryAction,
         // </11.6>
+        // <11.7>
+        Msg::GitNotice,
+        Msg::GitNoSources,
+        Msg::GitSourcesLoading,
+        Msg::GitSourcesFailed,
+        Msg::GitSourceLabel,
+        Msg::GitRepositoryLabel,
+        Msg::GitRefKindLabel,
+        Msg::GitRefKindBranch,
+        Msg::GitRefKindTag,
+        Msg::GitRefKindCommit,
+        Msg::GitPathLabel,
+        Msg::GitReferenceLabel,
+        Msg::GitAllowedPaths {
+            repository: String::new(),
+            prefixes: String::new(),
+        },
+        Msg::PreviewGitAction,
+        Msg::RegisterGitAction,
+        Msg::GitRepositoryLine {
+            repository: String::new(),
+        },
+        Msg::GitPathLine {
+            path: String::new(),
+        },
+        Msg::GitRequestedBranch {
+            name: String::new(),
+        },
+        Msg::GitRequestedTag {
+            name: String::new(),
+        },
+        Msg::GitRequestedCommit {
+            commit: String::new(),
+        },
+        Msg::GitPinnedLine {
+            commit: String::new(),
+        },
+        Msg::GitReviewedLine {
+            commit: String::new(),
+        },
+        Msg::GitCommittedLine { at: String::new() },
+        Msg::GitBlobLine {
+            blob: String::new(),
+        },
+        Msg::GitBlobPrefixLine {
+            prefix: String::new(),
+        },
+        Msg::GitTrackingBranch {
+            name: String::new(),
+        },
+        Msg::GitNotTrackedTag,
+        Msg::GitNotTrackedCommit,
+        Msg::GitStoredNote,
+        Msg::GitUnconfirmedNote,
+        Msg::GitChooseSource,
+        Msg::GitChooseRepository,
+        Msg::GitPathEmpty,
+        Msg::GitPathControl,
+        Msg::GitPathTooLong,
+        Msg::GitChooseRefKind,
+        Msg::GitRefEmpty,
+        Msg::GitRefControl,
+        Msg::GitRefNameInvalid,
+        Msg::GitRefCommitInvalid,
+        Msg::GitRegisterUnknown,
+        Msg::GitRegisterRecoveryReason,
+        Msg::GitRegisterRecoveryAction,
+        Msg::OutcomeGitRegistered,
+        Msg::ChannelGit,
+        // </11.7>
     ];
 }
 
@@ -10448,6 +10590,53 @@ fn example_index(msg: &Msg) -> usize {
         Msg::AdoptRecoveryReason => 2396,
         Msg::AdoptRecoveryAction => 2397,
         // </11.6>
+        // <11.7>
+        Msg::GitNotice => 2398,
+        Msg::GitNoSources => 2399,
+        Msg::GitSourcesLoading => 2400,
+        Msg::GitSourcesFailed => 2401,
+        Msg::GitSourceLabel => 2402,
+        Msg::GitRepositoryLabel => 2403,
+        Msg::GitRefKindLabel => 2404,
+        Msg::GitRefKindBranch => 2405,
+        Msg::GitRefKindTag => 2406,
+        Msg::GitRefKindCommit => 2407,
+        Msg::GitPathLabel => 2408,
+        Msg::GitReferenceLabel => 2409,
+        Msg::GitAllowedPaths { .. } => 2410,
+        Msg::PreviewGitAction => 2411,
+        Msg::RegisterGitAction => 2412,
+        Msg::GitRepositoryLine { .. } => 2413,
+        Msg::GitPathLine { .. } => 2414,
+        Msg::GitRequestedBranch { .. } => 2415,
+        Msg::GitRequestedTag { .. } => 2416,
+        Msg::GitRequestedCommit { .. } => 2417,
+        Msg::GitPinnedLine { .. } => 2418,
+        Msg::GitReviewedLine { .. } => 2419,
+        Msg::GitCommittedLine { .. } => 2420,
+        Msg::GitBlobLine { .. } => 2421,
+        Msg::GitBlobPrefixLine { .. } => 2422,
+        Msg::GitTrackingBranch { .. } => 2423,
+        Msg::GitNotTrackedTag => 2424,
+        Msg::GitNotTrackedCommit => 2425,
+        Msg::GitStoredNote => 2426,
+        Msg::GitUnconfirmedNote => 2427,
+        Msg::GitChooseSource => 2428,
+        Msg::GitChooseRepository => 2429,
+        Msg::GitPathEmpty => 2430,
+        Msg::GitPathControl => 2431,
+        Msg::GitPathTooLong => 2432,
+        Msg::GitChooseRefKind => 2433,
+        Msg::GitRefEmpty => 2434,
+        Msg::GitRefControl => 2435,
+        Msg::GitRefNameInvalid => 2436,
+        Msg::GitRefCommitInvalid => 2437,
+        Msg::GitRegisterUnknown => 2438,
+        Msg::GitRegisterRecoveryReason => 2439,
+        Msg::GitRegisterRecoveryAction => 2440,
+        Msg::OutcomeGitRegistered => 2441,
+        Msg::ChannelGit => 2442,
+        // </11.7>
     }
 }
 

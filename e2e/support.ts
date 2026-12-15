@@ -6270,11 +6270,11 @@ export async function onlineRegistered(page: Page, receipt: { material_id: strin
 /** Presses **Import again** in the online material `record` and returns the request the browser sent and the server's answer, whatever it is. */
 export async function importAgain<P = object>(record: Locator): Promise<OnlineExchange<P>> {
   const page = record.page();
-  const [response] = await Promise.all([
-    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("import_online_material_again")),
+  const [{ response, text }] = await Promise.all([
+    responseText(page, candidate => candidate.request().method() === "POST" && candidate.url().includes("import_online_material_again")),
     record.getByRole("button", { name: "Import again", exact: true }).click(),
   ]);
-  return { payload: response.request().postDataJSON(), request: response.request(), response, text: await response.text() };
+  return { payload: response.request().postDataJSON(), request: response.request(), response, text };
 }
 
 // Refresh from source (ticket 11.6; crates/web/src/{online_material,materials}.rs, crates/wire/src/connector.rs). Only the registrant of a confirmed
@@ -6433,6 +6433,128 @@ export async function onlineSourcesDirect(page: Page, preview: Request, topic: s
   const response = await page.request.post(preview.url().replace("preview_online_material", "online_sources"), {
     headers: { Origin: new URL(page.url()).origin, "Content-Type": "application/json" },
     data: JSON.stringify({ topic_id: topic }),
+  });
+  return { ok: response.ok(), status: response.status(), text: await response.text() };
+}
+
+// Git documents (ticket 11.7; crates/web/src/git_material.rs, crates/wire/src/connector.rs) and the test-kit fake Git host that `connector-fake`
+// serves beside the fake web source (API on 8092 behind `git.connector-fake.test`, control routes on the same 8091 control port). A Git
+// connection needs its bearer token in the operator's secret file; the deployment-wide baseline is installed by `global-setup.ts`.
+/** The operator's secret file of the `fake-git` connection (`config/connectors-e2e.json`). */
+export const gitSecretFile = "fake-git-token";
+/** The fixed sentence of every refusal of a Git connection, repository or path outside what the operator and the topic allow. */
+export const gitNotAllowed = "This document is not among the allowed Git sources.";
+/** The S-05 Git form's sentence when no Git source is allowed for the topic. */
+export const noGitSources = "No Git sources are allowed for this topic. A sharing administrator can allow them.";
+/** What a fake Git repository serves: only a request presenting one of `accept_bearer` gets an answer (any other gets `deny_status`, 404 by default); tokens are only ever added. */
+export type FakeGitAccess = { accept_bearer?: string[]; deny_status?: number };
+/** One file of a fake Git commit; exactly one key is set. */
+export type FakeGitFile = { content?: string; content_base64?: string; symlink?: string; submodule?: boolean; size_bytes?: number };
+/** A commit on `branch` (a new branch starts from `from`, a branch or commit id), changing files of its parent. */
+export type FakeGitCommit = { branch: string; from?: string; committed_at?: string; files?: Record<string, FakeGitFile>; deletes?: string[] };
+
+async function fakeGitControl(method: "GET" | "PUT" | "POST", repository: string, suffix: string, body?: object) {
+  const response = await fetch(`${connectorControl}/__control/git/${repository}${suffix}`, {
+    method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!response.ok) throw new Error(`connector-fake ${method} git/${repository}${suffix}: ${response.status} ${await response.text()}`);
+  return response;
+}
+
+/** Sets the access of the fake repository `repository` (created when new); tokens are only added, so two runs never take each other's away. */
+export async function fakeGitRepo(repository: string, access: FakeGitAccess): Promise<void> {
+  await fakeGitControl("PUT", repository, "", access);
+}
+
+/** Commits `commit` to the fake repository and returns the new commit's id. */
+export async function fakeGitCommit(repository: string, commit: FakeGitCommit): Promise<string> {
+  const { sha } = await (await fakeGitControl("POST", repository, "/commits", { files: {}, deletes: [], ...commit })).json() as { sha: string };
+  return sha;
+}
+
+/** How many commit and contents requests reached `repository`, or, with `path`, how many contents requests reached that path of it. */
+export async function fakeGitHits(repository: string): Promise<{ commits: number; contents: number }>;
+export async function fakeGitHits(repository: string, path: string): Promise<number>;
+export async function fakeGitHits(repository: string, path?: string): Promise<{ commits: number; contents: number } | number> {
+  if (path === undefined) return await (await fakeGitControl("GET", repository, "/hits")).json() as { commits: number; contents: number };
+  const { contents } = await (await fakeGitControl("GET", repository, `/hits/${path.split("/").map(encodeURIComponent).join("/")}`)).json() as { contents: number };
+  return contents;
+}
+
+/** The Git form's section of the preview of what would be stored. */
+const gitPreviewSection = (page: Page) => page.locator('section[data-component="git-preview"]');
+/** The Git form's source choice (the options are the Git connections the topic's grants allow). */
+export const gitSourceChoice = (registration: Locator) => registration.getByRole("combobox", { name: "Git source", exact: true });
+/** An S-05 record's Git block: repository, path, requested reference, reviewed commit and what is tracked. */
+export const gitRecordSource = (record: Locator) => record.getByRole("group", { name: "Git source", exact: true });
+/** The result line of the page's Git registration (it stands outside the form, so it is there whether the form is open or not) and its refusal. */
+export const gitResult = (page: Page) => page.locator("#git-register-result");
+export const gitFailure = (page: Page) => page.locator("#git-register-error");
+/** The recovery of a Git registration whose answer was lost, outside the form. */
+export const retryRegisteringGit = (page: Page) => page.getByRole("button", { name: "Retry registering the Git document", exact: true });
+export const gitUnknown = "Outcome unknown: the Git document may have been registered.";
+
+/** Allows `repository` (restricted to `pathPrefix`, the whole repository when omitted) of the configured Git `connection` for `topic`, as the seeded scope administrator. */
+export function grantGitScope(topic: string, ownerId: string, connection: string, repository: string, pathPrefix?: string): string {
+  admitScopeAdmin(topic, ownerId);
+  return run([
+    "admin", "connector-scope", "grant", "--as", scopeAdmin, "--topic", topic, "--connection", connection, "--repository", repository,
+    ...(pathPrefix === undefined ? [] : ["--path-prefix", pathPrefix]),
+  ]).trim();
+}
+
+/** Opens **Register material**, chooses **Git document** and, when given, the source whose option label is `source`; returns the form. */
+export async function chooseGitSource(page: Page, source?: string): Promise<Locator> {
+  const registration = await form(page, "Register material");
+  await registration.getByRole("radio", { name: "Git document", exact: true }).check();
+  if (source !== undefined) await gitSourceChoice(registration).selectOption({ label: source });
+  return registration;
+}
+
+export type GitPreviewRequest = { topic_id: string; connection: string; repository: string; path: string; ref_kind: "branch" | "tag" | "commit"; reference: string };
+export type GitPreviewInput = { source: string; repository: string; path: string; kind: "Branch" | "Tag" | "Commit"; reference: string; title?: string };
+
+/**
+ * Chooses **Git document**, the source, repository, path, reference kind and reference (and **Material title** when given) and presses
+ * **Preview Git document**; returns the form, the preview section and the request the browser sent with the server's answer, whatever it is.
+ */
+export async function gitPreview(page: Page, input: GitPreviewInput): Promise<OnlineExchange<GitPreviewRequest> & { form: Locator; preview: Locator }> {
+  const registration = await chooseGitSource(page, input.source);
+  await registration.getByRole("combobox", { name: "Repository", exact: true }).selectOption({ label: input.repository });
+  await registration.getByRole("textbox", { name: "Path", exact: true }).fill(input.path);
+  await registration.getByRole("combobox", { name: "Reference kind", exact: true }).selectOption({ label: input.kind });
+  await registration.getByRole("textbox", { name: "Reference", exact: true }).fill(input.reference);
+  if (input.title !== undefined) await registration.getByLabel("Material title", { exact: true }).fill(input.title);
+  const [{ response, text }] = await Promise.all([
+    responseText(page, candidate => candidate.request().method() === "POST" && candidate.url().includes("preview_git_document")),
+    registration.getByRole("button", { name: "Preview Git document", exact: true }).click(),
+  ]);
+  return { form: registration, preview: gitPreviewSection(page), payload: response.request().postDataJSON(), request: response.request(), response, text };
+}
+
+/** Presses `button` under the shown Git preview and returns the register request the browser sent and the server's answer, whatever it is. */
+export async function gitRegister<P = object>(page: Page, button: "Register Git document" | "Register as unconfirmed"): Promise<OnlineExchange<P>> {
+  const [{ response, text }] = await Promise.all([
+    responseText(page, candidate => candidate.request().method() === "POST" && candidate.url().includes("register_git_document")),
+    gitPreviewSection(page).getByRole("button", { name: button, exact: true }).click(),
+  ]);
+  return { payload: response.request().postDataJSON(), request: response.request(), response, text };
+}
+
+/** After a confirmed Git registration (`receipt` is its answer): the registration form closed and the page says so beside the records, one of which is the new material's. */
+export async function gitRegistered(page: Page, receipt: { material_id: string }): Promise<void> {
+  const toggle = page.locator("#register-material-toggle");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator(`[id="${await toggle.getAttribute("aria-controls")}"]`)).toBeHidden();
+  await expect(gitResult(page)).toHaveText("Git document registered.");
+  await expect(page.locator(`[id="${recordAnchor("material", receipt.material_id)}"]`)).toBeVisible();
+}
+
+/** What a Git server function answers `page` for `data`, sent straight to its endpoint (a value the form's choices never offer); `preview` is a preview request the app sent. */
+export async function gitDirect(page: Page, preview: Request, endpoint: "preview_git_document" | "register_git_document" | "git_sources", data: object): Promise<{ ok: boolean; status: number; text: string }> {
+  const response = await page.request.post(preview.url().replace("preview_git_document", endpoint), {
+    headers: { Origin: new URL(page.url()).origin, "Content-Type": "application/json" },
+    data: JSON.stringify(data),
   });
   return { ok: response.ok(), status: response.status(), text: await response.text() };
 }

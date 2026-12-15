@@ -7,7 +7,7 @@
 //! for an unconfirmed registration. A length prefix is the u64 big-endian byte
 //! length of the UTF-8 text.
 use crate::services::topic_command::length_prefixed;
-use crate::Uuid;
+use crate::{GitObjectId, Uuid};
 use ideapot_kernel::blob::ContentDigest;
 use ideapot_kernel::sha2::{Digest, Sha256};
 
@@ -36,6 +36,50 @@ pub(super) fn register_digest(
             hasher.update(sha256.as_bytes());
         }
         Expectation::Unconfirmed => hasher.update([0x01]),
+    }
+    hasher.finalize().into()
+}
+
+/// What the member saw in the Git preview.
+pub(super) enum GitExpectation {
+    Fetched {
+        sha256: ContentDigest,
+        commit: GitObjectId,
+    },
+    Unconfirmed,
+}
+
+/// The idempotency digest of `RegisterGitDocument`: SHA-256 of
+/// `"git-document-v1"`, the topic id (16 bytes), the length-prefixed
+/// connection id, repository and path, the reference kind (`0x00` branch,
+/// `0x01` tag, `0x02` commit), the length-prefixed reference (a commit in
+/// lowercase) and trimmed title, then the expectation: `0x00`, the previewed
+/// SHA-256 (32 raw bytes) and the length-prefixed commit, or `0x01` for an
+/// unconfirmed registration.
+pub(super) fn git_register_digest(
+    topic_id: Uuid,
+    target: [&str; 3],
+    reference: (u8, &str),
+    title: &str,
+    expectation: &GitExpectation,
+) -> [u8; 32] {
+    let [connection, repository, path] = target;
+    let mut hasher = Sha256::new();
+    hasher.update(b"git-document-v1");
+    hasher.update(topic_id.as_bytes());
+    length_prefixed(&mut hasher, connection);
+    length_prefixed(&mut hasher, repository);
+    length_prefixed(&mut hasher, path);
+    hasher.update([reference.0]);
+    length_prefixed(&mut hasher, reference.1);
+    length_prefixed(&mut hasher, title);
+    match expectation {
+        GitExpectation::Fetched { sha256, commit } => {
+            hasher.update([0x00]);
+            hasher.update(sha256.as_bytes());
+            length_prefixed(&mut hasher, commit.as_str());
+        }
+        GitExpectation::Unconfirmed => hasher.update([0x01]),
     }
     hasher.finalize().into()
 }
@@ -223,6 +267,117 @@ mod tests {
             base,
             register_digest(topic, "c", "a", "t", &Expectation::Unconfirmed)
         );
+    }
+
+    fn git_by_hand(
+        topic: u128,
+        texts: [&str; 3],
+        kind: u8,
+        reference: &str,
+        title: &str,
+        tail: &[u8],
+    ) -> [u8; 32] {
+        let mut bytes = b"git-document-v1".to_vec();
+        bytes.extend_from_slice(&topic.to_be_bytes());
+        let push = |bytes: &mut Vec<u8>, text: &str| {
+            bytes.extend_from_slice(&(text.len() as u64).to_be_bytes());
+            bytes.extend_from_slice(text.as_bytes());
+        };
+        for text in texts {
+            push(&mut bytes, text);
+        }
+        bytes.push(kind);
+        push(&mut bytes, reference);
+        push(&mut bytes, title);
+        bytes.extend_from_slice(tail);
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&Sha256::digest(&bytes));
+        out
+    }
+
+    #[test]
+    fn git_digest_matches_the_documented_layout_and_every_field_matters() {
+        let topic = Uuid::from_u128(7);
+        let commit = GitObjectId::parse(&"ab".repeat(20)).expect("commit");
+        let sha = ContentDigest::of(b"text");
+        let mut fetched = vec![0x00];
+        fetched.extend_from_slice(sha.as_bytes());
+        fetched.extend_from_slice(&40u64.to_be_bytes());
+        fetched.extend_from_slice(commit.as_str().as_bytes());
+        let target = ["fake-git", "team/handbook", "docs/guide.md"];
+        let expectation = GitExpectation::Fetched {
+            sha256: sha,
+            commit: commit.clone(),
+        };
+        let base = git_register_digest(topic, target, (0, "main"), "Tītle", &expectation);
+        assert_eq!(base, git_by_hand(7, target, 0, "main", "Tītle", &fetched));
+        assert_eq!(
+            git_register_digest(topic, target, (2, "x"), "t", &GitExpectation::Unconfirmed),
+            git_by_hand(7, target, 2, "x", "t", &[0x01])
+        );
+        let others = [
+            git_register_digest(
+                Uuid::from_u128(8),
+                target,
+                (0, "main"),
+                "Tītle",
+                &expectation,
+            ),
+            git_register_digest(
+                topic,
+                ["other", "team/handbook", "docs/guide.md"],
+                (0, "main"),
+                "Tītle",
+                &expectation,
+            ),
+            git_register_digest(
+                topic,
+                ["fake-git", "team/other", "docs/guide.md"],
+                (0, "main"),
+                "Tītle",
+                &expectation,
+            ),
+            git_register_digest(
+                topic,
+                ["fake-git", "team/handbook", "docs/other.md"],
+                (0, "main"),
+                "Tītle",
+                &expectation,
+            ),
+            git_register_digest(topic, target, (1, "main"), "Tītle", &expectation),
+            git_register_digest(topic, target, (0, "dev"), "Tītle", &expectation),
+            git_register_digest(topic, target, (0, "main"), "Other", &expectation),
+            git_register_digest(
+                topic,
+                target,
+                (0, "main"),
+                "Tītle",
+                &GitExpectation::Fetched {
+                    sha256: ContentDigest::of(b"other"),
+                    commit: commit.clone(),
+                },
+            ),
+            git_register_digest(
+                topic,
+                target,
+                (0, "main"),
+                "Tītle",
+                &GitExpectation::Fetched {
+                    sha256: sha,
+                    commit: GitObjectId::parse(&"cd".repeat(20)).expect("commit"),
+                },
+            ),
+            git_register_digest(
+                topic,
+                target,
+                (0, "main"),
+                "Tītle",
+                &GitExpectation::Unconfirmed,
+            ),
+        ];
+        for other in others {
+            assert_ne!(base, other);
+        }
     }
 
     #[test]

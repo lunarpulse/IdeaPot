@@ -26,9 +26,11 @@
 //! values with fixed sentences.
 pub mod admission;
 mod digest;
+mod git;
 mod normalize;
 mod refresh;
 
+pub use git::{git_sources, preview_git_document, register_git_document};
 pub use refresh::{adopt_online_material_version, refresh_online_material};
 
 use super::connector_scope::{load_scopes, LoadedScopes};
@@ -39,6 +41,7 @@ use crate::connectors_config::{
     admit, normalize_address, AddressProblem, ConnectorAuth, WebConnection,
 };
 use crate::input_budget::{input_budget, WebBudget};
+use crate::ports::connector::PermittedGitScopes;
 use crate::ports::connector::{
     ConnectorFetchPort, ConnectorSecret, PermittedWebScopes, WebFetchOutcome, WebFetchRequest,
 };
@@ -48,7 +51,9 @@ use crate::{
     IdempotencyRecord, LedgerReaderPort, MaterialAudience, Principal, RecordedDomainEvent, Uuid,
     WorkbenchReadPort,
 };
+use crate::{ContentRef, ContentWrite, IdempotencyKey, WorkbenchSnapshot};
 use admission::ConnectorAdmission;
+use async_trait::async_trait;
 use digest::import_again_digest;
 use digest::{register_digest, Expectation};
 use ideapot_domain::connector::connector_scope_stream_id;
@@ -150,51 +155,97 @@ enum Attempt {
     Failed(ConnectorIssue),
 }
 
-/// One fetch with the secret the connection needs (if any), judged before
-/// normalization. A document that carries any of `forbidden` back (the value
-/// sent and every value read earlier in this attempt) is not a document:
-/// nothing is kept of a response that echoes a credential.
-async fn fetch_once(
-    ports: &ConnectorPorts<'_>,
-    connection: &WebConnection,
-    address: &crate::connectors_config::CheckedAddress,
-    permitted: &PermittedWebScopes,
-    budget: &WebBudget,
-    credential: Option<&ConnectorSecret>,
-    forbidden: &[&ConnectorSecret],
-) -> WebFetchOutcome {
-    // The member's own address must not carry a credential in any form: a
-    // policy refusal before any request, so it is never echoed or recorded.
-    if forbidden
-        .iter()
-        .any(|secret| secret.appears_in_field(address.request_url()))
-    {
-        return WebFetchOutcome::Refused;
+/// How the shared credential flow reads an outcome of either connector kind.
+trait Judged: Sized {
+    /// The provider refused the credential (or its absence).
+    fn denied(&self) -> bool;
+    fn failed(issue: ConnectorIssue) -> Self;
+}
+
+impl Judged for WebFetchOutcome {
+    fn denied(&self) -> bool {
+        matches!(self, Self::Failed(ConnectorIssue::AccessDenied))
     }
-    let outcome = ports
-        .fetch
-        .fetch_web(WebFetchRequest {
-            connection,
-            address,
-            budget,
-            credential,
-            forbidden,
-            permitted,
-        })
-        .await;
-    match outcome {
-        WebFetchOutcome::Fetched(body) if body.echoes(forbidden) => {
-            WebFetchOutcome::Failed(ConnectorIssue::InvalidResponse)
-        }
-        outcome => outcome,
+
+    fn failed(issue: ConnectorIssue) -> Self {
+        Self::Failed(issue)
     }
 }
 
-/// One fetch inside the web budget, then normalization. A refusal is an
-/// error and never an [`Attempt`]; a failure is a recordable reason.
+/// One read of a document with whatever credential the flow supplies, judged
+/// before normalization. A document that carries any of `forbidden` back (the
+/// value sent and every value read earlier in this attempt) is not a
+/// document: nothing is kept of a response that echoes a credential.
+#[async_trait]
+trait Read: Sync {
+    type Outcome: Judged + Send;
+
+    async fn read(
+        &self,
+        credential: Option<&ConnectorSecret>,
+        forbidden: &[&ConnectorSecret],
+        timeout_ms: u64,
+    ) -> Self::Outcome;
+}
+
+struct WebRead<'a> {
+    fetch: &'a dyn ConnectorFetchPort,
+    connection: &'a WebConnection,
+    address: &'a crate::connectors_config::CheckedAddress,
+    permitted: &'a PermittedWebScopes,
+    budget: &'a WebBudget,
+}
+
+#[async_trait]
+impl Read for WebRead<'_> {
+    type Outcome = WebFetchOutcome;
+
+    async fn read(
+        &self,
+        credential: Option<&ConnectorSecret>,
+        forbidden: &[&ConnectorSecret],
+        timeout_ms: u64,
+    ) -> WebFetchOutcome {
+        // The member's own address must not carry a credential in any form: a
+        // policy refusal before any request, so it is never echoed or recorded.
+        if forbidden
+            .iter()
+            .any(|secret| secret.appears_in_field(self.address.request_url()))
+        {
+            return WebFetchOutcome::Refused;
+        }
+        let budget = WebBudget {
+            timeout_ms,
+            ..self.budget.clone()
+        };
+        let outcome = self
+            .fetch
+            .fetch_web(WebFetchRequest {
+                connection: self.connection,
+                address: self.address,
+                budget: &budget,
+                credential,
+                forbidden,
+                permitted: self.permitted,
+            })
+            .await;
+        match outcome {
+            WebFetchOutcome::Fetched(body) if body.echoes(forbidden) => {
+                WebFetchOutcome::Failed(ConnectorIssue::InvalidResponse)
+            }
+            outcome => outcome,
+        }
+    }
+}
+
+/// One read inside `timeout_ms`, with the connection's credential.
+///
+/// The admission permit is the claim on the shared limits for the read alone:
+/// it is refused at once, before any network call, and released when the
+/// read ends or its future is dropped.
 ///
 /// A `bearer` connection's secret file is read here and nowhere else: once
-/// per fetch, after authorization, replay, the policy check and admission,
+/// per read, after authorization, replay, the policy check and admission,
 /// and just before the request (so a refused request never touches the
 /// file). A file that cannot be used, or is not read within the time limit,
 /// is `CredentialsMissing` with no request sent. A provider denial reads the
@@ -202,58 +253,51 @@ async fn fetch_once(
 /// meanwhile), tries once more inside the same permit; an unchanged value, a
 /// failed or late re-read and a spent time limit all stay `AccessDenied`.
 ///
-/// One monotonic deadline (`web.timeout_ms` from the admitted start) bounds
-/// the credential reads and both requests together, whatever the application
+/// One monotonic deadline (`timeout_ms` from the admitted start) bounds the
+/// credential reads and both requests together, whatever the application
 /// clock does: every await below is cut at it. The value is dropped when
 /// this function returns.
-async fn attempt(
+async fn credentialed<R: Read>(
     ports: &ConnectorPorts<'_>,
     member: Uuid,
-    connection: &WebConnection,
-    address: &crate::connectors_config::CheckedAddress,
-    permitted: &PermittedWebScopes,
-) -> Result<Attempt, WorkbenchError> {
-    let budget = &input_budget().web;
-    // The permit is the claim on the shared limits for the fetch alone: it is
-    // refused at once, before any network call, and released when the fetch
-    // ends or its future is dropped.
+    connection_id: &str,
+    auth: &ConnectorAuth,
+    timeout_ms: u64,
+    read: &R,
+) -> Result<R::Outcome, WorkbenchError> {
     let _permit = ports
         .admission
-        .admit(member, &connection.id, ports.clock.now_micros())
+        .admit(member, connection_id, ports.clock.now_micros())
         .map_err(|refusal| WorkbenchError::Invalid(refusal.message().into()))?;
-    let deadline = Instant::now() + Duration::from_millis(budget.timeout_ms);
-    let timed_out = || WebFetchOutcome::Failed(ConnectorIssue::TimedOut);
-    let first = match &connection.auth {
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let first = match auth {
         ConnectorAuth::None => None,
         ConnectorAuth::Bearer { secret_file } => {
             match timeout_at(deadline, ports.fetch.credentials().read(secret_file)).await {
                 Ok(Ok(secret)) => Some(secret),
-                _ => return Ok(Attempt::Failed(ConnectorIssue::CredentialsMissing)),
+                _ => {
+                    return Ok(<R::Outcome as Judged>::failed(
+                        ConnectorIssue::CredentialsMissing,
+                    ))
+                }
             }
         }
     };
     let mut outcome = match timeout_at(
         deadline,
-        fetch_once(
-            ports,
-            connection,
-            address,
-            permitted,
-            budget,
+        read.read(
             first.as_ref(),
             &first.iter().collect::<Vec<_>>(),
+            timeout_ms,
         ),
     )
     .await
     {
         Ok(outcome) => outcome,
-        Err(_) => timed_out(),
+        Err(_) => <R::Outcome as Judged>::failed(ConnectorIssue::TimedOut),
     };
-    if let (
-        WebFetchOutcome::Failed(ConnectorIssue::AccessDenied),
-        ConnectorAuth::Bearer { secret_file },
-        Some(first),
-    ) = (&outcome, &connection.auth, first.as_ref())
+    if let (true, ConnectorAuth::Bearer { secret_file }, Some(first)) =
+        (outcome.denied(), auth, first.as_ref())
     {
         if let Ok(Ok(second)) =
             timeout_at(deadline, ports.fetch.credentials().read(secret_file)).await
@@ -265,31 +309,48 @@ async fn attempt(
             )
             .unwrap_or(u64::MAX);
             if !first.same_value(&second) && left_ms > 0 {
-                let retry_budget = WebBudget {
-                    timeout_ms: left_ms,
-                    ..budget.clone()
-                };
                 // Both values stay forbidden in the retry's response.
                 outcome = match timeout_at(
                     deadline,
-                    fetch_once(
-                        ports,
-                        connection,
-                        address,
-                        permitted,
-                        &retry_budget,
-                        Some(&second),
-                        &[first, &second],
-                    ),
+                    read.read(Some(&second), &[first, &second], left_ms),
                 )
                 .await
                 {
                     Ok(outcome) => outcome,
-                    Err(_) => timed_out(),
+                    Err(_) => <R::Outcome as Judged>::failed(ConnectorIssue::TimedOut),
                 };
             }
         }
     }
+    Ok(outcome)
+}
+
+/// One fetch inside the web budget, then normalization. A refusal is an
+/// error and never an [`Attempt`]; a failure is a recordable reason.
+async fn attempt(
+    ports: &ConnectorPorts<'_>,
+    member: Uuid,
+    connection: &WebConnection,
+    address: &crate::connectors_config::CheckedAddress,
+    permitted: &PermittedWebScopes,
+) -> Result<Attempt, WorkbenchError> {
+    let budget = &input_budget().web;
+    let read = WebRead {
+        fetch: ports.fetch,
+        connection,
+        address,
+        permitted,
+        budget,
+    };
+    let outcome = credentialed(
+        ports,
+        member,
+        &connection.id,
+        &connection.auth,
+        budget.timeout_ms,
+        &read,
+    )
+    .await?;
     match outcome {
         WebFetchOutcome::Refused => Err(not_allowed()),
         WebFetchOutcome::Failed(issue) => Ok(Attempt::Failed(issue)),
@@ -328,8 +389,7 @@ pub async fn online_sources(
         let sources = ports
             .fetch
             .config()
-            .connections()
-            .iter()
+            .web_connections()
             .filter_map(|connection| {
                 let origins = connection.origin_texts();
                 let allowed_prefixes: Vec<String> = permitted
@@ -447,11 +507,13 @@ pub async fn preview_online_material(
     .await
 }
 
-/// `ETag` or `content digest`, as the preview and S-05 name the version kind.
+/// `ETag`, `content digest` or `Git commit`, as the preview and S-05 name the
+/// version kind.
 pub fn version_kind_label(version: crate::ConnectorVersion) -> &'static str {
     match version {
         crate::ConnectorVersion::ETag => "ETag",
         crate::ConnectorVersion::ContentDigest => "content digest",
+        crate::ConnectorVersion::GitCommit => "Git commit",
     }
 }
 
@@ -600,11 +662,61 @@ async fn register_inner(
                 issue,
                 revision: None,
                 grant: Some(grant),
+                git: None,
             }),
         },
     )
     .map_err(domain_error)?;
     let event = DomainEvent::MaterialRegistered(event);
+    let receipt = commit_registration(
+        ports,
+        Registration {
+            principal,
+            key,
+            digest,
+            topic_id,
+            topic_version: snapshot.access.facts.version,
+            scope_version: loaded.version,
+            material_id,
+            event,
+            writes,
+        },
+    )
+    .await?;
+    Ok((receipt, false))
+}
+
+/// What one registration commits.
+struct Registration<'a> {
+    principal: &'a Principal,
+    key: IdempotencyKey,
+    digest: [u8; 32],
+    topic_id: Uuid,
+    topic_version: u64,
+    /// The scope stream's version the decision read.
+    scope_version: u64,
+    material_id: Uuid,
+    event: DomainEvent,
+    writes: Vec<ContentWrite>,
+}
+
+/// The one atomic commit of a registration: the topic and scope streams at
+/// the versions the decision read and the new material stream.
+async fn commit_registration(
+    ports: &ConnectorPorts<'_>,
+    registration: Registration<'_>,
+) -> Result<OnlineMaterialReceiptWire, WorkbenchError> {
+    let Registration {
+        principal,
+        key,
+        digest,
+        topic_id,
+        topic_version,
+        scope_version,
+        material_id,
+        event,
+        writes,
+    } = registration;
     let result_bytes = serde_json::to_vec(&OnlineMaterialReceiptWire {
         material_id,
         cursor: String::new(),
@@ -617,11 +729,11 @@ async fn register_inner(
             expected_versions: vec![
                 ExpectedStreamVersion {
                     stream_id: topic_id,
-                    version: snapshot.access.facts.version,
+                    version: topic_version,
                 },
                 ExpectedStreamVersion {
                     stream_id: connector_scope_stream_id(topic_id),
-                    version: loaded.version,
+                    version: scope_version,
                 },
                 ExpectedStreamVersion {
                     stream_id: material_id,
@@ -652,10 +764,7 @@ async fn register_inner(
             },
         })
         .await?;
-    Ok((
-        receipt(&committed.result_bytes, committed.cursor_tokens)?,
-        false,
-    ))
+    receipt(&committed.result_bytes, committed.cursor_tokens)
 }
 
 fn unconfirmed_import(issue: ConnectorIssue) -> ImportOnlineMaterialAgainWire {
@@ -773,6 +882,30 @@ async fn import_again_inner(
     if material.version != request.expected_version {
         return Err(WorkbenchError::Conflict);
     }
+    let context = ImportContext {
+        ports,
+        principal,
+        principal_id,
+        topic_id,
+        material_id,
+        expected_version: request.expected_version,
+        key,
+        digest,
+        snapshot: &snapshot,
+        fold: &fold,
+        audience: registration.audience,
+        scope_version: loaded.version,
+    };
+    if current.kind == ConnectorKind::Git {
+        return git::import_again(
+            context,
+            registration.original_location.as_ref(),
+            current,
+            &PermittedGitScopes::from_loaded(&loaded),
+        )
+        .await
+        .map(|answer| (answer, false));
+    }
     let address_text = match &registration.original_location {
         Some(location) => ports.content.get(location).await?,
         None => None,
@@ -803,6 +936,66 @@ async fn import_again_inner(
         ONLINE_IMPORT_AGAIN_REASON.to_owned(),
     );
     let provider = content(&mut writes, ports.ids, connection.label.clone());
+    let connector = ConnectorSource {
+        kind: ConnectorKind::Web,
+        connection: connection.id.clone(),
+        provider,
+        boundary: connection.boundary,
+        collected_at_micros,
+        version: Some(fetched.version),
+        format: Some(fetched.format),
+        body_sha256: Some(fetched.sha256),
+        issue: None,
+        revision: Some(marker),
+        grant: Some(grant),
+        git: None,
+    };
+    let answer = revise_imported(context, writes, body, reason, connector).await?;
+    Ok((answer, false))
+}
+
+/// What an import again has decided before it fetches: what its one commit
+/// needs, whichever connector kind the material has.
+struct ImportContext<'a, 'p> {
+    ports: &'a ConnectorPorts<'p>,
+    principal: &'a Principal,
+    principal_id: Uuid,
+    topic_id: Uuid,
+    material_id: Uuid,
+    expected_version: u64,
+    key: IdempotencyKey,
+    digest: [u8; 32],
+    snapshot: &'a WorkbenchSnapshot,
+    fold: &'a Fold,
+    audience: MaterialAudience,
+    /// The scope stream's version the decision read.
+    scope_version: u64,
+}
+
+/// The one atomic revision of an imported-again material: the new version's
+/// body and source join the workbench's one reaction path, with the same
+/// declared streams, premise graph and atomic commit as a pasted revision.
+async fn revise_imported(
+    context: ImportContext<'_, '_>,
+    writes: Vec<ContentWrite>,
+    body: ContentRef,
+    reason: ContentRef,
+    connector: ConnectorSource,
+) -> Result<ImportOnlineMaterialAgainWire, WorkbenchError> {
+    let ImportContext {
+        ports,
+        principal,
+        principal_id,
+        topic_id,
+        material_id,
+        expected_version,
+        key,
+        digest,
+        snapshot,
+        fold,
+        audience,
+        scope_version,
+    } = context;
     let mut state = ideapot_domain::source::MaterialState::default();
     for recorded in snapshot
         .events
@@ -816,24 +1009,12 @@ async fn import_again_inner(
         ideapot_domain::source::ReviseMaterial {
             material_id,
             topic_id,
-            version: request.expected_version,
+            version: expected_version,
             body,
             reason,
             revised_by: principal_id,
             attachment: None,
-            connector: Some(ConnectorSource {
-                kind: ConnectorKind::Web,
-                connection: connection.id.clone(),
-                provider,
-                boundary: connection.boundary,
-                collected_at_micros,
-                version: Some(fetched.version),
-                format: Some(fetched.format),
-                body_sha256: Some(fetched.sha256),
-                issue: None,
-                revision: Some(marker),
-                grant: Some(grant),
-            }),
+            connector: Some(connector),
         },
     )
     .map_err(domain_error)?;
@@ -845,8 +1026,6 @@ async fn import_again_inner(
         cursor: None,
     })
     .map_err(|_| WorkbenchError::Unavailable)?;
-    // The revision joins the workbench's one reaction path: the same
-    // declared streams, premise graph and atomic commit as a pasted revision.
     let mut topic_state = ideapot_domain::topic::TopicWorkbenchState::default();
     for recorded in snapshot
         .events
@@ -855,11 +1034,11 @@ async fn import_again_inner(
     {
         ideapot_domain::topic::evolve_workbench(&mut topic_state, &recorded.event);
     }
-    let premise_graph = super::premise::premise_graph(&snapshot);
+    let premise_graph = super::premise::premise_graph(snapshot);
     let premise_claims = premise_graph.target_claims();
     let expected = BTreeMap::from([
         (topic_id, snapshot.access.facts.version),
-        (connector_scope_stream_id(topic_id), loaded.version),
+        (connector_scope_stream_id(topic_id), scope_version),
         (
             material_id,
             fold.versions.get(&material_id).copied().unwrap_or_default(),
@@ -871,8 +1050,8 @@ async fn import_again_inner(
         clock: ports.clock,
         principal,
         principal_id,
-        snapshot: &snapshot,
-        fold: &fold,
+        snapshot,
+        fold,
         key,
         digest,
         expected,
@@ -887,15 +1066,12 @@ async fn import_again_inner(
         premise_claims,
         premise_source: Some(super::premise::PremiseSource::Material {
             material_id,
-            audience: registration.audience,
+            audience,
         }),
         target_id: material_id,
         event: DomainEvent::MaterialRevised(revised),
         result_bytes: Some(result_bytes),
     }))
     .await?;
-    Ok((
-        import_receipt(&receipt.result_bytes, receipt.cursor_tokens)?,
-        false,
-    ))
+    import_receipt(&receipt.result_bytes, receipt.cursor_tokens)
 }

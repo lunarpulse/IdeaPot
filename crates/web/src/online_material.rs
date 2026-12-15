@@ -12,6 +12,10 @@ use crate::form::{
     use_form, FormHandle, FormModel, FormRequest, FormSpec, FormStatus, FormStore, Issue, Issues,
     Landing,
 };
+use crate::git_material::{
+    begin_git_preview, fetch_git_preview, finish_git_preview, register_git_document, GitDraft,
+    GitEdit, GitPreviewStart,
+};
 use crate::i18n::{use_text, Msg, Text};
 use crate::workbench::utc;
 use dioxus::prelude::*;
@@ -59,7 +63,7 @@ impl Command for OnlineMaterialRegisterWire {
 }
 
 #[cfg(feature = "server")]
-fn ports<'a>() -> Result<ideapot_application::ConnectorPorts<'a>, ServerFnError> {
+pub(crate) fn ports<'a>() -> Result<ideapot_application::ConnectorPorts<'a>, ServerFnError> {
     let state = crate::app_state::app_state();
     let missing = || ServerFnError::new(crate::machine_text::SERVICE_UNAVAILABLE);
     Ok(ideapot_application::ConnectorPorts {
@@ -249,7 +253,7 @@ fn address_message(problem: &str) -> Msg {
 }
 
 /// The sentence of a title the browser can judge.
-fn title_message(problem: &str) -> Msg {
+pub(crate) fn title_message(problem: &str) -> Msg {
     match problem {
         ONLINE_TITLE_EMPTY => Msg::OnlineTitleEmpty,
         ONLINE_TITLE_CONTROL => Msg::OnlineTitleControl,
@@ -840,12 +844,70 @@ pub(crate) struct OnlineMaterial {
     /// success confirmed while it is away is told no sentence, and leaving it
     /// ends the sentence.
     pub(crate) shown: Signal<bool>,
+    /// The Git branch of the registration: what was entered and the preview
+    /// it earned. The page's, so the form closing or a redraw keeps them.
+    pub(crate) git_draft: Signal<GitDraft>,
+    /// The Git registration's controller: one retained request for the page.
+    pub(crate) git_register: Controller<GitDocumentRegisterWire>,
+    pub(crate) send_git_register: Callback<GitDocumentRegisterWire>,
+    /// Fetches the preview of the Git draft for `(topic, form base)`.
+    pub(crate) send_git_preview: Callback<(Uuid, String)>,
+    /// How many Git registrations were confirmed; the form closes on each.
+    pub(crate) git_registered: Signal<u64>,
 }
 
 /// What the simple view would hide of a retained request: one on its way or
 /// without a confirmed result is one unconfirmed step.
 fn held_by<T>(retry: &crate::command::Retry<T>) -> u32 {
     u32::from(retry.pending || retry.unknown)
+}
+
+/// What the Git branch holds, counted once: a request in flight or without a
+/// known result is the unconfirmed step and the draft it was made from is not
+/// also unsent input.
+fn git_held(
+    draft: &GitDraft,
+    retry: &crate::command::Retry<GitDocumentRegisterWire>,
+) -> crate::work_mode::Held {
+    if held_by(retry) > 0 {
+        crate::work_mode::Held {
+            unsent: 0,
+            unconfirmed: 1,
+        }
+    } else {
+        crate::work_mode::Held {
+            unsent: u32::from(draft.holds_input()),
+            unconfirmed: 0,
+        }
+    }
+}
+
+/// Whether `command_id` is still the request the page retains.
+fn retains<T: Command>(retry: &crate::command::Retry<T>, command_id: Uuid) -> bool {
+    retry
+        .request
+        .as_ref()
+        .is_some_and(|retained| retained.command_id() == command_id)
+}
+
+/// What a confirmed Git registration does: the draft it was made from is
+/// gone, the records read again whatever the screen, and the sentence is
+/// told only while the section that draws it is here.
+pub(crate) fn told_git_registered(
+    register: Controller<GitDocumentRegisterWire>,
+    draft: Signal<GitDraft>,
+    registered: Signal<u64>,
+    shown: Signal<bool>,
+    revision: Signal<u64>,
+    t: Text,
+) {
+    let (mut draft, mut registered, mut revision) = (draft, registered, revision);
+    draft.write().registered();
+    registered += 1;
+    revision += 1;
+    if *shown.peek() {
+        register.report(true, t.get(Msg::OutcomeGitRegistered).into_owned());
+    }
 }
 
 /// What a confirmed answer of the import says. An import lands either way
@@ -1040,13 +1102,51 @@ pub(crate) fn use_online_material(
             }
         });
     });
+    let git_draft = use_signal(GitDraft::default);
+    let git_register = use_controller::<GitDocumentRegisterWire>(reload_generation);
+    let git_registered = use_signal(|| 0_u64);
+    // A registration is a command whose answer can be lost: its request is
+    // the page's, and a late answer lands whether or not the form is open.
+    let send_git_register = use_callback(move |request: GitDocumentRegisterWire| {
+        git_register.sending();
+        let command_id = request.command_id();
+        spawn(async move {
+            let sent = register_git_document(request).await;
+            // A coded refusal of the topic emptied the retained request while
+            // this one was in flight: its answer, lost or not, settles nothing.
+            if !retains(&git_register.retry.peek(), command_id) {
+                return;
+            }
+            if settle_online(git_register, sent).is_some() {
+                told_git_registered(git_register, git_draft, git_registered, shown, revision, t);
+            }
+        });
+    });
+    let send_git_preview = use_callback(move |(topic_id, base): (Uuid, String)| {
+        let mut draft = git_draft;
+        let start = begin_git_preview(&mut draft.write());
+        match start {
+            GitPreviewStart::Busy => {}
+            GitPreviewStart::Invalid(field) => {
+                crate::section_scroll::focus_field_when_drawn(&field.id(&base));
+            }
+            GitPreviewStart::Go { target, attempt } => {
+                spawn(async move {
+                    let answer = fetch_git_preview(topic_id, &target).await;
+                    finish_git_preview(&mut draft.write(), attempt, target, answer);
+                });
+            }
+        }
+    });
     // A command the page keeps — on its way or without a confirmed result —
     // is a step the simple view would hide.
-    crate::work_mode::use_held_input(move || crate::work_mode::Held {
-        unsent: 0,
-        unconfirmed: held_by(&import.retry.read())
-            + held_by(&refresh.retry.read())
-            + held_by(&adopt.retry.read()),
+    crate::work_mode::use_held_input(move || {
+        crate::work_mode::Held {
+            unsent: 0,
+            unconfirmed: held_by(&import.retry.read())
+                + held_by(&refresh.retry.read())
+                + held_by(&adopt.retry.read()),
+        } + git_held(&git_draft.read(), &git_register.retry.read())
     });
     let state = OnlineMaterial {
         topic_id,
@@ -1059,6 +1159,11 @@ pub(crate) fn use_online_material(
         adopt,
         send_adopt,
         shown,
+        git_draft,
+        git_register,
+        send_git_register,
+        send_git_preview,
+        git_registered,
     };
     use_context_provider(|| state);
     state
@@ -1174,6 +1279,69 @@ impl OnlineMaterial {
             self.send_adopt.call(request);
         }
     }
+
+    /// Whether a Git registration is in flight or its outcome is unknown, so
+    /// no other starts.
+    pub(crate) fn git_registering(self) -> bool {
+        in_progress(self.git_register.retry)
+    }
+
+    /// Whether the Git branch is working: fetching a preview or registering.
+    pub(crate) fn git_busy(self) -> bool {
+        self.git_draft.read().previewing || self.git_registering()
+    }
+
+    /// The status line of the Git branch: how many problems the last
+    /// attempt found, until they are corrected.
+    pub(crate) fn git_status(self) -> Option<FormStatus> {
+        let draft = self.git_draft.read();
+        (!draft.issues.is_empty()).then(|| FormStatus::Invalid(draft.issues.len()))
+    }
+
+    pub(crate) fn edit_git(self, edit: GitEdit) {
+        let mut draft = self.git_draft;
+        draft.write().apply(edit);
+    }
+
+    /// Previews the Git draft (Enter in the branch's fields does the same).
+    pub(crate) fn preview_git(self, base: String) {
+        self.send_git_preview.call((self.topic_id, base));
+    }
+
+    /// Registers the previewed Git document; unchanged input reuses the
+    /// retained command, so the same preview and title are the same request.
+    pub(crate) fn register_git(self, base: String) {
+        let mut draft = self.git_draft;
+        let candidate = draft.peek().register_candidate(self.topic_id);
+        match candidate {
+            Err(issues) => {
+                let first = issues.first().map(|issue| issue.field);
+                draft.write().issues = issues;
+                if let Some(field) = first {
+                    crate::section_scroll::focus_field_when_drawn(&field.id(&base));
+                }
+            }
+            Ok(candidate) => {
+                let mut retained = self.git_register.retry;
+                let request = retained.write().submit(0, |_| candidate);
+                if let Some(request) = request {
+                    self.send_git_register.call(request);
+                }
+            }
+        }
+    }
+
+    /// What a coded refusal of the topic does: nothing protected stays, not
+    /// the preview's text nor the retained request. An answer still in
+    /// flight belongs to the attempt before and settles nothing.
+    pub(crate) fn reset_git(self) {
+        let mut draft = self.git_draft;
+        let mut retry = self.git_register.retry;
+        let mut outcome = self.git_register.outcome;
+        draft.write().registered();
+        retry.set(crate::command::Retry::new());
+        outcome.set(None);
+    }
 }
 
 #[cfg(test)]
@@ -1212,6 +1380,57 @@ mod tests {
             retry.submit(0, |_| request("Other")).unwrap().command_id,
             second.command_id
         );
+    }
+
+    #[test]
+    fn an_answer_after_the_retained_request_was_emptied_or_replaced_is_not_the_pages() {
+        let request = |address: &str| OnlineMaterialRegisterWire {
+            topic_id: Uuid::from_u128(1),
+            command_id: Uuid::nil(),
+            connection: "c".into(),
+            address: address.into(),
+            title: "T".into(),
+            expectation: OnlineExpectationWire::Unconfirmed,
+        };
+        let mut retry = crate::command::Retry::<OnlineMaterialRegisterWire>::new();
+        let sent = retry.submit(0, |_| request("http://a.test/")).unwrap();
+        assert!(retains(&retry, sent.command_id));
+        // A topic-access reset empties the retry: the lost answer of the
+        // request sent before it has nothing to settle.
+        retry = crate::command::Retry::new();
+        assert!(!retains(&retry, sent.command_id));
+        let next = retry.submit(0, |_| request("http://b.test/")).unwrap();
+        assert!(!retains(&retry, sent.command_id));
+        assert!(retains(&retry, next.command_id));
+    }
+
+    #[test]
+    fn the_git_branch_counts_once_and_a_pending_request_comes_first() {
+        use crate::work_mode::Held;
+        let draft = GitDraft {
+            path: "docs/a.md".into(),
+            ..GitDraft::default()
+        };
+        let mut retry = crate::command::Retry::<GitDocumentRegisterWire>::new();
+        assert_eq!(git_held(&GitDraft::default(), &retry), Held::default());
+        assert_eq!(
+            git_held(&draft, &retry),
+            Held {
+                unsent: 1,
+                unconfirmed: 0
+            }
+        );
+        for (pending, unknown) in [(true, false), (false, true)] {
+            retry.pending = pending;
+            retry.unknown = unknown;
+            assert_eq!(
+                git_held(&draft, &retry),
+                Held {
+                    unsent: 0,
+                    unconfirmed: 1
+                }
+            );
+        }
     }
 
     #[test]

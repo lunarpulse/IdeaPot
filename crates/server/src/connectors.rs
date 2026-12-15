@@ -1,6 +1,6 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Composition of the online-source fetcher (epic 11).
-use ideapot_adapters::connector::{FileCredentialStore, WebFetcher};
+use ideapot_adapters::connector::{ConnectorFetcher, FileCredentialStore, GitFetcher, WebFetcher};
 use ideapot_application::connectors_config::ConnectorsConfig;
 use ideapot_application::ConnectorFetchPort;
 use std::sync::Arc;
@@ -34,19 +34,21 @@ pub async fn connector_from_path(
     let credentials = FileCredentialStore::open(&config, secrets_dir)
         .await
         .map_err(|problem| problem.to_string())?;
-    Ok(Arc::new(WebFetcher::new(config, credentials)?))
+    let git = GitFetcher::new(config.clone())?;
+    let web = WebFetcher::new(config, credentials)?;
+    Ok(Arc::new(ConnectorFetcher::new(web, git)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const VALID: &str = r#"{ "version": 2, "basis": "fixture", "connections": [
+    const VALID: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
       { "id": "fake-docs", "kind": "web", "label": "Fake team docs",
         "boundary": "connection_internal", "network": "private",
         "origins": ["http://connector-fake:8090"], "auth": {"scheme": "none"} } ] }"#;
 
-    const CREDENTIALED: &str = r#"{ "version": 2, "basis": "fixture", "connections": [
+    const CREDENTIALED: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
       { "id": "fake-auth-docs", "kind": "web", "label": "Fake authenticated docs",
         "boundary": "connection_internal", "network": "private",
         "origins": ["http://auth-docs.connector-fake.test:8090"],
@@ -80,9 +82,30 @@ mod tests {
             .config()
             .connections()
             .iter()
-            .map(|connection| connection.id.as_str())
+            .map(|connection| connection.id())
             .collect();
         assert_eq!(ids, ["fake-docs"]);
+        let _ = tokio::fs::remove_file(path).await;
+    }
+
+    #[tokio::test]
+    async fn a_git_connection_is_composed_beside_the_web_ones() {
+        let path = temp_file(
+            "git",
+            r#"{ "version": 3, "basis": "fixture", "connections": [
+              { "id": "fake-docs", "kind": "web", "label": "Fake team docs",
+                "boundary": "connection_internal", "network": "private",
+                "origins": ["http://connector-fake:8090"], "auth": {"scheme": "none"} },
+              { "id": "fake-git", "kind": "git", "label": "Fake Git host", "network": "private",
+                "api_base": "http://git.connector-fake.test:8092/api/v3",
+                "repositories": ["team/handbook"], "auth": {"scheme": "none"} } ] }"#,
+        )
+        .await;
+        let fetcher = connector_from_path(path.to_str(), None)
+            .await
+            .expect("config");
+        assert!(fetcher.config().web("fake-docs").is_some());
+        assert!(fetcher.config().git("fake-git").is_some());
         let _ = tokio::fs::remove_file(path).await;
     }
 
@@ -91,7 +114,7 @@ mod tests {
         let secret = "SECRET-CONNECTOR-VALUE";
         let invalid = temp_file(
             "invalid",
-            &format!(r#"{{"version":2,"basis":"b","connections":[],"token":"{secret}"}}"#),
+            &format!(r#"{{"version":3,"basis":"b","connections":[],"token":"{secret}"}}"#),
         )
         .await;
         let garbage = temp_file("garbage", &format!("not json {secret}")).await;

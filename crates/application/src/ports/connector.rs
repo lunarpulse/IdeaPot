@@ -16,10 +16,15 @@
 
 use async_trait::async_trait;
 
-use crate::connectors_config::{CheckedAddress, ConnectorsConfig, WebConnection};
-use crate::input_budget::WebBudget;
-use crate::{ConnectorIssue, OnlineFormat, Uuid};
-use ideapot_domain::connector::WebScope;
+use crate::connectors_config::{
+    CheckedAddress, ConnectorsConfig, GitConnection, GitRepository, WebConnection,
+};
+use crate::input_budget::{GitBudget, WebBudget};
+use crate::services::connector_scope::{
+    load_scopes, ActiveScope, ConnectorScopeError, LoadedScopes,
+};
+use crate::{ConnectorIssue, GitObjectId, OnlineFormat, Uuid};
+use ideapot_domain::connector::{GitScope, WebScope};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
@@ -366,6 +371,87 @@ impl PermittedWebScopes {
     }
 }
 
+/// A topic's active Git grants: the one place that decides whether a read of
+/// `(connection, repository, path)` is inside what an administrator allowed.
+/// Checked before any request is made; the operator's repository list is the
+/// other half of the intersection and is judged against the configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PermittedGitScopes {
+    scopes: BTreeMap<String, Vec<(Uuid, GitScope)>>,
+}
+
+impl PermittedGitScopes {
+    /// No grant at all: nothing is permitted.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// The topic's active Git grants and the version of its scope stream they
+    /// were read at (what a commit that relies on them expects). Every active
+    /// scope body is read back and verified; a corrupt one fails the load.
+    pub async fn load(
+        ledger: &dyn crate::LedgerReaderPort,
+        content: &dyn crate::ContentStorePort,
+        topic_id: Uuid,
+    ) -> Result<(Self, u64), ConnectorScopeError> {
+        let loaded = load_scopes(ledger, content, topic_id).await?;
+        Ok((Self::from_loaded(&loaded), loaded.version))
+    }
+
+    /// The Git grants among the loaded scopes, in the order they were granted.
+    pub(crate) fn from_loaded(loaded: &LoadedScopes) -> Self {
+        let mut permitted = Self::none();
+        for (grant_id, connection, scope) in &loaded.active {
+            if let ActiveScope::Git(scope) = scope {
+                permitted.insert(connection, *grant_id, scope.clone());
+            }
+        }
+        permitted
+    }
+
+    /// Adds one active grant of `connection`.
+    pub fn insert(&mut self, connection: &str, grant_id: Uuid, scope: GitScope) {
+        self.scopes
+            .entry(connection.to_owned())
+            .or_default()
+            .push((grant_id, scope));
+    }
+
+    /// Every allowed repository of `connection` with the path prefix `/`
+    /// under one grant id: a fixture that lets a read through that is not
+    /// about scopes.
+    pub fn whole_repositories(connection: &GitConnection, grant_id: Uuid) -> Self {
+        let mut permitted = Self::none();
+        for repository in connection.repository_texts() {
+            if let Ok(scope) = GitScope::new(&repository, None) {
+                permitted.insert(&connection.id, grant_id, scope);
+            }
+        }
+        permitted
+    }
+
+    /// The grants of `connection`, in the order they were granted.
+    pub fn grants(&self, connection: &str) -> &[(Uuid, GitScope)] {
+        self.scopes.get(connection).map_or(&[], Vec::as_slice)
+    }
+
+    /// The grant that permits `path` of `repository` on `connection`: the one
+    /// with the longest path prefix, the smallest grant id among equals;
+    /// `None` when no active grant of the connection covers it.
+    pub fn grant_for(&self, connection: &str, repository: &str, path: &str) -> Option<Uuid> {
+        self.grants(connection)
+            .iter()
+            .filter(|(_, scope)| scope.permits(repository, path))
+            .min_by_key(|(grant_id, scope)| (Reverse(scope.path_prefix().len()), *grant_id))
+            .map(|(grant_id, _)| *grant_id)
+    }
+
+    /// Whether an active grant of `connection` covers `path` of `repository`.
+    pub fn permits(&self, connection: &str, repository: &str, path: &str) -> bool {
+        self.grant_for(connection, repository, path).is_some()
+    }
+}
+
 /// One document fetch inside the web budget. It may carry the connection's
 /// secret; `Debug` only (a secret-bearing request cannot be serialized).
 #[derive(Debug)]
@@ -426,6 +512,61 @@ pub enum WebFetchOutcome {
     Refused,
 }
 
+/// What a Git read is pinned from: the name of a branch or tag, or a full
+/// commit id. A name is resolved to a commit first; an id must resolve to
+/// itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitAt<'a> {
+    Branch(&'a str),
+    Tag(&'a str),
+    Commit(&'a GitObjectId),
+}
+
+/// One Git document read inside the Git budget: the ref is resolved to a
+/// commit, then the file is read at that commit. It may carry the
+/// connection's secret; `Debug` only (a secret-bearing request cannot be
+/// serialized).
+#[derive(Debug)]
+pub struct GitFetchRequest<'a> {
+    pub connection: &'a GitConnection,
+    pub repository: &'a GitRepository,
+    /// A path that already passed `git_path_is_valid`.
+    pub path: &'a str,
+    pub at: GitAt<'a>,
+    pub budget: &'a GitBudget,
+    /// Present only for a connection that authenticates.
+    pub credential: Option<&'a ConnectorSecret>,
+    /// Every credential this read has used (the earlier value after a
+    /// rotation retry, besides `credential`): none may come back in any
+    /// response header or body, or in the commit id the provider names.
+    pub forbidden: &'a [&'a ConnectorSecret],
+    /// The topic's active Git grants: the adapter judges the read against
+    /// them again, next to the connection's repository list.
+    pub permitted: &'a PermittedGitScopes,
+}
+
+/// A regular file read at a pinned commit, before normalization. The bytes
+/// are within `budget.max_bytes`, their git blob id equals `blob`, and they
+/// are not a Git LFS pointer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitDocument {
+    pub commit: GitObjectId,
+    pub blob: GitObjectId,
+    pub committed_at_micros: i64,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitFetchOutcome {
+    Fetched(GitDocument),
+    /// The host did not give a document; this is the member-visible reason
+    /// and may be recorded as an unconfirmed material.
+    Failed(ConnectorIssue),
+    /// The connection, repository, path or a resolved network address is not
+    /// allowed. Never recorded and never an unconfirmed material.
+    Refused,
+}
+
 #[async_trait]
 pub trait ConnectorFetchPort: Send + Sync {
     /// The operator's validated connections.
@@ -437,6 +578,10 @@ pub trait ConnectorFetchPort: Send + Sync {
     /// Fetches one document. Never fails with an error value: every refusal
     /// and failure is an outcome.
     async fn fetch_web(&self, request: WebFetchRequest<'_>) -> WebFetchOutcome;
+
+    /// Reads one Git document at the commit its ref names. Never fails with
+    /// an error value: every refusal and failure is an outcome.
+    async fn fetch_git(&self, request: GitFetchRequest<'_>) -> GitFetchOutcome;
 }
 
 #[cfg(test)]

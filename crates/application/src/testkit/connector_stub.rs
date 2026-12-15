@@ -21,12 +21,39 @@ use parking_lot::Mutex;
 
 use crate::connectors_config::{ConnectorAuth, ConnectorsConfig};
 use crate::ports::connector::{
-    ConnectorCredentialPort, ConnectorFetchPort, ConnectorSecret, CredentialProblem,
-    SecretFileName, WebFetchOutcome, WebFetchRequest,
+    ConnectorCredentialPort, ConnectorFetchPort, ConnectorSecret, CredentialProblem, GitAt,
+    GitFetchOutcome, GitFetchRequest, SecretFileName, WebFetchOutcome, WebFetchRequest,
 };
-use crate::{ConnectorIssue, Uuid};
+use crate::{ConnectorIssue, GitObjectId, Uuid};
 
 type Hook = Box<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
+/// `(repository, path, reference)` of one scripted Git read.
+type GitKey = (String, String, String);
+
+fn git_key(repository: &str, path: &str, at: &str) -> GitKey {
+    (repository.to_owned(), path.to_owned(), at.to_owned())
+}
+
+/// One Git read that reached the port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitCall {
+    pub repository: String,
+    pub path: String,
+    /// `branch:{name}`, `tag:{name}` or `commit:{sha}`.
+    pub at: String,
+    /// Whether the read ended with a document or an issue only the `contents`
+    /// request can find.
+    pub reached_contents: bool,
+}
+
+/// A valid git object id derived from `seed`: 40 hexadecimal digits.
+///
+/// # Panics
+/// Never: every `u64` formats to a valid id.
+pub fn stub_git_id(seed: u64) -> GitObjectId {
+    GitObjectId::parse(&format!("{seed:040x}")).expect("stub_git_id: valid id")
+}
 
 /// What the provider saw in one request's `Authorization`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +106,10 @@ pub struct StubConnectorFetch {
     presented: Mutex<Vec<(Presented, Option<String>)>>,
     timeouts: Mutex<Vec<u64>>,
     echo: Mutex<bool>,
+    git_scripts: Mutex<BTreeMap<GitKey, GitFetchOutcome>>,
+    git_sequences: Mutex<BTreeMap<GitKey, VecDeque<GitFetchOutcome>>>,
+    git_calls: Mutex<Vec<GitCall>>,
+    git_forbidden: Mutex<Vec<Vec<String>>>,
 }
 
 impl StubConnectorFetch {
@@ -92,6 +123,10 @@ impl StubConnectorFetch {
             credentials: StubCredentials::default(),
             accepted: Mutex::new(None),
             presented: Mutex::new(Vec::new()),
+            git_scripts: Mutex::new(BTreeMap::new()),
+            git_sequences: Mutex::new(BTreeMap::new()),
+            git_calls: Mutex::new(Vec::new()),
+            git_forbidden: Mutex::new(Vec::new()),
             timeouts: Mutex::new(Vec::new()),
             echo: Mutex::new(false),
         }
@@ -145,6 +180,12 @@ impl StubConnectorFetch {
         self.presented.lock().clone()
     }
 
+    /// The forbidden credential values each Git read was given, in order (a
+    /// scripted test double: real code never keeps them).
+    pub fn git_forbidden(&self) -> Vec<Vec<String>> {
+        self.git_forbidden.lock().clone()
+    }
+
     /// The time limit (`timeout_ms`) each fetch was given, in order.
     pub fn timeouts(&self) -> Vec<u64> {
         self.timeouts.lock().clone()
@@ -185,6 +226,65 @@ impl StubConnectorFetch {
     pub fn calls(&self) -> Vec<String> {
         self.calls.lock().clone()
     }
+
+    /// What the provider saw of one presented value: only a connection that
+    /// authenticates (`judged`) is held to the accepted set.
+    fn present(&self, judged: bool, value: Option<&str>) -> Presented {
+        match (value, &*self.accepted.lock()) {
+            (None, _) => Presented::Missing,
+            (Some(value), Some(accepted))
+                if judged && !accepted.iter().any(|allowed| allowed == value) =>
+            {
+                Presented::Rejected
+            }
+            _ => Presented::Accepted,
+        }
+    }
+
+    /// The outcome of every later Git read of `path` in `repository` at the
+    /// reference `at`, spelled `branch:{name}`, `tag:{name}` or
+    /// `commit:{sha}`. A read without a script fails as `NotFound`.
+    pub fn script_git(&self, repository: &str, path: &str, at: &str, outcome: GitFetchOutcome) {
+        self.git_scripts
+            .lock()
+            .insert(git_key(repository, path, at), outcome);
+    }
+
+    /// The outcomes of the next Git reads of one target, one per call in
+    /// order; the last one answers every later call. A sequence takes
+    /// precedence over a plain [`script_git`](Self::script_git).
+    pub fn script_git_sequence(
+        &self,
+        repository: &str,
+        path: &str,
+        at: &str,
+        outcomes: Vec<GitFetchOutcome>,
+    ) {
+        self.git_sequences
+            .lock()
+            .insert(git_key(repository, path, at), outcomes.into());
+    }
+
+    /// Every Git read that reached the port, in order.
+    pub fn git_calls(&self) -> Vec<GitCall> {
+        self.git_calls.lock().clone()
+    }
+
+    /// How many `commits` requests a real host would have seen: one per read
+    /// that reached the port.
+    pub fn git_commit_hits(&self) -> usize {
+        self.git_calls.lock().len()
+    }
+
+    /// How many reads went on to the `contents` request: those that ended with
+    /// a document or an issue only that request can find.
+    pub fn git_content_hits(&self) -> usize {
+        self.git_calls
+            .lock()
+            .iter()
+            .filter(|call| call.reached_contents)
+            .count()
+    }
 }
 
 #[async_trait]
@@ -220,13 +320,7 @@ impl ConnectorFetchPort for StubConnectorFetch {
         let value = request.credential.map(|secret| secret.expose().to_owned());
         // Only a connection that authenticates is held to the accepted set.
         let judged = matches!(request.connection.auth, ConnectorAuth::Bearer { .. });
-        let seen = match (&value, &*self.accepted.lock()) {
-            (None, _) => Presented::Missing,
-            (Some(value), Some(accepted)) if judged && !accepted.contains(value) => {
-                Presented::Rejected
-            }
-            _ => Presented::Accepted,
-        };
+        let seen = self.present(judged, value.as_deref());
         self.presented.lock().push((seen, value.clone()));
         if judged && self.accepted.lock().is_some() && seen != Presented::Accepted {
             outcome = WebFetchOutcome::Failed(ConnectorIssue::AccessDenied);
@@ -236,6 +330,71 @@ impl ConnectorFetchPort for StubConnectorFetch {
             body.bytes.extend_from_slice(value.as_bytes());
         }
         self.calls.lock().push(url);
+        let pending = self.hook.lock().as_ref().map(|hook| hook());
+        if let Some(pending) = pending {
+            pending.await;
+        }
+        outcome
+    }
+
+    async fn fetch_git(&self, request: GitFetchRequest<'_>) -> GitFetchOutcome {
+        let at = match request.at {
+            GitAt::Branch(name) => format!("branch:{name}"),
+            GitAt::Tag(name) => format!("tag:{name}"),
+            GitAt::Commit(commit) => format!("commit:{}", commit.as_str()),
+        };
+        let key = git_key(request.repository.as_str(), request.path, &at);
+        let sequenced = {
+            let mut sequences = self.git_sequences.lock();
+            sequences.get_mut(&key).and_then(|queue| {
+                if queue.len() > 1 {
+                    queue.pop_front()
+                } else {
+                    queue.front().cloned()
+                }
+            })
+        };
+        let mut outcome = sequenced.unwrap_or_else(|| {
+            self.git_scripts
+                .lock()
+                .get(&key)
+                .cloned()
+                .unwrap_or(GitFetchOutcome::Failed(ConnectorIssue::NotFound))
+        });
+        self.timeouts.lock().push(request.budget.timeout_ms);
+        self.git_forbidden.lock().push(
+            request
+                .forbidden
+                .iter()
+                .map(|secret| secret.expose().to_owned())
+                .collect(),
+        );
+        let value = request.credential.map(|secret| secret.expose().to_owned());
+        let judged = matches!(request.connection.auth, ConnectorAuth::Bearer { .. });
+        let seen = self.present(judged, value.as_deref());
+        self.presented.lock().push((seen, value.clone()));
+        if judged && self.accepted.lock().is_some() && seen != Presented::Accepted {
+            outcome = GitFetchOutcome::Failed(ConnectorIssue::AccessDenied);
+        } else if let (GitFetchOutcome::Fetched(document), Some(value), true) =
+            (&mut outcome, &value, *self.echo.lock())
+        {
+            document.bytes.extend_from_slice(value.as_bytes());
+        }
+        let reached_contents = matches!(
+            outcome,
+            GitFetchOutcome::Fetched(_)
+                | GitFetchOutcome::Failed(
+                    ConnectorIssue::NotAFile
+                        | ConnectorIssue::LfsPointer
+                        | ConnectorIssue::TooLarge
+                )
+        );
+        self.git_calls.lock().push(GitCall {
+            repository: key.0,
+            path: key.1,
+            at,
+            reached_contents,
+        });
         let pending = self.hook.lock().as_ref().map(|hook| hook());
         if let Some(pending) = pending {
             pending.await;
@@ -277,17 +436,62 @@ pub async fn seed_connector_scope(
     origin: &str,
     path_prefix: &str,
 ) -> Uuid {
+    let scope =
+        crate::WebScope::new(origin, Some(path_prefix)).expect("seed_connector_scope: scope");
+    seed_scope_body(
+        commit,
+        ledger,
+        topic_id,
+        connection,
+        crate::ConnectorKind::Web,
+        scope.to_body(),
+        scope.digest(),
+    )
+    .await
+}
+
+/// [`seed_connector_scope`] for one Git scope: the `git-scope-v1` body of
+/// `repository` and `path_prefix`, granted with kind Git.
+///
+/// # Panics
+/// When the scope is invalid or the store refuses the commit.
+pub async fn seed_git_scope(
+    commit: &dyn crate::CommitPort,
+    ledger: &dyn crate::LedgerReaderPort,
+    topic_id: Uuid,
+    connection: &str,
+    repository: &str,
+    path_prefix: &str,
+) -> Uuid {
+    let scope = crate::GitScope::new(repository, Some(path_prefix)).expect("seed_git_scope: scope");
+    seed_scope_body(
+        commit,
+        ledger,
+        topic_id,
+        connection,
+        crate::ConnectorKind::Git,
+        scope.to_body(),
+        scope.digest(),
+    )
+    .await
+}
+
+async fn seed_scope_body(
+    commit: &dyn crate::CommitPort,
+    ledger: &dyn crate::LedgerReaderPort,
+    topic_id: Uuid,
+    connection: &str,
+    kind: crate::ConnectorKind,
+    body: String,
+    scope_sha256: crate::ContentDigest,
+) -> Uuid {
     use crate::{
-        canonicalize, Actor, ActorKind, CommitBatch, ConnectorKind, ConnectorScopeEvent,
-        ConnectorScopeGranted, ConnectorScopeState, ContentRef, ContentWrite, DomainEvent,
-        EventHeader, ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, RecordedDomainEvent,
-        WebScope,
+        canonicalize, Actor, ActorKind, CommitBatch, ConnectorScopeEvent, ConnectorScopeGranted,
+        ConnectorScopeState, ContentRef, ContentWrite, DomainEvent, EventHeader,
+        ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, RecordedDomainEvent,
     };
     use ideapot_kernel::sha2::{Digest, Sha256};
 
-    let scope = WebScope::new(origin, Some(path_prefix)).expect("seed_connector_scope: scope");
-    let body = scope.to_body();
-    let scope_sha256 = scope.digest();
     let stream = crate::connector_scope_stream_id(topic_id);
     let events = ledger
         .load_events(stream)
@@ -326,7 +530,7 @@ pub async fn seed_connector_scope(
             topic_id,
             grant_id,
             connection: connection.to_owned(),
-            kind: ConnectorKind::Web,
+            kind,
             scope: reference.clone(),
             scope_sha256,
             granted_by: SEED_SCOPE_ADMIN,
@@ -437,6 +641,7 @@ pub async fn seed_connector_material(
             issue: None,
             revision: None,
             grant: Some(grant),
+            git: None,
         }),
     });
     let write = |n: u128, text: &str| ContentWrite {
@@ -488,5 +693,132 @@ pub async fn seed_connector_material(
         })
         .await
         .expect("seed_connector_material: commit");
+    grant
+}
+
+/// [`seed_connector_material`] for a Git document: a confirmed Git
+/// registration of `registrant` for the connection `fake-git`, `team/handbook`
+/// at `docs/guide.md` on branch `main`, pinned at commit `aaaa…`, under a Git
+/// grant it seeds for `team/handbook` with prefix `/docs/`. Returns the grant.
+///
+/// # Panics
+/// When the store refuses a commit.
+pub async fn seed_git_material(
+    commit: &dyn crate::CommitPort,
+    ledger: &dyn crate::LedgerReaderPort,
+    topic_id: Uuid,
+    material_id: Uuid,
+    registrant: Uuid,
+    title: &str,
+    body: &str,
+) -> Uuid {
+    use crate::{
+        canonicalize, Actor, ActorKind, CommitBatch, ConnectorKind, ConnectorSource,
+        ConnectorVersion, ContentDigest, ContentRef, ContentWrite, DomainEvent, EventHeader,
+        ExpectedStreamVersion, GitObjectId, GitPin, GitReference, GitSource, IdempotencyKey,
+        IdempotencyRecord, MaterialAudience, MaterialRegistered, OnlineFormat, RecordedDomainEvent,
+        SourceBoundary,
+    };
+
+    let grant = seed_git_scope(
+        commit,
+        ledger,
+        topic_id,
+        "fake-git",
+        "team/handbook",
+        "/docs/",
+    )
+    .await;
+    let reference = |n: u128| ContentRef {
+        content_id: Uuid::from_u128(0x5eed_0000_0000_0000_0000 | (material_id.as_u128() << 8) | n),
+        version: 1,
+    };
+    let object =
+        |digit: &str| GitObjectId::parse(&digit.repeat(40)).expect("seed_git_material: id");
+    let event = DomainEvent::MaterialRegistered(MaterialRegistered {
+        schema_version: 1,
+        material_id,
+        topic_id,
+        title: reference(0),
+        body: reference(1),
+        original_location: Some(reference(2)),
+        source_revision: Some(reference(3)),
+        authored_at_micros: None,
+        audience: MaterialAudience::Registrant,
+        registered_by: registrant,
+        attachment: None,
+        offline: None,
+        connector: Some(ConnectorSource {
+            kind: ConnectorKind::Git,
+            connection: "fake-git".into(),
+            provider: reference(4),
+            boundary: SourceBoundary::ConnectionInternal,
+            collected_at_micros: 1_700_000_000_000_000,
+            version: Some(ConnectorVersion::GitCommit),
+            format: Some(OnlineFormat::Markdown),
+            body_sha256: Some(ContentDigest::of(body.as_bytes())),
+            issue: None,
+            revision: None,
+            grant: Some(grant),
+            git: Some(GitSource {
+                reference: GitReference::Branch(reference(5)),
+                pin: Some(GitPin {
+                    commit: object("a"),
+                    blob: object("b"),
+                    committed_at_micros: 1_699_999_000_000_000,
+                }),
+            }),
+        }),
+    });
+    let write = |n: u128, text: &str| ContentWrite {
+        reference: reference(n),
+        body: text.to_owned(),
+    };
+    commit
+        .commit(CommitBatch {
+            expected_versions: vec![ExpectedStreamVersion {
+                stream_id: material_id,
+                version: 0,
+            }],
+            topic_guard: None,
+            events: vec![RecordedDomainEvent {
+                header: EventHeader {
+                    schema_version: 1,
+                    event_id: Uuid::from_u128(0x5eed_0001_0000_0000_0000 | material_id.as_u128()),
+                    causation_id: material_id,
+                    correlation_id: material_id,
+                    actor: Actor {
+                        kind: ActorKind::Human,
+                        id: registrant.to_string(),
+                    },
+                    recorded_at: 1,
+                    stream_id: material_id,
+                    payload: canonicalize(&event),
+                },
+                event,
+            }],
+            content_writes: vec![
+                write(0, title),
+                write(1, body),
+                write(2, "team/handbook:docs/guide.md"),
+                write(3, &"a".repeat(40)),
+                write(4, "Fake Git host"),
+                write(5, "main"),
+            ],
+            attachment_writes: Vec::new(),
+            reservation_judged_at_micros: None,
+            idempotency: IdempotencyRecord {
+                key: IdempotencyKey {
+                    principal_id: registrant,
+                    command_type: "SeedGitMaterial".into(),
+                    scope_marker: material_id.to_string(),
+                    key: material_id,
+                },
+                request_digest: [0; 32],
+                result_bytes: Vec::new(),
+            },
+        })
+        .await
+        .expect("seed_git_material: commit");
     grant
 }

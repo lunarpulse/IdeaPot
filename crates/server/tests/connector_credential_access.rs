@@ -42,7 +42,7 @@ use ideapot_web::{
 use ideapot_wire::connector::*;
 use std::sync::Arc;
 
-const CONFIG: &str = r#"{ "version": 2, "basis": "fixture", "connections": [
+const CONFIG: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
   { "id": "fake-docs", "kind": "web", "label": "Fake team docs", "boundary": "connection_internal",
     "network": "private", "origins": ["http://connector-fake:8090"], "auth": {"scheme": "none"} },
   { "id": "fake-auth-docs", "kind": "web", "label": "Fake authenticated docs",

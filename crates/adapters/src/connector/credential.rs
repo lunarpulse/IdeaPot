@@ -85,7 +85,7 @@ fn needs_credentials(config: &ConnectorsConfig) -> bool {
     config
         .connections()
         .iter()
-        .any(|connection| matches!(connection.auth, ConnectorAuth::Bearer { .. }))
+        .any(|connection| matches!(connection.auth(), ConnectorAuth::Bearer { .. }))
 }
 
 impl FileCredentialStore {
@@ -311,7 +311,7 @@ mod tests {
 
     fn config() -> ConnectorsConfig {
         ConnectorsConfig::parse(
-            r#"{"version":2,"basis":"b","connections":[{"id":"c1","kind":"web","label":"L",
+            r#"{"version":3,"basis":"b","connections":[{"id":"c1","kind":"web","label":"L",
             "boundary":"public_web","network":"public","origins":["https://a.test"],
             "auth":{"scheme":"bearer","secret_file":"tok"}}]}"#,
         )

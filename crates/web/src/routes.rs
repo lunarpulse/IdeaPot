@@ -2219,8 +2219,9 @@ fn FrameTopic(id: String) -> Element {
             material_forms.observe_reload(generation);
         }
     }));
-    // The import-again state is offered to the records through the context.
-    crate::online_material::use_online_material(
+    // The import-again and Git registration state is offered to the records
+    // and the registration form through the context.
+    let online_material = crate::online_material::use_online_material(
         Uuid::parse_str(&id).unwrap_or_default(),
         read_again(),
         workbench_revision,
@@ -2401,6 +2402,7 @@ fn FrameTopic(id: String) -> Element {
             claim_form.reset();
             workbench_forms.reset();
             material_forms.reset();
+            online_material.reset_git();
         }
     } else if let Some(Ok(((loaded_id, _title, _purpose, loaded_session), cursor))) =
         &*resource.read_unchecked()

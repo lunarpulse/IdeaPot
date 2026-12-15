@@ -10,16 +10,22 @@ use ideapot_kernel::blob::ContentDigest;
 /// The longest ETag the application accepts as a version marker.
 const ETAG_MAX_BYTES: usize = 256;
 
-/// The text stored for a fetched document: UTF-8, a leading BOM removed, line
-/// endings `\n`, no control characters other than `\t` and `\n`, not blank
-/// and within `web.max_chars`.
-///
-/// Invalid UTF-8 and a blank body are an invalid response; control characters
-/// mean the document is not plain text; too many characters is too large.
+/// The text stored for a fetched web document (see [`normalize_text`]),
+/// within `web.max_chars`.
 pub(super) fn normalize_web_text(
     bytes: &[u8],
     budget: &WebBudget,
 ) -> Result<String, ConnectorIssue> {
+    normalize_text(bytes, budget.max_chars)
+}
+
+/// The text stored for a fetched document: UTF-8, a leading BOM removed, line
+/// endings `\n`, no control characters other than `\t` and `\n`, not blank
+/// and within `max_chars`.
+///
+/// Invalid UTF-8 and a blank body are an invalid response; control characters
+/// mean the document is not plain text; too many characters is too large.
+pub(super) fn normalize_text(bytes: &[u8], max_chars: u64) -> Result<String, ConnectorIssue> {
     let text = std::str::from_utf8(bytes).map_err(|_| ConnectorIssue::InvalidResponse)?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
@@ -32,7 +38,7 @@ pub(super) fn normalize_web_text(
     if text.trim().is_empty() {
         return Err(ConnectorIssue::InvalidResponse);
     }
-    if text.chars().count() as u64 > budget.max_chars {
+    if text.chars().count() as u64 > max_chars {
         return Err(ConnectorIssue::TooLarge);
     }
     Ok(text)

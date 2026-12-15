@@ -156,6 +156,8 @@ pub(crate) const CHANNEL_OFFLINE: &str = "Offline record";
 
 pub(crate) const CHANNEL_ONLINE: &str = "Online material";
 
+pub(crate) const CHANNEL_GIT: &str = "Git document";
+
 pub(crate) const AUDIENCE_TOPIC_MEMBERS: &str = "Topic members";
 
 pub(crate) const AUDIENCE_ONLY_ME: &str = "Only me";
@@ -209,6 +211,8 @@ pub(crate) const FILE_INPUT: &str = "File";
 pub(crate) const OFFLINE_INPUT: &str = "Offline record";
 
 pub(crate) const ONLINE_INPUT: &str = "Online material";
+
+pub(crate) const GIT_INPUT: &str = "Git document";
 
 /// The offline record controls; only an offline registration renders them.
 pub(crate) const OFFLINE_KIND: &str = "Offline record kind";

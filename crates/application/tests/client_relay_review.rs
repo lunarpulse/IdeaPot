@@ -2538,6 +2538,7 @@ async fn commit_unconfirmed_online(f: &Fixture, title: &str) -> Uuid {
             issue: Some(ConnectorIssue::NotFound),
             revision: None,
             grant: None,
+            git: None,
         }),
     });
     let command = f.command();
@@ -2894,6 +2895,7 @@ async fn commit_fetched_online(
             issue: None,
             revision: None,
             grant: Some(grant),
+            git: None,
         }),
     });
     let command = f.command();

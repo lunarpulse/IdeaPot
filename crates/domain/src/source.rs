@@ -285,12 +285,15 @@ impl CanonicalEncode for OfflineRecord {
 pub enum ConnectorKind {
     /// A document fetched over HTTP(S) from an allowed web origin.
     Web,
+    /// A document read from an allowed Git repository at a pinned commit.
+    Git,
 }
 
 impl CanonicalEncode for ConnectorKind {
     fn encode(&self, enc: &mut CanonicalEncoder) {
         enc.encode_enum_tag(match self {
             Self::Web => "Web",
+            Self::Git => "Git",
         });
     }
 }
@@ -328,6 +331,8 @@ pub enum ConnectorVersion {
     ETag,
     /// No usable ETag: the marker is the SHA-256 of the stored text.
     ContentDigest,
+    /// The commit a Git document was read at; the marker text is the commit id.
+    GitCommit,
 }
 
 impl CanonicalEncode for ConnectorVersion {
@@ -335,6 +340,7 @@ impl CanonicalEncode for ConnectorVersion {
         enc.encode_enum_tag(match self {
             Self::ETag => "ETag",
             Self::ContentDigest => "ContentDigest",
+            Self::GitCommit => "GitCommit",
         });
     }
 }
@@ -384,6 +390,11 @@ pub enum ConnectorIssue {
     /// is missing or unusable. Recordable: the server observed it and made
     /// no request.
     CredentialsMissing,
+    /// The path is a directory, a symbolic link or a submodule, or the host
+    /// answered with another path than the requested one.
+    NotAFile,
+    /// The document is a Git LFS pointer, not the document.
+    LfsPointer,
 }
 
 impl ConnectorIssue {
@@ -400,6 +411,10 @@ impl ConnectorIssue {
             Self::InvalidResponse => "The source sent a response that could not be read",
             Self::ConnectionNotConfigured => "The connection is not configured",
             Self::CredentialsMissing => "The connection has no usable credentials",
+            Self::NotAFile => {
+                "The path is not a regular file (a directory, symbolic link or submodule)"
+            }
+            Self::LfsPointer => "The document is stored in Git LFS, which is not supported",
         }
     }
 }
@@ -417,6 +432,8 @@ impl CanonicalEncode for ConnectorIssue {
             Self::InvalidResponse => "InvalidResponse",
             Self::ConnectionNotConfigured => "ConnectionNotConfigured",
             Self::CredentialsMissing => "CredentialsMissing",
+            Self::NotAFile => "NotAFile",
+            Self::LfsPointer => "LfsPointer",
         });
     }
 }
@@ -453,6 +470,155 @@ pub struct ConnectorSource {
     /// existing bytes are unchanged; never the nil id when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant: Option<Uuid>,
+    /// The repository reference and pinned commit of a Git document; present
+    /// exactly for [`ConnectorKind::Git`]. Omitted from canonical and stored
+    /// JSON when absent so existing bytes are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<GitSource>,
+}
+
+/// A git object id: 40 (SHA-1) or 64 (SHA-256) lowercase hexadecimal digits.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct GitObjectId(String);
+
+impl GitObjectId {
+    /// A full id in any letter case, normalized to lowercase; abbreviations
+    /// and anything that is not hexadecimal are `None`.
+    pub fn parse(text: &str) -> Option<Self> {
+        let valid = matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit());
+        valid.then(|| Self(text.to_ascii_lowercase()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for GitObjectId {
+    type Error = &'static str;
+
+    /// Stored ids are already normalized: an uppercase one is corrupt. The
+    /// error never carries the stored text.
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Self::parse(&text)
+            .filter(|id| id.0 == text)
+            .ok_or("a git object id is invalid")
+    }
+}
+
+impl From<GitObjectId> for String {
+    fn from(id: GitObjectId) -> Self {
+        id.0
+    }
+}
+
+impl CanonicalEncode for GitObjectId {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.encode_str(&self.0);
+    }
+}
+
+/// What the member asked for: the name of a branch or tag (content, AD-4)
+/// or a full commit id. A branch is the ref later versions are tracked on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GitReference {
+    Branch(ContentRef),
+    Tag(ContentRef),
+    Commit(GitObjectId),
+}
+
+impl GitReference {
+    fn is_valid(&self) -> bool {
+        match self {
+            Self::Branch(name) | Self::Tag(name) => name.version >= 1,
+            Self::Commit(_) => true,
+        }
+    }
+}
+
+impl CanonicalEncode for GitReference {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        match self {
+            Self::Branch(name) => {
+                enc.field("kind", "Branch");
+                enc.field("name", name);
+            }
+            Self::Tag(name) => {
+                enc.field("kind", "Tag");
+                enc.field("name", name);
+            }
+            Self::Commit(commit) => {
+                enc.field("commit", commit);
+                enc.field("kind", "Commit");
+            }
+        }
+        enc.finish_map();
+    }
+}
+
+/// The commit a Git document was read at and the blob it carried there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitPin {
+    pub commit: GitObjectId,
+    pub blob: GitObjectId,
+    /// The commit's committer date.
+    pub committed_at_micros: i64,
+}
+
+impl CanonicalEncode for GitPin {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("blob", &self.blob);
+        enc.field("commit", &self.commit);
+        enc.field("committed_at_micros", &self.committed_at_micros);
+        enc.finish_map();
+    }
+}
+
+/// The Git part of a [`ConnectorSource`]. The pin is absent exactly when the
+/// source carries an issue: nothing was read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitSource {
+    pub reference: GitReference,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<GitPin>,
+}
+
+impl CanonicalEncode for GitSource {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("pin", &self.pin);
+        enc.field("reference", &self.reference);
+        enc.finish_map();
+    }
+}
+
+/// The `original_location` text of a Git document: `{owner}/{name}:{path}`.
+/// A repository has exactly two segments and a path never holds `:`, so the
+/// first `:` splits it.
+pub fn git_location_body(repository: &str, path: &str) -> String {
+    format!("{repository}:{path}")
+}
+
+/// The repository and path of [`git_location_body`] text.
+pub fn parse_git_location(location: &str) -> Option<(&str, &str)> {
+    location.split_once(':').filter(|(repository, path)| {
+        crate::connector::git_repository_is_valid(repository)
+            && crate::connector::git_path_is_valid(path)
+    })
+}
+
+/// The format a Git document's path extension names (case-insensitive):
+/// `.md` and `.markdown` are Markdown, `.txt` is plain text.
+pub fn git_format_for_path(path: &str) -> Option<OnlineFormat> {
+    let (_, extension) = path.rsplit_once('.')?;
+    match extension.to_ascii_lowercase().as_str() {
+        "md" | "markdown" => Some(OnlineFormat::Markdown),
+        "txt" => Some(OnlineFormat::PlainText),
+        _ => None,
+    }
 }
 
 /// The longest accepted connection id.
@@ -476,6 +642,44 @@ impl ConnectorSource {
             && self.provider.version >= 1
             && self.collected_at_micros > 0
             && self.grant != Some(Uuid::nil())
+            && self.git_is_valid()
+    }
+
+    /// `kind == Git` exactly when `git` is present; a Git source is
+    /// connection-internal, its version (when it has one) is the commit, and
+    /// its pin is present exactly when nothing failed.
+    fn git_is_valid(&self) -> bool {
+        match (self.kind, &self.git) {
+            (ConnectorKind::Web, None) => self.version != Some(ConnectorVersion::GitCommit),
+            (ConnectorKind::Git, Some(git)) => {
+                self.boundary == SourceBoundary::ConnectionInternal
+                    && matches!(self.version, None | Some(ConnectorVersion::GitCommit))
+                    && git.reference.is_valid()
+                    && self.issue.is_none() == git.pin.is_some()
+                    && git.pin.as_ref().is_none_or(|pin| {
+                        pin.committed_at_micros > 0
+                            // One object-id algorithm per pin, and a pinned
+                            // commit reference is the commit itself.
+                            && pin.commit.as_str().len() == pin.blob.as_str().len()
+                            && match &git.reference {
+                                GitReference::Commit(requested) => *requested == pin.commit,
+                                _ => true,
+                            }
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether this source, a later version of the document `registered`
+    /// registered, keeps what registration fixed: the kind, the connection
+    /// and (for Git) the branch, tag or commit reference. The one comparison
+    /// shared by the revise command and the replay of a stored revision.
+    pub fn keeps_registration_of(&self, registered: &ConnectorSource) -> bool {
+        self.kind == registered.kind
+            && self.connection == registered.connection
+            && self.git.as_ref().map(|git| &git.reference)
+                == registered.git.as_ref().map(|git| &git.reference)
     }
 
     /// A source of a document that was fetched, without the version marker
@@ -507,6 +711,7 @@ impl CanonicalEncode for ConnectorSource {
         enc.field("collected_at_micros", &self.collected_at_micros);
         enc.field("connection", self.connection.as_str());
         enc.field("format", &self.format);
+        enc.field("git", &self.git);
         enc.field("grant", &self.grant);
         enc.field("issue", &self.issue);
         enc.field("kind", &self.kind);
@@ -1013,10 +1218,7 @@ pub fn decide_revise_material(
         (Some(_), None) => return Err(SourceError::ConnectorRevision),
         (None, Some(_)) => return Err(SourceError::ChannelChanged),
         (Some(current), Some(next)) => {
-            if !next.is_fetched_revision()
-                || next.kind != current.kind
-                || next.connection != current.connection
-            {
+            if !next.is_fetched_revision() || !next.keeps_registration_of(current) {
                 return Err(SourceError::InvalidConnectorSource);
             }
         }

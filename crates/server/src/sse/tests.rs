@@ -223,6 +223,7 @@ fn online_material(position: u64, failed: bool) -> SequencedEvent {
         issue: failed.then_some(ideapot_application::ConnectorIssue::NotFound),
         revision: None,
         grant: None,
+        git: None,
     });
     let stored = sequenced.recorded.event.clone();
     sequenced.recorded.header.payload = canonicalize(&stored);

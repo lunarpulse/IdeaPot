@@ -24,6 +24,7 @@ pub struct InputBudget {
     pub extraction: ExtractionBudget,
     pub connector: ConnectorBudget,
     pub web: WebBudget,
+    pub git: GitBudget,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -95,9 +96,22 @@ pub struct WebBudget {
     pub max_redirects: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitBudget {
+    /// Largest Git document accepted: a file whose reported size is larger
+    /// is refused before it is decoded, and the response body is bounded by
+    /// twice this plus a fixed allowance for the JSON envelope.
+    pub max_bytes: u64,
+    /// More characters in the normalized text make the fetch fail as too large.
+    pub max_chars: u64,
+    /// Wall-clock limit of one Git read: both requests and the body.
+    pub timeout_ms: u64,
+}
+
 /// Limits every connector shares (online, Git, conversation): in-process
 /// admission of the fetches that start from a member's request. The per-kind
-/// sections (`web`, later `git`, `conversation`) own sizes, characters,
+/// sections (`web`, `git`, later `conversation`) own sizes, characters,
 /// times and redirects.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -172,6 +186,9 @@ impl InputBudget {
             ("web.max_chars", budget.web.max_chars),
             ("web.timeout_ms", budget.web.timeout_ms),
             ("web.max_redirects", u64::from(budget.web.max_redirects)),
+            ("git.max_bytes", budget.git.max_bytes),
+            ("git.max_chars", budget.git.max_chars),
+            ("git.timeout_ms", budget.git.timeout_ms),
             (
                 "connector.max_concurrent",
                 u64::from(budget.connector.max_concurrent),
@@ -247,7 +264,8 @@ mod tests {
         "offline":{"max_quote_chars":1,"max_interpretation_chars":1,"max_context_chars":1,"max_reason_chars":1},
         "extraction":{"timeout_ms":1,"max_chars":1,"max_concurrent":1},
         "connector":{"max_concurrent":1,"max_concurrent_per_connection":1,"max_concurrent_per_member":1,"member_fetches_per_window":1,"member_window_ms":1},
-        "web":{"max_bytes":1,"max_chars":1,"timeout_ms":1,"max_redirects":1}}"#;
+        "web":{"max_bytes":1,"max_chars":1,"timeout_ms":1,"max_redirects":1},
+        "git":{"max_bytes":1,"max_chars":1,"timeout_ms":1}}"#;
 
     #[test]
     fn committed_budget_parses_with_fixture_values() {
@@ -304,6 +322,14 @@ mod tests {
             }
         );
         assert_eq!(
+            budget.git,
+            GitBudget {
+                max_bytes: 1_048_576,
+                max_chars: 200_000,
+                timeout_ms: 5000
+            }
+        );
+        assert_eq!(
             budget.connector,
             ConnectorBudget {
                 max_concurrent: 4,
@@ -354,6 +380,16 @@ mod tests {
                 r#""web":{"max_bytes":1,"max_chars":1,"timeout_ms":1}"#,
             ),
             VALID.replace(r#""max_redirects":1}"#, r#""max_redirects":1,"extra":1}"#),
+            // Version 5 requires the git section.
+            VALID.replace(
+                ",\n        \"git\":{\"max_bytes\":1,\"max_chars\":1,\"timeout_ms\":1}",
+                "",
+            ),
+            VALID.replace(
+                r#""git":{"max_bytes":1,"max_chars":1,"timeout_ms":1}"#,
+                r#""git":{"max_bytes":1,"max_chars":1}"#,
+            ),
+            VALID.replace(r#""git":{"max_bytes":1,"#, r#""git":{"extra":1,"max_bytes":1,"#),
             r#"{"version":1,"basis":"fixture","pdf":{"max_bytes":1}}"#.into(),
             "not json".into(),
         ];
@@ -382,6 +418,9 @@ mod tests {
             ("web", "max_chars"),
             ("web", "timeout_ms"),
             ("web", "max_redirects"),
+            ("git", "max_bytes"),
+            ("git", "max_chars"),
+            ("git", "timeout_ms"),
             ("connector", "max_concurrent"),
             ("connector", "max_concurrent_per_connection"),
             ("connector", "max_concurrent_per_member"),
@@ -419,7 +458,8 @@ mod connector_tests {
             "offline":{{"max_quote_chars":1,"max_interpretation_chars":1,"max_context_chars":1,"max_reason_chars":1}},
             "extraction":{{"timeout_ms":1,"max_chars":1,"max_concurrent":1}},
             "connector":{connector},
-            "web":{{"max_bytes":1,"max_chars":1,"timeout_ms":1,"max_redirects":1}}}}"#
+            "web":{{"max_bytes":1,"max_chars":1,"timeout_ms":1,"max_redirects":1}},
+            "git":{{"max_bytes":1,"max_chars":1,"timeout_ms":1}}}}"#
         )
     }
 

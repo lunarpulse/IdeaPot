@@ -409,7 +409,8 @@ pub struct MaterialWire {
     pub original_location: String,
     pub source_revision: String,
     pub authored_at_micros: Option<i64>,
-    /// `Markdown`, `PDF`, `DOCX`, `Image` or `Offline record`.
+    /// `Markdown`, `PDF`, `DOCX`, `Image`, `Offline record`, `Online material`
+    /// or `Git document`.
     #[serde(default = "markdown_channel")]
     pub channel: String,
     /// Lowercase SHA-256 hex of the current version's original.

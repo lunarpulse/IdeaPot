@@ -402,6 +402,7 @@ mod tests {
                     issue: None,
                     revision: None,
                     grant: None,
+                    git: None,
                 }),
             }),
         )

@@ -37,8 +37,8 @@ use ideapot_application::{
     ContentRef, ContentWrite, DomainEvent, EventHeader, ExpectedStreamVersion, FetchedBody, IdPort,
     IdempotencyKey, IdempotencyRecord, LedgerReaderPort, MaterialAudience, MaterialRegistered,
     MaterialRevised, MembershipAction, MembershipRequest, OnlineFormat, OpenTopicRequest,
-    PermittedWebScopes, Principal, RecordedDomainEvent, SourceBoundary, TopicWorkbenchService,
-    Uuid, WebFetchOutcome, WebScope, WorkbenchError,
+    PermittedWebScopes, Principal, RecordedDomainEvent, ScopeTarget, SourceBoundary,
+    TopicWorkbenchService, Uuid, WebFetchOutcome, WebScope, WorkbenchError,
 };
 use ideapot_application::{PortError, WorkbenchReadPort, WorkbenchSnapshot};
 use ideapot_kernel::LedgerPosition;
@@ -58,7 +58,7 @@ const NOW_MS: i64 = 1_700_000_000_000;
 const ORIGIN: &str = "http://connector-fake:8090";
 const PUBLIC_ORIGIN: &str = "http://public-web.connector-fake.test:8090";
 
-const CONFIG: &str = r#"{ "version": 2, "basis": "fixture", "connections": [
+const CONFIG: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
   { "id": "fake-docs", "kind": "web", "label": "Fake team docs", "boundary": "connection_internal",
     "network": "private", "auth": {"scheme": "none"}, "origins": ["http://connector-fake:8090"] },
   { "id": "fake-public", "kind": "web", "label": "Fake public web", "boundary": "public_web",
@@ -224,7 +224,7 @@ impl World {
             topic_id: topic,
             command_id: self.command(),
             connection: connection.into(),
-            origin: origin.into(),
+            target: ScopeTarget::Origin(origin.into()),
             path_prefix: Some(prefix.into()),
         }
     }
@@ -583,6 +583,7 @@ impl World {
                 issue: None,
                 revision: None,
                 grant,
+                git: None,
             }),
         });
         let texts = [
@@ -996,7 +997,7 @@ async fn a_revocation_during_the_fetch_conflicts_a_registration_and_withdraws_a_
                         topic_id: topic,
                         command_id: command,
                         connection: "fake-docs".into(),
-                        origin: ORIGIN.into(),
+                        target: ScopeTarget::Origin(ORIGIN.into()),
                         path_prefix: Some("/docs/scoped/".into()),
                     },
                 )
@@ -1052,7 +1053,7 @@ async fn a_grant_added_during_a_preview_is_judged_again_and_keeps_the_document()
                     topic_id: topic,
                     command_id: command,
                     connection: "fake-docs".into(),
-                    origin: ORIGIN.into(),
+                    target: ScopeTarget::Origin(ORIGIN.into()),
                     path_prefix: Some("/other-docs/".into()),
                 },
             )
@@ -1189,7 +1190,7 @@ impl WorkbenchReadPort for RevokingReads {
                     topic_id: self.topic,
                     command_id: id(0xC0DE_9100),
                     connection: "fake-docs".into(),
-                    origin: ORIGIN.into(),
+                    target: ScopeTarget::Origin(ORIGIN.into()),
                     path_prefix: Some(self.prefix.into()),
                 },
             )
@@ -1228,7 +1229,7 @@ impl World {
                         topic_id: topic,
                         command_id: command,
                         connection: "fake-docs".into(),
-                        origin: ORIGIN.into(),
+                        target: ScopeTarget::Origin(ORIGIN.into()),
                         path_prefix: Some(prefix.into()),
                     },
                 )
@@ -1301,7 +1302,7 @@ async fn a_member_removed_while_the_scope_is_read_again_gets_no_preview() {
                     topic_id: topic,
                     command_id: command,
                     connection: "fake-docs".into(),
-                    origin: ORIGIN.into(),
+                    target: ScopeTarget::Origin(ORIGIN.into()),
                     path_prefix: Some("/other-docs/".into()),
                 },
             )
@@ -1509,7 +1510,7 @@ async fn a_unicode_prefix_permits_the_encoded_address_the_url_carries() {
 async fn an_origin_the_configuration_accepts_can_be_granted_whatever_its_spelling() {
     let w = World::new().await;
     let idn = ConnectorsConfig::parse(
-        r#"{ "version": 2, "basis": "fixture", "connections": [
+        r#"{ "version": 3, "basis": "fixture", "connections": [
           { "id": "idn-docs", "kind": "web", "label": "IDN docs", "boundary": "public_web",
             "network": "public", "auth": {"scheme": "none"},
             "origins": ["https://bücher.example.test"] } ] }"#,
@@ -1519,7 +1520,7 @@ async fn an_origin_the_configuration_accepts_can_be_granted_whatever_its_spellin
         topic_id: w.topic,
         command_id: command,
         connection: "idn-docs".into(),
-        origin: origin.into(),
+        target: ScopeTarget::Origin(origin.into()),
         path_prefix: Some("/docs/".into()),
     };
     assert_eq!(

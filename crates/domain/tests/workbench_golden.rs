@@ -1,4 +1,6 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+// Reading and writing the Git golden files is test-side I/O, not domain logic.
+#![allow(clippy::disallowed_methods)]
 use ideapot_domain::{canonicalize, claim::*, source::*, topic::*, DomainEvent};
 use ideapot_kernel::blob::{BlobKey, BlobRef, ContentDigest};
 use ideapot_kernel::Uuid;
@@ -206,6 +208,7 @@ fn workbench_events_replay_static_canonical_goldens() {
                     issue: None,
                     revision: None,
                     grant: None,
+                    git: None,
                 }),
             }),
             include_str!("golden/workbench_material_registered_web.canonical.hex"),
@@ -237,6 +240,7 @@ fn workbench_events_replay_static_canonical_goldens() {
                     issue: None,
                     revision: None,
                     grant: Some(id(60)),
+                    git: None,
                 }),
             }),
             include_str!("golden/workbench_material_registered_web_granted.canonical.hex"),
@@ -268,6 +272,7 @@ fn workbench_events_replay_static_canonical_goldens() {
                     issue: Some(ConnectorIssue::NotFound),
                     revision: None,
                     grant: None,
+                    git: None,
                 }),
             }),
             include_str!("golden/workbench_material_registered_web_unconfirmed.canonical.hex"),
@@ -299,6 +304,7 @@ fn workbench_events_replay_static_canonical_goldens() {
                     issue: Some(ConnectorIssue::CredentialsMissing),
                     revision: None,
                     grant: None,
+                    git: None,
                 }),
             }),
             include_str!(
@@ -328,6 +334,7 @@ fn workbench_events_replay_static_canonical_goldens() {
                     issue: None,
                     revision: Some(r(53, 1)),
                     grant: None,
+                    git: None,
                 }),
             }),
             include_str!("golden/material_revised_web.canonical.hex"),
@@ -416,4 +423,103 @@ fn existing_material_events_keep_their_stored_json_without_a_connector_key() {
     assert!(!json.contains("connector"), "{json}");
     let decoded: MaterialRegistered = serde_json::from_str(&json).unwrap();
     assert_eq!(decoded, event);
+}
+
+fn git_id(digit: char) -> GitObjectId {
+    GitObjectId::parse(&digit.to_string().repeat(40)).expect("a valid git object id")
+}
+
+fn git_registered(unconfirmed: bool) -> MaterialRegistered {
+    MaterialRegistered {
+        schema_version: 1,
+        topic_id: id(1),
+        material_id: id(70),
+        title: r(71, 1),
+        body: r(72, 1),
+        original_location: Some(r(73, 1)),
+        source_revision: (!unconfirmed).then(|| r(74, 1)),
+        authored_at_micros: None,
+        audience: MaterialAudience::Registrant,
+        registered_by: id(2),
+        attachment: None,
+        offline: None,
+        connector: Some(ConnectorSource {
+            kind: ConnectorKind::Git,
+            connection: "fake-git".into(),
+            provider: r(75, 1),
+            boundary: SourceBoundary::ConnectionInternal,
+            collected_at_micros: 1_700_000_000_000_000,
+            version: (!unconfirmed).then_some(ConnectorVersion::GitCommit),
+            format: (!unconfirmed).then_some(OnlineFormat::Markdown),
+            body_sha256: (!unconfirmed).then(|| ContentDigest::of(b"# Guide\n")),
+            issue: unconfirmed.then_some(ConnectorIssue::NotAFile),
+            revision: None,
+            grant: Some(id(60)),
+            git: Some(GitSource {
+                reference: if unconfirmed {
+                    GitReference::Tag(r(76, 1))
+                } else {
+                    GitReference::Branch(r(76, 1))
+                },
+                pin: (!unconfirmed).then(|| GitPin {
+                    commit: git_id('a'),
+                    blob: git_id('b'),
+                    committed_at_micros: 1_699_999_000_000_000,
+                }),
+            }),
+        }),
+    }
+}
+
+/// The Git goldens are additive: `IDEAPOT_UPDATE_GOLDEN=1` writes a missing
+/// file, a plain run only compares.
+#[test]
+fn git_material_events_have_additive_static_goldens() {
+    let cases = [
+        (
+            "workbench_material_registered_git",
+            DomainEvent::MaterialRegistered(git_registered(false)),
+        ),
+        (
+            "workbench_material_registered_git_unconfirmed",
+            DomainEvent::MaterialRegistered(git_registered(true)),
+        ),
+    ];
+    let update = std::env::var_os("IDEAPOT_UPDATE_GOLDEN").is_some();
+    for (name, event) in cases {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/golden")
+            .join(format!("{name}.canonical.hex"));
+        let rendered = encode_hex(&event);
+        if update {
+            std::fs::write(&path, format!("{rendered}\n")).expect("write golden vector");
+        }
+        let committed = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+            panic!("missing vector {name} ({error}); run with IDEAPOT_UPDATE_GOLDEN=1")
+        });
+        assert_eq!(committed.trim(), rendered, "{name}");
+    }
+}
+
+#[test]
+fn git_source_json_round_trips_and_web_json_carries_no_git_key() {
+    let git = git_registered(false);
+    let json = serde_json::to_string(&git).unwrap();
+    assert!(json.contains("\"git\""), "{json}");
+    assert_eq!(
+        serde_json::from_str::<MaterialRegistered>(&json).unwrap(),
+        git
+    );
+
+    let mut web = git_registered(false);
+    let source = web.connector.as_mut().unwrap();
+    source.kind = ConnectorKind::Web;
+    source.version = Some(ConnectorVersion::ETag);
+    source.git = None;
+    let json = serde_json::to_string(&web).unwrap();
+    assert!(!json.contains("\"git\""), "{json}");
+    assert_eq!(
+        serde_json::from_str::<MaterialRegistered>(&json).unwrap(),
+        web
+    );
 }

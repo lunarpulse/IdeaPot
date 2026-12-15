@@ -9,7 +9,7 @@ use super::officialization::{
 };
 use super::*;
 
-const CONFIG: &str = r#"{ "version": 2, "basis": "fixture", "connections": [
+const CONFIG: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
   { "id": "fake-docs", "kind": "web", "label": "Fake team docs",
     "boundary": "connection_internal", "network": "private",
     "auth": {"scheme": "none"}, "origins": ["http://connector-fake:8090"] } ] }"#;
@@ -24,7 +24,7 @@ pub(super) async fn connector_scope(
     use crate::services::connector_scope::{
         grant_connector_scope, read_connector_scopes, revoke_connector_scope,
         ConnectorScopeCommandPorts, ConnectorScopeError, ConnectorScopeOutcome,
-        ConnectorScopeRequest, SCOPE_NONE_ACTIVE,
+        ConnectorScopeRequest, ScopeTarget, SCOPE_NONE_ACTIVE,
     };
     use crate::services::sharing_policy::{designate_sharing_admin, SharingPolicyCommandPorts};
     use crate::testkit::determinism_fakes::{FakeClock, FakeId};
@@ -50,7 +50,7 @@ pub(super) async fn connector_scope(
         topic_id,
         command_id: fixture_uuid(command),
         connection: "fake-docs".into(),
-        origin: ORIGIN.into(),
+        target: ScopeTarget::Origin(ORIGIN.into()),
         path_prefix: Some(prefix.into()),
     };
     let p = h.fresh().await;

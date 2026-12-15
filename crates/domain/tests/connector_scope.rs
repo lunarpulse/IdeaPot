@@ -618,3 +618,253 @@ fn a_unicode_prefix_permits_its_percent_encoded_request_path() {
     assert!(bare.permits(ORIGIN, "/%EC%9E%90%EB%A3%8C/x"));
     assert!(!bare.permits(ORIGIN, "/%EC%9E%90%EB%A3%8Cx"));
 }
+
+#[test]
+fn a_git_scope_permits_by_exact_repository_and_path_prefix_boundaries() {
+    let docs = GitScope::new("team/handbook", Some("/docs/")).unwrap();
+    let bare = GitScope::new("team/handbook", Some("/docs")).unwrap();
+    let root = GitScope::new("team/handbook", None).unwrap();
+    // (scope, repository, path, permitted)
+    let cases: &[(&GitScope, &str, &str, bool)] = &[
+        (&docs, "team/handbook", "docs/guide.md", true),
+        (&docs, "team/handbook", "docs/deep/er/guide.md", true),
+        // The directory is not a file inside it, and siblings are out.
+        (&docs, "team/handbook", "docs", false),
+        (&docs, "team/handbook", "docsX/a.md", false),
+        (&docs, "team/handbook", "other/guide.md", false),
+        (&docs, "team/handbook", "secret/keys.md", false),
+        // A prefix without its slash matches whole segments only.
+        (&bare, "team/handbook", "docs", true),
+        (&bare, "team/handbook", "docs/a.md", true),
+        (&bare, "team/handbook", "docsX/a.md", false),
+        (&root, "team/handbook", "anything/at/all.md", true),
+        // The repository is exact, case included.
+        (&docs, "team/other", "docs/guide.md", false),
+        (&docs, "Team/handbook", "docs/guide.md", false),
+        (&docs, "team/Handbook", "docs/guide.md", false),
+        (&docs, "team/handbook2", "docs/guide.md", false),
+        (&docs, "", "docs/guide.md", false),
+        // Case matters in the path.
+        (&docs, "team/handbook", "Docs/guide.md", false),
+        // Paths that break the syntax are never permitted, not even by `/`.
+        (&root, "team/handbook", "", false),
+        (&root, "team/handbook", "/docs/guide.md", false),
+        (&root, "team/handbook", "docs/", false),
+        (&docs, "team/handbook", "docs//guide.md", false),
+        (&docs, "team/handbook", "docs/../secret/keys.md", false),
+        (&docs, "team/handbook", "docs/./guide.md", false),
+        (&docs, "team/handbook", "docs/%2e%2e/secret/keys.md", false),
+        (&docs, "team/handbook", "docs/a%2Fb.md", false),
+        (&docs, "team/handbook", "docs\\x.md", false),
+        (&docs, "team/handbook", "docs/a?x=1", false),
+        (&docs, "team/handbook", "docs/a#b", false),
+        (&docs, "team/handbook", "docs/a:b", false),
+        (&docs, "team/handbook", "docs/a b.md", false),
+        (&docs, "team/handbook", "docs/a\u{0}.md", false),
+    ];
+    for (scope, repository, path, permitted) in cases {
+        assert_eq!(
+            scope.permits(repository, path),
+            *permitted,
+            "{} {repository:?} {path:?}",
+            scope.to_body().escape_debug()
+        );
+    }
+}
+
+#[test]
+fn the_shared_prefix_rule_is_the_web_rule() {
+    let cases = [
+        ("/", "/anything", true),
+        ("/docs/", "/docs/a", true),
+        ("/docs/", "/docs", false),
+        ("/docs", "/docs", true),
+        ("/docs", "/docs/a", true),
+        ("/docs", "/docsX", false),
+        ("/docs/scoped/", "/docs/scopedX/a", false),
+    ];
+    for (prefix, path, permitted) in cases {
+        assert_eq!(
+            path_prefix_permits(prefix, path),
+            permitted,
+            "{prefix} {path}"
+        );
+    }
+}
+
+#[test]
+fn git_repositories_are_two_exact_segments() {
+    for valid in [
+        "team/handbook",
+        "a/b",
+        "Team_1/hand.book-2",
+        "a/.github",
+        "a/..x",
+        &format!("{0}/{0}", "a".repeat(100)),
+    ] {
+        assert!(git_repository_is_valid(valid), "{valid}");
+    }
+    for invalid in [
+        "",
+        "team",
+        "team/",
+        "/handbook",
+        "team//handbook",
+        "team/handbook/extra",
+        "./handbook",
+        "team/.",
+        "../handbook",
+        "team/..",
+        "te am/handbook",
+        "team/hand%62ook",
+        "team/hand:book",
+        "team/händ",
+        "team\\handbook",
+        &format!("{}/b", "a".repeat(101)),
+        &format!("a/{}", "b".repeat(101)),
+    ] {
+        assert!(!git_repository_is_valid(invalid), "{invalid}");
+        assert_eq!(
+            GitScope::new(invalid, None),
+            Err(GitScopeError::Repository),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
+fn git_paths_refuse_every_bypass_shape() {
+    for valid in [
+        "a.md",
+        "docs/guide.md",
+        "docs/a+b/한글.md",
+        "docs/.hidden/a.md",
+        "a..b/c",
+    ] {
+        assert!(git_path_is_valid(valid), "{valid}");
+    }
+    let longest = "a".repeat(MAX_GIT_PATH_CHARS);
+    assert!(git_path_is_valid(&longest));
+    assert!(!git_path_is_valid(&format!("{longest}a")));
+    for invalid in [
+        "",
+        "/docs/a.md",
+        "docs/a.md/",
+        "docs//a.md",
+        "docs/./a.md",
+        "docs/../a.md",
+        "..",
+        ".",
+        "docs\\a.md",
+        "docs/%2e%2e/a.md",
+        "docs/a%20b.md",
+        "docs/a?.md",
+        "docs/a#.md",
+        "docs/a:b.md",
+        "docs/a b.md",
+        "docs/a\tb.md",
+        "docs/a\nb.md",
+    ] {
+        assert!(!git_path_is_valid(invalid), "{invalid:?}");
+    }
+}
+
+#[test]
+fn a_git_scope_body_round_trips_and_names_what_it_refuses() {
+    let scope = GitScope::new("team/handbook", Some("/docs/")).unwrap();
+    assert_eq!(scope.repository(), "team/handbook");
+    assert_eq!(scope.path_prefix(), "/docs/");
+    assert_eq!(scope.to_body(), "git-scope-v1\nteam/handbook\n/docs/");
+    assert_eq!(GitScope::parse_body(&scope.to_body()), Ok(scope.clone()));
+    assert_eq!(
+        scope.digest(),
+        ContentDigest::of(b"git-scope-v1\nteam/handbook\n/docs/")
+    );
+    let root = GitScope::new("team/handbook", None).unwrap();
+    assert_eq!(root.to_body(), "git-scope-v1\nteam/handbook\n/");
+    assert_ne!(scope.digest(), root.digest());
+    // The same text is a different scope than the web scope of its header.
+    assert_ne!(
+        scope.digest(),
+        WebScope::new(ORIGIN, Some("/docs/")).unwrap().digest()
+    );
+
+    for body in [
+        "",
+        "git-scope-v1",
+        "git-scope-v1\nteam/handbook",
+        "git-scope-v1\nteam/handbook\n/docs/\n",
+        "git-scope-v1\nteam/handbook\n/docs/\nextra",
+        "git-scope-v2\nteam/handbook\n/docs/",
+        "web-scope-v1\nteam/handbook\n/docs/",
+        "git-scope-v1\nhandbook\n/docs/",
+        "git-scope-v1\nteam/handbook/x\n/docs/",
+        "git-scope-v1\nteam/handbook\n",
+        "git-scope-v1\nteam/handbook\ndocs",
+        "git-scope-v1\nteam/handbook\n/a/../b",
+        "git-scope-v1\nteam/handbook\n/a%2Fb",
+        "git-scope-v1\nteam/handbook\n/a:b",
+        "git-scope-v1\r\nteam/handbook\r\n/",
+    ] {
+        assert_eq!(
+            GitScope::parse_body(body),
+            Err(GitScopeError::Body),
+            "{body:?}"
+        );
+    }
+    // The Git header is never a web scope.
+    assert_eq!(
+        WebScope::parse_body("git-scope-v1\nhttp://connector-fake:8090\n/docs/"),
+        Err(WebScopeError::Body)
+    );
+    assert_eq!(
+        WebScope::parse_body(&scope.to_body()),
+        Err(WebScopeError::Body)
+    );
+}
+
+#[test]
+fn git_prefixes_the_grant_command_refuses_are_named() {
+    let long = format!("/{}", "a".repeat(MAX_PATH_PREFIX_CHARS));
+    let longest = format!("/{}", "a".repeat(MAX_PATH_PREFIX_CHARS - 1));
+    assert!(GitScope::new("a/b", Some(&longest)).is_ok());
+    for (prefix, error) in [
+        ("docs/", GitScopeError::PrefixNotAbsolute),
+        ("", GitScopeError::PrefixNotAbsolute),
+        (long.as_str(), GitScopeError::PrefixTooLong),
+        ("/a%2Fb", GitScopeError::PrefixCharacters),
+        ("/a?b", GitScopeError::PrefixCharacters),
+        ("/a#b", GitScopeError::PrefixCharacters),
+        ("/a\\b", GitScopeError::PrefixCharacters),
+        ("/a:b", GitScopeError::PrefixCharacters),
+        ("/a b", GitScopeError::PrefixCharacters),
+        ("/a\u{7}b", GitScopeError::PrefixCharacters),
+        ("/a//b", GitScopeError::PrefixSegments),
+        ("/a/../b", GitScopeError::PrefixSegments),
+        ("/./b", GitScopeError::PrefixSegments),
+    ] {
+        assert_eq!(GitScope::new("a/b", Some(prefix)), Err(error), "{prefix:?}");
+    }
+}
+
+#[test]
+fn a_git_grant_decides_like_any_other_grant_with_the_kind_recorded() {
+    let scope = GitScope::new("team/handbook", Some("/docs/")).unwrap();
+    let state = ConnectorScopeState::new(id(1));
+    let command = GrantConnectorScope {
+        topic_id: id(1),
+        grant_id: id(2),
+        connection: "fake-git".to_owned(),
+        kind: ConnectorKind::Git,
+        scope: content(3),
+        scope_sha256: scope.digest(),
+        granted_by: id(4),
+    };
+    let GrantDecision::Granted(ConnectorScopeEvent::ConnectorScopeGranted(event)) =
+        decide_grant(&state, command).unwrap()
+    else {
+        panic!("a new Git scope is granted");
+    };
+    assert_eq!(event.kind, ConnectorKind::Git);
+    assert_eq!(event.scope_sha256, scope.digest());
+}

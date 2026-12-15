@@ -4847,6 +4847,7 @@ async fn commit_unconfirmed_online_material(f: &Fixture, registrant: u128, title
             issue: Some(ConnectorIssue::NotFound),
             revision: None,
             grant: None,
+            git: None,
         }),
     };
     assert!(

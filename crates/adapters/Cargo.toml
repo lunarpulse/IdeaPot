@@ -21,7 +21,7 @@ s3 = ["dep:object_store", "dep:tokio", "tokio/time"]
 # PDF·DOCX text extraction (entry 5): pure Rust, untrusted input behind limits.
 extract = ["dep:pdf-extract", "dep:zip", "dep:quick-xml", "dep:tokio", "tokio/time", "tokio/sync", "tokio/rt"]
 # Online-material fetcher (epic 11): reqwest behind a guard resolver and manual redirects.
-connector = ["dep:reqwest", "dep:hyper", "dep:tokio", "tokio/time", "tokio/net", "tokio/io-util"]
+connector = ["dep:reqwest", "dep:hyper", "dep:sha1", "dep:tokio", "tokio/time", "tokio/net", "tokio/io-util"]
 # In-process fake online source (test-kit and adapter tests only; never in an operational build).
 connector-fake = ["connector", "dep:axum", "dep:futures-util", "tokio/macros", "tokio/rt", "tokio/sync"]
 
@@ -47,6 +47,8 @@ tracing = { workspace = true, optional = true }
 opentelemetry = { workspace = true, optional = true }
 # connector-gated: classify a malformed response head without its error text
 hyper = { version = "1", optional = true, default-features = false }
+# connector-gated: the git blob id of a fetched file (SHA-1 repositories)
+sha1 = { version = "0.10", optional = true }
 reqwest = { version = "0.12", optional = true, default-features = false, features = ["json", "rustls-tls"] }
 # connector-fake-gated
 axum = { workspace = true, optional = true }
@@ -208,6 +210,11 @@ required-features = ["connector", "connector-fake"]
 [[test]]
 name = "connector_credentials"
 path = "tests/connector_credentials.rs"
+required-features = ["connector", "connector-fake"]
+
+[[test]]
+name = "connector_git"
+path = "tests/connector_git.rs"
 required-features = ["connector", "connector-fake"]
 
 [[test]]

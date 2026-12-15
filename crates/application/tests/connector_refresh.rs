@@ -23,7 +23,9 @@ use ideapot_application::{
     testkit::{
         blob_memory::MemoryBlobStore,
         commit_memory::MemoryCommitPort,
-        connector_stub::{open_admission, seed_connector_material, seed_connector_scope},
+        connector_stub::{
+            open_admission, seed_connector_material, seed_connector_scope, seed_git_material,
+        },
         determinism_fakes::{FakeClock, FakeId},
         extraction_stub::StubExtractionPort,
     },
@@ -55,7 +57,7 @@ const OUTSIDER: u128 = 99;
 const NOW_MS: i64 = 1_700_000_000_000;
 const FILE: &str = "fake-auth-docs-token";
 
-const CONFIG: &str = r#"{ "version": 2, "basis": "fixture", "connections": [
+const CONFIG: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
   { "id": "fake-docs", "kind": "web", "label": "Fake team docs", "boundary": "connection_internal",
     "network": "private", "origins": ["http://connector-fake:8090"],
     "auth": {"scheme": "none"} },
@@ -65,12 +67,12 @@ const CONFIG: &str = r#"{ "version": 2, "basis": "fixture", "connections": [
     "auth": {"scheme": "bearer", "secret_file": "fake-auth-docs-token"},
     "allow_http_credentials": true } ] }"#;
 
-const ELSEWHERE_CONFIG: &str = r#"{ "version": 2, "basis": "fixture", "connections": [
+const ELSEWHERE_CONFIG: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
   { "id": "fake-docs", "kind": "web", "label": "Fake team docs", "boundary": "connection_internal",
     "network": "private", "origins": ["http://elsewhere.test:8090"],
     "auth": {"scheme": "none"} } ] }"#;
 
-const NO_PLAIN_CONFIG: &str = r#"{ "version": 2, "basis": "fixture", "connections": [
+const NO_PLAIN_CONFIG: &str = r#"{ "version": 3, "basis": "fixture", "connections": [
   { "id": "fake-auth-docs", "kind": "web", "label": "Fake authenticated docs",
     "boundary": "connection_internal", "network": "private",
     "origins": ["http://auth-docs.connector-fake.test:8090"],
@@ -1671,6 +1673,52 @@ async fn a_seeded_confirmed_material_refreshes_from_its_recorded_address() {
         w.refresh(material, 1).await.unwrap(),
         refreshed(RefreshOnlineOutcomeWire::UpToDate, false, 1)
     );
+}
+
+const GIT_REFRESH: &str = "Refreshing a Git document is not available yet.";
+const GIT_ADOPT: &str = "Adopting a newer version of a Git document is not available yet.";
+
+#[tokio::test]
+async fn a_git_material_is_refused_a_refresh_and_an_adoption_with_no_fetch_and_no_write() {
+    let w = World::new().await;
+    let git = id(0x5EED_0003);
+    seed_git_material(
+        w.store.as_ref(),
+        w.store.as_ref(),
+        w.topic,
+        git,
+        id(OWNER),
+        "Guide",
+        V1,
+    )
+    .await;
+    // The registrant's read offers no refresh for it.
+    let read = w.view(OWNER).await;
+    let wire = read
+        .materials
+        .iter()
+        .find(|material| material.material_id == git)
+        .and_then(|material| material.online.as_ref())
+        .expect("the Git material with its online source");
+    assert!(!wire.can_refresh);
+    assert!(wire.git.is_some());
+
+    let base = w.tally();
+    assert_eq!(w.refresh(git, 1).await, Err(invalid(GIT_REFRESH)));
+    assert_eq!(w.adopt(git, 1, &sha(V2)).await, Err(invalid(GIT_ADOPT)));
+    assert_eq!(w.tally(), base, "no event, content, receipt, fetch or read");
+    // Another member who cannot see it, and a stranger, get the answers they
+    // get for any material.
+    assert_eq!(
+        w.refresh_as(MEMBER, w.command(), git, 1).await,
+        Err(invalid(ONLINE_MATERIAL_UNAVAILABLE))
+    );
+    assert_eq!(
+        w.refresh_as(OUTSIDER, w.command(), git, 1).await,
+        Err(WorkbenchError::NotFound)
+    );
+    // Not even its registrant's replay of a refused request is a receipt.
+    assert_eq!(w.tally(), base);
 }
 
 // ── Results without events describe a state the caller can still see ───────

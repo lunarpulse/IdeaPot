@@ -2451,6 +2451,7 @@ async fn store_online_material(w: &World, failed: bool) {
             issue: failed.then_some(ConnectorIssue::NotFound),
             revision: None,
             grant: None,
+            git: None,
         }),
     });
     let text = |n: u128, body: &str| ContentWrite {

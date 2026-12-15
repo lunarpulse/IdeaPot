@@ -1,7 +1,8 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
-//! Per-topic connector scopes (epic 11, ticket 11.4): the CLI-only commands
-//! that allow and withdraw one scope of a configured connection for a topic,
-//! and the member-readable list of the active scopes.
+//! Per-topic connector scopes (epic 11, tickets 11.4 and 11.7): the CLI-only
+//! commands that allow and withdraw one scope of a configured connection for
+//! a topic (a web origin with a path prefix, or a Git repository with a path
+//! prefix), and the member-readable list of the active scopes.
 //!
 //! Trust boundary: only a sharing administrator who is also a member of the
 //! topic may grant or revoke (`Denied` for a non-administrator and for a
@@ -25,7 +26,7 @@
 use super::sharing_policy::load_policy;
 use super::topic_command::{length_prefixed, member_snapshot, topic_command_key};
 use super::workbench::{content, WorkbenchError};
-use crate::connectors_config::{ConnectorsConfig, WebConnection};
+use crate::connectors_config::{Connection, ConnectorsConfig};
 use crate::ports::connector::PermittedWebScopes;
 use crate::sharing_policy::workspace_policy_stream_id;
 use crate::{
@@ -36,9 +37,10 @@ use crate::{
 };
 use ideapot_domain::connector::{
     connector_scope_stream_id, decide_grant, decide_revoke, ConnectorScopeEvent,
-    ConnectorScopeState, GrantConnectorScope, GrantDecision, RevokeConnectorScope, ScopeRefusal,
-    WebScope, WebScopeError, MAX_PATH_PREFIX_CHARS,
+    ConnectorScopeState, GitScope, GitScopeError, GrantConnectorScope, GrantDecision,
+    RevokeConnectorScope, ScopeRefusal, WebScope, WebScopeError, MAX_PATH_PREFIX_CHARS,
 };
+use ideapot_domain::source::SourceBoundary;
 use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_wire::connector::{ConnectorScopeWire, ConnectorScopesWire};
 
@@ -62,6 +64,12 @@ pub const SCOPE_PREFIX_CHARACTERS: &str =
     "The path prefix cannot contain %, ?, #, \\, spaces or control characters.";
 pub const SCOPE_PREFIX_SEGMENTS: &str = "The path prefix cannot contain . or .. segments or //.";
 pub const SCOPE_PREFIX_TOO_LONG: &str = "The path prefix is too long (512 characters at most).";
+pub const SCOPE_ENTER_REPOSITORY: &str = "Enter a repository such as owner/name.";
+pub const SCOPE_REPOSITORY_NOT_ALLOWED: &str = "This repository is not allowed for the connection.";
+pub const SCOPE_GIT_NEEDS_REPOSITORY: &str = "A Git connection needs --repository, not --origin.";
+pub const SCOPE_WEB_NEEDS_ORIGIN: &str = "A web connection needs --origin, not --repository.";
+pub const SCOPE_GIT_PREFIX_CHARACTERS: &str =
+    "The path prefix cannot contain %, ?, #, \\, :, spaces or control characters.";
 pub const SCOPE_LIMIT_REACHED: &str =
     "This topic already has 64 connector scopes. Revoke one first.";
 pub const SCOPE_NONE_ACTIVE: &str = "No active connector scope matches.";
@@ -175,14 +183,51 @@ pub struct ConnectorScopeCommandPorts<'a> {
     pub clock: &'a dyn ClockPort,
 }
 
+/// What a scope names inside its connection: a web origin or a Git
+/// repository, as a person typed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScopeTarget {
+    Origin(String),
+    Repository(String),
+}
+
 /// One scope to allow or withdraw. `path_prefix` `None` means `/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectorScopeRequest {
     pub topic_id: Uuid,
     pub command_id: Uuid,
     pub connection: String,
-    pub origin: String,
+    pub target: ScopeTarget,
     pub path_prefix: Option<String>,
+}
+
+/// A request resolved against the configuration: its normalized, valid scope.
+enum ResolvedScope {
+    Web(WebScope),
+    Git(GitScope),
+}
+
+impl ResolvedScope {
+    fn kind(&self) -> ConnectorKind {
+        match self {
+            Self::Web(_) => ConnectorKind::Web,
+            Self::Git(_) => ConnectorKind::Git,
+        }
+    }
+
+    fn to_body(&self) -> String {
+        match self {
+            Self::Web(scope) => scope.to_body(),
+            Self::Git(scope) => scope.to_body(),
+        }
+    }
+
+    fn digest(&self) -> ContentDigest {
+        match self {
+            Self::Web(scope) => scope.digest(),
+            Self::Git(scope) => scope.digest(),
+        }
+    }
 }
 
 fn invalid(sentence: &str) -> ConnectorScopeError {
@@ -202,34 +247,58 @@ pub fn check_connector_scope_request(
 fn resolve(
     config: &ConnectorsConfig,
     request: &ConnectorScopeRequest,
-) -> Result<WebScope, ConnectorScopeError> {
-    let connection: &WebConnection = config
-        .web(&request.connection)
+) -> Result<ResolvedScope, ConnectorScopeError> {
+    let connection = config
+        .connection(&request.connection)
         .ok_or_else(|| invalid(SCOPE_CHOOSE_CONNECTION))?;
-    // The origin goes through the configuration's own parser first (IDN
-    // hosts become punycode), so any origin the configuration accepts can be
-    // granted; the domain scope then only sees the canonical text.
-    let origin = crate::connectors_config::normalize_origin(&request.origin)
-        .ok_or_else(|| invalid(SCOPE_ENTER_ORIGIN))?;
-    let scope =
-        WebScope::new(&origin, request.path_prefix.as_deref()).map_err(
-            |problem| match problem {
-                WebScopeError::Origin => invalid(SCOPE_ENTER_ORIGIN),
-                WebScopeError::PrefixNotAbsolute => invalid(SCOPE_PREFIX_NOT_ABSOLUTE),
-                WebScopeError::PrefixTooLong => invalid(SCOPE_PREFIX_TOO_LONG),
-                WebScopeError::PrefixCharacters => invalid(SCOPE_PREFIX_CHARACTERS),
-                WebScopeError::PrefixSegments => invalid(SCOPE_PREFIX_SEGMENTS),
-                WebScopeError::Body => ConnectorScopeError::Unavailable,
-            },
-        )?;
-    if !connection
-        .origin_texts()
-        .iter()
-        .any(|allowed| allowed == scope.origin())
-    {
-        return Err(invalid(SCOPE_ORIGIN_NOT_ALLOWED));
+    match (connection, &request.target) {
+        (Connection::Web(connection), ScopeTarget::Origin(origin)) => {
+            // The origin goes through the configuration's own parser first
+            // (IDN hosts become punycode), so any origin the configuration
+            // accepts can be granted; the domain scope then only sees the
+            // canonical text.
+            let origin = crate::connectors_config::normalize_origin(origin)
+                .ok_or_else(|| invalid(SCOPE_ENTER_ORIGIN))?;
+            let scope =
+                WebScope::new(&origin, request.path_prefix.as_deref()).map_err(|problem| {
+                    match problem {
+                        WebScopeError::Origin => invalid(SCOPE_ENTER_ORIGIN),
+                        WebScopeError::PrefixNotAbsolute => invalid(SCOPE_PREFIX_NOT_ABSOLUTE),
+                        WebScopeError::PrefixTooLong => invalid(SCOPE_PREFIX_TOO_LONG),
+                        WebScopeError::PrefixCharacters => invalid(SCOPE_PREFIX_CHARACTERS),
+                        WebScopeError::PrefixSegments => invalid(SCOPE_PREFIX_SEGMENTS),
+                        WebScopeError::Body => ConnectorScopeError::Unavailable,
+                    }
+                })?;
+            if !connection
+                .origin_texts()
+                .iter()
+                .any(|allowed| allowed == scope.origin())
+            {
+                return Err(invalid(SCOPE_ORIGIN_NOT_ALLOWED));
+            }
+            Ok(ResolvedScope::Web(scope))
+        }
+        (Connection::Git(connection), ScopeTarget::Repository(repository)) => {
+            let scope =
+                GitScope::new(repository, request.path_prefix.as_deref()).map_err(|problem| {
+                    match problem {
+                        GitScopeError::Repository => invalid(SCOPE_ENTER_REPOSITORY),
+                        GitScopeError::PrefixNotAbsolute => invalid(SCOPE_PREFIX_NOT_ABSOLUTE),
+                        GitScopeError::PrefixTooLong => invalid(SCOPE_PREFIX_TOO_LONG),
+                        GitScopeError::PrefixCharacters => invalid(SCOPE_GIT_PREFIX_CHARACTERS),
+                        GitScopeError::PrefixSegments => invalid(SCOPE_PREFIX_SEGMENTS),
+                        GitScopeError::Body => ConnectorScopeError::Unavailable,
+                    }
+                })?;
+            if !connection.allows_repository(scope.repository()) {
+                return Err(invalid(SCOPE_REPOSITORY_NOT_ALLOWED));
+            }
+            Ok(ResolvedScope::Git(scope))
+        }
+        (Connection::Git(_), ScopeTarget::Origin(_)) => Err(invalid(SCOPE_GIT_NEEDS_REPOSITORY)),
+        (Connection::Web(_), ScopeTarget::Repository(_)) => Err(invalid(SCOPE_WEB_NEEDS_ORIGIN)),
     }
-    Ok(scope)
 }
 
 /// The person behind a scope command or read.
@@ -244,14 +313,32 @@ fn person(principal: &Principal) -> Result<Uuid, ConnectorScopeError> {
         .map_err(|_| ConnectorScopeError::NotFound)
 }
 
-fn request_digest(tag: &[u8], topic_id: Uuid, connection: &str, scope: &WebScope) -> [u8; 32] {
+/// The digest of a scope command. A Git repository takes the origin's place
+/// as `git:{repository}`; no origin starts with `git:`, so the two kinds
+/// never collide.
+fn request_digest(tag: &[u8], topic_id: Uuid, connection: &str, scope: &ResolvedScope) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(tag);
     hasher.update(topic_id.as_bytes());
     length_prefixed(&mut hasher, connection);
-    length_prefixed(&mut hasher, scope.origin());
-    length_prefixed(&mut hasher, scope.path_prefix());
+    match scope {
+        ResolvedScope::Web(scope) => {
+            length_prefixed(&mut hasher, scope.origin());
+            length_prefixed(&mut hasher, scope.path_prefix());
+        }
+        ResolvedScope::Git(scope) => {
+            length_prefixed(&mut hasher, &format!("git:{}", scope.repository()));
+            length_prefixed(&mut hasher, scope.path_prefix());
+        }
+    }
     hasher.finalize().into()
+}
+
+/// The scope of one active grant, by kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ActiveScope {
+    Web(WebScope),
+    Git(GitScope),
 }
 
 /// A topic's scope stream folded, with every active body verified.
@@ -260,7 +347,7 @@ pub(crate) struct LoadedScopes {
     /// Events in the stream: the version a commit expects.
     pub(crate) version: u64,
     /// Active grants in the order they were granted, each with its scope.
-    pub(crate) active: Vec<(Uuid, String, WebScope)>,
+    pub(crate) active: Vec<(Uuid, String, ActiveScope)>,
 }
 
 impl LoadedScopes {
@@ -268,7 +355,9 @@ impl LoadedScopes {
     pub(crate) fn permitted(&self) -> PermittedWebScopes {
         let mut permitted = PermittedWebScopes::none();
         for (grant_id, connection, scope) in &self.active {
-            permitted.insert(connection, *grant_id, scope.clone());
+            if let ActiveScope::Web(scope) = scope {
+                permitted.insert(connection, *grant_id, scope.clone());
+            }
         }
         permitted
     }
@@ -301,7 +390,6 @@ pub(crate) async fn load_scopes(
         let Some(grant) = state.grant(grant_id) else {
             continue;
         };
-        let ConnectorKind::Web = grant.kind;
         let body = content
             .get(&grant.scope)
             .await?
@@ -309,7 +397,14 @@ pub(crate) async fn load_scopes(
         if ContentDigest::of(body.as_bytes()) != grant.scope_sha256 {
             return Err(ConnectorScopeError::Unavailable);
         }
-        let scope = WebScope::parse_body(&body).map_err(|_| ConnectorScopeError::Unavailable)?;
+        let scope = match grant.kind {
+            ConnectorKind::Web => ActiveScope::Web(
+                WebScope::parse_body(&body).map_err(|_| ConnectorScopeError::Unavailable)?,
+            ),
+            ConnectorKind::Git => ActiveScope::Git(
+                GitScope::parse_body(&body).map_err(|_| ConnectorScopeError::Unavailable)?,
+            ),
+        };
         active.push((grant_id, grant.connection.clone(), scope));
     }
     Ok(LoadedScopes {
@@ -422,7 +517,7 @@ async fn change_inner(
                     topic_id,
                     grant_id: ports.ids.next_uuid(),
                     connection: request.connection,
-                    kind: ConnectorKind::Web,
+                    kind: scope.kind(),
                     scope: reference,
                     scope_sha256,
                     granted_by: actor,
@@ -531,17 +626,29 @@ pub async fn read_connector_scopes(
         .active
         .iter()
         .map(|(_, connection, scope)| {
-            let (source, boundary) = match config.web(connection) {
-                Some(configured) => (
+            // A grant stays tied to the kind it was made for: a connection
+            // that is now of another kind or gone reads as not configured.
+            let (source, boundary) = match (config.connection(connection), scope) {
+                (Some(Connection::Web(configured)), ActiveScope::Web(_)) => (
                     configured.label.clone(),
                     configured.boundary.describe().to_owned(),
                 ),
-                None => (connection.clone(), "Not configured".to_owned()),
+                (Some(Connection::Git(configured)), ActiveScope::Git(_)) => (
+                    configured.label.clone(),
+                    SourceBoundary::ConnectionInternal.describe().to_owned(),
+                ),
+                _ => (connection.clone(), "Not configured".to_owned()),
+            };
+            let allowed = match scope {
+                ActiveScope::Web(scope) => format!("{}{}", scope.origin(), scope.path_prefix()),
+                ActiveScope::Git(scope) => {
+                    format!("{}:{}", scope.repository(), scope.path_prefix())
+                }
             };
             ConnectorScopeWire {
                 source,
                 boundary,
-                allowed: format!("{}{}", scope.origin(), scope.path_prefix()),
+                allowed,
             }
         })
         .collect();

@@ -38,5 +38,10 @@
     "max_chars": 200000,
     "timeout_ms": 3000,
     "max_redirects": 3
+  },
+  "git": {
+    "max_bytes": 1048576,
+    "max_chars": 200000,
+    "timeout_ms": 5000
   }
 }

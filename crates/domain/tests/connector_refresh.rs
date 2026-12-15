@@ -55,6 +55,7 @@ fn observed_source(body: &[u8], marker: u128) -> ConnectorSource {
         issue: None,
         revision: Some(r(marker, 1)),
         grant: None,
+        git: None,
     }
 }
 

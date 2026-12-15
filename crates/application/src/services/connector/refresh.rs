@@ -38,11 +38,12 @@ use ideapot_domain::source::{
 use ideapot_kernel::hashchain::EventHeader;
 use ideapot_wire::connector::{
     AdoptOnlineVersionRequestWire, AdoptOnlineVersionWire, RefreshOnlineMaterialRequestWire,
-    RefreshOnlineMaterialWire, RefreshOnlineOutcomeWire, ONLINE_ACCESS_LOST_REASON,
-    ONLINE_ADOPT_NOT_HUMAN, ONLINE_ADOPT_NOT_REGISTRANT, ONLINE_ADOPT_NO_NEWER,
-    ONLINE_ADOPT_REASON, ONLINE_ADOPT_SHARED, ONLINE_ADOPT_STALE, ONLINE_ADOPT_UNAVAILABLE,
-    ONLINE_IMPORT_SCOPE_REVOKED, ONLINE_REFRESH_NOT_HUMAN, ONLINE_REFRESH_NOT_REGISTRANT,
-    ONLINE_REFRESH_NO_SOURCE, ONLINE_REFRESH_UNCONFIRMED,
+    RefreshOnlineMaterialWire, RefreshOnlineOutcomeWire, GIT_ADOPT_UNAVAILABLE,
+    GIT_REFRESH_UNAVAILABLE, ONLINE_ACCESS_LOST_REASON, ONLINE_ADOPT_NOT_HUMAN,
+    ONLINE_ADOPT_NOT_REGISTRANT, ONLINE_ADOPT_NO_NEWER, ONLINE_ADOPT_REASON, ONLINE_ADOPT_SHARED,
+    ONLINE_ADOPT_STALE, ONLINE_ADOPT_UNAVAILABLE, ONLINE_IMPORT_SCOPE_REVOKED,
+    ONLINE_REFRESH_NOT_HUMAN, ONLINE_REFRESH_NOT_REGISTRANT, ONLINE_REFRESH_NO_SOURCE,
+    ONLINE_REFRESH_UNCONFIRMED,
 };
 use std::collections::BTreeMap;
 
@@ -51,6 +52,16 @@ const ADOPT: &str = "AdoptOnlineMaterialVersion";
 
 fn invalid(sentence: &str) -> WorkbenchError {
     WorkbenchError::Invalid(sentence.into())
+}
+
+/// A Git document is neither refreshed nor adopted yet: refused before any
+/// scope, admission, credential or source work, so nothing is fetched or
+/// written.
+fn is_git(registration: &source::MaterialRegistered) -> bool {
+    registration
+        .connector
+        .as_ref()
+        .is_some_and(|source| source.kind == ConnectorKind::Git)
 }
 
 fn answer(
@@ -294,6 +305,9 @@ async fn refresh_inner(
     if registration.connector.is_none() {
         return Err(invalid(ONLINE_REFRESH_NO_SOURCE));
     }
+    if is_git(registration) {
+        return Err(invalid(GIT_REFRESH_UNAVAILABLE));
+    }
     let loaded = scopes(ports, topic_id).await?;
     let permitted = loaded.permitted();
     let current = material
@@ -457,6 +471,7 @@ async fn refresh_inner(
                 issue: None,
                 revision: Some(marker),
                 grant: Some(grant),
+                git: None,
             },
         };
         if !observation.is_intrinsically_valid() {
@@ -583,6 +598,9 @@ async fn adopt_inner(
     }
     if registration.connector.is_none() {
         return Err(invalid(ONLINE_ADOPT_NO_NEWER));
+    }
+    if is_git(registration) {
+        return Err(invalid(GIT_ADOPT_UNAVAILABLE));
     }
     // The existing revision rule, stated here because this path builds the
     // revision itself.

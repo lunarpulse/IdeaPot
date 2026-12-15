@@ -6,7 +6,7 @@
 #![allow(clippy::disallowed_methods)]
 
 use ideapot_domain::connector::{
-    ConnectorScopeEvent, ConnectorScopeGranted, ConnectorScopeRevoked, WebScope,
+    ConnectorScopeEvent, ConnectorScopeGranted, ConnectorScopeRevoked, GitScope, WebScope,
 };
 use ideapot_domain::source::ConnectorKind;
 use ideapot_domain::topic::ContentRef;
@@ -36,6 +36,7 @@ fn hex(event: &DomainEvent) -> String {
 fn connector_scope_events_have_additive_static_goldens() {
     let scope = WebScope::new("http://connector-fake:8090", Some("/docs/scoped/"))
         .expect("a valid web scope");
+    let git_scope = GitScope::new("team/handbook", Some("/docs/")).expect("a valid Git scope");
     let cases = [
         (
             "connector_scope_granted",
@@ -50,6 +51,23 @@ fn connector_scope_events_have_additive_static_goldens() {
                         version: 1,
                     },
                     scope_sha256: scope.digest(),
+                    granted_by: id(4),
+                },
+            )),
+        ),
+        (
+            "connector_scope_granted_git",
+            DomainEvent::ConnectorScope(ConnectorScopeEvent::ConnectorScopeGranted(
+                ConnectorScopeGranted {
+                    topic_id: id(1),
+                    grant_id: id(2),
+                    connection: "fake-git".to_owned(),
+                    kind: ConnectorKind::Git,
+                    scope: ContentRef {
+                        content_id: id(3),
+                        version: 1,
+                    },
+                    scope_sha256: git_scope.digest(),
                     granted_by: id(4),
                 },
             )),

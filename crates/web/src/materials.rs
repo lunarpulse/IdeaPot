@@ -218,6 +218,7 @@ fn channel_msg(channel: &str) -> Msg {
         crate::machine_text::CHANNEL_IMAGE => Msg::ChannelImage,
         crate::machine_text::CHANNEL_OFFLINE => Msg::ChannelOffline,
         crate::machine_text::CHANNEL_ONLINE => Msg::ChannelOnline,
+        crate::machine_text::CHANNEL_GIT => Msg::ChannelGit,
         other => Msg::ServerSentence(other.to_owned()),
     }
 }
@@ -409,6 +410,7 @@ pub(crate) fn MaterialsSection(
             ImportFeedback {}
             RefreshFeedback {}
             AdoptFeedback {}
+            GitFeedback {}
             // <12.29> One gloss above the first material card, not one per card.
             if gloss && show_list && !data.materials.is_empty() {
                 p { class: "type-meta", "data-gloss": "material", "{t.get(Msg::MaterialVersionGloss)}" }
@@ -514,6 +516,50 @@ fn use_success_lifetime(shown: Signal<bool>, outcome: Signal<Option<crate::comma
             }
         };
     });
+}
+
+/// What the page's one Git registration says, drawn once whatever the form
+/// shows: its result and, when its outcome is unknown, the confirmation that
+/// sends the same request again. It does not depend on the form being open: a
+/// registration whose answer was lost may already have been recorded. A
+/// confirmed registration closes the form it was made in.
+#[component]
+fn GitFeedback() -> Element {
+    let Some(online) = try_use_context::<crate::online_material::OnlineMaterial>() else {
+        return rsx! {};
+    };
+    let frame = use_context::<TopicFrameState>();
+    let mut on_demand = frame.material_forms.register.slot(Uuid::nil()).on_demand;
+    use_success_lifetime(online.shown, online.git_register.outcome);
+    let registered = (online.git_registered)();
+    let mut seen = use_signal(move || registered);
+    use_effect(use_reactive!(|registered| {
+        if registered != *seen.peek() {
+            seen.set(registered);
+            on_demand.write().closed();
+        }
+    }));
+    let retry = online.git_register.retry.read().clone();
+    rsx! {
+        if retry.unknown {
+            UnknownOutcome {
+                id: "git-register",
+                unknown: Msg::GitRegisterUnknown,
+                reason: Msg::GitRegisterRecoveryReason,
+                action: Msg::GitRegisterRecoveryAction,
+                pending: retry.pending,
+                onretry: move |()| {
+                    if let Some(request) = online.git_register.recover() {
+                        online.send_git_register.call(request);
+                    }
+                },
+            }
+        }
+        crate::command::OutcomeLine {
+            id: "git-register".to_owned(),
+            slot: online.git_register.outcome,
+        }
+    }
 }
 
 /// The import-again action of an unconfirmed online material: the fetch in
@@ -943,10 +989,13 @@ pub(crate) fn SourceRecord(
                 if let Some(online) = &material.online {
                     div {
                         role: "group",
-                        "aria-label": t.get(Msg::OnlineSourceLabel).into_owned(),
+                        "aria-label": if online.git.is_some() { t.get(Msg::GitSourceLabel).into_owned() } else { t.get(Msg::OnlineSourceLabel).into_owned() },
                         class: "source-record__group",
                         p { class: "source-record__row", {t.get(Msg::OnlineSourceLine { source: online.source.clone() }).into_owned()} }
                         p { class: "source-record__row", {t.get(Msg::OnlineBoundaryLine { boundary: online.boundary.clone() }).into_owned()} }
+                        if let Some(git) = &online.git {
+                            {crate::git_material::record_lines(t, git)}
+                        }
                         p { class: "source-record__row", {t.get(Msg::OnlineCollectedLine { at: utc(online.collected_at_micros, &t) }).into_owned()} }
                         if let Some(kind) = &online.version_kind {
                             p { class: "source-record__row", {t.get(Msg::OnlineVersionKindLine { kind: kind.clone() }).into_owned()} }
@@ -1463,6 +1512,7 @@ pub(crate) mod tests {
             can_refresh: false,
             newer: None,
             access_restored: Vec::new(),
+            git: None,
         });
         let html = render(vec![image, pdf, offline, online]);
         for n in 1..=4 {
@@ -1500,6 +1550,7 @@ pub(crate) mod tests {
             can_refresh: false,
             newer: None,
             access_restored: Vec::new(),
+            git: None,
         });
         let html = render(vec![clean]);
         let record = record(&html, 5);
@@ -1754,6 +1805,7 @@ pub(crate) mod tests {
             can_refresh: false,
             newer: None,
             access_restored: Vec::new(),
+            git: None,
         }
     }
 
@@ -1982,6 +2034,215 @@ pub(crate) mod tests {
         let import = &import[..import.find("</button>").expect("end")];
         assert!(import.contains("disabled"), "{import}");
         assert!(import.ends_with("Import again"), "{import}");
+    }
+
+    const GIT_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn git_material(git: Option<ideapot_wire::connector::GitMaterialWire>) -> MaterialWire {
+        let wire = OnlineMaterialWire {
+            version_kind: Some("Git commit".into()),
+            git,
+            ..online(None, false)
+        };
+        MaterialWire {
+            channel: crate::machine_text::CHANNEL_GIT.into(),
+            original_location: "team/handbook:docs/guide.md".into(),
+            source_revision: GIT_COMMIT.into(),
+            ..online_record(wire, vec![version(1, None)])
+        }
+    }
+
+    fn registrant_git() -> ideapot_wire::connector::GitMaterialWire {
+        ideapot_wire::connector::GitMaterialWire {
+            repository: "team/handbook".into(),
+            path: "docs/guide.md".into(),
+            ref_kind: ideapot_wire::connector::GitRefKindWire::Branch,
+            reference: "main".into(),
+            tracked: true,
+            commit: Some(GIT_COMMIT.into()),
+            committed_at_micros: Some(1_700_000_000_000_000),
+            blob: Some("b".repeat(40)),
+        }
+    }
+
+    fn render_material(material: MaterialWire, locale: UiLocale) -> String {
+        let mut data = fixtures::topic_data(vec![]);
+        data.materials = vec![material];
+        record(&render_in(data, locale, true), 7)
+    }
+
+    #[test]
+    fn a_git_material_names_its_repository_commit_and_tracking_to_its_registrant_only() {
+        let html = render_material(git_material(Some(registrant_git())), UiLocale::En);
+        for text in [
+            "Channel: Git document",
+            "aria-label=\"Git source\"",
+            "Source: Fake team docs",
+            "Repository: team/handbook",
+            "Path: docs/guide.md",
+            "Requested: branch main",
+            &format!("Reviewed commit: {GIT_COMMIT}"),
+            "Committed at: ",
+            "Blob: bbbbbbbbbbbb…",
+            "Tracking: branch main — newer commits are only observed, never adopted automatically.",
+            "Version kind: Git commit",
+            "Original location: team/handbook:docs/guide.md",
+            &format!("Original version: {GIT_COMMIT}"),
+        ] {
+            assert!(html.contains(text), "{text}: {html}");
+        }
+        assert!(!html.contains("aria-label=\"Online source\""), "{html}");
+        // A Git document has no refresh yet: nothing of it is offered or said.
+        assert!(!html.contains("Refresh from source"), "{html}");
+
+        // A tag and a commit are not tracked.
+        for (kind, reference, line) in [
+            (
+                ideapot_wire::connector::GitRefKindWire::Tag,
+                "v1",
+                "Not tracked: registered at a tag.",
+            ),
+            (
+                ideapot_wire::connector::GitRefKindWire::Commit,
+                GIT_COMMIT,
+                "Not tracked: registered at a commit.",
+            ),
+        ] {
+            let git = ideapot_wire::connector::GitMaterialWire {
+                ref_kind: kind,
+                reference: reference.into(),
+                tracked: false,
+                ..registrant_git()
+            };
+            let html = render_material(git_material(Some(git)), UiLocale::En);
+            assert!(html.contains(line), "{line}: {html}");
+            assert!(!html.contains("Tracking: branch"), "{html}");
+        }
+
+        // Unconfirmed: nothing was pinned, so no commit, time, blob or tracking line.
+        let git = ideapot_wire::connector::GitMaterialWire {
+            commit: None,
+            committed_at_micros: None,
+            blob: None,
+            ..registrant_git()
+        };
+        let wire = OnlineMaterialWire {
+            issue: Some("The source has no document at this address".into()),
+            version_kind: None,
+            git: Some(git),
+            ..online(None, false)
+        };
+        let mut unconfirmed = git_material(None);
+        unconfirmed.online = Some(wire);
+        unconfirmed.unconfirmed = true;
+        unconfirmed.excluded = true;
+        let html = render_material(unconfirmed, UiLocale::En);
+        assert!(html.contains("Requested: branch main"), "{html}");
+        assert!(
+            html.contains("Unconfirmed: The source has no document at this address"),
+            "{html}"
+        );
+        for absent in ["Reviewed commit", "Committed at", "Blob:", "Tracking:"] {
+            assert!(!html.contains(absent), "{absent}: {html}");
+        }
+
+        // A recipient of a share sees the online block of 11.5 and nothing of the repository, path or commit.
+        let shared = render_material(git_material(None), UiLocale::En);
+        assert!(shared.contains("aria-label=\"Online source\""), "{shared}");
+        for absent in [
+            "Repository:",
+            "Requested:",
+            "Reviewed commit",
+            "Tracking:",
+            "Blob:",
+        ] {
+            assert!(!shared.contains(absent), "{absent}: {shared}");
+        }
+
+        let korean = render_material(git_material(Some(registrant_git())), UiLocale::Ko);
+        for text in [
+            "Git 문서",
+            "aria-label=\"Git 출처\"",
+            "저장소: team/handbook",
+            "요청: 브랜치 main",
+            &format!("검토한 커밋: {GIT_COMMIT}"),
+        ] {
+            assert!(korean.contains(text), "{text}: {korean}");
+        }
+        assert!(!korean.contains("Reviewed commit"), "{korean}");
+    }
+
+    #[test]
+    fn a_git_registration_whose_answer_was_lost_keeps_its_recovery_outside_the_form() {
+        #[component]
+        fn LostGit() -> Element {
+            use_context_provider(|| crate::live_updates::LiveState {
+                notification: Signal::new(None),
+                epoch: Signal::new(0),
+                applied: Signal::new(None),
+            });
+            let data = fixtures::topic_data(vec![]);
+            let frame = crate::test_support::provide_frame(&data);
+            let online = crate::online_material::use_online_material(
+                data.topic_id,
+                0,
+                frame.workbench_revision,
+            );
+            let mut retry = online.git_register.retry;
+            retry
+                .write()
+                .submit(0, |_| ideapot_wire::connector::GitDocumentRegisterWire {
+                    topic_id: data.topic_id,
+                    command_id: Uuid::from_u128(5),
+                    connection: "fake-git".into(),
+                    repository: "team/handbook".into(),
+                    path: "docs/guide.md".into(),
+                    ref_kind: ideapot_wire::connector::GitRefKindWire::Branch,
+                    reference: "main".into(),
+                    title: "Guide".into(),
+                    expectation: ideapot_wire::connector::GitExpectationWire::Unconfirmed,
+                });
+            retry.write().failed(&crate::command::Failure::Unknown);
+            rsx! {
+                MaterialsSection {
+                    data: Rc::new(data.clone()),
+                    reload: 0,
+                    onshare: |_| {},
+                    show_list: true,
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(LostGit);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(
+            html.contains("Outcome unknown: the Git document may have been registered."),
+            "{html}"
+        );
+        assert!(
+            html.contains("Retry sends the same request again; a document that was already registered is not registered twice."),
+            "{html}"
+        );
+        let recovery = &html[html
+            .find("id=\"git-register-recovery\"")
+            .expect("the recovery")..];
+        let recovery = &recovery[..recovery.find("</button>").expect("end")];
+        assert!(
+            recovery.contains("aria-describedby=\"git-register-recovery-reason\""),
+            "{recovery}"
+        );
+        assert!(
+            recovery.ends_with("Retry registering the Git document"),
+            "{recovery}"
+        );
+        // The form's region ends with its own close button; the recovery is drawn after it.
+        let closed = html
+            .find("id=\"register-material-close\"")
+            .expect("the form's close");
+        assert!(
+            html.find("id=\"git-register-recovery\"").unwrap() > closed,
+            "{html}"
+        );
     }
 
     /// The page with the given materials whose one import's answer was lost.

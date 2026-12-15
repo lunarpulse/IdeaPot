@@ -1827,6 +1827,7 @@ async fn summary_with_online_material(
                 issue: failed.then_some(ideapot_application::ConnectorIssue::NotFound),
                 revision: None,
                 grant: None,
+                git: None,
             }),
         }),
         online,

@@ -3,10 +3,11 @@
 //!
 //! A sharing administrator who is also a topic member allows a *scope* of one
 //! configured connection for one topic: for the web, an origin plus a path
-//! prefix. The grant and its revocation are ledger facts of one stream per
-//! topic ([`connector_scope_stream_id`]); the scope text itself is a content
-//! body (AD-4) and the event carries its reference and its SHA-256, which is
-//! what comparison, de-duplication and revocation use. A scope never widens
+//! prefix; for Git, a repository plus a path prefix. The grant and its
+//! revocation are ledger facts of one stream per topic
+//! ([`connector_scope_stream_id`]); the scope text itself is a content body
+//! (AD-4) and the event carries its reference and its SHA-256, which is what
+//! comparison, de-duplication and revocation use. A scope never widens
 //! what the operator's connection configuration allows: the application
 //! intersects the two.
 //!
@@ -37,6 +38,10 @@ pub const MAX_ACTIVE_SCOPES: usize = 64;
 pub const MAX_PATH_PREFIX_CHARS: usize = 512;
 /// First line of a web scope body.
 pub const WEB_SCOPE_HEADER: &str = "web-scope-v1";
+/// First line of a Git scope body.
+pub const GIT_SCOPE_HEADER: &str = "git-scope-v1";
+/// Most characters of the path of a Git document.
+pub const MAX_GIT_PATH_CHARS: usize = 1024;
 
 /// The one scope stream of a topic: never the topic stream itself and never
 /// the workspace policy stream.
@@ -59,7 +64,8 @@ pub struct ConnectorScopeGranted {
     /// The operator's connection id.
     pub connection: String,
     pub kind: ConnectorKind,
-    /// The scope body (for the web: [`WebScope::to_body`]).
+    /// The scope body: [`WebScope::to_body`] for the web, [`GitScope::to_body`]
+    /// for Git; `kind` says which.
     pub scope: ContentRef,
     /// SHA-256 of the scope body's UTF-8 bytes.
     pub scope_sha256: ContentDigest,
@@ -225,11 +231,22 @@ impl WebScope {
         let Some(decoded) = percent_decode_path(path) else {
             return false;
         };
-        let prefix = self.path_prefix.as_str();
-        match decoded.strip_prefix(prefix) {
-            Some(rest) => rest.is_empty() || prefix.ends_with('/') || rest.starts_with('/'),
-            None => false,
-        }
+        path_prefix_permits(&self.path_prefix, &decoded)
+    }
+}
+
+/// Whether `path` (decoded, starting with `/`) is inside `prefix` (starting
+/// with `/`): the prefix is `/`, or the path is the prefix, or it starts
+/// with the prefix and the prefix ends with `/` or the next character is `/`
+/// (so `/docs` permits `/docs/a` and never `/docsX`). The one rule of the
+/// web and Git scopes; callers refuse encoded or malformed paths first.
+pub fn path_prefix_permits(prefix: &str, path: &str) -> bool {
+    if prefix == "/" {
+        return true;
+    }
+    match path.strip_prefix(prefix) {
+        Some(rest) => rest.is_empty() || prefix.ends_with('/') || rest.starts_with('/'),
+        None => false,
     }
 }
 
@@ -293,6 +310,138 @@ fn check_path_prefix(prefix: &str) -> Result<(), WebScopeError> {
         return Err(WebScopeError::PrefixSegments);
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Git scope
+// ---------------------------------------------------------------------------
+
+/// Why a Git scope's repository, path prefix or body is refused. Each value
+/// maps to one fixed sentence in the application.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitScopeError {
+    /// Not `owner/name` of two segments of `[A-Za-z0-9._-]{1,100}`, neither
+    /// of them `.` or `..`.
+    Repository,
+    /// The path prefix does not start with `/`.
+    PrefixNotAbsolute,
+    /// The path prefix is longer than [`MAX_PATH_PREFIX_CHARS`].
+    PrefixTooLong,
+    /// The path prefix has `%`, `?`, `#`, `\`, `:`, whitespace or a control
+    /// character.
+    PrefixCharacters,
+    /// The path prefix has a `.` or `..` segment or `//`.
+    PrefixSegments,
+    /// The stored body is not `git-scope-v1\n{owner/name}\n{path_prefix}` of
+    /// a valid repository and prefix.
+    Body,
+}
+
+/// Whether `text` is `owner/name`: exactly two segments, each of
+/// `[A-Za-z0-9._-]{1,100}` and neither `.` nor `..`. Case matters.
+pub fn git_repository_is_valid(text: &str) -> bool {
+    let mut segments = text.split('/');
+    let (Some(owner), Some(name), None) = (segments.next(), segments.next(), segments.next())
+    else {
+        return false;
+    };
+    [owner, name].into_iter().all(|segment| {
+        (1..=100).contains(&segment.len())
+            && !matches!(segment, "." | "..")
+            && segment
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    })
+}
+
+/// Whether `path` is a path inside a repository as it is requested: not
+/// empty, at most [`MAX_GIT_PATH_CHARS`] characters, no leading or trailing
+/// `/`, no empty, `.` or `..` segment and none of `\`, `%`, `?`, `#`, `:`,
+/// whitespace or control characters. Percent encodings are refused outright,
+/// so a path never hides a separator or a dot.
+pub fn git_path_is_valid(path: &str) -> bool {
+    !path.is_empty()
+        && path.chars().count() <= MAX_GIT_PATH_CHARS
+        && !path.chars().any(|c| {
+            c.is_control() || c.is_whitespace() || matches!(c, '\\' | '%' | '?' | '#' | ':')
+        })
+        && path
+            .split('/')
+            .all(|segment| !matches!(segment, "" | "." | ".."))
+}
+
+/// A Git scope: one exact repository and a path prefix. Built only through
+/// [`GitScope::new`] or [`GitScope::parse_body`], so its parts are always
+/// valid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitScope {
+    repository: String,
+    path_prefix: String,
+}
+
+impl GitScope {
+    /// A scope from a repository and an optional prefix (`None` means `/`).
+    pub fn new(repository: &str, path_prefix: Option<&str>) -> Result<Self, GitScopeError> {
+        if !git_repository_is_valid(repository) {
+            return Err(GitScopeError::Repository);
+        }
+        let path_prefix = path_prefix.unwrap_or("/");
+        check_path_prefix(path_prefix).map_err(|error| match error {
+            WebScopeError::PrefixNotAbsolute => GitScopeError::PrefixNotAbsolute,
+            WebScopeError::PrefixTooLong => GitScopeError::PrefixTooLong,
+            WebScopeError::PrefixSegments => GitScopeError::PrefixSegments,
+            _ => GitScopeError::PrefixCharacters,
+        })?;
+        // A path never holds `:`, so a prefix with one could not permit any.
+        if path_prefix.contains(':') {
+            return Err(GitScopeError::PrefixCharacters);
+        }
+        Ok(Self {
+            repository: repository.to_owned(),
+            path_prefix: path_prefix.to_owned(),
+        })
+    }
+
+    /// Reads a stored body. Anything but the exact canonical form is `Body`.
+    pub fn parse_body(body: &str) -> Result<Self, GitScopeError> {
+        let mut lines = body.split('\n');
+        let (Some(GIT_SCOPE_HEADER), Some(repository), Some(prefix), None) =
+            (lines.next(), lines.next(), lines.next(), lines.next())
+        else {
+            return Err(GitScopeError::Body);
+        };
+        Self::new(repository, Some(prefix)).map_err(|_| GitScopeError::Body)
+    }
+
+    /// `git-scope-v1\n{owner/name}\n{path_prefix}`, no trailing newline.
+    pub fn to_body(&self) -> String {
+        format!(
+            "{GIT_SCOPE_HEADER}\n{}\n{}",
+            self.repository, self.path_prefix
+        )
+    }
+
+    /// SHA-256 of the body's UTF-8 bytes: the `scope_sha256` of the event.
+    pub fn digest(&self) -> ContentDigest {
+        ContentDigest::of(self.to_body().as_bytes())
+    }
+
+    pub fn repository(&self) -> &str {
+        &self.repository
+    }
+
+    pub fn path_prefix(&self) -> &str {
+        &self.path_prefix
+    }
+
+    /// Whether `path` (as [`git_path_is_valid`] defines it) in `repository`
+    /// is inside this scope. The repository must match exactly, case
+    /// included; a path that breaks the path syntax is never permitted.
+    pub fn permits(&self, repository: &str, path: &str) -> bool {
+        repository == self.repository
+            && git_path_is_valid(path)
+            && path_prefix_permits(&self.path_prefix, &format!("/{path}"))
+    }
 }
 
 /// The normalized origin of a person-written one: scheme and host lowercase,

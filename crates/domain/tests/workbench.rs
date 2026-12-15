@@ -770,6 +770,7 @@ fn online_command(failed: bool) -> RegisterMaterial {
             issue: failed.then_some(ConnectorIssue::TimedOut),
             revision: None,
             grant: None,
+            git: None,
         }),
     }
 }
@@ -1086,6 +1087,16 @@ fn the_connector_issue_vocabulary_is_closed_with_fixed_tags_and_sentences() {
             "CredentialsMissing",
             "The connection has no usable credentials",
         ),
+        (
+            NotAFile,
+            "NotAFile",
+            "The path is not a regular file (a directory, symbolic link or submodule)",
+        ),
+        (
+            LfsPointer,
+            "LfsPointer",
+            "The document is stored in Git LFS, which is not supported",
+        ),
     ];
     for (issue, tag, sentence) in table {
         assert_eq!(serde_json::to_value(issue).unwrap(), tag);
@@ -1315,4 +1326,347 @@ fn a_revision_source_needs_its_own_version_marker_and_a_registration_source_has_
         ideapot_domain::source::decide(&MaterialState::default(), command),
         Err(SourceError::InvalidConnectorSource)
     );
+}
+
+fn git_id(digit: char) -> ideapot_domain::source::GitObjectId {
+    ideapot_domain::source::GitObjectId::parse(&digit.to_string().repeat(40)).unwrap()
+}
+
+/// A Git registration; `failed` is the unconfirmed shape (no pin, an issue).
+fn git_command(failed: bool) -> RegisterMaterial {
+    use ideapot_domain::source::{
+        ConnectorIssue, ConnectorKind, ConnectorVersion, GitPin, GitReference, GitSource,
+    };
+    let mut command = online_command(failed);
+    let source = command.connector.as_mut().unwrap();
+    source.kind = ConnectorKind::Git;
+    source.version = (!failed).then_some(ConnectorVersion::GitCommit);
+    source.issue = failed.then_some(ConnectorIssue::NotAFile);
+    source.git = Some(GitSource {
+        reference: GitReference::Branch(r(9, 1)),
+        pin: (!failed).then(|| GitPin {
+            commit: git_id('a'),
+            blob: git_id('b'),
+            committed_at_micros: 1_699_999_000_000_000,
+        }),
+    });
+    command
+}
+
+#[test]
+fn a_git_registration_is_consistent_in_both_shapes() {
+    for failed in [false, true] {
+        let event =
+            ideapot_domain::source::decide(&MaterialState::default(), git_command(failed)).unwrap();
+        assert_eq!(event.is_unconfirmed(), failed);
+        let json = serde_json::to_string(&event).unwrap();
+        assert!(json.contains("\"git\""), "{json}");
+        assert_eq!(
+            serde_json::from_str::<MaterialRegistered>(&json).unwrap(),
+            event
+        );
+    }
+}
+
+fn git_of(command: &mut RegisterMaterial) -> &mut ideapot_domain::source::GitSource {
+    command.connector.as_mut().unwrap().git.as_mut().unwrap()
+}
+
+#[test]
+fn every_git_inconsistency_is_refused_by_decide_and_by_decode() {
+    use ideapot_domain::source::{
+        ConnectorIssue, ConnectorKind, ConnectorVersion, GitPin, GitReference, SourceBoundary,
+    };
+    let with = |failed: bool, edit: &dyn Fn(&mut RegisterMaterial)| {
+        let mut command = git_command(failed);
+        edit(&mut command);
+        command
+    };
+    let cases: Vec<(&str, RegisterMaterial)> = vec![
+        (
+            "git kind without git",
+            with(false, &|c| c.connector.as_mut().unwrap().git = None),
+        ),
+        (
+            "web kind with git",
+            with(false, &|c| {
+                let connector = c.connector.as_mut().unwrap();
+                connector.kind = ConnectorKind::Web;
+                connector.version = Some(ConnectorVersion::ETag);
+            }),
+        ),
+        (
+            "public web boundary",
+            with(false, &|c| {
+                c.connector.as_mut().unwrap().boundary = SourceBoundary::PublicWeb
+            }),
+        ),
+        (
+            "git with an etag",
+            with(false, &|c| {
+                c.connector.as_mut().unwrap().version = Some(ConnectorVersion::ETag)
+            }),
+        ),
+        (
+            "git with a content digest",
+            with(false, &|c| {
+                c.connector.as_mut().unwrap().version = Some(ConnectorVersion::ContentDigest)
+            }),
+        ),
+        (
+            "git success without a version",
+            with(false, &|c| c.connector.as_mut().unwrap().version = None),
+        ),
+        (
+            "web with the git commit version",
+            with(false, &|c| {
+                let connector = c.connector.as_mut().unwrap();
+                connector.kind = ConnectorKind::Web;
+                connector.git = None;
+            }),
+        ),
+        (
+            "success without a pin",
+            with(false, &|c| git_of(c).pin = None),
+        ),
+        (
+            "failure with a pin",
+            with(true, &|c| {
+                git_of(c).pin = Some(GitPin {
+                    commit: git_id('a'),
+                    blob: git_id('b'),
+                    committed_at_micros: 1,
+                })
+            }),
+        ),
+        (
+            "pin and issue",
+            with(false, &|c| {
+                c.connector.as_mut().unwrap().issue = Some(ConnectorIssue::NotAFile)
+            }),
+        ),
+        (
+            "pin committed at zero",
+            with(false, &|c| {
+                git_of(c).pin.as_mut().unwrap().committed_at_micros = 0
+            }),
+        ),
+        (
+            "pin committed before the epoch",
+            with(false, &|c| {
+                git_of(c).pin.as_mut().unwrap().committed_at_micros = -5
+            }),
+        ),
+        (
+            "pinned commit reference that differs from the pin",
+            with(false, &|c| {
+                git_of(c).reference = GitReference::Commit(git_id('c'))
+            }),
+        ),
+        (
+            "commit and blob ids of different lengths",
+            with(false, &|c| {
+                git_of(c).pin.as_mut().unwrap().blob =
+                    ideapot_domain::source::GitObjectId::parse(&"b".repeat(64)).unwrap()
+            }),
+        ),
+        (
+            "branch name version 0",
+            with(false, &|c| {
+                git_of(c).reference = GitReference::Branch(r(9, 0))
+            }),
+        ),
+        (
+            "tag name version 0",
+            with(true, &|c| git_of(c).reference = GitReference::Tag(r(9, 0))),
+        ),
+        (
+            "failure with a revision marker",
+            with(true, &|c| c.source_revision = Some(r(7, 1))),
+        ),
+        (
+            "failure with a version",
+            with(true, &|c| {
+                c.connector.as_mut().unwrap().version = Some(ConnectorVersion::GitCommit)
+            }),
+        ),
+    ];
+    for (name, command) in cases {
+        assert_eq!(
+            ideapot_domain::source::decide(&MaterialState::default(), command),
+            Err(SourceError::InvalidConnectorSource),
+            "{name}"
+        );
+    }
+    // The stored form of the same corruption fails to decode, naming no value.
+    let good =
+        ideapot_domain::source::decide(&MaterialState::default(), git_command(false)).unwrap();
+    let json = serde_json::to_string(&good).unwrap();
+    let corrupt = [
+        json.replace("\"git\":", "\"git_x\":"),
+        json.replace("\"kind\":\"Git\"", "\"kind\":\"Web\""),
+        json.replace(
+            "\"boundary\":\"ConnectionInternal\"",
+            "\"boundary\":\"PublicWeb\"",
+        ),
+        json.replace("\"pin\":{", "\"pin_x\":{"),
+    ];
+    for stored in corrupt {
+        let error = serde_json::from_str::<MaterialRegistered>(&stored).unwrap_err();
+        let text = error.to_string();
+        assert!(!text.contains(&"a".repeat(40)), "{text}");
+    }
+}
+
+#[test]
+fn a_stored_pinned_commit_reference_must_equal_the_pin_and_ids_share_a_length() {
+    use ideapot_domain::source::GitReference;
+    let mut command = git_command(false);
+    git_of(&mut command).reference = GitReference::Commit(git_id('a'));
+    let good = ideapot_domain::source::decide(&MaterialState::default(), command).unwrap();
+    let json = serde_json::to_value(&good).unwrap();
+    assert_eq!(
+        serde_json::from_value::<MaterialRegistered>(json.clone()).unwrap(),
+        good
+    );
+    for (pointer, value) in [
+        ("/connector/git/reference/Commit", "c".repeat(40)),
+        ("/connector/git/pin/blob", "b".repeat(64)),
+    ] {
+        let mut stored = json.clone();
+        *stored.pointer_mut(pointer).unwrap() = serde_json::Value::String(value);
+        assert!(
+            serde_json::from_value::<MaterialRegistered>(stored).is_err(),
+            "{pointer}"
+        );
+    }
+}
+
+#[test]
+fn a_stored_git_object_id_must_be_a_lowercase_full_hex_id() {
+    use ideapot_domain::source::GitObjectId;
+    for text in [
+        "a".repeat(40),
+        "0123456789abcdef0123456789abcdef01234567".to_owned(),
+        "f".repeat(64),
+    ] {
+        let id = GitObjectId::parse(&text).unwrap();
+        assert_eq!(id.as_str(), text);
+        let json = serde_json::to_string(&id).unwrap();
+        assert_eq!(serde_json::from_str::<GitObjectId>(&json).unwrap(), id);
+    }
+    // A person-typed uppercase id is normalized.
+    assert_eq!(
+        GitObjectId::parse(&"AbCdEf0123".repeat(4))
+            .unwrap()
+            .as_str(),
+        "abcdef0123".repeat(4)
+    );
+    for text in [
+        String::new(),
+        "a".repeat(39),
+        "a".repeat(41),
+        "a".repeat(63),
+        "a".repeat(65),
+        "abc1234".to_owned(),
+        "g".repeat(40),
+        format!("{} ", "a".repeat(39)),
+        format!("{}\n", "a".repeat(39)),
+        "é".repeat(20),
+    ] {
+        assert!(GitObjectId::parse(&text).is_none(), "{text:?}");
+        let json = serde_json::to_string(&text).unwrap();
+        let error = serde_json::from_str::<GitObjectId>(&json).unwrap_err();
+        assert!(!error.to_string().contains(&text) || text.is_empty());
+    }
+    // Stored ids are never uppercase.
+    let upper = serde_json::to_string(&"A".repeat(40)).unwrap();
+    assert!(serde_json::from_str::<GitObjectId>(&upper).is_err());
+}
+
+#[test]
+fn a_git_revision_keeps_its_reference_and_a_fetched_pin() {
+    use ideapot_domain::source::{decide_revise_material, GitReference, GitSource};
+    let registered =
+        ideapot_domain::source::decide(&MaterialState::default(), git_command(true)).unwrap();
+    let mut state = MaterialState::default();
+    ideapot_domain::source::evolve(&mut state, &DomainEvent::MaterialRegistered(registered));
+    let mut fetched = git_command(false).connector.unwrap();
+    fetched.revision = Some(r(30, 1));
+    let revised = decide_revise_material(&state, online_revision(Some(fetched.clone()))).unwrap();
+    assert!(revised.connector_is_consistent());
+
+    let mut other_name = fetched.clone();
+    other_name.git.as_mut().unwrap().reference = GitReference::Branch(r(10, 1));
+    let mut other_kind = fetched.clone();
+    other_kind.git.as_mut().unwrap().reference = GitReference::Tag(r(9, 1));
+    let mut commit = fetched.clone();
+    commit.git.as_mut().unwrap().reference = GitReference::Commit(git_id('a'));
+    let mut no_git = fetched.clone();
+    no_git.git = None;
+    let mut no_pin = fetched.clone();
+    no_pin.git = Some(GitSource {
+        reference: GitReference::Branch(r(9, 1)),
+        pin: None,
+    });
+    for (name, source) in [
+        ("another name", other_name),
+        ("another kind", other_kind),
+        ("a commit", commit),
+        ("no git", no_git),
+        ("no pin", no_pin),
+    ] {
+        assert_eq!(
+            decide_revise_material(&state, online_revision(Some(source))),
+            Err(SourceError::InvalidConnectorSource),
+            "{name}"
+        );
+    }
+    // A web source cannot replace a Git one.
+    assert_eq!(
+        decide_revise_material(&state, online_revision(Some(fetched_source()))),
+        Err(SourceError::InvalidConnectorSource)
+    );
+}
+
+#[test]
+fn git_locations_and_formats_follow_the_fixed_rules() {
+    use ideapot_domain::source::{
+        git_format_for_path, git_location_body, parse_git_location, OnlineFormat,
+    };
+    let body = git_location_body("team/handbook", "docs/guide.md");
+    assert_eq!(body, "team/handbook:docs/guide.md");
+    assert_eq!(
+        parse_git_location(&body),
+        Some(("team/handbook", "docs/guide.md"))
+    );
+    for text in [
+        "",
+        "team/handbook",
+        ":docs/a.md",
+        "team/handbook:",
+        // A corrupt stored location is not read back as a target.
+        "handbook:docs/a.md",
+        "a/b/c:docs/a.md",
+        "team/handbook:../a.md",
+        "team/handbook:docs//a.md",
+        "team/handbook:docs/a%2fb.md",
+    ] {
+        assert_eq!(parse_git_location(text), None, "{text:?}");
+    }
+    for (path, format) in [
+        ("a.md", Some(OnlineFormat::Markdown)),
+        ("docs/A.MD", Some(OnlineFormat::Markdown)),
+        ("docs/a.markdown", Some(OnlineFormat::Markdown)),
+        ("docs/a.Markdown", Some(OnlineFormat::Markdown)),
+        ("docs/a.txt", Some(OnlineFormat::PlainText)),
+        ("docs/a.TXT", Some(OnlineFormat::PlainText)),
+        ("docs/diagram.png", None),
+        ("docs/a.md.png", None),
+        ("docs/md", None),
+        ("docs/a.", None),
+        ("README", None),
+    ] {
+        assert_eq!(git_format_for_path(path), format, "{path}");
+    }
 }

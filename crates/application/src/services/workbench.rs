@@ -313,6 +313,14 @@ impl MaterialRefs {
         let (extraction, extraction_reason) = extraction_labels(current);
         Ok(MaterialStatus {
             channel: match current.map(|a| a.channel) {
+                None if self
+                    .registration
+                    .connector
+                    .as_ref()
+                    .is_some_and(|source| source.kind == crate::ConnectorKind::Git) =>
+                {
+                    GIT_CHANNEL
+                }
                 None if self.registration.connector.is_some() => ONLINE_CHANNEL,
                 None if offline.is_some() => OFFLINE_CHANNEL,
                 None => "Markdown",
@@ -478,8 +486,7 @@ impl Fold {
                                 (None, None) => true,
                                 (Some(registered), Some(revised)) => {
                                     e.connector_is_consistent()
-                                        && revised.kind == registered.kind
-                                        && revised.connection == registered.connection
+                                        && revised.keeps_registration_of(registered)
                                 }
                                 _ => false,
                             };
@@ -960,6 +967,10 @@ impl TopicWorkbenchService {
                 changed_at_micros: restoration.at,
             })
             .collect();
+        let git = match (&source.git, registrant_view) {
+            (Some(git), true) => Some(self.git_material_wire(refs, git).await?),
+            _ => None,
+        };
         Ok(ideapot_wire::connector::OnlineMaterialWire {
             source: self.body(&source.provider).await?,
             boundary: source.boundary.describe().into(),
@@ -975,9 +986,46 @@ impl TopicWorkbenchService {
             issue: source.issue.map(|issue| issue.describe().into()),
             can_import_again: actionable && refs.is_unconfirmed(),
             scope_revoked: refs.scope_revoked(),
-            can_refresh: actionable && !refs.is_unconfirmed(),
+            // A Git document cannot be refreshed or adopted yet.
+            can_refresh: actionable
+                && !refs.is_unconfirmed()
+                && source.kind != crate::ConnectorKind::Git,
             newer,
             access_restored,
+            git,
+        })
+    }
+    /// The registrant's view of a Git document: its location (parsed from the
+    /// stored `original_location`), the reference as requested and, once
+    /// read, the commit and blob it was pinned at.
+    async fn git_material_wire(
+        &self,
+        refs: &MaterialRefs,
+        git: &crate::GitSource,
+    ) -> Result<ideapot_wire::connector::GitMaterialWire, WorkbenchError> {
+        use ideapot_wire::connector::GitRefKindWire;
+        let location = self
+            .optional_body(refs.registration.original_location.as_ref())
+            .await?
+            .ok_or(WorkbenchError::Unavailable)?;
+        let (repository, path) =
+            crate::parse_git_location(&location).ok_or(WorkbenchError::Unavailable)?;
+        let (ref_kind, reference) = match &git.reference {
+            crate::GitReference::Branch(name) => (GitRefKindWire::Branch, self.body(name).await?),
+            crate::GitReference::Tag(name) => (GitRefKindWire::Tag, self.body(name).await?),
+            crate::GitReference::Commit(commit) => {
+                (GitRefKindWire::Commit, commit.as_str().to_owned())
+            }
+        };
+        Ok(ideapot_wire::connector::GitMaterialWire {
+            repository: repository.to_owned(),
+            path: path.to_owned(),
+            ref_kind,
+            reference,
+            tracked: ref_kind == GitRefKindWire::Branch,
+            commit: git.pin.as_ref().map(|pin| pin.commit.as_str().to_owned()),
+            committed_at_micros: git.pin.as_ref().map(|pin| pin.committed_at_micros),
+            blob: git.pin.as_ref().map(|pin| pin.blob.as_str().to_owned()),
         })
     }
     /// The binary original of version `version` (default: the current one)
@@ -1627,6 +1675,7 @@ fn summarize(view: &TopicWorkbenchWire, denied: usize) -> Vec<SummarySectionWire
 /// `MaterialWire::channel` of an offline record.
 const OFFLINE_CHANNEL: &str = "Offline record";
 const ONLINE_CHANNEL: &str = "Online material";
+const GIT_CHANNEL: &str = "Git document";
 
 /// `OfflineMaterialWire::kind` of an offline record.
 fn offline_kind_label(kind: OfflineKind) -> &'static str {
@@ -3894,6 +3943,7 @@ mod refresh_fact_tests {
                 body_sha256: Some(ContentDigest::of(body)),
                 issue: None,
                 revision: marker.map(reference),
+                git: None,
                 grant: Some(self.grant),
             }
         }
@@ -4426,5 +4476,145 @@ mod refresh_fact_tests {
                 "{name}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod git_fact_tests {
+    use super::*;
+    use crate::testkit::{
+        commit_memory::MemoryCommitPort,
+        connector_stub::seed_git_material,
+        determinism_fakes::{FakeClock, FakeId},
+    };
+    use crate::{
+        canonicalize, connector_scope_stream_id, handle_open_topic, Actor, ActorKind, CommitBatch,
+        CommitPort, ConnectorScopeEvent, ConnectorScopeRevoked, DomainEvent, EventHeader,
+        ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, LedgerReaderPort,
+        OpenTopicRequest, RecordedDomainEvent,
+    };
+
+    const OWNER: u128 = 1;
+    const MATERIAL: u128 = 0x700;
+
+    fn id(n: u128) -> Uuid {
+        Uuid::from_u128(n)
+    }
+
+    async fn world() -> (Arc<MemoryCommitPort>, Uuid, Uuid) {
+        let store = Arc::new(MemoryCommitPort::default());
+        store.set_handle(id(OWNER), "owner");
+        let ids = FakeId::new(1_000_000, 1_000);
+        let clock = FakeClock::new(1_700_000_000_000);
+        let topic = handle_open_topic(
+            store.as_ref(),
+            &ids,
+            &clock,
+            &Principal {
+                actor: Actor {
+                    kind: ActorKind::Human,
+                    id: id(OWNER).to_string(),
+                },
+            },
+            OpenTopicRequest {
+                command_id: id(0xC0DE_0000),
+                title: "Git".into(),
+                purpose: "Read a repository".into(),
+            },
+        )
+        .await
+        .expect("open topic")
+        .topic_id;
+        let grant = seed_git_material(
+            store.as_ref(),
+            store.as_ref(),
+            topic,
+            id(MATERIAL),
+            id(OWNER),
+            "Guide",
+            "# Guide\n",
+        )
+        .await;
+        (store, topic, grant)
+    }
+
+    async fn folded(store: &MemoryCommitPort, topic: Uuid) -> Fold {
+        let snapshot = store
+            .workbench_snapshot(topic)
+            .await
+            .expect("snapshot")
+            .expect("topic");
+        Fold::from_snapshot(&snapshot)
+    }
+
+    #[tokio::test]
+    async fn a_git_material_follows_the_connector_rules_without_a_kind_branch() {
+        let (store, topic, grant) = world().await;
+        let fold = folded(&store, topic).await;
+        let material = &fold.materials[&id(MATERIAL)];
+        assert_eq!(material.registration.audience, MaterialAudience::Registrant);
+        assert!(!material.malformed() && !material.is_unconfirmed());
+        assert!(!material.excluded() && !material.scope_revoked());
+        // No AI input path takes it, as for every online material.
+        assert!(material.ai_excluded());
+        assert_eq!(material.status().expect("status").channel, "Git document");
+        let source = material.current_connector().expect("a source");
+        assert_eq!(source.grant, Some(grant));
+        // The reviewed commit is not shown to anyone but the registrant.
+        assert!(material.source_revision_ref(false).is_none());
+        assert!(material.source_revision_ref(true).is_some());
+
+        // Revoking its grant excludes it exactly like a web material.
+        let stream = connector_scope_stream_id(topic);
+        let version = store.load_events(stream).await.expect("events").len() as u64;
+        let event = DomainEvent::ConnectorScope(ConnectorScopeEvent::ConnectorScopeRevoked(
+            ConnectorScopeRevoked {
+                topic_id: topic,
+                grant_id: grant,
+                revoked_by: id(OWNER),
+            },
+        ));
+        store
+            .commit(CommitBatch {
+                expected_versions: vec![ExpectedStreamVersion {
+                    stream_id: stream,
+                    version,
+                }],
+                topic_guard: None,
+                events: vec![RecordedDomainEvent {
+                    header: EventHeader {
+                        schema_version: 1,
+                        event_id: id(0x5eed_9999),
+                        causation_id: id(0xdead),
+                        correlation_id: id(0xdead),
+                        actor: Actor {
+                            kind: ActorKind::Human,
+                            id: id(OWNER).to_string(),
+                        },
+                        recorded_at: 2,
+                        stream_id: stream,
+                        payload: canonicalize(&event),
+                    },
+                    event,
+                }],
+                content_writes: Vec::new(),
+                attachment_writes: Vec::new(),
+                reservation_judged_at_micros: None,
+                idempotency: IdempotencyRecord {
+                    key: IdempotencyKey {
+                        principal_id: id(OWNER),
+                        command_type: "Fixture".into(),
+                        scope_marker: stream.to_string(),
+                        key: id(0x5eed_9998),
+                    },
+                    request_digest: [0; 32],
+                    result_bytes: Vec::new(),
+                },
+            })
+            .await
+            .expect("revoke");
+        let fold = folded(&store, topic).await;
+        let material = &fold.materials[&id(MATERIAL)];
+        assert!(material.scope_revoked() && material.excluded() && material.ai_excluded());
     }
 }

@@ -227,6 +227,212 @@ pub struct OnlineMaterialWire {
     /// only; each is shown until the same member records a later loss.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub access_restored: Vec<crate::workbench::ChangeReasonWire>,
+    /// Where a Git document lives and what was reviewed; present exactly for
+    /// a Git material and never in another member's read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<GitMaterialWire>,
+}
+
+pub const GIT_MAX_PATH_CHARS: usize = 1024;
+
+pub const GIT_NOT_HUMAN: &str = "Only a person can register a Git document.";
+pub const GIT_CHOOSE_SOURCE: &str = "Choose a Git source.";
+pub const GIT_CHOOSE_REPOSITORY: &str = "Choose a repository.";
+pub const GIT_PATH_EMPTY: &str = "Enter the path of the document.";
+pub const GIT_PATH_CONTROL: &str = "Remove control characters from the path.";
+pub const GIT_PATH_TOO_LONG: &str = "The path is too long (1024 characters at most).";
+pub const GIT_CHOOSE_REF_KIND: &str = "Choose a branch, tag or commit.";
+pub const GIT_REF_EMPTY: &str = "Enter a branch, tag or commit.";
+pub const GIT_REF_CONTROL: &str = "Remove control characters from the reference.";
+pub const GIT_REF_NAME_INVALID: &str = "Enter a valid branch or tag name.";
+pub const GIT_REF_COMMIT_INVALID: &str =
+    "Enter the full commit SHA (40 or 64 hexadecimal characters).";
+pub const GIT_PREVIEW_FIRST: &str = "Preview the Git document before registering.";
+/// Every refusal of a repository, path or connection outside what the
+/// operator and the topic allow, whether or not the target exists.
+pub const GIT_NOT_ALLOWED: &str = "This document is not among the allowed Git sources.";
+/// 11.6 refusals of refreshing and adopting for a Git material (until a
+/// later ticket supports them).
+pub const GIT_REFRESH_UNAVAILABLE: &str = "Refreshing a Git document is not available yet.";
+pub const GIT_ADOPT_UNAVAILABLE: &str =
+    "Adopting a newer version of a Git document is not available yet.";
+
+/// The kind of reference a member names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GitRefKindWire {
+    Branch,
+    Tag,
+    Commit,
+}
+
+/// The refusal of a raw Git path the browser can judge without the
+/// operator's configuration: control characters (before any trimming), empty
+/// and too long, in that order.
+pub fn git_path_problem(raw: &str) -> Option<&'static str> {
+    if crate::client_text_has_controls(raw, false) {
+        return Some(GIT_PATH_CONTROL);
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Some(GIT_PATH_EMPTY);
+    }
+    (trimmed.chars().count() > GIT_MAX_PATH_CHARS).then_some(GIT_PATH_TOO_LONG)
+}
+
+/// A branch or tag name as `git check-ref-format` is narrowed here: 1 to 255
+/// characters of `[A-Za-z0-9._/-]`, no `..` or `//`, not starting or ending
+/// with `/` or `.`, not ending in `.lock`; and each `/`-separated component
+/// is non-empty, does not start with `.` and does not end in `.lock`.
+pub fn git_ref_name_is_valid(name: &str) -> bool {
+    (1..=255).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'))
+        && !name.contains("..")
+        && !name.contains("//")
+        && !name.starts_with(['/', '.'])
+        && !name.ends_with(['/', '.'])
+        && !name.ends_with(".lock")
+        && name
+            .split('/')
+            .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"))
+}
+
+/// The refusal of a raw reference of `kind`: control characters (before any
+/// trimming), empty, then the kind's own syntax; a commit is the full id only.
+pub fn git_reference_problem(kind: GitRefKindWire, raw: &str) -> Option<&'static str> {
+    if crate::client_text_has_controls(raw, false) {
+        return Some(GIT_REF_CONTROL);
+    }
+    let text = raw.trim();
+    if text.is_empty() {
+        return Some(GIT_REF_EMPTY);
+    }
+    match kind {
+        GitRefKindWire::Branch | GitRefKindWire::Tag => {
+            (!git_ref_name_is_valid(text)).then_some(GIT_REF_NAME_INVALID)
+        }
+        GitRefKindWire::Commit => (!matches!(text.len(), 40 | 64)
+            || !text.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then_some(GIT_REF_COMMIT_INVALID),
+    }
+}
+
+/// One allowed repository of a Git source and the path prefixes the topic
+/// allows in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitRepositoryWire {
+    pub repository: String,
+    /// The path prefix of each active grant, `/` for the whole repository.
+    pub allowed_prefixes: Vec<String>,
+}
+
+/// One Git connection with at least one allowed repository for the topic.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitSourceWire {
+    pub connection: String,
+    pub label: String,
+    pub repositories: Vec<GitRepositoryWire>,
+}
+
+/// The Git connections a member may read from for one topic; empty when the
+/// deployment or the topic allows none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitSourcesWire {
+    pub sources: Vec<GitSourceWire>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitDocumentPreviewRequestWire {
+    pub topic_id: Uuid,
+    pub connection: String,
+    pub repository: String,
+    pub path: String,
+    pub ref_kind: GitRefKindWire,
+    pub reference: String,
+}
+
+/// What a Git preview found; nothing is stored. A failed read is
+/// `Unconfirmed`, never an empty document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum GitDocumentPreviewWire {
+    Fetched {
+        repository: String,
+        path: String,
+        ref_kind: GitRefKindWire,
+        /// The branch or tag name, or the commit the member typed.
+        reference: String,
+        /// Whether later versions are tracked: only for a branch.
+        tracked: bool,
+        /// The commit the reference pointed at, pinned as the reviewed version.
+        commit: String,
+        committed_at_micros: i64,
+        blob: String,
+        source: String,
+        boundary: String,
+        collected_at_micros: i64,
+        /// Lowercase SHA-256 hex of the stored text.
+        sha256: String,
+        /// `Markdown` or `Plain text`.
+        format: String,
+        size_bytes: u64,
+        chars: u64,
+        body: String,
+    },
+    Unconfirmed {
+        repository: String,
+        path: String,
+        ref_kind: GitRefKindWire,
+        reference: String,
+        source: String,
+        boundary: String,
+        collected_at_micros: i64,
+        reason: String,
+    },
+}
+
+/// What the member saw in the Git preview.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GitExpectationWire {
+    /// Register only if the reference still resolves to this commit and the
+    /// document still has this SHA-256 (lowercase hex).
+    Fetched { sha256: String, commit: String },
+    /// Register as unconfirmed only if the read still fails.
+    Unconfirmed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitDocumentRegisterWire {
+    pub topic_id: Uuid,
+    pub command_id: Uuid,
+    pub connection: String,
+    pub repository: String,
+    pub path: String,
+    pub ref_kind: GitRefKindWire,
+    pub reference: String,
+    pub title: String,
+    pub expectation: GitExpectationWire,
+}
+
+/// Where a Git material lives, as its registrant reads it. No connection id,
+/// address or token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitMaterialWire {
+    pub repository: String,
+    pub path: String,
+    pub ref_kind: GitRefKindWire,
+    pub reference: String,
+    /// Only a branch is tracked.
+    pub tracked: bool,
+    /// The reviewed commit; absent while unconfirmed.
+    pub commit: Option<String>,
+    pub committed_at_micros: Option<i64>,
+    pub blob: Option<String>,
 }
 
 /// What the registrant may know about the newer version found at the
@@ -568,5 +774,406 @@ mod tests {
             "Could not refresh: The source denied access. Nothing was changed."
         );
         assert_eq!(online_adopted(2), "Adopted as version 2.");
+    }
+    fn keys(value: &impl Serialize) -> Vec<String> {
+        let mut keys: Vec<String> = serde_json::to_value(value)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    #[test]
+    fn the_git_requests_reject_unknown_fields_and_keep_their_shape() {
+        let preview = GitDocumentPreviewRequestWire {
+            topic_id: Uuid::from_u128(1),
+            connection: "fake-git".into(),
+            repository: "team/handbook".into(),
+            path: "docs/guide.md".into(),
+            ref_kind: GitRefKindWire::Branch,
+            reference: "main".into(),
+        };
+        assert_eq!(
+            keys(&preview),
+            [
+                "connection",
+                "path",
+                "ref_kind",
+                "reference",
+                "repository",
+                "topic_id"
+            ]
+        );
+        let text = serde_json::to_string(&preview).unwrap();
+        assert_eq!(
+            serde_json::from_str::<GitDocumentPreviewRequestWire>(&text).unwrap(),
+            preview
+        );
+        assert!(serde_json::from_str::<GitDocumentPreviewRequestWire>(
+            &text.replace('}', r#","extra":1}"#)
+        )
+        .is_err());
+        let register = GitDocumentRegisterWire {
+            topic_id: Uuid::from_u128(1),
+            command_id: Uuid::from_u128(2),
+            connection: "fake-git".into(),
+            repository: "team/handbook".into(),
+            path: "docs/guide.md".into(),
+            ref_kind: GitRefKindWire::Commit,
+            reference: "a".repeat(40),
+            title: "Guide".into(),
+            expectation: GitExpectationWire::Fetched {
+                sha256: "0".repeat(64),
+                commit: "a".repeat(40),
+            },
+        };
+        assert_eq!(
+            keys(&register),
+            [
+                "command_id",
+                "connection",
+                "expectation",
+                "path",
+                "ref_kind",
+                "reference",
+                "repository",
+                "title",
+                "topic_id"
+            ]
+        );
+        let text = serde_json::to_string(&register).unwrap();
+        assert_eq!(
+            serde_json::from_str::<GitDocumentRegisterWire>(&text).unwrap(),
+            register
+        );
+        assert!(serde_json::from_str::<GitDocumentRegisterWire>(
+            &text.replace('}', r#","extra":1}"#)
+        )
+        .is_err());
+        // The reference kind and the expectation are closed values.
+        for kind in ["Branch", "head", "ref", ""] {
+            assert!(
+                serde_json::from_str::<GitDocumentPreviewRequestWire>(&text_with_kind(
+                    &preview, kind
+                ))
+                .is_err()
+            );
+        }
+        assert_eq!(
+            serde_json::to_string(&GitExpectationWire::Unconfirmed).unwrap(),
+            r#"{"kind":"unconfirmed"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&GitExpectationWire::Fetched {
+                sha256: "s".into(),
+                commit: "c".into()
+            })
+            .unwrap(),
+            r#"{"kind":"fetched","sha256":"s","commit":"c"}"#
+        );
+        for (kind, name) in [
+            (GitRefKindWire::Branch, "branch"),
+            (GitRefKindWire::Tag, "tag"),
+            (GitRefKindWire::Commit, "commit"),
+        ] {
+            assert_eq!(serde_json::to_string(&kind).unwrap(), format!("\"{name}\""));
+        }
+    }
+
+    fn text_with_kind(preview: &GitDocumentPreviewRequestWire, kind: &str) -> String {
+        serde_json::to_string(preview)
+            .unwrap()
+            .replace(r#""ref_kind":"branch""#, &format!(r#""ref_kind":"{kind}""#))
+    }
+
+    #[test]
+    fn the_git_answers_keep_their_key_sets() {
+        assert_eq!(
+            keys(&GitSourcesWire {
+                sources: vec![GitSourceWire {
+                    connection: "fake-git".into(),
+                    label: "Fake Git host".into(),
+                    repositories: vec![GitRepositoryWire {
+                        repository: "team/handbook".into(),
+                        allowed_prefixes: vec!["/docs/".into()],
+                    }],
+                }],
+            }),
+            ["sources"]
+        );
+        let source = GitSourceWire {
+            connection: "c".into(),
+            label: "l".into(),
+            repositories: vec![GitRepositoryWire {
+                repository: "r".into(),
+                allowed_prefixes: vec![],
+            }],
+        };
+        assert_eq!(keys(&source), ["connection", "label", "repositories"]);
+        assert_eq!(
+            keys(&source.repositories[0]),
+            ["allowed_prefixes", "repository"]
+        );
+        let fetched = GitDocumentPreviewWire::Fetched {
+            repository: "r".into(),
+            path: "p".into(),
+            ref_kind: GitRefKindWire::Tag,
+            reference: "v1".into(),
+            tracked: false,
+            commit: "c".into(),
+            committed_at_micros: 1,
+            blob: "b".into(),
+            source: "s".into(),
+            boundary: "Connection-internal document".into(),
+            collected_at_micros: 2,
+            sha256: "h".into(),
+            format: "Markdown".into(),
+            size_bytes: 3,
+            chars: 3,
+            body: "x".into(),
+        };
+        assert_eq!(
+            keys(&fetched),
+            [
+                "blob",
+                "body",
+                "boundary",
+                "chars",
+                "collected_at_micros",
+                "commit",
+                "committed_at_micros",
+                "format",
+                "outcome",
+                "path",
+                "ref_kind",
+                "reference",
+                "repository",
+                "sha256",
+                "size_bytes",
+                "source",
+                "tracked"
+            ]
+        );
+        let unconfirmed = GitDocumentPreviewWire::Unconfirmed {
+            repository: "r".into(),
+            path: "p".into(),
+            ref_kind: GitRefKindWire::Commit,
+            reference: "c".into(),
+            source: "s".into(),
+            boundary: "b".into(),
+            collected_at_micros: 2,
+            reason: "why".into(),
+        };
+        assert_eq!(
+            keys(&unconfirmed),
+            [
+                "boundary",
+                "collected_at_micros",
+                "outcome",
+                "path",
+                "reason",
+                "ref_kind",
+                "reference",
+                "repository",
+                "source"
+            ]
+        );
+        for preview in [fetched, unconfirmed] {
+            let text = serde_json::to_string(&preview).unwrap();
+            assert_eq!(
+                serde_json::from_str::<GitDocumentPreviewWire>(&text).unwrap(),
+                preview
+            );
+        }
+        let material = GitMaterialWire {
+            repository: "r".into(),
+            path: "p".into(),
+            ref_kind: GitRefKindWire::Branch,
+            reference: "main".into(),
+            tracked: true,
+            commit: Some("c".into()),
+            committed_at_micros: Some(1),
+            blob: Some("b".into()),
+        };
+        assert_eq!(
+            keys(&material),
+            [
+                "blob",
+                "commit",
+                "committed_at_micros",
+                "path",
+                "ref_kind",
+                "reference",
+                "repository",
+                "tracked"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_web_material_has_no_git_key_and_a_git_one_has_it() {
+        let web = OnlineMaterialWire {
+            source: "s".into(),
+            boundary: "b".into(),
+            collected_at_micros: 1,
+            version_kind: None,
+            sha256: None,
+            issue: None,
+            can_import_again: false,
+            scope_revoked: false,
+            can_refresh: false,
+            newer: None,
+            access_restored: Vec::new(),
+            git: None,
+        };
+        assert!(!keys(&web).contains(&"git".to_owned()));
+        let json = serde_json::to_string(&web).unwrap();
+        assert_eq!(
+            serde_json::from_str::<OnlineMaterialWire>(&json).unwrap(),
+            web
+        );
+        let git = OnlineMaterialWire {
+            git: Some(GitMaterialWire {
+                repository: "r".into(),
+                path: "p".into(),
+                ref_kind: GitRefKindWire::Tag,
+                reference: "v1".into(),
+                tracked: false,
+                commit: None,
+                committed_at_micros: None,
+                blob: None,
+            }),
+            ..web
+        };
+        assert!(keys(&git).contains(&"git".to_owned()));
+        let json = serde_json::to_string(&git).unwrap();
+        assert_eq!(
+            serde_json::from_str::<OnlineMaterialWire>(&json).unwrap(),
+            git
+        );
+    }
+
+    #[test]
+    fn the_git_sentences_are_fixed() {
+        for (sentence, expected) in [
+            (GIT_NOT_HUMAN, "Only a person can register a Git document."),
+            (GIT_CHOOSE_SOURCE, "Choose a Git source."),
+            (GIT_CHOOSE_REPOSITORY, "Choose a repository."),
+            (GIT_PATH_EMPTY, "Enter the path of the document."),
+            (GIT_PATH_CONTROL, "Remove control characters from the path."),
+            (
+                GIT_PATH_TOO_LONG,
+                "The path is too long (1024 characters at most).",
+            ),
+            (GIT_CHOOSE_REF_KIND, "Choose a branch, tag or commit."),
+            (GIT_REF_EMPTY, "Enter a branch, tag or commit."),
+            (
+                GIT_REF_CONTROL,
+                "Remove control characters from the reference.",
+            ),
+            (GIT_REF_NAME_INVALID, "Enter a valid branch or tag name."),
+            (
+                GIT_REF_COMMIT_INVALID,
+                "Enter the full commit SHA (40 or 64 hexadecimal characters).",
+            ),
+            (
+                GIT_PREVIEW_FIRST,
+                "Preview the Git document before registering.",
+            ),
+            (
+                GIT_NOT_ALLOWED,
+                "This document is not among the allowed Git sources.",
+            ),
+            (
+                GIT_REFRESH_UNAVAILABLE,
+                "Refreshing a Git document is not available yet.",
+            ),
+            (
+                GIT_ADOPT_UNAVAILABLE,
+                "Adopting a newer version of a Git document is not available yet.",
+            ),
+        ] {
+            assert_eq!(sentence, expected);
+        }
+        assert_eq!(GIT_MAX_PATH_CHARS, 1024);
+    }
+
+    #[test]
+    fn a_git_path_is_judged_for_controls_then_emptiness_then_length() {
+        assert_eq!(git_path_problem("docs/guide.md"), None);
+        assert_eq!(git_path_problem("  docs/guide.md  "), None);
+        assert_eq!(git_path_problem(""), Some(GIT_PATH_EMPTY));
+        assert_eq!(git_path_problem("   "), Some(GIT_PATH_EMPTY));
+        assert_eq!(git_path_problem(" a\n"), Some(GIT_PATH_CONTROL));
+        assert_eq!(git_path_problem("a\tb"), Some(GIT_PATH_CONTROL));
+        assert_eq!(git_path_problem(&"a".repeat(1024)), None);
+        assert_eq!(git_path_problem(&"a".repeat(1025)), Some(GIT_PATH_TOO_LONG));
+    }
+
+    #[test]
+    fn a_git_reference_is_judged_by_its_kind() {
+        use GitRefKindWire::{Branch, Commit, Tag};
+        let longest = "a".repeat(255);
+        for name in ["main", "release/1.0", "v1", "a_b-c.d", longest.as_str()] {
+            assert!(git_ref_name_is_valid(name), "{name}");
+            assert_eq!(git_reference_problem(Branch, name), None, "{name}");
+            assert_eq!(git_reference_problem(Tag, name), None, "{name}");
+        }
+        let too_long = "a".repeat(256);
+        for name in [
+            "",
+            "/a",
+            "a/",
+            ".a",
+            "a.",
+            "a..b",
+            "a//b",
+            "a b",
+            "a@{b",
+            "a.lock",
+            "feature/./guide",
+            "feature/.hidden/x",
+            "a/b.lock/c",
+            "ä",
+            too_long.as_str(),
+        ] {
+            assert!(!git_ref_name_is_valid(name), "{name}");
+        }
+        assert_eq!(git_reference_problem(Branch, ""), Some(GIT_REF_EMPTY));
+        assert_eq!(git_reference_problem(Tag, "  "), Some(GIT_REF_EMPTY));
+        assert_eq!(git_reference_problem(Branch, "a\nb"), Some(GIT_REF_CONTROL));
+        assert_eq!(
+            git_reference_problem(Tag, "a..b"),
+            Some(GIT_REF_NAME_INVALID)
+        );
+        // A commit is the full id, 40 or 64 hexadecimal characters, never a name.
+        let sha1 = "0123456789abcdef0123456789abcdef01234567";
+        let sha256 = "a".repeat(64);
+        assert_eq!(git_reference_problem(Commit, sha1), None);
+        assert_eq!(git_reference_problem(Commit, &sha256), None);
+        assert_eq!(
+            git_reference_problem(Commit, &sha1.to_uppercase()),
+            None,
+            "the server lowercases it"
+        );
+        let overlong = format!("{sha1}0");
+        let not_hex = "g".repeat(40);
+        for text in [
+            "main",
+            &sha1[..39],
+            &sha1[..7],
+            overlong.as_str(),
+            not_hex.as_str(),
+        ] {
+            assert_eq!(
+                git_reference_problem(Commit, text),
+                Some(GIT_REF_COMMIT_INVALID),
+                "{text}"
+            );
+        }
     }
 }

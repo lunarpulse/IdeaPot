@@ -19,12 +19,12 @@ owns**. The product never stores, shows, logs or asks for the value.
 
 ## Configuration
 
-`IDEAPOT_CONNECTORS_CONFIG` names a versioned JSON file (version **2**; a
-version 1 file stops startup). Each connection says how it authenticates and
+`IDEAPOT_CONNECTORS_CONFIG` names a versioned JSON file (version **3**; an
+older file stops startup). Each connection says how it authenticates and
 names a secret **file**, never a value:
 
 ```json
-{ "version": 2, "basis": "fixture", "connections": [
+{ "version": 3, "basis": "fixture", "connections": [
   { "id": "docs", "kind": "web", "label": "Team docs",
     "boundary": "connection_internal", "network": "private",
     "origins": ["https://docs.example.org"],
@@ -58,6 +58,38 @@ names a secret **file**, never a value:
   below), so a late deployment or a rotation in progress is allowed.
 
 Startup errors name the connection id only, never a value or a path.
+
+### A Git connection
+
+A `git` connection reads Markdown and text documents from a GitHub-compatible
+REST API. It takes `api_base` and `repositories` instead of `boundary` and
+`origins`, and the same `auth` and `network`:
+
+```json
+  { "id": "handbook", "kind": "git", "label": "Team Git host", "network": "private",
+    "api_base": "https://git.example.org/api/v3",
+    "repositories": ["team/handbook"],
+    "auth": { "scheme": "bearer", "secret_file": "handbook-token" } }
+```
+
+- Create the token at the Git host with read access to the contents of the
+  listed repositories and nothing else (on GitHub, a fine-grained token with
+  `Contents: read` and `Metadata: read` on exactly those repositories). A
+  token can read more than `repositories` lists; IdeaPot still refuses every
+  repository outside the list and every path a topic's grant does not allow
+  (`admin connector-scope grant … --repository owner/name [--path-prefix
+  /docs/]`), but a leaked token is as wide as the host made it.
+- `api_base` is `http` or `https`, names a domain (no IP address, user name,
+  query or fragment) and has no trailing `/`; GitHub Enterprise Server uses
+  `https://<host>/api/v3`. Redirects are not followed: a renamed repository
+  is fixed in the configuration, not by the host.
+- `bearer` over `http` needs `"allow_http_credentials": true`, which exists
+  for the e2e fake host only.
+- Wiring, file rules, rotation, revocation and `ideapot-cli connectors check`
+  are the same as for a web connection. The e2e profiles install a baseline
+  `fake-git-token` before any spec runs (`e2e/global-setup.ts`), so the check
+  reports the Git connection whichever spec runs first; the Git spec replaces
+  it with a random token of its own.
 
 ## Wiring the files
 

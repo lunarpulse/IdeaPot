@@ -42,8 +42,8 @@ use ideapot_application::connectors_config::{
 };
 use ideapot_application::input_budget::WebBudget;
 use ideapot_application::{
-    ConnectorCredentialPort, ConnectorFetchPort, ConnectorIssue, FetchedBody, OnlineFormat,
-    WebFetchOutcome, WebFetchRequest,
+    ConnectorCredentialPort, ConnectorFetchPort, ConnectorIssue, FetchedBody, GitFetchOutcome,
+    GitFetchRequest, OnlineFormat, WebFetchOutcome, WebFetchRequest,
 };
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{
@@ -79,15 +79,15 @@ impl std::fmt::Display for Unresolved {
 
 impl std::error::Error for Unresolved {}
 
-type Lookup = Pin<Box<dyn Future<Output = Option<Vec<IpAddr>>> + Send>>;
+pub(super) type Lookup = Pin<Box<dyn Future<Output = Option<Vec<IpAddr>>> + Send>>;
 
 /// How names become addresses; the system resolver in operation, a script in
 /// the adapter tests.
-trait NameLookup: Send + Sync {
+pub(super) trait NameLookup: Send + Sync {
     fn lookup(&self, host: &str) -> Lookup;
 }
 
-struct SystemLookup;
+pub(super) struct SystemLookup;
 
 impl NameLookup for SystemLookup {
     fn lookup(&self, host: &str) -> Lookup {
@@ -102,14 +102,14 @@ impl NameLookup for SystemLookup {
 /// What the guard accepts: the connection's network policy, plus (fake
 /// sources only) loopback for in-process fixtures.
 #[derive(Clone, Copy)]
-struct Guard {
+pub(super) struct Guard {
     policy: NetworkPolicy,
     #[cfg(feature = "connector-fake")]
     allow_loopback: bool,
 }
 
 impl Guard {
-    fn operational(policy: NetworkPolicy) -> Self {
+    pub(super) fn operational(policy: NetworkPolicy) -> Self {
         Self {
             policy,
             #[cfg(feature = "connector-fake")]
@@ -117,7 +117,16 @@ impl Guard {
         }
     }
 
-    fn permits(self, ip: IpAddr) -> bool {
+    /// The guard of an in-process fixture: loopback is permitted.
+    #[cfg(feature = "connector-fake")]
+    pub(super) fn loopback_fixture(policy: NetworkPolicy) -> Self {
+        Self {
+            policy,
+            allow_loopback: true,
+        }
+    }
+
+    pub(super) fn permits(self, ip: IpAddr) -> bool {
         #[cfg(feature = "connector-fake")]
         if self.allow_loopback && ip.is_loopback() {
             return true;
@@ -157,7 +166,7 @@ impl Resolve for GuardResolver {
 
 /// The source answered with something that is not a readable HTTP response
 /// head (hyper's own parse predicates; no error text is read).
-fn malformed_head(error: &reqwest::Error) -> bool {
+pub(super) fn malformed_head(error: &reqwest::Error) -> bool {
     let mut source = std::error::Error::source(error);
     while let Some(cause) = source {
         if let Some(hyper) = cause.downcast_ref::<hyper::Error>() {
@@ -172,7 +181,7 @@ fn malformed_head(error: &reqwest::Error) -> bool {
 }
 
 /// The reqwest error says the guard refused the name.
-fn refused_by_guard(error: &reqwest::Error) -> bool {
+pub(super) fn refused_by_guard(error: &reqwest::Error) -> bool {
     let mut source = std::error::Error::source(error);
     while let Some(cause) = source {
         if cause.is::<BlockedAddress>() {
@@ -190,12 +199,15 @@ pub struct WebFetcher {
     credentials: FileCredentialStore,
 }
 
-fn build_client(guard: Guard, names: Arc<dyn NameLookup>) -> Result<Client, String> {
+/// A client that follows no redirect, takes no proxy and no compression, and
+/// resolves names only through the guard.
+pub(super) fn build_client(
+    guard: Guard,
+    names: Arc<dyn NameLookup>,
+    accept: &'static str,
+) -> Result<Client, String> {
     let mut headers = HeaderMap::new();
-    headers.insert(
-        ACCEPT,
-        HeaderValue::from_static("text/markdown, text/plain;q=0.9"),
-    );
+    headers.insert(ACCEPT, HeaderValue::from_static(accept));
     headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
     Client::builder()
         .no_proxy()
@@ -206,7 +218,7 @@ fn build_client(guard: Guard, names: Arc<dyn NameLookup>) -> Result<Client, Stri
         .connect_timeout(Duration::from_secs(10))
         .dns_resolver(Arc::new(GuardResolver { guard, names }))
         .build()
-        .map_err(|_| "connectors: the web client could not be built".to_owned())
+        .map_err(|_| "connectors: the client could not be built".to_owned())
 }
 
 impl WebFetcher {
@@ -228,11 +240,14 @@ impl WebFetcher {
         guard: impl Fn(NetworkPolicy) -> Guard,
     ) -> Result<Self, String> {
         let mut clients = BTreeMap::new();
-        for connection in config.connections() {
+        for connection in config.web_connections() {
             let guard = guard(connection.network);
             clients.insert(
                 connection.id.clone(),
-                (build_client(guard, names.clone())?, guard),
+                (
+                    build_client(guard, names.clone(), "text/markdown, text/plain;q=0.9")?,
+                    guard,
+                ),
             );
         }
         Ok(Self {
@@ -491,6 +506,12 @@ impl ConnectorFetchPort for WebFetcher {
             Err(_) => WebFetchOutcome::Failed(ConnectorIssue::TimedOut),
         }
     }
+
+    /// A web fetcher serves no Git connection: the composite routes Git
+    /// reads to the Git fetcher.
+    async fn fetch_git(&self, _request: GitFetchRequest<'_>) -> GitFetchOutcome {
+        GitFetchOutcome::Refused
+    }
 }
 
 /// Fixture constructors for the adapter tests and the test-kit's fake
@@ -509,21 +530,11 @@ impl WebFetcher {
         config: ConnectorsConfig,
         resolver: impl Fn(&str) -> Option<Vec<IpAddr>> + Send + Sync + 'static,
     ) -> Result<Self, String> {
-        struct Script<F>(F);
-        impl<F: Fn(&str) -> Option<Vec<IpAddr>> + Send + Sync> NameLookup for Script<F> {
-            fn lookup(&self, host: &str) -> Lookup {
-                let found = (self.0)(host);
-                Box::pin(async move { found })
-            }
-        }
         Self::build(
             config,
             FileCredentialStore::unconfigured(),
             Arc::new(Script(resolver)),
-            |policy| Guard {
-                policy,
-                allow_loopback: true,
-            },
+            Guard::loopback_fixture,
         )
     }
 
@@ -531,6 +542,18 @@ impl WebFetcher {
     pub fn with_credentials(mut self, credentials: FileCredentialStore) -> Self {
         self.credentials = credentials;
         self
+    }
+}
+
+/// A name lookup answered by a function: the fixtures' stand-in for DNS.
+#[cfg(feature = "connector-fake")]
+pub(super) struct Script<F>(pub(super) F);
+
+#[cfg(feature = "connector-fake")]
+impl<F: Fn(&str) -> Option<Vec<IpAddr>> + Send + Sync> NameLookup for Script<F> {
+    fn lookup(&self, host: &str) -> Lookup {
+        let found = (self.0)(host);
+        Box::pin(async move { found })
     }
 }
 
@@ -557,7 +580,7 @@ mod tests {
     #[tokio::test]
     async fn credentials_never_go_over_http_unless_the_connection_allows_it() {
         let config = ConnectorsConfig::parse(
-            r#"{"version":2,"basis":"b","connections":[{"id":"c1","kind":"web","label":"L",
+            r#"{"version":3,"basis":"b","connections":[{"id":"c1","kind":"web","label":"L",
             "boundary":"connection_internal","network":"private","origins":["http://auth.test:1"],
             "auth":{"scheme":"bearer","secret_file":"tok"},"allow_http_credentials":true}]}"#,
         )

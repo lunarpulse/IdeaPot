@@ -810,7 +810,7 @@ async fn admin_sharing(args: &[String]) -> Result<(), Box<dyn std::error::Error>
 }
 
 /// The usage of `admin connector-scope`; a malformed command exits 2.
-const CONNECTOR_SCOPE_USAGE: &str = "expected: admin connector-scope grant|revoke --as <handle> --topic <uuid> --connection <id> --origin <origin> [--path-prefix <prefix>] [--command-id <uuid>]; admin connector-scope list --as <handle> --topic <uuid>";
+const CONNECTOR_SCOPE_USAGE: &str = "expected: admin connector-scope grant|revoke --as <handle> --topic <uuid> --connection <id> (--origin <origin> | --repository <owner/name>) [--path-prefix <prefix>] [--command-id <uuid>]; admin connector-scope list --as <handle> --topic <uuid>";
 
 #[derive(Debug)]
 struct ConnectorScopeCommand<'a> {
@@ -824,7 +824,7 @@ enum ConnectorScopeOperation<'a> {
     Change {
         grant: bool,
         connection: &'a str,
-        origin: &'a str,
+        target: ideapot_application::ScopeTarget,
         path_prefix: Option<&'a str>,
         command_id: Option<Uuid>,
     },
@@ -848,6 +848,7 @@ fn parse_connector_scope_command(args: &[String]) -> Result<ConnectorScopeComman
     let mut topic = None;
     let mut connection = None;
     let mut origin = None;
+    let mut repository = None;
     let mut path_prefix = None;
     let mut command_id = None;
     let mut remaining = flags;
@@ -857,9 +858,10 @@ fn parse_connector_scope_command(args: &[String]) -> Result<ConnectorScopeComman
             "--topic" => &mut topic,
             "--connection" if !list => &mut connection,
             "--origin" if !list => &mut origin,
+            "--repository" if !list => &mut repository,
             "--path-prefix" if !list => &mut path_prefix,
             "--command-id" if !list => &mut command_id,
-            "--connection" | "--origin" | "--path-prefix" | "--command-id" => {
+            "--connection" | "--origin" | "--repository" | "--path-prefix" | "--command-id" => {
                 return Err(format!(
                     "{flag} is not supported for connector-scope {action}"
                 ));
@@ -884,7 +886,16 @@ fn parse_connector_scope_command(args: &[String]) -> Result<ConnectorScopeComman
         ConnectorScopeOperation::Change {
             grant: action == "grant",
             connection: connection.ok_or("missing --connection")?,
-            origin: origin.ok_or("missing --origin")?,
+            target: match (origin, repository) {
+                (Some(origin), None) => ideapot_application::ScopeTarget::Origin(origin.to_owned()),
+                (None, Some(repository)) => {
+                    ideapot_application::ScopeTarget::Repository(repository.to_owned())
+                }
+                (Some(_), Some(_)) => {
+                    return Err("--origin and --repository exclude each other".into())
+                }
+                (None, None) => return Err("missing --origin or --repository".into()),
+            },
             path_prefix,
             command_id: command_id
                 .map(|value: &str| {
@@ -954,7 +965,7 @@ async fn admin_connector_scope(args: &[String]) -> Result<(), Box<dyn std::error
         ConnectorScopeOperation::Change {
             grant,
             connection,
-            origin,
+            target,
             path_prefix,
             command_id,
         } => {
@@ -963,7 +974,7 @@ async fn admin_connector_scope(args: &[String]) -> Result<(), Box<dyn std::error
                 command_id: command_id
                     .unwrap_or_else(|| ideapot_application::IdPort::next_uuid(&UuidV7Id)),
                 connection: connection.to_owned(),
-                origin: origin.to_owned(),
+                target,
                 path_prefix: path_prefix.map(str::to_owned),
             };
             // A refused input never opens a backend.
@@ -1028,6 +1039,7 @@ async fn admin_connector_scope(args: &[String]) -> Result<(), Box<dyn std::error
 #[cfg(test)]
 mod connector_scope_command_tests {
     use super::{parse_connector_scope_command, ConnectorScopeOperation};
+    use ideapot_application::ScopeTarget;
     use ideapot_kernel::Uuid;
 
     const TOPIC: &str = "00000000-0000-4000-8000-000000000001";
@@ -1052,6 +1064,7 @@ mod connector_scope_command_tests {
                 "--topic",
                 "--connection",
                 "--origin",
+                "--repository",
                 "--path-prefix",
                 "--command-id",
             ],
@@ -1074,6 +1087,7 @@ mod connector_scope_command_tests {
                 "--topic",
                 "--connection",
                 "--origin",
+                "--repository",
                 "--path-prefix",
                 "--command-id",
             ],
@@ -1083,11 +1097,12 @@ mod connector_scope_command_tests {
             &["--as", "--topic"],
         ),
     ];
-    const ALL_FLAGS: [&str; 6] = [
+    const ALL_FLAGS: [&str; 7] = [
         "--as",
         "--topic",
         "--connection",
         "--origin",
+        "--repository",
         "--path-prefix",
         "--command-id",
     ];
@@ -1122,19 +1137,74 @@ mod connector_scope_command_tests {
                 ConnectorScopeOperation::Change {
                     grant,
                     connection,
-                    origin,
+                    target,
                     path_prefix,
                     command_id,
                 } => {
                     assert_eq!(grant, action == "grant");
                     assert_eq!(connection, "fake-docs");
-                    assert_eq!(origin, "http://connector-fake:8090");
+                    assert_eq!(
+                        target,
+                        ScopeTarget::Origin("http://connector-fake:8090".into())
+                    );
                     assert_eq!(path_prefix, Some("/docs/scoped/"));
                     assert_eq!(command_id, Some(COMMAND_ID.parse::<Uuid>().unwrap()));
                 }
                 other => panic!("expected a change, got {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn a_git_scope_names_a_repository_instead_of_an_origin() {
+        let input = args(&[
+            "connector-scope",
+            "grant",
+            "--as",
+            "admin",
+            "--topic",
+            TOPIC,
+            "--connection",
+            "fake-git",
+            "--repository",
+            "team/handbook",
+            "--path-prefix",
+            "/docs/",
+        ]);
+        let parsed = parse_connector_scope_command(&input).unwrap();
+        match parsed.operation {
+            ConnectorScopeOperation::Change {
+                connection,
+                target,
+                path_prefix,
+                ..
+            } => {
+                assert_eq!(connection, "fake-git");
+                assert_eq!(target, ScopeTarget::Repository("team/handbook".into()));
+                assert_eq!(path_prefix, Some("/docs/"));
+            }
+            other => panic!("expected a change, got {other:?}"),
+        }
+        // Both targets at once is refused whichever comes first.
+        for extra in [
+            ["--origin", "http://connector-fake:8090"],
+            ["--repository", "team/other"],
+        ] {
+            let mut both = input.clone();
+            both.extend(args(&extra));
+            let error = parse_connector_scope_command(&both).unwrap_err();
+            assert!(
+                error == "--origin and --repository exclude each other"
+                    || error == "duplicate --repository",
+                "{error}"
+            );
+        }
+        let mut list = args(COMMANDS[2].0);
+        list.extend(args(&["--repository", "team/handbook"]));
+        assert_eq!(
+            parse_connector_scope_command(&list).unwrap_err(),
+            "--repository is not supported for connector-scope list"
+        );
     }
 
     #[test]
@@ -1219,10 +1289,11 @@ mod connector_scope_command_tests {
                         input.extend(args(pair));
                     }
                 }
-                assert_eq!(
-                    parse_connector_scope_command(&input).unwrap_err(),
-                    format!("missing {}", omitted[0])
-                );
+                let expected = match omitted[0] {
+                    "--origin" => "missing --origin or --repository".to_owned(),
+                    flag => format!("missing {flag}"),
+                };
+                assert_eq!(parse_connector_scope_command(&input).unwrap_err(), expected);
             }
         }
     }

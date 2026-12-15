@@ -1,0 +1,122 @@
+{
+  "repositories": {
+    "team/handbook": {
+      "commits": [
+        {
+          "branch": "main",
+          "committed_at": "2026-11-01T09:00:00Z",
+          "files": {
+            "docs/guide.md": {
+              "content": "# Team handbook guide\n\nThe handbook explains how the team works.\n\nEvery release gets a review.\n"
+            },
+            "docs/notes.txt": {
+              "content": "Handbook notes\nKeep the notes short.\n"
+            },
+            "docs/guide.rst": {
+              "content": "Team handbook guide\n===================\n"
+            },
+            "docs/diagram.png": {
+              "content_base64": "iVBORw0KGgo="
+            },
+            "docs/link.md": {
+              "symlink": "secret/keys.md"
+            },
+            "docs/dangling.md": {
+              "symlink": "nowhere.md"
+            },
+            "docs/vendor": {
+              "submodule": true
+            },
+            "docs/big.md": {
+              "content": "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 12345\n"
+            },
+            "docs/huge.md": {
+              "size_bytes": 2097152
+            },
+            "docs/sub/a.md": {
+              "content": "# Sub document\n\nA document in a subdirectory.\n"
+            },
+            "docs/한글+plus.md": {
+              "content": "# Encoded path\n\nA path with a plus sign and Hangul.\n"
+            },
+            "docs/limited.md": {
+              "content": "# Limited\n\nA path whose reads are rate limited.\n"
+            },
+            "docs/failing.md": {
+              "content": "# Failing\n\nA path whose reads fail at the host.\n"
+            },
+            "secret/keys.md": {
+              "content": "# Keys\n\nThese keys are not for the docs grant.\n"
+            }
+          }
+        }
+      ],
+      "tags": {
+        "v1": 0
+      },
+      "faults": {
+        "docs/limited.md": {
+          "rate_limited": true
+        },
+        "docs/failing.md": {
+          "status": 500
+        }
+      }
+    },
+    "team/locked": {
+      "accept_bearer": ["fixture-locked-token"],
+      "commits": [
+        {
+          "branch": "main",
+          "committed_at": "2026-11-02T09:00:00Z",
+          "files": {
+            "docs/plan.md": {
+              "content": "# Locked plan\n\nOnly a connection with the token reads this.\n"
+            }
+          }
+        }
+      ]
+    },
+    "team/forbidden": {
+      "accept_bearer": ["fixture-forbidden-token"],
+      "deny_status": 403,
+      "commits": [
+        {
+          "branch": "main",
+          "committed_at": "2026-11-03T09:00:00Z",
+          "files": {
+            "docs/plan.md": {
+              "content": "# Forbidden plan\n\nThe host answers 403 to everyone without the token.\n"
+            }
+          }
+        }
+      ]
+    },
+    "team/ungranted": {
+      "commits": [
+        {
+          "branch": "main",
+          "committed_at": "2026-11-04T09:00:00Z",
+          "files": {
+            "docs/guide.md": {
+              "content": "# Ungranted guide\n\nThis repository is configured but not granted.\n"
+            }
+          }
+        }
+      ]
+    },
+    "outside/repo": {
+      "commits": [
+        {
+          "branch": "main",
+          "committed_at": "2026-11-05T09:00:00Z",
+          "files": {
+            "docs/guide.md": {
+              "content": "# Outside guide\n\nThis repository is not configured.\n"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

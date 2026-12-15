@@ -2648,6 +2648,7 @@ async fn register_online(f: &Fixture, material: Uuid, base: u128, title: &str, f
             issue: failed.then_some(ConnectorIssue::NotFound),
             revision: None,
             grant: Some(grant),
+            git: None,
         }),
     });
     commit_raw(
