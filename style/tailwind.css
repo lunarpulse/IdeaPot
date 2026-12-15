@@ -875,6 +875,94 @@
     gap: var(--ds-space-2);
   }
 
+  /* version-diff (DESIGN): the stored versions of an online document side by
+   * side. A row's state is a word for assistive technology and a symbol drawn
+   * here, never colour alone; every line is its own bidirectional isolate, so
+   * one line's control characters cannot reorder its neighbours or columns. */
+  .version-diff {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-2);
+    box-sizing: border-box;
+    min-width: 0;
+    padding: var(--ds-space-3);
+    background-color: var(--ds-color-surface);
+    border: 1px solid var(--ds-color-border);
+    border-radius: var(--ds-radius-sm);
+  }
+  .version-diff h4,
+  .version-diff p {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  .version-diff__table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+  }
+  .version-diff__table th,
+  .version-diff__table td {
+    box-sizing: border-box;
+    min-width: 0;
+    padding: var(--ds-space-1) var(--ds-space-2);
+    border: 1px solid var(--ds-color-border);
+    text-align: start;
+    vertical-align: top;
+  }
+  .version-diff__table th {
+    background-color: var(--ds-color-surface-raised);
+    font-family: var(--ds-type-label-family);
+    font-size: var(--ds-type-label-size);
+    font-weight: var(--ds-type-label-weight);
+    line-height: var(--ds-type-label-line-height);
+    overflow-wrap: anywhere;
+  }
+  .version-diff__mark {
+    width: var(--ds-space-6);
+    text-align: center;
+  }
+  .version-diff__mark::before {
+    font-weight: 700;
+  }
+  .version-diff__row--same .version-diff__mark::before {
+    content: "";
+  }
+  .version-diff__row--added .version-diff__mark::before {
+    content: "+" / "";
+    color: var(--ds-color-success);
+  }
+  .version-diff__row--removed .version-diff__mark::before {
+    content: "\2212" / "";
+    color: var(--ds-color-error);
+  }
+  .version-diff__row--changed .version-diff__mark::before {
+    content: "~" / "";
+    color: var(--ds-color-warning);
+  }
+  .version-diff__line {
+    display: flex;
+    gap: var(--ds-space-2);
+    min-width: 0;
+  }
+  .version-diff__number {
+    flex: none;
+    min-width: var(--ds-space-5);
+    color: var(--ds-color-ink-secondary);
+    font-family: var(--ds-type-meta-family);
+    font-size: var(--ds-type-meta-size);
+    text-align: end;
+  }
+  .version-diff__text {
+    min-width: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    unicode-bidi: isolate;
+  }
+  .version-diff__skipped {
+    color: var(--ds-color-ink-secondary);
+    text-align: center;
+  }
+
   /* permission-panel (DESIGN): who can open it and what it is used for, and
    * where a default and a choice differ, on their own rows. */
   .permission-panel {

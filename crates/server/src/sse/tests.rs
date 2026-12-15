@@ -4711,3 +4711,109 @@ async fn candidate_recheck_failure_closes_the_connection_without_delivering_it_a
         );
     }
 }
+
+/// An observation of the tracked Git document registered at position 1 by
+/// member 2, recorded when only the reviewed commit's state changed or when
+/// a newer text was found.
+fn git_observation(
+    position: u64,
+    reviewed: ideapot_application::ReviewedAtSource,
+) -> SequencedEvent {
+    use ideapot_application::{
+        ConnectorKind, ConnectorSource, ConnectorVersion, ContentDigest, GitObjectId, GitPin,
+        GitReference, GitSource, MaterialUpstreamChanged, OnlineFormat, SourceBoundary,
+    };
+    let reference = ContentRef {
+        content_id: Uuid::from_u128(910),
+        version: 1,
+    };
+    let id = |digit: &str| GitObjectId::parse(&digit.repeat(40)).expect("full id");
+    let event = DomainEvent::MaterialUpstreamChanged(MaterialUpstreamChanged {
+        schema_version: 1,
+        material_id: Uuid::from_u128(1),
+        topic_id: Uuid::from_u128(100),
+        observed_by: Uuid::from_u128(2),
+        compared_version: 1,
+        body: reference.clone(),
+        connector: ConnectorSource {
+            kind: ConnectorKind::Git,
+            connection: "fake-git".into(),
+            provider: reference.clone(),
+            boundary: SourceBoundary::ConnectionInternal,
+            collected_at_micros: position as i64,
+            version: Some(ConnectorVersion::GitCommit),
+            format: Some(OnlineFormat::Markdown),
+            body_sha256: Some(ContentDigest::of(b"text")),
+            issue: None,
+            revision: Some(reference.clone()),
+            grant: Some(Uuid::from_u128(902)),
+            git: Some(GitSource {
+                reference: GitReference::Branch(reference),
+                pin: Some(GitPin {
+                    commit: id("b"),
+                    blob: id("c"),
+                    committed_at_micros: 1,
+                }),
+            }),
+        },
+        reviewed_at_source: Some(reviewed),
+    });
+    let mut sequenced = online_material(position, false);
+    sequenced.stream_version = position;
+    sequenced.recorded.header.stream_id = Uuid::from_u128(1);
+    sequenced.recorded.header.payload = canonicalize(&event);
+    sequenced.recorded.event = event;
+    sequenced
+}
+
+#[tokio::test]
+async fn a_git_observation_notifies_only_its_registrant_once_each_even_for_a_status_only_change() {
+    use ideapot_application::ReviewedAtSource::{Reachable, Unavailable};
+    let events = || {
+        vec![
+            online_material(1, false),
+            git_observation(2, Unavailable),
+            git_observation(3, Reachable),
+        ]
+    };
+    // The registrant is told of the registration and of each observation.
+    let (state, _, _) = fixture_as(events(), 3, 2);
+    let mut body = subscribe(Extension(state), resume(0))
+        .await
+        .unwrap()
+        .into_response()
+        .into_body()
+        .into_data_stream();
+    assert_eq!(
+        next_notification(&mut body).await.kind,
+        ChangeKind::AccessRecheck
+    );
+    for position in [1, 2, 3] {
+        let notification = next_notification(&mut body).await;
+        assert_eq!(notification.kind, ChangeKind::Material);
+        assert_eq!(
+            ChaChaCursorToken::new([7; 32])
+                .decode(&notification.cursor)
+                .unwrap(),
+            LedgerPosition(position)
+        );
+    }
+    assert!(tokio::time::timeout(Duration::from_millis(20), body.next())
+        .await
+        .is_err());
+    // Another member of the topic is told of none of them.
+    let (state, _, _) = fixture_as(events(), 3, 1);
+    let mut body = subscribe(Extension(state), resume(0))
+        .await
+        .unwrap()
+        .into_response()
+        .into_body()
+        .into_data_stream();
+    assert_eq!(
+        next_notification(&mut body).await.kind,
+        ChangeKind::AccessRecheck
+    );
+    assert!(tokio::time::timeout(Duration::from_millis(20), body.next())
+        .await
+        .is_err());
+}

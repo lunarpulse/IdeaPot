@@ -1431,7 +1431,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 104 spec files and 346 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 105 spec files and 349 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `experience-tracer.spec.ts` (the experience contract end to end on sign-in, the home and a refused topic: catalog English with the display language fixed to English, 44px targets, visible focus and measured contrast on every action and input, the on-demand topic form, an identical coded refusal for an inaccessible, a missing and a malformed topic, and a language switch that changes only `html lang`; it prints a `[budget]` line per screen and does not fail on the default view budget),
 `experience-gate.spec.ts` (six whole-surface tests: all fourteen screens at desktop and phone widths, default and expanded content, private assistance and sharing preview, primary actions, keyboard-measured contract budgets, same-named-action reporting and planted floor/primary-action failures),
@@ -1471,6 +1471,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `connector-sharing.spec.ts` (sharing the stored copy of online material, three tests with four accounts made for each test alone — the registrant, a member recipient, a member who is not chosen and a nonmember: the registrant's **Share** on a fetched, in-scope document (an unconfirmed import offers none) opening a preview that names the **Source boundary**, the no-access and no-onward-use sentences and the non-public warning, with **Share** disabled until a recipient is chosen and **I am giving the members I choose a copy of this material. They do not get access to its source.** is checked, that check ending with any change of the recipients, and the share leaving the recipient with the stored copy, the **Source boundary** row and the stored-copy note while the other member and the nonmember find nothing and the fake source receives no further request; the recipient's private question and summary withholding the claim that cites the shared document (one **View withheld record 1** and no other missing kind, none of the document or claim text in the answer) while the claim on a shared file material is not withheld; and a scope revoked after a preview refusing the held commit with nothing shared, an earlier share staying readable and stoppable, and **Share** no longer offered for the revoked materials),
 `connector-refresh.spec.ts` (refreshing online material from its source, three tests: a refresh that finds a changed document recording one observation shown only to the registrant — both version markers, **Show the newer version** with the text as written and **Adopt this version** — while the topic version, other members' claims and every other member's screen and stream stay as they were, a repeated refresh recording nothing, and an **Adopt this version** whose response is lost keeping its request through a live update and a Reload until **Retry adopting the newer version** confirms the one revision and the registrant's own citing claim shows **Cited material revised: v1 → v2 (your Only-me material) — review needed**; a refused source recording one access loss with the fixed reason even when the refresh's response is lost, **The source still gives no access. Nothing was changed.** and **Could not refresh: … Nothing was changed.** writing nothing, and the answering source closing only that loss with **Access to the source was restored.** and returning the material as evidence; and a document removed at its source recorded as lost with **If the document was removed at its source, you can withdraw this material.** for its registrant alone, withdrawn only by the registrant's own **Withdraw**, after which no refresh is offered),
 `connector-git.spec.ts` (Git documents, four tests against the fake Git host with one branch, one set of paths and three accounts (owner, observer, nonmember, with their own per-member connector budget) of each test's own: a preview and registration at a branch whose **Pinned commit** equals the commit the host reported and whose SHA-256 equals an independently computed digest of the normalized text, shown as **Channel: Git document** with its repository, path, **Reviewed commit**, tracked branch and **Only me** to the registrant alone, a tag registration that is **Not tracked: registered at a tag.**, and no trace for another member or a nonmember; one fixed refusal for paths outside the grant, encoded and malformed paths, repositories outside the configuration or the topic's grants and other connections, before any request to the host, and a nonmember's `not found`; closed reasons for a symbolic link, a submodule, a directory, an LFS pointer, an oversized file and a format that is not text, an unconfirmed registration of a repository that denies the connection that is kept out of evidence and AI context and becomes a confirmed Git document by **Import again**, and a branch that moved after the preview refused without a write; and a lost registration response recovered with **Retry registering the Git document** after a live update, a closed form and Reload, with the byte-identical request, one material and no second read),
+`connector-git-versions.spec.ts` (versions of a tracked Git document, three tests against the fake Git host with a branch and paths of each test's own and two accounts (owner, observer) made for it: a commit that changed only another file asks the host and records nothing, a commit that changed the document is shown as **Latest at the source** beside the **Reviewed version** with the topic unmoved, **Compare with the newer version** draws the hand-worked rows as text (a line of markup stays text, each line isolated) from the stored copies without asking the host, a third version turns the open comparison into **A newer version was found since this comparison. Compare again.**, a document over `version_diff.max_lines` says so without rows, the adoption whose response was lost is confirmed by the byte-identical retry and moves the reviewed commit, and nothing reaches the observer's stream, responses or screen; a force push that keeps the text, one that changes it and a reviewed commit removed at the host say **Reviewed version unavailable at the source** and keep the stored copy, a document registered at a tag has no **Refresh from source** and its refresh is refused without asking the host, and closing the comparison returns the focus to its button; a document deleted, moved or renamed is an access loss whose response was lost and retried once, never names the new path and says **If the document was moved or renamed, register it again from its new path.**, a failing host changes nothing and the document's return is a restoration),
 `withdrawal.spec.ts` (material withdrawal, original-location loss and independent-review limits),
 `private-revision.spec.ts` (Only-me revision privacy and active-share boundaries),
 `ai-stale.spec.ts` (AI derivative staleness, blocked reuse, regeneration and private-cause recipient isolation),
@@ -1549,7 +1550,7 @@ password is passed as `IDEAPOT_RESIDUAL_SCAN_PASSWORD` only in that seed CLI
 child's environment, so no new `.env`, Compose, CI or dummy-listing secret is
 required. The stylesheet test still uses `tracer_owner`.
 
-The `existing` Playwright project runs the 101 baseline specifications first (every spec of the global
+The `existing` Playwright project runs the 102 baseline specifications first (every spec of the global
 `testMatch` except the three the project excludes);
 the `sharing-defaults` project (`sharing-defaults.spec.ts` and
 `data-processing-approval.spec.ts`) depends on it and changes deployment-global
@@ -2124,7 +2125,9 @@ The limits are the versioned input budget in `config/input-budget.json`
 `image.max_bytes` / `image.max_interpretation_chars` / `image.max_position_chars`,
 `offline.max_context_chars` / `offline.max_quote_chars` /
 `offline.max_interpretation_chars` / `offline.max_reason_chars` (offline records, below), and
-`web.max_bytes` / `web.max_chars` / `web.timeout_ms` / `web.max_redirects` (online material, below) and the
+`web.max_bytes` / `web.max_chars` / `web.timeout_ms` / `web.max_redirects` (online material, below),
+`version_diff.max_lines` / `version_diff.max_changed_lines` / `version_diff.context_lines` (the difference view of two
+versions of an online document, below) and the
 limits every connector shares: `connector.max_concurrent`,
 `connector.max_concurrent_per_connection` and `connector.max_concurrent_per_member` (each at most
 `connector.max_concurrent`), and `connector.member_fetches_per_window` per
@@ -2589,8 +2592,71 @@ the connection and a host failure each show one reason; the member may keep
 the path as an unconfirmed material, which is never offered as evidence or AI
 context and can be imported again. Redirects are not followed and a renamed
 repository is fixed in the configuration. The size, character and time limits
-are the `git` section of `config/input-budget.json`. A Git document cannot be
-refreshed yet.
+are the `git` section of `config/input-budget.json`.
+
+**Versions of a Git document (S-05).** Only a document registered at a **branch**
+is tracked; a tag or a commit names a fixed revision, shows no **Refresh from
+source**, and a refresh sent anyway is refused (**This document is pinned to a
+fixed revision and is not tracked.**) before any request. The registrant's
+**Refresh from source** is one tracking read pinned to the branch head `H`: the
+head (`commits/heads/{branch}`), the newest commit `L` reachable from `H` that
+changed the path (`commits?sha=H&path=…&per_page=1`), whether the reviewed commit
+is `H` or an ancestor (`compare/{reviewed}...{H}`, skipped when it is `H`) and the
+document at `L` (`contents/{path}?ref=L`), at most four requests under the one
+`git.timeout_ms`. **Latest at the source** is `L`, so a commit that changed only
+other files makes nothing newer, and a commit that touched the path without
+changing the normalized text (line endings only, a revert) is no change: sameness
+is the SHA-256 of the stored text, never a commit or blob id. A newer `L` is
+recorded once, for its registrant only, as an observation shown with **Reviewed
+version: commit …** and **Latest at the source: commit …** and **Only commits that
+changed this document count as newer.**; the topic does not move. The reviewed
+commit moves only when the registrant adopts the latest version
+(**Adopt this version**, from the stored text, nothing fetched again).
+
+The reviewed commit leaving the branch (a force push, or a commit the host no
+longer has) is shown to the registrant as **Reviewed version unavailable at the
+source** with **The tracked branch still has the same text.** when nothing newer
+exists. It is not an access loss: the stored copy, the version in use, its
+citations and its use as evidence stay, and the latest version can still be
+adopted, which is the way back. The state is recorded as a fact of its own
+(`reviewed_unavailable`, `still_reviewed_unavailable`, `reviewed_available` are
+the refresh outcomes), so repeating a refresh records nothing. Only a compare
+answer of 404, 422, `behind` or `diverged` means "not on the branch"; any other
+status, a 5xx, a timeout or an unreadable answer leaves the state as it was.
+A deleted, moved or renamed document, a deleted branch and a denied repository
+are the registrant's access loss with the fixed reason; renames are not followed
+and the new path is never looked up or shown (**If the document was moved or
+renamed, register it again from its new path.**), and the next success is a
+restoration. The fake host's path history follows every parent of a merge, as
+GitHub's does; the real host's behaviour is a deferred compatibility check.
+
+**Difference view (S-05).** With a newer version waiting, the registrant of a web
+or Git document can press **Compare with the newer version** (**Comparing…**). The
+server reads the two stored texts (each verified against the SHA-256 the ledger
+recorded; the source is not asked and nothing is written) and answers
+`online_version_diff` with both versions' digests and line counts (a Git side
+also its commit) and the rows of a line diff computed by a hand-written Myers
+algorithm over `text.split('\n')`. Rows are **unchanged**, **changed** (a removed
+line paired with the added one that replaces it), **removed** or **added**, with
+each side's line numbers, and a stretch of unchanged lines longer than twice
+`version_diff.context_lines` (once at either end) folds into **{n} unchanged
+lines**. The panel (**Comparison with the newer version**, a table named
+**Reviewed and latest versions side by side**) draws every line as a text node
+in its own bidirectional isolate with the row's state as a word, not by colour
+alone, and takes the focus when it opens; **Close the comparison** returns the
+focus to its button. A text over `version_diff.max_lines` lines or a middle that
+changes more than `version_diff.max_changed_lines` lines gets no rows, only
+**These versions are too long to compare line by line ({max} lines each at
+most). Use Show the newer version to read it in full.** or **These versions
+differ in more than {max} lines, too many to compare line by line. Use Show the
+newer version to read it in full.** (`config/input-budget.json` version 5,
+`version_diff`: 5000, 1000 and 3 in the fixture). The panel is read on demand
+only; when the newer version listed on the page changes it drops its rows for
+**A newer version was found since this comparison. Compare again.** (or **There
+is no newer version to compare.**), a failed read says **The comparison could
+not be loaded. Try again.**, and nothing of it touches the retained request of an
+adoption. Only the registrant can ask (**Only the member who registered this
+material can compare its versions.**); anyone outside the topic gets `not found`.
 
 The adapter rejects an answer whose `path` is not the requested one, whose type
 is not a file, or whose shape is not the supported one (a missing size, an

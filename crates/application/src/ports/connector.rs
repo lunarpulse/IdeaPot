@@ -23,7 +23,7 @@ use crate::input_budget::{GitBudget, WebBudget};
 use crate::services::connector_scope::{
     load_scopes, ActiveScope, ConnectorScopeError, LoadedScopes,
 };
-use crate::{ConnectorIssue, GitObjectId, OnlineFormat, Uuid};
+use crate::{ConnectorIssue, GitObjectId, OnlineFormat, ReviewedAtSource, Uuid};
 use ideapot_domain::connector::{GitScope, WebScope};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -567,6 +567,53 @@ pub enum GitFetchOutcome {
     Refused,
 }
 
+/// One branch-tracking Git read inside the Git budget: the branch head, the
+/// latest commit that changed `path` at that head, that commit's document and
+/// whether the reviewed commit is still part of the branch. Debug only, like
+/// [`GitFetchRequest`].
+#[derive(Debug)]
+pub struct GitTrackRequest<'a> {
+    pub connection: &'a GitConnection,
+    pub repository: &'a GitRepository,
+    /// A path that already passed `git_path_is_valid`.
+    pub path: &'a str,
+    pub branch: &'a str,
+    /// The commit the member reviewed.
+    pub reviewed: &'a GitObjectId,
+    pub budget: &'a GitBudget,
+    /// Present only for a connection that authenticates.
+    pub credential: Option<&'a ConnectorSecret>,
+    /// The topic's active Git grants, judged again by the adapter.
+    pub permitted: &'a PermittedGitScopes,
+    /// Every credential this read has used besides `credential`: none may
+    /// come back in any response header or body.
+    pub forbidden: &'a [&'a ConnectorSecret],
+}
+
+/// What one tracking read found. All reads are pinned to `head` and to
+/// `latest.commit`, so a branch that moves in between cannot mix answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitTracked {
+    pub head: GitObjectId,
+    /// The document at the most recent commit reachable from `head` that
+    /// changed the path (its `commit` is that path-history commit).
+    pub latest: GitDocument,
+    /// `Reachable` when the reviewed commit is `head` or its ancestor,
+    /// `Unavailable` when the host does not know it or says it is not an
+    /// ancestor. An answer that settles neither is a failed read instead.
+    pub reviewed: ReviewedAtSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitTrackOutcome {
+    Tracked(GitTracked),
+    /// The host did not give the document; the member-visible reason.
+    Failed(ConnectorIssue),
+    /// The connection, repository, path or a resolved network address is not
+    /// allowed.
+    Refused,
+}
+
 #[async_trait]
 pub trait ConnectorFetchPort: Send + Sync {
     /// The operator's validated connections.
@@ -582,6 +629,12 @@ pub trait ConnectorFetchPort: Send + Sync {
     /// Reads one Git document at the commit its ref names. Never fails with
     /// an error value: every refusal and failure is an outcome.
     async fn fetch_git(&self, request: GitFetchRequest<'_>) -> GitFetchOutcome;
+
+    /// Reads the tracked branch's head, the latest commit that changed the
+    /// path and its document, and whether the reviewed commit is still
+    /// reachable from the head. Never fails with an error value: every
+    /// refusal and failure is an outcome.
+    async fn track_git(&self, request: GitTrackRequest<'_>) -> GitTrackOutcome;
 }
 
 #[cfg(test)]

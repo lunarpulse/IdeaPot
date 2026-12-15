@@ -3,15 +3,15 @@ title: 'Git 최신 버전과 검토 버전 구분'
 type: 'feature'
 ticket: '8'
 created: '2026-11-11'
-status: draft
-baseline_revision: ''
+status: done
+baseline_revision: 'f1951a4'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
-lenses_ran: []
-review_loop_iteration: 0
+review: 'quick'
+review_source: 'pinned'
+lenses_ran: ['quick']
+review_loop_iteration: 1
 followup_review_recommended: false
 context:
   - '{project-root}/_bmad-output/initiative-ideapot-shared-context/epic-connector-inputs/epic-connector-inputs.md'
@@ -129,7 +129,54 @@ deferred: []
 
 ## Plan Change Log
 
+### Re-plan 2026-12-15 (baseline f1951a4, after 11.1-11.7)
+
+The checkpoint is resolved by adopting the recommended option for every open point (standing instruction: build the chain autonomously). A scout compared this draft with main; the Code Map anchors are stale in many places, so the implementer re-locates symbols by name. The text above stays authoritative except for these amendments:
+
+- **Marker representation (no `source_revision` field).** Neither `MaterialRevised` nor `MaterialUpstreamChanged` has a `source_revision` field; markers live in `ConnectorSource.revision: Option<ContentRef>`. A Git observation carries a full valid fetched-revision `ConnectorSource` (new `GitPin` AND `revision` marker with the new commit's hex), preserving the branch `ContentRef`, connection, location and grant; adoption copies the observed marker into a new content reference (as 11.6 does). The only schema extension is the optional `reviewed_at_source` on `MaterialUpstreamChanged` (additive canonical field, None omitted, existing goldens unchanged; exactly three new goldens).
+- **Domain decisions.** `decide_observe_upstream` and `decide_restore_access` do not exist; refresh builds and validates observations in `services/connector/refresh.rs`. Keep it that way (validation in the domain event decode and the two folds), do not invent domain decisions.
+- **Two folds.** Domain `MaterialState` (`known_upstream`, `pending_upstream`) AND the read-model fold in `services/workbench.rs` both carry and validate the `reviewed_at_source` state, including status-only observations that leave no pending body; the refresh exception for a pending observation whose grant is no longer active (re-observe under the permitted grant) stays.
+- **Refresh and adoption for Git.** Both 11.7 refusals (`GIT_REFRESH_UNAVAILABLE`, `GIT_ADOPT_UNAVAILABLE`, in `refresh.rs` and wire constants) are removed together with their tests (`application/tests/connector_refresh.rs`, `server/tests/git_material_access.rs`). `can_refresh` becomes: confirmed, actionable BRANCH-registered Git (tag and fixed-commit registrations stay refused without fetch or write using a new fixed sentence); web semantics unchanged. Existing `OnlineMaterialWire.git` (registrant-only, already carries `tracked`) is extended, not duplicated.
+- **Port.** A new `track_git` call (`GitTrackRequest` with `path: &str`, the batch of credentials the rotation retry must forbid (`forbidden`, exactly like `GitFetchRequest`), budget, permitted scopes) returning head commit, path-history latest commit, its document, and the reviewed commit reachability status; all adapter checks of 11.7 (type, path equality, size, encoding, blob id, LFS, no redirects, echo defence for every request) apply to every response read; one `git.timeout_ms` deadline covers at most four requests.
+- **Reachability assumption (documented).** Reviewed-version-unavailable is recorded only when the head read and the contents read of the same pass succeeded and the compare read answers 404/422 or a status that says the reviewed commit is not an ancestor of head (`diverged`, `ahead`-never); a 403, 5xx, timeout or malformed answer leaves the state unchanged (unconfirmed response). A host that obscures access with 404 is outside this contract; it is recorded in deferred-work with the real-host compatibility smoke. The fake host's path-history follows GitHub's `commits?path=&sha=` meaning (the commit that last changed the path, reachable from head over all parents); fake and adapter must agree, and the choice is stated in deferred-work.
+- **11.7 interactions.** Observation content stays registrant-only; the 11.6 adoption path (saved body, no refetch, share guard, scope stream in every commit, `WorkbenchBatch`) is reused; a Branch that was re-pinned by Import again keeps its `reference`; credential rotation retry and echo defence cover the new requests; the Git fake's existing branch movement control is reused and extended (path history, compare, orphan/remove-commit, hit counters).
+- **Recovery.** No new `DomainEvent`. `MaterialUpstreamChanged` (extended) and `MaterialAccessRestored` are not permission-reducing; `MaterialAccessLost` keeps its effect. A regression test replays a backup around a loss caused by a deleted path.
+- **Difference view.** New registrant-only read (application `services/connector/diff.rs`, wire, server function), bounded Myers line diff over the two stored versions' content read from the content store (never refetch), input-budget v5 gains `version_diff { max_lines 5000, max_changed_lines 1000, context_lines 3 }` (positive, required-section rule), text-node rendering only, no `dangerous_inner_html`, bidi-isolated lines, a stale panel is dropped when the versions change, and opening it never touches the retained adoption request.
+- **Numbers.** Start from 104 spec files / 346 tests per stack after 11.7 (README states 101 as the `existing` baseline count, which is the testMatch total minus the three excluded specs); this entry adds 1 spec file / 3 tests: 105 spec files, 102 baseline specs, 349 tests per stack. `Msg` last used 2442; next free 2443.
+- **Batches (each gated before the next, one commit):** (1) Git tracking and observation foundation: domain `source.rs` extension and goldens, port `track_git`, adapter and fake host, `refresh.rs` Git branch, both folds, stub and conformance, recovery regression; (2) adoption and registrant Git surface: remove both refusals, `can_refresh`, wire extension, web `materials.rs`/`git_material.rs`/`online_material.rs` status lines and Msg, server access and SSE tests; (3) difference view and e2e: `services/connector/diff.rs`, budget, wire, web panel, `connector-git-versions.spec.ts` (3 tests), README, deferred-work.
+
 ## Review Triage Log
+
+Lens118Authority (acquisition, state machine, authority) and Lens118Surfaces (UI, tests, catalogue): 17 findings, 17 accepted and patched in one round.
+
+| # | Finding | Decision |
+|---|---|---|
+| A1 P2 | An inconclusive compare (401, 429, 5xx, malformed) let a changed text be recorded and an open loss be restored, and 401 bypassed credential rotation | Patched: any inconclusive compare fails the whole pass through the shared status mapper; only 404/422 and `behind`/`diverged` mean unavailable |
+| A2 P2 | A Git observation could omit the reviewed state | Patched: every Git observation carries the compare result, decode requires it for Git and rejects it for web (the `material_upstream_changed_git` golden of this entry changed) |
+| A3 P2 | A stored marker could contradict its pinned commit | Patched: checked on read and adoption, mismatch is `Unavailable` |
+| A4 P2 | The reviewed SHA reached the compare URL without the credential-echo preflight | Patched |
+| A5 P2 | The fake host followed both merge parents for path history | Patched: follows the parent whose entry the merge retained |
+| A6 P3 | A length shortcut and HTTP 410 produced `Unavailable` without compare evidence | Patched |
+| A7 P3 | `ConnectionNotConfigured` skipped the eventless authority recheck | Patched |
+| A8 P3 | The diff allocated every line index before the line budget | Patched: the split stops at the budget plus one |
+| A9/S2 P3 | A closed comparison's request id could be reused and a late answer land on the reopened panel | Patched: page-owned id counter |
+| A10/S3 P2 | The panel did not notice a new pending commit with the same text | Patched: digest, reviewed version and commit are compared and the saved answer is dropped |
+| A11 P3 | `serde_json::Value` in a wire test | Patched |
+| S1 P2 | A force push that also changed the text reported only the newer text | Patched: the reviewed-state outcome wins with `newer: true` |
+| S4 P3 | Focus moved to a heading after the user had moved on | Patched: focus on open |
+| S5 P3 | The unavailable note promised adoption when none was offered | Patched in both locales |
+| S6, S7 P3 | e2e observer body check and hit attribution | Patched; history and compare counts are lower bounds because the fake counts them per repository |
+
+## Auto Run Result
+
+**Built (three gated batches plus one review patch round, one commit).**
+- **Tracking and observation:** `ReviewedAtSource` and an additive `MaterialUpstreamChanged.reviewed_at_source` (three new goldens), both material folds, `track_git` (head, path history, contents, compare; one deadline; every response validated; credential echo defence), the fake host's path history, compare and commit removal, `refresh_online_material` and adoption for branch-registered Git, fixed-reference refusal, stub and conformance, recovery regression.
+- **Registrant surface:** reviewed-version and latest-commit lines, `Reviewed version unavailable at the source`, three new refresh outcomes, `Msg` 2443-2475 in English and Korean, server access and SSE tests.
+- **Difference view:** `version_diff` budget, hand-written bounded line Myers diff over stored content only, registrant-only server function, accessible text-node panel with stale handling, `connector-git-versions.spec.ts` (3 tests); inventory 105 spec files, 102 baseline, 349 tests per stack.
+
+**Verification (after the last edit):** `cargo fmt --check`; workspace clippy (pg, turso, test-kit) and wasm clippy; every test target with `--no-fail-fast`; Turso and PG persistence conformance; `cargo xtask experience-check` and `verify`; e2e typecheck and helper check; focused and full e2e on both stacks (see the commit).
+
+**Not covered / residual.** Compare 404/422 as proof of an unreachable reviewed commit is a provider-contract assumption checked only against the fake; tag and commit movement are not checked; comparisons of arbitrary stored version pairs and word-level highlights are deferred; history and compare hit counts in e2e are lower bounds.
 
 ## Design Notes
 

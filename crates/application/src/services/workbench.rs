@@ -229,6 +229,10 @@ pub(crate) struct MaterialRefs {
     /// adopted. Registrant-only content: it never decides availability,
     /// exclusion or citability, and is replaced or cleared by later facts.
     pub(crate) pending_upstream: Option<PendingUpstream>,
+    /// Whether the Git document's reviewed commit was last seen on the
+    /// tracked branch. Registrant-only status that never decides
+    /// availability, exclusion or citability.
+    pub(crate) known_reviewed: crate::ReviewedAtSource,
     /// An observation or restoration that contradicts the registration or
     /// the version it names (a non-online material, another connection, a
     /// stale compared version, a restorer who is not the registrant): corrupt
@@ -246,7 +250,7 @@ pub(crate) struct MaterialRefs {
 }
 impl MaterialRefs {
     /// The version entry recorded as `version`.
-    fn at_version(&self, version: u64) -> Option<&MaterialVersionRefs> {
+    pub(crate) fn at_version(&self, version: u64) -> Option<&MaterialVersionRefs> {
         self.history.iter().find(|entry| entry.version == version)
     }
     /// The current version's original; `None` for Markdown.
@@ -466,6 +470,7 @@ impl Fold {
                             access_losses: Vec::new(),
                             access_restorations: Vec::new(),
                             pending_upstream: None,
+                            known_reviewed: crate::ReviewedAtSource::Reachable,
                             history: vec![MaterialVersionRefs {
                                 version: 1,
                                 body: e.body.clone(),
@@ -492,6 +497,7 @@ impl Fold {
                             };
                         material.body = e.body.clone();
                         material.pending_upstream = None;
+                        material.known_reviewed = crate::ReviewedAtSource::Reachable;
                         material.version = e.version;
                         material.history.push(MaterialVersionRefs {
                             version: e.version,
@@ -565,7 +571,11 @@ impl Fold {
                                 .is_some_and(|source| {
                                     e.connector.kind == source.kind
                                         && e.connector.connection == source.connection
-                                });
+                                })
+                            && material.current_connector().is_some_and(|current| {
+                                current.git.as_ref().map(|git| &git.reference)
+                                    == e.connector.git.as_ref().map(|git| &git.reference)
+                            });
                         if consistent {
                             let current = material
                                 .current_connector()
@@ -576,6 +586,9 @@ impl Fold {
                                     body: e.body.clone(),
                                     connector: e.connector.clone(),
                                 });
+                            if let Some(reviewed) = e.reviewed_at_source {
+                                material.known_reviewed = reviewed;
+                            }
                         } else {
                             material.refresh_contradicts_source = true;
                         }
@@ -930,24 +943,37 @@ impl TopicWorkbenchService {
     ) -> Result<ideapot_wire::connector::OnlineMaterialWire, WorkbenchError> {
         let actionable = registrant_view && refs.withdrawal.is_none() && !refs.scope_revoked();
         let newer = match refs.pending_upstream.as_ref().filter(|_| registrant_view) {
-            Some(pending) => Some(ideapot_wire::connector::NewerOnlineVersionWire {
-                observed_at_micros: pending.connector.collected_at_micros,
-                version_kind: pending
-                    .connector
-                    .version
-                    .map(|version| super::connector::version_kind_label(version).into())
-                    .ok_or(WorkbenchError::Unavailable)?,
-                version: pending.compared_version,
-                revision: self
+            Some(pending) => {
+                let revision = self
                     .optional_body(pending.connector.revision.as_ref())
                     .await?
-                    .ok_or(WorkbenchError::Unavailable)?,
-                sha256: pending
-                    .connector
-                    .body_sha256
-                    .ok_or(WorkbenchError::Unavailable)?
-                    .to_string(),
-            }),
+                    .filter(|marker| marker_matches_pin(&pending.connector, marker))
+                    .ok_or(WorkbenchError::Unavailable)?;
+                Some(ideapot_wire::connector::NewerOnlineVersionWire {
+                    observed_at_micros: pending.connector.collected_at_micros,
+                    version_kind: pending
+                        .connector
+                        .version
+                        .map(|version| super::connector::version_kind_label(version).into())
+                        .ok_or(WorkbenchError::Unavailable)?,
+                    version: pending.compared_version,
+                    revision,
+                    sha256: pending
+                        .connector
+                        .body_sha256
+                        .ok_or(WorkbenchError::Unavailable)?
+                        .to_string(),
+                    commit: pending
+                        .connector
+                        .git
+                        .as_ref()
+                        .and_then(|git| git.pin.as_ref())
+                        .map(|pin| ideapot_wire::connector::GitCommitWire {
+                            sha: pin.commit.as_str().to_owned(),
+                            committed_at_micros: pin.committed_at_micros,
+                        }),
+                })
+            }
             None => None,
         };
         // A restoration stops being shown once the same member's access is
@@ -986,10 +1012,13 @@ impl TopicWorkbenchService {
             issue: source.issue.map(|issue| issue.describe().into()),
             can_import_again: actionable && refs.is_unconfirmed(),
             scope_revoked: refs.scope_revoked(),
-            // A Git document cannot be refreshed or adopted yet.
+            // Only a document registered on a branch has later versions.
             can_refresh: actionable
                 && !refs.is_unconfirmed()
-                && source.kind != crate::ConnectorKind::Git,
+                && source
+                    .git
+                    .as_ref()
+                    .is_none_or(|git| matches!(git.reference, crate::GitReference::Branch(_))),
             newer,
             access_restored,
             git,
@@ -1003,7 +1032,7 @@ impl TopicWorkbenchService {
         refs: &MaterialRefs,
         git: &crate::GitSource,
     ) -> Result<ideapot_wire::connector::GitMaterialWire, WorkbenchError> {
-        use ideapot_wire::connector::GitRefKindWire;
+        use ideapot_wire::connector::{GitRefKindWire, ReviewedAtSourceWire};
         let location = self
             .optional_body(refs.registration.original_location.as_ref())
             .await?
@@ -1026,6 +1055,13 @@ impl TopicWorkbenchService {
             commit: git.pin.as_ref().map(|pin| pin.commit.as_str().to_owned()),
             committed_at_micros: git.pin.as_ref().map(|pin| pin.committed_at_micros),
             blob: git.pin.as_ref().map(|pin| pin.blob.as_str().to_owned()),
+            // Only a confirmed branch document has a reviewed commit to find
+            // again.
+            reviewed_at_source: (ref_kind == GitRefKindWire::Branch && git.pin.is_some())
+                .then_some(match refs.known_reviewed {
+                    crate::ReviewedAtSource::Reachable => ReviewedAtSourceWire::Reachable,
+                    crate::ReviewedAtSource::Unavailable => ReviewedAtSourceWire::Unavailable,
+                }),
         })
     }
     /// The binary original of version `version` (default: the current one)
@@ -1739,6 +1775,17 @@ fn parse_form(value: &str) -> Result<ContributionForm, WorkbenchError> {
         _ => Err(WorkbenchError::Invalid("Choose a contribution form".into())),
     }
 }
+/// Whether an observation's stored marker text is what its source's pin says:
+/// a Git document's marker is the hex of the commit it is pinned at, so any
+/// other text is a record that contradicts itself. Other sources have no pin.
+pub(crate) fn marker_matches_pin(connector: &ConnectorSource, marker: &str) -> bool {
+    connector
+        .git
+        .as_ref()
+        .and_then(|git| git.pin.as_ref())
+        .is_none_or(|pin| pin.commit.as_str() == marker)
+}
+
 pub(crate) fn content(
     writes: &mut Vec<ContentWrite>,
     ids: &dyn IdPort,
@@ -4047,6 +4094,7 @@ mod refresh_fact_tests {
                 compared_version: 1,
                 body: reference(20),
                 connector: source,
+                reviewed_at_source: None,
             }
         }
 

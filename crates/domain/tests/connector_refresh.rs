@@ -68,6 +68,7 @@ fn observation() -> MaterialUpstreamChanged {
         compared_version: 1,
         body: r(54, 1),
         connector: observed_source(b"newer\n", 53),
+        reviewed_at_source: None,
     }
 }
 
@@ -96,6 +97,74 @@ fn adopted() -> MaterialRevised {
     }
 }
 
+fn git_object(digit: char) -> GitObjectId {
+    GitObjectId::parse(&digit.to_string().repeat(40)).expect("a valid object id")
+}
+
+fn git_source(body: &[u8], commit: char, marker: u128) -> ConnectorSource {
+    ConnectorSource {
+        kind: ConnectorKind::Git,
+        connection: "fake-git".into(),
+        provider: r(52, 1),
+        boundary: SourceBoundary::ConnectionInternal,
+        collected_at_micros: 1_700_000_100_000_000,
+        version: Some(ConnectorVersion::GitCommit),
+        format: Some(OnlineFormat::Markdown),
+        body_sha256: Some(ContentDigest::of(body)),
+        issue: None,
+        revision: Some(r(marker, 1)),
+        grant: Some(id(70)),
+        git: Some(GitSource {
+            reference: GitReference::Branch(r(61, 1)),
+            pin: Some(GitPin {
+                commit: git_object(commit),
+                blob: git_object('9'),
+                committed_at_micros: 1_700_000_050_000_000,
+            }),
+        }),
+    }
+}
+
+/// A newer commit that changed the document; the reviewed commit is still on
+/// the branch, and every Git observation says so.
+fn git_observation() -> MaterialUpstreamChanged {
+    MaterialUpstreamChanged {
+        schema_version: 1,
+        material_id: id(9),
+        topic_id: id(1),
+        observed_by: id(2),
+        compared_version: 1,
+        body: r(54, 1),
+        connector: git_source(b"newer\n", 'b', 63),
+        reviewed_at_source: Some(ReviewedAtSource::Reachable),
+    }
+}
+
+/// The same text as the version in use, found while the reviewed commit is
+/// gone from the branch: nothing but the status is new.
+fn git_unavailable() -> MaterialUpstreamChanged {
+    MaterialUpstreamChanged {
+        body: r(66, 1),
+        connector: git_source(b"first\n", 'c', 65),
+        reviewed_at_source: Some(ReviewedAtSource::Unavailable),
+        ..git_observation()
+    }
+}
+
+fn git_adopted() -> MaterialRevised {
+    MaterialRevised {
+        schema_version: 1,
+        material_id: id(9),
+        topic_id: id(1),
+        version: 2,
+        body: r(55, 1),
+        reason: r(56, 1),
+        revised_by: id(2),
+        attachment: None,
+        connector: Some(git_source(b"newer\n", 'b', 67)),
+    }
+}
+
 #[test]
 fn the_refresh_facts_have_exactly_these_static_goldens() {
     let cases = [
@@ -110,6 +179,18 @@ fn the_refresh_facts_have_exactly_these_static_goldens() {
         (
             "material_revised_web_adopted",
             DomainEvent::MaterialRevised(adopted()),
+        ),
+        (
+            "material_upstream_changed_git",
+            DomainEvent::MaterialUpstreamChanged(git_observation()),
+        ),
+        (
+            "material_upstream_changed_git_unavailable",
+            DomainEvent::MaterialUpstreamChanged(git_unavailable()),
+        ),
+        (
+            "material_revised_git_adopted",
+            DomainEvent::MaterialRevised(git_adopted()),
         ),
     ];
     let update = std::env::var_os("IDEAPOT_UPDATE_GOLDEN").is_some();
@@ -217,6 +298,67 @@ fn a_stored_observation_that_is_not_a_fetched_newer_document_fails_to_decode() {
 }
 
 #[test]
+fn the_reviewed_state_is_canonical_only_when_present_and_decodes_back() {
+    let json = serde_json::to_string(&observation()).unwrap();
+    assert!(
+        !json.contains("reviewed_at_source"),
+        "an absent state is omitted"
+    );
+    for event in [git_observation(), git_unavailable()] {
+        let json = serde_json::to_string(&event).unwrap();
+        assert_eq!(
+            serde_json::from_str::<MaterialUpstreamChanged>(&json).unwrap(),
+            event
+        );
+    }
+    assert_ne!(
+        hex(&DomainEvent::MaterialUpstreamChanged(git_unavailable())),
+        hex(&DomainEvent::MaterialUpstreamChanged(
+            MaterialUpstreamChanged {
+                reviewed_at_source: Some(ReviewedAtSource::Reachable),
+                ..git_unavailable()
+            }
+        )),
+        "the two states are different facts"
+    );
+}
+
+#[test]
+fn a_stored_git_observation_that_does_not_belong_to_a_tracked_branch_fails_to_decode() {
+    type Corruption = (&'static str, fn(&mut MaterialUpstreamChanged));
+    let corrupt: [Corruption; 6] = [
+        ("a git observation states no reviewed state", |e| {
+            e.reviewed_at_source = None
+        }),
+        ("a web observation carries a reviewed state", |e| {
+            *e = MaterialUpstreamChanged {
+                reviewed_at_source: Some(ReviewedAtSource::Unavailable),
+                ..observation()
+            }
+        }),
+        ("the reference is a tag", |e| {
+            e.connector.git.as_mut().unwrap().reference = GitReference::Tag(r(61, 1))
+        }),
+        ("the reference is a commit", |e| {
+            e.connector.git.as_mut().unwrap().reference = GitReference::Commit(git_object('c'))
+        }),
+        ("the pin is missing", |e| {
+            e.connector.git.as_mut().unwrap().pin = None
+        }),
+        ("the git part is missing", |e| e.connector.git = None),
+    ];
+    for (why, mutate) in corrupt {
+        let mut event = git_unavailable();
+        mutate(&mut event);
+        let json = serde_json::to_string(&event).unwrap();
+        assert!(
+            serde_json::from_str::<MaterialUpstreamChanged>(&json).is_err(),
+            "{why}"
+        );
+    }
+}
+
+#[test]
 fn a_stored_adoption_keeps_the_revision_consistency_rules() {
     let mut event = adopted();
     event.connector.as_mut().unwrap().revision = None;
@@ -295,6 +437,77 @@ fn a_revision_ends_the_pending_observation_and_becomes_the_known_state() {
     assert_eq!(state.body, Some(r(55, 1)));
     assert_eq!(state.pending_upstream, None);
     assert_eq!(state.known_upstream, Some(ContentDigest::of(b"newer\n")));
+}
+
+fn registered_git() -> MaterialRegistered {
+    let mut connector = git_source(b"first\n", 'a', 53);
+    connector.revision = None;
+    MaterialRegistered {
+        connector: Some(connector),
+        ..registered(id(2))
+    }
+}
+
+#[test]
+fn a_status_only_observation_is_recorded_without_a_pending_body_and_reachable_clears_it() {
+    let reachable_again = MaterialUpstreamChanged {
+        body: r(68, 1),
+        connector: git_source(b"first\n", 'c', 69),
+        reviewed_at_source: Some(ReviewedAtSource::Reachable),
+        ..git_observation()
+    };
+    let registered = DomainEvent::MaterialRegistered(registered_git());
+    assert_eq!(
+        folded(std::slice::from_ref(&registered)).known_reviewed,
+        ReviewedAtSource::Reachable
+    );
+    let gone = folded(&[
+        registered.clone(),
+        DomainEvent::MaterialUpstreamChanged(git_unavailable()),
+    ]);
+    assert_eq!(gone.known_reviewed, ReviewedAtSource::Unavailable);
+    assert_eq!(gone.pending_upstream, None, "the text is the one in use");
+    assert_eq!(gone.known_upstream, Some(ContentDigest::of(b"first\n")));
+    assert_eq!(gone.version, 1);
+    let back = folded(&[
+        registered.clone(),
+        DomainEvent::MaterialUpstreamChanged(git_unavailable()),
+        DomainEvent::MaterialUpstreamChanged(reachable_again),
+    ]);
+    assert_eq!(back.known_reviewed, ReviewedAtSource::Reachable);
+    assert_eq!(back.pending_upstream, None);
+    // Every observation states the status, so a newer body found while the
+    // commit is reachable again says so.
+    let newer = folded(&[
+        registered,
+        DomainEvent::MaterialUpstreamChanged(git_unavailable()),
+        DomainEvent::MaterialUpstreamChanged(git_observation()),
+    ]);
+    assert_eq!(newer.known_reviewed, ReviewedAtSource::Reachable);
+    assert_eq!(newer.pending_upstream, Some(git_observation()));
+}
+
+#[test]
+fn adopting_moves_the_reviewed_commit_and_makes_it_reachable_again() {
+    let state = folded(&[
+        DomainEvent::MaterialRegistered(registered_git()),
+        DomainEvent::MaterialUpstreamChanged(MaterialUpstreamChanged {
+            reviewed_at_source: Some(ReviewedAtSource::Unavailable),
+            ..git_observation()
+        }),
+        DomainEvent::MaterialRevised(git_adopted()),
+    ]);
+    assert_eq!(state.known_reviewed, ReviewedAtSource::Reachable);
+    assert_eq!(state.pending_upstream, None);
+    assert_eq!(state.version, 2);
+    assert_eq!(
+        state
+            .connector
+            .and_then(|source| source.git)
+            .and_then(|git| git.pin)
+            .map(|pin| pin.commit),
+        Some(git_object('b'))
+    );
 }
 
 #[test]

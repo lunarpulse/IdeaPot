@@ -3,9 +3,12 @@
 //!
 //! A refresh fetches the document once, through the same policy, scope,
 //! admission and credential path as an import again, and compares the
-//! normalized text's SHA-256 with the version the topic uses. What it finds
-//! is recorded as an observation (`MaterialUpstreamChanged`), never as a
-//! revision: nothing the topic derived from the current version moves until
+//! normalized text's SHA-256 with the version the topic uses. A Git document
+//! registered on a branch is read with one tracking call instead: the latest
+//! commit that changed its path, and whether the reviewed commit is still on
+//! the branch. What is found is recorded as an observation
+//! (`MaterialUpstreamChanged`), never as a revision:
+//! nothing the topic derived from the current version moves until
 //! the registrant adopts the observed text. A denial or a missing document
 //! (after the credential rotation retry) is the registrant's own access loss,
 //! and a later successful fetch closes that loss and no one else's. Every
@@ -16,20 +19,24 @@
 //! fetch ran is a `Conflict`); a loss and an adoption go through the
 //! workbench's reaction path like any material change.
 use super::digest::{adopt_digest, refresh_digest};
+use super::git::{track, Tracked, Tracking};
 use super::SERVICE;
 use super::{attempt, material_unavailable, not_allowed, refused, scopes, Attempt, ConnectorPorts};
 use crate::connectors_config::{admit, normalize_address};
+use crate::ports::connector::{PermittedGitScopes, PermittedWebScopes};
+use crate::services::connector_scope::LoadedScopes;
 use crate::services::observe;
 use crate::services::topic_command::{member_snapshot, person, topic_command_key};
 use crate::services::workbench::{
-    allowed_materials, commit_workbench_batch, content, domain_error, Fold, WorkbenchBatch,
-    WorkbenchError,
+    allowed_materials, commit_workbench_batch, content, domain_error, marker_matches_pin, Fold,
+    WorkbenchBatch, WorkbenchError,
 };
 use crate::{
     AccessReadPort, AccessService, CommitBatch, CommitReceipt, ConnectorIssue, ConnectorKind,
-    ConnectorSource, ContentDigest, ContentWrite, DomainEvent, ExpectedStreamVersion,
-    IdempotencyKey, IdempotencyRecord, MaterialAudience, Principal, RecordedDomainEvent, Uuid,
-    WorkbenchSnapshot,
+    ConnectorSource, ConnectorVersion, ContentDigest, ContentWrite, DomainEvent,
+    ExpectedStreamVersion, GitPin, GitReference, GitSource, IdempotencyKey, IdempotencyRecord,
+    MaterialAudience, OnlineFormat, Principal, RecordedDomainEvent, ReviewedAtSource,
+    SourceBoundary, Uuid, WorkbenchSnapshot,
 };
 use ideapot_domain::connector::connector_scope_stream_id;
 use ideapot_domain::source::{
@@ -38,12 +45,11 @@ use ideapot_domain::source::{
 use ideapot_kernel::hashchain::EventHeader;
 use ideapot_wire::connector::{
     AdoptOnlineVersionRequestWire, AdoptOnlineVersionWire, RefreshOnlineMaterialRequestWire,
-    RefreshOnlineMaterialWire, RefreshOnlineOutcomeWire, GIT_ADOPT_UNAVAILABLE,
-    GIT_REFRESH_UNAVAILABLE, ONLINE_ACCESS_LOST_REASON, ONLINE_ADOPT_NOT_HUMAN,
-    ONLINE_ADOPT_NOT_REGISTRANT, ONLINE_ADOPT_NO_NEWER, ONLINE_ADOPT_REASON, ONLINE_ADOPT_SHARED,
-    ONLINE_ADOPT_STALE, ONLINE_ADOPT_UNAVAILABLE, ONLINE_IMPORT_SCOPE_REVOKED,
-    ONLINE_REFRESH_NOT_HUMAN, ONLINE_REFRESH_NOT_REGISTRANT, ONLINE_REFRESH_NO_SOURCE,
-    ONLINE_REFRESH_UNCONFIRMED,
+    RefreshOnlineMaterialWire, RefreshOnlineOutcomeWire, GIT_REFRESH_FIXED_REF,
+    ONLINE_ACCESS_LOST_REASON, ONLINE_ADOPT_NOT_HUMAN, ONLINE_ADOPT_NOT_REGISTRANT,
+    ONLINE_ADOPT_NO_NEWER, ONLINE_ADOPT_REASON, ONLINE_ADOPT_SHARED, ONLINE_ADOPT_STALE,
+    ONLINE_ADOPT_UNAVAILABLE, ONLINE_IMPORT_SCOPE_REVOKED, ONLINE_REFRESH_NOT_HUMAN,
+    ONLINE_REFRESH_NOT_REGISTRANT, ONLINE_REFRESH_NO_SOURCE, ONLINE_REFRESH_UNCONFIRMED,
 };
 use std::collections::BTreeMap;
 
@@ -54,14 +60,100 @@ fn invalid(sentence: &str) -> WorkbenchError {
     WorkbenchError::Invalid(sentence.into())
 }
 
-/// A Git document is neither refreshed nor adopted yet: refused before any
-/// scope, admission, credential or source work, so nothing is fetched or
-/// written.
-fn is_git(registration: &source::MaterialRegistered) -> bool {
-    registration
-        .connector
-        .as_ref()
-        .is_some_and(|source| source.kind == ConnectorKind::Git)
+/// What the source answered, whichever connector it came from.
+struct Found {
+    text: String,
+    sha256: ContentDigest,
+    /// The marker text of the observed version.
+    revision: String,
+    version: ConnectorVersion,
+    format: OnlineFormat,
+    boundary: SourceBoundary,
+    /// The grant that permits the source now.
+    grant: Uuid,
+    /// A Git document's pin at the commit that last changed its path.
+    pin: Option<GitPin>,
+    /// The reviewed commit's state: always settled for a Git document, absent
+    /// for a web page.
+    reviewed: Option<ReviewedAtSource>,
+}
+
+enum Looked {
+    NotConfigured,
+    Found(Found),
+    Failed(ConnectorIssue),
+}
+
+async fn look_web(
+    ports: &ConnectorPorts<'_>,
+    member: Uuid,
+    current: &ConnectorSource,
+    address_text: &str,
+    permitted: &PermittedWebScopes,
+) -> Result<Looked, WorkbenchError> {
+    let Some(connection) = ports.fetch.config().web(&current.connection) else {
+        return Ok(Looked::NotConfigured);
+    };
+    let normalized = normalize_address(address_text).map_err(|_| WorkbenchError::Unavailable)?;
+    let address = admit(connection, normalized).map_err(refused)?;
+    let grant = permitted
+        .permits(&connection.id, &address)
+        .ok_or_else(not_allowed)?;
+    Ok(
+        match attempt(ports, member, connection, &address, permitted).await? {
+            Attempt::Fetched(document) => Looked::Found(Found {
+                text: document.text,
+                sha256: document.sha256,
+                revision: document.revision,
+                version: document.version,
+                format: document.format,
+                boundary: connection.boundary,
+                grant,
+                pin: None,
+                reviewed: None,
+            }),
+            Attempt::Failed(issue) => Looked::Failed(issue),
+        },
+    )
+}
+
+async fn look_git(
+    ports: &ConnectorPorts<'_>,
+    member: Uuid,
+    current: &ConnectorSource,
+    location: &str,
+    loaded: &LoadedScopes,
+) -> Result<Looked, WorkbenchError> {
+    let permitted = PermittedGitScopes::from_loaded(loaded);
+    Ok(
+        match track(ports, member, current, location, &permitted).await? {
+            Tracking::NotConfigured => Looked::NotConfigured,
+            Tracking::Failed(issue) => Looked::Failed(issue),
+            Tracking::Found(tracked) => {
+                let Tracked {
+                    document,
+                    reviewed,
+                    grant,
+                } = *tracked;
+                // The marker is the commit's hex, like at registration.
+                Looked::Found(Found {
+                    revision: document.commit.as_str().to_owned(),
+                    pin: Some(GitPin {
+                        commit: document.commit,
+                        blob: document.blob,
+                        committed_at_micros: document.committed_at_micros,
+                    }),
+                    text: document.text,
+                    sha256: document.sha256,
+                    version: ConnectorVersion::GitCommit,
+                    format: document.format,
+                    boundary: SourceBoundary::ConnectionInternal,
+                    grant,
+                    reviewed: Some(reviewed),
+                })
+            }
+        },
+    )
 }
 
 fn answer(
@@ -305,8 +397,13 @@ async fn refresh_inner(
     if registration.connector.is_none() {
         return Err(invalid(ONLINE_REFRESH_NO_SOURCE));
     }
-    if is_git(registration) {
-        return Err(invalid(GIT_REFRESH_UNAVAILABLE));
+    // Only a branch has later versions; a tag or a commit is fixed.
+    if material
+        .current_connector()
+        .and_then(|source| source.git.as_ref())
+        .is_some_and(|git| !matches!(git.reference, GitReference::Branch(_)))
+    {
+        return Err(invalid(GIT_REFRESH_FIXED_REF));
     }
     let loaded = scopes(ports, topic_id).await?;
     let permitted = loaded.permitted();
@@ -332,23 +429,27 @@ async fn refresh_inner(
     .ok_or(WorkbenchError::Unavailable)?;
     let state = material_state(&snapshot, material_id);
     let newer_waiting = state.pending_upstream.is_some();
-    let Some(connection) = ports.fetch.config().web(&current.connection) else {
-        return Ok((
-            RefreshOnlineMaterialWire {
-                reason: Some(ConnectorIssue::ConnectionNotConfigured.describe().into()),
-                ..answer(RefreshOnlineOutcomeWire::Unchanged, newer_waiting, version)
-            },
-            false,
-        ));
+    let looked = match current.kind {
+        ConnectorKind::Git => {
+            look_git(ports, principal_id, current, &address_text, &loaded).await?
+        }
+        ConnectorKind::Web => {
+            look_web(ports, principal_id, current, &address_text, &permitted).await?
+        }
     };
-    let normalized = normalize_address(&address_text).map_err(|_| WorkbenchError::Unavailable)?;
-    let address = admit(connection, normalized).map_err(refused)?;
-    let grant = permitted
-        .permits(&connection.id, &address)
-        .ok_or_else(not_allowed)?;
-    let fetched = match attempt(ports, principal_id, connection, &address, &permitted).await? {
-        Attempt::Fetched(document) => document,
-        Attempt::Failed(ConnectorIssue::AccessDenied | ConnectorIssue::NotFound) => {
+    let found = match looked {
+        Looked::NotConfigured => {
+            unmoved(ports, &snapshot, material_id, loaded.version).await?;
+            return Ok((
+                RefreshOnlineMaterialWire {
+                    reason: Some(ConnectorIssue::ConnectionNotConfigured.describe().into()),
+                    ..answer(RefreshOnlineOutcomeWire::Unchanged, newer_waiting, version)
+                },
+                false,
+            ));
+        }
+        Looked::Found(found) => found,
+        Looked::Failed(ConnectorIssue::AccessDenied | ConnectorIssue::NotFound) => {
             let mut writes = Vec::with_capacity(1);
             let reason = content(&mut writes, ports.ids, ONLINE_ACCESS_LOST_REASON.to_owned());
             let lost = match source::decide_report_access_lost(
@@ -402,7 +503,7 @@ async fn refresh_inner(
                 false,
             ));
         }
-        Attempt::Failed(issue) => {
+        Looked::Failed(issue) => {
             unmoved(ports, &snapshot, material_id, loaded.version).await?;
             return Ok((
                 RefreshOnlineMaterialWire {
@@ -425,12 +526,27 @@ async fn refresh_inner(
                 .same_scope_is_active(&pending.connector.connection, grant)
         })
     });
-    let observed = stuck || state.known_upstream != Some(fetched.sha256);
-    let newer_after = in_use != Some(fetched.sha256);
-    let outcome = match (restored, observed, newer_after, newer_waiting) {
+    let body_new = stuck || state.known_upstream != Some(found.sha256);
+    // Only a Git document has a reviewed state, and every pass settles it.
+    let reviewed_new = found
+        .reviewed
+        .is_some_and(|reviewed| reviewed != material.known_reviewed);
+    let observed = body_new || reviewed_new;
+    let newer_after = in_use != Some(found.sha256);
+    // A change of the reviewed commit's state is reported whatever else the
+    // pass found: `newer` carries the pending text beside it.
+    let reviewed_after = found.reviewed.unwrap_or(material.known_reviewed);
+    let outcome = match (restored, body_new, newer_after, newer_waiting) {
         (true, ..) => RefreshOnlineOutcomeWire::AccessRestored,
+        _ if reviewed_new && reviewed_after == ReviewedAtSource::Unavailable => {
+            RefreshOnlineOutcomeWire::ReviewedUnavailable
+        }
+        _ if reviewed_new => RefreshOnlineOutcomeWire::ReviewedAvailable,
         (false, true, true, _) => RefreshOnlineOutcomeWire::NewerVersion,
         (false, false, _, true) => RefreshOnlineOutcomeWire::StillNewer,
+        _ if reviewed_after == ReviewedAtSource::Unavailable => {
+            RefreshOnlineOutcomeWire::StillReviewedUnavailable
+        }
         _ => RefreshOnlineOutcomeWire::UpToDate,
     };
     if !restored && !observed {
@@ -450,8 +566,8 @@ async fn refresh_inner(
         ));
     }
     if observed {
-        let body = content(&mut writes, ports.ids, fetched.text);
-        let marker = content(&mut writes, ports.ids, fetched.revision);
+        let body = content(&mut writes, ports.ids, found.text);
+        let marker = content(&mut writes, ports.ids, found.revision);
         let observation = MaterialUpstreamChanged {
             schema_version: 1,
             material_id,
@@ -460,19 +576,27 @@ async fn refresh_inner(
             compared_version: version,
             body,
             connector: ConnectorSource {
-                kind: ConnectorKind::Web,
-                connection: connection.id.clone(),
+                kind: current.kind,
+                connection: current.connection.clone(),
                 provider: current.provider.clone(),
-                boundary: connection.boundary,
+                boundary: found.boundary,
                 collected_at_micros,
-                version: Some(fetched.version),
-                format: Some(fetched.format),
-                body_sha256: Some(fetched.sha256),
+                version: Some(found.version),
+                format: Some(found.format),
+                body_sha256: Some(found.sha256),
                 issue: None,
                 revision: Some(marker),
-                grant: Some(grant),
-                git: None,
+                grant: Some(found.grant),
+                git: current
+                    .git
+                    .as_ref()
+                    .zip(found.pin)
+                    .map(|(git, pin)| GitSource {
+                        reference: git.reference.clone(),
+                        pin: Some(pin),
+                    }),
             },
+            reviewed_at_source: found.reviewed,
         };
         if !observation.is_intrinsically_valid() {
             return Err(WorkbenchError::Unavailable);
@@ -599,9 +723,6 @@ async fn adopt_inner(
     if registration.connector.is_none() {
         return Err(invalid(ONLINE_ADOPT_NO_NEWER));
     }
-    if is_git(registration) {
-        return Err(invalid(GIT_ADOPT_UNAVAILABLE));
-    }
     // The existing revision rule, stated here because this path builds the
     // revision itself.
     if registration.audience == MaterialAudience::Registrant
@@ -658,6 +779,7 @@ async fn adopt_inner(
         Some(marker) => ports.content.get(marker).await?,
         None => None,
     }
+    .filter(|marker| marker_matches_pin(&pending.connector, marker))
     .ok_or(WorkbenchError::Unavailable)?;
     let mut writes = Vec::with_capacity(3);
     let body = content(&mut writes, ports.ids, text);

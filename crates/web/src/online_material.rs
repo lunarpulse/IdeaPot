@@ -158,6 +158,20 @@ pub async fn adopt_online_material_version(
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
 
+/// What differs between the version in use and the newer version found at the
+/// source, from the stored texts only; nothing is fetched or recorded.
+#[server]
+pub async fn online_version_diff(
+    request: OnlineVersionDiffRequestWire,
+) -> Result<OnlineVersionDiffWire, ServerFnError> {
+    let principal = crate::workbench::principal()
+        .await
+        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
+    ideapot_application::compare_online_versions(&ports()?, &principal, request)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))
+}
+
 /// Whether a failed request is a definitive refusal of the request itself,
 /// after which the next attempt is a new command. A conflict resets on
 /// reload. `not found` refuses a first send, but answering a request that was
@@ -854,6 +868,10 @@ pub(crate) struct OnlineMaterial {
     pub(crate) send_git_preview: Callback<(Uuid, String)>,
     /// How many Git registrations were confirmed; the form closes on each.
     pub(crate) git_registered: Signal<u64>,
+    /// The comparison panel each material keeps open. Asked for by the
+    /// button only; it holds no command and never touches the adoption.
+    pub(crate) diffs: Signal<std::collections::HashMap<Uuid, crate::version_diff::DiffRead>>,
+    pub(crate) send_diff: Callback<Uuid>,
 }
 
 /// What the simple view would hide of a retained request: one on its way or
@@ -962,6 +980,9 @@ pub(crate) fn told_refresh(
         RefreshOnlineOutcomeWire::AccessLost => Msg::RefreshAccessLost,
         RefreshOnlineOutcomeWire::StillUnavailable => Msg::RefreshStillUnavailable,
         RefreshOnlineOutcomeWire::AccessRestored => Msg::RefreshAccessRestored,
+        RefreshOnlineOutcomeWire::ReviewedUnavailable => Msg::RefreshReviewedUnavailable,
+        RefreshOnlineOutcomeWire::ReviewedAvailable => Msg::RefreshReviewedAvailable,
+        RefreshOnlineOutcomeWire::StillReviewedUnavailable => Msg::RefreshStillReviewedUnavailable,
         RefreshOnlineOutcomeWire::Unchanged => {
             let text = match answer.reason {
                 Some(reason) => t.get(Msg::RefreshCouldNot { reason }),
@@ -975,8 +996,14 @@ pub(crate) fn told_refresh(
         return;
     }
     let mut text = t.get(said).into_owned();
-    // A restoration that also found a newer version says both.
-    if answer.outcome == RefreshOnlineOutcomeWire::AccessRestored && answer.newer {
+    // A status that also found a newer version says both.
+    if matches!(
+        answer.outcome,
+        RefreshOnlineOutcomeWire::AccessRestored
+            | RefreshOnlineOutcomeWire::ReviewedUnavailable
+            | RefreshOnlineOutcomeWire::ReviewedAvailable
+    ) && answer.newer
+    {
         text.push(' ');
         text.push_str(&t.get(Msg::RefreshNewerFound { version }));
     }
@@ -1102,6 +1129,27 @@ pub(crate) fn use_online_material(
             }
         });
     });
+    let diffs = use_signal(std::collections::HashMap::new);
+    // Request ids outlive the panels: closing removes the entry, and a
+    // reopened panel must not accept an answer of its earlier opening.
+    let diff_attempts = use_signal(|| 0_u64);
+    let send_diff = use_callback(move |material_id: Uuid| {
+        let mut diffs = diffs;
+        let mut attempts = diff_attempts;
+        let attempt = crate::version_diff::next_attempt(&mut attempts.write());
+        crate::version_diff::begin_diff(&mut diffs.write(), material_id, attempt);
+        // The focus follows the panel as it opens: an answer that lands
+        // later must not take it from wherever the registrant went since.
+        crate::version_diff::focus_panel(&material_id);
+        spawn(async move {
+            let sent = online_version_diff(OnlineVersionDiffRequestWire {
+                topic_id,
+                material_id,
+            })
+            .await;
+            crate::version_diff::finish_diff(&mut diffs.write(), material_id, attempt, sent.ok());
+        });
+    });
     let git_draft = use_signal(GitDraft::default);
     let git_register = use_controller::<GitDocumentRegisterWire>(reload_generation);
     let git_registered = use_signal(|| 0_u64);
@@ -1164,6 +1212,8 @@ pub(crate) fn use_online_material(
         send_git_register,
         send_git_preview,
         git_registered,
+        diffs,
+        send_diff,
     };
     use_context_provider(|| state);
     state
@@ -1278,6 +1328,33 @@ impl OnlineMaterial {
         if let Some(request) = request {
             self.send_adopt.call(request);
         }
+    }
+
+    /// Whether the comparison of `material_id` is being read.
+    pub(crate) fn comparing(self, material_id: Uuid) -> bool {
+        self.diffs
+            .read()
+            .get(&material_id)
+            .is_some_and(|read| read.panel == crate::version_diff::DiffPanel::Loading)
+    }
+
+    /// Opens the comparison of `material_id`, or reads it again.
+    pub(crate) fn compare_versions(self, material_id: Uuid) {
+        self.send_diff.call(material_id);
+    }
+
+    /// Closes the comparison of `material_id`; an answer still on its way is
+    /// dropped. The focus goes back to the button that opened it, or to the
+    /// record when that is gone.
+    pub(crate) fn close_diff(self, material_id: Uuid) {
+        let mut diffs = self.diffs;
+        diffs.write().remove(&material_id);
+        let button = crate::version_diff::compare_id(&material_id);
+        let record = crate::form::record_anchor("material", &material_id);
+        crate::section_scroll::focus_first_present_when_settled(&[
+            button.as_str(),
+            record.as_str(),
+        ]);
     }
 
     /// Whether a Git registration is in flight or its outcome is unknown, so

@@ -19,8 +19,8 @@ pub mod fake_git;
 use async_trait::async_trait;
 use ideapot_application::connectors_config::ConnectorsConfig;
 use ideapot_application::{
-    ConnectorCredentialPort, ConnectorFetchPort, GitFetchOutcome, GitFetchRequest, WebFetchOutcome,
-    WebFetchRequest,
+    ConnectorCredentialPort, ConnectorFetchPort, GitFetchOutcome, GitFetchRequest, GitTrackOutcome,
+    GitTrackRequest, WebFetchOutcome, WebFetchRequest,
 };
 
 pub use credential::FileCredentialStore;
@@ -57,5 +57,9 @@ impl ConnectorFetchPort for ConnectorFetcher {
 
     async fn fetch_git(&self, request: GitFetchRequest<'_>) -> GitFetchOutcome {
         self.git.fetch(request).await
+    }
+
+    async fn track_git(&self, request: GitTrackRequest<'_>) -> GitTrackOutcome {
+        self.git.track(request).await
     }
 }

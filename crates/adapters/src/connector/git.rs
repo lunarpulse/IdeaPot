@@ -7,6 +7,19 @@
 //! two answers cannot disagree when a branch moves in between. Both run in
 //! one `git.timeout_ms` deadline, body reads included.
 //!
+//! Tracking a branch (`track`) is up to four reads in one such deadline, all
+//! pinned to immutable commit ids so a branch that moves in between cannot
+//! mix answers: the branch head, the latest commit reachable from it that
+//! changed the path (`commits?sha={head}&path={path}&per_page=1`), that
+//! commit's document (read exactly as above), and the `compare` status of the
+//! reviewed commit against the head. Only the compare `status` is ever read;
+//! its file and commit lists, messages and authors are not deserialized.
+//! That last read answers "gone" where the others answer "not found": a
+//! 404 or 422 or a status saying the reviewed commit is not an ancestor
+//! means it is gone from the branch. Any other failure, an unknown status,
+//! a malformed answer or a time-out fails the whole read like every other
+//! one, so an unsettled state is never taken for a settled one.
+//!
 //! The client is the web fetcher's guarded one (guard resolver, no proxy, no
 //! compression) and follows no redirect at all: a 3xx is an invalid response
 //! and its `Location` is never read. Every URL segment (repository, ref name,
@@ -38,7 +51,7 @@ use ideapot_application::connectors_config::{
 use ideapot_application::input_budget::GitBudget;
 use ideapot_application::{
     git_path_is_valid, ConnectorIssue, ConnectorSecret, GitAt, GitDocument, GitFetchOutcome,
-    GitFetchRequest, GitObjectId,
+    GitFetchRequest, GitObjectId, GitTrackOutcome, GitTrackRequest, GitTracked, ReviewedAtSource,
 };
 use ideapot_wire::connector::git_ref_name_is_valid;
 use reqwest::header::{HeaderMap, AUTHORIZATION, CONTENT_ENCODING};
@@ -131,6 +144,63 @@ impl GitFetcher {
             Err(_) => GitFetchOutcome::Failed(ConnectorIssue::TimedOut),
         }
     }
+
+    /// Reads a tracked branch: its head, the latest commit that changed the
+    /// path with that commit's document, and whether the reviewed commit is
+    /// still part of the branch. A request that is not inside the operator's
+    /// configuration and the topic's grants is refused before any request.
+    pub async fn track(&self, request: GitTrackRequest<'_>) -> GitTrackOutcome {
+        let Some(client) = self.clients.get(&request.connection.id) else {
+            return GitTrackOutcome::Refused;
+        };
+        if self.config.git(&request.connection.id) != Some(request.connection) {
+            return GitTrackOutcome::Refused;
+        }
+        let repository = request.repository.as_str();
+        if !git_ref_name_is_valid(request.branch)
+            || !request.connection.allows_repository(repository)
+            || !git_path_is_valid(request.path)
+            || !request
+                .permitted
+                .permits(&request.connection.id, repository, request.path)
+        {
+            return GitTrackOutcome::Refused;
+        }
+        let deadline =
+            tokio::time::Instant::now() + Duration::from_millis(request.budget.timeout_ms);
+        let session = Session::new(
+            client,
+            request.connection,
+            request.credential,
+            request.forbidden,
+            request.budget,
+        );
+        let found = tokio::time::timeout_at(deadline, read_latest(&session, &request)).await;
+        let (head, latest) = match found {
+            Ok(Ok(found)) => found,
+            Ok(Err(Stop::Refused)) => return GitTrackOutcome::Refused,
+            Ok(Err(Stop::Failed(issue))) => return GitTrackOutcome::Failed(issue),
+            Err(_) => return GitTrackOutcome::Failed(ConnectorIssue::TimedOut),
+        };
+        let reviewed = if *request.reviewed == head {
+            ReviewedAtSource::Reachable
+        } else {
+            let status = reviewed_status(&session, &request, &head);
+            match tokio::time::timeout_at(deadline, status).await {
+                Ok(Ok(status)) => status,
+                Ok(Err(Stop::Refused)) => return GitTrackOutcome::Refused,
+                Ok(Err(Stop::Failed(issue))) => return GitTrackOutcome::Failed(issue),
+                // An unsettled state must not pass for a settled one: the
+                // document alone is never reported.
+                Err(_) => return GitTrackOutcome::Failed(ConnectorIssue::TimedOut),
+            }
+        };
+        GitTrackOutcome::Tracked(GitTracked {
+            head,
+            latest,
+            reviewed,
+        })
+    }
 }
 
 /// One connection's way of asking: the client plus what every response is
@@ -146,6 +216,27 @@ struct Session<'a> {
     limit: u64,
 }
 
+impl<'a> Session<'a> {
+    fn new(
+        client: &'a Client,
+        connection: &'a GitConnection,
+        credential: Option<&'a ConnectorSecret>,
+        forbidden: &'a [&'a ConnectorSecret],
+        budget: &GitBudget,
+    ) -> Self {
+        Self {
+            client,
+            connection,
+            credential,
+            forbidden,
+            limit: budget
+                .max_bytes
+                .saturating_mul(2)
+                .saturating_add(ENVELOPE_ALLOWANCE),
+        }
+    }
+}
+
 async fn run(client: &Client, request: GitFetchRequest<'_>) -> Result<GitDocument, Stop> {
     let GitFetchRequest {
         connection,
@@ -157,16 +248,7 @@ async fn run(client: &Client, request: GitFetchRequest<'_>) -> Result<GitDocumen
         forbidden,
         ..
     } = request;
-    let session = Session {
-        client,
-        connection,
-        credential,
-        forbidden,
-        limit: budget
-            .max_bytes
-            .saturating_mul(2)
-            .saturating_add(ENVELOPE_ALLOWANCE),
-    };
+    let session = Session::new(client, connection, credential, forbidden, budget);
 
     let commit_url = match at {
         GitAt::Branch(name) => {
@@ -180,7 +262,7 @@ async fn run(client: &Client, request: GitFetchRequest<'_>) -> Result<GitDocumen
         ),
     }
     .ok_or(Stop::Refused)?;
-    let commit_body = session.get(commit_url, true).await?;
+    let commit_body = session.get(commit_url, Endpoint::Commits).await?;
     let (commit, committed_at_micros) = resolve_commit(&commit_body, at)?;
     // The provider chose this id and it goes into the next address: one that
     // carries a credential is never sent.
@@ -194,7 +276,7 @@ async fn run(client: &Client, request: GitFetchRequest<'_>) -> Result<GitDocumen
     contents_url
         .query_pairs_mut()
         .append_pair("ref", commit.as_str());
-    let contents_body = session.get(contents_url, false).await?;
+    let contents_body = session.get(contents_url, Endpoint::Contents).await?;
     let (blob, bytes) = read_file(&contents_body, path, budget, commit.as_str().len())?;
     if session.carries_secret(&bytes) {
         return Err(ConnectorIssue::InvalidResponse.into());
@@ -205,6 +287,106 @@ async fn run(client: &Client, request: GitFetchRequest<'_>) -> Result<GitDocumen
         committed_at_micros,
         bytes,
     })
+}
+
+/// The branch head, the latest commit at or before it that changed the path,
+/// and that commit's document.
+async fn read_latest(
+    session: &Session<'_>,
+    request: &GitTrackRequest<'_>,
+) -> Result<(GitObjectId, GitDocument), Stop> {
+    let connection = request.connection;
+    let repository = request.repository.as_str();
+    let head_url = reference_url(&connection.api_base, repository, "heads", request.branch)
+        .ok_or(Stop::Refused)?;
+    let head_body = session.get(head_url, Endpoint::Commits).await?;
+    let (head, _) = resolve_commit(&head_body, GitAt::Branch(request.branch))?;
+    // Provider-chosen ids go into the next addresses: one that carries a
+    // credential is never sent.
+    if session.carries_secret_field(head.as_str()) {
+        return Err(ConnectorIssue::InvalidResponse.into());
+    }
+
+    let mut history_url =
+        endpoint(&connection.api_base, repository, &["commits"]).ok_or(Stop::Refused)?;
+    history_url
+        .query_pairs_mut()
+        .append_pair("sha", head.as_str())
+        .append_pair("path", request.path)
+        .append_pair("per_page", "1");
+    let history_body = session.get(history_url, Endpoint::Commits).await?;
+    let (latest, committed_at_micros) = newest_commit(&history_body, head.as_str().len())?;
+    if session.carries_secret_field(latest.as_str()) {
+        return Err(ConnectorIssue::InvalidResponse.into());
+    }
+
+    let mut contents_url = endpoint(&connection.api_base, repository, &["contents"])
+        .and_then(|url| with_path(url, request.path))
+        .ok_or(Stop::Refused)?;
+    contents_url
+        .query_pairs_mut()
+        .append_pair("ref", latest.as_str());
+    let contents_body = session.get(contents_url, Endpoint::Contents).await?;
+    let (blob, bytes) = read_file(
+        &contents_body,
+        request.path,
+        request.budget,
+        latest.as_str().len(),
+    )?;
+    if session.carries_secret(&bytes) {
+        return Err(ConnectorIssue::InvalidResponse.into());
+    }
+    Ok((
+        head,
+        GitDocument {
+            commit: latest,
+            blob,
+            committed_at_micros,
+            bytes,
+        },
+    ))
+}
+
+/// Whether the reviewed commit is the head or one of its ancestors, from the
+/// compare status alone. Only a 404 or 422 (the host does not know the commit)
+/// and the statuses `behind` and `diverged` mean it is gone; any other
+/// failure, a malformed answer or an undefined status fails the whole read,
+/// so an unsettled state is never taken for a settled one.
+async fn reviewed_status(
+    session: &Session<'_>,
+    request: &GitTrackRequest<'_>,
+    head: &GitObjectId,
+) -> Result<ReviewedAtSource, Stop> {
+    let range = format!("{}...{}", request.reviewed.as_str(), head.as_str());
+    let url = endpoint(
+        &request.connection.api_base,
+        request.repository.as_str(),
+        &["compare", &range],
+    )
+    .ok_or(Stop::Refused)?;
+    match session.get(url, Endpoint::Compare).await {
+        Ok(body) => compare_status(&body).ok_or(ConnectorIssue::InvalidResponse.into()),
+        // The head read succeeded in this pass, so the repository is
+        // reachable and it is the reviewed commit the host does not know.
+        Err(Stop::Failed(ConnectorIssue::NotFound)) => Ok(ReviewedAtSource::Unavailable),
+        Err(stop) => Err(stop),
+    }
+}
+
+/// `base...head` with the base being the reviewed commit: `ahead` and
+/// `identical` mean it is an ancestor of the head, `behind` and `diverged`
+/// that it is not. Nothing else of the answer is read.
+fn compare_status(body: &[u8]) -> Option<ReviewedAtSource> {
+    #[derive(Deserialize)]
+    struct Compare {
+        status: String,
+    }
+    let compare: Compare = serde_json::from_slice(body).ok()?;
+    match compare.status.as_str() {
+        "identical" | "ahead" => Some(ReviewedAtSource::Reachable),
+        "behind" | "diverged" => Some(ReviewedAtSource::Unavailable),
+        _ => None,
+    }
 }
 
 /// `{api_base}/repos/{owner}/{name}/{segments…}` with every segment encoded;
@@ -255,9 +437,9 @@ impl Session<'_> {
         self.secrets().any(|secret| secret.appears_in_field(field))
     }
 
-    /// The body of a 200 answer within the limit. `commits` marks the request
-    /// whose 422 means the ref does not exist.
-    async fn get(&self, url: Url, commits: bool) -> Result<Vec<u8>, Stop> {
+    /// The body of a 200 answer within the limit; `endpoint` says what a
+    /// 404, 410 or 422 means.
+    async fn get(&self, url: Url, endpoint: Endpoint) -> Result<Vec<u8>, Stop> {
         let plain_http = url.scheme() == "http";
         let mut builder = self.client.get(url);
         if let Some(secret) = self.credential {
@@ -278,7 +460,7 @@ impl Session<'_> {
         };
         let status = response.status();
         if status != StatusCode::OK {
-            return Err(status_issue(status, response.headers(), commits).into());
+            return Err(status_issue(status, response.headers(), endpoint).into());
         }
         if encoded(response.headers()) {
             return Err(ConnectorIssue::InvalidResponse.into());
@@ -335,10 +517,21 @@ fn encoded(headers: &HeaderMap) -> bool {
     })
 }
 
+/// What a read asks, which decides what the "not there" statuses mean.
+#[derive(Clone, Copy)]
+enum Endpoint {
+    Contents,
+    /// A 422 is a ref that does not exist.
+    Commits,
+    /// Only a 404 or 422 is a commit the host does not know; a 410 is not an
+    /// answer about the commit.
+    Compare,
+}
+
 /// The 11.2 status table plus the two Git lines: a 403 that says the quota is
-/// spent is a rate limit, and a 422 on the commits read is a ref that does
-/// not exist. The quota header only classifies; it is not kept.
-fn status_issue(status: StatusCode, headers: &HeaderMap, commits: bool) -> ConnectorIssue {
+/// spent is a rate limit, and a 422 on a commits or compare read is a ref that
+/// does not exist. The quota header only classifies; it is not kept.
+fn status_issue(status: StatusCode, headers: &HeaderMap, endpoint: Endpoint) -> ConnectorIssue {
     match status {
         // The host moved the resource. Following it would leave the
         // connection's repository list.
@@ -352,8 +545,13 @@ fn status_issue(status: StatusCode, headers: &HeaderMap, commits: bool) -> Conne
             ConnectorIssue::RateLimited
         }
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => ConnectorIssue::AccessDenied,
+        StatusCode::GONE if matches!(endpoint, Endpoint::Compare) => ConnectorIssue::ProviderError,
         StatusCode::NOT_FOUND | StatusCode::GONE => ConnectorIssue::NotFound,
-        StatusCode::UNPROCESSABLE_ENTITY if commits => ConnectorIssue::NotFound,
+        StatusCode::UNPROCESSABLE_ENTITY
+            if matches!(endpoint, Endpoint::Commits | Endpoint::Compare) =>
+        {
+            ConnectorIssue::NotFound
+        }
         StatusCode::TOO_MANY_REQUESTS => ConnectorIssue::RateLimited,
         // A 2xx that is not the answer (204, 206, ...) cannot be read.
         status if status.is_success() => ConnectorIssue::InvalidResponse,
@@ -382,14 +580,34 @@ struct Committer {
 fn resolve_commit(body: &[u8], at: GitAt<'_>) -> Result<(GitObjectId, i64), Stop> {
     let invalid = || Stop::Failed(ConnectorIssue::InvalidResponse);
     let answer: CommitAnswer = serde_json::from_slice(body).map_err(|_| invalid())?;
-    let commit = GitObjectId::parse(&answer.sha)
-        .filter(|id| id.as_str() == answer.sha)
-        .ok_or_else(invalid)?;
+    let (commit, committed_at) = commit_fields(&answer)?;
     if let GitAt::Commit(requested) = at {
         if *requested != commit {
             return Err(invalid());
         }
     }
+    Ok((commit, committed_at))
+}
+
+/// The first commit of a path-history answer: the most recent one that
+/// changed the path. An empty list means nothing at the head ever had that
+/// path. Its id is of the object format the head has.
+fn newest_commit(body: &[u8], id_len: usize) -> Result<(GitObjectId, i64), Stop> {
+    let invalid = || Stop::Failed(ConnectorIssue::InvalidResponse);
+    let answers: Vec<CommitAnswer> = serde_json::from_slice(body).map_err(|_| invalid())?;
+    let first = answers.first().ok_or(ConnectorIssue::NotFound)?;
+    let (commit, committed_at) = commit_fields(first)?;
+    if commit.as_str().len() != id_len {
+        return Err(invalid());
+    }
+    Ok((commit, committed_at))
+}
+
+fn commit_fields(answer: &CommitAnswer) -> Result<(GitObjectId, i64), Stop> {
+    let invalid = || Stop::Failed(ConnectorIssue::InvalidResponse);
+    let commit = GitObjectId::parse(&answer.sha)
+        .filter(|id| id.as_str() == answer.sha)
+        .ok_or_else(invalid)?;
     let committed_at = parse_rfc3339_micros(&answer.commit.committer.date)
         .filter(|micros| *micros > 0)
         .ok_or_else(invalid)?;
@@ -673,25 +891,32 @@ mod tests {
         let mut left = HeaderMap::new();
         left.insert("x-ratelimit-remaining", "12".parse().unwrap());
         let code = |status: u16| StatusCode::from_u16(status).unwrap();
-        for (status, headers, commits, issue) in [
-            (301, &none, true, ConnectorIssue::InvalidResponse),
-            (302, &none, false, ConnectorIssue::InvalidResponse),
-            (304, &none, false, ConnectorIssue::InvalidResponse),
-            (401, &none, true, ConnectorIssue::AccessDenied),
-            (403, &none, true, ConnectorIssue::AccessDenied),
-            (403, &left, true, ConnectorIssue::AccessDenied),
-            (403, &spent, true, ConnectorIssue::RateLimited),
-            (404, &none, false, ConnectorIssue::NotFound),
-            (410, &none, false, ConnectorIssue::NotFound),
-            (422, &none, true, ConnectorIssue::NotFound),
-            (422, &none, false, ConnectorIssue::ProviderError),
-            (429, &none, false, ConnectorIssue::RateLimited),
-            (204, &none, false, ConnectorIssue::InvalidResponse),
-            (500, &none, true, ConnectorIssue::ProviderError),
-            (503, &spent, false, ConnectorIssue::ProviderError),
+        use Endpoint::{Commits, Compare, Contents};
+        for (status, headers, endpoint, issue) in [
+            (301, &none, Commits, ConnectorIssue::InvalidResponse),
+            (302, &none, Contents, ConnectorIssue::InvalidResponse),
+            (304, &none, Contents, ConnectorIssue::InvalidResponse),
+            (401, &none, Commits, ConnectorIssue::AccessDenied),
+            (401, &none, Compare, ConnectorIssue::AccessDenied),
+            (403, &none, Commits, ConnectorIssue::AccessDenied),
+            (403, &left, Commits, ConnectorIssue::AccessDenied),
+            (403, &spent, Commits, ConnectorIssue::RateLimited),
+            (404, &none, Contents, ConnectorIssue::NotFound),
+            (404, &none, Compare, ConnectorIssue::NotFound),
+            (410, &none, Contents, ConnectorIssue::NotFound),
+            (410, &none, Compare, ConnectorIssue::ProviderError),
+            (422, &none, Commits, ConnectorIssue::NotFound),
+            (422, &none, Compare, ConnectorIssue::NotFound),
+            (422, &none, Contents, ConnectorIssue::ProviderError),
+            (429, &none, Contents, ConnectorIssue::RateLimited),
+            (429, &none, Compare, ConnectorIssue::RateLimited),
+            (204, &none, Contents, ConnectorIssue::InvalidResponse),
+            (500, &none, Commits, ConnectorIssue::ProviderError),
+            (500, &none, Compare, ConnectorIssue::ProviderError),
+            (503, &spent, Contents, ConnectorIssue::ProviderError),
         ] {
             assert_eq!(
-                status_issue(code(status), headers, commits),
+                status_issue(code(status), headers, endpoint),
                 issue,
                 "{status}"
             );

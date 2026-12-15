@@ -905,6 +905,26 @@ pub struct RegisterMaterial {
     pub connector: Option<ConnectorSource>,
 }
 
+/// Whether the commit a Git document was reviewed at can still be reached
+/// from the branch the document is tracked on. It is a fact about the source
+/// only: the stored copy, the citations and what the topic derived from it
+/// stay as they were whatever the source says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReviewedAtSource {
+    #[default]
+    Reachable,
+    Unavailable,
+}
+
+impl CanonicalEncode for ReviewedAtSource {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.encode_enum_tag(match self {
+            Self::Reachable => "Reachable",
+            Self::Unavailable => "Unavailable",
+        });
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MaterialState {
     pub material: Option<MaterialRegistered>,
@@ -923,6 +943,10 @@ pub struct MaterialState {
     /// The latest observation after the current version, present only while
     /// its digest differs from the current version's.
     pub pending_upstream: Option<MaterialUpstreamChanged>,
+    /// Whether the reviewed commit of a Git document was last seen on the
+    /// tracked branch; every registration and revision reviews the commit it
+    /// pins, which is reachable then.
+    pub known_reviewed: ReviewedAtSource,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1039,6 +1063,7 @@ pub fn evolve(state: &mut MaterialState, event: &crate::DomainEvent) {
                 .as_ref()
                 .and_then(|source| source.body_sha256);
             state.pending_upstream = None;
+            state.known_reviewed = ReviewedAtSource::Reachable;
         }
         crate::DomainEvent::MaterialRevised(revision)
             if state.material.as_ref().is_some_and(|m| {
@@ -1054,6 +1079,7 @@ pub fn evolve(state: &mut MaterialState, event: &crate::DomainEvent) {
                 .as_ref()
                 .and_then(|source| source.body_sha256);
             state.pending_upstream = None;
+            state.known_reviewed = ReviewedAtSource::Reachable;
         }
         crate::DomainEvent::MaterialUpstreamChanged(event)
             if state.material.as_ref().is_some_and(|m| {
@@ -1070,6 +1096,9 @@ pub fn evolve(state: &mut MaterialState, event: &crate::DomainEvent) {
                 Some(event.clone())
             };
             state.known_upstream = event.connector.body_sha256;
+            if let Some(reviewed) = event.reviewed_at_source {
+                state.known_reviewed = reviewed;
+            }
         }
         crate::DomainEvent::MaterialWithdrawn(event)
             if state.material.as_ref().is_some_and(|m| {
@@ -1313,10 +1342,11 @@ impl CanonicalEncode for MaterialAccessLost {
 }
 
 /// An online document found, by a fetch the registrant asked for, to differ
-/// from the version the topic uses. It is an observation of the outside
-/// world, not a cause: it never advances the topic or starts a review, and
-/// its body stays registrant-only until the registrant adopts it. The marker
-/// of the observed document is `connector.revision`.
+/// from the version the topic uses, or a Git document whose reviewed commit
+/// is no longer (or again) on the tracked branch. It is an observation of
+/// the outside world, not a cause: it never advances the topic or starts a
+/// review, and its body stays registrant-only until the registrant adopts
+/// it. The marker of the observed document is `connector.revision`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "MaterialUpstreamChangedRaw")]
 pub struct MaterialUpstreamChanged {
@@ -1328,6 +1358,11 @@ pub struct MaterialUpstreamChanged {
     pub compared_version: u64,
     pub body: ContentRef,
     pub connector: ConnectorSource,
+    /// The reviewed commit's state the pass found; every Git observation
+    /// carries it, a web observation never does. Omitted from stored JSON
+    /// when absent so existing bytes are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_at_source: Option<ReviewedAtSource>,
 }
 
 impl MaterialUpstreamChanged {
@@ -1336,7 +1371,17 @@ impl MaterialUpstreamChanged {
     /// document with its own version marker. Relations to the material
     /// stream are checked where that stream is folded.
     pub fn is_intrinsically_valid(&self) -> bool {
-        self.compared_version >= 1 && self.body.version >= 1 && self.connector.is_fetched_revision()
+        self.compared_version >= 1
+            && self.body.version >= 1
+            && self.connector.is_fetched_revision()
+            && match &self.connector.git {
+                // A tracked document's later versions are found on its branch.
+                Some(git) => {
+                    matches!(git.reference, GitReference::Branch(_))
+                        && self.reviewed_at_source.is_some()
+                }
+                None => self.reviewed_at_source.is_none(),
+            }
     }
 }
 
@@ -1350,6 +1395,8 @@ struct MaterialUpstreamChangedRaw {
     compared_version: u64,
     body: ContentRef,
     connector: ConnectorSource,
+    #[serde(default)]
+    reviewed_at_source: Option<ReviewedAtSource>,
 }
 
 impl TryFrom<MaterialUpstreamChangedRaw> for MaterialUpstreamChanged {
@@ -1364,6 +1411,7 @@ impl TryFrom<MaterialUpstreamChangedRaw> for MaterialUpstreamChanged {
             compared_version: raw.compared_version,
             body: raw.body,
             connector: raw.connector,
+            reviewed_at_source: raw.reviewed_at_source,
         };
         if event.is_intrinsically_valid() {
             Ok(event)
@@ -1381,6 +1429,7 @@ impl CanonicalEncode for MaterialUpstreamChanged {
         enc.field("connector", &self.connector);
         enc.field("material_id", &self.material_id);
         enc.field("observed_by", &self.observed_by);
+        enc.field("reviewed_at_source", &self.reviewed_at_source);
         enc.field("schema_version", &self.schema_version);
         enc.field("topic_id", &self.topic_id);
         enc.finish_map();

@@ -22,7 +22,8 @@ use parking_lot::Mutex;
 use crate::connectors_config::{ConnectorAuth, ConnectorsConfig};
 use crate::ports::connector::{
     ConnectorCredentialPort, ConnectorFetchPort, ConnectorSecret, CredentialProblem, GitAt,
-    GitFetchOutcome, GitFetchRequest, SecretFileName, WebFetchOutcome, WebFetchRequest,
+    GitFetchOutcome, GitFetchRequest, GitTrackOutcome, GitTrackRequest, SecretFileName,
+    WebFetchOutcome, WebFetchRequest,
 };
 use crate::{ConnectorIssue, GitObjectId, Uuid};
 
@@ -45,6 +46,30 @@ pub struct GitCall {
     /// Whether the read ended with a document or an issue only the `contents`
     /// request can find.
     pub reached_contents: bool,
+}
+
+/// One tracking read that reached the port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitTrackCall {
+    pub repository: String,
+    pub path: String,
+    pub branch: String,
+    /// The commit the read was asked about.
+    pub reviewed: String,
+}
+
+/// How many requests of each kind the tracking reads would have sent a real
+/// host. A scripted failure is counted as far as it can be told from its
+/// issue: every read asks for the head, only a read that found a document (or
+/// an issue only the `contents` request finds) went on through the path
+/// history, the comparison (skipped when the head is the reviewed commit)
+/// and the contents.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GitTrackHits {
+    pub head: usize,
+    pub history: usize,
+    pub compare: usize,
+    pub contents: usize,
 }
 
 /// A valid git object id derived from `seed`: 40 hexadecimal digits.
@@ -110,6 +135,10 @@ pub struct StubConnectorFetch {
     git_sequences: Mutex<BTreeMap<GitKey, VecDeque<GitFetchOutcome>>>,
     git_calls: Mutex<Vec<GitCall>>,
     git_forbidden: Mutex<Vec<Vec<String>>>,
+    track_scripts: Mutex<BTreeMap<GitKey, GitTrackOutcome>>,
+    track_sequences: Mutex<BTreeMap<GitKey, VecDeque<GitTrackOutcome>>>,
+    track_calls: Mutex<Vec<GitTrackCall>>,
+    track_hits: Mutex<GitTrackHits>,
 }
 
 impl StubConnectorFetch {
@@ -127,6 +156,10 @@ impl StubConnectorFetch {
             git_sequences: Mutex::new(BTreeMap::new()),
             git_calls: Mutex::new(Vec::new()),
             git_forbidden: Mutex::new(Vec::new()),
+            track_scripts: Mutex::new(BTreeMap::new()),
+            track_sequences: Mutex::new(BTreeMap::new()),
+            track_calls: Mutex::new(Vec::new()),
+            track_hits: Mutex::new(GitTrackHits::default()),
             timeouts: Mutex::new(Vec::new()),
             echo: Mutex::new(false),
         }
@@ -265,6 +298,45 @@ impl StubConnectorFetch {
             .insert(git_key(repository, path, at), outcomes.into());
     }
 
+    /// The outcome of every later tracking read of `path` in `repository` on
+    /// `branch`. A read without a script fails as `NotFound`.
+    pub fn script_git_track(
+        &self,
+        repository: &str,
+        path: &str,
+        branch: &str,
+        outcome: GitTrackOutcome,
+    ) {
+        self.track_scripts
+            .lock()
+            .insert(git_key(repository, path, branch), outcome);
+    }
+
+    /// The outcomes of the next tracking reads of one target, one per call in
+    /// order; the last one answers every later call. A sequence takes
+    /// precedence over a plain [`script_git_track`](Self::script_git_track).
+    pub fn script_git_track_sequence(
+        &self,
+        repository: &str,
+        path: &str,
+        branch: &str,
+        outcomes: Vec<GitTrackOutcome>,
+    ) {
+        self.track_sequences
+            .lock()
+            .insert(git_key(repository, path, branch), outcomes.into());
+    }
+
+    /// Every tracking read that reached the port, in order.
+    pub fn git_track_calls(&self) -> Vec<GitTrackCall> {
+        self.track_calls.lock().clone()
+    }
+
+    /// The requests of each kind the tracking reads would have sent.
+    pub fn git_track_hits(&self) -> GitTrackHits {
+        *self.track_hits.lock()
+    }
+
     /// Every Git read that reached the port, in order.
     pub fn git_calls(&self) -> Vec<GitCall> {
         self.git_calls.lock().clone()
@@ -394,6 +466,78 @@ impl ConnectorFetchPort for StubConnectorFetch {
             path: key.1,
             at,
             reached_contents,
+        });
+        let pending = self.hook.lock().as_ref().map(|hook| hook());
+        if let Some(pending) = pending {
+            pending.await;
+        }
+        outcome
+    }
+
+    async fn track_git(&self, request: GitTrackRequest<'_>) -> GitTrackOutcome {
+        let key = git_key(request.repository.as_str(), request.path, request.branch);
+        let sequenced = {
+            let mut sequences = self.track_sequences.lock();
+            sequences.get_mut(&key).and_then(|queue| {
+                if queue.len() > 1 {
+                    queue.pop_front()
+                } else {
+                    queue.front().cloned()
+                }
+            })
+        };
+        let mut outcome = sequenced.unwrap_or_else(|| {
+            self.track_scripts
+                .lock()
+                .get(&key)
+                .cloned()
+                .unwrap_or(GitTrackOutcome::Failed(ConnectorIssue::NotFound))
+        });
+        self.timeouts.lock().push(request.budget.timeout_ms);
+        self.git_forbidden.lock().push(
+            request
+                .forbidden
+                .iter()
+                .map(|secret| secret.expose().to_owned())
+                .collect(),
+        );
+        let value = request.credential.map(|secret| secret.expose().to_owned());
+        let judged = matches!(request.connection.auth, ConnectorAuth::Bearer { .. });
+        let seen = self.present(judged, value.as_deref());
+        self.presented.lock().push((seen, value.clone()));
+        if judged && self.accepted.lock().is_some() && seen != Presented::Accepted {
+            outcome = GitTrackOutcome::Failed(ConnectorIssue::AccessDenied);
+        } else if let (GitTrackOutcome::Tracked(tracked), Some(value), true) =
+            (&mut outcome, &value, *self.echo.lock())
+        {
+            tracked.latest.bytes.extend_from_slice(value.as_bytes());
+        }
+        {
+            let mut hits = self.track_hits.lock();
+            hits.head += 1;
+            match &outcome {
+                GitTrackOutcome::Tracked(tracked) => {
+                    hits.history += 1;
+                    hits.compare += usize::from(tracked.head != *request.reviewed);
+                    hits.contents += 1;
+                }
+                GitTrackOutcome::Failed(
+                    ConnectorIssue::NotAFile
+                    | ConnectorIssue::LfsPointer
+                    | ConnectorIssue::TooLarge,
+                ) => {
+                    hits.history += 1;
+                    hits.compare += 1;
+                    hits.contents += 1;
+                }
+                _ => {}
+            }
+        }
+        self.track_calls.lock().push(GitTrackCall {
+            repository: key.0,
+            path: key.1,
+            branch: key.2,
+            reviewed: request.reviewed.as_str().to_owned(),
         });
         let pending = self.hook.lock().as_ref().map(|hook| hook());
         if let Some(pending) = pending {

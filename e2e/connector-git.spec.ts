@@ -203,8 +203,8 @@ test("a member previews an allowed Git document at a branch and a tag and regist
     await expect(block.getByText(/^Unconfirmed: /)).toHaveCount(0);
     await expect(record.getByText(`Original location: ${handbook}:${doc.path}`, { exact: true })).toBeVisible();
     await expect(record.getByText(`Original version: ${doc.sha}`, { exact: true })).toBeVisible();
-    // A Git document has no refresh yet: none is offered.
-    await expect(record.getByRole("button", { name: "Refresh from source", exact: true })).toHaveCount(0);
+    // A branch document is tracked, so its registrant can refresh it.
+    await expect(record.getByRole("button", { name: "Refresh from source", exact: true })).toBeVisible();
 
     // A tag names a commit too, and is not tracked.
     const tagTitle = `Git guide at v1 ${unique}`;
@@ -222,6 +222,7 @@ test("a member previews an allowed Git document at a branch and a tag and regist
     await expect(taggedBlock.getByText("Requested: tag v1", { exact: true })).toBeVisible();
     await expect(taggedBlock.getByText("Not tracked: registered at a tag.", { exact: true })).toBeVisible();
     await expect(taggedBlock.getByText(/^Tracking: /)).toHaveCount(0);
+    await expect(owner.locator(`#${recordAnchor("material", taggedReceipt.material_id)}`).getByRole("button", { name: "Refresh from source", exact: true })).toHaveCount(0);
 
     // Positive fence: the owner's later Topic members material reaches the observer's stream and S-02; the Git documents did not.
     const fenceTitle = `Git fence ${unique}`;
@@ -307,8 +308,8 @@ test("paths outside the grant, encoded or malformed paths, repositories outside 
       refusals.push(refused.text);
     }
     expect(new Set(refusals).size, "every refusal reads the same").toBe(1);
-    expect(await fakeGitHits("team/ungranted")).toEqual({ commits: 0, contents: 0 });
-    expect(await fakeGitHits("outside/repo")).toEqual({ commits: 0, contents: 0 });
+    expect(await fakeGitHits("team/ungranted")).toEqual({ commits: 0, contents: 0, history: 0, compare: 0 });
+    expect(await fakeGitHits("outside/repo")).toEqual({ commits: 0, contents: 0, history: 0, compare: 0 });
     expect(await fakeGitHits(handbook, doc.path), "only the one allowed preview read the document").toBe(1);
 
     // A forged registration to a repository the topic does not allow is refused alike and reads nothing.
@@ -320,7 +321,7 @@ test("paths outside the grant, encoded or malformed paths, repositories outside 
     expect(forged.response.ok(), forged.text).toBe(false);
     expect(forged.text).toContain(gitNotAllowed);
     await expect(gitFailure(owner)).toHaveText(gitNotAllowed);
-    expect(await fakeGitHits("team/ungranted")).toEqual({ commits: 0, contents: 0 });
+    expect(await fakeGitHits("team/ungranted")).toEqual({ commits: 0, contents: 0, history: 0, compare: 0 });
     expect(await fakeGitHits(handbook, doc.path)).toBe(1);
 
     // A nonmember's preview of this topic is the same `not found` as one of a topic that does not exist, and reads nothing.

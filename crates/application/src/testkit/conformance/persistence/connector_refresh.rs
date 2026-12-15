@@ -9,7 +9,7 @@ use super::officialization::{officialization_fixture, OFFICIALIZATION_TOPIC};
 use super::*;
 
 /// One fact committed alone on the material stream at `version`.
-async fn append_fact(
+pub(super) async fn append_fact(
     p: &PersistencePorts,
     actor: Uuid,
     identity: u128,
@@ -155,6 +155,7 @@ pub(super) async fn connector_refresh_facts(
             compared_version: 1,
             body: reference(20),
             connector: source(NEWER, Some(21)),
+            reviewed_at_source: None,
         },
     ));
     append_fact(

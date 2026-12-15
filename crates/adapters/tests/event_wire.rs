@@ -3993,6 +3993,7 @@ fn refresh_facts_roundtrip_the_ledger_codec_with_exact_payload_keys_and_the_thre
         compared_version: 1,
         body: reference(54),
         connector: source(53, 1_700_000_100_000_000),
+        reviewed_at_source: None,
     };
     let restored = MaterialAccessRestored {
         schema_version: 1,
@@ -4099,6 +4100,176 @@ fn refresh_facts_roundtrip_the_ledger_codec_with_exact_payload_keys_and_the_thre
     // Another kind's codec does not accept either payload.
     assert!(reconstruct_event("MaterialAccessLost", &metadata).is_err());
     assert!(reconstruct_event("MaterialAccessRestored", &metadata).is_err());
+}
+
+#[test]
+fn git_version_facts_roundtrip_the_ledger_codec_with_the_three_golden_bytes() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{
+        ConnectorKind, ConnectorSource, ConnectorVersion, ContentDigest, ContentRef, GitObjectId,
+        GitPin, GitReference, GitSource, MaterialRevised, MaterialUpstreamChanged, OnlineFormat,
+        ReviewedAtSource, SourceBoundary,
+    };
+    let id = Uuid::from_u128;
+    let reference = |n: u128| ContentRef {
+        content_id: id(n),
+        version: 1,
+    };
+    let git_id = |digit: &str| GitObjectId::parse(&digit.repeat(40)).expect("a git object id");
+    // The fixtures of the static domain goldens.
+    let source = |body: &[u8], commit: &str, marker: u128| ConnectorSource {
+        kind: ConnectorKind::Git,
+        connection: "fake-git".into(),
+        provider: reference(52),
+        boundary: SourceBoundary::ConnectionInternal,
+        collected_at_micros: 1_700_000_100_000_000,
+        version: Some(ConnectorVersion::GitCommit),
+        format: Some(OnlineFormat::Markdown),
+        body_sha256: Some(ContentDigest::of(body)),
+        issue: None,
+        revision: Some(reference(marker)),
+        grant: Some(id(70)),
+        git: Some(GitSource {
+            reference: GitReference::Branch(reference(61)),
+            pin: Some(GitPin {
+                commit: git_id(commit),
+                blob: git_id("9"),
+                committed_at_micros: 1_700_000_050_000_000,
+            }),
+        }),
+    };
+    let newer = MaterialUpstreamChanged {
+        schema_version: 1,
+        material_id: id(9),
+        topic_id: id(1),
+        observed_by: id(2),
+        compared_version: 1,
+        body: reference(54),
+        connector: source(b"newer\n", "b", 63),
+        reviewed_at_source: Some(ReviewedAtSource::Reachable),
+    };
+    let unavailable = MaterialUpstreamChanged {
+        body: reference(66),
+        connector: source(b"first\n", "c", 65),
+        reviewed_at_source: Some(ReviewedAtSource::Unavailable),
+        ..newer.clone()
+    };
+    let adopted = MaterialRevised {
+        schema_version: 1,
+        material_id: id(9),
+        topic_id: id(1),
+        version: 2,
+        body: reference(55),
+        reason: reference(56),
+        revised_by: id(2),
+        attachment: None,
+        connector: Some(source(b"newer\n", "b", 67)),
+    };
+    let observed_keys = vec![
+        "body",
+        "compared_version",
+        "connector",
+        "material_id",
+        "observed_by",
+        "reviewed_at_source",
+        "schema_version",
+        "topic_id",
+    ];
+    let cases = [
+        (
+            DomainEvent::MaterialUpstreamChanged(newer.clone()),
+            "MaterialUpstreamChanged",
+            include_str!("../../domain/tests/golden/material_upstream_changed_git.canonical.hex"),
+            observed_keys.clone(),
+        ),
+        (
+            DomainEvent::MaterialUpstreamChanged(unavailable.clone()),
+            "MaterialUpstreamChanged",
+            include_str!(
+                "../../domain/tests/golden/material_upstream_changed_git_unavailable.canonical.hex"
+            ),
+            observed_keys,
+        ),
+        (
+            DomainEvent::MaterialRevised(adopted),
+            "MaterialRevised",
+            include_str!("../../domain/tests/golden/material_revised_git_adopted.canonical.hex"),
+            vec![
+                "body",
+                "connector",
+                "material_id",
+                "reason",
+                "revised_by",
+                "schema_version",
+                "topic_id",
+                "version",
+            ],
+        ),
+    ];
+    for (domain, kind, golden, expected_keys) in cases {
+        let recorded = record_of(&domain, id(9));
+        assert_eq!(recorded.header.payload, golden_bytes(golden), "{kind}");
+        let wire = recorded_event_to_wire(&recorded).expect("translates");
+        assert_eq!(wire.kind, kind);
+        let fields = wire.payload.as_object().expect("event fields");
+        let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, expected_keys, "{kind}");
+        let metadata = serde_json::json!({ "event": wire.payload });
+        let rebuilt = reconstruct_event(kind, &metadata).expect("decodes");
+        assert_eq!(rebuilt, domain, "{kind}");
+        verify_reconstructed_event_payload(kind, &rebuilt, &recorded.header.payload)
+            .expect("rebuilt event keeps its canonical bytes");
+    }
+
+    // A stored observation that does not belong to a tracked branch is
+    // corrupt: it does not decode, and the error names no stored value.
+    let stored = |event: &MaterialUpstreamChanged| {
+        let wire = recorded_event_to_wire(&record_of(
+            &DomainEvent::MaterialUpstreamChanged(event.clone()),
+            id(9),
+        ))
+        .expect("translates");
+        serde_json::json!({ "event": wire.payload })
+    };
+    let metadata = stored(&unavailable);
+    macro_rules! rejects {
+        ($name:expr, $p:ident => $edit:expr) => {{
+            let mut $p = metadata.clone();
+            $edit;
+            let error = reconstruct_event("MaterialUpstreamChanged", &$p).expect_err($name);
+            assert!(
+                error.contains("an online material record is inconsistent"),
+                "{}: {error}",
+                $name
+            );
+        }};
+    }
+    rejects!("no reviewed state", p => p["event"]["reviewed_at_source"] = serde_json::json!(null));
+    rejects!("a tag", p => {
+        let branch = p["event"]["connector"]["git"]["reference"]["Branch"].clone();
+        p["event"]["connector"]["git"]["reference"] = serde_json::json!({ "Tag": branch });
+    });
+    rejects!("no pin", p => p["event"]["connector"]["git"]["pin"] = serde_json::json!(null));
+    rejects!("no git part", p => p["event"]["connector"]["git"] = serde_json::json!(null));
+    let web_marker = {
+        let mut web = stored(&newer);
+        web["event"]["connector"]["kind"] = "Web".into();
+        web["event"]["connector"]["git"] = serde_json::json!(null);
+        web["event"]["connector"]["version"] = "ContentDigest".into();
+        web["event"]["reviewed_at_source"] = "Unavailable".into();
+        web
+    };
+    let error = reconstruct_event("MaterialUpstreamChanged", &web_marker)
+        .expect_err("a web observation never carries a reviewed state");
+    assert!(
+        error.contains("an online material record is inconsistent"),
+        "{error}"
+    );
+    // An unknown state name does not decode either.
+    let mut unknown = metadata.clone();
+    unknown["event"]["reviewed_at_source"] = "Elsewhere".into();
+    assert!(reconstruct_event("MaterialUpstreamChanged", &unknown).is_err());
 }
 
 #[test]

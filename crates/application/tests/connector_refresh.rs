@@ -1675,11 +1675,8 @@ async fn a_seeded_confirmed_material_refreshes_from_its_recorded_address() {
     );
 }
 
-const GIT_REFRESH: &str = "Refreshing a Git document is not available yet.";
-const GIT_ADOPT: &str = "Adopting a newer version of a Git document is not available yet.";
-
 #[tokio::test]
-async fn a_git_material_is_refused_a_refresh_and_an_adoption_with_no_fetch_and_no_write() {
+async fn a_branch_git_material_offers_a_refresh_and_only_its_registrant_may_use_it() {
     let w = World::new().await;
     let git = id(0x5EED_0003);
     seed_git_material(
@@ -1692,7 +1689,6 @@ async fn a_git_material_is_refused_a_refresh_and_an_adoption_with_no_fetch_and_n
         V1,
     )
     .await;
-    // The registrant's read offers no refresh for it.
     let read = w.view(OWNER).await;
     let wire = read
         .materials
@@ -1700,12 +1696,21 @@ async fn a_git_material_is_refused_a_refresh_and_an_adoption_with_no_fetch_and_n
         .find(|material| material.material_id == git)
         .and_then(|material| material.online.as_ref())
         .expect("the Git material with its online source");
-    assert!(!wire.can_refresh);
+    assert!(wire.can_refresh, "a document registered on a branch");
     assert!(wire.git.is_some());
 
+    // The seeded connection is not in this world's configuration: the
+    // registrant gets the closed reason with no port call, and nothing is
+    // pending to adopt.
     let base = w.tally();
-    assert_eq!(w.refresh(git, 1).await, Err(invalid(GIT_REFRESH)));
-    assert_eq!(w.adopt(git, 1, &sha(V2)).await, Err(invalid(GIT_ADOPT)));
+    assert_eq!(
+        w.refresh(git, 1).await,
+        Ok(RefreshOnlineMaterialWire {
+            reason: Some(ConnectorIssue::ConnectionNotConfigured.describe().into()),
+            ..refreshed(RefreshOnlineOutcomeWire::Unchanged, false, 1)
+        })
+    );
+    assert_eq!(w.adopt(git, 1, &sha(V2)).await, Err(invalid(NO_NEWER)));
     assert_eq!(w.tally(), base, "no event, content, receipt, fetch or read");
     // Another member who cannot see it, and a stranger, get the answers they
     // get for any material.
@@ -1717,7 +1722,6 @@ async fn a_git_material_is_refused_a_refresh_and_an_adoption_with_no_fetch_and_n
         w.refresh_as(OUTSIDER, w.command(), git, 1).await,
         Err(WorkbenchError::NotFound)
     );
-    // Not even its registrant's replay of a refused request is a receipt.
     assert_eq!(w.tally(), base);
 }
 

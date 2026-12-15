@@ -24,9 +24,9 @@ use ideapot_application::{
         inspection::{contains_uuid, json_keys as keys},
         render_stub::StubContentRenderPort,
     },
-    ConnectorIssue, ConnectorPorts, GitDocument, GitFetchOutcome, LedgerReaderPort,
-    MembershipAction, MembershipRequest, OpenTopicRequest, PortError, Principal,
-    RecordedDomainEvent, ShareItemsPorts, SharingService,
+    ConnectorIssue, ConnectorPorts, GitDocument, GitFetchOutcome, GitTrackOutcome, GitTracked,
+    LedgerReaderPort, MembershipAction, MembershipRequest, OpenTopicRequest, PortError, Principal,
+    RecordedDomainEvent, ReviewedAtSource, ShareItemsPorts, SharingService,
 };
 use ideapot_kernel::{
     hashchain::{Actor, ActorKind},
@@ -40,7 +40,7 @@ use ideapot_wire::{
     connector::{
         AdoptOnlineVersionRequestWire, GitDocumentPreviewRequestWire, GitDocumentRegisterWire,
         GitExpectationWire, GitRefKindWire, RefreshOnlineMaterialRequestWire,
-        GIT_ADOPT_UNAVAILABLE, GIT_NOT_ALLOWED, GIT_REFRESH_UNAVAILABLE,
+        RefreshOnlineOutcomeWire, GIT_NOT_ALLOWED, ONLINE_ADOPT_SHARED,
     },
     sharing::{ShareItemsWire, ShareSelectionWire, SharingPreviewRequestWire},
 };
@@ -437,9 +437,10 @@ async fn a_git_document_is_the_registrants_and_every_outsider_and_bypass_gets_on
             "commit",
             "committed_at_micros",
             "blob",
+            "reviewed_at_source",
         ])
     );
-    assert!(!online.can_refresh);
+    assert!(online.can_refresh, "a branch document is tracked");
     assert!(!contains_uuid(&json(online)));
     let detail = with_request_principal(
         Some(actor(owner)),
@@ -535,25 +536,41 @@ async fn a_git_document_is_the_registrants_and_every_outsider_and_bypass_gets_on
     let shared = json(&theirs);
     assert!(!shared.contains("\"git\""), "{shared}");
 
-    // Refresh and adoption refuse a Git document before any read or write.
-    let reads = stub.git_calls().len();
-    let events = store.event_count();
-    assert_eq!(
-        refresh_online_material(
-            &ports(),
-            &actor(owner),
-            RefreshOnlineMaterialRequestWire {
-                topic_id: topic,
-                command_id: Uuid::now_v7(),
-                material_id: material,
-                expected_version: 1,
+    // A document registered on a branch is refreshed through one tracking
+    // read; the same text is up to date and writes nothing. Adoption keeps the
+    // share rule of every revision.
+    stub.script_git_track(
+        REPO,
+        GUIDE,
+        "main",
+        GitTrackOutcome::Tracked(GitTracked {
+            head: stub_git_id(1),
+            latest: GitDocument {
+                commit: stub_git_id(1),
+                blob: stub_git_id(1001),
+                committed_at_micros: 1_699_999_000_000_000,
+                bytes: RAW.as_bytes().to_vec(),
             },
-        )
-        .await
-        .unwrap_err()
-        .to_string(),
-        GIT_REFRESH_UNAVAILABLE
+            reviewed: ReviewedAtSource::Reachable,
+        }),
     );
+    let tracks = stub.git_track_calls().len();
+    let events = store.event_count();
+    let refreshed = refresh_online_material(
+        &ports(),
+        &actor(owner),
+        RefreshOnlineMaterialRequestWire {
+            topic_id: topic,
+            command_id: Uuid::now_v7(),
+            material_id: material,
+            expected_version: 1,
+        },
+    )
+    .await
+    .expect("refresh");
+    assert_eq!(refreshed.outcome, RefreshOnlineOutcomeWire::UpToDate);
+    assert_eq!(stub.git_track_calls().len(), tracks + 1);
+    assert_eq!(store.event_count(), events);
     assert_eq!(
         adopt_online_material_version(
             &ports(),
@@ -569,8 +586,8 @@ async fn a_git_document_is_the_registrants_and_every_outsider_and_bypass_gets_on
         .await
         .unwrap_err()
         .to_string(),
-        GIT_ADOPT_UNAVAILABLE
+        ONLINE_ADOPT_SHARED
     );
-    assert_eq!(stub.git_calls().len(), reads);
+    assert_eq!(stub.git_track_calls().len(), tracks + 1);
     assert_eq!(store.event_count(), events);
 }

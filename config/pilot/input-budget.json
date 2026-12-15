@@ -43,5 +43,10 @@
     "max_bytes": 1048576,
     "max_chars": 200000,
     "timeout_ms": 5000
+  },
+  "version_diff": {
+    "max_lines": 5000,
+    "max_changed_lines": 1000,
+    "context_lines": 3
   }
 }

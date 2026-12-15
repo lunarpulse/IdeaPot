@@ -188,8 +188,9 @@ pub use ports::automatic_questions::{AutomaticQuestionView, AutomaticRunView};
 pub use ports::blob_store::{BlobStoreError, BlobStorePort};
 pub use ports::connector::{
     secret_forms, ConnectorCredentialPort, ConnectorFetchPort, ConnectorSecret, CredentialProblem,
-    FetchedBody, GitAt, GitDocument, GitFetchOutcome, GitFetchRequest, PermittedGitScopes,
-    PermittedWebScopes, SecretFileName, WebFetchOutcome, WebFetchRequest, MAX_SECRET_BYTES,
+    FetchedBody, GitAt, GitDocument, GitFetchOutcome, GitFetchRequest, GitTrackOutcome,
+    GitTrackRequest, GitTracked, PermittedGitScopes, PermittedWebScopes, SecretFileName,
+    WebFetchOutcome, WebFetchRequest, MAX_SECRET_BYTES,
 };
 pub use ports::constitution_store::{ConstitutionStoreError, ConstitutionStorePort};
 pub use ports::determinism::{ClockPort, IdPort, RngPort};
@@ -267,9 +268,10 @@ pub use services::connector::admission::{
     connector_admission, AdmissionPermit, AdmissionRefusal, ConnectorAdmission,
 };
 pub use services::connector::{
-    adopt_online_material_version, git_sources, import_online_material_again, online_sources,
-    preview_git_document, preview_online_material, refresh_online_material, register_git_document,
-    register_online_material, version_kind_label, ConnectorPorts,
+    adopt_online_material_version, compare_online_versions, git_sources,
+    import_online_material_again, online_sources, preview_git_document, preview_online_material,
+    refresh_online_material, register_git_document, register_online_material, version_kind_label,
+    ConnectorPorts,
 };
 pub use services::connector_scope::{
     check_connector_scope_request, grant_connector_scope, read_connector_scopes,
@@ -389,8 +391,9 @@ pub use ideapot_domain::source::{
     ConnectorVersion, ExtractionIssue, ExtractionState, GitObjectId, GitPin, GitReference,
     GitSource, InputChannel, MaterialAccessLost, MaterialAccessRestored, MaterialAttachment,
     MaterialAudience, MaterialRegistered, MaterialRevised, MaterialUpstreamChanged,
-    MaterialWithdrawn, OfflineKind, OfflineRecord, OnlineFormat, SourceBoundary, DOCX_MEDIA_TYPE,
-    IMAGE_MEDIA_TYPES, JPEG_MEDIA_TYPE, PDF_MEDIA_TYPE, PNG_MEDIA_TYPE, WEBP_MEDIA_TYPE,
+    MaterialWithdrawn, OfflineKind, OfflineRecord, OnlineFormat, ReviewedAtSource, SourceBoundary,
+    DOCX_MEDIA_TYPE, IMAGE_MEDIA_TYPES, JPEG_MEDIA_TYPE, PDF_MEDIA_TYPE, PNG_MEDIA_TYPE,
+    WEBP_MEDIA_TYPE,
 };
 pub use ideapot_domain::topic::scope_objection::{
     scope_objection_stream_id, JudgeScopeObjection, ObjectionRecord, RaiseScopeObjection,

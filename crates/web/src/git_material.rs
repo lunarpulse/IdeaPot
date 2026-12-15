@@ -778,11 +778,19 @@ pub(crate) fn GitFormView(
     }
 }
 
+/// The shortest form of a commit the registrant reads in version lines; the
+/// full hex stays in the `title`.
+pub(crate) fn short_commit(commit: &str) -> String {
+    commit.chars().take(12).collect()
+}
+
 /// The lines S-05 adds for the registrant of a Git document, between the
 /// source's boundary and the collection time: where it lives, what was
-/// requested, the commit it was reviewed at and whether later versions are
-/// followed. An unconfirmed document has no commit.
-pub(crate) fn record_lines(t: crate::i18n::Text, git: &GitMaterialWire) -> Element {
+/// requested, the commit it was reviewed at, whether later versions are
+/// followed and, for a branch whose reviewed commit left it, what that does
+/// and does not change. `newer` is whether a newer version is waiting. An
+/// unconfirmed document has no commit.
+pub(crate) fn record_lines(t: crate::i18n::Text, git: &GitMaterialWire, newer: bool) -> Element {
     rsx! {
         p { class: "source-record__row", {t.get(Msg::GitRepositoryLine { repository: git.repository.clone() }).into_owned()} }
         p { class: "source-record__row", {t.get(Msg::GitPathLine { path: git.path.clone() }).into_owned()} }
@@ -800,6 +808,18 @@ pub(crate) fn record_lines(t: crate::i18n::Text, git: &GitMaterialWire) -> Eleme
         }
         if git.commit.is_some() {
             p { class: "source-record__row", {t.get(tracking_msg(git.ref_kind, &git.reference)).into_owned()} }
+            if git.ref_kind != GitRefKindWire::Branch {
+                p { class: "type-meta", "{t.get(Msg::GitFixedRevisionNote)}" }
+            }
+        }
+        if git.reviewed_at_source == Some(ReviewedAtSourceWire::Unavailable) {
+            div { "data-component": "git-reviewed-unavailable", class: "source-record__group",
+                p { class: "source-record__row", "{t.get(Msg::GitReviewedUnavailable)}" }
+                p { class: "type-meta", "{t.get(Msg::GitReviewedUnavailableNote)}" }
+                if !newer {
+                    p { class: "type-meta", "{t.get(Msg::GitSameTextNote)}" }
+                }
+            }
         }
     }
 }
@@ -881,6 +901,7 @@ mod tests {
             (Msg::GitRefControl, GIT_REF_CONTROL),
             (Msg::GitRefNameInvalid, GIT_REF_NAME_INVALID),
             (Msg::GitRefCommitInvalid, GIT_REF_COMMIT_INVALID),
+            (Msg::GitFixedRevisionNote, GIT_REFRESH_FIXED_REF),
         ] {
             assert_eq!(sentence(msg), wire);
         }
@@ -1479,19 +1500,20 @@ mod tests {
             commit: Some(COMMIT.into()),
             committed_at_micros: Some(1_793_523_600_000_000),
             blob: Some("b".repeat(40)),
+            reviewed_at_source: None,
         };
         #[component]
-        fn Lines(git: GitMaterialWire) -> Element {
+        fn Lines(git: GitMaterialWire, newer: bool) -> Element {
             use_context_provider(|| UiLocale::En);
             let t = use_text();
-            record_lines(t, &git)
+            record_lines(t, &git, newer)
         }
-        let render_lines = |git: GitMaterialWire| {
-            let mut vdom = VirtualDom::new_with_props(Lines, LinesProps { git });
+        let render_lines = |git: GitMaterialWire, newer: bool| {
+            let mut vdom = VirtualDom::new_with_props(Lines, LinesProps { git, newer });
             vdom.rebuild_in_place();
             dioxus_ssr::render(&vdom)
         };
-        let html = render_lines(git.clone());
+        let html = render_lines(git.clone(), false);
         for line in [
             "Repository: team/handbook",
             "Path: docs/guide.md",
@@ -1504,22 +1526,100 @@ mod tests {
             assert!(html.contains(line), "{line}: {html}");
         }
         // Unconfirmed: nothing was pinned, so there is no commit and no tracking line.
-        let html = render_lines(GitMaterialWire {
-            commit: None,
-            committed_at_micros: None,
-            blob: None,
-            ..git.clone()
-        });
+        let html = render_lines(
+            GitMaterialWire {
+                commit: None,
+                committed_at_micros: None,
+                blob: None,
+                ..git.clone()
+            },
+            false,
+        );
         assert!(html.contains("Requested: branch main"), "{html}");
         for absent in ["Reviewed commit", "Committed at", "Blob", "Tracking"] {
             assert!(!html.contains(absent), "{absent}: {html}");
         }
-        let html = render_lines(GitMaterialWire {
-            ref_kind: GitRefKindWire::Tag,
-            reference: "v1".into(),
-            tracked: false,
-            ..git
-        });
+        let html = render_lines(
+            GitMaterialWire {
+                ref_kind: GitRefKindWire::Tag,
+                reference: "v1".into(),
+                tracked: false,
+                ..git.clone()
+            },
+            false,
+        );
         assert!(html.contains("Not tracked: registered at a tag."), "{html}");
+        assert!(
+            html.contains("This document is pinned to a fixed revision and is not tracked."),
+            "{html}"
+        );
+        assert!(!html.contains("git-reviewed-unavailable"), "{html}");
+
+        // The reviewed commit left the branch: the line, why nothing changed
+        // and no promise to adopt (none may be offered); the same-text
+        // sentence only while no newer text waits.
+        let gone = GitMaterialWire {
+            reviewed_at_source: Some(ReviewedAtSourceWire::Unavailable),
+            ..git.clone()
+        };
+        let html = render_lines(gone.clone(), false);
+        for line in [
+            "Reviewed version unavailable at the source",
+            "The stored copy, the version in use and its citations are unchanged.",
+            "The tracked branch still has the same text.",
+        ] {
+            assert!(html.contains(line), "{line}: {html}");
+        }
+        assert!(!html.contains("pinned to a fixed revision"), "{html}");
+        assert!(!html.contains("still adopt"), "{html}");
+        let html = render_lines(gone, true);
+        assert!(
+            html.contains("Reviewed version unavailable at the source"),
+            "{html}"
+        );
+        assert!(!html.contains("still has the same text"), "{html}");
+        let html = render_lines(
+            GitMaterialWire {
+                reviewed_at_source: Some(ReviewedAtSourceWire::Reachable),
+                ..git
+            },
+            false,
+        );
+        assert!(!html.contains("unavailable"), "{html}");
+    }
+
+    #[test]
+    fn the_reviewed_state_reads_in_korean() {
+        #[component]
+        fn Lines(git: GitMaterialWire) -> Element {
+            use_context_provider(|| UiLocale::Ko);
+            let t = use_text();
+            record_lines(t, &git, false)
+        }
+        let mut vdom = VirtualDom::new_with_props(
+            Lines,
+            LinesProps {
+                git: GitMaterialWire {
+                    repository: "team/handbook".into(),
+                    path: "docs/guide.md".into(),
+                    ref_kind: GitRefKindWire::Branch,
+                    reference: "main".into(),
+                    tracked: true,
+                    commit: Some(COMMIT.into()),
+                    committed_at_micros: Some(1_793_523_600_000_000),
+                    blob: None,
+                    reviewed_at_source: Some(ReviewedAtSourceWire::Unavailable),
+                },
+            },
+        );
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        for line in [
+            "원본에서 검토한 버전을 찾을 수 없습니다",
+            "추적 중인 브랜치의 글은 여전히 같습니다.",
+        ] {
+            assert!(html.contains(line), "{line}: {html}");
+        }
+        assert!(!html.contains("Reviewed version unavailable"), "{html}");
     }
 }

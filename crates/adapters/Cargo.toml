@@ -218,6 +218,11 @@ path = "tests/connector_git.rs"
 required-features = ["connector", "connector-fake"]
 
 [[test]]
+name = "connector_git_track"
+path = "tests/connector_git_track.rs"
+required-features = ["connector", "connector-fake"]
+
+[[test]]
 name = "turso_tracer"
 path = "tests/turso_tracer.rs"
 required-features = ["turso"]

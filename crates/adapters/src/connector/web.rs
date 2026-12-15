@@ -43,7 +43,8 @@ use ideapot_application::connectors_config::{
 use ideapot_application::input_budget::WebBudget;
 use ideapot_application::{
     ConnectorCredentialPort, ConnectorFetchPort, ConnectorIssue, FetchedBody, GitFetchOutcome,
-    GitFetchRequest, OnlineFormat, WebFetchOutcome, WebFetchRequest,
+    GitFetchRequest, GitTrackOutcome, GitTrackRequest, OnlineFormat, WebFetchOutcome,
+    WebFetchRequest,
 };
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{
@@ -511,6 +512,10 @@ impl ConnectorFetchPort for WebFetcher {
     /// reads to the Git fetcher.
     async fn fetch_git(&self, _request: GitFetchRequest<'_>) -> GitFetchOutcome {
         GitFetchOutcome::Refused
+    }
+
+    async fn track_git(&self, _request: GitTrackRequest<'_>) -> GitTrackOutcome {
+        GitTrackOutcome::Refused
     }
 }
 

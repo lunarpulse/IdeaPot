@@ -251,11 +251,10 @@ pub const GIT_PREVIEW_FIRST: &str = "Preview the Git document before registering
 /// Every refusal of a repository, path or connection outside what the
 /// operator and the topic allow, whether or not the target exists.
 pub const GIT_NOT_ALLOWED: &str = "This document is not among the allowed Git sources.";
-/// 11.6 refusals of refreshing and adopting for a Git material (until a
-/// later ticket supports them).
-pub const GIT_REFRESH_UNAVAILABLE: &str = "Refreshing a Git document is not available yet.";
-pub const GIT_ADOPT_UNAVAILABLE: &str =
-    "Adopting a newer version of a Git document is not available yet.";
+/// The refusal of refreshing a Git document registered at a tag or a commit:
+/// only a branch has later versions.
+pub const GIT_REFRESH_FIXED_REF: &str =
+    "This document is pinned to a fixed revision and is not tracked.";
 
 /// The kind of reference a member names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -433,6 +432,27 @@ pub struct GitMaterialWire {
     pub commit: Option<String>,
     pub committed_at_micros: Option<i64>,
     pub blob: Option<String>,
+    /// Whether the reviewed commit is still on the tracked branch; present
+    /// only for a confirmed branch document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_at_source: Option<ReviewedAtSourceWire>,
+}
+
+/// Whether a Git document's reviewed commit can still be found on the
+/// tracked branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewedAtSourceWire {
+    Reachable,
+    Unavailable,
+}
+
+/// The newer commit of a Git document, as its registrant reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitCommitWire {
+    /// The full commit hex.
+    pub sha: String,
+    pub committed_at_micros: i64,
 }
 
 /// What the registrant may know about the newer version found at the
@@ -448,6 +468,9 @@ pub struct NewerOnlineVersionWire {
     pub revision: String,
     /// Lowercase SHA-256 hex of the observed text.
     pub sha256: String,
+    /// The commit that last changed a Git document at the tracked branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<GitCommitWire>,
 }
 
 /// Import an unconfirmed online material again from its recorded address.
@@ -563,6 +586,13 @@ pub enum RefreshOnlineOutcomeWire {
     AccessRestored,
     /// No verdict; nothing was changed.
     Unchanged,
+    /// A Git document's reviewed commit is gone from the tracked branch; the
+    /// stored copy is unchanged.
+    ReviewedUnavailable,
+    /// A Git document's reviewed commit is on the tracked branch again.
+    ReviewedAvailable,
+    /// The reviewed commit was already recorded as gone; nothing was changed.
+    StillReviewedUnavailable,
 }
 
 /// The answer of a refresh. Only an outcome that wrote something carries a
@@ -599,6 +629,93 @@ pub struct AdoptOnlineVersionWire {
     /// The new material version.
     pub version: u64,
     pub cursor: String,
+}
+
+pub const ONLINE_COMPARE_NOT_HUMAN: &str = "Only a person can compare online versions.";
+pub const ONLINE_COMPARE_NOT_REGISTRANT: &str =
+    "Only the member who registered this material can compare its versions.";
+pub const ONLINE_COMPARE_NO_NEWER: &str = "There is no newer version to compare.";
+
+/// Read the difference between the version in use and the newer version found
+/// at the source, from the stored texts only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OnlineVersionDiffRequestWire {
+    pub topic_id: Uuid,
+    pub material_id: Uuid,
+}
+
+/// One of the two compared versions. The newer one is told by its digest, so
+/// a client holding an older answer can tell that the versions changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffSideWire {
+    /// The material version; absent for the newer version, which is not
+    /// adopted yet.
+    pub version: Option<u64>,
+    /// Lowercase SHA-256 hex of the stored text.
+    pub sha256: String,
+    /// How many lines the text has (split at every line feed).
+    pub lines: u32,
+    /// The commit of a Git document's version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<GitCommitWire>,
+}
+
+/// One row of the difference, in the order of the texts. Line numbers start at
+/// 1 and count the line feeds of each text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DiffRowWire {
+    Same {
+        left: u32,
+        right: u32,
+        text: String,
+    },
+    /// A removed line paired with the added line that replaces it.
+    Changed {
+        left: u32,
+        left_text: String,
+        right: u32,
+        right_text: String,
+    },
+    Removed {
+        left: u32,
+        text: String,
+    },
+    Added {
+        right: u32,
+        text: String,
+    },
+    /// Unchanged lines left out between changes.
+    Skipped {
+        count: u32,
+    },
+}
+
+/// What was computed. A refusal carries the limit and no rows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DiffComparisonWire {
+    /// `added` and `removed` count the rows that stand alone, `changed` the
+    /// pairs.
+    Lines {
+        added: u32,
+        removed: u32,
+        changed: u32,
+        rows: Vec<DiffRowWire>,
+    },
+    /// One of the texts has more lines than the budget allows.
+    TooLong { max_lines: u32 },
+    /// The texts differ in more lines than the budget allows.
+    TooDifferent { max_changed_lines: u32 },
+}
+
+/// The registrant's difference view of an online material.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnlineVersionDiffWire {
+    pub reviewed: DiffSideWire,
+    pub latest: DiffSideWire,
+    pub comparison: DiffComparisonWire,
 }
 
 #[cfg(test)]
@@ -750,6 +867,18 @@ mod tests {
             ),
             (RefreshOnlineOutcomeWire::AccessRestored, "access_restored"),
             (RefreshOnlineOutcomeWire::Unchanged, "unchanged"),
+            (
+                RefreshOnlineOutcomeWire::ReviewedUnavailable,
+                "reviewed_unavailable",
+            ),
+            (
+                RefreshOnlineOutcomeWire::ReviewedAvailable,
+                "reviewed_available",
+            ),
+            (
+                RefreshOnlineOutcomeWire::StillReviewedUnavailable,
+                "still_reviewed_unavailable",
+            ),
         ] {
             assert_eq!(
                 serde_json::to_string(&RefreshOnlineMaterialWire {
@@ -998,6 +1127,7 @@ mod tests {
             commit: Some("c".into()),
             committed_at_micros: Some(1),
             blob: Some("b".into()),
+            reviewed_at_source: None,
         };
         assert_eq!(
             keys(&material),
@@ -1010,6 +1140,67 @@ mod tests {
                 "reference",
                 "repository",
                 "tracked"
+            ]
+        );
+        assert_eq!(
+            keys(&GitMaterialWire {
+                reviewed_at_source: Some(ReviewedAtSourceWire::Unavailable),
+                ..material.clone()
+            }),
+            [
+                "blob",
+                "commit",
+                "committed_at_micros",
+                "path",
+                "ref_kind",
+                "reference",
+                "repository",
+                "reviewed_at_source",
+                "tracked"
+            ]
+        );
+        for (state, name) in [
+            (ReviewedAtSourceWire::Reachable, "reachable"),
+            (ReviewedAtSourceWire::Unavailable, "unavailable"),
+        ] {
+            assert_eq!(
+                serde_json::to_string(&state).unwrap(),
+                format!("\"{name}\"")
+            );
+        }
+        let newer = NewerOnlineVersionWire {
+            observed_at_micros: 1,
+            version_kind: "content digest".into(),
+            version: 1,
+            revision: "r".into(),
+            sha256: "s".into(),
+            commit: None,
+        };
+        assert_eq!(
+            keys(&newer),
+            [
+                "observed_at_micros",
+                "revision",
+                "sha256",
+                "version",
+                "version_kind"
+            ]
+        );
+        assert_eq!(
+            keys(&NewerOnlineVersionWire {
+                commit: Some(GitCommitWire {
+                    sha: "c".into(),
+                    committed_at_micros: 2,
+                }),
+                ..newer
+            }),
+            [
+                "commit",
+                "observed_at_micros",
+                "revision",
+                "sha256",
+                "version",
+                "version_kind"
             ]
         );
     }
@@ -1046,6 +1237,7 @@ mod tests {
                 commit: None,
                 committed_at_micros: None,
                 blob: None,
+                reviewed_at_source: None,
             }),
             ..web
         };
@@ -1089,12 +1281,8 @@ mod tests {
                 "This document is not among the allowed Git sources.",
             ),
             (
-                GIT_REFRESH_UNAVAILABLE,
-                "Refreshing a Git document is not available yet.",
-            ),
-            (
-                GIT_ADOPT_UNAVAILABLE,
-                "Adopting a newer version of a Git document is not available yet.",
+                GIT_REFRESH_FIXED_REF,
+                "This document is pinned to a fixed revision and is not tracked.",
             ),
         ] {
             assert_eq!(sentence, expected);
@@ -1175,5 +1363,105 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn the_version_diff_wires_keep_their_keys_and_reject_unknown_fields() {
+        let request = OnlineVersionDiffRequestWire {
+            topic_id: Uuid::from_u128(1),
+            material_id: Uuid::from_u128(2),
+        };
+        let text = serde_json::to_string(&request).unwrap();
+        assert_eq!(
+            serde_json::from_str::<OnlineVersionDiffRequestWire>(&text).unwrap(),
+            request
+        );
+        let extra = text.replace('}', r#","extra":1}"#);
+        assert!(serde_json::from_str::<OnlineVersionDiffRequestWire>(&extra).is_err());
+        let side = |version, commit| DiffSideWire {
+            version,
+            sha256: "0".repeat(64),
+            lines: 2,
+            commit,
+        };
+        let answer = OnlineVersionDiffWire {
+            reviewed: side(Some(1), None),
+            latest: side(
+                None,
+                Some(GitCommitWire {
+                    sha: "a".repeat(40),
+                    committed_at_micros: 7,
+                }),
+            ),
+            comparison: DiffComparisonWire::Lines {
+                added: 1,
+                removed: 1,
+                changed: 1,
+                rows: vec![
+                    DiffRowWire::Same {
+                        left: 1,
+                        right: 1,
+                        text: "s".into(),
+                    },
+                    DiffRowWire::Changed {
+                        left: 2,
+                        left_text: "l".into(),
+                        right: 2,
+                        right_text: "r".into(),
+                    },
+                    DiffRowWire::Removed {
+                        left: 3,
+                        text: "x".into(),
+                    },
+                    DiffRowWire::Added {
+                        right: 3,
+                        text: "y".into(),
+                    },
+                    DiffRowWire::Skipped { count: 4 },
+                ],
+            },
+        };
+        // Written out independently of the types: the key set and its order.
+        let zeros = "0".repeat(64);
+        let commit = "a".repeat(40);
+        let expected = format!(
+            concat!(
+                r#"{{"reviewed":{{"version":1,"sha256":"{zeros}","lines":2}},"#,
+                r#""latest":{{"version":null,"sha256":"{zeros}","lines":2,"#,
+                r#""commit":{{"sha":"{commit}","committed_at_micros":7}}}},"#,
+                r#""comparison":{{"kind":"lines","added":1,"removed":1,"changed":1,"rows":["#,
+                r#"{{"kind":"same","left":1,"right":1,"text":"s"}},"#,
+                r#"{{"kind":"changed","left":2,"left_text":"l","right":2,"right_text":"r"}},"#,
+                r#"{{"kind":"removed","left":3,"text":"x"}},"#,
+                r#"{{"kind":"added","right":3,"text":"y"}},"#,
+                r#"{{"kind":"skipped","count":4}}]}}}}"#
+            ),
+            zeros = zeros,
+            commit = commit
+        );
+        assert_eq!(serde_json::to_string(&answer).unwrap(), expected);
+        assert_eq!(
+            serde_json::from_str::<OnlineVersionDiffWire>(&expected).unwrap(),
+            answer
+        );
+        assert_eq!(
+            serde_json::to_string(&DiffComparisonWire::TooLong { max_lines: 5 }).unwrap(),
+            r#"{"kind":"too_long","max_lines":5}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&DiffComparisonWire::TooDifferent {
+                max_changed_lines: 6
+            })
+            .unwrap(),
+            r#"{"kind":"too_different","max_changed_lines":6}"#
+        );
+        assert_eq!(
+            ONLINE_COMPARE_NOT_REGISTRANT,
+            "Only the member who registered this material can compare its versions."
+        );
+        assert_eq!(
+            ONLINE_COMPARE_NO_NEWER,
+            "There is no newer version to compare."
+        );
     }
 }

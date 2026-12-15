@@ -28,8 +28,8 @@ use super::{
 use crate::connectors_config::{GitConnection, GitRepository};
 use crate::input_budget::{input_budget, GitBudget};
 use crate::ports::connector::{
-    ConnectorFetchPort, ConnectorSecret, GitAt, GitFetchOutcome, GitFetchRequest,
-    PermittedGitScopes,
+    ConnectorFetchPort, ConnectorSecret, GitAt, GitDocument, GitFetchOutcome, GitFetchRequest,
+    GitTrackOutcome, GitTrackRequest, PermittedGitScopes,
 };
 use crate::services::observe;
 use crate::services::topic_command::{member_snapshot, person, raw_line, topic_command_key};
@@ -37,7 +37,8 @@ use crate::services::workbench::{content, domain_error, WorkbenchError};
 use crate::{
     git_format_for_path, git_location_body, git_path_is_valid, parse_git_location, ConnectorIssue,
     ConnectorKind, ConnectorSource, ConnectorVersion, ContentDigest, ContentRef, DomainEvent,
-    GitObjectId, GitPin, GitReference, GitSource, OnlineFormat, Principal, SourceBoundary, Uuid,
+    GitObjectId, GitPin, GitReference, GitSource, OnlineFormat, Principal, ReviewedAtSource,
+    SourceBoundary, Uuid,
 };
 use async_trait::async_trait;
 use ideapot_domain::connector::connector_scope_stream_id;
@@ -203,15 +204,15 @@ fn resolve<'a>(
 }
 
 /// A document read and normalized.
-struct GitFetched {
-    text: String,
-    sha256: ContentDigest,
-    format: OnlineFormat,
-    size_bytes: u64,
-    chars: u64,
-    commit: GitObjectId,
-    blob: GitObjectId,
-    committed_at_micros: i64,
+pub(super) struct GitFetched {
+    pub(super) text: String,
+    pub(super) sha256: ContentDigest,
+    pub(super) format: OnlineFormat,
+    pub(super) size_bytes: u64,
+    pub(super) chars: u64,
+    pub(super) commit: GitObjectId,
+    pub(super) blob: GitObjectId,
+    pub(super) committed_at_micros: i64,
 }
 
 /// Why a document is not available right now.
@@ -317,26 +318,192 @@ async fn read_document(
     match outcome {
         GitFetchOutcome::Refused => Err(not_allowed()),
         GitFetchOutcome::Failed(issue) => Ok(GitAttempt::Failed(issue)),
-        GitFetchOutcome::Fetched(document) => {
-            Ok(match normalize_text(&document.bytes, budget.max_chars) {
-                Ok(text) => {
-                    let chars = text.chars().count() as u64;
-                    let size_bytes = document.bytes.len() as u64;
-                    let sha256 = ContentDigest::of(text.as_bytes());
-                    GitAttempt::Fetched(GitFetched {
-                        text,
-                        sha256,
-                        format,
-                        size_bytes,
-                        chars,
-                        commit: document.commit,
-                        blob: document.blob,
-                        committed_at_micros: document.committed_at_micros,
-                    })
-                }
-                Err(issue) => GitAttempt::Failed(issue),
+        GitFetchOutcome::Fetched(document) => Ok(normalized(document, format, budget)),
+    }
+}
+
+/// A document read, normalized; a text the budget or the format refuses is a
+/// recordable failure.
+fn normalized(document: GitDocument, format: OnlineFormat, budget: &GitBudget) -> GitAttempt {
+    match normalize_text(&document.bytes, budget.max_chars) {
+        Ok(text) => {
+            let chars = text.chars().count() as u64;
+            let size_bytes = document.bytes.len() as u64;
+            let sha256 = ContentDigest::of(text.as_bytes());
+            GitAttempt::Fetched(GitFetched {
+                text,
+                sha256,
+                format,
+                size_bytes,
+                chars,
+                commit: document.commit,
+                blob: document.blob,
+                committed_at_micros: document.committed_at_micros,
             })
         }
+        Err(issue) => GitAttempt::Failed(issue),
+    }
+}
+
+impl Judged for GitTrackOutcome {
+    fn denied(&self) -> bool {
+        matches!(self, Self::Failed(ConnectorIssue::AccessDenied))
+    }
+
+    fn failed(issue: ConnectorIssue) -> Self {
+        Self::Failed(issue)
+    }
+}
+
+struct GitTrackRead<'a> {
+    fetch: &'a dyn ConnectorFetchPort,
+    target: &'a Target<'a>,
+    branch: &'a str,
+    reviewed: &'a GitObjectId,
+    permitted: &'a PermittedGitScopes,
+    budget: &'a GitBudget,
+}
+
+#[async_trait]
+impl Read for GitTrackRead<'_> {
+    type Outcome = GitTrackOutcome;
+
+    async fn read(
+        &self,
+        credential: Option<&ConnectorSecret>,
+        forbidden: &[&ConnectorSecret],
+        timeout_ms: u64,
+    ) -> GitTrackOutcome {
+        // The stored target must not carry a credential in any form: a policy
+        // refusal before any request, so it is never echoed or recorded.
+        let own = [
+            self.target.repository.as_str(),
+            self.target.path,
+            self.branch,
+            self.reviewed.as_str(),
+        ];
+        if forbidden
+            .iter()
+            .any(|secret| own.iter().any(|field| secret.appears_in_field(field)))
+        {
+            return GitTrackOutcome::Refused;
+        }
+        let budget = GitBudget {
+            timeout_ms,
+            ..self.budget.clone()
+        };
+        let outcome = self
+            .fetch
+            .track_git(GitTrackRequest {
+                connection: self.target.connection,
+                repository: self.target.repository,
+                path: self.target.path,
+                branch: self.branch,
+                reviewed: self.reviewed,
+                budget: &budget,
+                credential,
+                permitted: self.permitted,
+                forbidden,
+            })
+            .await;
+        match outcome {
+            GitTrackOutcome::Tracked(tracked)
+                if forbidden.iter().any(|secret| {
+                    secret.appears_in(&tracked.latest.bytes)
+                        || secret.appears_in_field(tracked.latest.commit.as_str())
+                        || secret.appears_in_field(tracked.latest.blob.as_str())
+                        || secret.appears_in_field(tracked.head.as_str())
+                }) =>
+            {
+                GitTrackOutcome::Failed(ConnectorIssue::InvalidResponse)
+            }
+            outcome => outcome,
+        }
+    }
+}
+
+/// What a refresh of a tracked Git document found.
+pub(super) enum Tracking {
+    /// The connection is no longer in the operator's configuration.
+    NotConfigured,
+    Failed(ConnectorIssue),
+    Found(Box<Tracked>),
+}
+
+/// The latest document of the tracked path and the reviewed commit's state.
+pub(super) struct Tracked {
+    pub(super) document: GitFetched,
+    /// Whether the reviewed commit is still on the branch, as the host said.
+    pub(super) reviewed: ReviewedAtSource,
+    /// The grant that permits the path now.
+    pub(super) grant: Uuid,
+}
+
+/// One tracking read of the branch a Git document was registered on, against
+/// the commit the topic reviewed. `location` is the stored original location.
+/// A stored record that does not parse is `Unavailable`; the target is judged
+/// against the Git grants and the operator's list like any Git read.
+pub(super) async fn track(
+    ports: &ConnectorPorts<'_>,
+    member: Uuid,
+    current: &ConnectorSource,
+    location: &str,
+    permitted: &PermittedGitScopes,
+) -> Result<Tracking, WorkbenchError> {
+    let (repository, path) = parse_git_location(location).ok_or(WorkbenchError::Unavailable)?;
+    let git = current.git.as_ref().ok_or(WorkbenchError::Unavailable)?;
+    let GitReference::Branch(name) = &git.reference else {
+        return Err(WorkbenchError::Unavailable);
+    };
+    let branch = ports
+        .content
+        .get(name)
+        .await?
+        .filter(|name| git_ref_name_is_valid(name))
+        .ok_or(WorkbenchError::Unavailable)?;
+    let reviewed = &git.pin.as_ref().ok_or(WorkbenchError::Unavailable)?.commit;
+    if ports.fetch.config().git(&current.connection).is_none() {
+        return Ok(Tracking::NotConfigured);
+    }
+    let target = resolve(
+        ports.fetch,
+        permitted,
+        &current.connection,
+        repository,
+        path,
+    )?;
+    let Some(format) = git_format_for_path(path) else {
+        return Ok(Tracking::Failed(ConnectorIssue::UnsupportedFormat));
+    };
+    let budget = &input_budget().git;
+    let read = GitTrackRead {
+        fetch: ports.fetch,
+        target: &target,
+        branch: &branch,
+        reviewed,
+        permitted,
+        budget,
+    };
+    let outcome = credentialed(
+        ports,
+        member,
+        &target.connection.id,
+        &target.connection.auth,
+        budget.timeout_ms,
+        &read,
+    )
+    .await?;
+    match outcome {
+        GitTrackOutcome::Refused => Err(not_allowed()),
+        GitTrackOutcome::Failed(issue) => Ok(Tracking::Failed(issue)),
+        GitTrackOutcome::Tracked(tracked) => Ok(match normalized(tracked.latest, format, budget) {
+            GitAttempt::Fetched(document) => Tracking::Found(Box::new(Tracked {
+                document,
+                reviewed: tracked.reviewed,
+                grant: target.grant,
+            })),
+            GitAttempt::Failed(issue) => Tracking::Failed(issue),
+        }),
     }
 }
 

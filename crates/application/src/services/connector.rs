@@ -25,11 +25,13 @@
 //! span or put in an error sentence; a refusal and a failure are closed
 //! values with fixed sentences.
 pub mod admission;
+mod diff;
 mod digest;
 mod git;
 mod normalize;
 mod refresh;
 
+pub use diff::compare_online_versions;
 pub use git::{git_sources, preview_git_document, register_git_document};
 pub use refresh::{adopt_online_material_version, refresh_online_material};
 

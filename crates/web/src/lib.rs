@@ -83,6 +83,7 @@ pub(crate) mod topic_links;
 pub mod understanding;
 pub(crate) mod understanding_forms;
 pub(crate) mod upload;
+pub(crate) mod version_diff;
 pub mod wording_clarification;
 pub(crate) mod wording_refinement;
 pub(crate) mod wording_suggestions;

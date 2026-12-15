@@ -1437,7 +1437,7 @@ async fn registering_records_one_event_six_contents_and_one_receipt() {
     assert_eq!(online.source, "Fake Git host");
     assert_eq!(online.boundary, "Connection-internal document");
     assert_eq!(online.version_kind.as_deref(), Some("Git commit"));
-    assert!(!online.can_refresh);
+    assert!(online.can_refresh, "a branch document is tracked");
     let shown = online.git.as_ref().unwrap();
     assert_eq!(shown.repository, "team/handbook");
     assert_eq!(shown.path, "docs/guide.md");

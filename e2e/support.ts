@@ -6281,7 +6281,10 @@ export async function importAgain<P = object>(record: Locator): Promise<OnlineEx
 // online material sees `Refresh from source`; a newer version the source has shows in its own group with the text behind a disclosure.
 export type RefreshRequest = { topic_id: string; command_id: string; material_id: string; expected_version: number };
 export type AdoptRequest = RefreshRequest & { sha256: string };
-export type RefreshAnswer = { outcome: "up_to_date" | "newer_version" | "still_newer" | "access_lost" | "still_unavailable" | "access_restored" | "unchanged"; newer: boolean; version: number; reason: string | null; cursor: string | null };
+export type RefreshAnswer = {
+  outcome: "up_to_date" | "newer_version" | "still_newer" | "access_lost" | "still_unavailable" | "access_restored" | "unchanged" | "reviewed_unavailable" | "reviewed_available" | "still_reviewed_unavailable";
+  newer: boolean; version: number; reason: string | null; cursor: string | null;
+};
 export type AdoptAnswer = { version: number; cursor: string };
 /** The result sentences of a refresh and an adoption, as S-05 says them. */
 export const refreshSentences = {
@@ -6293,6 +6296,11 @@ export const refreshSentences = {
   restored: "Access to the source was restored.",
   couldNot: (reason: string) => `Could not refresh: ${reason}. Nothing was changed.`,
   unknown: "Outcome unknown: the refresh may have been recorded.",
+  /** A Git document whose reviewed commit left the tracked branch, stayed away, or came back; and a document registered at a tag or a commit. */
+  reviewedUnavailable: "The reviewed version is no longer available at the source. The stored copy and the version this topic uses were not changed.",
+  stillReviewedUnavailable: "The reviewed version is still unavailable at the source. Nothing was changed.",
+  reviewedAvailable: "The reviewed version is available at the source again. Nothing else was changed.",
+  pinned: "This document is pinned to a fixed revision and is not tracked.",
 };
 export const adoptedLine = (version: number) => `Adopted as version ${version}.`;
 export const adoptUnknown = "Outcome unknown: the newer version may have been adopted.";
@@ -6453,7 +6461,7 @@ export type FakeGitFile = { content?: string; content_base64?: string; symlink?:
 /** A commit on `branch` (a new branch starts from `from`, a branch or commit id), changing files of its parent. */
 export type FakeGitCommit = { branch: string; from?: string; committed_at?: string; files?: Record<string, FakeGitFile>; deletes?: string[] };
 
-async function fakeGitControl(method: "GET" | "PUT" | "POST", repository: string, suffix: string, body?: object) {
+async function fakeGitControl(method: "GET" | "PUT" | "POST" | "DELETE", repository: string, suffix: string, body?: object) {
   const response = await fetch(`${connectorControl}/__control/git/${repository}${suffix}`, {
     method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined,
   });
@@ -6472,11 +6480,13 @@ export async function fakeGitCommit(repository: string, commit: FakeGitCommit): 
   return sha;
 }
 
-/** How many commit and contents requests reached `repository`, or, with `path`, how many contents requests reached that path of it. */
-export async function fakeGitHits(repository: string): Promise<{ commits: number; contents: number }>;
+/** The requests that reached a fake repository: commit lookups, contents reads, path-history reads and compares. */
+export type FakeGitHits = { commits: number; contents: number; history: number; compare: number };
+/** How many requests reached `repository` (every run of both backends shares it, so a count is exact only for the document path of one test), or, with `path`, how many contents requests reached that path of it. */
+export async function fakeGitHits(repository: string): Promise<FakeGitHits>;
 export async function fakeGitHits(repository: string, path: string): Promise<number>;
-export async function fakeGitHits(repository: string, path?: string): Promise<{ commits: number; contents: number } | number> {
-  if (path === undefined) return await (await fakeGitControl("GET", repository, "/hits")).json() as { commits: number; contents: number };
+export async function fakeGitHits(repository: string, path?: string): Promise<FakeGitHits | number> {
+  if (path === undefined) return await (await fakeGitControl("GET", repository, "/hits")).json() as FakeGitHits;
   const { contents } = await (await fakeGitControl("GET", repository, `/hits/${path.split("/").map(encodeURIComponent).join("/")}`)).json() as { contents: number };
   return contents;
 }
@@ -6557,6 +6567,138 @@ export async function gitDirect(page: Page, preview: Request, endpoint: "preview
     data: JSON.stringify(data),
   });
   return { ok: response.ok(), status: response.status(), text: await response.text() };
+}
+
+// Git document versions (ticket 11.8; crates/web/src/{version_diff,git_material,materials}.rs). A document registered at a branch is tracked: its
+// latest version is the newest commit that changed its path, and the registrant compares it with the reviewed one from the stored texts alone.
+/** Moves (or creates) `branch` of the fake repository to `sha`, as a force push does. */
+export async function fakeGitBranch(repository: string, branch: string, sha: string): Promise<void> {
+  await fakeGitControl("PUT", repository, `/branches/${branch.split("/").map(encodeURIComponent).join("/")}`, { sha });
+}
+
+/** Points the tag `tag` of the fake repository at `sha`. */
+export async function fakeGitTag(repository: string, tag: string, sha: string): Promise<void> {
+  await fakeGitControl("PUT", repository, `/tags/${tag.split("/").map(encodeURIComponent).join("/")}`, { sha });
+}
+
+/** Drops the commit `sha` as a garbage collection would; the host refuses while a branch or tag still reaches it. */
+export async function fakeGitRemoveCommit(repository: string, sha: string): Promise<void> {
+  await fakeGitControl("DELETE", repository, `/commits/${sha}`);
+}
+
+/** Makes the contents answer of `path` fail with `status` (`null` clears it). */
+export async function fakeGitFault(repository: string, path: string, status: number | null): Promise<void> {
+  const suffix = `/faults/${path.split("/").map(encodeURIComponent).join("/")}`;
+  if (status === null) await fakeGitControl("DELETE", repository, suffix);
+  else await fakeGitControl("PUT", repository, suffix, { status });
+}
+
+/** The members of a Git test, made for it alone, and the topic they share. */
+export type GitMembers = { fixture: MembersFixture; topic: string; owner: Page; observer: Page; token: string; handles: { owner: string; observer: string } };
+
+/**
+ * Two accounts made for the test alone (a unique handle suffix, the tracer passwords): the owner (the registrant) and an observer (member), both on
+ * the topic's evidence area. Their own fetch budget is the test's own: the per-member connector admission window is never spent from the shared
+ * `tracer_owner`. The Git connection's token is this run's own random one (never committed); the topic allows `/docs/` of `team/handbook` and nothing else.
+ */
+export async function openGitMembers(browser: Browser, label: string): Promise<GitMembers> {
+  const members = await openMembersFixture(browser, label);
+  try {
+    const { unique, tag, directory } = members;
+    const handles = { owner: `gitv_owner_${tag}`, observer: `gitv_observer_${tag}` };
+    const key = `${label}-${unique}`;
+    const seed = JSON.parse(readFileSync(join(__dirname, "fixtures", "tracer.json"), "utf8"));
+    seed.accounts = [
+      { handle: handles.owner, password_env: "TRACER_OWNER_PASSWORD" },
+      { handle: handles.observer, password_env: "TRACER_OBSERVER_PASSWORD" },
+    ];
+    seed.topics = [{
+      key, owner: handles.owner, title: `${label} ${unique}`, purpose: "Follow the handbook", members: [handles.observer],
+      related: [{ handle: handles.owner, reason: `Owns the handbook ${unique}` }],
+    }];
+    seed.data_processing.approver = handles.owner;
+    seed.data_processing.approved_topics = [key];
+    const path = join(directory, `${randomUUID()}.json`);
+    writeFileSync(path, JSON.stringify(seed));
+    const seeded = JSON.parse(run(["seed", "--fixture", path, "--json"]));
+    const topic: string | undefined = seeded.topics.find((entry: { key: string }) => entry.key === key)?.topic_id;
+    const ownerId: string | undefined = seeded.people.find((entry: { handle: string }) => entry.handle === handles.owner)?.account_id;
+    if (!topic || !ownerId) throw new Error(`Seed CLI omitted topic ${key} or its owner`);
+    const token = `ideapot-git-${randomUUID()}`;
+    connectorSecret(gitSecretFile, token);
+    grantGitScope(topic, ownerId, "fake-git", "team/handbook", "/docs/");
+    const passwords = [process.env.TRACER_OWNER_PASSWORD, process.env.TRACER_OBSERVER_PASSWORD];
+    for (const [index, handle] of [handles.owner, handles.observer].entries()) {
+      const password = passwords[index];
+      if (!password) throw new Error(`Set the tracer password for ${handle}`);
+      await signIn(members.pages[index], handle, password);
+    }
+    const [owner, observer] = members.pages;
+    for (const page of [owner, observer]) await openEvidence(page, topic);
+    return { fixture: members, topic, owner, observer, token, handles };
+  } catch (error) {
+    await members.close();
+    throw error;
+  }
+}
+
+/** The lines of a Git record that say the reviewed commit left the tracked branch, and what stays true then. */
+export const reviewedUnavailableLine = (record: Locator) => record.getByText("Reviewed version unavailable at the source", { exact: true });
+export const sameTextNote = (record: Locator) => record.getByText("The tracked branch still has the same text.", { exact: true });
+export const movedHint = (record: Locator) => record.getByText("If the document was moved or renamed, register it again from its new path.", { exact: true });
+/** The registrant's stored copy line of a record (its digest prefix names the stored text). */
+export const storedCopyLine = (record: Locator) => record.getByText(/^Stored copy SHA-256: [0-9a-f]+…$/);
+
+// The comparison panel (`Compare with the newer version`): the stored texts of the version in use and the newer one side by side, drawn as a table
+// of text, one row per line pair, the row's state as a word first.
+export type VersionDiffRequest = { topic_id: string; material_id: string };
+export type VersionDiffSide = { version: number | null; sha256: string; lines: number; commit?: { sha: string; committed_at_micros: number } };
+export type VersionDiffAnswer = {
+  reviewed: VersionDiffSide; latest: VersionDiffSide;
+  comparison: { kind: "lines"; added: number; removed: number; changed: number; rows: object[] } | { kind: "too_long"; max_lines: number } | { kind: "too_different"; max_changed_lines: number };
+};
+/** One drawn row: its state word (`unchanged`, `changed`, `removed`, `added`) with each side's line number and text, or the folded stretch's sentence. */
+export type VersionDiffRow = { state: string; left: { number: number; text: string } | null; right: { number: number; text: string } | null } | { state: "skipped"; text: string };
+
+export const compareButton = (record: Locator) => record.getByRole("button", { name: "Compare with the newer version", exact: true });
+export const versionDiff = (record: Locator) => record.getByRole("group", { name: "Comparison with the newer version", exact: true });
+export const versionDiffTable = (record: Locator) => versionDiff(record).getByRole("table", { name: "Reviewed and latest versions side by side", exact: true });
+export const closeComparisonButton = (record: Locator) => versionDiff(record).getByRole("button", { name: "Close the comparison", exact: true });
+/** The sentence the panel shows in place of rows (stale, vanished, failed or over budget). */
+export const versionDiffNotice = (record: Locator, text: string) => versionDiff(record).getByText(text, { exact: true });
+export const diffSentences = {
+  stale: "A newer version was found since this comparison. Compare again.",
+  noNewer: "There is no newer version to compare.",
+  failed: "The comparison could not be loaded. Try again.",
+};
+
+/** Presses **Compare with the newer version** in `record` and returns the request the browser sent and the server's answer, whatever it is. */
+export async function compareVersions(record: Locator): Promise<OnlineExchange<VersionDiffRequest>> {
+  const page = record.page();
+  const [{ response, text }] = await Promise.all([
+    responseText(page, candidate => candidate.request().method() === "POST" && candidate.url().includes("online_version_diff")),
+    compareButton(record).click(),
+  ]);
+  return { payload: response.request().postDataJSON(), request: response.request(), response, text };
+}
+
+/** The rows the open comparison of `record` draws, in order. A line whose text is empty reads as `""`. */
+export async function versionDiffRows(record: Locator): Promise<VersionDiffRow[]> {
+  return await versionDiffTable(record).locator("tbody tr").evaluateAll(rows => rows.map(row => {
+    const cells = [...row.querySelectorAll("td")];
+    if (cells.length === 1) return { state: "skipped" as const, text: cells[0].textContent ?? "" };
+    const line = (cell: Element) => {
+      const text = cell.querySelector(".version-diff__text");
+      if (!text) return null;
+      return { number: Number(cell.querySelector(".version-diff__number")?.textContent), text: text.querySelector(".visually-hidden") ? "" : text.textContent ?? "" };
+    };
+    return { state: (cells[0].textContent ?? "").trim(), left: line(cells[1]), right: line(cells[2]) };
+  }));
+}
+
+/** Whether the open comparison of `record` drew any element a text could have injected (markup or a script), instead of text only. */
+export async function versionDiffDrewMarkup(record: Locator): Promise<boolean> {
+  return await versionDiff(record).evaluate(panel => panel.querySelector("b, i, em, strong, script, a, img") !== null);
 }
 
 /** Marks `page` and returns a check that it was neither reloaded nor routed elsewhere since: what it shows then arrived live. */

@@ -1347,3 +1347,143 @@ async fn a_withdrawal_is_replayed_the_same_with_or_without_a_restoration_after_i
     assert!(state.withdrawn);
     assert!(state.access_lost_by.contains(&id(OWNER)));
 }
+
+fn git_registered() -> RecordedDomainEvent {
+    use ideapot_domain::source::{GitObjectId, GitPin, GitReference, GitSource};
+    let mut source = refresh_source(b"# Old\n", None);
+    source.kind = ideapot_domain::source::ConnectorKind::Git;
+    source.connection = "fake-git".into();
+    source.version = Some(ConnectorVersion::GitCommit);
+    let object = |digit: &str| GitObjectId::parse(&digit.repeat(40)).unwrap();
+    source.git = Some(GitSource {
+        reference: GitReference::Branch(refresh_reference(0x6215)),
+        pin: Some(GitPin {
+            commit: object("a"),
+            blob: object("9"),
+            committed_at_micros: 1_699_999_000_000_000,
+        }),
+    });
+    refresh_recorded(
+        0x6a1,
+        DomainEvent::MaterialRegistered(MaterialRegistered {
+            schema_version: 1,
+            material_id: id(REFRESH_MATERIAL),
+            topic_id: id(REFRESH_TOPIC),
+            title: refresh_reference(0x6210),
+            body: refresh_reference(0x6211),
+            original_location: Some(refresh_reference(0x6212)),
+            source_revision: Some(refresh_reference(0x6213)),
+            authored_at_micros: None,
+            audience: MaterialAudience::Registrant,
+            registered_by: id(OWNER),
+            attachment: None,
+            offline: None,
+            connector: Some(source),
+        }),
+    )
+}
+
+/// The branch was rewritten: the text in use is found again while the
+/// reviewed commit is gone from the source.
+fn git_status_only() -> RecordedDomainEvent {
+    use ideapot_domain::source::{GitObjectId, ReviewedAtSource};
+    let mut connector = match git_registered().event {
+        DomainEvent::MaterialRegistered(registered) => registered.connector.unwrap(),
+        _ => unreachable!("the fixture registers the material"),
+    };
+    connector.revision = Some(refresh_reference(0x6251));
+    connector.git.as_mut().unwrap().pin.as_mut().unwrap().commit =
+        GitObjectId::parse(&"c".repeat(40)).unwrap();
+    refresh_recorded(
+        0x6c5,
+        DomainEvent::MaterialUpstreamChanged(ideapot_domain::source::MaterialUpstreamChanged {
+            schema_version: 1,
+            material_id: id(REFRESH_MATERIAL),
+            topic_id: id(REFRESH_TOPIC),
+            observed_by: id(OWNER),
+            compared_version: 1,
+            body: refresh_reference(0x6250),
+            connector,
+            reviewed_at_source: Some(ReviewedAtSource::Unavailable),
+        }),
+    )
+}
+
+#[tokio::test]
+async fn a_backup_around_a_loss_from_a_deleted_path_replays_the_restriction_only() {
+    // Live: the branch was rewritten (observed), then the path was deleted
+    // (lost) and restored. Observations and restorations are not
+    // permission-reducing: the record holds the loss and nothing else.
+    let effects = ideapot_application::recovery::effects_of(&[
+        git_status_only(),
+        refresh_lost(0x6c1),
+        refresh_restored(0x6c2),
+    ]);
+    assert_eq!(effects.len(), 1);
+    assert_eq!(effects[0].kind, EffectKind::MaterialAccessLost);
+
+    // A backup from before any of it: replay re-applies the loss and writes
+    // neither the observation nor a restoration.
+    let store = Arc::new(MemoryCommitPort::default());
+    let ports = memory_ports(store.clone());
+    put_refresh(&store, vec![git_registered()]).await;
+    let report = replay(Replayer::default().plain(&ports), &effects)
+        .await
+        .unwrap();
+    assert_eq!(
+        report,
+        ReplayReport {
+            applied: 1,
+            skipped: 0,
+            noop: 0
+        }
+    );
+    let state = refresh_state(&store).await;
+    assert!(state.access_lost_by.contains(&id(OWNER)));
+    assert_eq!(
+        state.known_reviewed,
+        ideapot_domain::source::ReviewedAtSource::Reachable,
+        "an observation is never replayed"
+    );
+    assert_eq!(
+        count_kind(&store, |e| matches!(
+            e,
+            DomainEvent::MaterialUpstreamChanged(_) | DomainEvent::MaterialAccessRestored(_)
+        )),
+        0
+    );
+
+    // A backup that already holds the observation, the loss and its
+    // restoration keeps the loss closed and the status recorded.
+    let store = Arc::new(MemoryCommitPort::default());
+    let ports = memory_ports(store.clone());
+    put_refresh(
+        &store,
+        vec![
+            git_registered(),
+            git_status_only(),
+            refresh_lost(0x6c1),
+            refresh_restored(0x6c2),
+        ],
+    )
+    .await;
+    let before = store.event_count();
+    let report = replay(Replayer::default().plain(&ports), &effects)
+        .await
+        .unwrap();
+    assert_eq!(
+        report,
+        ReplayReport {
+            applied: 0,
+            skipped: 1,
+            noop: 0
+        }
+    );
+    assert_eq!(store.event_count(), before);
+    let state = refresh_state(&store).await;
+    assert!(state.access_lost_by.is_empty());
+    assert_eq!(
+        state.known_reviewed,
+        ideapot_domain::source::ReviewedAtSource::Unavailable
+    );
+}

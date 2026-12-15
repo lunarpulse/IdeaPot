@@ -1012,7 +1012,7 @@ async fn a_git_material_is_registrant_only_shareable_like_a_web_copy_and_ends_wi
     assert_eq!(mine.original_location, "team/handbook:docs/guide.md");
     let online = mine.online.as_ref().expect("an online source");
     assert_eq!(online.version_kind.as_deref(), Some("Git commit"));
-    assert!(!online.can_refresh);
+    assert!(online.can_refresh, "seeded on the branch main: tracked");
     assert!(!online.scope_revoked);
     let git = online.git.as_ref().expect("the Git source");
     assert_eq!(git.repository, "team/handbook");

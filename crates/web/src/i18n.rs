@@ -4283,6 +4283,66 @@ pub(crate) enum Msg {
     OutcomeGitRegistered,
     ChannelGit,
     // </11.7>
+    // <11.8>
+    GitReviewedVersionLine {
+        commit: String,
+        at: String,
+    },
+    GitLatestVersionLine {
+        commit: String,
+        at: String,
+        found: String,
+    },
+    GitOnlyChangedCommitsNote,
+    GitReviewedUnavailable,
+    GitReviewedUnavailableNote,
+    GitSameTextNote,
+    GitMovedHint,
+    GitFixedRevisionNote,
+    RefreshReviewedUnavailable,
+    RefreshReviewedAvailable,
+    RefreshStillReviewedUnavailable,
+    DiffCompare,
+    DiffComparing,
+    DiffClose,
+    DiffLabel,
+    DiffHeading,
+    DiffReviewedHeader {
+        version: u64,
+        marker: String,
+    },
+    DiffInUseHeader {
+        version: u64,
+        marker: String,
+    },
+    DiffLatestHeader {
+        marker: String,
+    },
+    DiffChangeHeader,
+    DiffSummary {
+        added: u32,
+        removed: u32,
+        changed: u32,
+    },
+    DiffSkipped {
+        count: u32,
+    },
+    DiffRowSame,
+    DiffRowAdded,
+    DiffRowRemoved,
+    DiffRowChanged,
+    DiffEmptyLine,
+    DiffTooLong {
+        max: u32,
+    },
+    DiffTooDifferent {
+        max: u32,
+    },
+    DiffStale,
+    DiffNoNewer,
+    DiffFailed,
+    DiffLoading,
+    // </11.8>
 }
 
 impl Msg {
@@ -8078,6 +8138,60 @@ impl Msg {
         Msg::OutcomeGitRegistered,
         Msg::ChannelGit,
         // </11.7>
+        // <11.8>
+        Msg::GitReviewedVersionLine {
+            commit: String::new(),
+            at: String::new(),
+        },
+        Msg::GitLatestVersionLine {
+            commit: String::new(),
+            at: String::new(),
+            found: String::new(),
+        },
+        Msg::GitOnlyChangedCommitsNote,
+        Msg::GitReviewedUnavailable,
+        Msg::GitReviewedUnavailableNote,
+        Msg::GitSameTextNote,
+        Msg::GitMovedHint,
+        Msg::GitFixedRevisionNote,
+        Msg::RefreshReviewedUnavailable,
+        Msg::RefreshReviewedAvailable,
+        Msg::RefreshStillReviewedUnavailable,
+        Msg::DiffCompare,
+        Msg::DiffComparing,
+        Msg::DiffClose,
+        Msg::DiffLabel,
+        Msg::DiffHeading,
+        Msg::DiffReviewedHeader {
+            version: 0,
+            marker: String::new(),
+        },
+        Msg::DiffInUseHeader {
+            version: 0,
+            marker: String::new(),
+        },
+        Msg::DiffLatestHeader {
+            marker: String::new(),
+        },
+        Msg::DiffChangeHeader,
+        Msg::DiffSummary {
+            added: 0,
+            removed: 0,
+            changed: 0,
+        },
+        Msg::DiffSkipped { count: 0 },
+        Msg::DiffRowSame,
+        Msg::DiffRowAdded,
+        Msg::DiffRowRemoved,
+        Msg::DiffRowChanged,
+        Msg::DiffEmptyLine,
+        Msg::DiffTooLong { max: 0 },
+        Msg::DiffTooDifferent { max: 0 },
+        Msg::DiffStale,
+        Msg::DiffNoNewer,
+        Msg::DiffFailed,
+        Msg::DiffLoading,
+        // </11.8>
     ];
 }
 
@@ -10637,6 +10751,41 @@ fn example_index(msg: &Msg) -> usize {
         Msg::OutcomeGitRegistered => 2441,
         Msg::ChannelGit => 2442,
         // </11.7>
+        // <11.8>
+        Msg::GitReviewedVersionLine { .. } => 2443,
+        Msg::GitLatestVersionLine { .. } => 2444,
+        Msg::GitOnlyChangedCommitsNote => 2445,
+        Msg::GitReviewedUnavailable => 2446,
+        Msg::GitReviewedUnavailableNote => 2447,
+        Msg::GitSameTextNote => 2448,
+        Msg::GitMovedHint => 2449,
+        Msg::GitFixedRevisionNote => 2450,
+        Msg::RefreshReviewedUnavailable => 2451,
+        Msg::RefreshReviewedAvailable => 2452,
+        Msg::RefreshStillReviewedUnavailable => 2453,
+        Msg::DiffCompare => 2454,
+        Msg::DiffComparing => 2455,
+        Msg::DiffClose => 2456,
+        Msg::DiffLabel => 2457,
+        Msg::DiffHeading => 2458,
+        Msg::DiffReviewedHeader { .. } => 2459,
+        Msg::DiffInUseHeader { .. } => 2460,
+        Msg::DiffLatestHeader { .. } => 2461,
+        Msg::DiffChangeHeader => 2462,
+        Msg::DiffSummary { .. } => 2463,
+        Msg::DiffSkipped { .. } => 2464,
+        Msg::DiffRowSame => 2465,
+        Msg::DiffRowAdded => 2466,
+        Msg::DiffRowRemoved => 2467,
+        Msg::DiffRowChanged => 2468,
+        Msg::DiffEmptyLine => 2469,
+        Msg::DiffTooLong { .. } => 2470,
+        Msg::DiffTooDifferent { .. } => 2471,
+        Msg::DiffStale => 2472,
+        Msg::DiffNoNewer => 2473,
+        Msg::DiffFailed => 2474,
+        Msg::DiffLoading => 2475,
+        // </11.8>
     }
 }
 

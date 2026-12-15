@@ -11,6 +11,9 @@ const SOURCE: &str = include_str!("../../../config/input-budget.json");
 /// Highest config version this build understands.
 pub const SUPPORTED_VERSION: u32 = 5;
 
+/// The most unchanged lines a difference view keeps around a change.
+const MAX_DIFF_CONTEXT_LINES: u32 = 20;
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InputBudget {
@@ -25,6 +28,7 @@ pub struct InputBudget {
     pub connector: ConnectorBudget,
     pub web: WebBudget,
     pub git: GitBudget,
+    pub version_diff: VersionDiffBudget,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -109,6 +113,19 @@ pub struct GitBudget {
     pub timeout_ms: u64,
 }
 
+/// Limits of the line difference between two stored versions of an online
+/// document. It is derived on request from stored text, never fetched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VersionDiffBudget {
+    /// More lines in either version leave the comparison without rows.
+    pub max_lines: u32,
+    /// More added and removed lines than this leave the comparison without rows.
+    pub max_changed_lines: u32,
+    /// Unchanged lines kept around each change.
+    pub context_lines: u32,
+}
+
 /// Limits every connector shares (online, Git, conversation): in-process
 /// admission of the fetches that start from a member's request. The per-kind
 /// sections (`web`, `git`, later `conversation`) own sizes, characters,
@@ -190,6 +207,18 @@ impl InputBudget {
             ("git.max_chars", budget.git.max_chars),
             ("git.timeout_ms", budget.git.timeout_ms),
             (
+                "version_diff.max_lines",
+                u64::from(budget.version_diff.max_lines),
+            ),
+            (
+                "version_diff.max_changed_lines",
+                u64::from(budget.version_diff.max_changed_lines),
+            ),
+            (
+                "version_diff.context_lines",
+                u64::from(budget.version_diff.context_lines),
+            ),
+            (
                 "connector.max_concurrent",
                 u64::from(budget.connector.max_concurrent),
             ),
@@ -219,6 +248,11 @@ impl InputBudget {
         }
         if budget.connector.max_concurrent_per_member > budget.connector.max_concurrent {
             return Err("input budget: connector.max_concurrent_per_member must not exceed connector.max_concurrent".into());
+        }
+        if budget.version_diff.context_lines > MAX_DIFF_CONTEXT_LINES {
+            return Err(format!(
+                "input budget: version_diff.context_lines must not exceed {MAX_DIFF_CONTEXT_LINES}"
+            ));
         }
         Ok(budget)
     }
@@ -265,7 +299,8 @@ mod tests {
         "extraction":{"timeout_ms":1,"max_chars":1,"max_concurrent":1},
         "connector":{"max_concurrent":1,"max_concurrent_per_connection":1,"max_concurrent_per_member":1,"member_fetches_per_window":1,"member_window_ms":1},
         "web":{"max_bytes":1,"max_chars":1,"timeout_ms":1,"max_redirects":1},
-        "git":{"max_bytes":1,"max_chars":1,"timeout_ms":1}}"#;
+        "git":{"max_bytes":1,"max_chars":1,"timeout_ms":1},
+        "version_diff":{"max_lines":1,"max_changed_lines":1,"context_lines":1}}"#;
 
     #[test]
     fn committed_budget_parses_with_fixture_values() {
@@ -330,6 +365,14 @@ mod tests {
             }
         );
         assert_eq!(
+            budget.version_diff,
+            VersionDiffBudget {
+                max_lines: 5000,
+                max_changed_lines: 1000,
+                context_lines: 3
+            }
+        );
+        assert_eq!(
             budget.connector,
             ConnectorBudget {
                 max_concurrent: 4,
@@ -345,6 +388,21 @@ mod tests {
     #[test]
     fn a_minimal_valid_budget_parses() {
         assert!(InputBudget::parse(VALID).is_ok());
+    }
+
+    #[test]
+    fn the_difference_context_stops_at_twenty_lines() {
+        let with = |context: u32| {
+            VALID.replace(
+                r#""context_lines":1"#,
+                &format!(r#""context_lines":{context}"#),
+            )
+        };
+        assert!(InputBudget::parse(&with(20)).is_ok());
+        assert_eq!(
+            InputBudget::parse(&with(21)),
+            Err("input budget: version_diff.context_lines must not exceed 20".into())
+        );
     }
 
     #[test]
@@ -390,6 +448,19 @@ mod tests {
                 r#""git":{"max_bytes":1,"max_chars":1}"#,
             ),
             VALID.replace(r#""git":{"max_bytes":1,"#, r#""git":{"extra":1,"max_bytes":1,"#),
+            // Version 5 requires the version_diff section.
+            VALID.replace(
+                ",\n        \"version_diff\":{\"max_lines\":1,\"max_changed_lines\":1,\"context_lines\":1}",
+                "",
+            ),
+            VALID.replace(
+                r#""version_diff":{"max_lines":1,"max_changed_lines":1,"context_lines":1}"#,
+                r#""version_diff":{"max_lines":1,"max_changed_lines":1}"#,
+            ),
+            VALID.replace(
+                r#""version_diff":{"max_lines":1,"#,
+                r#""version_diff":{"extra":1,"max_lines":1,"#,
+            ),
             r#"{"version":1,"basis":"fixture","pdf":{"max_bytes":1}}"#.into(),
             "not json".into(),
         ];
@@ -421,6 +492,9 @@ mod tests {
             ("git", "max_bytes"),
             ("git", "max_chars"),
             ("git", "timeout_ms"),
+            ("version_diff", "max_lines"),
+            ("version_diff", "max_changed_lines"),
+            ("version_diff", "context_lines"),
             ("connector", "max_concurrent"),
             ("connector", "max_concurrent_per_connection"),
             ("connector", "max_concurrent_per_member"),
@@ -459,7 +533,8 @@ mod connector_tests {
             "extraction":{{"timeout_ms":1,"max_chars":1,"max_concurrent":1}},
             "connector":{connector},
             "web":{{"max_bytes":1,"max_chars":1,"timeout_ms":1,"max_redirects":1}},
-            "git":{{"max_bytes":1,"max_chars":1,"timeout_ms":1}}}}"#
+            "git":{{"max_bytes":1,"max_chars":1,"timeout_ms":1}},
+            "version_diff":{{"max_lines":1,"max_changed_lines":1,"context_lines":1}}}}"#
         )
     }
 

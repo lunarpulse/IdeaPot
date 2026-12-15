@@ -747,6 +747,12 @@ fn NewerVersion(
     adoptable: bool,
     /// Whether the text of `newer` has been on the screen.
     reviewed: bool,
+    /// Whether the registrant may compare the two versions (the material is
+    /// not withdrawn).
+    comparable: bool,
+    /// Where a Git document lives and what was reviewed; its commits head
+    /// the version lines.
+    git: Option<ideapot_wire::connector::GitMaterialWire>,
 ) -> Element {
     let t = use_text();
     let anchor = record_anchor("material", &material_id);
@@ -761,11 +767,21 @@ fn NewerVersion(
             p { class: "source-record__row",
                 {t.get(Msg::NewerFoundLine { at: utc(newer.observed_at_micros, &t), version: newer.version }).into_owned()}
             }
-            p { class: "source-record__row",
-                {t.get(Msg::NewerInUseLine { marker: in_use }).into_owned()}
-            }
-            p { class: "source-record__row", title: "{newer.sha256}",
-                {t.get(Msg::NewerLatestLine { marker: newer.revision.clone(), prefix: digest_prefix(&newer.sha256).to_owned() }).into_owned()}
+            if let (Some(commit), Some((reviewed_commit, reviewed_at))) = (&newer.commit, git.as_ref().and_then(|git| git.commit.as_ref().zip(git.committed_at_micros))) {
+                p { class: "source-record__row", title: "{reviewed_commit}",
+                    {t.get(Msg::GitReviewedVersionLine { commit: crate::git_material::short_commit(reviewed_commit), at: utc(reviewed_at, &t) }).into_owned()}
+                }
+                p { class: "source-record__row", title: "{commit.sha}",
+                    {t.get(Msg::GitLatestVersionLine { commit: crate::git_material::short_commit(&commit.sha), at: utc(commit.committed_at_micros, &t), found: utc(newer.observed_at_micros, &t) }).into_owned()}
+                }
+                p { class: "type-meta", "{t.get(Msg::GitOnlyChangedCommitsNote)}" }
+            } else {
+                p { class: "source-record__row",
+                    {t.get(Msg::NewerInUseLine { marker: in_use }).into_owned()}
+                }
+                p { class: "source-record__row", title: "{newer.sha256}",
+                    {t.get(Msg::NewerLatestLine { marker: newer.revision.clone(), prefix: digest_prefix(&newer.sha256).to_owned() }).into_owned()}
+                }
             }
             DetailDisclosure {
                 id: format!("{anchor}-newer-text"),
@@ -775,6 +791,9 @@ fn NewerVersion(
                 } else {
                     p { class: "source-record__row", "{t.get(Msg::NewerOpenToRead)}" }
                 }
+            }
+            if comparable {
+                crate::version_diff::CompareAction { material_id }
             }
             if adoptable {
                 AdoptAction { material_id, version, sha256: newer.sha256.clone(), reviewed }
@@ -994,7 +1013,7 @@ pub(crate) fn SourceRecord(
                         p { class: "source-record__row", {t.get(Msg::OnlineSourceLine { source: online.source.clone() }).into_owned()} }
                         p { class: "source-record__row", {t.get(Msg::OnlineBoundaryLine { boundary: online.boundary.clone() }).into_owned()} }
                         if let Some(git) = &online.git {
-                            {crate::git_material::record_lines(t, git)}
+                            {crate::git_material::record_lines(t, git, online.newer.is_some())}
                         }
                         p { class: "source-record__row", {t.get(Msg::OnlineCollectedLine { at: utc(online.collected_at_micros, &t) }).into_owned()} }
                         if let Some(kind) = &online.version_kind {
@@ -1028,6 +1047,9 @@ pub(crate) fn SourceRecord(
                         // removal explains; a recipient's report is not.
                         if material.can_withdraw && !material.can_report_access_lost {
                             p { class: "source-record__row", "{t.get(Msg::WithdrawHint)}" }
+                            if online.git.is_some() {
+                                p { class: "source-record__row", "{t.get(Msg::GitMovedHint)}" }
+                            }
                         }
                     }
                     if let Some(newer) = &online.newer {
@@ -1036,9 +1058,19 @@ pub(crate) fn SourceRecord(
                             version: current_version,
                             in_use: material.source_revision.clone(),
                             newer: newer.clone(),
+                            git: online.git.clone(),
                             body: reviewed_newer_body(&material, shown.as_ref()),
                             adoptable: online.can_refresh,
+                            comparable: material.can_withdraw,
                             reviewed: reviewed_before || reviewed_newer_body(&material, shown.as_ref()).is_some(),
+                        }
+                    }
+                    if material.can_withdraw {
+                        crate::version_diff::VersionDiff {
+                            material_id,
+                            version: current_version,
+                            in_use: material.source_revision.clone(),
+                            newer: online.newer.clone(),
                         }
                     }
                 }
@@ -2062,6 +2094,7 @@ pub(crate) mod tests {
             commit: Some(GIT_COMMIT.into()),
             committed_at_micros: Some(1_700_000_000_000_000),
             blob: Some("b".repeat(40)),
+            reviewed_at_source: None,
         }
     }
 
@@ -2092,7 +2125,7 @@ pub(crate) mod tests {
             assert!(html.contains(text), "{text}: {html}");
         }
         assert!(!html.contains("aria-label=\"Online source\""), "{html}");
-        // A Git document has no refresh yet: nothing of it is offered or said.
+        // This record's flags offer no refresh, and nothing of one is said.
         assert!(!html.contains("Refresh from source"), "{html}");
 
         // A tag and a commit are not tracked.
@@ -2787,6 +2820,7 @@ pub(crate) mod tests {
             version: 1,
             revision: "v2-tag".into(),
             sha256: NEWER_SHA.into(),
+            commit: None,
         }
     }
 
@@ -2823,6 +2857,7 @@ pub(crate) mod tests {
                 "Latest at the source: v2-tag · SHA-256 bbbbbbbbbbbb…",
                 "Show the newer version",
                 "Open this material to read the newer version here.",
+                ">Compare with the newer version<",
                 ">Adopt this version<",
             ],
         );
@@ -2835,6 +2870,129 @@ pub(crate) mod tests {
         assert!(shown.contains(">Refresh from source<"), "{shown}");
         assert!(!shown.contains("newer-version"), "{shown}");
         assert!(!shown.contains("Adopt this version"), "{shown}");
+        assert!(!shown.contains("Compare with the newer version"), "{shown}");
+    }
+
+    #[test]
+    fn a_git_document_shows_its_reviewed_and_latest_commits_to_its_registrant() {
+        const LATEST: &str = "fedcba9876543210fedcba9876543210fedcba98";
+        let en = Text::new(UiLocale::En);
+        let git_newer = || NewerOnlineVersionWire {
+            commit: Some(ideapot_wire::connector::GitCommitWire {
+                sha: LATEST.into(),
+                committed_at_micros: OBSERVED_AT,
+            }),
+            ..newer_wire()
+        };
+        let tracked = |newer: Option<NewerOnlineVersionWire>, git| {
+            let mut material = refreshable(newer);
+            material.online.as_mut().unwrap().git = Some(git);
+            material
+        };
+        let html = render(vec![tracked(Some(git_newer()), registrant_git())]);
+        let shown = record(&html, 7);
+        assert_in_order(
+            &shown,
+            &[
+                "data-component=\"newer-version\"",
+                &format!(
+                    "Reviewed version: commit 0123456789ab · committed {}",
+                    utc(1_700_000_000_000_000, &en)
+                ),
+                &format!(
+                    "Latest at the source: commit fedcba987654 · committed {} · found {}",
+                    utc(OBSERVED_AT, &en),
+                    utc(OBSERVED_AT, &en)
+                ),
+                "Only commits that changed this document count as newer.",
+                "Show the newer version",
+                ">Adopt this version<",
+            ],
+        );
+        // The full commits are on hover; the generic marker lines are replaced.
+        assert!(shown.contains(&format!("title=\"{LATEST}\"")), "{shown}");
+        assert!(
+            shown.contains(&format!("title=\"{GIT_COMMIT}\"")),
+            "{shown}"
+        );
+        assert!(!shown.contains("Version in use:"), "{shown}");
+        assert!(!shown.contains("Reviewed version unavailable"), "{shown}");
+        assert!(shown.contains(">Refresh from source<"), "{shown}");
+
+        // The reviewed commit left the branch: a newer text also shows the
+        // line, an unchanged text says the branch has the same text.
+        let gone = ideapot_wire::connector::GitMaterialWire {
+            reviewed_at_source: Some(ideapot_wire::connector::ReviewedAtSourceWire::Unavailable),
+            ..registrant_git()
+        };
+        let both = record(&render(vec![tracked(Some(git_newer()), gone.clone())]), 7);
+        assert!(
+            both.contains("Reviewed version unavailable at the source"),
+            "{both}"
+        );
+        assert!(!both.contains("still has the same text"), "{both}");
+        assert!(both.contains(">Adopt this version<"), "{both}");
+        let status_only = record(&render(vec![tracked(None, gone.clone())]), 7);
+        for text in [
+            "Reviewed version unavailable at the source",
+            "The stored copy, the version in use and its citations are unchanged.",
+            "The tracked branch still has the same text.",
+            ">Refresh from source<",
+        ] {
+            assert!(status_only.contains(text), "{text}: {status_only}");
+        }
+        assert!(!status_only.contains("newer-version"), "{status_only}");
+        assert!(!status_only.contains("still adopt"), "{status_only}");
+        let korean = render_material(tracked(None, gone), UiLocale::Ko);
+        assert!(
+            korean.contains("원본에서 검토한 버전을 찾을 수 없습니다"),
+            "{korean}"
+        );
+        assert!(!korean.contains("Reviewed version unavailable"), "{korean}");
+
+        // A tag or a commit has nothing to refresh and says why.
+        let mut fixed = tracked(
+            None,
+            ideapot_wire::connector::GitMaterialWire {
+                ref_kind: ideapot_wire::connector::GitRefKindWire::Tag,
+                reference: "v1".into(),
+                tracked: false,
+                ..registrant_git()
+            },
+        );
+        fixed.online.as_mut().unwrap().can_refresh = false;
+        let shown = record(&render(vec![fixed]), 7);
+        assert!(!shown.contains("Refresh from source"), "{shown}");
+        assert!(
+            shown.contains("This document is pinned to a fixed revision and is not tracked."),
+            "{shown}"
+        );
+
+        // A removed document's loss is the registrant's to explain, and a Git
+        // document may have moved.
+        let mut lost = tracked(None, registrant_git());
+        lost.can_report_access_lost = false;
+        let shown = record(&render(vec![lost]), 7);
+        assert!(
+            shown.contains(
+                "If the document was moved or renamed, register it again from its new path."
+            ),
+            "{shown}"
+        );
+
+        // Another member sees none of it: no Git block, no commits, no state.
+        let mut recipient = refreshable(None);
+        recipient.online.as_mut().unwrap().can_refresh = false;
+        let shown = record(&render(vec![recipient]), 7);
+        for absent in [
+            "Reviewed version",
+            "Latest at the source: commit",
+            "unavailable at the source",
+            "pinned to a fixed revision",
+            "moved or renamed",
+        ] {
+            assert!(!shown.contains(absent), "{absent}: {shown}");
+        }
     }
 
     #[component]
@@ -2857,6 +3015,8 @@ pub(crate) mod tests {
                 reviewed: body.is_some(),
                 body,
                 adoptable: true,
+                comparable: true,
+                git: None,
             }
         }
     }
@@ -3091,6 +3251,11 @@ pub(crate) mod tests {
                 Outcome::StillUnavailable,
                 ideapot_wire::connector::ONLINE_REFRESH_STILL_UNAVAILABLE.to_owned(),
             ),
+            (
+                Outcome::StillReviewedUnavailable,
+                "The reviewed version is still unavailable at the source. Nothing was changed."
+                    .to_owned(),
+            ),
         ] {
             let before = reads(&mut dom);
             assert_eq!(
@@ -3120,6 +3285,24 @@ pub(crate) mod tests {
                     ideapot_wire::connector::ONLINE_REFRESH_ACCESS_RESTORED,
                     online_newer_found(3)
                 ),
+            ),
+            (
+                Outcome::ReviewedUnavailable,
+                false,
+                "The reviewed version is no longer available at the source. The stored copy and the version this topic uses were not changed.".to_owned(),
+            ),
+            (
+                Outcome::ReviewedUnavailable,
+                true,
+                format!(
+                    "The reviewed version is no longer available at the source. The stored copy and the version this topic uses were not changed. {}",
+                    online_newer_found(3)
+                ),
+            ),
+            (
+                Outcome::ReviewedAvailable,
+                false,
+                "The reviewed version is available at the source again. Nothing else was changed.".to_owned(),
             ),
         ] {
             let before = reads(&mut dom);

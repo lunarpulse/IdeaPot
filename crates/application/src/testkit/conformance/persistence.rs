@@ -42,6 +42,7 @@ mod delivery;
 mod delivery_export;
 mod execution;
 mod git_material;
+mod git_versions;
 mod model_admission_guard;
 mod notification_policy;
 mod officialization;
@@ -67,6 +68,7 @@ use delivery::delivery;
 use delivery_export::{delivery_export, delivery_redelivery};
 use execution::{execution_freeze, execution_records};
 use git_material::git_material;
+use git_versions::git_versions;
 use model_admission_guard::model_admission_guard;
 use notification_policy::notification_policy_snapshot;
 use officialization::{
@@ -1206,6 +1208,7 @@ async fn scenarios(h: &impl PersistenceHarness) -> String {
         &mut transcript,
     ))
     .await;
+    Box::pin(git_versions(h, owner, second_principal, &mut transcript)).await;
     decision_premise_change(h, owner, second_principal, &mut transcript).await;
     decision_reconsideration(h, owner, second_principal, &mut transcript).await;
     execution_freeze(h, owner, second_principal, &mut transcript).await;
