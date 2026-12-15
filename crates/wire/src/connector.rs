@@ -215,6 +215,33 @@ pub struct OnlineMaterialWire {
     /// refreshed or cited as new evidence.
     #[serde(default)]
     pub scope_revoked: bool,
+    /// The registrant can refresh this confirmed, non-withdrawn, in-scope
+    /// material from its source.
+    #[serde(default)]
+    pub can_refresh: bool,
+    /// The latest observed source state that differs from the version in
+    /// use. The registrant's own read only: never in another member's read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newer: Option<NewerOnlineVersionWire>,
+    /// The times the source answered again after an access loss, handles
+    /// only; each is shown until the same member records a later loss.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub access_restored: Vec<crate::workbench::ChangeReasonWire>,
+}
+
+/// What the registrant may know about the newer version found at the
+/// source. The body is read through the material detail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewerOnlineVersionWire {
+    pub observed_at_micros: i64,
+    /// `ETag` or `content digest`.
+    pub version_kind: String,
+    /// The material version in use when the source was compared.
+    pub version: u64,
+    /// The version marker text of the observed document.
+    pub revision: String,
+    /// Lowercase SHA-256 hex of the observed text.
+    pub sha256: String,
 }
 
 /// Import an unconfirmed online material again from its recorded address.
@@ -249,6 +276,123 @@ pub struct ImportOnlineMaterialAgainWire {
     pub reason: Option<String>,
     /// The committed position, when imported.
     pub cursor: Option<String>,
+}
+
+pub const ONLINE_REFRESH_NOT_HUMAN: &str = "Only a person can refresh online material.";
+pub const ONLINE_REFRESH_NOT_REGISTRANT: &str =
+    "Only the member who registered this material can refresh it.";
+pub const ONLINE_REFRESH_NO_SOURCE: &str = "This material has no online source to refresh.";
+pub const ONLINE_REFRESH_UNCONFIRMED: &str =
+    "This material's current version is unconfirmed. Use Import again.";
+pub const ONLINE_ADOPT_NOT_HUMAN: &str = "Only a person can adopt a newer version.";
+pub const ONLINE_ADOPT_NOT_REGISTRANT: &str =
+    "Only the member who registered this material can adopt a newer version.";
+/// The existing refusal of revising a material while it is shared.
+pub const ONLINE_ADOPT_SHARED: &str = "Stop sharing this material before revising it";
+pub const ONLINE_ADOPT_UNAVAILABLE: &str =
+    "The source is unavailable to you. Refresh it before adopting a newer version.";
+pub const ONLINE_ADOPT_NO_NEWER: &str = "There is no newer version to adopt.";
+pub const ONLINE_ADOPT_STALE: &str =
+    "A newer version was found since you reviewed it. Review it before adopting.";
+/// The reason of the access loss a refresh records, whatever the status was.
+pub const ONLINE_ACCESS_LOST_REASON: &str =
+    "The source denied access or no longer has this document.";
+/// The reason of the revision an adoption records.
+pub const ONLINE_ADOPT_REASON: &str = "Adopted the newer version found at the source.";
+/// The line S-05 shows for a restoration.
+pub const ONLINE_ACCESS_RESTORED_LINE: &str = "The source answered again when refreshed.";
+pub const ONLINE_REFRESH_UP_TO_DATE: &str =
+    "The source has the version this topic uses. Nothing was changed.";
+pub const ONLINE_REFRESH_STILL_NEWER: &str =
+    "The newer version found earlier is still the latest. Nothing was changed.";
+pub const ONLINE_REFRESH_ACCESS_LOST: &str =
+    "The source no longer gives access to this document. Access loss was recorded.";
+pub const ONLINE_REFRESH_STILL_UNAVAILABLE: &str =
+    "The source still gives no access. Nothing was changed.";
+pub const ONLINE_REFRESH_ACCESS_RESTORED: &str = "Access to the source was restored.";
+
+/// The sentence for a refresh that found a newer version.
+pub fn online_newer_found(version: u64) -> String {
+    format!(
+        "A newer version was found at the source. The topic still uses version {version} until you adopt it."
+    )
+}
+
+/// The sentence for a refresh that could not reach a verdict.
+pub fn online_could_not_refresh(reason: &str) -> String {
+    format!("Could not refresh: {reason}. Nothing was changed.")
+}
+
+/// The sentence for a successful adoption.
+pub fn online_adopted(version: u64) -> String {
+    format!("Adopted as version {version}.")
+}
+
+/// Refresh an online material from its source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefreshOnlineMaterialRequestWire {
+    pub topic_id: Uuid,
+    pub command_id: Uuid,
+    pub material_id: Uuid,
+    /// The material version the member saw as current (at least 1).
+    pub expected_version: u64,
+}
+
+/// How a refresh ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefreshOnlineOutcomeWire {
+    /// The source has the version in use.
+    UpToDate,
+    /// A newer version was observed and recorded.
+    NewerVersion,
+    /// The newer version recorded earlier is still the latest.
+    StillNewer,
+    /// The source denied access or has no document; the loss was recorded.
+    AccessLost,
+    /// The loss was already recorded; nothing was changed.
+    StillUnavailable,
+    /// The source answered again and the registrant's loss was closed.
+    AccessRestored,
+    /// No verdict; nothing was changed.
+    Unchanged,
+}
+
+/// The answer of a refresh. Only an outcome that wrote something carries a
+/// cursor; a closed reason sentence is the only provider-derived text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefreshOnlineMaterialWire {
+    pub outcome: RefreshOnlineOutcomeWire,
+    /// A newer version than the one in use is waiting for adoption.
+    pub newer: bool,
+    /// The material version in use.
+    pub version: u64,
+    /// The closed reason when the outcome is `unchanged`.
+    pub reason: Option<String>,
+    /// The committed position, when something was written.
+    pub cursor: Option<String>,
+}
+
+/// Adopt the newer version the registrant reviewed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdoptOnlineVersionRequestWire {
+    pub topic_id: Uuid,
+    pub command_id: Uuid,
+    pub material_id: Uuid,
+    /// The material version the member saw as current (at least 1).
+    pub expected_version: u64,
+    /// Lowercase SHA-256 hex of the newer text the member reviewed.
+    pub sha256: String,
+}
+
+/// The answer of an adoption.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdoptOnlineVersionWire {
+    /// The new material version.
+    pub version: u64,
+    pub cursor: String,
 }
 
 #[cfg(test)]
@@ -358,5 +502,71 @@ mod tests {
             ONLINE_NO_STORED_COPY,
             "No stored copy: the import is unconfirmed."
         );
+    }
+
+    #[test]
+    fn the_refresh_and_adopt_wires_keep_their_shape_and_sentences() {
+        let request = RefreshOnlineMaterialRequestWire {
+            topic_id: Uuid::from_u128(1),
+            command_id: Uuid::from_u128(2),
+            material_id: Uuid::from_u128(3),
+            expected_version: 1,
+        };
+        let text = serde_json::to_string(&request).unwrap();
+        assert!(serde_json::from_str::<RefreshOnlineMaterialRequestWire>(
+            &text.replace('}', r#","extra":1}"#)
+        )
+        .is_err());
+        let adopt = AdoptOnlineVersionRequestWire {
+            topic_id: Uuid::from_u128(1),
+            command_id: Uuid::from_u128(2),
+            material_id: Uuid::from_u128(3),
+            expected_version: 1,
+            sha256: "0".repeat(64),
+        };
+        let text = serde_json::to_string(&adopt).unwrap();
+        assert_eq!(
+            serde_json::from_str::<AdoptOnlineVersionRequestWire>(&text).unwrap(),
+            adopt
+        );
+        assert!(serde_json::from_str::<AdoptOnlineVersionRequestWire>(
+            &text.replace('}', r#","extra":1}"#)
+        )
+        .is_err());
+        for (outcome, name) in [
+            (RefreshOnlineOutcomeWire::UpToDate, "up_to_date"),
+            (RefreshOnlineOutcomeWire::NewerVersion, "newer_version"),
+            (RefreshOnlineOutcomeWire::StillNewer, "still_newer"),
+            (RefreshOnlineOutcomeWire::AccessLost, "access_lost"),
+            (
+                RefreshOnlineOutcomeWire::StillUnavailable,
+                "still_unavailable",
+            ),
+            (RefreshOnlineOutcomeWire::AccessRestored, "access_restored"),
+            (RefreshOnlineOutcomeWire::Unchanged, "unchanged"),
+        ] {
+            assert_eq!(
+                serde_json::to_string(&RefreshOnlineMaterialWire {
+                    outcome,
+                    newer: false,
+                    version: 1,
+                    reason: None,
+                    cursor: None,
+                })
+                .unwrap(),
+                format!(
+                    r#"{{"outcome":"{name}","newer":false,"version":1,"reason":null,"cursor":null}}"#
+                )
+            );
+        }
+        assert_eq!(
+            online_newer_found(3),
+            "A newer version was found at the source. The topic still uses version 3 until you adopt it."
+        );
+        assert_eq!(
+            online_could_not_refresh("The source denied access"),
+            "Could not refresh: The source denied access. Nothing was changed."
+        );
+        assert_eq!(online_adopted(2), "Adopted as version 2.");
     }
 }

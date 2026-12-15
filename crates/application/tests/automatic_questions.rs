@@ -2052,16 +2052,17 @@ async fn an_earlier_exchange_resting_on_a_connector_material_is_not_carried_into
 }
 
 #[tokio::test]
-async fn a_scope_check_whose_stored_review_rested_on_a_connector_material_is_refused_unsent() {
+async fn a_scope_check_whose_review_rested_on_a_connector_material_is_not_continued_or_sent() {
     let w = World::new(true, 2).await;
-    w.start().await.expect("start");
-    // The question was asked before the claim existed, so only the review
-    // that follows carries it.
+    // The claim exists before the question, so the question and the review
+    // that follows both rest on it.
     let claim = w
         .wb(OTHER, record_claim("REVIEWED-CLAIM-BODY", Vec::new()))
         .await;
+    w.start().await.expect("start");
     let (run, question, _) = w.run().await;
-    w.answer_with(w.command(), run, question, &format!("answer {MARKER}"))
+    let answer = format!("ANSWER-SENTINEL {MARKER}");
+    w.answer_with(w.command(), run, question, &answer)
         .await
         .expect("answer");
     w.assert_exhausted_at(
@@ -2096,13 +2097,27 @@ async fn a_scope_check_whose_stored_review_rested_on_a_connector_material_is_ref
     .await;
     w.raise_and_resume(6).await;
     let calls = w.model.calls();
-    let used = w.used().await;
-    assert_eq!(
-        w.start().await,
-        Err(Error::Invalid(
-            "This request used material whose source cannot be sent to the AI.".into()
-        ))
-    );
-    assert_eq!(w.model.calls(), calls);
-    assert_eq!(w.used().await, used);
+    w.start().await.expect("new explicit start");
+    // The scope check is never dispatched: the run starts clean and nothing
+    // of the review, the answer or the claim is sent.
+    assert!(!w.model.purposes()[calls..].contains(&"automatic-context-check".to_owned()));
+    for request in &w.model.requests.lock()[calls..] {
+        let sent = format!("{}\n{}", request.instructions, request.data);
+        for absent in [
+            "OPEN-SCOPE-ITEM",
+            "ANSWER-SENTINEL",
+            "REVIEWED-CLAIM-BODY",
+            "LATER-PAGE-BODY",
+        ] {
+            assert!(!sent.contains(absent), "{absent}");
+        }
+    }
+    let view = w.view().await;
+    assert!(view
+        .automatic_runs
+        .last()
+        .unwrap()
+        .state
+        .continued
+        .is_none());
 }

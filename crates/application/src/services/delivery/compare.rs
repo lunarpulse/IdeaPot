@@ -530,13 +530,14 @@ fn material_of(event: &DomainEvent) -> Option<Uuid> {
     }
 }
 
-/// The material a material, sharing or withdrawal event is about.
+/// The material a material, sharing, withdrawal or access event is about.
 fn material_event(event: &DomainEvent) -> Option<Uuid> {
     match event {
         DomainEvent::MaterialRegistered(event) => Some(event.material_id),
         DomainEvent::MaterialRevised(event) => Some(event.material_id),
         DomainEvent::MaterialWithdrawn(event) => Some(event.material_id),
         DomainEvent::MaterialAccessLost(event) => Some(event.material_id),
+        DomainEvent::MaterialAccessRestored(event) => Some(event.material_id),
         DomainEvent::ItemShared(event) => match event.item {
             SharedItem::Material { material_id } => Some(material_id),
             _ => None,

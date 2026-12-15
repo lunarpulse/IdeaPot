@@ -988,3 +988,284 @@ async fn a_missing_middle_segment_is_a_sequence_gap_not_corruption() {
     // End to end through the port: what the store lists is what the gate proves.
     assert_eq!(gate_code(&Fixed(Ok(segments)), None).await, Err(13));
 }
+
+const REFRESH_TOPIC: u128 = 0x6100;
+const REFRESH_MATERIAL: u128 = 0x6200;
+
+fn refresh_reference(n: u128) -> ContentRef {
+    ContentRef {
+        content_id: id(n),
+        version: 1,
+    }
+}
+
+fn refresh_source(body: &[u8], marker: Option<u128>) -> ConnectorSource {
+    ConnectorSource {
+        kind: ideapot_domain::source::ConnectorKind::Web,
+        connection: "fake-docs".into(),
+        provider: refresh_reference(0x6214),
+        boundary: SourceBoundary::ConnectionInternal,
+        collected_at_micros: 1_700_000_000_000_000,
+        version: Some(ConnectorVersion::ETag),
+        format: Some(OnlineFormat::Markdown),
+        body_sha256: Some(ContentDigest::of(body)),
+        issue: None,
+        revision: marker.map(refresh_reference),
+        grant: Some(id(0x6299)),
+    }
+}
+
+fn refresh_recorded(event_id: u128, event: DomainEvent) -> RecordedDomainEvent {
+    RecordedDomainEvent {
+        header: ideapot_kernel::hashchain::EventHeader {
+            schema_version: 1,
+            event_id: id(event_id),
+            causation_id: id(0xdead),
+            correlation_id: id(0xdead),
+            actor: Actor {
+                kind: ActorKind::Human,
+                id: id(OWNER).to_string(),
+            },
+            recorded_at: 1,
+            stream_id: id(REFRESH_MATERIAL),
+            payload: canonicalize(&event),
+        },
+        event,
+    }
+}
+
+fn refresh_registered() -> RecordedDomainEvent {
+    refresh_recorded(
+        0x6a1,
+        DomainEvent::MaterialRegistered(MaterialRegistered {
+            schema_version: 1,
+            material_id: id(REFRESH_MATERIAL),
+            topic_id: id(REFRESH_TOPIC),
+            title: refresh_reference(0x6210),
+            body: refresh_reference(0x6211),
+            original_location: Some(refresh_reference(0x6212)),
+            source_revision: Some(refresh_reference(0x6213)),
+            authored_at_micros: None,
+            audience: MaterialAudience::Registrant,
+            registered_by: id(OWNER),
+            attachment: None,
+            offline: None,
+            connector: Some(refresh_source(b"# Old\n", None)),
+        }),
+    )
+}
+
+fn refresh_lost(event_id: u128) -> RecordedDomainEvent {
+    refresh_recorded(
+        event_id,
+        DomainEvent::MaterialAccessLost(MaterialAccessLost {
+            schema_version: 1,
+            material_id: id(REFRESH_MATERIAL),
+            topic_id: id(REFRESH_TOPIC),
+            reported_by: id(OWNER),
+            reason: refresh_reference(0x6220),
+        }),
+    )
+}
+
+fn refresh_restored(event_id: u128) -> RecordedDomainEvent {
+    refresh_recorded(
+        event_id,
+        DomainEvent::MaterialAccessRestored(MaterialAccessRestored {
+            schema_version: 1,
+            material_id: id(REFRESH_MATERIAL),
+            topic_id: id(REFRESH_TOPIC),
+            restored_by: id(OWNER),
+        }),
+    )
+}
+
+fn refresh_adopted(event_id: u128) -> RecordedDomainEvent {
+    refresh_recorded(
+        event_id,
+        DomainEvent::MaterialRevised(MaterialRevised {
+            schema_version: 1,
+            material_id: id(REFRESH_MATERIAL),
+            topic_id: id(REFRESH_TOPIC),
+            version: 2,
+            body: refresh_reference(0x6230),
+            reason: refresh_reference(0x6231),
+            revised_by: id(OWNER),
+            attachment: None,
+            connector: Some(refresh_source(b"# Newer\n", Some(0x6232))),
+        }),
+    )
+}
+
+fn refresh_withdrawn(event_id: u128) -> RecordedDomainEvent {
+    refresh_recorded(
+        event_id,
+        DomainEvent::MaterialWithdrawn(MaterialWithdrawn {
+            schema_version: 1,
+            material_id: id(REFRESH_MATERIAL),
+            topic_id: id(REFRESH_TOPIC),
+            withdrawn_by: id(OWNER),
+            reason: refresh_reference(0x6240),
+        }),
+    )
+}
+
+/// Appends fixture events to the material's stream, one commit each.
+async fn put_refresh(store: &MemoryCommitPort, events: Vec<RecordedDomainEvent>) {
+    let stream = id(REFRESH_MATERIAL);
+    for (version, recorded) in events.into_iter().enumerate() {
+        let key = recorded.header.event_id;
+        store
+            .commit(CommitBatch {
+                topic_guard: None,
+                expected_versions: vec![ExpectedStreamVersion {
+                    stream_id: stream,
+                    version: version as u64,
+                }],
+                events: vec![recorded],
+                content_writes: Vec::new(),
+                attachment_writes: Vec::new(),
+                reservation_judged_at_micros: None,
+                idempotency: IdempotencyRecord {
+                    key: IdempotencyKey {
+                        principal_id: id(OWNER),
+                        command_type: "Fixture".into(),
+                        scope_marker: stream.to_string(),
+                        key,
+                    },
+                    request_digest: [0; 32],
+                    result_bytes: vec![],
+                },
+            })
+            .await
+            .unwrap();
+    }
+}
+
+async fn refresh_state(store: &MemoryCommitPort) -> ideapot_domain::source::MaterialState {
+    let mut state = ideapot_domain::source::MaterialState::default();
+    for recorded in store.load_events(id(REFRESH_MATERIAL)).await.unwrap() {
+        ideapot_domain::source::evolve(&mut state, &recorded.event);
+    }
+    state
+}
+
+#[tokio::test]
+async fn a_loss_is_reapplied_to_an_older_backup_and_the_later_restoration_is_not_replayed() {
+    // The live history: registered, lost, restored. Only the loss is a
+    // restriction, so the record holds exactly one effect.
+    let effects =
+        ideapot_application::recovery::effects_of(&[refresh_lost(0x6c1), refresh_restored(0x6c2)]);
+    assert_eq!(effects.len(), 1);
+    assert_eq!(effects[0].kind, EffectKind::MaterialAccessLost);
+
+    // A backup taken before the loss ends with the loss open: replay denies
+    // what the record restricted and never re-opens what was restored.
+    let store = Arc::new(MemoryCommitPort::default());
+    let ports = memory_ports(store.clone());
+    put_refresh(&store, vec![refresh_registered()]).await;
+    let replayer = Replayer::default();
+    let report = replay(replayer.plain(&ports), &effects).await.unwrap();
+    assert_eq!(
+        report,
+        ReplayReport {
+            applied: 1,
+            skipped: 0,
+            noop: 0
+        }
+    );
+    let state = refresh_state(&store).await;
+    assert!(state.access_lost_by.contains(&id(OWNER)));
+    assert_eq!(
+        count_kind(&store, |e| matches!(
+            e,
+            DomainEvent::MaterialAccessRestored(_)
+        )),
+        0,
+        "replay never writes a restoration"
+    );
+    let again = replay(replayer.plain(&ports), &effects).await.unwrap();
+    assert_eq!(again.applied, 0, "a second replay adds nothing");
+}
+
+#[tokio::test]
+async fn a_backup_that_holds_the_loss_and_its_restoration_keeps_the_loss_closed() {
+    let effects = ideapot_application::recovery::effects_of(&[refresh_lost(0x6c1)]);
+    let store = Arc::new(MemoryCommitPort::default());
+    let ports = memory_ports(store.clone());
+    put_refresh(
+        &store,
+        vec![
+            refresh_registered(),
+            refresh_lost(0x6c1),
+            refresh_restored(0x6c2),
+        ],
+    )
+    .await;
+    assert!(refresh_state(&store).await.access_lost_by.is_empty());
+    let before = store.event_count();
+    let report = replay(Replayer::default().plain(&ports), &effects)
+        .await
+        .unwrap();
+    assert_eq!(
+        report,
+        ReplayReport {
+            applied: 0,
+            skipped: 1,
+            noop: 0
+        }
+    );
+    assert_eq!(store.event_count(), before);
+    assert!(refresh_state(&store).await.access_lost_by.is_empty());
+}
+
+#[tokio::test]
+async fn an_adoption_after_a_loss_is_not_replayed_and_the_loss_is() {
+    let effects =
+        ideapot_application::recovery::effects_of(&[refresh_lost(0x6c1), refresh_adopted(0x6c2)]);
+    assert_eq!(effects.len(), 1);
+    assert_eq!(effects[0].kind, EffectKind::MaterialAccessLost);
+
+    let store = Arc::new(MemoryCommitPort::default());
+    let ports = memory_ports(store.clone());
+    put_refresh(&store, vec![refresh_registered()]).await;
+    let report = replay(Replayer::default().plain(&ports), &effects)
+        .await
+        .unwrap();
+    assert_eq!(report.applied, 1);
+    let state = refresh_state(&store).await;
+    assert!(state.access_lost_by.contains(&id(OWNER)));
+    assert_eq!(state.version, 1, "an adoption is never replayed");
+    assert_eq!(
+        count_kind(&store, |e| matches!(e, DomainEvent::MaterialRevised(_))),
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_withdrawal_is_replayed_the_same_with_or_without_a_restoration_after_it() {
+    let effects = ideapot_application::recovery::effects_of(&[
+        refresh_lost(0x6c1),
+        refresh_restored(0x6c2),
+        refresh_withdrawn(0x6c3),
+    ]);
+    let kinds: Vec<_> = effects.iter().map(|effect| effect.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            EffectKind::MaterialAccessLost,
+            EffectKind::MaterialWithdrawn
+        ]
+    );
+
+    let store = Arc::new(MemoryCommitPort::default());
+    let ports = memory_ports(store.clone());
+    put_refresh(&store, vec![refresh_registered()]).await;
+    let report = replay(Replayer::default().plain(&ports), &effects)
+        .await
+        .unwrap();
+    assert_eq!(report.applied, 2);
+    let state = refresh_state(&store).await;
+    assert!(state.withdrawn);
+    assert!(state.access_lost_by.contains(&id(OWNER)));
+}

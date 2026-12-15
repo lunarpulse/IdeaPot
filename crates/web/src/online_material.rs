@@ -28,6 +28,26 @@ impl Command for ImportOnlineMaterialAgainRequestWire {
     }
 }
 
+impl Command for RefreshOnlineMaterialRequestWire {
+    fn command_id(&self) -> Uuid {
+        self.command_id
+    }
+    fn with_command_id(mut self, command_id: Uuid) -> Self {
+        self.command_id = command_id;
+        self
+    }
+}
+
+impl Command for AdoptOnlineVersionRequestWire {
+    fn command_id(&self) -> Uuid {
+        self.command_id
+    }
+    fn with_command_id(mut self, command_id: Uuid) -> Self {
+        self.command_id = command_id;
+        self
+    }
+}
+
 impl Command for OnlineMaterialRegisterWire {
     fn command_id(&self) -> Uuid {
         self.command_id
@@ -107,12 +127,40 @@ pub async fn import_online_material_again(
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
 
-/// Whether a failed import request is a definitive refusal of the request
-/// itself, after which the next attempt is a new command. A conflict resets on
-/// reload; an unauthorized or unavailable topic leaves the original request
-/// unresolved.
-fn resets_identity(failure: &Failure) -> bool {
-    matches!(failure, Failure::Rejected(text) if text != crate::machine_text::UNAVAILABLE)
+/// Refreshes an online material from its source; a refresh that reaches no
+/// verdict is a normal answer that changed nothing.
+#[server]
+pub async fn refresh_online_material(
+    request: RefreshOnlineMaterialRequestWire,
+) -> Result<RefreshOnlineMaterialWire, ServerFnError> {
+    let principal = crate::workbench::principal()
+        .await
+        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
+    ideapot_application::refresh_online_material(&ports()?, &principal, request)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))
+}
+
+/// Adopts the newer version the registrant reviewed; nothing is fetched.
+#[server]
+pub async fn adopt_online_material_version(
+    request: AdoptOnlineVersionRequestWire,
+) -> Result<AdoptOnlineVersionWire, ServerFnError> {
+    let principal = crate::workbench::principal()
+        .await
+        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
+    ideapot_application::adopt_online_material_version(&ports()?, &principal, request)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))
+}
+
+/// Whether a failed request is a definitive refusal of the request itself,
+/// after which the next attempt is a new command. A conflict resets on
+/// reload. `not found` refuses a first send, but answering a request that was
+/// already unconfirmed (`recovering`) it may be a replay after membership
+/// ended, and the original request stays unresolved.
+fn resets_identity(failure: &Failure, recovering: bool) -> bool {
+    matches!(failure, Failure::Rejected(text) if !recovering || text != crate::machine_text::UNAVAILABLE)
 }
 
 /// A preview answers the connection and address it was requested for; it is
@@ -766,32 +814,38 @@ pub(crate) fn OnlineFormView(
     }
 }
 
-// ── Importing an unconfirmed online material again ───────────────────────
+// ── Importing, refreshing and adopting online material ───────────────────
 
-/// The page-owned state of the import-again action: one retained request for
-/// the page, so live refreshes, a reload and the record coming and going
-/// cannot drop it.
+/// The page-owned state of the online commands (import again, refresh,
+/// adopt): one retained request each for the page, so live refreshes, a
+/// reload and the record coming and going cannot drop them.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct OnlineMaterial {
     pub(crate) topic_id: Uuid,
     /// The import-again controller: one retained request for the page.
     pub(crate) import: Controller<ImportOnlineMaterialAgainRequestWire>,
     pub(crate) send_import: Callback<ImportOnlineMaterialAgainRequestWire>,
-    /// Whether the section that draws the result is here (mounted): a
+    pub(crate) refresh: Controller<RefreshOnlineMaterialRequestWire>,
+    pub(crate) send_refresh: Callback<RefreshOnlineMaterialRequestWire>,
+    /// The material the refresh result line was told for.
+    pub(crate) verdict_of: Signal<Option<Uuid>>,
+    /// The newer version's digest whose text the registrant had on the
+    /// screen, per material: a later read of the record (or the record
+    /// coming and going) does not take it back, a different digest does not
+    /// match it.
+    pub(crate) reviewed: Signal<std::collections::HashMap<Uuid, String>>,
+    pub(crate) adopt: Controller<AdoptOnlineVersionRequestWire>,
+    pub(crate) send_adopt: Callback<AdoptOnlineVersionRequestWire>,
+    /// Whether the section that draws the results is here (mounted): a
     /// success confirmed while it is away is told no sentence, and leaving it
     /// ends the sentence.
     pub(crate) shown: Signal<bool>,
 }
 
-/// What the simple view would hide of the import-again request: one on its
-/// way or without a confirmed result is one unconfirmed step.
-fn held_by_import(
-    retry: &crate::command::Retry<ImportOnlineMaterialAgainRequestWire>,
-) -> crate::work_mode::Held {
-    crate::work_mode::Held {
-        unsent: 0,
-        unconfirmed: u32::from(retry.pending || retry.unknown),
-    }
+/// What the simple view would hide of a retained request: one on its way or
+/// without a confirmed result is one unconfirmed step.
+fn held_by<T>(retry: &crate::command::Retry<T>) -> u32 {
+    u32::from(retry.pending || retry.unknown)
 }
 
 /// What a confirmed answer of the import says. An import lands either way
@@ -823,7 +877,122 @@ pub(crate) fn told_import(
     }
 }
 
-/// Owns the controller and the send path in the calling (page-level)
+/// What a confirmed answer of the refresh says. A refresh that wrote
+/// something (a cursor) reads the records again; the sentence of a verdict is
+/// told only while the section that draws it is here, and a refresh that
+/// reached no verdict is a result line whatever the screen.
+pub(crate) fn told_refresh(
+    refresh: Controller<RefreshOnlineMaterialRequestWire>,
+    shown: Signal<bool>,
+    revision: Signal<u64>,
+    t: Text,
+    answer: RefreshOnlineMaterialWire,
+) {
+    let mut revision = revision;
+    if answer.cursor.is_some() {
+        revision += 1;
+    }
+    let version = answer.version;
+    let said = match answer.outcome {
+        RefreshOnlineOutcomeWire::UpToDate => Msg::RefreshUpToDate,
+        RefreshOnlineOutcomeWire::NewerVersion => Msg::RefreshNewerFound { version },
+        RefreshOnlineOutcomeWire::StillNewer => Msg::RefreshStillNewer,
+        RefreshOnlineOutcomeWire::AccessLost => Msg::RefreshAccessLost,
+        RefreshOnlineOutcomeWire::StillUnavailable => Msg::RefreshStillUnavailable,
+        RefreshOnlineOutcomeWire::AccessRestored => Msg::RefreshAccessRestored,
+        RefreshOnlineOutcomeWire::Unchanged => {
+            let text = match answer.reason {
+                Some(reason) => t.get(Msg::RefreshCouldNot { reason }),
+                None => t.get(Msg::OnlinePreviewUnknown),
+            };
+            refresh.report(false, text.into_owned());
+            return;
+        }
+    };
+    if !*shown.peek() {
+        return;
+    }
+    let mut text = t.get(said).into_owned();
+    // A restoration that also found a newer version says both.
+    if answer.outcome == RefreshOnlineOutcomeWire::AccessRestored && answer.newer {
+        text.push(' ');
+        text.push_str(&t.get(Msg::RefreshNewerFound { version }));
+    }
+    refresh.report(true, text);
+}
+
+/// What a confirmed adoption says: the material is a new version, so the
+/// records read again whatever the screen.
+pub(crate) fn told_adopt(
+    adopt: Controller<AdoptOnlineVersionRequestWire>,
+    shown: Signal<bool>,
+    revision: Signal<u64>,
+    t: Text,
+    answer: AdoptOnlineVersionWire,
+) {
+    let mut revision = revision;
+    if *shown.peek() {
+        adopt.report(
+            true,
+            t.get(Msg::OnlineAdopted {
+                version: answer.version,
+            })
+            .into_owned(),
+        );
+    }
+    revision += 1;
+}
+
+/// An adopted version supersedes the refresh result told for that material
+/// ("a newer version was found"); the line of another material's refresh and
+/// a refresh still waiting for its confirmation are not its to clear.
+pub(crate) fn supersede_refresh_verdict(
+    refresh: Controller<RefreshOnlineMaterialRequestWire>,
+    verdict_of: Signal<Option<Uuid>>,
+    adopted: Uuid,
+) {
+    if *verdict_of.peek() == Some(adopted) {
+        let mut said = refresh.outcome;
+        said.set(None);
+        let mut told = verdict_of;
+        told.set(None);
+    }
+}
+
+/// Settles a sent online command: the confirmed answer, or `None` after a
+/// definitive failure was reported or an unknown outcome was kept for
+/// confirmation. Only a refusal of the request itself frees its identity.
+pub(crate) fn settle_online<T: Command + 'static, R>(
+    command: Controller<T>,
+    sent: Result<R, ServerFnError>,
+) -> Option<R> {
+    let recovering = command.retry.peek().unknown;
+    let refused = sent.as_ref().err().map(failure);
+    let resets = refused
+        .as_ref()
+        .is_some_and(|refusal| resets_identity(refusal, recovering));
+    let answer = command.settle(sent, crate::machine_text::CONFLICT);
+    if answer.is_none() {
+        let mut retained = command.retry;
+        if resets {
+            let settled = retained.peek().clone();
+            if !settled.unknown && !settled.conflicted {
+                retained.write().request = None;
+            }
+        } else if !retained.peek().conflicted {
+            retained.write().failed(&Failure::Unknown);
+            // One state per request: an unresolved refusal is the unknown
+            // outcome and its recovery, not also a refusal line.
+            if matches!(refused, Some(Failure::Rejected(_))) {
+                let mut said = command.outcome;
+                said.set(None);
+            }
+        }
+    }
+    answer
+}
+
+/// Owns the controllers and the send paths in the calling (page-level)
 /// component and offers them to the records below it.
 pub(crate) fn use_online_material(
     topic_id: Uuid,
@@ -832,52 +1001,81 @@ pub(crate) fn use_online_material(
 ) -> OnlineMaterial {
     let t = use_text();
     let import = use_controller::<ImportOnlineMaterialAgainRequestWire>(reload_generation);
+    let refresh = use_controller::<RefreshOnlineMaterialRequestWire>(reload_generation);
+    let adopt = use_controller::<AdoptOnlineVersionRequestWire>(reload_generation);
     let shown = use_signal(|| false);
+    let verdict_of = use_signal(|| None::<Uuid>);
+    let reviewed = use_signal(std::collections::HashMap::new);
+    // The answer of each is final either way: a failed fetch changed nothing
+    // and is a result line, not a retained request.
     let send_import = use_callback(move |request: ImportOnlineMaterialAgainRequestWire| {
         import.sending();
         spawn(async move {
             let sent = import_online_material_again(request).await;
-            let resets = sent
-                .as_ref()
-                .err()
-                .is_some_and(|error| resets_identity(&failure(error)));
-            match import.settle(sent, crate::machine_text::CONFLICT) {
-                // The answer is final either way: a failed fetch changed
-                // nothing and is a result line, not a retained request.
-                Some(answer) => told_import(import, shown, revision, t, answer),
-                None => {
-                    let mut retained = import.retry;
-                    if resets {
-                        let settled = retained.peek().clone();
-                        if !settled.unknown && !settled.conflicted {
-                            retained.write().request = None;
-                        }
-                    } else if !retained.peek().conflicted {
-                        retained.write().failed(&Failure::Unknown);
-                    }
-                }
+            if let Some(answer) = settle_online(import, sent) {
+                told_import(import, shown, revision, t, answer);
             }
         });
     });
-    // An import the page keeps — on its way or without a confirmed result —
+    let send_refresh = use_callback(move |request: RefreshOnlineMaterialRequestWire| {
+        refresh.sending();
+        spawn(async move {
+            let material_id = request.material_id;
+            let sent = refresh_online_material(request).await;
+            if let Some(answer) = settle_online(refresh, sent) {
+                told_refresh(refresh, shown, revision, t, answer);
+                let mut told = verdict_of;
+                told.set(Some(material_id));
+            }
+        });
+    });
+    let send_adopt = use_callback(move |request: AdoptOnlineVersionRequestWire| {
+        adopt.sending();
+        spawn(async move {
+            let material_id = request.material_id;
+            let sent = adopt_online_material_version(request).await;
+            if let Some(answer) = settle_online(adopt, sent) {
+                told_adopt(adopt, shown, revision, t, answer);
+                supersede_refresh_verdict(refresh, verdict_of, material_id);
+            }
+        });
+    });
+    // A command the page keeps — on its way or without a confirmed result —
     // is a step the simple view would hide.
-    crate::work_mode::use_held_input(move || held_by_import(&import.retry.read()));
+    crate::work_mode::use_held_input(move || crate::work_mode::Held {
+        unsent: 0,
+        unconfirmed: held_by(&import.retry.read())
+            + held_by(&refresh.retry.read())
+            + held_by(&adopt.retry.read()),
+    });
     let state = OnlineMaterial {
         topic_id,
         import,
         send_import,
+        refresh,
+        send_refresh,
+        verdict_of,
+        reviewed,
+        adopt,
+        send_adopt,
         shown,
     };
     use_context_provider(|| state);
     state
 }
 
+/// Whether a command is in flight or its outcome is unknown, so no other
+/// starts.
+fn in_progress<T: 'static>(retry: Signal<crate::command::Retry<T>>) -> bool {
+    let retry = retry.read();
+    retry.pending || retry.unknown
+}
+
 impl OnlineMaterial {
     /// Whether an import is in flight or its outcome is unknown, so no
     /// other import starts.
     pub(crate) fn importing(self) -> bool {
-        let retry = self.import.retry.read();
-        retry.pending || retry.unknown
+        in_progress(self.import.retry)
     }
 
     /// Whether an import request is in flight right now (an unknown
@@ -899,6 +1097,81 @@ impl OnlineMaterial {
         let request = retained.write().submit(0, |_| candidate);
         if let Some(request) = request {
             self.send_import.call(request);
+        }
+    }
+
+    /// Whether a refresh is in flight or its outcome is unknown.
+    pub(crate) fn refreshing(self) -> bool {
+        in_progress(self.refresh.retry)
+    }
+
+    /// Whether a refresh request is in flight right now.
+    pub(crate) fn checking(self) -> bool {
+        self.refresh.retry.read().pending
+    }
+
+    /// Whether the refresh in flight or unconfirmed is `material_id`'s.
+    pub(crate) fn refreshing_of(self, material_id: Uuid) -> bool {
+        let retry = self.refresh.retry.read();
+        (retry.pending || retry.unknown)
+            && retry
+                .request
+                .as_ref()
+                .is_some_and(|request| request.material_id == material_id)
+    }
+
+    /// Starts refreshing `material_id` from its source, as seen at
+    /// `version`; unchanged input reuses the retained command.
+    pub(crate) fn refresh_from_source(self, material_id: Uuid, version: u64) {
+        let mut retained = self.refresh.retry;
+        let candidate = RefreshOnlineMaterialRequestWire {
+            topic_id: self.topic_id,
+            command_id: Uuid::nil(),
+            material_id,
+            expected_version: version,
+        };
+        let request = retained.write().submit(0, |_| candidate);
+        if let Some(request) = request {
+            self.send_refresh.call(request);
+        }
+    }
+
+    /// Whether an adoption is in flight or its outcome is unknown.
+    pub(crate) fn adopting(self) -> bool {
+        in_progress(self.adopt.retry)
+    }
+
+    /// Whether the adoption in flight or unconfirmed is `material_id`'s.
+    pub(crate) fn adopting_of(self, material_id: Uuid) -> bool {
+        let retry = self.adopt.retry.read();
+        (retry.pending || retry.unknown)
+            && retry
+                .request
+                .as_ref()
+                .is_some_and(|request| request.material_id == material_id)
+    }
+
+    /// Whether an adoption request is in flight right now.
+    pub(crate) fn adoption_in_flight(self) -> bool {
+        self.adopt.retry.read().pending
+    }
+
+    /// Starts adopting the newer version of `material_id` whose text has
+    /// `sha256`, as seen at `version`. Both are the click's own values: the
+    /// retained request keeps them, so a live update or a reload cannot make
+    /// an unconfirmed adoption adopt something else.
+    pub(crate) fn adopt_newer(self, material_id: Uuid, version: u64, sha256: String) {
+        let mut retained = self.adopt.retry;
+        let candidate = AdoptOnlineVersionRequestWire {
+            topic_id: self.topic_id,
+            command_id: Uuid::nil(),
+            material_id,
+            expected_version: version,
+            sha256,
+        };
+        let request = retained.write().submit(0, |_| candidate);
+        if let Some(request) = request {
+            self.send_adopt.call(request);
         }
     }
 }
@@ -960,16 +1233,21 @@ mod tests {
 
     #[test]
     fn only_a_definitive_refusal_of_the_request_resets_its_identity() {
-        assert!(resets_identity(&Failure::Rejected(ONLINE_CHANGED.into())));
-        assert!(resets_identity(&Failure::Rejected(
-            ONLINE_ADDRESS_NOT_ALLOWED.into()
-        )));
-        // `not found` (a replay after membership ended) is unresolved.
-        assert!(!resets_identity(&Failure::Rejected(
-            crate::machine_text::UNAVAILABLE.into()
-        )));
-        assert!(!resets_identity(&Failure::Unknown));
-        assert!(!resets_identity(&Failure::Conflict));
+        assert!(resets_identity(
+            &Failure::Rejected(ONLINE_CHANGED.into()),
+            true
+        ));
+        assert!(resets_identity(
+            &Failure::Rejected(ONLINE_ADDRESS_NOT_ALLOWED.into()),
+            false
+        ));
+        let not_found = Failure::Rejected(crate::machine_text::UNAVAILABLE.into());
+        // `not found` answering a first send refuses it; answering a request
+        // already unconfirmed (a replay after membership ended) it is unresolved.
+        assert!(resets_identity(&not_found, false));
+        assert!(!resets_identity(&not_found, true));
+        assert!(!resets_identity(&Failure::Unknown, false));
+        assert!(!resets_identity(&Failure::Conflict, false));
         // The server's `not found` is what maps to the unavailable sentence.
         let error = ServerFnError::new(crate::machine_text::NOT_FOUND);
         assert_eq!(
@@ -1616,15 +1894,10 @@ mod tests {
     }
 
     #[test]
-    fn an_import_without_a_confirmed_result_is_one_unconfirmed_step() {
+    fn an_online_command_without_a_confirmed_result_is_one_unconfirmed_step() {
         use crate::command::Failure;
-        use crate::work_mode::Held;
-        let step = Held {
-            unsent: 0,
-            unconfirmed: 1,
-        };
         let mut retry = crate::command::Retry::<ImportOnlineMaterialAgainRequestWire>::new();
-        assert_eq!(held_by_import(&retry), Held::default());
+        assert_eq!(held_by(&retry), 0);
         let first = retry.submit(0, |_| ImportOnlineMaterialAgainRequestWire {
             topic_id: Uuid::from_u128(1),
             material_id: Uuid::from_u128(2),
@@ -1632,12 +1905,84 @@ mod tests {
             command_id: Uuid::nil(),
         });
         assert!(first.is_some(), "sent");
-        assert_eq!(held_by_import(&retry), step);
+        assert_eq!(held_by(&retry), 1);
         // An unknown outcome keeps the step; a definite refusal ends it.
         retry.failed(&Failure::Unknown);
-        assert_eq!(held_by_import(&retry), step);
+        assert_eq!(held_by(&retry), 1);
         retry.failed(&Failure::Rejected("no".into()));
         retry.request = None;
-        assert_eq!(held_by_import(&retry), Held::default());
+        assert_eq!(held_by(&retry), 0);
+    }
+
+    fn adopt_request(version: u64, sha256: &str) -> AdoptOnlineVersionRequestWire {
+        AdoptOnlineVersionRequestWire {
+            topic_id: Uuid::from_u128(1),
+            command_id: Uuid::nil(),
+            material_id: Uuid::from_u128(2),
+            expected_version: version,
+            sha256: sha256.into(),
+        }
+    }
+
+    #[test]
+    fn an_unconfirmed_adoption_resends_the_digest_and_version_of_its_click() {
+        use crate::command::Failure;
+        let (old, newer) = ("a".repeat(64), "b".repeat(64));
+        let mut retry = crate::command::Retry::<AdoptOnlineVersionRequestWire>::new();
+        let first = retry
+            .submit(0, |_| adopt_request(1, &old))
+            .expect("the click sends");
+        retry.failed(&Failure::Unknown);
+        // The records changed meanwhile (another newer text, another version):
+        // a second click sends nothing, and the confirmation is the exact
+        // request of the first click.
+        assert_eq!(retry.submit(0, |_| adopt_request(2, &newer)), None);
+        assert_eq!(retry.recover(), Some(first.clone()));
+        retry.failed(&Failure::Unknown);
+        // A reload keeps it; only a confirmed conflict is forgotten by one.
+        retry.reloaded();
+        assert_eq!(retry.recover(), Some(first.clone()));
+        retry.failed(&Failure::Conflict);
+        retry.reloaded();
+        assert_eq!(retry.request, None);
+        // The next click is a new command for what the page shows then.
+        let next = retry
+            .submit(0, |_| adopt_request(2, &newer))
+            .expect("a new click sends");
+        assert_ne!(next.command_id, first.command_id);
+        assert_eq!((next.expected_version, next.sha256), (2, newer));
+    }
+
+    #[test]
+    fn the_refresh_and_adopt_english_equals_the_wire_sentences() {
+        for (msg, wire) in [
+            (Msg::RefreshUpToDate, ONLINE_REFRESH_UP_TO_DATE.to_owned()),
+            (
+                Msg::RefreshStillNewer,
+                ONLINE_REFRESH_STILL_NEWER.to_owned(),
+            ),
+            (
+                Msg::RefreshAccessLost,
+                ONLINE_REFRESH_ACCESS_LOST.to_owned(),
+            ),
+            (
+                Msg::RefreshStillUnavailable,
+                ONLINE_REFRESH_STILL_UNAVAILABLE.to_owned(),
+            ),
+            (
+                Msg::RefreshAccessRestored,
+                ONLINE_REFRESH_ACCESS_RESTORED.to_owned(),
+            ),
+            (Msg::RefreshNewerFound { version: 3 }, online_newer_found(3)),
+            (
+                Msg::RefreshCouldNot {
+                    reason: "The source denied access".into(),
+                },
+                online_could_not_refresh("The source denied access"),
+            ),
+            (Msg::OnlineAdopted { version: 2 }, online_adopted(2)),
+        ] {
+            assert_eq!(sentence(msg), wire);
+        }
     }
 }

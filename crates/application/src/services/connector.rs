@@ -27,6 +27,9 @@
 pub mod admission;
 mod digest;
 mod normalize;
+mod refresh;
+
+pub use refresh::{adopt_online_material_version, refresh_online_material};
 
 use super::connector_scope::{load_scopes, LoadedScopes};
 use super::topic_command::{member_snapshot, person, raw_line, topic_command_key};

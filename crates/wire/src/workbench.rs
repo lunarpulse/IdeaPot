@@ -488,6 +488,10 @@ pub struct MaterialVersionWire {
 pub struct MaterialDetailWire {
     pub material: MaterialWire,
     pub body: String,
+    /// The text of the newer version found at the source, for the registrant's
+    /// own read only; omitted for every other reader.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newer_body: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaimWire {

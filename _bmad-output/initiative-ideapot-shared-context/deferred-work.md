@@ -797,3 +797,13 @@
 - 전문가 교환의 근거 turn 계보: 사람 간 전문가 교환(expert exchange)이 기록한 근거 turn이 connector 자료에서 나온 AI 출력인 경우의 connector 계보는 분류하지 않는다. 지금은 기록된 계보(자료 인용·개념 출처·공식 기록·초안)만 닫힌 표지로 판정하고, 이 경로는 기존 동작 그대로다.
 - 채널 경계 변형: 원본 경계는 구현된 두 값(`PublicWeb`, `ConnectionInternal`)의 닫힌 enum이다. Slack·Teams 같은 채널 경계(대화방·스레드 단위 비공개 등)의 변형과 그 미리보기 문구는 해당 connector 엔트리(11.9)와 함께 추가한다.
 - Dispute lineage entries of a stored generated draft keep only the relation event id, so they are judged against the current claims, not the recorded claim versions. Resolving them as recorded needs a lineage format and digest change.
+
+## 11.6 connector 새로고침 이월 (2026-12-15)
+
+- 버전 간 diff: S-05는 두 버전 표지와 관찰된 새 본문 보기만 제공한다. 줄 단위 diff와 변경 요약은 Git 원본(11.8)과 함께 다룬다.
+- 수동 상실 보고 닫기: 구성원이 `ReportMaterialAccessLost`로 직접 보고한 접근 상실을 닫는 경로가 없다. 새로고침의 `MaterialAccessRestored`는 새로고침한 등록자 본인의 보고만 닫는다. 수동 보고를 닫는 UI와 규칙(누가 닫는지, 다른 보고자의 열린 상실과의 관계)은 별도 엔트리로 인셉션한다.
+- 회복의 맥락 의미: 모든 connector 자료가 `Registrant`인 지금은 회복이 원인이 아니며 사안 맥락·재검토·AI stale을 되돌리거나 만들지 않는다. TopicMembers 대상의 connector 자료가 생기면 접근 회복이 다른 구성원의 맥락에 미치는 영향을 그때 다시 정해야 한다.
+- 새 버전·접근 상실·회복의 attention: 새 버전 관찰, 열린 상실, 회복은 S-05에만 보이고 attention 항목이나 알림 묶음은 없다(알림은 기존 `ChangeKind::Material`뿐이다). 이 fold 사실(`pending_upstream`, 열린 상실, 회복)을 입력으로 쓰는 attention은 엔트리 11.11이 만든다.
+- 원본 삭제와 거절의 구별: 401·403·404·410은 구별하지 않고 하나의 고정 사유로 기록한다. S-05의 철회 안내는 그래서 삭제와 거절을 가리지 않고 등록자 자신의 상실이 열려 있으면 보인다. 구별이 필요하면 사유 변형과 golden이 필요한 별도 엔트리다.
+- 예약·백그라운드 새로고침: 새로고침은 등록자가 누를 때만 한다(D3). 주기적 갱신은 시스템 행위자와 예산 모델이 필요하므로 이월한다.
+- The `connector_refresh` conformance scenario appends one event at a time; a commit-fault injection that proves a combined restoration and observation batch rolls back whole on PG and Turso is not covered beyond the commit port's own atomicity scenarios.

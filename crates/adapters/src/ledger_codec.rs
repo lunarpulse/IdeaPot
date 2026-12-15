@@ -422,6 +422,16 @@ pub fn reconstruct_event(
                 .map(DomainEvent::MaterialAccessLost)
                 .map_err(|error| error.to_string())
         }
+        "MaterialUpstreamChanged" => serde_json::from_value::<
+            ideapot_application::MaterialUpstreamChanged,
+        >(event_json.clone())
+        .map(DomainEvent::MaterialUpstreamChanged)
+        .map_err(|error| error.to_string()),
+        "MaterialAccessRestored" => serde_json::from_value::<
+            ideapot_application::MaterialAccessRestored,
+        >(event_json.clone())
+        .map(DomainEvent::MaterialAccessRestored)
+        .map_err(|error| error.to_string()),
         "StanceRecorded" => {
             serde_json::from_value::<ideapot_application::StanceRecorded>(event_json.clone())
                 .map(DomainEvent::StanceRecorded)

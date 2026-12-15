@@ -520,6 +520,8 @@ pub(super) async fn apply_topic_projection(
         | DomainEvent::MaterialRevised(_)
         | DomainEvent::MaterialWithdrawn(_)
         | DomainEvent::MaterialAccessLost(_)
+        | DomainEvent::MaterialUpstreamChanged(_)
+        | DomainEvent::MaterialAccessRestored(_)
         | DomainEvent::StanceRecorded(_)
         | DomainEvent::DecisionProposed(_)
         | DomainEvent::DecisionRevised(_)

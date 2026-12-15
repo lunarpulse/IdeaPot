@@ -263,8 +263,9 @@ pub use services::connector::admission::{
     connector_admission, AdmissionPermit, AdmissionRefusal, ConnectorAdmission,
 };
 pub use services::connector::{
-    import_online_material_again, online_sources, preview_online_material,
-    register_online_material, version_kind_label, ConnectorPorts,
+    adopt_online_material_version, import_online_material_again, online_sources,
+    preview_online_material, refresh_online_material, register_online_material, version_kind_label,
+    ConnectorPorts,
 };
 pub use services::connector_scope::{
     check_connector_scope_request, grant_connector_scope, read_connector_scopes,
@@ -381,9 +382,10 @@ pub use ideapot_domain::concept::{
 pub use ideapot_domain::source::{
     original_kind, signature_media_type, version_is_unconfirmed, ConnectorIssue, ConnectorKind,
     ConnectorSource, ConnectorVersion, ExtractionIssue, ExtractionState, InputChannel,
-    MaterialAccessLost, MaterialAttachment, MaterialAudience, MaterialRegistered, MaterialRevised,
-    MaterialWithdrawn, OfflineKind, OfflineRecord, OnlineFormat, SourceBoundary, DOCX_MEDIA_TYPE,
-    IMAGE_MEDIA_TYPES, JPEG_MEDIA_TYPE, PDF_MEDIA_TYPE, PNG_MEDIA_TYPE, WEBP_MEDIA_TYPE,
+    MaterialAccessLost, MaterialAccessRestored, MaterialAttachment, MaterialAudience,
+    MaterialRegistered, MaterialRevised, MaterialUpstreamChanged, MaterialWithdrawn, OfflineKind,
+    OfflineRecord, OnlineFormat, SourceBoundary, DOCX_MEDIA_TYPE, IMAGE_MEDIA_TYPES,
+    JPEG_MEDIA_TYPE, PDF_MEDIA_TYPE, PNG_MEDIA_TYPE, WEBP_MEDIA_TYPE,
 };
 pub use ideapot_domain::topic::scope_objection::{
     scope_objection_stream_id, JudgeScopeObjection, ObjectionRecord, RaiseScopeObjection,

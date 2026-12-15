@@ -95,7 +95,7 @@ fn resolve_client_citations(
 #[derive(Clone)]
 pub(crate) struct ChangeRefs {
     reason: ContentRef,
-    by: Uuid,
+    pub(crate) by: Uuid,
     at: i64,
 }
 #[derive(Clone)]
@@ -201,6 +201,20 @@ impl MaterialVersionRefs {
         )
     }
 }
+/// A restoration that closed the registrant's own access loss.
+#[derive(Clone)]
+pub(crate) struct RestorationRefs {
+    pub(crate) by: Uuid,
+    pub(crate) at: i64,
+}
+/// The latest observed state of the online source that differs from the
+/// current version.
+#[derive(Clone)]
+pub(crate) struct PendingUpstream {
+    pub(crate) compared_version: u64,
+    pub(crate) body: ContentRef,
+    pub(crate) connector: ConnectorSource,
+}
 pub(crate) struct MaterialRefs {
     pub(crate) registration: MaterialRegistered,
     pub(crate) body: ContentRef,
@@ -209,6 +223,17 @@ pub(crate) struct MaterialRefs {
     pub(crate) history: Vec<MaterialVersionRefs>,
     pub(crate) withdrawal: Option<ChangeRefs>,
     pub(crate) access_losses: Vec<ChangeRefs>,
+    /// Restorations that closed the registrant's own access loss, in order.
+    pub(crate) access_restorations: Vec<RestorationRefs>,
+    /// The latest observation of a newer online document that has not been
+    /// adopted. Registrant-only content: it never decides availability,
+    /// exclusion or citability, and is replaced or cleared by later facts.
+    pub(crate) pending_upstream: Option<PendingUpstream>,
+    /// An observation or restoration that contradicts the registration or
+    /// the version it names (a non-online material, another connection, a
+    /// stale compared version, a restorer who is not the registrant): corrupt
+    /// like a contradicting revision.
+    pub(crate) refresh_contradicts_source: bool,
     /// A revision whose online source contradicts the registration (an
     /// online material revised without its source, any other material
     /// revised with one, or another kind, connection or an unfetched
@@ -240,7 +265,9 @@ impl MaterialRefs {
     /// A stored online source that fails the domain's consistency check;
     /// reads and commands that touch the material are `Unavailable`.
     pub(crate) fn malformed(&self) -> bool {
-        !self.registration.connector_is_consistent() || self.revision_contradicts_source
+        !self.registration.connector_is_consistent()
+            || self.revision_contradicts_source
+            || self.refresh_contradicts_source
     }
     /// The current version's online source.
     pub(crate) fn current_connector(&self) -> Option<&ConnectorSource> {
@@ -426,8 +453,11 @@ impl Fold {
                             registered_at: recorded.header.recorded_at,
                             withdrawal: None,
                             revision_contradicts_source: false,
+                            refresh_contradicts_source: false,
                             revoked_scope: false,
                             access_losses: Vec::new(),
+                            access_restorations: Vec::new(),
+                            pending_upstream: None,
                             history: vec![MaterialVersionRefs {
                                 version: 1,
                                 body: e.body.clone(),
@@ -454,6 +484,7 @@ impl Fold {
                                 _ => false,
                             };
                         material.body = e.body.clone();
+                        material.pending_upstream = None;
                         material.version = e.version;
                         material.history.push(MaterialVersionRefs {
                             version: e.version,
@@ -483,6 +514,64 @@ impl Fold {
                             by: e.reported_by,
                             at: recorded.header.recorded_at,
                         });
+                    }
+                }
+                DomainEvent::MaterialAccessRestored(e) => {
+                    if let Some(material) = fold.materials.get_mut(&e.material_id) {
+                        // A restoration closes the registrant's own open loss;
+                        // one with nothing to close, another actor, another
+                        // stream or topic, or no source contradicts the log.
+                        if recorded.header.stream_id != e.material_id
+                            || e.topic_id != material.registration.topic_id
+                            || material.registration.connector.is_none()
+                            || e.restored_by != material.registration.registered_by
+                            || !material
+                                .access_losses
+                                .iter()
+                                .any(|loss| loss.by == e.restored_by)
+                        {
+                            material.refresh_contradicts_source = true;
+                        } else {
+                            // Only the restorer's own loss closes; another
+                            // reporter's stays open and so does a withdrawal.
+                            material
+                                .access_losses
+                                .retain(|loss| loss.by != e.restored_by);
+                            material.access_restorations.push(RestorationRefs {
+                                by: e.restored_by,
+                                at: recorded.header.recorded_at,
+                            });
+                        }
+                    }
+                }
+                DomainEvent::MaterialUpstreamChanged(e) => {
+                    if let Some(material) = fold.materials.get_mut(&e.material_id) {
+                        let consistent = e.is_intrinsically_valid()
+                            && recorded.header.stream_id == e.material_id
+                            && e.topic_id == material.registration.topic_id
+                            && e.observed_by == material.registration.registered_by
+                            && e.compared_version == material.version
+                            && material
+                                .registration
+                                .connector
+                                .as_ref()
+                                .is_some_and(|source| {
+                                    e.connector.kind == source.kind
+                                        && e.connector.connection == source.connection
+                                });
+                        if consistent {
+                            let current = material
+                                .current_connector()
+                                .and_then(|source| source.body_sha256);
+                            material.pending_upstream =
+                                (current != e.connector.body_sha256).then(|| PendingUpstream {
+                                    compared_version: e.compared_version,
+                                    body: e.body.clone(),
+                                    connector: e.connector.clone(),
+                                });
+                        } else {
+                            material.refresh_contradicts_source = true;
+                        }
                     }
                 }
                 DomainEvent::ClaimRecorded(e) => {
@@ -812,16 +901,8 @@ impl TopicWorkbenchService {
             access_losses,
             online: match refs.current_connector() {
                 Some(source) => Some(
-                    self.online_wire(
-                        source,
-                        principal == material.registered_by
-                            && refs.withdrawal.is_none()
-                            && refs.is_unconfirmed()
-                            && !refs.scope_revoked(),
-                        refs.scope_revoked(),
-                        principal == material.registered_by,
-                    )
-                    .await?,
+                    self.online_wire(snapshot, refs, source, principal == material.registered_by)
+                        .await?,
                 ),
                 None => None,
             },
@@ -830,14 +911,55 @@ impl TopicWorkbenchService {
     /// How S-05 shows the current online source: the label frozen when it was
     /// fetched, the closed boundary and version kind, the stored text's
     /// digest and, while unconfirmed, the reason and whether the viewer can
-    /// import it again.
+    /// import it again. The newer version found at the source, with its
+    /// marker and digest, is the registrant's alone; the restoration lines
+    /// carry handles only, like the loss lines.
     async fn online_wire(
         &self,
+        snapshot: &WorkbenchSnapshot,
+        refs: &MaterialRefs,
         source: &ConnectorSource,
-        can_import_again: bool,
-        scope_revoked: bool,
         registrant_view: bool,
     ) -> Result<ideapot_wire::connector::OnlineMaterialWire, WorkbenchError> {
+        let actionable = registrant_view && refs.withdrawal.is_none() && !refs.scope_revoked();
+        let newer = match refs.pending_upstream.as_ref().filter(|_| registrant_view) {
+            Some(pending) => Some(ideapot_wire::connector::NewerOnlineVersionWire {
+                observed_at_micros: pending.connector.collected_at_micros,
+                version_kind: pending
+                    .connector
+                    .version
+                    .map(|version| super::connector::version_kind_label(version).into())
+                    .ok_or(WorkbenchError::Unavailable)?,
+                version: pending.compared_version,
+                revision: self
+                    .optional_body(pending.connector.revision.as_ref())
+                    .await?
+                    .ok_or(WorkbenchError::Unavailable)?,
+                sha256: pending
+                    .connector
+                    .body_sha256
+                    .ok_or(WorkbenchError::Unavailable)?
+                    .to_string(),
+            }),
+            None => None,
+        };
+        // A restoration stops being shown once the same member's access is
+        // recorded lost again.
+        let access_restored = refs
+            .access_restorations
+            .iter()
+            .filter(|restoration| {
+                !refs
+                    .access_losses
+                    .iter()
+                    .any(|loss| loss.by == restoration.by)
+            })
+            .map(|restoration| ChangeReasonWire {
+                reason: ideapot_wire::connector::ONLINE_ACCESS_RESTORED_LINE.into(),
+                changed_by: handle(snapshot, restoration.by),
+                changed_at_micros: restoration.at,
+            })
+            .collect();
         Ok(ideapot_wire::connector::OnlineMaterialWire {
             source: self.body(&source.provider).await?,
             boundary: source.boundary.describe().into(),
@@ -851,8 +973,11 @@ impl TopicWorkbenchService {
                 .filter(|_| registrant_view)
                 .map(|digest| digest.to_string()),
             issue: source.issue.map(|issue| issue.describe().into()),
-            can_import_again,
-            scope_revoked,
+            can_import_again: actionable && refs.is_unconfirmed(),
+            scope_revoked: refs.scope_revoked(),
+            can_refresh: actionable && !refs.is_unconfirmed(),
+            newer,
+            access_restored,
         })
     }
     /// The binary original of version `version` (default: the current one)
@@ -936,11 +1061,20 @@ impl TopicWorkbenchService {
         let selected = material
             .at_version(version.unwrap_or(material.version))
             .ok_or(WorkbenchError::NotFound)?;
+        let newer_body = match material
+            .pending_upstream
+            .as_ref()
+            .filter(|_| principal == material.registration.registered_by)
+        {
+            Some(pending) => Some(self.body(&pending.body).await?),
+            None => None,
+        };
         let detail = MaterialDetailWire {
             material: self
                 .material_metadata(principal, &snapshot, material)
                 .await?,
             body: self.body(&selected.body).await?,
+            newer_body,
         };
         let current = self.snapshot(principal, topic_id).await?;
         let current_fold = Fold::from_snapshot(&current);
@@ -3629,5 +3763,668 @@ mod cause_wire_tests {
                 event_id: Uuid::from_u128(7),
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod refresh_fact_tests {
+    use super::*;
+    use crate::testkit::{
+        blob_memory::MemoryBlobStore,
+        commit_memory::MemoryCommitPort,
+        connector_stub::seed_connector_scope,
+        determinism_fakes::{FakeClock, FakeId},
+        extraction_stub::StubExtractionPort,
+    };
+    use crate::{
+        canonicalize, connector_scope_stream_id, handle_membership, handle_open_topic,
+        handle_workbench, Actor, ActorKind, ConnectorKind, ConnectorScopeEvent,
+        ConnectorScopeRevoked, ConnectorVersion, ContentDigest, LedgerReaderPort,
+        MaterialAccessLost, MaterialAccessRestored, MaterialRevised, MaterialUpstreamChanged,
+        MaterialWithdrawn, MembershipAction, MembershipRequest, OnlineFormat, OpenTopicRequest,
+        SourceBoundary, TopicWorkbenchService, WorkbenchCommandPorts,
+    };
+    use std::cell::Cell;
+
+    const OWNER: u128 = 1;
+    const MEMBER: u128 = 2;
+    const MATERIAL: u128 = 0x700;
+    const OLD: &[u8] = b"# Old\n";
+    const NEWER: &[u8] = b"# Newer\n";
+
+    fn id(n: u128) -> Uuid {
+        Uuid::from_u128(n)
+    }
+
+    fn reference(n: u128) -> ContentRef {
+        ContentRef {
+            content_id: id(n),
+            version: 1,
+        }
+    }
+
+    fn human(n: u128) -> Principal {
+        Principal {
+            actor: Actor {
+                kind: ActorKind::Human,
+                id: id(n).to_string(),
+            },
+        }
+    }
+
+    struct World {
+        store: Arc<MemoryCommitPort>,
+        ids: FakeId,
+        clock: Arc<FakeClock>,
+        topic: Uuid,
+        grant: Uuid,
+        command: Cell<u128>,
+    }
+
+    impl World {
+        async fn new() -> Self {
+            let store = Arc::new(MemoryCommitPort::default());
+            store.set_handle(id(OWNER), "owner");
+            store.set_handle(id(MEMBER), "mina");
+            let ids = FakeId::new(1_000_000, 1_000);
+            let clock = Arc::new(FakeClock::new(1_700_000_000_000));
+            let opened = handle_open_topic(
+                store.as_ref(),
+                &ids,
+                clock.as_ref(),
+                &human(OWNER),
+                OpenTopicRequest {
+                    command_id: id(0xC0DE_0000),
+                    title: "Refresh".into(),
+                    purpose: "Observe the source".into(),
+                },
+            )
+            .await
+            .expect("open topic");
+            let grant = seed_connector_scope(
+                store.as_ref(),
+                store.as_ref(),
+                opened.topic_id,
+                "fake-docs",
+                "http://connector-fake:8090",
+                "/",
+            )
+            .await;
+            let world = Self {
+                store,
+                ids,
+                clock,
+                topic: opened.topic_id,
+                grant,
+                command: Cell::new(0xC0DE_0001),
+            };
+            handle_membership(
+                world.store.as_ref(),
+                world.store.clone(),
+                &world.ids,
+                world.clock.as_ref(),
+                &human(OWNER),
+                MembershipRequest {
+                    command_id: world.next_command(),
+                    topic_id: world.topic,
+                    member_id: id(MEMBER),
+                    action: MembershipAction::Admit,
+                },
+            )
+            .await
+            .expect("admit");
+            world
+        }
+
+        fn next_command(&self) -> Uuid {
+            let next = self.command.get();
+            self.command.set(next + 1);
+            id(next)
+        }
+
+        fn source(&self, body: &[u8], marker: Option<u128>) -> ConnectorSource {
+            ConnectorSource {
+                kind: ConnectorKind::Web,
+                connection: "fake-docs".into(),
+                provider: reference(14),
+                boundary: SourceBoundary::ConnectionInternal,
+                collected_at_micros: 1_700_000_000_000_000,
+                version: Some(ConnectorVersion::ETag),
+                format: Some(OnlineFormat::Markdown),
+                body_sha256: Some(ContentDigest::of(body)),
+                issue: None,
+                revision: marker.map(reference),
+                grant: Some(self.grant),
+            }
+        }
+
+        async fn append(
+            &self,
+            stream: Uuid,
+            event: DomainEvent,
+            actor: u128,
+            writes: &[(u128, &str)],
+        ) {
+            let expected = self.store.load_events(stream).await.expect("stream").len() as u64;
+            self.store
+                .commit(CommitBatch {
+                    topic_guard: None,
+                    expected_versions: vec![ExpectedStreamVersion {
+                        stream_id: stream,
+                        version: expected,
+                    }],
+                    events: vec![RecordedDomainEvent {
+                        header: EventHeader {
+                            schema_version: 1,
+                            event_id: self.ids.next_event_id(),
+                            causation_id: id(0xdead),
+                            correlation_id: id(0xdead),
+                            actor: human(actor).actor,
+                            recorded_at: 1,
+                            stream_id: stream,
+                            payload: canonicalize(&event),
+                        },
+                        event,
+                    }],
+                    content_writes: writes
+                        .iter()
+                        .map(|(content, body)| ContentWrite {
+                            reference: reference(*content),
+                            body: (*body).into(),
+                        })
+                        .collect(),
+                    attachment_writes: Vec::new(),
+                    reservation_judged_at_micros: None,
+                    idempotency: IdempotencyRecord {
+                        key: IdempotencyKey {
+                            principal_id: id(actor),
+                            command_type: "Fixture".into(),
+                            scope_marker: stream.to_string(),
+                            key: self.ids.next_uuid(),
+                        },
+                        request_digest: [0; 32],
+                        result_bytes: vec![],
+                    },
+                })
+                .await
+                .expect("fixture event");
+        }
+
+        async fn append_material(&self, event: DomainEvent, actor: u128, writes: &[(u128, &str)]) {
+            self.append(id(MATERIAL), event, actor, writes).await;
+        }
+
+        fn registration(&self, connector: Option<ConnectorSource>) -> MaterialRegistered {
+            MaterialRegistered {
+                schema_version: 1,
+                material_id: id(MATERIAL),
+                topic_id: self.topic,
+                title: reference(10),
+                body: reference(11),
+                original_location: Some(reference(12)),
+                source_revision: Some(reference(13)),
+                authored_at_micros: None,
+                audience: MaterialAudience::Registrant,
+                registered_by: id(OWNER),
+                attachment: None,
+                offline: None,
+                connector,
+            }
+        }
+
+        async fn register(&self) {
+            let event = self.registration(Some(self.source(OLD, None)));
+            self.append_material(
+                DomainEvent::MaterialRegistered(event),
+                OWNER,
+                &[
+                    (10, "Doc"),
+                    (11, "# Old\n"),
+                    (12, "http://connector-fake:8090/doc.md"),
+                    (13, "\"v1\""),
+                    (14, "Fake team docs"),
+                ],
+            )
+            .await;
+        }
+
+        fn observation(&self, source: ConnectorSource) -> MaterialUpstreamChanged {
+            MaterialUpstreamChanged {
+                schema_version: 1,
+                material_id: id(MATERIAL),
+                topic_id: self.topic,
+                observed_by: id(OWNER),
+                compared_version: 1,
+                body: reference(20),
+                connector: source,
+            }
+        }
+
+        async fn observe(&self, event: MaterialUpstreamChanged) {
+            // Content is write-once, so each observation brings its own refs.
+            let mut writes = vec![(event.body.content_id.as_u128(), "observed body")];
+            if let Some(marker) = &event.connector.revision {
+                writes.push((marker.content_id.as_u128(), "observed marker"));
+            }
+            self.append_material(DomainEvent::MaterialUpstreamChanged(event), OWNER, &writes)
+                .await;
+        }
+
+        async fn lose(&self, by: u128) {
+            // Every report writes its own reason content.
+            let reason = 0x900 + (self.next_command().as_u128() - 0xC0DE_0000);
+            self.append_material(
+                DomainEvent::MaterialAccessLost(MaterialAccessLost {
+                    schema_version: 1,
+                    material_id: id(MATERIAL),
+                    topic_id: self.topic,
+                    reported_by: id(by),
+                    reason: reference(reason),
+                }),
+                by,
+                &[(reason, "The source denied access")],
+            )
+            .await;
+        }
+
+        async fn restore(&self, by: u128) {
+            self.append_material(
+                DomainEvent::MaterialAccessRestored(MaterialAccessRestored {
+                    schema_version: 1,
+                    material_id: id(MATERIAL),
+                    topic_id: self.topic,
+                    restored_by: id(by),
+                }),
+                by,
+                &[],
+            )
+            .await;
+        }
+
+        async fn fold(&self) -> Fold {
+            let snapshot = self
+                .store
+                .workbench_snapshot(self.topic)
+                .await
+                .expect("snapshot")
+                .expect("topic");
+            Fold::from_snapshot(&snapshot)
+        }
+
+        fn service(&self) -> TopicWorkbenchService {
+            TopicWorkbenchService::new(
+                self.store.clone(),
+                self.store.clone(),
+                self.store.clone(),
+                self.clock.clone(),
+            )
+        }
+
+        async fn cite(&self) {
+            handle_workbench(
+                WorkbenchCommandPorts {
+                    commit: self.store.as_ref(),
+                    reads: self.store.clone(),
+                    access: self.store.clone(),
+                    blobs: &MemoryBlobStore::new(),
+                    content_store: self.store.as_ref(),
+                    extraction: &StubExtractionPort::new(),
+                    ids: &self.ids,
+                    clock: self.clock.as_ref(),
+                },
+                &human(OWNER),
+                WorkbenchCommandWire {
+                    command_id: self.next_command(),
+                    topic_id: self.topic,
+                    action: WorkbenchActionWire::RecordClaim {
+                        body: "Claim".into(),
+                        form: "Claim".into(),
+                        state: "Verified fact".into(),
+                        evidence: vec![MaterialCitationWire {
+                            material_id: id(MATERIAL),
+                            version: 1,
+                        }],
+                        condition: None,
+                        scope: None,
+                        review_result: Some("Checked".into()),
+                        interprets: Vec::new(),
+                    },
+                },
+            )
+            .await
+            .expect("claim citing the online material");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_observation_leaves_everything_the_topic_decides_on_unchanged() {
+        let w = World::new().await;
+        w.register().await;
+        w.cite().await;
+        let before_fold = w.fold().await;
+        let before = w.service().read(id(OWNER), w.topic).await.expect("read");
+        assert_eq!(before.claims.len(), 1);
+
+        w.observe(w.observation(w.source(NEWER, Some(21)))).await;
+        let after_fold = w.fold().await;
+        let after = w.service().read(id(OWNER), w.topic).await.expect("read");
+
+        let (b, a) = (
+            &before_fold.materials[&id(MATERIAL)],
+            &after_fold.materials[&id(MATERIAL)],
+        );
+        let pending = a.pending_upstream.as_ref().expect("a pending observation");
+        assert_eq!(pending.compared_version, 1);
+        assert_eq!(pending.body, reference(20));
+        assert_eq!(pending.connector.revision, Some(reference(21)));
+        assert!(b.pending_upstream.is_none());
+        assert_eq!((b.version, &b.body), (a.version, &a.body));
+        assert_eq!(b.excluded(), a.excluded());
+        assert!(!a.excluded());
+        assert_eq!(b.ai_excluded(), a.ai_excluded());
+        assert!(a.ai_excluded(), "an online material never reaches the AI");
+        assert_eq!(b.unavailable(), a.unavailable());
+        assert!(a.history.len() == 1 && a.access_losses.is_empty());
+        assert_eq!(before.topic_version, after.topic_version);
+        let bare = |mut materials: Vec<MaterialWire>| {
+            for material in &mut materials {
+                material.online = None;
+            }
+            materials
+        };
+        assert_eq!(
+            bare(before.materials.clone()),
+            bare(after.materials.clone())
+        );
+        assert_eq!(before.claims, after.claims);
+        assert_eq!(before.summary, after.summary);
+        assert_eq!(before.invariants, after.invariants);
+        for claim in &after.claims {
+            assert_eq!(after.claim_review_need(claim), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_observation_of_the_current_content_clears_the_pending_one() {
+        let w = World::new().await;
+        w.register().await;
+        w.observe(w.observation(w.source(NEWER, Some(21)))).await;
+        assert!(w.fold().await.materials[&id(MATERIAL)]
+            .pending_upstream
+            .is_some());
+        let mut back = w.observation(w.source(OLD, Some(22)));
+        back.body = reference(23);
+        w.observe(back).await;
+        let fold = w.fold().await;
+        let material = &fold.materials[&id(MATERIAL)];
+        assert!(material.pending_upstream.is_none());
+        assert!(!material.malformed() && !material.excluded());
+    }
+
+    #[tokio::test]
+    async fn an_adopting_revision_ends_the_pending_observation() {
+        let w = World::new().await;
+        w.register().await;
+        w.observe(w.observation(w.source(NEWER, Some(21)))).await;
+        w.append_material(
+            DomainEvent::MaterialRevised(MaterialRevised {
+                schema_version: 1,
+                material_id: id(MATERIAL),
+                topic_id: w.topic,
+                version: 2,
+                body: reference(30),
+                reason: reference(31),
+                revised_by: id(OWNER),
+                attachment: None,
+                connector: Some(w.source(NEWER, Some(32))),
+            }),
+            OWNER,
+            &[(30, "# Newer\n"), (31, "Adopted"), (32, "\"v2\"")],
+        )
+        .await;
+        let fold = w.fold().await;
+        let material = &fold.materials[&id(MATERIAL)];
+        assert_eq!(material.version, 2);
+        assert_eq!(material.body, reference(30));
+        assert!(material.pending_upstream.is_none());
+        assert!(!material.malformed() && !material.excluded());
+        assert_eq!(
+            material.source_revision_ref(true),
+            Some(&reference(32)),
+            "the adopted version shows its own marker"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_restoration_closes_only_the_restoring_reporters_own_loss() {
+        let w = World::new().await;
+        w.register().await;
+        w.lose(MEMBER).await;
+        w.lose(OWNER).await;
+        assert_eq!(
+            w.fold().await.materials[&id(MATERIAL)].access_losses.len(),
+            2
+        );
+        w.restore(OWNER).await;
+        let fold = w.fold().await;
+        let material = &fold.materials[&id(MATERIAL)];
+        assert_eq!(material.access_losses.len(), 1);
+        assert_eq!(material.access_losses[0].by, id(MEMBER));
+        assert_eq!(material.access_restorations.len(), 1);
+        assert_eq!(material.access_restorations[0].by, id(OWNER));
+        assert!(material.unavailable() && material.excluded());
+        assert!(!material.malformed());
+    }
+
+    #[tokio::test]
+    async fn a_restoration_makes_a_material_with_no_other_loss_available_again() {
+        let w = World::new().await;
+        w.register().await;
+        w.lose(OWNER).await;
+        assert!(w.fold().await.materials[&id(MATERIAL)].excluded());
+        w.restore(OWNER).await;
+        let fold = w.fold().await;
+        let material = &fold.materials[&id(MATERIAL)];
+        assert!(!material.unavailable() && !material.excluded());
+        // A later loss by the same reporter is a new open entry.
+        w.lose(OWNER).await;
+        assert!(w.fold().await.materials[&id(MATERIAL)].unavailable());
+    }
+
+    #[tokio::test]
+    async fn a_restoration_neither_undoes_a_withdrawal_nor_lifts_a_scope_revoke() {
+        let w = World::new().await;
+        w.register().await;
+        w.lose(OWNER).await;
+        w.append_material(
+            DomainEvent::MaterialWithdrawn(MaterialWithdrawn {
+                schema_version: 1,
+                material_id: id(MATERIAL),
+                topic_id: w.topic,
+                withdrawn_by: id(OWNER),
+                reason: reference(50),
+            }),
+            OWNER,
+            &[(50, "Removed at the source")],
+        )
+        .await;
+        w.restore(OWNER).await;
+        let fold = w.fold().await;
+        let material = &fold.materials[&id(MATERIAL)];
+        assert!(material.withdrawal.is_some());
+        assert!(material.access_losses.is_empty());
+        assert!(material.unavailable() && material.excluded());
+
+        let revoked = World::new().await;
+        revoked.register().await;
+        revoked.lose(OWNER).await;
+        let scope_stream = connector_scope_stream_id(revoked.topic);
+        revoked
+            .append(
+                scope_stream,
+                DomainEvent::ConnectorScope(ConnectorScopeEvent::ConnectorScopeRevoked(
+                    ConnectorScopeRevoked {
+                        topic_id: revoked.topic,
+                        grant_id: revoked.grant,
+                        revoked_by: id(OWNER),
+                    },
+                )),
+                OWNER,
+                &[],
+            )
+            .await;
+        revoked.restore(OWNER).await;
+        let fold = revoked.fold().await;
+        let material = &fold.materials[&id(MATERIAL)];
+        assert!(material.access_losses.is_empty());
+        assert!(material.scope_revoked() && material.excluded());
+    }
+
+    #[tokio::test]
+    async fn facts_that_contradict_the_material_make_it_malformed_and_its_read_unavailable() {
+        enum Case {
+            ObservationOnPlainMaterial,
+            RestorationOnPlainMaterial,
+            RestorerIsNotTheRegistrant,
+            ObserverIsNotTheRegistrant,
+            OtherConnection,
+            ComparedVersionIsNotCurrent,
+            DigestMissing,
+            ObservationInOtherStream,
+            RestorationInOtherStream,
+            RestorationWithoutLoss,
+            DuplicateRestoration,
+            RestorationOfAnotherReportersLoss,
+        }
+        for (name, case) in [
+            (
+                "observation on a plain material",
+                Case::ObservationOnPlainMaterial,
+            ),
+            (
+                "restoration on a plain material",
+                Case::RestorationOnPlainMaterial,
+            ),
+            (
+                "restorer is not the registrant",
+                Case::RestorerIsNotTheRegistrant,
+            ),
+            (
+                "observer is not the registrant",
+                Case::ObserverIsNotTheRegistrant,
+            ),
+            ("another connection", Case::OtherConnection),
+            (
+                "compared version is not current",
+                Case::ComparedVersionIsNotCurrent,
+            ),
+            ("digest missing", Case::DigestMissing),
+            (
+                "observation in another stream",
+                Case::ObservationInOtherStream,
+            ),
+            (
+                "restoration in another stream",
+                Case::RestorationInOtherStream,
+            ),
+            (
+                "restoration right after registration",
+                Case::RestorationWithoutLoss,
+            ),
+            ("duplicate restoration", Case::DuplicateRestoration),
+            (
+                "restoration with only another reporter's loss",
+                Case::RestorationOfAnotherReportersLoss,
+            ),
+        ] {
+            let w = World::new().await;
+            let plain = matches!(
+                case,
+                Case::ObservationOnPlainMaterial | Case::RestorationOnPlainMaterial
+            );
+            if plain {
+                w.append_material(
+                    DomainEvent::MaterialRegistered(w.registration(None)),
+                    OWNER,
+                    &[(10, "Doc"), (11, "# Old\n"), (12, "Where"), (13, "Rev")],
+                )
+                .await;
+            } else {
+                w.register().await;
+            }
+            let observation = w.observation(w.source(NEWER, Some(21)));
+            match case {
+                Case::ObservationOnPlainMaterial => w.observe(observation).await,
+                Case::RestorationOnPlainMaterial => w.restore(OWNER).await,
+                Case::RestorerIsNotTheRegistrant => w.restore(MEMBER).await,
+                Case::ObserverIsNotTheRegistrant => {
+                    w.observe(MaterialUpstreamChanged {
+                        observed_by: id(MEMBER),
+                        ..observation
+                    })
+                    .await
+                }
+                Case::OtherConnection => {
+                    let mut other = observation;
+                    other.connector.connection = "fake-wiki".into();
+                    w.observe(other).await
+                }
+                Case::ComparedVersionIsNotCurrent => {
+                    w.observe(MaterialUpstreamChanged {
+                        compared_version: 2,
+                        ..observation
+                    })
+                    .await
+                }
+                Case::DigestMissing => {
+                    let mut missing = observation;
+                    missing.connector.body_sha256 = None;
+                    w.observe(missing).await
+                }
+                Case::ObservationInOtherStream => {
+                    w.append(
+                        w.topic,
+                        DomainEvent::MaterialUpstreamChanged(observation),
+                        OWNER,
+                        &[(20, "observed body"), (21, "observed marker")],
+                    )
+                    .await
+                }
+                Case::RestorationInOtherStream => {
+                    w.lose(OWNER).await;
+                    w.append(
+                        w.topic,
+                        DomainEvent::MaterialAccessRestored(MaterialAccessRestored {
+                            schema_version: 1,
+                            material_id: id(MATERIAL),
+                            topic_id: w.topic,
+                            restored_by: id(OWNER),
+                        }),
+                        OWNER,
+                        &[],
+                    )
+                    .await
+                }
+                Case::RestorationWithoutLoss => w.restore(OWNER).await,
+                Case::DuplicateRestoration => {
+                    w.lose(OWNER).await;
+                    w.restore(OWNER).await;
+                    w.restore(OWNER).await
+                }
+                Case::RestorationOfAnotherReportersLoss => {
+                    w.lose(MEMBER).await;
+                    w.restore(OWNER).await
+                }
+            }
+            let fold = w.fold().await;
+            let material = &fold.materials[&id(MATERIAL)];
+            assert!(material.malformed() && material.excluded(), "{name}");
+            assert!(material.status().is_err(), "{name}");
+            assert_eq!(
+                w.service().read(id(OWNER), w.topic).await.map(|_| ()),
+                Err(WorkbenchError::Unavailable),
+                "{name}"
+            );
+        }
     }
 }

@@ -283,7 +283,8 @@ async fn a_planted_secret_reaches_no_response_error_log_or_span_on_any_server_pa
             "sha256",
             "issue",
             "can_import_again",
-            "scope_revoked"
+            "scope_revoked",
+            "can_refresh"
         ])
     );
     keep(&mut shown, "read after success", json(&read));

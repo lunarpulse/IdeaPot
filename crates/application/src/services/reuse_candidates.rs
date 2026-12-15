@@ -534,7 +534,8 @@ fn changed_kinds(
             DomainEvent::MaterialRegistered(_)
             | DomainEvent::MaterialRevised(_)
             | DomainEvent::MaterialWithdrawn(_)
-            | DomainEvent::MaterialAccessLost(_) => Some(ReuseContextChangeWire::Material),
+            | DomainEvent::MaterialAccessLost(_)
+            | DomainEvent::MaterialAccessRestored(_) => Some(ReuseContextChangeWire::Material),
             _ => None,
         };
         if let Some(kind) = kind {
@@ -618,6 +619,7 @@ fn common_snapshot(snapshot: &WorkbenchSnapshot, viewers: &BTreeSet<Uuid>) -> Wo
             DomainEvent::MaterialRevised(event) => materials.contains(&event.material_id),
             DomainEvent::MaterialWithdrawn(event) => materials.contains(&event.material_id),
             DomainEvent::MaterialAccessLost(event) => materials.contains(&event.material_id),
+            DomainEvent::MaterialAccessRestored(event) => materials.contains(&event.material_id),
             DomainEvent::ItemShared(event) => material_shares.contains(&event.share_id),
             DomainEvent::ShareStopped(event) => material_shares.contains(&event.share_id),
             DomainEvent::TopicContextAdvanced(event) => {

@@ -420,7 +420,8 @@ async fn online_material_is_a_members_own_and_every_refusal_is_the_same_sentence
             "sha256",
             "issue",
             "can_import_again",
-            "scope_revoked"
+            "scope_revoked",
+            "can_refresh"
         ])
     );
     // The owner, a member of the topic, finds nothing of it.

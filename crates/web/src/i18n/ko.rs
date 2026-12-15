@@ -2544,6 +2544,34 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::SharedOnlineNote => "온라인 자료의 저장된 사본입니다. 원본에 접근할 권한은 생기지 않으며, AI 제공자에게 보내거나 사안 밖으로 전달되지 않습니다.".into(),
         Msg::CitesOnlineMaterialNote => "온라인 자료를 인용하므로 AI에 보내거나 사안 밖으로 전달되지 않습니다.".into(),
         // </11.5>
+        // <11.6>
+        Msg::RefreshFromSource => "원본에서 새로고침".into(),
+        Msg::CheckingSourceAction => "원본 확인 중…".into(),
+        Msg::AdoptThisVersion => "이 버전 채택".into(),
+        Msg::AdoptingAction => "채택하는 중…".into(),
+        Msg::ShowNewerVersion => "새 버전 보기".into(),
+        Msg::NewerVersionHeading => "원본의 새 버전".into(),
+        Msg::NewerFoundLine { at, version } => format!("{at}에 원본에서 찾았습니다. 사안은 아직 버전 {version}을(를) 사용합니다.").into(),
+        Msg::NewerInUseLine { marker } => format!("사용 중인 버전: {marker}").into(),
+        Msg::NewerLatestLine { marker, prefix } => format!("원본의 최신 버전: {marker} · SHA-256 {prefix}…").into(),
+        Msg::NewerOpenToRead => "이 자료를 열면 새 버전을 여기서 읽을 수 있습니다.".into(),
+        Msg::AccessRestoredLine { who, at } => format!("원본 위치에 다시 접근할 수 있습니다({who}이(가) {at}에 확인).").into(),
+        Msg::WithdrawHint => "원본에서 문서가 삭제되었다면 이 자료를 철회할 수 있습니다.".into(),
+        Msg::RefreshUpToDate => "원본이 사안이 사용하는 버전과 같습니다. 바뀐 것은 없습니다.".into(),
+        Msg::RefreshNewerFound { version } => format!("원본에서 새 버전을 찾았습니다. 채택하기 전까지 사안은 버전 {version}을(를) 계속 사용합니다.").into(),
+        Msg::RefreshStillNewer => "앞서 찾은 새 버전이 아직 최신입니다. 바뀐 것은 없습니다.".into(),
+        Msg::RefreshAccessLost => "원본이 더 이상 이 문서에 대한 접근을 주지 않습니다. 접근 상실을 기록했습니다.".into(),
+        Msg::RefreshStillUnavailable => "원본이 여전히 접근을 주지 않습니다. 바뀐 것은 없습니다.".into(),
+        Msg::RefreshAccessRestored => "원본에 다시 접근할 수 있게 되었습니다.".into(),
+        Msg::RefreshCouldNot { reason } => format!("새로고침하지 못했습니다: {reason}. 바뀐 것은 없습니다.").into(),
+        Msg::OnlineAdopted { version } => format!("버전 {version}(으)로 채택했습니다.").into(),
+        Msg::RefreshUnknown => "결과를 알 수 없습니다: 새로고침이 기록되었을 수 있습니다.".into(),
+        Msg::RefreshRecoveryReason => "다시 시도하면 같은 요청을 다시 보냅니다. 이미 기록된 변경은 두 번 기록되지 않습니다.".into(),
+        Msg::RefreshRecoveryAction => "온라인 자료 새로고침 다시 시도".into(),
+        Msg::AdoptUnknown => "결과를 알 수 없습니다: 새 버전이 채택되었을 수 있습니다.".into(),
+        Msg::AdoptRecoveryReason => "다시 시도하면 같은 요청을 다시 보냅니다. 버전을 두 번 채택하지 않습니다.".into(),
+        Msg::AdoptRecoveryAction => "새 버전 채택 다시 시도".into(),
+        // </11.6>
     }
 }
 

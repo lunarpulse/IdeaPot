@@ -69,6 +69,8 @@ where
             | DomainEvent::MaterialRevised(_)
             | DomainEvent::MaterialWithdrawn(_)
             | DomainEvent::MaterialAccessLost(_)
+            | DomainEvent::MaterialUpstreamChanged(_)
+            | DomainEvent::MaterialAccessRestored(_)
             | DomainEvent::TopicContextAdvanced(_)
             | DomainEvent::AlignmentInvalidated(_)
             | DomainEvent::ClaimRecorded(_)

@@ -3954,3 +3954,146 @@ fn online_material_revisions_roundtrip_and_corrupt_connector_payloads_do_not_dec
     payload["event"]["audience"] = "TopicMembers".into();
     assert!(reconstruct_event("MaterialRegistered", &payload).is_err());
 }
+
+#[test]
+fn refresh_facts_roundtrip_the_ledger_codec_with_exact_payload_keys_and_the_three_golden_bytes() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{
+        ConnectorKind, ConnectorSource, ConnectorVersion, ContentDigest, ContentRef,
+        MaterialAccessRestored, MaterialRevised, MaterialUpstreamChanged, OnlineFormat,
+        SourceBoundary,
+    };
+    let id = Uuid::from_u128;
+    let reference = |n: u128| ContentRef {
+        content_id: id(n),
+        version: 1,
+    };
+    let source = |marker: u128, collected_at_micros: i64| ConnectorSource {
+        kind: ConnectorKind::Web,
+        connection: "fake-docs".into(),
+        provider: reference(52),
+        boundary: SourceBoundary::ConnectionInternal,
+        collected_at_micros,
+        version: Some(ConnectorVersion::ContentDigest),
+        format: Some(OnlineFormat::PlainText),
+        body_sha256: Some(ContentDigest::of(b"newer\n")),
+        issue: None,
+        revision: Some(reference(marker)),
+        grant: None,
+    };
+    // The fixtures of the static domain goldens.
+    let observed = MaterialUpstreamChanged {
+        schema_version: 1,
+        material_id: id(9),
+        topic_id: id(1),
+        observed_by: id(2),
+        compared_version: 1,
+        body: reference(54),
+        connector: source(53, 1_700_000_100_000_000),
+    };
+    let restored = MaterialAccessRestored {
+        schema_version: 1,
+        material_id: id(9),
+        topic_id: id(1),
+        restored_by: id(2),
+    };
+    let adopted = MaterialRevised {
+        schema_version: 1,
+        material_id: id(9),
+        topic_id: id(1),
+        version: 2,
+        body: reference(55),
+        reason: reference(56),
+        revised_by: id(2),
+        attachment: None,
+        connector: Some(source(57, 1_700_000_200_000_000)),
+    };
+    let cases = [
+        (
+            DomainEvent::MaterialUpstreamChanged(observed.clone()),
+            "MaterialUpstreamChanged",
+            include_str!("../../domain/tests/golden/material_upstream_changed_web.canonical.hex"),
+            vec![
+                "body",
+                "compared_version",
+                "connector",
+                "material_id",
+                "observed_by",
+                "schema_version",
+                "topic_id",
+            ],
+        ),
+        (
+            DomainEvent::MaterialAccessRestored(restored),
+            "MaterialAccessRestored",
+            include_str!("../../domain/tests/golden/material_access_restored.canonical.hex"),
+            vec!["material_id", "restored_by", "schema_version", "topic_id"],
+        ),
+        (
+            DomainEvent::MaterialRevised(adopted),
+            "MaterialRevised",
+            include_str!("../../domain/tests/golden/material_revised_web_adopted.canonical.hex"),
+            vec![
+                "body",
+                "connector",
+                "material_id",
+                "reason",
+                "revised_by",
+                "schema_version",
+                "topic_id",
+                "version",
+            ],
+        ),
+    ];
+    for (domain, kind, golden, expected_keys) in cases {
+        let recorded = record_of(&domain, id(9));
+        assert_eq!(recorded.header.payload, golden_bytes(golden), "{kind}");
+        let wire = recorded_event_to_wire(&recorded).expect("translates");
+        assert_eq!(wire.kind, kind);
+        let fields = wire.payload.as_object().expect("event fields");
+        let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, expected_keys, "{kind}");
+        let metadata = serde_json::json!({ "event": wire.payload });
+        let rebuilt = reconstruct_event(kind, &metadata).expect("decodes");
+        assert_eq!(rebuilt, domain, "{kind}");
+        verify_reconstructed_event_payload(kind, &rebuilt, &recorded.header.payload)
+            .expect("rebuilt event keeps its canonical bytes");
+    }
+    // The observed marker rides inside the connector, never beside it.
+    let wire = recorded_event_to_wire(&record_of(
+        &DomainEvent::MaterialUpstreamChanged(observed.clone()),
+        id(9),
+    ))
+    .expect("translates");
+    assert_eq!(
+        wire.payload["connector"]["revision"]["content_id"],
+        id(53).to_string()
+    );
+    assert!(wire.payload.get("source_revision").is_none());
+
+    // A stored observation that is not a fetched newer document is corrupt:
+    // it does not decode, and the error names no stored value.
+    let metadata = serde_json::json!({ "event": wire.payload });
+    macro_rules! rejects {
+        ($name:expr, $p:ident => $edit:expr) => {{
+            let mut $p = metadata.clone();
+            $edit;
+            let error = reconstruct_event("MaterialUpstreamChanged", &$p).expect_err($name);
+            assert!(
+                error.contains("an online material record is inconsistent"),
+                "{}: {error}",
+                $name
+            );
+            assert!(!error.contains("Not Valid"), "{}: {error}", $name);
+        }};
+    }
+    rejects!("with issue", p => p["event"]["connector"]["issue"] = "NotFound".into());
+    rejects!("without digest", p => p["event"]["connector"]["body_sha256"] = serde_json::json!(null));
+    rejects!("without marker", p => p["event"]["connector"]["revision"] = serde_json::json!(null));
+    rejects!("compared version zero", p => p["event"]["compared_version"] = 0.into());
+    rejects!("another connection spelling", p => p["event"]["connector"]["connection"] = "Not Valid".into());
+    // Another kind's codec does not accept either payload.
+    assert!(reconstruct_event("MaterialAccessLost", &metadata).is_err());
+    assert!(reconstruct_event("MaterialAccessRestored", &metadata).is_err());
+}

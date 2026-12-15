@@ -36,6 +36,7 @@ mod client_relay_support;
 mod concept;
 mod connector_credentials;
 mod connector_failures;
+mod connector_refresh;
 mod connector_scope;
 mod delivery;
 mod delivery_export;
@@ -59,6 +60,7 @@ use client_relay_record::client_relay_record;
 use client_relay_result_review::client_relay_result_review;
 use client_relay_review::client_relay_review;
 use concept::{concept, concept_correction, concept_relations};
+use connector_refresh::connector_refresh_facts;
 use connector_scope::connector_scope;
 use delivery::delivery;
 use delivery_export::{delivery_export, delivery_redelivery};
@@ -1194,6 +1196,13 @@ async fn scenarios(h: &impl PersistenceHarness) -> String {
     execution_records(h, owner, second_principal, &mut transcript).await;
     Box::pin(online_material(h, owner, second_principal, &mut transcript)).await;
     Box::pin(connector_scope(h, owner, second_principal, &mut transcript)).await;
+    Box::pin(connector_refresh_facts(
+        h,
+        owner,
+        second_principal,
+        &mut transcript,
+    ))
+    .await;
     decision_premise_change(h, owner, second_principal, &mut transcript).await;
     decision_reconsideration(h, owner, second_principal, &mut transcript).await;
     execution_freeze(h, owner, second_principal, &mut transcript).await;

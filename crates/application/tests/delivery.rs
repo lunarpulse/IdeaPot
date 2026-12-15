@@ -3105,9 +3105,9 @@ async fn a_relation_pinned_to_a_connector_meaning_version_stays_out_after_a_corr
     let f = Fixture::new().await;
     let doc = Uuid::from_u128(0x0A11_0011);
     register_online(&f, doc, 0x400, ONLINE_OK, false).await;
-    create_raw_concept(&f, 4, 0x500, "Tenant", doc).await;
-    f.relate_meanings(end(4, 4, 1), end(1, 1, 1)).await;
-    f.correct(OWNER, (4, 4, 1), "A meaning without the page")
+    create_raw_concept(&f, 3, 0x500, "Tenant", doc).await;
+    f.relate_meanings(end(3, 3, 1), end(1, 1, 1)).await;
+    f.correct(OWNER, (3, 3, 1), "A meaning without the page")
         .await;
 
     let offers = |read: &ideapot_wire::HandoffCandidatesWire| {

@@ -4166,6 +4166,51 @@ pub(crate) enum Msg {
     ConnectorSourceNotSent,
     CitesOnlineMaterialNote,
     // </11.5>
+    // <11.6>
+    RefreshFromSource,
+    CheckingSourceAction,
+    AdoptThisVersion,
+    AdoptingAction,
+    ShowNewerVersion,
+    NewerVersionHeading,
+    NewerFoundLine {
+        at: String,
+        version: u64,
+    },
+    NewerInUseLine {
+        marker: String,
+    },
+    NewerLatestLine {
+        marker: String,
+        prefix: String,
+    },
+    NewerOpenToRead,
+    AccessRestoredLine {
+        who: String,
+        at: String,
+    },
+    WithdrawHint,
+    RefreshUpToDate,
+    RefreshNewerFound {
+        version: u64,
+    },
+    RefreshStillNewer,
+    RefreshAccessLost,
+    RefreshStillUnavailable,
+    RefreshAccessRestored,
+    RefreshCouldNot {
+        reason: String,
+    },
+    OnlineAdopted {
+        version: u64,
+    },
+    RefreshUnknown,
+    RefreshRecoveryReason,
+    RefreshRecoveryAction,
+    AdoptUnknown,
+    AdoptRecoveryReason,
+    AdoptRecoveryAction,
+    // </11.6>
 }
 
 impl Msg {
@@ -7850,6 +7895,47 @@ impl Msg {
         Msg::ConnectorSourceNotSent,
         Msg::CitesOnlineMaterialNote,
         // </11.5>
+        // <11.6>
+        Msg::RefreshFromSource,
+        Msg::CheckingSourceAction,
+        Msg::AdoptThisVersion,
+        Msg::AdoptingAction,
+        Msg::ShowNewerVersion,
+        Msg::NewerVersionHeading,
+        Msg::NewerFoundLine {
+            at: String::new(),
+            version: 0,
+        },
+        Msg::NewerInUseLine {
+            marker: String::new(),
+        },
+        Msg::NewerLatestLine {
+            marker: String::new(),
+            prefix: String::new(),
+        },
+        Msg::NewerOpenToRead,
+        Msg::AccessRestoredLine {
+            who: String::new(),
+            at: String::new(),
+        },
+        Msg::WithdrawHint,
+        Msg::RefreshUpToDate,
+        Msg::RefreshNewerFound { version: 0 },
+        Msg::RefreshStillNewer,
+        Msg::RefreshAccessLost,
+        Msg::RefreshStillUnavailable,
+        Msg::RefreshAccessRestored,
+        Msg::RefreshCouldNot {
+            reason: String::new(),
+        },
+        Msg::OnlineAdopted { version: 0 },
+        Msg::RefreshUnknown,
+        Msg::RefreshRecoveryReason,
+        Msg::RefreshRecoveryAction,
+        Msg::AdoptUnknown,
+        Msg::AdoptRecoveryReason,
+        Msg::AdoptRecoveryAction,
+        // </11.6>
     ];
 }
 
@@ -10334,6 +10420,34 @@ fn example_index(msg: &Msg) -> usize {
         Msg::ConnectorSourceNotSent => 2370,
         Msg::CitesOnlineMaterialNote => 2371,
         // </11.5>
+        // <11.6>
+        Msg::RefreshFromSource => 2372,
+        Msg::CheckingSourceAction => 2373,
+        Msg::AdoptThisVersion => 2374,
+        Msg::AdoptingAction => 2375,
+        Msg::ShowNewerVersion => 2376,
+        Msg::NewerVersionHeading => 2377,
+        Msg::NewerFoundLine { .. } => 2378,
+        Msg::NewerInUseLine { .. } => 2379,
+        Msg::NewerLatestLine { .. } => 2380,
+        Msg::NewerOpenToRead => 2381,
+        Msg::AccessRestoredLine { .. } => 2382,
+        Msg::WithdrawHint => 2383,
+        Msg::RefreshUpToDate => 2384,
+        Msg::RefreshNewerFound { .. } => 2385,
+        Msg::RefreshStillNewer => 2386,
+        Msg::RefreshAccessLost => 2387,
+        Msg::RefreshStillUnavailable => 2388,
+        Msg::RefreshAccessRestored => 2389,
+        Msg::RefreshCouldNot { .. } => 2390,
+        Msg::OnlineAdopted { .. } => 2391,
+        Msg::RefreshUnknown => 2392,
+        Msg::RefreshRecoveryReason => 2393,
+        Msg::RefreshRecoveryAction => 2394,
+        Msg::AdoptUnknown => 2395,
+        Msg::AdoptRecoveryReason => 2396,
+        Msg::AdoptRecoveryAction => 2397,
+        // </11.6>
     }
 }
 

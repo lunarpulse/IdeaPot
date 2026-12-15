@@ -381,6 +381,8 @@ pub fn workbench_topic_of(event: &crate::DomainEvent) -> Option<Uuid> {
         DomainEvent::MaterialRevised(event) => Some(event.topic_id),
         DomainEvent::MaterialWithdrawn(event) => Some(event.topic_id),
         DomainEvent::MaterialAccessLost(event) => Some(event.topic_id),
+        DomainEvent::MaterialUpstreamChanged(event) => Some(event.topic_id),
+        DomainEvent::MaterialAccessRestored(event) => Some(event.topic_id),
         DomainEvent::StanceRecorded(event) => Some(event.topic_id),
         DomainEvent::DecisionProposed(event) => Some(event.topic_id),
         DomainEvent::DecisionRevised(event) => Some(event.topic_id),

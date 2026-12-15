@@ -57,6 +57,36 @@ pub(super) fn import_again_digest(
     hasher.finalize().into()
 }
 
+/// The idempotency digest of `RefreshOnlineMaterial`: SHA-256 of
+/// `"online-refresh-v1"`, the topic id (16 bytes), the material id (16 bytes)
+/// and the expected material version (u64 big-endian).
+pub(super) fn refresh_digest(topic_id: Uuid, material_id: Uuid, expected_version: u64) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"online-refresh-v1");
+    hasher.update(topic_id.as_bytes());
+    hasher.update(material_id.as_bytes());
+    hasher.update(expected_version.to_be_bytes());
+    hasher.finalize().into()
+}
+
+/// The idempotency digest of `AdoptOnlineMaterialVersion`: SHA-256 of
+/// `"online-adopt-v1"`, the topic id, the material id, the expected material
+/// version (u64 big-endian) and the adopted body's SHA-256 (32 raw bytes).
+pub(super) fn adopt_digest(
+    topic_id: Uuid,
+    material_id: Uuid,
+    expected_version: u64,
+    sha256: &ContentDigest,
+) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"online-adopt-v1");
+    hasher.update(topic_id.as_bytes());
+    hasher.update(material_id.as_bytes());
+    hasher.update(expected_version.to_be_bytes());
+    hasher.update(sha256.as_bytes());
+    hasher.finalize().into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,6 +222,47 @@ mod tests {
         assert_ne!(
             base,
             register_digest(topic, "c", "a", "t", &Expectation::Unconfirmed)
+        );
+    }
+
+    #[test]
+    fn refresh_and_adopt_digests_match_the_documented_layout_and_every_field_matters() {
+        let (topic, material) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let sha = ContentDigest::of(b"newer");
+        let mut refresh = b"online-refresh-v1".to_vec();
+        refresh.extend_from_slice(&1u128.to_be_bytes());
+        refresh.extend_from_slice(&2u128.to_be_bytes());
+        refresh.extend_from_slice(&7u64.to_be_bytes());
+        let mut adopt = b"online-adopt-v1".to_vec();
+        adopt.extend_from_slice(&1u128.to_be_bytes());
+        adopt.extend_from_slice(&2u128.to_be_bytes());
+        adopt.extend_from_slice(&7u64.to_be_bytes());
+        adopt.extend_from_slice(sha.as_bytes());
+        let oracle = |bytes: &[u8]| {
+            let mut out = [0u8; 32];
+            out.copy_from_slice(&Sha256::digest(bytes));
+            out
+        };
+        assert_eq!(refresh_digest(topic, material, 7), oracle(&refresh));
+        assert_eq!(adopt_digest(topic, material, 7, &sha), oracle(&adopt));
+        let base = adopt_digest(topic, material, 7, &sha);
+        assert_ne!(
+            base,
+            adopt_digest(topic, material, 7, &ContentDigest::of(b"other"))
+        );
+        assert_ne!(base, adopt_digest(topic, material, 8, &sha));
+        assert_ne!(base, adopt_digest(material, topic, 7, &sha));
+        assert_ne!(
+            refresh_digest(topic, material, 7),
+            import_again_digest(topic, material, 7)
+        );
+        assert_ne!(
+            refresh_digest(topic, material, 7),
+            refresh_digest(topic, material, 8)
+        );
+        assert_ne!(
+            refresh_digest(topic, material, 7),
+            refresh_digest(material, topic, 7)
         );
     }
 }

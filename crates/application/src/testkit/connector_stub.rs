@@ -12,7 +12,7 @@
 //! stub answers `AccessDenied` for any other presented value and records how
 //! often a value was accepted, rejected or missing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 
@@ -70,6 +70,7 @@ impl ConnectorCredentialPort for StubCredentials {
 pub struct StubConnectorFetch {
     config: ConnectorsConfig,
     scripts: Mutex<BTreeMap<String, WebFetchOutcome>>,
+    sequences: Mutex<BTreeMap<String, VecDeque<WebFetchOutcome>>>,
     calls: Mutex<Vec<String>>,
     hook: Mutex<Option<Hook>>,
     credentials: StubCredentials,
@@ -85,6 +86,7 @@ impl StubConnectorFetch {
         Self {
             config,
             scripts: Mutex::new(BTreeMap::new()),
+            sequences: Mutex::new(BTreeMap::new()),
             calls: Mutex::new(Vec::new()),
             hook: Mutex::new(None),
             credentials: StubCredentials::default(),
@@ -165,6 +167,15 @@ impl StubConnectorFetch {
         self.scripts.lock().insert(request_url.to_owned(), outcome);
     }
 
+    /// The outcomes of the next fetches of `request_url`, one per call in
+    /// order; the last one answers every later call. A sequence takes
+    /// precedence over a plain [`script`](Self::script).
+    pub fn script_sequence(&self, request_url: &str, outcomes: Vec<WebFetchOutcome>) {
+        self.sequences
+            .lock()
+            .insert(request_url.to_owned(), outcomes.into());
+    }
+
     /// Runs `hook` after each fetch is judged and before it returns.
     pub fn on_fetch(&self, hook: Hook) {
         *self.hook.lock() = Some(hook);
@@ -188,12 +199,23 @@ impl ConnectorFetchPort for StubConnectorFetch {
 
     async fn fetch_web(&self, request: WebFetchRequest<'_>) -> WebFetchOutcome {
         let url = request.address.request_url().to_owned();
-        let mut outcome = self
-            .scripts
-            .lock()
-            .get(&url)
-            .cloned()
-            .unwrap_or(WebFetchOutcome::Failed(ConnectorIssue::NotFound));
+        let sequenced = {
+            let mut sequences = self.sequences.lock();
+            sequences.get_mut(&url).and_then(|queue| {
+                if queue.len() > 1 {
+                    queue.pop_front()
+                } else {
+                    queue.front().cloned()
+                }
+            })
+        };
+        let mut outcome = sequenced.unwrap_or_else(|| {
+            self.scripts
+                .lock()
+                .get(&url)
+                .cloned()
+                .unwrap_or(WebFetchOutcome::Failed(ConnectorIssue::NotFound))
+        });
         self.timeouts.lock().push(request.budget.timeout_ms);
         let value = request.credential.map(|secret| secret.expose().to_owned());
         // Only a connection that authenticates is held to the accepted set.

@@ -1431,7 +1431,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 102 spec files and 339 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 103 spec files and 342 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `experience-tracer.spec.ts` (the experience contract end to end on sign-in, the home and a refused topic: catalog English with the display language fixed to English, 44px targets, visible focus and measured contrast on every action and input, the on-demand topic form, an identical coded refusal for an inaccessible, a missing and a malformed topic, and a language switch that changes only `html lang`; it prints a `[budget]` line per screen and does not fail on the default view budget),
 `experience-gate.spec.ts` (six whole-surface tests: all fourteen screens at desktop and phone widths, default and expanded content, private assistance and sharing preview, primary actions, keyboard-measured contract budgets, same-named-action reporting and planted floor/primary-action failures),
@@ -1469,6 +1469,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `connector-credentials.spec.ts` (authenticated online documents: a missing, installed, revoked, rotated and world-readable secret file, a rotation retry under two members, and providers that reflect the token),
 `connector-scope.spec.ts` (connector scopes, three tests: a grant with a path prefix made by the seeded scope administrator shown to members on S-12 (live) and on the online form's **Allowed addresses start with: …** and to no nonmember, with an address inside it registered and one outside it refused with the policy sentence before any request; other paths, a sibling prefix, an encoded dot-dot, an unconfigured connection, another topic's grant and a redirect out of the grant all refused alike with no write; and a revoked scope marking its materials **Connector scope revoked** without taking back their versions or claim citations, closing new citations and **Import again**, a narrower re-grant leaving the mark and a re-grant of the same scope closing it),
 `connector-sharing.spec.ts` (sharing the stored copy of online material, three tests with four accounts made for each test alone — the registrant, a member recipient, a member who is not chosen and a nonmember: the registrant's **Share** on a fetched, in-scope document (an unconfirmed import offers none) opening a preview that names the **Source boundary**, the no-access and no-onward-use sentences and the non-public warning, with **Share** disabled until a recipient is chosen and **I am giving the members I choose a copy of this material. They do not get access to its source.** is checked, that check ending with any change of the recipients, and the share leaving the recipient with the stored copy, the **Source boundary** row and the stored-copy note while the other member and the nonmember find nothing and the fake source receives no further request; the recipient's private question and summary withholding the claim that cites the shared document (one **View withheld record 1** and no other missing kind, none of the document or claim text in the answer) while the claim on a shared file material is not withheld; and a scope revoked after a preview refusing the held commit with nothing shared, an earlier share staying readable and stoppable, and **Share** no longer offered for the revoked materials),
+`connector-refresh.spec.ts` (refreshing online material from its source, three tests: a refresh that finds a changed document recording one observation shown only to the registrant — both version markers, **Show the newer version** with the text as written and **Adopt this version** — while the topic version, other members' claims and every other member's screen and stream stay as they were, a repeated refresh recording nothing, and an **Adopt this version** whose response is lost keeping its request through a live update and a Reload until **Retry adopting the newer version** confirms the one revision and the registrant's own citing claim shows **Cited material revised: v1 → v2 (your Only-me material) — review needed**; a refused source recording one access loss with the fixed reason even when the refresh's response is lost, **The source still gives no access. Nothing was changed.** and **Could not refresh: … Nothing was changed.** writing nothing, and the answering source closing only that loss with **Access to the source was restored.** and returning the material as evidence; and a document removed at its source recorded as lost with **If the document was removed at its source, you can withdraw this material.** for its registrant alone, withdrawn only by the registrant's own **Withdraw**, after which no refresh is offered),
 `withdrawal.spec.ts` (material withdrawal, original-location loss and independent-review limits),
 `private-revision.spec.ts` (Only-me revision privacy and active-share boundaries),
 `ai-stale.spec.ts` (AI derivative staleness, blocked reuse, regeneration and private-cause recipient isolation),
@@ -1547,7 +1548,7 @@ password is passed as `IDEAPOT_RESIDUAL_SCAN_PASSWORD` only in that seed CLI
 child's environment, so no new `.env`, Compose, CI or dummy-listing secret is
 required. The stylesheet test still uses `tracer_owner`.
 
-The `existing` Playwright project runs the 91 baseline specifications first;
+The `existing` Playwright project runs the 92 baseline specifications first;
 the `sharing-defaults` project (`sharing-defaults.spec.ts` and
 `data-processing-approval.spec.ts`) depends on it and changes deployment-global
 policy and administrator designations only afterwards. Both projects are rerunnable against the same dedicated
@@ -2372,6 +2373,81 @@ recently. Try again shortly.** (starts count in the member's window whatever
 their result) or **Too many imports are running right now. Try again
 shortly.** These limits are per server process; several instances do not add
 up. A replay is never refused by them.
+
+**Refresh from source and Adopt this version.** The registrant of a confirmed
+online material whose current version is not unconfirmed, which is not
+withdrawn and whose connector scope is not revoked sees **Refresh from source**
+(**Checking the source…**). It fetches the stored address once, under the same
+source policy, scope, credentials and admission as an import, and compares the
+SHA-256 of the normalized text with the one the topic uses. The version marker
+(ETag or `sha256:…`) is shown but never compared, so a new ETag or a different
+format over the same text is not a change. A refresh says one fixed sentence:
+**The source has the version this topic uses. Nothing was changed.**, **A newer
+version was found at the source. The topic still uses version {n} until you
+adopt it.**, **The newer version found earlier is still the latest. Nothing was
+changed.**, **The source no longer gives access to this document. Access loss
+was recorded.**, **The source still gives no access. Nothing was changed.** or
+**Access to the source was restored.** (followed by the newer-version sentence
+when the same fetch found one).
+
+*A newer version is an observation, not a change.* A fetch whose text differs
+from the latest recorded state of the source is recorded once, for its
+registrant only, and shown in **Newer version at the source**: when it was
+found, **Version in use: {marker}**, **Latest at the source: {marker} ·
+SHA-256 {prefix}…** and **Show the newer version** (the text as written, never
+rendered as Markdown). It is not a change cause: the topic version, the
+alignment, claim reviews, evidence candidates and AI context stay byte for byte
+as they were, nothing reaches another member's screen, notification or read,
+and the same observation found again records nothing. A source that goes back
+to the version in use is recorded as well and ends the newer version.
+
+*Adoption is the one step that changes the material.* **Adopt this version**
+(**Adopting…**) makes the text the registrant reviewed the next version through
+the ordinary revision path: reason **Adopted the newer version found at the
+source.**, the observed version marker, nothing fetched again, **Adopted as
+version {n}.** Online material is always **Only me**, so the topic context of
+other members does not move; the registrant's claims that cite it show **Cited
+material revised: v1 → v2 (your Only-me material) — review needed** and their
+AI derivatives become stale. A text that is no longer the newest observation or
+no observation at all is refused (**A newer version was found since you
+reviewed it. Review it before adopting.**, **There is no newer version to
+adopt.**), and a material that is shared keeps the revision rule **Stop sharing
+this material before revising it**: refresh, loss and restoration stay allowed
+while shared, adoption does not.
+
+*Loss and restoration close one reporter's loss.* A refusal or a missing
+document (401, 403, 404, 410, after the rotated-secret retry; the statuses are
+not told apart) records an access loss reported by the registrant with the
+fixed reason **The source denied access or no longer has this document.**; the
+material is then unavailable as evidence and context but stays refreshable, and
+a refresh that finds the loss already recorded writes nothing. The next
+successful fetch records a restoration that closes only the registrant's own
+open loss: losses other members reported stay open and the material stays
+unavailable. Recipients of a shared copy and the registrant read **Original
+location available again (confirmed by {handle} on {time}).**, handles only. A
+restoration is not a cause: it undoes no review need the loss created.
+
+*A document removed at its source is withdrawn only by its registrant.* After a
+loss the registrant reads **If the document was removed at its source, you can
+withdraw this material.** and withdraws it through the ordinary **Withdraw**
+form (a reason is required); nothing withdraws it automatically, and afterwards
+neither a refresh nor an adoption is offered.
+
+*Results that change nothing.* A timeout, **The source asked to slow down**, a
+provider error, an unreadable, oversized or unsupported response, a missing
+secret, a connection removed from the configuration and every policy, scope or
+admission refusal write no event, content or receipt: **Could not refresh:
+{reason}. Nothing was changed.** or the refusal's own sentence. Only the
+registrant refreshes or adopts (**Only the member who registered this material
+can refresh it.**, **… can adopt a newer version.**); a material the member
+cannot see answers the same not-available sentence as for every command. A lost
+response keeps **Outcome unknown: the refresh may have been recorded.** with
+**Retry refreshing the online material**, or **Outcome unknown: the newer
+version may have been adopted.** with **Retry adopting the newer version**,
+outside the rows; the adoption's retry sends the digest and version of the
+click, whatever a live update or a Reload showed since. A retry of a result
+that wrote something replays it without asking the source; one that wrote
+nothing has no receipt, so its retry is a new attempt.
 
 The operator configures the sources in a versioned JSON file named by
 `IDEAPOT_CONNECTORS_CONFIG` (no secrets): `{"version": 2, "basis": …,

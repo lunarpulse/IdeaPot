@@ -749,6 +749,8 @@ impl crate::WorkbenchReadPort for MemoryCommitPort {
                     DomainEvent::MaterialRevised(event) => event.topic_id == topic_id,
                     DomainEvent::MaterialWithdrawn(event) => event.topic_id == topic_id,
                     DomainEvent::MaterialAccessLost(event) => event.topic_id == topic_id,
+                    DomainEvent::MaterialUpstreamChanged(event) => event.topic_id == topic_id,
+                    DomainEvent::MaterialAccessRestored(event) => event.topic_id == topic_id,
                     DomainEvent::TopicContextAdvanced(event) => event.topic_id == topic_id,
                     DomainEvent::ItemShared(event) => event.topic_id == topic_id,
                     DomainEvent::ShareStopped(event) => event.topic_id == topic_id,

@@ -508,6 +508,9 @@ mod tests {
             issue: None,
             can_import_again: false,
             scope_revoked: false,
+            can_refresh: false,
+            newer: None,
+            access_restored: Vec::new(),
         }
     }
 

@@ -6277,6 +6277,76 @@ export async function importAgain<P = object>(record: Locator): Promise<OnlineEx
   return { payload: response.request().postDataJSON(), request: response.request(), response, text: await response.text() };
 }
 
+// Refresh from source (ticket 11.6; crates/web/src/{online_material,materials}.rs, crates/wire/src/connector.rs). Only the registrant of a confirmed
+// online material sees `Refresh from source`; a newer version the source has shows in its own group with the text behind a disclosure.
+export type RefreshRequest = { topic_id: string; command_id: string; material_id: string; expected_version: number };
+export type AdoptRequest = RefreshRequest & { sha256: string };
+export type RefreshAnswer = { outcome: "up_to_date" | "newer_version" | "still_newer" | "access_lost" | "still_unavailable" | "access_restored" | "unchanged"; newer: boolean; version: number; reason: string | null; cursor: string | null };
+export type AdoptAnswer = { version: number; cursor: string };
+/** The result sentences of a refresh and an adoption, as S-05 says them. */
+export const refreshSentences = {
+  upToDate: "The source has the version this topic uses. Nothing was changed.",
+  newer: (version: number) => `A newer version was found at the source. The topic still uses version ${version} until you adopt it.`,
+  stillNewer: "The newer version found earlier is still the latest. Nothing was changed.",
+  lost: "The source no longer gives access to this document. Access loss was recorded.",
+  stillUnavailable: "The source still gives no access. Nothing was changed.",
+  restored: "Access to the source was restored.",
+  couldNot: (reason: string) => `Could not refresh: ${reason}. Nothing was changed.`,
+  unknown: "Outcome unknown: the refresh may have been recorded.",
+};
+export const adoptedLine = (version: number) => `Adopted as version ${version}.`;
+export const adoptUnknown = "Outcome unknown: the newer version may have been adopted.";
+/** The reason every recorded access loss of a refresh carries, whatever the status was; and the reason of an adopted version. */
+export const accessLostReason = "The source denied access or no longer has this document.";
+export const adoptedReason = "Adopted the newer version found at the source.";
+/** The registrant's hint after an access loss, and the claim mark an adopted version puts on the registrant's own citing claim. */
+export const withdrawHintLine = "If the document was removed at its source, you can withdraw this material.";
+export const privateCitationRevised = (from: number, to: number) => `Cited material revised: v${from} → v${to} (your Only-me material) — review needed`;
+
+export const refreshButton = (record: Locator) => record.getByRole("button", { name: "Refresh from source", exact: true });
+export const newerVersion = (record: Locator) => record.getByRole("group", { name: "Newer version at the source", exact: true });
+export const adoptButton = (record: Locator) => newerVersion(record).getByRole("button", { name: "Adopt this version", exact: true });
+/** The newer version's text (shown as written) once the record is opened; opens its disclosure when it is closed. */
+export async function newerVersionText(record: Locator): Promise<Locator> {
+  const section = newerVersion(record);
+  const text = section.locator("pre");
+  if (!(await text.isVisible())) await section.getByText("Show the newer version", { exact: true }).click();
+  return text;
+}
+/** The page's one refresh or adoption result (a success, in a status) or failure (an alert, an unconfirmed outcome included). */
+export const onlineResult = (page: Page, command: "refresh" | "adopt") => page.locator(`#online-${command}-result`);
+export const onlineFailure = (page: Page, command: "refresh" | "adopt") => page.locator(`#online-${command}-error`);
+export const retryRefreshing = (page: Page) => page.getByRole("button", { name: "Retry refreshing the online material", exact: true });
+export const retryAdopting = (page: Page) => page.getByRole("button", { name: "Retry adopting the newer version", exact: true });
+/** The record's lines for an open access loss, its restoration and the registrant's hint to withdraw. */
+export const accessLossLines = (record: Locator) => record.getByText(/^Original location unavailable \(reported by /);
+export const accessRestoredLines = (record: Locator) => record.getByText(/^Original location available again \(confirmed by \S+ on /);
+export const withdrawHint = (record: Locator) => record.getByText(withdrawHintLine, { exact: true });
+/** The claim form's evidence choice of `title` at `version`: absent while the material is unavailable as evidence. */
+export async function evidenceCandidate(page: Page, title: string, version: number): Promise<Locator> {
+  return (await form(page, "Record claim")).getByLabel(`${title} v${version}`, { exact: true });
+}
+
+/** Presses **Refresh from source** in the online material `record` and returns the request the browser sent and the server's answer, whatever it is. */
+export async function refreshOnline(record: Locator): Promise<OnlineExchange<RefreshRequest>> {
+  const page = record.page();
+  const [{ response, text }] = await Promise.all([
+    responseText(page, candidate => candidate.request().method() === "POST" && candidate.url().includes("refresh_online_material")),
+    refreshButton(record).click(),
+  ]);
+  return { payload: response.request().postDataJSON(), request: response.request(), response, text };
+}
+
+/** Presses **Adopt this version** in the newer version group of `record` and returns the request the browser sent and the server's answer, whatever it is. */
+export async function adoptNewer(record: Locator): Promise<OnlineExchange<AdoptRequest>> {
+  const page = record.page();
+  const [{ response, text }] = await Promise.all([
+    responseText(page, candidate => candidate.request().method() === "POST" && candidate.url().includes("adopt_online_material_version")),
+    adoptButton(record).click(),
+  ]);
+  return { payload: response.request().postDataJSON(), request: response.request(), response, text };
+}
+
 // Connector scopes (ticket 11.4; crates/application/src/services/connector_scope.rs, crates/web/src/{settings_area,online_material,materials}.rs). An online source
 // is offered to a topic's members only under a grant a sharing administrator who is a member made through the CLI. The e2e deployment seeds one
 // such account (`tracer_scope_admin`, designated a sharing administrator by the seed, never signed in); the helpers admit it to the topic the

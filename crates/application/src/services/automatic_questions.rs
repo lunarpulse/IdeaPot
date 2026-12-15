@@ -1704,21 +1704,15 @@ async fn run_step(
     }
     let review = if step == CheckStep::ContextCheck {
         let subject = subject.as_ref().ok_or(AiSessionCommandError::Conflict)?;
-        let turn = step_output(
-            &view,
-            &subject.question_ref,
-            AUTOMATIC_ANSWER_REVIEW_PURPOSE,
-        )
-        .ok_or(AiSessionCommandError::Conflict)?;
-        // The review's open and settled points go to the model, so a review
-        // that rested on a connector material is refused like its question.
-        if impact.is_connector_derived(turn.answer_ref.content_id) {
-            return Err(AiSessionCommandError::Invalid(
-                super::context_assembler::SOURCE_NOT_SENT.into(),
-            ));
-        }
+        // A review rests only on the references its question rested on, so
+        // `question_current` above already withholds a connector-derived one.
         Some((
-            turn,
+            step_output(
+                &view,
+                &subject.question_ref,
+                AUTOMATIC_ANSWER_REVIEW_PURPOSE,
+            )
+            .ok_or(AiSessionCommandError::Conflict)?,
             stored_review(&view, &subject.question_ref).ok_or(AiSessionCommandError::Conflict)?,
         ))
     } else {

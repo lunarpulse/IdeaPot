@@ -3,15 +3,15 @@ title: '새로고침과 원본 변경·철회·접근 상실의 에픽 3 원인 
 type: 'feature'
 ticket: '6'
 created: '2026-11-11'
-status: draft
-baseline_revision: ''
+status: done
+baseline_revision: 'ba6e141'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
-lenses_ran: []
-review_loop_iteration: 0
+review: 'quick'
+review_source: 'pinned'
+lenses_ran: ['quick']
+review_loop_iteration: 1
 followup_review_recommended: false
 context:
   - '{project-root}/_bmad-output/initiative-ideapot-shared-context/epic-connector-inputs/epic-connector-inputs.md'
@@ -123,7 +123,54 @@ deferred: []
 
 ## Plan Change Log
 
+### Re-plan 2026-12-15 (baseline ba6e141, after 11.1-11.5)
+
+The checkpoint is resolved by adopting the recommended option for every open point (standing instruction: build the chain autonomously). A scout compared this draft with main; the Code Map anchors are stale in many places, so the implementer re-locates symbols by name. Amendments that override the text above:
+
+- **No `MaterialRevised.source_revision` field (Decision 12 is dropped).** The marker already lives in `ConnectorSource.revision: Option<ContentRef>` (`domain/source.rs`), `import_online_material_again` already writes it and S-05 already resolves the current marker from it with a registration fallback. Adoption writes the observed `ConnectorSource` (with its marker) into `MaterialRevised.connector`; `MaterialUpstreamChanged` carries its marker only inside its own `connector: ConnectorSource` (no separate `source_revision` field). The existing `material_revised_web` golden bytes do not change; `material_revised_web_adopted` uses the existing nested marker representation. Goldens stay exactly three new ones.
+- **Scope stream in every event-producing commit.** Observation, restoration, loss and adoption commits expect `{topic, material, scope stream}` as `import_online_material_again` already does (a concurrent 11.4 revoke is a `Conflict`, writes 0). The scope check (material's own active grant) runs before fetch and before adoption. `excluded()` is NOT a blanket command gate: an access-lost material must stay refreshable so it can recover; an unconfirmed, withdrawn or scope-revoked one is refused with the existing sentences.
+- **Recovery.** Observation, restoration and adoption are not permission-reducing: no new recovery effect, no replay grant. `MaterialAccessLost` and `MaterialWithdrawn` keep their existing effects. Regression tests: loss then restoration, loss then adoption, through recovery export/replay (a backup taken while the loss is open re-applies it; a later restoration is not replayed from the restriction record).
+- **Adoption guard.** Adoption explicitly enforces the existing active-share refusal (`Stop sharing this material before revising it`); the Import-again path does not establish it. Refresh, loss and restoration stay allowed while shared. After 11.5 a shared stored copy shows the CURRENT version's marker, which adoption changes only after the share is stopped.
+- **11.5 interaction.** Observation content (body, marker, digest) is registrant-only and never reaches lineage, AI, handoff, sharing selection or recipients; the landed `ConnectorLineage`, `SourceNotSent` and the sharing projections stay untouched. Adoption goes through `WorkbenchBatch`/`commit_workbench_batch` (already the shared helper; no new extraction).
+- **Validation split.** Intrinsic fields are validated at decode (raw mirror + `try_from`); cross-event invariants (restorer is the registrant, same connection as the registration, observation only on a connector material) are checked when the material stream is folded and read, returning `Unavailable` on contradiction; they are not claimed to hold at standalone decode.
+- **Extra consumers to decide at compile time** (beyond the table): `delivery/read.rs`, `claim_drafts.rs`, `artifact_generated/context.rs`, `services/anchoring.rs`, `round_opening.rs`, `projections/{artifact,comment,comment_thread}.rs`; observation never enters content enumeration or derived inputs.
+- **Web owner.** The retained command owner is `OnlineMaterial`/`use_online_material` in `web/src/online_material.rs` (not `OnlineMaterialCommands`); S-05 rendering is `web/src/materials.rs`; strings go through `Msg` from 2372 (last used 2371) in English and Korean.
+- **e2e numbers.** Start from 102 spec files / 91 existing / 339 tests per stack; this ticket adds 1 / 1 / 3 for 103 / 92 / 342.
+- **Batches (each gated before the next, one commit):** (1) durable facts: domain events, goldens, every exhaustive arm, adapters codecs, memory/PG/Turso, fold and recovery regression; (2) services: refresh and adopt commands, wire, application and server tests, conformance scenario; (3) member surface: web controllers, S-05 section, Msg, e2e spec, README and deferred-work.
+
 ## Review Triage Log
+
+Lens116Authority (authority, races, disclosure) and Lens116Surfaces (UI, tests, catalogue): 19 findings, 12 accepted and patched in one round, 7 declined.
+
+| # | Finding | Decision |
+|---|---|---|
+| A1/S1 P2 | The adopt digest came from the list but the displayed body from an independent detail read | Patched: the body shows and Adopt enables only when the detail's digest equals the list's; the detail is re-read when the digest changes |
+| A2 P2 | An eventless refresh result (up to date, still newer, still unavailable, transient) was returned from the pre-fetch snapshot | Patched: topic, material and scope heads are re-read after the fetch; a moved head is `Conflict` with no receipt and no writes |
+| A3 P2 | A pending observation under a since-revoked grant made every refresh `still_newer` and every adoption refused | Patched: a successful refetch records a fresh observation under the grant that currently permits the URL |
+| A4 P3 | Observation and restoration were applied by payload id without checking stream and topic | Patched: stream and registration topic are checked in the fold; a mismatch is malformed |
+| A5 P3 | A restoration that closes no loss was recorded as a recovery line | Patched: it is contradictory and marks the material malformed |
+| S2 P2 | Adopt stayed enabled after withdrawal or scope revoke | Patched: the action needs `can_refresh`; the observation text stays |
+| S3 P3 | Refresh verdict and adopt result lines contradicted each other | Patched: an adoption clears that material's superseded refresh verdict |
+| S4 P3 | A refusal and an unknown outcome were drawn for one request with the same id | Patched: one state per request |
+| S5 P3 | The refresh recovery text promised nothing is refreshed twice | Patched: EN and KO say the same request is sent again and a recorded change is not recorded twice |
+| S6 P3 | Busy labels showed on every material | Patched: derived from the retained request's material |
+| S9-S11 P3 | e2e SSE baseline, fixed provider reason and response-body capture | Patched |
+| S12 | The focused e2e probe counted the connection's `resync` frame | Patched in the spec helper, the exactly-one `material` assertion stays |
+| S7 P3 | Server access test calls the application commands, not the web server functions | Declined: the same precedent as the 11.4 and 11.5 access tests; authentication and mapping of the web functions are covered by the e2e spec |
+| S8 P3 | No AI derivative is seeded to prove the observation leaves AI impact unchanged | Declined: a connector material is `ai_excluded`, so no AI output can cite it; the oracle compares the exclusion decisions and claim state |
+| S10, A6 P3 | Conformance scenario does not inject a commit fault into the combined restoration and observation batch | Declined: atomic batch rollback is a commit-port property covered by the existing conformance scenarios; recorded in deferred work |
+| S13 | README `existing` count | Declined: the inventory counts follow the established method used by 11.4 and 11.5 and the registration guard passes |
+
+## Auto Run Result
+
+**Built (three gated batches plus one review patch round, one commit).**
+- **Durable facts:** `MaterialUpstreamChanged` and `MaterialAccessRestored` (decode validation, canonical encoding, three new goldens, notification policy), every exhaustive consumer arm, adapter codecs and topic attribution, memory, PG and Turso conformance scenario `connector_refresh`, the material fold (pending observation, reporter-specific restoration, contradiction handling), recovery regression tests (no new effect).
+- **Services:** `refresh_online_material` and `adopt_online_material_version` (authorization before replay, scope and admission before the fetch, the 11.3 rotation retry, loss and restoration by the registrant, observation without any cause, adoption through the existing revision reaction path, share guard, scope stream in every commit), wire types and registrant-only `newer`, `newer_body` and `can_refresh`.
+- **Member surface:** S-05 `Refresh from source`, the newer-version section with the stored text and `Adopt this version`, restoration lines and the withdraw hint, retained refresh and adopt requests with lost-response recovery, `Msg` 2372-2397 in English and Korean, new `connector-refresh.spec.ts` (3 tests); inventory 103 spec files, 342 tests per stack.
+
+**Verification (after the last edit):** `cargo fmt --check`; workspace clippy (pg, turso, test-kit) and wasm clippy; every test target with `--no-fail-fast` for domain, wire, application, cli, adapters, server and web; Turso and PG persistence conformance; `cargo xtask experience-check` and `verify`; e2e typecheck and helper check; e2e on both stacks (see the commit).
+
+**Not covered / residual.** An observation sees only the registrant; per-material attention for a newer version waits for 11.11; a version diff waits for 11.8; closing another member's manual access report and restoring context for TopicMembers connector materials are deferred; a topic-stream write during the fetch makes an eventless result a `Conflict`.
 
 ## Design Notes
 

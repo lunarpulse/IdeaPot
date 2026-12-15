@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
+use ideapot_wire::connector::NewerOnlineVersionWire;
 use ideapot_wire::workbench::{
     ChangeReasonWire, MaterialDetailWire, MaterialWire, TopicWorkbenchWire,
 };
@@ -406,6 +407,8 @@ pub(crate) fn MaterialsSection(
                 p { "{inaccessible_line(t, data.inaccessible_evidence_count)}" }
             }
             ImportFeedback {}
+            RefreshFeedback {}
+            AdoptFeedback {}
             // <12.29> One gloss above the first material card, not one per card.
             if gloss && show_list && !data.materials.is_empty() {
                 p { class: "type-meta", "data-gloss": "material", "{t.get(Msg::MaterialVersionGloss)}" }
@@ -463,6 +466,56 @@ fn change_lines(
     }
 }
 
+/// A recorder that was not told the outcome is unknown, and the confirmation
+/// that sends the same request again.
+#[component]
+fn UnknownOutcome(
+    id: String,
+    unknown: Msg,
+    reason: Msg,
+    action: Msg,
+    pending: bool,
+    onretry: EventHandler<()>,
+) -> Element {
+    let t = use_text();
+    let unknown = t.get(unknown).into_owned();
+    let reason = t.get(reason).into_owned();
+    let action = t.get(action).into_owned();
+    rsx! {
+        FeedbackMessage {
+            id: "{id}-error",
+            tone: Tone::Error,
+            text: unknown,
+        }
+        p { id: "{id}-recovery-reason", class: "type-meta",
+            "{reason}"
+        }
+        ActionControl {
+            id: "{id}-recovery",
+            label: action,
+            kind: ActionKind::Secondary,
+            busy: pending,
+            busy_label: t.get(Msg::RetryingAction).into_owned(),
+            described_by: format!("{id}-recovery-reason"),
+            onclick: move |_| onretry.call(()),
+        }
+    }
+}
+
+/// The result is said while the section that draws it is here: leaving it
+/// ends a success (a failure and the unconfirmed outcome with its recovery
+/// are not success and stay), and a success confirmed away is never drawn.
+fn use_success_lifetime(shown: Signal<bool>, outcome: Signal<Option<crate::command::Outcome>>) {
+    crate::success_lifetime::use_presence(shown, true, move || {
+        let mut outcome = outcome;
+        if let Ok(mut said) = outcome.try_write() {
+            if said.as_ref().is_some_and(|said| said.success) {
+                *said = None;
+            }
+        };
+    });
+}
+
 /// The import-again action of an unconfirmed online material: the fetch in
 /// progress shows on the button. What the page's one import reports is
 /// [`ImportFeedback`]'s.
@@ -492,41 +545,20 @@ fn ImportAgain(material_id: Uuid, version: u64) -> Element {
 /// recorded, and the next read then says it is not importable any more.
 #[component]
 fn ImportFeedback() -> Element {
-    let t = use_text();
     let Some(import) = try_use_context::<crate::online_material::OnlineMaterial>() else {
         return rsx! {};
     };
-    // The result is said while this section is here: leaving it ends a
-    // success (a failure and the unconfirmed outcome with its recovery are
-    // not success and stay), and a success confirmed away is never drawn.
-    let outcome = import.import.outcome;
-    crate::success_lifetime::use_presence(import.shown, true, move || {
-        let mut outcome = outcome;
-        if let Ok(mut said) = outcome.try_write() {
-            if said.as_ref().is_some_and(|said| said.success) {
-                *said = None;
-            }
-        };
-    });
+    use_success_lifetime(import.shown, import.import.outcome);
     let retry = import.import.retry.read().clone();
     rsx! {
         if retry.unknown {
-            FeedbackMessage {
-                id: "online-import-error",
-                tone: Tone::Error,
-                text: t.get(Msg::ImportUnknown).into_owned(),
-            }
-            p { id: "online-import-recovery-reason", class: "type-meta",
-                "{t.get(Msg::ImportRecoveryReason)}"
-            }
-            ActionControl {
-                id: "online-import-recovery",
-                label: t.get(Msg::ImportRecoveryAction).into_owned(),
-                kind: ActionKind::Secondary,
-                busy: retry.pending,
-                busy_label: t.get(Msg::RetryingAction).into_owned(),
-                described_by: "online-import-recovery-reason",
-                onclick: move |_| {
+            UnknownOutcome {
+                id: "online-import",
+                unknown: Msg::ImportUnknown,
+                reason: Msg::ImportRecoveryReason,
+                action: Msg::ImportRecoveryAction,
+                pending: retry.pending,
+                onretry: move |()| {
                     if let Some(request) = import.import.recover() {
                         import.send_import.call(request);
                     }
@@ -538,6 +570,194 @@ fn ImportFeedback() -> Element {
             slot: import.import.outcome,
         }
     }
+}
+
+/// The refresh action of a confirmed online material: the check in progress
+/// shows on the button. What the page's one refresh reports is
+/// [`RefreshFeedback`]'s.
+#[component]
+fn RefreshAction(material_id: Uuid, version: u64) -> Element {
+    let t = use_text();
+    let Some(online) = try_use_context::<crate::online_material::OnlineMaterial>() else {
+        return rsx! {};
+    };
+    let anchor = record_anchor("material", &material_id);
+    rsx! {
+        ActionControl {
+            id: "{anchor}-refresh",
+            label: t.get(Msg::RefreshFromSource).into_owned(),
+            kind: ActionKind::Secondary,
+            busy: online.refreshing_of(material_id),
+            busy_label: if online.checking() { t.get(Msg::CheckingSourceAction).into_owned() } else { t.get(Msg::RefreshFromSource).into_owned() },
+            blocked: online.refreshing(),
+            onclick: move |_| online.refresh_from_source(material_id, version),
+        }
+    }
+}
+
+/// What the page's one refresh says, drawn once whichever material it was
+/// for: its result and, when its outcome is unknown, the confirmation that
+/// sends the same request again.
+#[component]
+fn RefreshFeedback() -> Element {
+    let Some(online) = try_use_context::<crate::online_material::OnlineMaterial>() else {
+        return rsx! {};
+    };
+    use_success_lifetime(online.shown, online.refresh.outcome);
+    let retry = online.refresh.retry.read().clone();
+    rsx! {
+        if retry.unknown {
+            UnknownOutcome {
+                id: "online-refresh",
+                unknown: Msg::RefreshUnknown,
+                reason: Msg::RefreshRecoveryReason,
+                action: Msg::RefreshRecoveryAction,
+                pending: retry.pending,
+                onretry: move |()| {
+                    if let Some(request) = online.refresh.recover() {
+                        online.send_refresh.call(request);
+                    }
+                },
+            }
+        }
+        crate::command::OutcomeLine {
+            id: "online-refresh".to_owned(),
+            slot: online.refresh.outcome,
+        }
+    }
+}
+
+/// What the page's one adoption says, drawn once whichever material it was
+/// for. It does not depend on the newer version still being shown: an
+/// adoption whose answer was lost may already have been recorded.
+#[component]
+fn AdoptFeedback() -> Element {
+    let Some(online) = try_use_context::<crate::online_material::OnlineMaterial>() else {
+        return rsx! {};
+    };
+    use_success_lifetime(online.shown, online.adopt.outcome);
+    let retry = online.adopt.retry.read().clone();
+    rsx! {
+        if retry.unknown {
+            UnknownOutcome {
+                id: "online-adopt",
+                unknown: Msg::AdoptUnknown,
+                reason: Msg::AdoptRecoveryReason,
+                action: Msg::AdoptRecoveryAction,
+                pending: retry.pending,
+                onretry: move |()| {
+                    if let Some(request) = online.adopt.recover() {
+                        online.send_adopt.call(request);
+                    }
+                },
+            }
+        }
+        crate::command::OutcomeLine {
+            id: "online-adopt".to_owned(),
+            slot: online.adopt.outcome,
+        }
+    }
+}
+
+/// The adopt action of the newer version found at the source. The request
+/// takes the version in use and the text's digest as they are when the
+/// button is pressed, and the text of that digest must be on the screen.
+#[component]
+fn AdoptAction(material_id: Uuid, version: u64, sha256: String, reviewed: bool) -> Element {
+    let t = use_text();
+    let Some(online) = try_use_context::<crate::online_material::OnlineMaterial>() else {
+        return rsx! {};
+    };
+    let anchor = record_anchor("material", &material_id);
+    rsx! {
+        ActionControl {
+            id: "{anchor}-adopt",
+            label: t.get(Msg::AdoptThisVersion).into_owned(),
+            kind: ActionKind::Secondary,
+            busy: online.adopting_of(material_id),
+            busy_label: if online.adoption_in_flight() { t.get(Msg::AdoptingAction).into_owned() } else { t.get(Msg::AdoptThisVersion).into_owned() },
+            // The registrant adopts the text the page showed: without it, or
+            // while another card's adoption is open, nothing is sent.
+            blocked: !reviewed || online.adopting(),
+            described_by: format!("{anchor}-newer-text"),
+            onclick: move |_| online.adopt_newer(material_id, version, sha256.clone()),
+        }
+    }
+}
+
+/// The newer version the source has, for the registrant: when it was found,
+/// the markers of both versions, its text (shown as written, never rendered)
+/// and the way to adopt it. The text is read with the material, so it is
+/// there once the material is opened.
+#[component]
+fn NewerVersion(
+    material_id: Uuid,
+    version: u64,
+    in_use: String,
+    newer: NewerOnlineVersionWire,
+    body: Option<String>,
+    /// Whether the registrant may still adopt it (not withdrawn, in scope,
+    /// confirmed); the observation is told either way.
+    adoptable: bool,
+    /// Whether the text of `newer` has been on the screen.
+    reviewed: bool,
+) -> Element {
+    let t = use_text();
+    let anchor = record_anchor("material", &material_id);
+    rsx! {
+        section {
+            id: "{anchor}-newer",
+            role: "group",
+            "aria-labelledby": "{anchor}-newer-heading",
+            "data-component": "newer-version",
+            class: "source-record__group",
+            h4 { id: "{anchor}-newer-heading", class: "type-label", "{t.get(Msg::NewerVersionHeading)}" }
+            p { class: "source-record__row",
+                {t.get(Msg::NewerFoundLine { at: utc(newer.observed_at_micros, &t), version: newer.version }).into_owned()}
+            }
+            p { class: "source-record__row",
+                {t.get(Msg::NewerInUseLine { marker: in_use }).into_owned()}
+            }
+            p { class: "source-record__row", title: "{newer.sha256}",
+                {t.get(Msg::NewerLatestLine { marker: newer.revision.clone(), prefix: digest_prefix(&newer.sha256).to_owned() }).into_owned()}
+            }
+            DetailDisclosure {
+                id: format!("{anchor}-newer-text"),
+                summary: t.get(Msg::ShowNewerVersion).into_owned(),
+                if let Some(body) = &body {
+                    pre { class: "source-record__body", "{body}" }
+                } else {
+                    p { class: "source-record__row", "{t.get(Msg::NewerOpenToRead)}" }
+                }
+            }
+            if adoptable {
+                AdoptAction { material_id, version, sha256: newer.sha256.clone(), reviewed }
+            }
+        }
+    }
+}
+
+/// The digest of the newer version the workbench list shows for a material.
+fn listed_newer_sha(material: &MaterialWire) -> Option<String> {
+    material
+        .online
+        .as_ref()
+        .and_then(|online| online.newer.as_ref())
+        .map(|newer| newer.sha256.clone())
+}
+
+/// The newer text the opened detail carries, only when the detail was read
+/// for the very version the list shows: what the registrant reviews is then
+/// what the adoption's digest names.
+fn reviewed_newer_body(
+    material: &MaterialWire,
+    detail: Option<&MaterialDetailWire>,
+) -> Option<String> {
+    let listed = listed_newer_sha(material)?;
+    let detail = detail?;
+    (listed_newer_sha(&detail.material).as_deref() == Some(listed.as_str()))
+        .then(|| detail.newer_body.clone())
+        .flatten()
 }
 
 /// One material as a source-record: the article that every link and focus to
@@ -569,8 +789,23 @@ pub(crate) fn SourceRecord(
     let mut selected = use_signal(|| None::<Option<u64>>);
     let mut body_read = use_signal(BodyRead::default);
     let current_version = material.version;
-    use_effect(use_reactive!(|current_version| {
-        let _ = current_version;
+    // A second observation replaces the newer version the opened detail was
+    // read for, so the digest the list shows asks for the detail again.
+    let listed_newer = listed_newer_sha(&material);
+    let online_page = try_use_context::<crate::online_material::OnlineMaterial>();
+    let displayed = reviewed_newer_body(&material, body_read.read().detail.as_ref())
+        .and_then(|_| listed_newer.clone());
+    use_effect(use_reactive!(|displayed| {
+        if let (Some(digest), Some(page)) = (displayed, online_page) {
+            let mut reviewed = page.reviewed;
+            reviewed.write().insert(material_id, digest);
+        }
+    }));
+    let reviewed_before = online_page.is_some_and(|page| {
+        listed_newer.is_some() && page.reviewed.read().get(&material_id) == listed_newer.as_ref()
+    });
+    use_effect(use_reactive!(|current_version, listed_newer| {
+        let _ = (current_version, listed_newer);
         let minimum = minimum_cursor().cursor;
         let asked = selected();
         let generation = body_read.write().begin(asked.is_some());
@@ -731,6 +966,30 @@ pub(crate) fn SourceRecord(
                         }
                         if online.can_import_again {
                             ImportAgain { material_id, version: current_version }
+                        }
+                        if online.can_refresh {
+                            RefreshAction { material_id, version: current_version }
+                        }
+                        for restored in &online.access_restored {
+                            p { key: "{restored.changed_at_micros}-{restored.changed_by}", class: "source-record__row",
+                                {t.get(Msg::AccessRestoredLine { who: restored.changed_by.clone(), at: utc(restored.changed_at_micros, &t) }).into_owned()}
+                            }
+                        }
+                        // A loss the registrant recorded is the one the source's
+                        // removal explains; a recipient's report is not.
+                        if material.can_withdraw && !material.can_report_access_lost {
+                            p { class: "source-record__row", "{t.get(Msg::WithdrawHint)}" }
+                        }
+                    }
+                    if let Some(newer) = &online.newer {
+                        NewerVersion {
+                            material_id,
+                            version: current_version,
+                            in_use: material.source_revision.clone(),
+                            newer: newer.clone(),
+                            body: reviewed_newer_body(&material, shown.as_ref()),
+                            adoptable: online.can_refresh,
+                            reviewed: reviewed_before || reviewed_newer_body(&material, shown.as_ref()).is_some(),
                         }
                     }
                 }
@@ -1201,6 +1460,9 @@ pub(crate) mod tests {
             issue: Some("The source denied access".into()),
             can_import_again: false,
             scope_revoked: false,
+            can_refresh: false,
+            newer: None,
+            access_restored: Vec::new(),
         });
         let html = render(vec![image, pdf, offline, online]);
         for n in 1..=4 {
@@ -1235,6 +1497,9 @@ pub(crate) mod tests {
             issue: None,
             can_import_again: false,
             scope_revoked: false,
+            can_refresh: false,
+            newer: None,
+            access_restored: Vec::new(),
         });
         let html = render(vec![clean]);
         let record = record(&html, 5);
@@ -1404,6 +1669,7 @@ pub(crate) mod tests {
         MaterialDetailWire {
             material: fixtures::material(1, "M", version),
             body: body.into(),
+            newer_body: None,
         }
     }
 
@@ -1485,6 +1751,9 @@ pub(crate) mod tests {
             issue: issue.map(Into::into),
             can_import_again,
             scope_revoked: false,
+            can_refresh: false,
+            newer: None,
+            access_restored: Vec::new(),
         }
     }
 
@@ -2245,5 +2514,839 @@ pub(crate) mod tests {
             record(&html, 2).contains("aria-label=\"자료 열기: Spec (2/2)\""),
             "{html}"
         );
+    }
+
+    const NEWER_SHA: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const OBSERVED_AT: i64 = 1_700_000_000_000_000;
+
+    fn newer_wire() -> NewerOnlineVersionWire {
+        NewerOnlineVersionWire {
+            observed_at_micros: OBSERVED_AT,
+            version_kind: "ETag".into(),
+            version: 1,
+            revision: "v2-tag".into(),
+            sha256: NEWER_SHA.into(),
+        }
+    }
+
+    fn refreshable(newer: Option<NewerOnlineVersionWire>) -> MaterialWire {
+        let wire = OnlineMaterialWire {
+            can_refresh: true,
+            newer,
+            ..online(None, false)
+        };
+        MaterialWire {
+            source_revision: "v1-tag".into(),
+            can_withdraw: true,
+            can_report_access_lost: true,
+            ..online_record(wire, vec![version(1, None)])
+        }
+    }
+
+    #[test]
+    fn the_registrant_refreshes_and_reviews_the_newer_version_before_adopting_it() {
+        let en = Text::new(UiLocale::En);
+        let html = render(vec![refreshable(Some(newer_wire()))]);
+        let shown = record(&html, 7);
+        assert_in_order(
+            &shown,
+            &[
+                ">Refresh from source<",
+                "data-component=\"newer-version\"",
+                "Newer version at the source",
+                &format!(
+                    "Found at the source on {}. The topic still uses version 1.",
+                    utc(OBSERVED_AT, &en)
+                ),
+                "Version in use: v1-tag",
+                "Latest at the source: v2-tag · SHA-256 bbbbbbbbbbbb…",
+                "Show the newer version",
+                "Open this material to read the newer version here.",
+                ">Adopt this version<",
+            ],
+        );
+        // The section is a named group, and the full digest is on hover.
+        assert!(shown.contains("role=\"group\""), "{shown}");
+        assert!(shown.contains(&format!("title=\"{NEWER_SHA}\"")), "{shown}");
+        // Counter-case: nothing newer was found, so only the refresh is offered.
+        let html = render(vec![refreshable(None)]);
+        let shown = record(&html, 7);
+        assert!(shown.contains(">Refresh from source<"), "{shown}");
+        assert!(!shown.contains("newer-version"), "{shown}");
+        assert!(!shown.contains("Adopt this version"), "{shown}");
+    }
+
+    #[component]
+    fn NewerText(body: Option<String>) -> Element {
+        use_context_provider(|| UiLocale::En);
+        use_context_provider(|| crate::live_updates::LiveState {
+            notification: Signal::new(None),
+            epoch: Signal::new(0),
+            applied: Signal::new(None),
+        });
+        let data = fixtures::topic_data(vec![]);
+        let frame = crate::test_support::provide_frame(&data);
+        crate::online_material::use_online_material(data.topic_id, 0, frame.workbench_revision);
+        rsx! {
+            NewerVersion {
+                material_id: Uuid::from_u128(7),
+                version: 1,
+                in_use: "v1-tag".to_owned(),
+                newer: newer_wire(),
+                reviewed: body.is_some(),
+                body,
+                adoptable: true,
+            }
+        }
+    }
+
+    fn render_newer(body: Option<&str>) -> String {
+        let mut vdom = VirtualDom::new_with_props(
+            NewerText,
+            NewerTextProps {
+                body: body.map(Into::into),
+            },
+        );
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
+
+    #[test]
+    fn the_newer_text_is_shown_as_written_and_never_rendered() {
+        let html = render_newer(Some("# Title\n<b>bold</b>"));
+        assert!(
+            html.contains("<pre class=\"source-record__body\">"),
+            "{html}"
+        );
+        assert!(
+            html.contains("# Title\n&#60;b&#62;bold&#60;/b&#62;"),
+            "{html}"
+        );
+        assert!(!html.contains("<h1"), "{html}");
+        assert!(!html.contains("<b>"), "{html}");
+        assert!(
+            !html.contains("Open this material to read the newer version here."),
+            "{html}"
+        );
+        // The text is inside the disclosure that the summary names.
+        assert_in_order(&html, &["<details", "Show the newer version", "<pre"]);
+        // Not opened yet: the way to read it, and no empty block.
+        let html = render_newer(None);
+        assert!(!html.contains("<pre"), "{html}");
+        assert!(
+            html.contains("Open this material to read the newer version here."),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn a_recipient_sees_only_the_restoration_line_and_no_refresh_surface() {
+        let en = Text::new(UiLocale::En);
+        let wire = OnlineMaterialWire {
+            access_restored: vec![ChangeReasonWire {
+                reason: ideapot_wire::connector::ONLINE_ACCESS_RESTORED_LINE.into(),
+                changed_by: "mina".into(),
+                changed_at_micros: OBSERVED_AT,
+            }],
+            ..online(None, false)
+        };
+        let recipient = MaterialWire {
+            can_withdraw: false,
+            can_report_access_lost: true,
+            ..online_record(wire, vec![version(1, None)])
+        };
+        let html = render(vec![recipient]);
+        let record = record(&html, 7);
+        assert!(
+            record.contains(&format!(
+                "Original location available again (confirmed by mina on {}).",
+                utc(OBSERVED_AT, &en)
+            )),
+            "{record}"
+        );
+        for absent in [
+            "Refresh from source",
+            "newer-version",
+            "Adopt this version",
+            "you can withdraw this material",
+        ] {
+            assert!(!record.contains(absent), "{absent}: {record}");
+        }
+        // Counter-case: without a restoration the line is not drawn.
+        let html = render(vec![MaterialWire {
+            can_withdraw: false,
+            can_report_access_lost: true,
+            ..online_record(online(None, false), vec![version(1, None)])
+        }]);
+        assert!(!html.contains("available again"), "{html}");
+    }
+
+    #[test]
+    fn the_withdraw_hint_belongs_to_the_registrant_whose_own_loss_is_open() {
+        let lost = |can_withdraw: bool, can_report: bool| {
+            let mut material = MaterialWire {
+                can_withdraw,
+                can_report_access_lost: can_report,
+                ..online_record(online(None, false), vec![version(1, None)])
+            };
+            material.access_losses = vec![ChangeReasonWire {
+                reason: ideapot_wire::connector::ONLINE_ACCESS_LOST_REASON.into(),
+                changed_by: "mina".into(),
+                changed_at_micros: OBSERVED_AT,
+            }];
+            record(&render(vec![material]), 7)
+        };
+        let hint = "If the document was removed at its source, you can withdraw this material.";
+        // The registrant recorded the loss (the refresh did): the hint.
+        assert!(lost(true, false).contains(hint));
+        // The registrant has not recorded one (a recipient's report is open),
+        // or the viewer is not the registrant: no hint.
+        assert!(!lost(true, true).contains(hint));
+        assert!(!lost(false, false).contains(hint));
+    }
+
+    #[test]
+    fn the_refresh_surface_is_korean_in_korean() {
+        let mut data = fixtures::topic_data(vec![]);
+        data.materials = vec![refreshable(Some(newer_wire()))];
+        let html = render_in(data, UiLocale::Ko, true);
+        for text in [
+            "원본에서 새로고침",
+            "원본의 새 버전",
+            "새 버전 보기",
+            "이 버전 채택",
+        ] {
+            assert!(html.contains(text), "{text}: {html}");
+        }
+        for english in [
+            "Refresh from source",
+            "Newer version at the source",
+            "Adopt this version",
+        ] {
+            assert!(!html.contains(english), "{english}: {html}");
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct OnlineProbe {
+        held: Signal<Option<(crate::online_material::OnlineMaterial, Signal<u64>)>>,
+        reload: Signal<u64>,
+    }
+
+    /// The page's online commands with their feedback drawn, and a reload
+    /// generation the test can move.
+    #[component]
+    fn OnlineCommands() -> Element {
+        let probe = use_context::<OnlineProbe>();
+        use_context_provider(|| crate::live_updates::LiveState {
+            notification: Signal::new(None),
+            epoch: Signal::new(0),
+            applied: Signal::new(None),
+        });
+        let data = fixtures::topic_data(vec![]);
+        let frame = crate::test_support::provide_frame(&data);
+        let online = crate::online_material::use_online_material(
+            data.topic_id,
+            (probe.reload)(),
+            frame.workbench_revision,
+        );
+        use_hook(|| {
+            let mut held = probe.held;
+            held.set(Some((online, frame.workbench_revision)));
+        });
+        rsx! {
+            RefreshFeedback {}
+            AdoptFeedback {}
+        }
+    }
+
+    fn online_commands() -> (
+        VirtualDom,
+        OnlineProbe,
+        crate::online_material::OnlineMaterial,
+        Signal<u64>,
+    ) {
+        let mut dom = VirtualDom::new(OnlineCommands);
+        let probe = dom.in_scope(ScopeId::ROOT, || OnlineProbe {
+            held: Signal::new(None),
+            reload: Signal::new(0),
+        });
+        dom.provide_root_context(probe);
+        dom.rebuild_in_place();
+        settle(&mut dom);
+        let (online, revision) = dom
+            .in_runtime(|| (probe.held)())
+            .expect("the harness set the state");
+        (dom, probe, online, revision)
+    }
+
+    #[test]
+    fn a_refresh_is_told_by_its_outcome_in_the_catalog_sentences() {
+        use ideapot_wire::connector::{
+            online_could_not_refresh, online_newer_found, RefreshOnlineMaterialWire,
+            RefreshOnlineOutcomeWire as Outcome,
+        };
+        let (mut dom, _probe, online, revision) = online_commands();
+        let answer = |outcome, newer, reason: Option<&str>, cursor: Option<&str>| {
+            RefreshOnlineMaterialWire {
+                outcome,
+                newer,
+                version: 3,
+                reason: reason.map(Into::into),
+                cursor: cursor.map(Into::into),
+            }
+        };
+        let told = |dom: &mut VirtualDom, answer: RefreshOnlineMaterialWire| {
+            dom.in_runtime(|| {
+                crate::online_material::told_refresh(
+                    online.refresh,
+                    online.shown,
+                    revision,
+                    crate::i18n::Text::english(),
+                    answer,
+                );
+            });
+            settle(dom);
+            dom.in_runtime(|| {
+                online
+                    .refresh
+                    .outcome
+                    .peek()
+                    .as_ref()
+                    .map(|said| (said.success, said.text.clone()))
+            })
+        };
+        let reads = |dom: &mut VirtualDom| dom.in_runtime(|| *revision.peek());
+        for (outcome, text) in [
+            (
+                Outcome::UpToDate,
+                ideapot_wire::connector::ONLINE_REFRESH_UP_TO_DATE.to_owned(),
+            ),
+            (
+                Outcome::StillNewer,
+                ideapot_wire::connector::ONLINE_REFRESH_STILL_NEWER.to_owned(),
+            ),
+            (
+                Outcome::StillUnavailable,
+                ideapot_wire::connector::ONLINE_REFRESH_STILL_UNAVAILABLE.to_owned(),
+            ),
+        ] {
+            let before = reads(&mut dom);
+            assert_eq!(
+                told(&mut dom, answer(outcome, false, None, None)),
+                Some((true, text))
+            );
+            assert_eq!(reads(&mut dom), before, "nothing was written");
+        }
+        // What wrote something reads the records again.
+        for (outcome, newer, text) in [
+            (Outcome::NewerVersion, true, online_newer_found(3)),
+            (
+                Outcome::AccessLost,
+                false,
+                ideapot_wire::connector::ONLINE_REFRESH_ACCESS_LOST.to_owned(),
+            ),
+            (
+                Outcome::AccessRestored,
+                false,
+                ideapot_wire::connector::ONLINE_REFRESH_ACCESS_RESTORED.to_owned(),
+            ),
+            (
+                Outcome::AccessRestored,
+                true,
+                format!(
+                    "{} {}",
+                    ideapot_wire::connector::ONLINE_REFRESH_ACCESS_RESTORED,
+                    online_newer_found(3)
+                ),
+            ),
+        ] {
+            let before = reads(&mut dom);
+            assert_eq!(
+                told(&mut dom, answer(outcome, newer, None, Some("cursor"))),
+                Some((true, text))
+            );
+            assert_eq!(reads(&mut dom), before + 1);
+        }
+        // No verdict is a failure line with the closed reason.
+        assert_eq!(
+            told(
+                &mut dom,
+                answer(
+                    Outcome::Unchanged,
+                    false,
+                    Some("The source is unavailable"),
+                    None
+                )
+            ),
+            Some((false, online_could_not_refresh("The source is unavailable")))
+        );
+        // A verdict confirmed while the section is away is told no sentence,
+        // but the records still read again; a failure is told whatever the screen.
+        dom.in_runtime(|| {
+            let mut shown = online.shown;
+            shown.set(false);
+            let mut outcome = online.refresh.outcome;
+            outcome.set(None);
+        });
+        let before = reads(&mut dom);
+        assert_eq!(
+            told(
+                &mut dom,
+                answer(Outcome::NewerVersion, true, None, Some("cursor"))
+            ),
+            None
+        );
+        assert_eq!(reads(&mut dom), before + 1);
+        assert_eq!(
+            told(
+                &mut dom,
+                answer(
+                    Outcome::Unchanged,
+                    false,
+                    Some("The source is unavailable"),
+                    None
+                )
+            ),
+            Some((false, online_could_not_refresh("The source is unavailable")))
+        );
+    }
+
+    #[test]
+    fn an_adoption_is_told_and_always_reads_the_records_again() {
+        let (mut dom, _probe, online, revision) = online_commands();
+        let adopted = |dom: &mut VirtualDom| {
+            dom.in_runtime(|| {
+                crate::online_material::told_adopt(
+                    online.adopt,
+                    online.shown,
+                    revision,
+                    crate::i18n::Text::english(),
+                    ideapot_wire::connector::AdoptOnlineVersionWire {
+                        version: 2,
+                        cursor: "cursor".into(),
+                    },
+                );
+            });
+            settle(dom);
+            dom.in_runtime(|| {
+                online
+                    .adopt
+                    .outcome
+                    .peek()
+                    .as_ref()
+                    .map(|said| (said.success, said.text.clone()))
+            })
+        };
+        let before = dom.in_runtime(|| *revision.peek());
+        assert_eq!(
+            adopted(&mut dom),
+            Some((true, ideapot_wire::connector::online_adopted(2)))
+        );
+        assert!(dioxus_ssr::render(&dom).contains("Adopted as version 2."));
+        assert_eq!(dom.in_runtime(|| *revision.peek()), before + 1);
+        // Away: no sentence, same read.
+        dom.in_runtime(|| {
+            let mut shown = online.shown;
+            shown.set(false);
+            let mut outcome = online.adopt.outcome;
+            outcome.set(None);
+        });
+        assert_eq!(adopted(&mut dom), None);
+        assert_eq!(dom.in_runtime(|| *revision.peek()), before + 2);
+    }
+
+    #[test]
+    fn an_unconfirmed_adoption_keeps_its_request_through_live_reads_and_reloads() {
+        use crate::command::Failure;
+        let (mut dom, probe, online, _revision) = online_commands();
+        let request = ideapot_wire::connector::AdoptOnlineVersionRequestWire {
+            topic_id: Uuid::from_u128(7),
+            command_id: Uuid::from_u128(9),
+            material_id: Uuid::from_u128(7),
+            expected_version: 1,
+            sha256: NEWER_SHA.into(),
+        };
+        let kept = dom.in_runtime(|| {
+            let mut retry = online.adopt.retry;
+            let sent = retry.write().submit(0, |_| request.clone());
+            retry.write().failed(&Failure::Unknown);
+            sent
+        });
+        settle(&mut dom);
+        let reload = |dom: &mut VirtualDom| {
+            dom.in_runtime(|| {
+                let mut reload = probe.reload;
+                reload += 1;
+            });
+            settle(dom);
+        };
+        let retained = |dom: &mut VirtualDom| {
+            dom.in_runtime(|| {
+                let retry = online.adopt.retry.peek();
+                (retry.request.clone(), retry.unknown)
+            })
+        };
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("Retry adopting the newer version"), "{html}");
+        assert!(
+            html.contains("Outcome unknown: the newer version may have been adopted."),
+            "{html}"
+        );
+        // Explicit reloads, one after the other, do not touch it.
+        reload(&mut dom);
+        reload(&mut dom);
+        assert_eq!(retained(&mut dom), (kept.clone(), true));
+        assert!(dioxus_ssr::render(&dom).contains("id=\"online-adopt-recovery\""));
+        // Only a confirmed conflict is forgotten by a reload.
+        dom.in_runtime(|| {
+            let mut retry = online.adopt.retry;
+            retry.write().failed(&Failure::Conflict);
+        });
+        reload(&mut dom);
+        assert_eq!(retained(&mut dom), (None, false));
+        assert!(!dioxus_ssr::render(&dom).contains("online-adopt-recovery"));
+    }
+
+    #[test]
+    fn each_unknown_online_command_has_its_own_confirmation() {
+        use crate::command::Failure;
+        let (mut dom, _probe, online, _revision) = online_commands();
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("online-refresh-recovery"), "{html}");
+        assert!(!html.contains("online-adopt-recovery"), "{html}");
+        dom.in_runtime(|| {
+            let mut retry = online.refresh.retry;
+            retry.write().submit(0, |_| {
+                ideapot_wire::connector::RefreshOnlineMaterialRequestWire {
+                    topic_id: Uuid::from_u128(7),
+                    command_id: Uuid::from_u128(9),
+                    material_id: Uuid::from_u128(7),
+                    expected_version: 1,
+                }
+            });
+            retry.write().failed(&Failure::Unknown);
+        });
+        settle(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert_eq!(
+            html.matches("id=\"online-refresh-recovery\"").count(),
+            1,
+            "{html}"
+        );
+        assert!(!html.contains("online-adopt-recovery"), "{html}");
+        assert!(
+            html.contains("Retry refreshing the online material"),
+            "{html}"
+        );
+        assert!(
+            html.contains("Outcome unknown: the refresh may have been recorded."),
+            "{html}"
+        );
+        assert!(
+            html.contains("aria-describedby=\"online-refresh-recovery-reason\""),
+            "{html}"
+        );
+    }
+
+    fn adopt_button(html: &str) -> String {
+        let start = html
+            .find("id=\"material-000000000007-adopt\"")
+            .expect("the adopt button");
+        let rest = &html[start..];
+        rest[..rest.find("</button>").expect("end")].to_owned()
+    }
+
+    #[test]
+    fn adopting_waits_for_the_text_the_registrant_was_shown() {
+        // The reviewed text is on the screen: the adoption is offered.
+        let shown = adopt_button(&render_newer(Some("# Newer")));
+        assert!(!shown.contains("aria-disabled"), "{shown}");
+        // Not read yet: the button is there but does nothing.
+        let unread = adopt_button(&render_newer(None));
+        assert!(unread.contains("aria-disabled=\"true\""), "{unread}");
+    }
+
+    #[test]
+    fn the_detail_counts_as_reviewed_only_for_the_digest_the_list_shows() {
+        let listed = refreshable(Some(newer_wire()));
+        let detail =
+            |newer: Option<NewerOnlineVersionWire>, body: Option<&str>| MaterialDetailWire {
+                material: refreshable(newer),
+                body: "current".into(),
+                newer_body: body.map(Into::into),
+            };
+        let reviewed = |detail: Option<&MaterialDetailWire>| reviewed_newer_body(&listed, detail);
+        assert_eq!(
+            reviewed(Some(&detail(Some(newer_wire()), Some("B")))),
+            Some("B".into())
+        );
+        // A second observation replaced the text the detail was read for.
+        let replaced = NewerOnlineVersionWire {
+            sha256: "c".repeat(64),
+            ..newer_wire()
+        };
+        assert_eq!(reviewed(Some(&detail(Some(replaced), Some("C")))), None);
+        assert_eq!(reviewed(Some(&detail(None, None))), None);
+        assert_eq!(reviewed(None), None);
+        // Nothing newer is listed: nothing is reviewed.
+        assert_eq!(
+            reviewed_newer_body(
+                &refreshable(None),
+                Some(&detail(Some(newer_wire()), Some("B")))
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_withdrawn_or_scope_revoked_material_tells_the_observation_but_offers_no_adoption() {
+        let ineligible = |scope_revoked: bool| {
+            let wire = OnlineMaterialWire {
+                can_refresh: false,
+                scope_revoked,
+                newer: Some(newer_wire()),
+                ..online(None, false)
+            };
+            MaterialWire {
+                can_withdraw: false,
+                ..online_record(wire, vec![version(1, None)])
+            }
+        };
+        for scope_revoked in [false, true] {
+            let html = render(vec![ineligible(scope_revoked)]);
+            let shown = record(&html, 7);
+            assert!(shown.contains("Newer version at the source"), "{shown}");
+            assert!(shown.contains("Latest at the source: v2-tag"), "{shown}");
+            assert!(!shown.contains("Adopt this version"), "{shown}");
+            assert!(!shown.contains("Refresh from source"), "{shown}");
+        }
+        // Positive control: the registrant of a live, in-scope material is offered both.
+        let html = render(vec![refreshable(Some(newer_wire()))]);
+        assert!(html.contains("Adopt this version"), "{html}");
+    }
+
+    /// The page with two refreshable materials whose first one's refresh and
+    /// adoption are in flight.
+    #[component]
+    fn Busy(adopting: bool) -> Element {
+        use_context_provider(|| crate::live_updates::LiveState {
+            notification: Signal::new(None),
+            epoch: Signal::new(0),
+            applied: Signal::new(None),
+        });
+        let first = refreshable(Some(newer_wire()));
+        let second = MaterialWire {
+            material_id: Uuid::from_u128(8),
+            ..refreshable(Some(newer_wire()))
+        };
+        let mut data = fixtures::topic_data(vec![]);
+        data.materials = vec![first.clone(), second];
+        let frame = crate::test_support::provide_frame(&data);
+        let online =
+            crate::online_material::use_online_material(data.topic_id, 0, frame.workbench_revision);
+        use_hook(|| {
+            if adopting {
+                let mut retry = online.adopt.retry;
+                retry.write().submit(0, |_| {
+                    ideapot_wire::connector::AdoptOnlineVersionRequestWire {
+                        topic_id: data.topic_id,
+                        command_id: Uuid::from_u128(5),
+                        material_id: first.material_id,
+                        expected_version: 1,
+                        sha256: NEWER_SHA.into(),
+                    }
+                });
+            } else {
+                let mut retry = online.refresh.retry;
+                retry.write().submit(0, |_| {
+                    ideapot_wire::connector::RefreshOnlineMaterialRequestWire {
+                        topic_id: data.topic_id,
+                        command_id: Uuid::from_u128(5),
+                        material_id: first.material_id,
+                        expected_version: 1,
+                    }
+                });
+            }
+        });
+        rsx! {
+            MaterialsSection { data: Rc::new(data.clone()), reload: 0, onshare: |_| {}, show_list: true }
+        }
+    }
+
+    #[test]
+    fn only_the_material_being_refreshed_or_adopted_says_so() {
+        let page = |adopting: bool| {
+            let mut vdom = VirtualDom::new_with_props(Busy, BusyProps { adopting });
+            vdom.rebuild_in_place();
+            dioxus_ssr::render(&vdom)
+        };
+        let html = page(false);
+        assert_eq!(html.matches("Checking the source…").count(), 1, "{html}");
+        assert!(record(&html, 7).contains("Checking the source…"), "{html}");
+        assert!(record(&html, 8).contains(">Refresh from source<"), "{html}");
+        assert!(!record(&html, 8).contains("aria-busy=\"true\""), "{html}");
+        let html = page(true);
+        assert_eq!(html.matches("Adopting…").count(), 1, "{html}");
+        assert!(record(&html, 7).contains("Adopting…"), "{html}");
+        assert!(record(&html, 8).contains(">Adopt this version<"), "{html}");
+        assert!(!record(&html, 8).contains("aria-busy=\"true\""), "{html}");
+    }
+
+    #[test]
+    fn an_adoption_clears_only_the_refresh_verdict_of_its_material() {
+        use crate::command::Failure;
+        let (mut dom, _probe, online, _revision) = online_commands();
+        let (adopted, other) = (Uuid::from_u128(7), Uuid::from_u128(8));
+        let told = |dom: &mut VirtualDom, material: Uuid| {
+            dom.in_runtime(|| {
+                online
+                    .refresh
+                    .report(true, "A newer version was found.".into());
+                let mut of = online.verdict_of;
+                of.set(Some(material));
+            });
+        };
+        let said =
+            |dom: &mut VirtualDom| dom.in_runtime(|| online.refresh.outcome.peek().is_some());
+        told(&mut dom, other);
+        dom.in_runtime(|| {
+            crate::online_material::supersede_refresh_verdict(
+                online.refresh,
+                online.verdict_of,
+                adopted,
+            )
+        });
+        assert!(said(&mut dom), "another material's verdict stays");
+        told(&mut dom, adopted);
+        dom.in_runtime(|| {
+            crate::online_material::supersede_refresh_verdict(
+                online.refresh,
+                online.verdict_of,
+                adopted,
+            )
+        });
+        assert!(!said(&mut dom));
+        // A refresh still waiting for its confirmation keeps its request and control.
+        dom.in_runtime(|| {
+            let mut retry = online.refresh.retry;
+            retry.write().submit(0, |_| {
+                ideapot_wire::connector::RefreshOnlineMaterialRequestWire {
+                    topic_id: Uuid::from_u128(7),
+                    command_id: Uuid::from_u128(9),
+                    material_id: adopted,
+                    expected_version: 1,
+                }
+            });
+            retry.write().failed(&Failure::Unknown);
+            let mut of = online.verdict_of;
+            of.set(Some(adopted));
+            crate::online_material::supersede_refresh_verdict(
+                online.refresh,
+                online.verdict_of,
+                adopted,
+            );
+        });
+        settle(&mut dom);
+        assert!(dioxus_ssr::render(&dom).contains("id=\"online-refresh-recovery\""));
+    }
+
+    #[test]
+    fn a_refusal_and_an_unknown_outcome_are_never_drawn_for_one_request() {
+        use crate::command::Failure;
+        let (mut dom, _probe, online, _revision) = online_commands();
+        let request = || ideapot_wire::connector::RefreshOnlineMaterialRequestWire {
+            topic_id: Uuid::from_u128(7),
+            command_id: Uuid::from_u128(9),
+            material_id: Uuid::from_u128(7),
+            expected_version: 1,
+        };
+        let not_found = || Err::<(), _>(ServerFnError::new(crate::machine_text::NOT_FOUND));
+        // A first send the server refuses: the refusal alone, and nothing to retry.
+        dom.in_runtime(|| {
+            let mut retry = online.refresh.retry;
+            retry.write().submit(0, |_| request());
+            assert!(crate::online_material::settle_online(online.refresh, not_found()).is_none());
+        });
+        settle(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert_eq!(
+            html.matches("id=\"online-refresh-error\"").count(),
+            1,
+            "{html}"
+        );
+        assert!(!html.contains("online-refresh-recovery"), "{html}");
+        assert!(!html.contains("Outcome unknown"), "{html}");
+        assert_eq!(
+            dom.in_runtime(|| online.refresh.retry.peek().request.clone()),
+            None
+        );
+        // The answer to a request already unconfirmed may be a replay: the
+        // unknown outcome and its recovery alone, not also a refusal line.
+        dom.in_runtime(|| {
+            let mut retry = online.refresh.retry;
+            retry.write().submit(0, |_| request());
+            retry.write().failed(&Failure::Unknown);
+            assert!(retry.write().recover().is_some());
+            assert!(crate::online_material::settle_online(online.refresh, not_found()).is_none());
+        });
+        settle(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert_eq!(
+            html.matches("id=\"online-refresh-error\"").count(),
+            1,
+            "{html}"
+        );
+        assert_eq!(
+            html.matches("id=\"online-refresh-recovery\"").count(),
+            1,
+            "{html}"
+        );
+        assert!(
+            html.contains("Outcome unknown: the refresh may have been recorded."),
+            "{html}"
+        );
+    }
+
+    #[component]
+    fn Remembered(digest: Option<String>) -> Element {
+        use_context_provider(|| crate::live_updates::LiveState {
+            notification: Signal::new(None),
+            epoch: Signal::new(0),
+            applied: Signal::new(None),
+        });
+        let mut data = fixtures::topic_data(vec![]);
+        data.materials = vec![refreshable(Some(newer_wire()))];
+        let frame = crate::test_support::provide_frame(&data);
+        let online =
+            crate::online_material::use_online_material(data.topic_id, 0, frame.workbench_revision);
+        use_hook(|| {
+            if let Some(digest) = digest.clone() {
+                let mut reviewed = online.reviewed;
+                reviewed.write().insert(Uuid::from_u128(7), digest);
+            }
+        });
+        rsx! {
+            MaterialsSection { data: Rc::new(data.clone()), reload: 0, onshare: |_| {}, show_list: true }
+        }
+    }
+
+    #[test]
+    fn an_adoption_stays_offered_for_the_digest_already_reviewed_whatever_the_detail_does_next() {
+        let page = |digest: Option<&str>| {
+            let mut vdom = VirtualDom::new_with_props(
+                Remembered,
+                RememberedProps {
+                    digest: digest.map(Into::into),
+                },
+            );
+            vdom.rebuild_in_place();
+            adopt_button(&dioxus_ssr::render(&vdom))
+        };
+        // The text of this digest was shown; the detail is closed or being read again.
+        assert!(!page(Some(NEWER_SHA)).contains("aria-disabled"));
+        // What was shown was another observation's text, or nothing.
+        assert!(page(Some(&"c".repeat(64))).contains("aria-disabled=\"true\""));
+        assert!(page(None).contains("aria-disabled=\"true\""));
     }
 }

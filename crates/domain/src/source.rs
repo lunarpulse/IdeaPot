@@ -711,6 +711,13 @@ pub struct MaterialState {
     pub connector: Option<ConnectorSource>,
     pub withdrawn: bool,
     pub access_lost_by: std::collections::BTreeSet<Uuid>,
+    /// The digest of the most recently recorded state of the online source:
+    /// the registration, an adoption or a revision, or an observation,
+    /// whichever came last. A fetch whose digest equals it records nothing.
+    pub known_upstream: Option<ContentDigest>,
+    /// The latest observation after the current version, present only while
+    /// its digest differs from the current version's.
+    pub pending_upstream: Option<MaterialUpstreamChanged>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -822,6 +829,11 @@ pub fn evolve(state: &mut MaterialState, event: &crate::DomainEvent) {
             state.body = Some(material.body.clone());
             state.attachment = material.attachment.clone();
             state.connector = material.connector.clone();
+            state.known_upstream = material
+                .connector
+                .as_ref()
+                .and_then(|source| source.body_sha256);
+            state.pending_upstream = None;
         }
         crate::DomainEvent::MaterialRevised(revision)
             if state.material.as_ref().is_some_and(|m| {
@@ -832,6 +844,27 @@ pub fn evolve(state: &mut MaterialState, event: &crate::DomainEvent) {
             state.body = Some(revision.body.clone());
             state.attachment = revision.attachment.clone();
             state.connector = revision.connector.clone();
+            state.known_upstream = revision
+                .connector
+                .as_ref()
+                .and_then(|source| source.body_sha256);
+            state.pending_upstream = None;
+        }
+        crate::DomainEvent::MaterialUpstreamChanged(event)
+            if state.material.as_ref().is_some_and(|m| {
+                m.material_id == event.material_id && m.topic_id == event.topic_id
+            }) =>
+        {
+            let current = state
+                .connector
+                .as_ref()
+                .and_then(|source| source.body_sha256.as_ref());
+            state.pending_upstream = if current == event.connector.body_sha256.as_ref() {
+                None
+            } else {
+                Some(event.clone())
+            };
+            state.known_upstream = event.connector.body_sha256;
         }
         crate::DomainEvent::MaterialWithdrawn(event)
             if state.material.as_ref().is_some_and(|m| {
@@ -846,6 +879,13 @@ pub fn evolve(state: &mut MaterialState, event: &crate::DomainEvent) {
             }) =>
         {
             state.access_lost_by.insert(event.reported_by);
+        }
+        crate::DomainEvent::MaterialAccessRestored(event)
+            if state.material.as_ref().is_some_and(|m| {
+                m.material_id == event.material_id && m.topic_id == event.topic_id
+            }) =>
+        {
+            state.access_lost_by.remove(&event.restored_by);
         }
         _ => {}
     }
@@ -1064,6 +1104,103 @@ impl CanonicalEncode for MaterialAccessLost {
         enc.field("material_id", &self.material_id);
         enc.field("reason", &self.reason);
         enc.field("reported_by", &self.reported_by);
+        enc.field("schema_version", &self.schema_version);
+        enc.field("topic_id", &self.topic_id);
+        enc.finish_map();
+    }
+}
+
+/// An online document found, by a fetch the registrant asked for, to differ
+/// from the version the topic uses. It is an observation of the outside
+/// world, not a cause: it never advances the topic or starts a review, and
+/// its body stays registrant-only until the registrant adopts it. The marker
+/// of the observed document is `connector.revision`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "MaterialUpstreamChangedRaw")]
+pub struct MaterialUpstreamChanged {
+    pub schema_version: u32,
+    pub material_id: Uuid,
+    pub topic_id: Uuid,
+    pub observed_by: Uuid,
+    /// The material version that was current when the source was compared.
+    pub compared_version: u64,
+    pub body: ContentRef,
+    pub connector: ConnectorSource,
+}
+
+impl MaterialUpstreamChanged {
+    /// What every stored observation must satisfy by itself: it names a
+    /// compared version and a stored body, and its source is a fetched
+    /// document with its own version marker. Relations to the material
+    /// stream are checked where that stream is folded.
+    pub fn is_intrinsically_valid(&self) -> bool {
+        self.compared_version >= 1 && self.body.version >= 1 && self.connector.is_fetched_revision()
+    }
+}
+
+/// The stored shape of [`MaterialUpstreamChanged`]; see [`MaterialRegisteredRaw`].
+#[derive(Deserialize)]
+struct MaterialUpstreamChangedRaw {
+    schema_version: u32,
+    material_id: Uuid,
+    topic_id: Uuid,
+    observed_by: Uuid,
+    compared_version: u64,
+    body: ContentRef,
+    connector: ConnectorSource,
+}
+
+impl TryFrom<MaterialUpstreamChangedRaw> for MaterialUpstreamChanged {
+    type Error = &'static str;
+
+    fn try_from(raw: MaterialUpstreamChangedRaw) -> Result<Self, Self::Error> {
+        let event = Self {
+            schema_version: raw.schema_version,
+            material_id: raw.material_id,
+            topic_id: raw.topic_id,
+            observed_by: raw.observed_by,
+            compared_version: raw.compared_version,
+            body: raw.body,
+            connector: raw.connector,
+        };
+        if event.is_intrinsically_valid() {
+            Ok(event)
+        } else {
+            Err(INCONSISTENT_CONNECTOR)
+        }
+    }
+}
+
+impl CanonicalEncode for MaterialUpstreamChanged {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("body", &self.body);
+        enc.field("compared_version", &self.compared_version);
+        enc.field("connector", &self.connector);
+        enc.field("material_id", &self.material_id);
+        enc.field("observed_by", &self.observed_by);
+        enc.field("schema_version", &self.schema_version);
+        enc.field("topic_id", &self.topic_id);
+        enc.finish_map();
+    }
+}
+
+/// The source gave access again, closing the restoring reporter's own open
+/// access loss. It is not a cause: what the loss excluded or marked stays
+/// decided by the facts that were recorded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaterialAccessRestored {
+    pub schema_version: u32,
+    pub material_id: Uuid,
+    pub topic_id: Uuid,
+    pub restored_by: Uuid,
+}
+
+impl CanonicalEncode for MaterialAccessRestored {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("material_id", &self.material_id);
+        enc.field("restored_by", &self.restored_by);
         enc.field("schema_version", &self.schema_version);
         enc.field("topic_id", &self.topic_id);
         enc.finish_map();

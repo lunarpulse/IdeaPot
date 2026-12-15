@@ -2564,6 +2564,34 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::SharedOnlineNote => "This is a stored copy of online material. It does not give you access to the original, and it is never sent to an AI provider or handed off outside the topic.".into(),
         Msg::CitesOnlineMaterialNote => "This cites online material, so it is never sent to the AI or handed off outside the topic.".into(),
         // </11.5>
+        // <11.6>
+        Msg::RefreshFromSource => "Refresh from source".into(),
+        Msg::CheckingSourceAction => "Checking the source…".into(),
+        Msg::AdoptThisVersion => "Adopt this version".into(),
+        Msg::AdoptingAction => "Adopting…".into(),
+        Msg::ShowNewerVersion => "Show the newer version".into(),
+        Msg::NewerVersionHeading => "Newer version at the source".into(),
+        Msg::NewerFoundLine { at, version } => format!("Found at the source on {at}. The topic still uses version {version}.").into(),
+        Msg::NewerInUseLine { marker } => format!("Version in use: {marker}").into(),
+        Msg::NewerLatestLine { marker, prefix } => format!("Latest at the source: {marker} · SHA-256 {prefix}…").into(),
+        Msg::NewerOpenToRead => "Open this material to read the newer version here.".into(),
+        Msg::AccessRestoredLine { who, at } => format!("Original location available again (confirmed by {who} on {at}).").into(),
+        Msg::WithdrawHint => "If the document was removed at its source, you can withdraw this material.".into(),
+        Msg::RefreshUpToDate => "The source has the version this topic uses. Nothing was changed.".into(),
+        Msg::RefreshNewerFound { version } => format!("A newer version was found at the source. The topic still uses version {version} until you adopt it.").into(),
+        Msg::RefreshStillNewer => "The newer version found earlier is still the latest. Nothing was changed.".into(),
+        Msg::RefreshAccessLost => "The source no longer gives access to this document. Access loss was recorded.".into(),
+        Msg::RefreshStillUnavailable => "The source still gives no access. Nothing was changed.".into(),
+        Msg::RefreshAccessRestored => "Access to the source was restored.".into(),
+        Msg::RefreshCouldNot { reason } => format!("Could not refresh: {reason}. Nothing was changed.").into(),
+        Msg::OnlineAdopted { version } => format!("Adopted as version {version}.").into(),
+        Msg::RefreshUnknown => "Outcome unknown: the refresh may have been recorded.".into(),
+        Msg::RefreshRecoveryReason => "Retry sends the same request again; a change that was already recorded is not recorded twice.".into(),
+        Msg::RefreshRecoveryAction => "Retry refreshing the online material".into(),
+        Msg::AdoptUnknown => "Outcome unknown: the newer version may have been adopted.".into(),
+        Msg::AdoptRecoveryReason => "Retry sends the same request again; the version is not adopted twice.".into(),
+        Msg::AdoptRecoveryAction => "Retry adopting the newer version".into(),
+        // </11.6>
     }
 }
 
