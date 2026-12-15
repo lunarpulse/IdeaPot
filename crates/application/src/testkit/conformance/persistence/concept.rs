@@ -694,6 +694,7 @@ fn source_wire(
         title: title.map(Into::into),
         version,
         current_version,
+        connector: false,
     }
 }
 

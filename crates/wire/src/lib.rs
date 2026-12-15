@@ -980,6 +980,7 @@ pub enum PerspectiveKindWire {
     Condition,
     Uncertainty,
     Objection,
+    SourceNotSent,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

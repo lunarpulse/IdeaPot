@@ -1369,7 +1369,7 @@ async fn a_check_proposes_trimmed_key_questions_in_its_one_call_and_debit() {
         unreachable!("evidence_for returns EvidenceUsed");
     };
     assert_eq!(purpose, BREADTH_DEPTH_CHECK_PURPOSE);
-    assert_eq!(assembly_version, "breadth-depth-v2");
+    assert_eq!(assembly_version, "breadth-depth-v3");
     assert_eq!(assembly_version, BREADTH_DEPTH_ASSEMBLY_VERSION);
     let (related_event, reason) = w.related(OWNER);
     assert!(used_event_ids.contains(&related_event));

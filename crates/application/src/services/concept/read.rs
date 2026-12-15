@@ -210,6 +210,7 @@ async fn visible_sources(
                         title: None,
                         version: *cited,
                         current_version: record.version,
+                        connector: false,
                     });
                 }
             }
@@ -224,6 +225,7 @@ async fn visible_sources(
                         title: Some(body(content, &candidate.refs.registration.title).await?),
                         version: *cited,
                         current_version: candidate.version,
+                        connector: candidate.refs.registration.connector.is_some(),
                     });
                 }
             }

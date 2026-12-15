@@ -29,7 +29,6 @@ pub const ONLINE_PREVIEW_FIRST: &str = "Preview the online material before regis
 pub const ONLINE_CHANGED: &str = "The document changed since your preview. Preview it again.";
 pub const ONLINE_NOW_FETCHABLE: &str =
     "The document can be fetched now. Preview it again before registering.";
-pub const ONLINE_CANNOT_SHARE: &str = "Online material cannot be shared yet.";
 pub const ONLINE_MATERIAL_UNAVAILABLE: &str =
     "The material is not available. Reload the workbench.";
 pub const ONLINE_IMPORT_NOT_HUMAN: &str = "Only a person can import online material.";

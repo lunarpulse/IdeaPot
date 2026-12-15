@@ -351,3 +351,120 @@ pub async fn seed_connector_scope(
         .expect("seed_connector_scope: commit");
     grant_id
 }
+
+/// Registers one fetched web material of `registrant` straight through the
+/// commit port, under a scope grant it seeds for the fake connection: the
+/// `MaterialRegistered` event a successful online import records (registrant
+/// audience, an active grant, a confirmed fetch), without the fetch, so a test
+/// can cite it in a claim and then judge what derives from it. Content ids
+/// derive from `material_id`. Returns the grant the material was fetched under.
+///
+/// # Panics
+/// When the store refuses a commit.
+pub async fn seed_connector_material(
+    commit: &dyn crate::CommitPort,
+    ledger: &dyn crate::LedgerReaderPort,
+    topic_id: Uuid,
+    material_id: Uuid,
+    registrant: Uuid,
+    title: &str,
+    body: &str,
+) -> Uuid {
+    use crate::{
+        canonicalize, Actor, ActorKind, CommitBatch, ConnectorKind, ConnectorSource,
+        ConnectorVersion, ContentDigest, ContentRef, ContentWrite, DomainEvent, EventHeader,
+        ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, MaterialAudience,
+        MaterialRegistered, OnlineFormat, RecordedDomainEvent, SourceBoundary,
+    };
+
+    let grant = seed_connector_scope(
+        commit,
+        ledger,
+        topic_id,
+        "fake-docs",
+        "http://connector-fake:8090",
+        "/",
+    )
+    .await;
+    let reference = |n: u128| ContentRef {
+        content_id: Uuid::from_u128(0x5eed_0000_0000_0000_0000 | (material_id.as_u128() << 8) | n),
+        version: 1,
+    };
+    let event = DomainEvent::MaterialRegistered(MaterialRegistered {
+        schema_version: 1,
+        material_id,
+        topic_id,
+        title: reference(0),
+        body: reference(1),
+        original_location: Some(reference(2)),
+        source_revision: Some(reference(3)),
+        authored_at_micros: None,
+        audience: MaterialAudience::Registrant,
+        registered_by: registrant,
+        attachment: None,
+        offline: None,
+        connector: Some(ConnectorSource {
+            kind: ConnectorKind::Web,
+            connection: "fake-docs".into(),
+            provider: reference(4),
+            boundary: SourceBoundary::ConnectionInternal,
+            collected_at_micros: 1_700_000_000_000_000,
+            version: Some(ConnectorVersion::ETag),
+            format: Some(OnlineFormat::Markdown),
+            body_sha256: Some(ContentDigest::of(body.as_bytes())),
+            issue: None,
+            revision: None,
+            grant: Some(grant),
+        }),
+    });
+    let write = |n: u128, text: &str| ContentWrite {
+        reference: reference(n),
+        body: text.to_owned(),
+    };
+    commit
+        .commit(CommitBatch {
+            expected_versions: vec![ExpectedStreamVersion {
+                stream_id: material_id,
+                version: 0,
+            }],
+            topic_guard: None,
+            events: vec![RecordedDomainEvent {
+                header: EventHeader {
+                    schema_version: 1,
+                    event_id: Uuid::from_u128(0x5eed_0001_0000_0000_0000 | material_id.as_u128()),
+                    causation_id: material_id,
+                    correlation_id: material_id,
+                    actor: Actor {
+                        kind: ActorKind::Human,
+                        id: registrant.to_string(),
+                    },
+                    recorded_at: 1,
+                    stream_id: material_id,
+                    payload: canonicalize(&event),
+                },
+                event,
+            }],
+            content_writes: vec![
+                write(0, title),
+                write(1, body),
+                write(2, "http://connector-fake:8090/docs/tracer.md"),
+                write(3, "\"v1\""),
+                write(4, "Fake team docs"),
+            ],
+            attachment_writes: Vec::new(),
+            reservation_judged_at_micros: None,
+            idempotency: IdempotencyRecord {
+                key: IdempotencyKey {
+                    principal_id: registrant,
+                    command_type: "SeedConnectorMaterial".into(),
+                    scope_marker: material_id.to_string(),
+                    key: material_id,
+                },
+                request_digest: [0; 32],
+                result_bytes: Vec::new(),
+            },
+        })
+        .await
+        .expect("seed_connector_material: commit");
+    grant
+}

@@ -1899,6 +1899,7 @@ async fn request_expert(w: &World, source_turn_id: Uuid) -> Result<(), Error> {
         &ideapot_application::ExpertRequestPorts {
             commit: w.store.as_ref(),
             reader: w.store.as_ref(),
+            workbench: w.store.as_ref(),
             ids: &w.ids,
             clock: w.clock.as_ref(),
         },
@@ -2041,7 +2042,7 @@ async fn a_later_question_never_sees_the_check_and_drops_model_coverage() {
         unreachable!("evidence_for returns EvidenceUsed");
     };
     assert_eq!(assembly_version, PRIVATE_QUESTION_ASSEMBLY_VERSION);
-    assert_eq!(assembly_version, "private-question-v7");
+    assert_eq!(assembly_version, "private-question-v8");
     assert_eq!(purpose, "private-question");
     assert!(used_content.contains(&view.turns[0].answer_ref));
     assert!(!used_content.contains(&check.question_ref));
@@ -2517,6 +2518,385 @@ async fn online_material_never_joins_the_check_prompt_even_the_requesters_own() 
             "Fake team docs",
         ] {
             assert!(!prompt.contains(absent), "failed={failed}: {absent}");
+        }
+    }
+}
+
+/// A claim that cites the owner's material, an observer claim disputing it
+/// and an objection to it. `connector` picks whether the material is the
+/// registrant's fetched web page or an ordinary file. Returns the world, the
+/// citing claim and the disputing one.
+async fn world_with_cited_material(connector: bool) -> (World, Uuid, Uuid) {
+    let w = World::new(3).await;
+    let doc = if connector {
+        let doc = id(710);
+        ideapot_application::testkit::connector_stub::seed_connector_material(
+            w.store.as_ref(),
+            w.store.as_ref(),
+            w.topic,
+            doc,
+            id(OWNER),
+            "CONNECTOR-TITLE",
+            "CONNECTOR-BODY",
+        )
+        .await;
+        doc
+    } else {
+        w.material(OWNER, "Topic members", "CONNECTOR-TITLE").await
+    };
+    let cited = w.claim(OWNER, "CITING-CLAIM-BODY", vec![cite(doc)]).await;
+    let opposing = w.claim(OBSERVER, "OPPOSING-CLAIM-BODY", Vec::new()).await;
+    w.wb(
+        OBSERVER,
+        WorkbenchActionWire::RelateClaim {
+            claim_id: opposing,
+            related_claim_id: cited,
+            kind: "Disputes".into(),
+        },
+    )
+    .await;
+    w.wb(
+        OBSERVER,
+        WorkbenchActionWire::RaiseObjection {
+            claim_id: cited,
+            version: 1,
+            cited_evidence: None,
+            reason: "CITING-OBJECTION-REASON".into(),
+        },
+    )
+    .await;
+    w.claim(OWNER, "PLAIN-CLAIM-BODY", Vec::new()).await;
+    (w, cited, opposing)
+}
+
+#[tokio::test]
+async fn records_resting_on_a_connector_material_are_withheld_from_the_check_prompt() {
+    use ideapot_application::services::context_assembler::WITHHELD_RECORDS_NOTICE;
+
+    let (w, cited, opposing) = world_with_cited_material(true).await;
+    w.check(vec![area("Cost", AreaImportance::High)])
+        .await
+        .expect("check");
+    let request = w.model.last();
+    let sent = format!("{}\n{}", request.instructions, request.data);
+    // Neither the material, nor the claim that cites it, nor the dispute or
+    // objection against it reaches the model; the plain records still do.
+    for absent in [
+        "CONNECTOR-BODY",
+        "CONNECTOR-TITLE",
+        "CITING-CLAIM-BODY",
+        "CITING-OBJECTION-REASON",
+        "에 반론한다",
+    ] {
+        assert!(!sent.contains(absent), "{absent}");
+    }
+    for present in ["PLAIN-CLAIM-BODY", "OPPOSING-CLAIM-BODY"] {
+        assert!(request.data.contains(present), "{present}");
+    }
+    assert!(request.instructions.contains(WITHHELD_RECORDS_NOTICE));
+    // The omission marker reaches the requester: the claim and the dispute
+    // are listed first, by their targets alone.
+    let stored = output(&w.only_check().await);
+    let missing = &stored.answer.partial_perspective.missing;
+    assert_eq!(missing.len(), 2, "{missing:?}");
+    assert!(missing
+        .iter()
+        .all(|record| record.kind == PerspectiveKind::SourceNotSent));
+    assert_eq!(
+        missing[0].target,
+        PerspectiveTarget::Claim { id: cited },
+        "{missing:?}"
+    );
+    assert_eq!(
+        missing[1].target,
+        PerspectiveTarget::Disputes {
+            from: opposing,
+            to: cited
+        }
+    );
+    assert_eq!(stored.records_used.perspective_records, 2);
+    // The withheld records' events are not recorded as used inputs.
+    let provenance = w
+        .only_check()
+        .await
+        .provenance
+        .expect("a check records its provenance");
+    let events = w.snapshot().await.events;
+    for recorded in &events {
+        let is_cited_claim = matches!(
+            &recorded.event,
+            DomainEvent::ClaimRecorded(event) if event.claim_id == cited
+        );
+        let is_dispute = matches!(
+            &recorded.event,
+            DomainEvent::ClaimRelated(event) if event.claim_id == opposing
+        );
+        if is_cited_claim || is_dispute {
+            assert!(!provenance
+                .used_event_ids
+                .contains(&recorded.header.event_id));
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_same_records_citing_a_file_material_are_sent_and_not_marked() {
+    let (w, _, _) = world_with_cited_material(false).await;
+    w.check(vec![area("Cost", AreaImportance::High)])
+        .await
+        .expect("check");
+    let request = w.model.last();
+    for present in [
+        "CITING-CLAIM-BODY",
+        "OPPOSING-CLAIM-BODY",
+        "PLAIN-CLAIM-BODY",
+        "에 반론한다",
+    ] {
+        assert!(request.data.contains(present), "{present}");
+    }
+    assert!(!request.instructions.contains("were withheld"));
+    let stored = output(&w.only_check().await);
+    assert!(stored.answer.partial_perspective.missing.is_empty());
+}
+
+/// The answer the session stored for its only question.
+async fn only_answer(w: &World) -> ModelAnswer {
+    let mut turns = w.view().await.turns;
+    assert_eq!(turns.len(), 1);
+    serde_json::from_str(&turns.remove(0).answer).expect("a stored answer")
+}
+
+#[tokio::test]
+async fn records_resting_on_a_connector_material_are_withheld_from_a_private_question() {
+    use ideapot_application::services::context_assembler::WITHHELD_RECORDS_NOTICE;
+
+    let (w, cited, opposing) = world_with_cited_material(true).await;
+    w.ask("OWNER-QUESTION").await.expect("answer");
+    let request = w.model.last();
+    let sent = format!("{}\n{}", request.instructions, request.data);
+    for absent in [
+        "CONNECTOR-BODY",
+        "CONNECTOR-TITLE",
+        "CITING-CLAIM-BODY",
+        "CITING-OBJECTION-REASON",
+        "에 반론한다",
+    ] {
+        assert!(!sent.contains(absent), "{absent}");
+    }
+    for present in ["OWNER-QUESTION", "PLAIN-CLAIM-BODY", "OPPOSING-CLAIM-BODY"] {
+        assert!(request.data.contains(present), "{present}");
+    }
+    assert!(request.instructions.contains(WITHHELD_RECORDS_NOTICE));
+    // Not a budget cut: the budget sentence stays out.
+    assert!(!request.instructions.contains("일부 관점이 빠짐"));
+    let missing = only_answer(&w).await.partial_perspective.missing;
+    assert_eq!(missing.len(), 2, "{missing:?}");
+    assert!(missing
+        .iter()
+        .all(|record| record.kind == PerspectiveKind::SourceNotSent));
+    assert_eq!(missing[0].target, PerspectiveTarget::Claim { id: cited });
+    assert_eq!(
+        missing[1].target,
+        PerspectiveTarget::Disputes {
+            from: opposing,
+            to: cited
+        }
+    );
+    let turn = w.view().await.turns.remove(0);
+    let provenance = turn.provenance.expect("provenance");
+    for recorded in &w.snapshot().await.events {
+        let withheld = match &recorded.event {
+            DomainEvent::ClaimRecorded(event) => event.claim_id == cited,
+            DomainEvent::ClaimRelated(event) => event.claim_id == opposing,
+            DomainEvent::ObjectionRaised(event) => event.claim_id == cited,
+            _ => false,
+        };
+        if withheld {
+            assert!(!provenance
+                .used_event_ids
+                .contains(&recorded.header.event_id));
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_same_private_question_over_a_file_material_is_unchanged() {
+    let (w, _, _) = world_with_cited_material(false).await;
+    w.ask("OWNER-QUESTION").await.expect("answer");
+    let request = w.model.last();
+    for present in [
+        "CITING-CLAIM-BODY",
+        "OPPOSING-CLAIM-BODY",
+        "PLAIN-CLAIM-BODY",
+        "에 반론한다",
+    ] {
+        assert!(request.data.contains(present), "{present}");
+    }
+    assert!(!request.instructions.contains("were withheld"));
+    assert!(only_answer(&w).await.partial_perspective.missing.is_empty());
+}
+
+/// The objection the observer raised against the citing claim.
+async fn raised_objection(w: &World) -> Uuid {
+    w.snapshot()
+        .await
+        .events
+        .iter()
+        .find_map(|recorded| match &recorded.event {
+            DomainEvent::ObjectionRaised(event) => Some(event.objection_id),
+            _ => None,
+        })
+        .expect("an objection")
+}
+
+async fn ask_about(w: &World, objection: Uuid) -> Result<AiSessionResult, Error> {
+    ask_question(
+        &ideapot_application::AiSessionModelPorts {
+            commit: w.store.as_ref(),
+            reader: w.store.as_ref(),
+            workbench: w.store.as_ref(),
+            content: w.store.as_ref(),
+            model: &w.model,
+            ids: &w.ids,
+            clock: w.clock.as_ref(),
+        },
+        &human(OWNER),
+        ideapot_application::AskQuestionRequest {
+            session_id: w.session,
+            command_id: w.command(),
+            question: "ABOUT-THE-OBJECTION".into(),
+            objection_id: Some(objection),
+            facilitation_mode: None,
+            model_id: MODEL,
+            input_budget: Some(BUDGET),
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn an_objection_resting_on_a_connector_material_is_refused_before_the_model_and_a_file_one_is_not(
+) {
+    let (w, _, _) = world_with_cited_material(true).await;
+    let objection = raised_objection(&w).await;
+    let (calls, events) = (w.model.calls(), w.store.events().len());
+    assert_eq!(
+        ask_about(&w, objection).await,
+        Err(Error::Invalid(
+            "This request used material whose source cannot be sent to the AI.".into()
+        ))
+    );
+    assert_eq!(w.model.calls(), calls);
+    assert_eq!(w.store.events().len(), events);
+    // An unknown objection stays a plain not-found, not a lineage answer.
+    assert_eq!(ask_about(&w, id(0xdead)).await, Err(Error::NotFound));
+
+    let (w, _, _) = world_with_cited_material(false).await;
+    let objection = raised_objection(&w).await;
+    ask_about(&w, objection).await.expect("a file objection");
+    assert!(w.model.last().data.contains("CITING-OBJECTION-REASON"));
+}
+
+#[tokio::test]
+async fn a_share_summary_withholds_records_resting_on_a_connector_material() {
+    use ideapot_application::services::context_assembler::WITHHELD_RECORDS_NOTICE;
+
+    for connector in [true, false] {
+        let (w, _, _) = world_with_cited_material(connector).await;
+        w.ask("EARLIER-QUESTION").await.expect("answer");
+        let turn = w.view().await.turns.remove(0);
+        summarize(&w, turn.answer_ref.content_id)
+            .await
+            .expect("summary");
+        let request = w.model.last();
+        let sent = format!("{}\n{}", request.instructions, request.data);
+        let summary = w
+            .store
+            .content(&w.view().await.summaries[0].output)
+            .expect("summary body");
+        if connector {
+            for absent in [
+                "CONNECTOR-BODY",
+                "CITING-CLAIM-BODY",
+                "CITING-OBJECTION-REASON",
+                "에 반론한다",
+            ] {
+                assert!(!sent.contains(absent), "{absent}");
+            }
+            assert!(request.data.contains("PLAIN-CLAIM-BODY"));
+            assert!(request.instructions.contains(WITHHELD_RECORDS_NOTICE));
+            assert!(summary.contains("source_not_sent"), "{summary}");
+        } else {
+            for present in ["CITING-CLAIM-BODY", "PLAIN-CLAIM-BODY", "에 반론한다"] {
+                assert!(request.data.contains(present), "{present}");
+            }
+            assert!(!request.instructions.contains("were withheld"));
+            assert!(!summary.contains("source_not_sent"), "{summary}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_earlier_answer_resting_on_a_connector_material_is_not_sent_again() {
+    const NOT_SENT: &str = "This request used material whose source cannot be sent to the AI.";
+    for connector in [true, false] {
+        let w = World::new(6).await;
+        let claim = w.claim(OWNER, "HISTORY-CLAIM-BODY", Vec::new()).await;
+        w.ask("FIRST-QUESTION").await.expect("first answer");
+        let first = w.view().await.turns.remove(0);
+        // After the answer, the claim is reviewed to cite the material.
+        let doc = if connector {
+            let doc = id(720);
+            ideapot_application::testkit::connector_stub::seed_connector_material(
+                w.store.as_ref(),
+                w.store.as_ref(),
+                w.topic,
+                doc,
+                id(OWNER),
+                "History page",
+                "HISTORY-PAGE-BODY",
+            )
+            .await;
+            doc
+        } else {
+            w.material(OWNER, "Topic members", "History file").await
+        };
+        w.wb(
+            OWNER,
+            WorkbenchActionWire::ReviewClaim {
+                claim_id: claim,
+                version: 1,
+                condition: None,
+                state: "Uncertainty".into(),
+                evidence: vec![cite(doc)],
+                result: "Looked again".into(),
+                interprets: None,
+            },
+        )
+        .await;
+        w.ask("SECOND-QUESTION").await.expect("second answer");
+        let request = w.model.last();
+        let impact = w.impact().await;
+        let sent = format!("{}\n{}", request.instructions, request.data);
+        if connector {
+            assert!(impact.is_connector_derived(first.answer_ref.content_id));
+            assert!(!impact.is_stale(first.answer_ref.content_id));
+            for absent in ["FIRST-QUESTION", "HISTORY-CLAIM-BODY", "HISTORY-PAGE-BODY"] {
+                assert!(!sent.contains(absent), "{absent}");
+            }
+            assert!(request.data.contains("SECOND-QUESTION"));
+            // The same turn cannot be picked for a summary either.
+            let calls = w.model.calls();
+            assert_eq!(
+                summarize(&w, first.answer_ref.content_id).await,
+                Err(Error::Invalid(NOT_SENT.into()))
+            );
+            assert_eq!(w.model.calls(), calls);
+        } else {
+            assert!(!impact.is_connector_derived(first.answer_ref.content_id));
+            for present in ["FIRST-QUESTION", "HISTORY-CLAIM-BODY", "SECOND-QUESTION"] {
+                assert!(sent.contains(present), "{present}");
+            }
         }
     }
 }

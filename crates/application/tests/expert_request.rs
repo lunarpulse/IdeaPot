@@ -229,6 +229,7 @@ impl World {
             &ideapot_application::ExpertRequestPorts {
                 commit: self.store.as_ref(),
                 reader: self.store.as_ref(),
+                workbench: self.store.as_ref(),
                 ids: &self.ids,
                 clock: &self.clock,
             },
@@ -255,6 +256,7 @@ impl World {
             &ideapot_application::ExpertRequestPorts {
                 commit: self.store.as_ref(),
                 reader: self.store.as_ref(),
+                workbench: self.store.as_ref(),
                 ids: &self.ids,
                 clock: &self.clock,
             },
@@ -404,6 +406,7 @@ async fn only_the_session_owner_can_read_or_send_requests() {
                 &ideapot_application::ExpertRequestPorts {
                     commit: w.store.as_ref(),
                     reader: w.store.as_ref(),
+                    workbench: w.store.as_ref(),
                     ids: &w.ids,
                     clock: &w.clock,
                 },
@@ -543,4 +546,137 @@ async fn a_request_lands_on_the_session_stream_with_its_command_as_causation() {
         .filter(|recorded| recorded.header.causation_id == command)
         .collect();
     assert_eq!(batch.len(), 3, "record, send and debit share the command");
+}
+
+impl World {
+    async fn claim_action(&self, action: ideapot_wire::workbench::WorkbenchActionWire) -> Uuid {
+        let blobs = ideapot_application::testkit::blob_memory::MemoryBlobStore::new();
+        let extraction = ideapot_application::testkit::extraction_stub::StubExtractionPort::new();
+        ideapot_application::handle_workbench(
+            ideapot_application::WorkbenchCommandPorts {
+                commit: self.store.as_ref(),
+                reads: self.store.clone(),
+                access: self.store.clone(),
+                blobs: &blobs,
+                content_store: self.store.as_ref(),
+                extraction: &extraction,
+                ids: &self.ids,
+                clock: &self.clock,
+            },
+            &human(self.owner),
+            ideapot_wire::workbench::WorkbenchCommandWire {
+                command_id: self.command(),
+                topic_id: self.topic,
+                action,
+            },
+        )
+        .await
+        .expect("workbench command")
+        .target_id
+    }
+}
+
+/// An answer that rests on a claim which later cites a connector material is
+/// never handed to an expert, at the request or at the send.
+#[tokio::test]
+async fn a_source_answer_resting_on_a_connector_material_is_refused_at_request_and_send() {
+    use ideapot_wire::workbench::{MaterialCitationWire, WorkbenchActionWire};
+    const NOT_SENT: &str = "This request used material whose source cannot be sent to the AI.";
+    let w = World::new(2).await;
+    let claim = w
+        .claim_action(WorkbenchActionWire::RecordClaim {
+            body: "SOURCE-CLAIM-BODY".into(),
+            form: "Claim".into(),
+            state: "Uncertainty".into(),
+            evidence: Vec::new(),
+            condition: None,
+            scope: None,
+            review_result: None,
+            interprets: Vec::new(),
+        })
+        .await;
+    w.ask("second question").await.expect("answer on the claim");
+    let turn = w.view().await.turns[1].event_id;
+    let make = |command: Uuid| ideapot_application::ExpertClarificationRequest {
+        session_id: w.session,
+        command_id: command,
+        recipient_id: w.expert,
+        source_turn_id: turn,
+        question: "Q".into(),
+        reason: "why".into(),
+    };
+    let ports = || ideapot_application::ExpertRequestPorts {
+        commit: w.store.as_ref(),
+        reader: w.store.as_ref(),
+        workbench: w.store.as_ref(),
+        ids: &w.ids,
+        clock: &w.clock,
+    };
+    // The budget is spent, so the request is recorded unsent while its
+    // source answer is still clean.
+    let recorded = request_expert_clarification(&ports(), &human(w.owner), make(w.command()))
+        .await
+        .expect("a clean source answer");
+    assert_eq!(recorded.status, Status::Unresolved);
+    let page = Uuid::from_u128(0xC011_0009);
+    ideapot_application::testkit::connector_stub::seed_connector_material(
+        w.store.as_ref(),
+        w.store.as_ref(),
+        w.topic,
+        page,
+        w.owner,
+        "Fetched page",
+        "PAGE-BODY",
+    )
+    .await;
+    w.claim_action(WorkbenchActionWire::ReviewClaim {
+        claim_id: claim,
+        version: 1,
+        condition: None,
+        state: "Uncertainty".into(),
+        evidence: vec![MaterialCitationWire {
+            material_id: page,
+            version: 1,
+        }],
+        result: "Looked again".into(),
+        interprets: None,
+    })
+    .await;
+    raise_question_limit(
+        &ideapot_application::AiSessionCommandPorts {
+            commit: w.store.as_ref(),
+            reader: w.store.as_ref(),
+            ids: &w.ids,
+            clock: &w.clock,
+        },
+        &human(w.owner),
+        ideapot_application::RaiseQuestionLimitRequest {
+            session_id: w.session,
+            new_limit: 6,
+            command_id: w.command(),
+        },
+    )
+    .await
+    .unwrap();
+    resume_ai_session(
+        w.store.as_ref(),
+        w.store.as_ref(),
+        &w.ids,
+        &w.clock,
+        &human(w.owner),
+        w.session,
+        w.command(),
+    )
+    .await
+    .unwrap();
+    let events = w.store.events().len();
+    assert_eq!(
+        w.dispatch(recorded.request_id).await,
+        Err(Error::Invalid(NOT_SENT.into()))
+    );
+    assert_eq!(
+        request_expert_clarification(&ports(), &human(w.owner), make(w.command())).await,
+        Err(Error::Invalid(NOT_SENT.into()))
+    );
+    assert_eq!(w.store.events().len(), events, "nothing recorded or sent");
 }

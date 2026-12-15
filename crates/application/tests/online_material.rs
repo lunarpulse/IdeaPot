@@ -935,7 +935,7 @@ async fn registering_records_one_event_five_contents_and_one_receipt() {
     assert_eq!(material.title, "Tracer doc");
     assert_eq!(material.original_location, DOC);
     assert_eq!(material.source_revision, ETAG);
-    assert!(!material.can_share && !material.can_revise && !material.unconfirmed);
+    assert!(material.can_share && !material.can_revise && !material.unconfirmed);
     assert!(!material.excluded);
     let online = material.online.as_ref().unwrap();
     assert_eq!(online.source, "Fake team docs");

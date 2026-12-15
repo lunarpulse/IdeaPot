@@ -3,15 +3,15 @@ title: 'connector 자료의 공유·파생 경계: S-04 미리보기, AI 맥락�
 type: 'feature'
 ticket: '5'
 created: '2026-11-11'
-status: draft
-baseline_revision: ''
+status: done
+baseline_revision: '75abeee'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
-lenses_ran: []
-review_loop_iteration: 0
+review: 'quick'
+review_source: 'pinned'
+lenses_ran: ['quick']
+review_loop_iteration: 1
 followup_review_recommended: false
 context:
   - '{project-root}/_bmad-output/initiative-ideapot-shared-context/epic-connector-inputs/epic-connector-inputs.md'
@@ -112,7 +112,48 @@ deferred: []
 
 ## Plan Change Log
 
+**Re-plan 2026-12-14 (baseline 75abeee), source Scout115; adopted autonomously under the user's 2026-12-14 instruction to build the connector chain unattended, with the recommended option for every decision.** The behaviour decisions of this plan (the Always/Never lists, the I/O matrix, USER-DECISION DEFAULTS) stand; the code map and the numbers are superseded as listed.
+
+- **Already true at HEAD (do not redo):** `ai_excluded()` = `excluded() || registration.connector.is_some()` already keeps every connector material body out of direct AI attachments and claim-draft pins; `excluded()` already covers revoked scope (11.4), unconfirmed and malformed data. `material_common_visible` requires `TopicMembers` and `!excluded`; connector registrations are `Registrant`, so common-visible consumers already drop them by audience. `S-04` rejects selecting connector materials and sets `can_share = false` (that is what this ticket opens).
+- **What is missing:** (a) records that CITE a connector material (claims and dispute endpoints, objections and their evidence, premise claims, concepts sourced from it, official wording premises, drafts) must be withheld from AI inputs before their bodies are read and the output must show the existing partial-perspective notice; (b) delivery/handoff lineage must exclude connector-derived items explicitly (candidates, selection re-evaluation and the final bundle, including historical drafts); (c) S-04 must let the registrant share the stored copy with selected topic members, showing the closed source boundary and the non-widening statement, with an acknowledgement, race-safe against a scope revoke.
+- **Stale anchors:** S-04 is `crates/web/src/sharing_preview.rs` (`SharingPreview`, `PreviewBody`, `SharedContent`) with the entry gate in `crates/web/src/materials.rs`; the omission notice renders in `crates/web/src/ai_output.rs`; DTOs in `crates/wire/src/sharing.rs` (`SharingMaterialMetadataWire`). Consumers beyond the draft's list: automatic questions, answer review and context check (`perspectives_with_fold`, history and `AiImpact` dependencies), claim drafts and wording clarification (premise claim bodies), artifact generation (`private_citation`, `collect` premise claim bodies), breadth/depth. "Cites" is NOT a universal transitive chain: claims carry `evidence: Vec<MaterialCitation>`, concepts cite via `ConceptSource::Material`, official and draft lineage follows the official wording premise graph, relations inherit endpoint-concept lineage; classify each recorded edge, never infer provenance from text.
+- **Numbers:** next free `Msg` index 2357; e2e inventory 101 spec files / 90 baseline / 336 tests per stack (one new spec of N tests adds N); the draft's 66/65/183 are obsolete.
+- **Recovery (13.18):** no new effect: no new persisted restriction event is added; existing manual `ShareStopped` and 11.4's `ConnectorScopeRevoked` (tag 9) are already recorded and replayed. If the build adds any persisted event or automatic share revocation, stop and revisit.
+- **Decisions adopted (recommended options):** (1) the source boundary is a closed wire enum for the two implemented values now (`PublicWeb`, `ConnectionInternal`), channel variants arrive with 11.9; never branch on translated strings. (2) The acknowledgement is UI-only, reset when the selection, recipients or preview change; the server's preview token stays authoritative. (3) A scope revoke does not retract existing shared copies; it blocks NEW shares of that material; the registrant stops existing shares manually. (4) Recorded, traceable connector lineage fails closed at AI and export boundaries including prior outputs; human-to-human expert exchange is unchanged unless its recorded source turn is a disallowed AI output.
+- **Batches (one commit, each gated before the next):** (1) lineage classification and AI safety: one shared connector-lineage classifier in the application layer, every prompt path (AI session, breadth/depth, automatic questions and review/context check, claim drafts, wording clarification) and the omission marker, application tests; (2) delivery and export: common-visible hardening, concept/relation and official/draft lineage, compare, preview and final bundle incl. historical drafts, application tests; (3) sharing surface: S-04 selection, preview boundary wire enum, acknowledgement, race-safe commit, stored-copy reads, catalogue (EN+KO), server access tests and multi-user e2e.
+
 ## Review Triage Log
+
+Lens115Authority (bypass paths, authority, races) and Lens115Surfaces (UI, tests, catalogue, operability): 17 findings, 15 accepted and patched in one round, 2 parts declined.
+
+| # | Finding | Decision |
+|---|---|---|
+| A1 P1 | Context-check continuation sent the stored review output of a connector-derived answer | Patched: the stored review's answer is judged with the same impact check before continuing; refused before any model call |
+| A2 P1 | Wording clarification rechecked only direct premise streams before the model call | Patched: lineage recomputed from the premise claim ids over the dependency traversal before admission, before the call and before recording |
+| A3 P1 | A relation lost the pinned meaning version when classified | Patched: every recorded meaning version's sources are kept; a relation is derived if its pinned version or either current end is |
+| A4 P2 | Historical drafts were matched to current claim ids only | Patched: stored premise, condition and conditional-claim entries are judged by the recorded claim recording and review events |
+| A5 P2 | Expert request accepted any AI source turn | Patched: the turn's answer is judged at creation and dispatch; requests without a source turn unchanged |
+| A6/S4 P2 | Recipient saw a digest-derived revision and `body_sha256`; the revision came from the original registration | Patched: recipient-safe projection (real ETag labels only, no digest), the registrant keeps both; revision read from the current version |
+| S1/A8 P2 | Acknowledgement came back after A, A+B, A | Patched: it is cleared on every selection, recipient or preview-read change and read live in the handler |
+| S2 P2 | The new refusal rendered as "outcome unknown, request again" | Patched: closed `JobFailureWire::SourceNotSent` with a definite EN/KO message |
+| S5 P2 | The registrant got a generic NotFound for every unselectable state | Patched: after the ownership check, a corrupt copy is `Unavailable` and a revoked scope is the 11.4 refusal; unconfirmed and withdrawn stay uniform; non-owners always NotFound |
+| S6 P2 | The race test passed even without the scope stream in the commit preconditions | Patched: a commit-port wrapper lands the revoke after the last check; asserts Conflict, no share, no receipt and the scope precondition |
+| S7 P3 | e2e ticked the acknowledgement before the new preview was applied | Patched: wait for the exact recipient set's response and its applied cursor |
+| S8 P3 | The handoff exclusion reason was false when the copy was shared with every member | Patched: connector-specific reason |
+| S9 P3 | No S-05/S-06 marker that citing a connector source keeps the derivative out of the AI and handoff | Patched: shown only to viewers who can see the source; e2e compares registrant, recipient, bystander and a file control |
+| A4 (dispute part) | Dispute lineage entries store only the relation event id | Declined: cannot be resolved without changing the stored lineage format and its digests; the current-state guard stays; recorded in deferred work |
+| S3 | Provider, collection time and a revoked flag on received shares | Declined: recipients must not learn administrator actions and a revoke does not change an existing share by decision; the registrant already sees the source on S-05 |
+
+## Auto Run Result
+
+**Built (three gated batches plus one review patch round, one commit).**
+- **Lineage and AI safety:** `ConnectorLineage` classifier (claims, concepts, relations including pinned meaning versions, official wording and drafts, prior outputs); `PerspectiveKind::SourceNotSent` and the withheld count; guards on every prompt path (AI session, breadth and depth, automatic questions and the stored review, claim drafts, wording clarification over the dependency traversal, impact, expert request source turns); closed `JobFailureWire::SourceNotSent`; assembly versions `private-question-v8`, `share-summary-v4`, `breadth-depth-v3`.
+- **Delivery and export:** `material_common_visible` requires a non-connector material; handoff candidates, preview and bundle judge concept, relation, official and draft lineage including historical drafts; connector-specific exclusion reason.
+- **Sharing surface:** a registrant shares the stored copy of a fetched in-scope connector material through S-04 with the closed `SourceBoundaryWire`, the no-access and no-onward statements, a required acknowledgement, race-safe commit (scope stream in the expected versions) and recipient-safe projections; S-05 and S-06 markers; `Msg` 2357-2371 in English and Korean; new `connector-sharing.spec.ts` (3 tests).
+
+**Verification (after the last edit):** `cargo fmt --check`; workspace clippy (pg, turso, test-kit) and wasm clippy; per-crate tests (domain, application, cli, wire, adapters with turso and connector features, server with test-kit, web lib); Turso and PG persistence conformance; `cargo xtask experience-check` and `verify`; e2e typecheck and helper check; e2e on both stacks (see the commit).
+
+**Not covered / residual.** The acknowledgement is UI-only and not durable; a byte-identical preview re-read cannot clear it; dispute lineage entries are judged by current state only; expert-exchange source-turn lineage beyond the AI answer is not classified; channel boundary variants and per-connection AI opt-in wait for the Slack connector and data-processing approval.
 
 ## Design Notes
 

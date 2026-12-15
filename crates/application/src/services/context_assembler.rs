@@ -12,9 +12,9 @@ use crate::{
     PerspectiveTarget, RelationKind, Uuid, WorkbenchSnapshot,
 };
 
-pub const PRIVATE_QUESTION_ASSEMBLY_VERSION: &str = "private-question-v7";
-pub const SHARE_SUMMARY_ASSEMBLY_VERSION: &str = "share-summary-v3";
-pub const BREADTH_DEPTH_ASSEMBLY_VERSION: &str = "breadth-depth-v2";
+pub const PRIVATE_QUESTION_ASSEMBLY_VERSION: &str = "private-question-v8";
+pub const SHARE_SUMMARY_ASSEMBLY_VERSION: &str = "share-summary-v4";
+pub const BREADTH_DEPTH_ASSEMBLY_VERSION: &str = "breadth-depth-v3";
 pub const BREADTH_DEPTH_PROMPT_PREFIX: &str = "IdeaPot breadth and depth check: ";
 /// Assembler-owned; the requester's importance choice is input, never output.
 pub const BREADTH_DEPTH_INSTRUCTIONS: &str = "Using only the records provided in the input, report for each numbered requested area, and for each other area the records do not cover, whether it is covered in depth, covered only shallowly, or missing. Importance is the requester's own choice, so do not rate it. Do not name, count, or guess at people or records that are not provided. Do not judge people or infer anyone's understanding, position, or agreement. Distinguish recorded evidence, hypotheses, and unknowns, and do not treat recorded statements as established facts. Also propose up to 5 key questions that help the requester check their own understanding of this topic, aimed at areas that are missing or shallow and at the requester's reason for taking part. For each question list up to 3 common misunderstandings that the provided records contradict or qualify, written as what the records say and never as a judgment of a person. Do not write factual uncertainty or open disagreement as a misunderstanding. Do not repeat the common key questions listed in the input. Do not infer or record anyone's understanding, position, or agreement.\n";
@@ -202,6 +202,46 @@ impl PerspectiveRecord {
     }
 }
 
+/// A perspective record whose source the AI never receives: judged from the
+/// recorded citations alone, so none of its bodies was ever referenced.
+pub(crate) struct WithheldRecord {
+    /// The kind the record's own state would have had.
+    pub kind: PerspectiveKind,
+    pub target: PerspectiveTarget,
+}
+
+impl WithheldRecord {
+    /// What a prompt's partial-perspective list says about it.
+    pub(crate) fn marker(&self) -> MissingPerspective {
+        MissingPerspective {
+            kind: PerspectiveKind::SourceNotSent,
+            target: self.target.clone(),
+        }
+    }
+
+    /// The record as one that a prompt simply did not carry.
+    fn omitted(self) -> MissingPerspective {
+        MissingPerspective {
+            kind: self.kind,
+            target: self.target,
+        }
+    }
+}
+
+/// The perspective records a viewer may have in a prompt, and the ones
+/// withheld because they rest on a connector material.
+pub(crate) struct Perspectives {
+    pub records: Vec<PerspectiveRecord>,
+    pub withheld: Vec<WithheldRecord>,
+}
+
+impl Perspectives {
+    /// The `SourceNotSent` markers a prompt lists first, whatever its budget.
+    pub(crate) fn markers(&self) -> Vec<MissingPerspective> {
+        self.withheld.iter().map(WithheldRecord::marker).collect()
+    }
+}
+
 /// The event behind a claim's current state: its latest review, else its recording.
 pub(crate) fn current_claim_event(snapshot: &WorkbenchSnapshot, claim_id: Uuid) -> Option<EventId> {
     snapshot
@@ -335,19 +375,29 @@ fn endpoint_label(state: EpistemicState) -> &'static str {
     }
 }
 
-pub(crate) fn missing_perspective_counts(missing: &[MissingPerspective]) -> [usize; 4] {
-    let mut counts = [0; 4];
+pub(crate) fn missing_perspective_counts(missing: &[MissingPerspective]) -> [usize; 5] {
+    let mut counts = [0; 5];
     for record in missing {
         let index = match record.kind {
             PerspectiveKind::UnresolvedDissent => 0,
             PerspectiveKind::Condition => 1,
             PerspectiveKind::Uncertainty => 2,
             PerspectiveKind::Objection => 3,
+            PerspectiveKind::SourceNotSent => 4,
         };
         counts[index] += 1;
     }
     counts
 }
+
+/// Assembler-owned; follows the withheld records and never carries participant text.
+pub const WITHHELD_RECORDS_NOTICE: &str = "Some records were withheld because their sources are not sent to the AI. Do not present this as a complete analysis.";
+
+/// The refusal of a request that would carry material whose source the AI
+/// never receives (a connector copy, or a record or earlier output resting on
+/// one). Nothing was sent, so the requester need not retry.
+pub(crate) const SOURCE_NOT_SENT: &str =
+    "This request used material whose source cannot be sent to the AI.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssembledContext {
@@ -373,6 +423,26 @@ fn add_instruction(result: &mut AssembledContext, text: &str) {
 fn perspectives_omitted_note(missing: &[MissingPerspective]) -> String {
     let counts = missing_perspective_counts(missing);
     format!("일부 관점이 빠짐: 입력 예산 때문에 미해결 이견 {}개, 조건 {}개, 불확실성 {}개를 넣지 못했다. 전체 분석처럼 답하지 말 것.", counts[0], counts[1], counts[2])
+}
+
+/// Whether the input budget left any perspective record out (the withheld
+/// ones are a different cause and have their own sentence).
+fn budget_omitted(counts: &[usize; 5]) -> bool {
+    counts[..4].iter().any(|count| *count > 0)
+}
+
+/// The notes of one assembled prompt that left records out: the budget note
+/// when the budget cut any, and the withheld sentence when any record's source
+/// is never sent.
+fn add_omission_notes(result: &mut AssembledContext) {
+    let counts = missing_perspective_counts(&result.partial_perspective.missing);
+    if budget_omitted(&counts) {
+        let note = perspectives_omitted_note(&result.partial_perspective.missing);
+        add_instruction(result, &note);
+    }
+    if counts[4] > 0 {
+        add_instruction(result, WITHHELD_RECORDS_NOTICE);
+    }
 }
 
 fn include_event(event: EventId, result: &mut AssembledContext) {
@@ -447,6 +517,8 @@ pub(crate) struct PrivateQuestionInput<'a> {
     pub evidence: EvidenceFilterResult,
     pub fixed: &'a [ContentRef],
     pub perspectives: Vec<(PerspectiveRecord, Vec<String>)>,
+    /// `SourceNotSent` markers of the records withheld before any body was read.
+    pub withheld: Vec<MissingPerspective>,
     pub input_budget: u32,
     pub approval: &'a DataProcessingApprovalSet,
     pub model_id: &'a str,
@@ -465,6 +537,8 @@ pub(crate) struct BreadthDepthCheckInput<'a> {
     pub evidence: EvidenceFilterResult,
     pub fixed: &'a [ContentRef],
     pub perspectives: Vec<(PerspectiveRecord, Vec<String>)>,
+    /// `SourceNotSent` markers of the records withheld before any body was read.
+    pub withheld: Vec<MissingPerspective>,
     pub input_budget: u32,
     pub approval: &'a DataProcessingApprovalSet,
     pub model_id: &'a str,
@@ -477,6 +551,8 @@ pub(crate) struct ShareSummaryInput<'a> {
     pub fixed_text: &'a str,
     pub fixed: Vec<ContentRef>,
     pub perspectives: Vec<(PerspectiveRecord, Vec<String>)>,
+    /// `SourceNotSent` markers of the records withheld before any body was read.
+    pub withheld: Vec<MissingPerspective>,
     pub input_budget: u32,
 }
 
@@ -562,6 +638,8 @@ pub(crate) struct AutomaticQuestionInput<'a> {
     pub evidence: EvidenceFilterResult,
     pub fixed: &'a [ContentRef],
     pub perspectives: Vec<(PerspectiveRecord, Vec<String>)>,
+    /// `SourceNotSent` markers of the records withheld before any body was read.
+    pub withheld: Vec<MissingPerspective>,
     /// Authoritative 1-based ordinal of the question being asked in its run,
     /// written by the assembler right after the topic frame, never user text.
     pub step: u32,
@@ -593,6 +671,8 @@ pub(crate) struct AutomaticAnswerReviewInput<'a> {
     pub topic: Option<(&'a str, &'a str)>,
     /// The authorized perspective records the question rested on.
     pub perspectives: Vec<(PerspectiveRecord, Vec<String>)>,
+    /// `SourceNotSent` markers of the records withheld before any body was read.
+    pub withheld: Vec<MissingPerspective>,
     pub evidence: EvidenceFilterResult,
     pub fixed: &'a [ContentRef],
     pub input_budget: u32,
@@ -613,6 +693,8 @@ pub(crate) struct AutomaticContextCheckInput<'a> {
     pub topic: Option<(&'a str, &'a str)>,
     /// The authorized perspective records the question rested on.
     pub perspectives: Vec<(PerspectiveRecord, Vec<String>)>,
+    /// `SourceNotSent` markers of the records withheld before any body was read.
+    pub withheld: Vec<MissingPerspective>,
     pub evidence: EvidenceFilterResult,
     pub fixed: &'a [ContentRef],
     pub input_budget: u32,
@@ -628,6 +710,8 @@ struct StepBlocks<'a> {
     settled: Option<&'a [String]>,
     topic: Option<(&'a str, &'a str)>,
     perspectives: Vec<(PerspectiveRecord, Vec<String>)>,
+    /// `SourceNotSent` markers of the records the prompt never carries.
+    withheld: Vec<MissingPerspective>,
 }
 
 /// One model citation located in a source body the provider received.
@@ -781,6 +865,7 @@ impl ContextAssembler {
             fixed_text,
             fixed,
             perspectives,
+            withheld,
             input_budget,
         } = input;
         let mut result = AssembledContext {
@@ -790,7 +875,7 @@ impl ContextAssembler {
             used_event_ids: Vec::new(),
             excluded_count: 0,
             excluded_reason: String::new(),
-            partial_perspective: PartialPerspective { input_budget: Some(input_budget), missing: Vec::new() },
+            partial_perspective: PartialPerspective { input_budget: Some(input_budget), missing: withheld },
         };
         let mut remaining = input_budget as usize;
         for (record, bodies) in perspectives {
@@ -818,28 +903,34 @@ impl ContextAssembler {
                 }
             }
         }
-        if !result.partial_perspective.missing.is_empty() {
+        let counts = missing_perspective_counts(&result.partial_perspective.missing);
+        if budget_omitted(&counts) {
             add_instruction(&mut result, "Some perspectives were omitted because of the input budget. Do not present this as a complete analysis.");
+        }
+        if counts[4] > 0 {
+            add_instruction(&mut result, WITHHELD_RECORDS_NOTICE);
         }
         result
     }
     /// Candidates retain creation order, while references reflect the current fold.
-    pub(crate) fn perspectives(
-        snapshot: &WorkbenchSnapshot,
-        viewer: Uuid,
-    ) -> Vec<PerspectiveRecord> {
+    pub(crate) fn perspectives(snapshot: &WorkbenchSnapshot, viewer: Uuid) -> Perspectives {
         let fold = super::workbench::Fold::from_snapshot(snapshot);
         Self::perspectives_with_fold(snapshot, viewer, &fold)
     }
 
     /// `perspectives` over a fold the caller already built from `snapshot`.
+    /// A record that rests on a connector material is withheld before any of
+    /// its bodies is referenced, for every viewer alike.
     pub(crate) fn perspectives_with_fold(
         snapshot: &WorkbenchSnapshot,
         viewer: Uuid,
         fold: &super::workbench::Fold,
-    ) -> Vec<PerspectiveRecord> {
+    ) -> Perspectives {
+        let lineage = super::connector_lineage::ConnectorLineage::of(snapshot, fold);
+        let readable = topic_evidence_readable(snapshot, viewer);
         let changes = visible_evidence_changes(snapshot, viewer, fold);
         let mut records = Vec::new();
+        let mut withheld = Vec::new();
         for recorded in &snapshot.events {
             let record = match &recorded.event {
                 DomainEvent::ClaimRecorded(created) => {
@@ -865,6 +956,17 @@ impl ContextAssembler {
                         }
                         EpistemicState::VerifiedFact => continue,
                     };
+                    // A claim resting on a connector material is judged on the
+                    // recorded citations alone; none of its bodies is looked up.
+                    if lineage.contains_claim(claim.claim_id) {
+                        if readable {
+                            withheld.push(WithheldRecord {
+                                kind,
+                                target: PerspectiveTarget::Claim { id: claim.claim_id },
+                            });
+                        }
+                        continue;
+                    }
                     PerspectiveRecord {
                         missing: MissingPerspective {
                             kind,
@@ -936,6 +1038,20 @@ impl ContextAssembler {
                         continue;
                     };
                     let (from, to) = (&from.current, &to.current);
+                    // Judged on the recorded edges before any body of either
+                    // endpoint is looked up.
+                    if lineage.contains_dispute(relation.claim_id, relation.related_claim_id) {
+                        if readable {
+                            withheld.push(WithheldRecord {
+                                kind: PerspectiveKind::UnresolvedDissent,
+                                target: PerspectiveTarget::Disputes {
+                                    from: relation.claim_id,
+                                    to: relation.related_claim_id,
+                                },
+                            });
+                        }
+                        continue;
+                    }
                     PerspectiveRecord {
                         missing: MissingPerspective {
                             kind: PerspectiveKind::UnresolvedDissent,
@@ -978,7 +1094,7 @@ impl ContextAssembler {
             // No inferred scope: each reference carries its actual topic through AD-8 and AD-11.
             records.push(record);
         }
-        records
+        Perspectives { records, withheld }
     }
 
     /// Enumerates the topics' perspective records that the viewer can read,
@@ -986,24 +1102,22 @@ impl ContextAssembler {
     fn visible_perspective_records<'a>(
         snapshot: &'a WorkbenchSnapshot,
         viewer: Uuid,
-        fold: &super::workbench::Fold,
+        records: Vec<PerspectiveRecord>,
     ) -> impl Iterator<Item = PerspectiveRecord> + 'a {
         use ideapot_domain::access::{decide_access, AccessDecision, AccessTarget};
-        Self::perspectives_with_fold(snapshot, viewer, fold)
-            .into_iter()
-            .filter(move |record| {
-                record.candidates.iter().all(|candidate| {
-                    candidate.topic_id == snapshot.access.facts.topic_id
-                        && decide_access(
-                            viewer,
-                            AccessTarget::SharedEvidence {
-                                topic: &snapshot.access.facts,
-                                private_owner: candidate.private_owner,
-                                shared_recipients: &candidate.shared_recipients,
-                            },
-                        ) == AccessDecision::Allow
-                })
+        records.into_iter().filter(move |record| {
+            record.candidates.iter().all(|candidate| {
+                candidate.topic_id == snapshot.access.facts.topic_id
+                    && decide_access(
+                        viewer,
+                        AccessTarget::SharedEvidence {
+                            topic: &snapshot.access.facts,
+                            private_owner: candidate.private_owner,
+                            shared_recipients: &candidate.shared_recipients,
+                        },
+                    ) == AccessDecision::Allow
             })
+        })
     }
 
     /// Compare against the assembled evidence, not just premise IDs: the same
@@ -1021,7 +1135,9 @@ impl ContextAssembler {
         } else {
             &[]
         };
-        Self::visible_perspective_records(snapshot, viewer, fold)
+        let Perspectives { records, withheld } =
+            Self::perspectives_with_fold(snapshot, viewer, fold);
+        Self::visible_perspective_records(snapshot, viewer, records)
             .filter(|record| {
                 record.shape.evidence_changed()
                     || !record.candidates.iter().all(|candidate| {
@@ -1036,6 +1152,9 @@ impl ContextAssembler {
                         .all(|event| context.used_event_ids.contains(event))
             })
             .map(|record| record.missing)
+            // A withheld record was never carried either; it keeps the kind
+            // its state would have had (the claim's own, member-visible one).
+            .chain(withheld.into_iter().map(WithheldRecord::omitted))
             .chain(
                 // The wording prompt never carries an objection, so every
                 // readable one is omitted. Metadata only: a cited material
@@ -1060,6 +1179,17 @@ impl ContextAssembler {
                     }),
             )
             .collect()
+    }
+
+    /// Whether the objection, or the claim it is about, rests on a connector
+    /// material; judged from the recorded citations alone.
+    pub(crate) fn objection_rests_on_unsent_source(
+        snapshot: &WorkbenchSnapshot,
+        objection_id: Uuid,
+    ) -> bool {
+        let fold = super::workbench::Fold::from_snapshot(snapshot);
+        super::connector_lineage::ConnectorLineage::of(snapshot, &fold)
+            .contains_objection(objection_id)
     }
 
     /// Use the same viewer-scoped projection and snapshot as the question's
@@ -1333,6 +1463,7 @@ impl ContextAssembler {
             evidence,
             fixed,
             perspectives,
+            withheld,
             input_budget,
             approval,
             model_id,
@@ -1348,7 +1479,7 @@ impl ContextAssembler {
             data: format!("사안 제목: {title}\n사안 목적: {purpose}\n\n사용자 질문: {question}\n\n관점 기록:\n"),
             used_content: Vec::new(), used_event_ids: Vec::new(),
             excluded_count: evidence.excluded_count, excluded_reason: evidence.excluded_reason.clone(),
-            partial_perspective: PartialPerspective { input_budget: Some(input_budget), missing: Vec::new() },
+            partial_perspective: PartialPerspective { input_budget: Some(input_budget), missing: withheld },
         };
         if let Some(paragraph) = facilitation_mode.and_then(facilitation_mode_prompt) {
             result.instructions.push_str(paragraph);
@@ -1401,13 +1532,20 @@ impl ContextAssembler {
             }
             if !answer.partial_perspective.missing.is_empty() {
                 let counts = missing_perspective_counts(&answer.partial_perspective.missing);
-                block.push_str(&format!(
-                    "[이전 답변의 관점 누락] 당시 입력 예산으로 미해결 이견 {}개, 조건 {}개, 불확실성 {}개가 빠진 답변이다.\n",
-                    counts[0], counts[1], counts[2]
-                ));
-                if counts[3] > 0 {
+                if budget_omitted(&counts) {
+                    block.push_str(&format!(
+                        "[이전 답변의 관점 누락] 당시 입력 예산으로 미해결 이견 {}개, 조건 {}개, 불확실성 {}개가 빠진 답변이다.\n",
+                        counts[0], counts[1], counts[2]
+                    ));
+                    if counts[3] > 0 {
+                        block.push_str(
+                            "[이전 답변의 이의 누락] 선택한 이의 기록은 당시 입력 예산으로 빠졌다.\n",
+                        );
+                    }
+                }
+                if counts[4] > 0 {
                     block.push_str(
-                        "[이전 답변의 이의 누락] 선택한 이의 기록은 당시 입력 예산으로 빠졌다.\n",
+                        "[이전 답변의 보류 기록] 출처를 AI로 보내지 않는 기록이 빠진 답변이다.\n",
                     );
                 }
             }
@@ -1424,13 +1562,16 @@ impl ContextAssembler {
         for block in turns.iter().rev() {
             result.data.push_str(block);
         }
-        if !result.partial_perspective.missing.is_empty() {
+        let counts = missing_perspective_counts(&result.partial_perspective.missing);
+        if budget_omitted(&counts) {
             let note = perspectives_omitted_note(&result.partial_perspective.missing);
             add_instruction(&mut result, &note);
-            let counts = missing_perspective_counts(&result.partial_perspective.missing);
             if counts[3] > 0 {
                 add_instruction(&mut result, "The selected objection was omitted because of the input budget. Do not imply that its facts were considered; ask for narrower input.");
             }
+        }
+        if counts[4] > 0 {
+            add_instruction(&mut result, WITHHELD_RECORDS_NOTICE);
         }
         Ok(result)
     }
@@ -1454,6 +1595,7 @@ impl ContextAssembler {
             evidence,
             fixed,
             perspectives,
+            withheld,
             input_budget,
             approval,
             model_id,
@@ -1525,7 +1667,7 @@ impl ContextAssembler {
             excluded_reason: evidence.excluded_reason.clone(),
             partial_perspective: PartialPerspective {
                 input_budget: Some(input_budget),
-                missing: Vec::new(),
+                missing: withheld,
             },
         };
         for reference in fixed {
@@ -1542,10 +1684,7 @@ impl ContextAssembler {
         }
         let mut remaining = input_budget as usize;
         let included = take_perspectives(&mut result, perspectives, &mut remaining);
-        if !result.partial_perspective.missing.is_empty() {
-            let note = perspectives_omitted_note(&result.partial_perspective.missing);
-            add_instruction(&mut result, &note);
-        }
+        add_omission_notes(&mut result);
         Ok((result, included))
     }
 
@@ -1728,6 +1867,7 @@ impl ContextAssembler {
             evidence,
             fixed,
             perspectives,
+            withheld,
             step,
             exchanges,
             notes,
@@ -1752,7 +1892,7 @@ impl ContextAssembler {
             excluded_reason: evidence.excluded_reason.clone(),
             partial_perspective: PartialPerspective {
                 input_budget: Some(input_budget),
-                missing: Vec::new(),
+                missing: withheld,
             },
         };
         for reference in fixed {
@@ -1814,10 +1954,7 @@ impl ContextAssembler {
                 result.data.push_str(block);
             }
         }
-        if !result.partial_perspective.missing.is_empty() {
-            let note = perspectives_omitted_note(&result.partial_perspective.missing);
-            add_instruction(&mut result, &note);
-        }
+        add_omission_notes(&mut result);
         Ok(result)
     }
 
@@ -1852,7 +1989,7 @@ impl ContextAssembler {
             excluded_reason: evidence.excluded_reason.clone(),
             partial_perspective: PartialPerspective {
                 input_budget: Some(input_budget),
-                missing: Vec::new(),
+                missing: blocks.withheld,
             },
         };
         for reference in fixed {
@@ -1902,10 +2039,7 @@ impl ContextAssembler {
             result.data.push_str("\n관점 기록:\n");
             take_perspectives(&mut result, blocks.perspectives, &mut remaining);
         }
-        if !result.partial_perspective.missing.is_empty() {
-            let note = perspectives_omitted_note(&result.partial_perspective.missing);
-            add_instruction(&mut result, &note);
-        }
+        add_omission_notes(&mut result);
         Ok(result)
     }
 
@@ -1924,6 +2058,7 @@ impl ContextAssembler {
             answer,
             topic,
             perspectives,
+            withheld,
             evidence,
             fixed,
             input_budget,
@@ -1940,6 +2075,7 @@ impl ContextAssembler {
                 settled: None,
                 topic,
                 perspectives,
+                withheld,
             },
             evidence,
             fixed,
@@ -1966,6 +2102,7 @@ impl ContextAssembler {
             settled,
             topic,
             perspectives,
+            withheld,
             evidence,
             fixed,
             input_budget,
@@ -1982,6 +2119,7 @@ impl ContextAssembler {
                 settled: Some(settled),
                 topic,
                 perspectives,
+                withheld,
             },
             evidence,
             fixed,
@@ -2117,6 +2255,7 @@ mod tests {
                 authorization_position: LedgerPosition(1),
             },
             fixed: &[reference(1), reference(2), reference(3)],
+            withheld: Vec::new(),
             perspectives: records,
             input_budget: budget,
             approval: &approval(),
@@ -2343,6 +2482,7 @@ mod tests {
                 authorization_position: LedgerPosition(1),
             },
             fixed: &[],
+            withheld: Vec::new(),
             perspectives: Vec::new(),
             input_budget: 100,
             approval: &approval(),
@@ -2413,6 +2553,7 @@ mod tests {
                     authorization_position: crate::LedgerPosition(1),
                 },
                 fixed: &[reference(1), reference(2), reference(3)],
+                withheld: Vec::new(),
                 perspectives: vec![objection("Recorded reason", 1)],
                 input_budget: 12000,
                 approval: &approval(),
@@ -2453,6 +2594,7 @@ mod tests {
                         authorization_position: crate::LedgerPosition(1),
                     },
                     fixed: &[reference(1), reference(2), reference(3)],
+                    withheld: Vec::new(),
                     perspectives: if selected {
                         vec![objection(reason, 0)]
                     } else {
@@ -2505,6 +2647,7 @@ mod tests {
                             authorization_position: LedgerPosition(1),
                         },
                         fixed: &[reference(1), reference(2), reference(3)],
+                        withheld: Vec::new(),
                         perspectives: if selected_objection {
                             vec![objection("recorded reason", 0)]
                         } else {
@@ -2618,6 +2761,7 @@ mod tests {
             materials,
             evidence: check_evidence(),
             fixed: &[reference(1), reference(2), reference(3)],
+            withheld: Vec::new(),
             perspectives: records,
             input_budget: budget,
             approval: &approval(),
@@ -2814,6 +2958,7 @@ mod tests {
             materials: &[],
             evidence: check_evidence(),
             fixed: &[reference(1), reference(99), reference(2)],
+            withheld: Vec::new(),
             perspectives: Vec::new(),
             input_budget: 100,
             approval: &approval(),
@@ -2843,6 +2988,7 @@ mod tests {
                 authorization_position: LedgerPosition(1),
             },
             fixed: &[],
+            withheld: Vec::new(),
             perspectives: Vec::new(),
             input_budget: 100,
             approval: &approval(),
@@ -3149,6 +3295,7 @@ mod tests {
             question: "Q?",
             answer,
             topic: None,
+            withheld: Vec::new(),
             perspectives: Vec::new(),
             evidence: step_evidence(),
             fixed: &fixed,
@@ -3181,6 +3328,7 @@ mod tests {
             answer: "A",
             settled: &[],
             topic: None,
+            withheld: Vec::new(),
             perspectives: Vec::new(),
             evidence: step_evidence(),
             fixed: &[],
@@ -3208,6 +3356,7 @@ mod tests {
             answer: "A",
             settled: &[],
             topic: None,
+            withheld: Vec::new(),
             perspectives: Vec::new(),
             evidence,
             fixed: &[],
@@ -3232,6 +3381,7 @@ mod tests {
             answer: "ANSWER-TEXT",
             settled: &settled,
             topic: Some(("TITLE-TEXT", "PURPOSE-TEXT")),
+            withheld: Vec::new(),
             perspectives: records,
             evidence: step_evidence(),
             fixed: &[],
@@ -3315,6 +3465,7 @@ mod tests {
             question: "QUESTION-TEXT",
             answer: "ANSWER-TEXT",
             topic: Some(("TITLE-TEXT", "PURPOSE-TEXT")),
+            withheld: Vec::new(),
             perspectives: vec![record(7, PerspectiveKind::Uncertainty, "PERSPECTIVE-BODY")],
             evidence: step_evidence(),
             fixed: &[],
@@ -3352,6 +3503,7 @@ mod tests {
                     authorization_position: LedgerPosition(1),
                 },
                 fixed: &[],
+                withheld: Vec::new(),
                 perspectives: Vec::new(),
                 step: 1,
                 exchanges: &[],
@@ -3526,6 +3678,7 @@ mod tests {
             question: &text("question"),
             evidence: evidence_with((10..=14).chain(10..=11)),
             fixed: &[reference(1)],
+            withheld: Vec::new(),
             perspectives: records,
             input_budget: 100_000,
             approval: &approval(),
@@ -3562,6 +3715,7 @@ mod tests {
                 purpose: &purpose,
                 fixed_text: &fixed_text,
                 fixed: vec![reference(1)],
+                withheld: Vec::new(),
                 perspectives: records,
                 input_budget: 100_000,
             });
@@ -3602,6 +3756,7 @@ mod tests {
                 materials: &materials,
                 evidence: check_evidence(),
                 fixed: &[reference(1)],
+                withheld: Vec::new(),
                 perspectives: records,
                 input_budget: 100_000,
                 approval: &approval(),
@@ -3694,6 +3849,7 @@ mod tests {
                 purpose: &purpose,
                 evidence: evidence_with((10..=14).chain(20..=22)),
                 fixed: &[reference(1)],
+                withheld: Vec::new(),
                 perspectives: records,
                 step: 2,
                 exchanges: &exchanges,
@@ -3724,6 +3880,7 @@ mod tests {
                 question: &question,
                 answer: &answer,
                 topic: Some((title.as_str(), purpose.as_str())),
+                withheld: Vec::new(),
                 perspectives: records,
                 evidence: step_evidence(),
                 fixed: &[],
@@ -3759,6 +3916,7 @@ mod tests {
                 answer: &answer,
                 settled: &settled,
                 topic: Some((title.as_str(), purpose.as_str())),
+                withheld: Vec::new(),
                 perspectives: records,
                 evidence: step_evidence(),
                 fixed: &[],
@@ -3781,6 +3939,7 @@ mod tests {
                 purpose: "p",
                 fixed_text: "f",
                 fixed: Vec::new(),
+                withheld: Vec::new(),
                 perspectives: records,
                 input_budget: 0,
             });

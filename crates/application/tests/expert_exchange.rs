@@ -318,6 +318,7 @@ impl World {
             &ideapot_application::ExpertRequestPorts {
                 commit: self.store.as_ref(),
                 reader: self.store.as_ref(),
+                workbench: self.store.as_ref(),
                 ids: &self.ids,
                 clock: &self.clock,
             },

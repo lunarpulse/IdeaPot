@@ -255,6 +255,7 @@ pub(crate) fn ask_failure(sentence: &str) -> Msg {
         crate::machine_text::REQUEST_DENIED => Msg::AskFailDenied,
         crate::machine_text::AI_UNAVAILABLE => Msg::AskFailUnavailable,
         crate::machine_text::BUDGET_EXHAUSTED => Msg::BudgetExhausted,
+        crate::machine_text::SOURCE_NOT_SENT => Msg::ConnectorSourceNotSent,
         _ => Msg::AskNotAnswered,
     }
 }
@@ -996,6 +997,9 @@ pub(crate) fn SummaryFormView(
         Some(FormStatus::Rejected(sentence)) => {
             match crate::machine_text::model_call_failure(&sentence) {
                 Some(charged) => Some(FormStatus::Refused(charged)),
+                None if sentence == crate::machine_text::SOURCE_NOT_SENT => {
+                    Some(FormStatus::Refused(Msg::ConnectorSourceNotSent))
+                }
                 None => Some(FormStatus::Rejected(sentence)),
             }
         }
@@ -2217,6 +2221,7 @@ mod tests {
             (JobFailureWire::BudgetExhausted, Msg::BudgetExhausted),
             (JobFailureWire::Conflict, Msg::AskFailConflict),
             (JobFailureWire::AiUnavailable, Msg::AskFailUnavailable),
+            (JobFailureWire::SourceNotSent, Msg::ConnectorSourceNotSent),
             (JobFailureWire::InvalidRequest, Msg::AskNotAnswered),
             (JobFailureWire::Unavailable, Msg::AskNotAnswered),
             (JobFailureWire::Unknown, Msg::AskNotAnswered),

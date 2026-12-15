@@ -1244,7 +1244,9 @@ pub(crate) mod tests {
             "{record}"
         );
         assert!(
-            record.contains("Only you can open it; online material cannot be shared yet."),
+            record.contains(
+                "Only you can open it, and anyone you explicitly share its stored copy with."
+            ),
             "{record}"
         );
     }

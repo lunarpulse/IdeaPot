@@ -4141,6 +4141,31 @@ pub(crate) enum Msg {
     OnlineScopeRevoked,
     OnlineScopeRevokedNote,
     // </11.4>
+    // <11.5> The omission notice of an AI answer that left out records whose
+    // sources are never sent to the AI.
+    PartialCountSourceNotSent {
+        count: usize,
+    },
+    PartialViewSourceNotSent {
+        n: usize,
+    },
+    SharingBoundaryHeading,
+    SourceBoundaryPublicWeb,
+    SourceBoundaryConnectionInternal,
+    SharingBoundaryLine {
+        title: String,
+        boundary: String,
+    },
+    SharingBoundaryNoAccess,
+    SharingBoundaryNoOnward,
+    SharingBoundaryPrivateWarning,
+    SharingBoundaryAckLegend,
+    SharingBoundaryAck,
+    SharingBoundaryAckNeeded,
+    SharedOnlineNote,
+    ConnectorSourceNotSent,
+    CitesOnlineMaterialNote,
+    // </11.5>
 }
 
 impl Msg {
@@ -7805,6 +7830,26 @@ impl Msg {
         Msg::OnlineScopeRevoked,
         Msg::OnlineScopeRevokedNote,
         // </11.4>
+        // <11.5>
+        Msg::PartialCountSourceNotSent { count: 0 },
+        Msg::PartialViewSourceNotSent { n: 0 },
+        Msg::SharingBoundaryHeading,
+        Msg::SourceBoundaryPublicWeb,
+        Msg::SourceBoundaryConnectionInternal,
+        Msg::SharingBoundaryLine {
+            title: String::new(),
+            boundary: String::new(),
+        },
+        Msg::SharingBoundaryNoAccess,
+        Msg::SharingBoundaryNoOnward,
+        Msg::SharingBoundaryPrivateWarning,
+        Msg::SharingBoundaryAckLegend,
+        Msg::SharingBoundaryAck,
+        Msg::SharingBoundaryAckNeeded,
+        Msg::SharedOnlineNote,
+        Msg::ConnectorSourceNotSent,
+        Msg::CitesOnlineMaterialNote,
+        // </11.5>
     ];
 }
 
@@ -10272,6 +10317,23 @@ fn example_index(msg: &Msg) -> usize {
         Msg::OnlineScopeRevoked => 2355,
         Msg::OnlineScopeRevokedNote => 2356,
         // </11.4>
+        // <11.5>
+        Msg::PartialCountSourceNotSent { .. } => 2357,
+        Msg::PartialViewSourceNotSent { .. } => 2358,
+        Msg::SharingBoundaryHeading => 2359,
+        Msg::SourceBoundaryPublicWeb => 2360,
+        Msg::SourceBoundaryConnectionInternal => 2361,
+        Msg::SharingBoundaryLine { .. } => 2362,
+        Msg::SharingBoundaryNoAccess => 2363,
+        Msg::SharingBoundaryNoOnward => 2364,
+        Msg::SharingBoundaryPrivateWarning => 2365,
+        Msg::SharingBoundaryAckLegend => 2366,
+        Msg::SharingBoundaryAck => 2367,
+        Msg::SharingBoundaryAckNeeded => 2368,
+        Msg::SharedOnlineNote => 2369,
+        Msg::ConnectorSourceNotSent => 2370,
+        Msg::CitesOnlineMaterialNote => 2371,
+        // </11.5>
     }
 }
 
@@ -11052,7 +11114,7 @@ mod tests {
             (Msg::PermissionChoice, "Your choice"),
             (Msg::PermissionTopicMembers, "Every topic member can open it."),
             (Msg::PermissionOnlyMe, "Only you can open it, and anyone you explicitly share it with."),
-            (Msg::PermissionOnline, "Only you can open it; online material cannot be shared yet."),
+            (Msg::PermissionOnline, "Only you can open it, and anyone you explicitly share its stored copy with."),
             (Msg::PermissionEvidenceAndAi, "Can be cited as evidence and selected as input when you generate a private AI summary."),
             (Msg::PermissionEvidenceNoAi, "Can be cited as evidence; never sent to the AI."),
             (Msg::PermissionExcluded, "Not offered as evidence or AI context."),
@@ -11144,7 +11206,7 @@ mod tests {
             (Msg::DefaultNone, "No sharing default is set. Choose explicitly."),
             (Msg::DefaultLoading, "Loading sharing default…"),
             (Msg::DefaultFailed, "Sharing defaults could not be loaded. Choose visibility explicitly."),
-            (Msg::OnlineNotice, "Online material is fetched from an allowed source when you preview it and again when you register it. Only you can see it. It cannot be shared yet and is never sent to the AI."),
+            (Msg::OnlineNotice, "Online material is fetched from an allowed source when you preview it and again when you register it. Only you can see it until you share its stored copy with members you choose. It is never sent to the AI."),
             (Msg::OnlineNoSources, "No online sources are allowed for this topic. A sharing administrator can allow them."),
             (Msg::OnlineStoredNote, "What will be stored: the address, the source, the collection time, the version and the text copy below."),
             (Msg::OnlineUnconfirmedNote, "What will be stored: the address, the source, the collection time and this reason. The material is marked unconfirmed and is never offered as evidence or AI context."),

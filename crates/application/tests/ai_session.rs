@@ -1294,7 +1294,7 @@ async fn summary_uses_selected_turn_only_and_debits_once_on_retry() {
         })
         .expect("lineage");
     assert_eq!(used.0, "share-summary");
-    assert_eq!(used.1, "share-summary-v3");
+    assert_eq!(used.1, "share-summary-v4");
     assert!(used.2.contains(&content_ref(60)));
     assert!(used.2.contains(&content_ref(61)));
     assert!(!used.2.contains(&content_ref(70)));

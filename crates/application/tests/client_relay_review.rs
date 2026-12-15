@@ -2842,3 +2842,155 @@ async fn unconfirmed_pdf_material_is_not_a_client_relay_candidate() {
     assert_eq!(recorded.review, receipt.review);
     assert_eq!(recorded.evidence, citation(confirmed, 1));
 }
+
+/// The owner's fetched web material, committed raw under an active scope grant
+/// with the registration's `audience` as given: a Topic members connector
+/// material is a state no registration produces.
+async fn commit_fetched_online(
+    f: &Fixture,
+    title: &str,
+    audience: ideapot_application::MaterialAudience,
+) -> Uuid {
+    use ideapot_application::{
+        ConnectorKind, ConnectorSource, ConnectorVersion, ContentDigest, ContentWrite,
+        MaterialRegistered, OnlineFormat, SourceBoundary,
+    };
+    let grant = ideapot_application::testkit::connector_stub::seed_connector_scope(
+        f.store.as_ref(),
+        f.store.as_ref(),
+        f.topic,
+        "fake-docs",
+        "http://connector-fake:8090",
+        "/",
+    )
+    .await;
+    let material = id(0x0FF3_0000);
+    let text = |n: u128| ContentRef {
+        content_id: id(0x0FF3_0000 + n),
+        version: 1,
+    };
+    let event = DomainEvent::MaterialRegistered(MaterialRegistered {
+        schema_version: 1,
+        material_id: material,
+        topic_id: f.topic,
+        title: text(1),
+        body: text(2),
+        original_location: Some(text(3)),
+        source_revision: Some(text(5)),
+        authored_at_micros: None,
+        audience,
+        registered_by: id(OWNER),
+        attachment: None,
+        offline: None,
+        connector: Some(ConnectorSource {
+            kind: ConnectorKind::Web,
+            connection: "fake-docs".into(),
+            provider: text(4),
+            boundary: SourceBoundary::ConnectionInternal,
+            collected_at_micros: 1_700_000_000_000_000,
+            version: Some(ConnectorVersion::ETag),
+            format: Some(OnlineFormat::Markdown),
+            body_sha256: Some(ContentDigest::of(b"Online text")),
+            issue: None,
+            revision: None,
+            grant: Some(grant),
+        }),
+    });
+    let command = f.command();
+    f.store
+        .commit(CommitBatch {
+            expected_versions: vec![ExpectedStreamVersion {
+                stream_id: material,
+                version: 0,
+            }],
+            topic_guard: None,
+            events: vec![RecordedDomainEvent {
+                header: EventHeader {
+                    schema_version: 1,
+                    event_id: f.command(),
+                    causation_id: command,
+                    correlation_id: command,
+                    actor: human(OWNER).actor,
+                    recorded_at: NOW_MS * 1_000,
+                    stream_id: material,
+                    payload: canonicalize(&event),
+                },
+                event,
+            }],
+            content_writes: [
+                (1, title),
+                (2, "Online text"),
+                (3, "http://connector-fake:8090/docs/spec.md"),
+                (4, "Fake team docs"),
+                (5, "\"v1\""),
+            ]
+            .into_iter()
+            .map(|(n, body)| ContentWrite {
+                reference: text(n),
+                body: body.into(),
+            })
+            .collect(),
+            attachment_writes: Vec::new(),
+            reservation_judged_at_micros: None,
+            idempotency: IdempotencyRecord {
+                key: IdempotencyKey {
+                    principal_id: id(OWNER),
+                    command_type: "RawMaterial".into(),
+                    scope_marker: material.to_string(),
+                    key: command,
+                },
+                request_digest: [9; 32],
+                result_bytes: b"{}".to_vec(),
+            },
+        })
+        .await
+        .expect("raw fetched online material");
+    material
+}
+
+/// A fetched connector material is never a client-review evidence candidate
+/// and never citable, even when its registration says Topic members; the
+/// owner's ordinary Topic members material stays citable.
+#[tokio::test]
+async fn a_connector_material_is_not_a_client_relay_candidate_whatever_its_audience() {
+    use ideapot_application::MaterialAudience;
+    const CONNECTOR_TITLE: &str = "Owner's fetched spec";
+    let (f, _) = Fixture::relayed().await;
+    let online = commit_fetched_online(&f, CONNECTOR_TITLE, MaterialAudience::TopicMembers).await;
+    for viewer in [OWNER, C] {
+        let read = f.read(viewer).await;
+        let candidates: Vec<_> = read
+            .review_evidence_candidates
+            .iter()
+            .map(|candidate| (candidate.material_id, candidate.title.as_str()))
+            .collect();
+        assert_eq!(candidates, vec![(f.evidence, EVIDENCE_TITLE)], "{viewer}");
+        let json = serde_json::to_string(&read).unwrap();
+        assert!(!json.contains(CONNECTOR_TITLE), "{viewer}: {json}");
+    }
+    let count = f.store.event_count();
+    for who in [OWNER, C] {
+        assert_eq!(
+            f.review(
+                who,
+                RecordClientReviewRequest {
+                    evidence: citation(online, 1),
+                    ..f.request(1, ClientReviewOutcomeKind::Accepted)
+                },
+            )
+            .await,
+            Err(invalid(NO_SUCH_EVIDENCE)),
+            "{who}"
+        );
+    }
+    assert_eq!(f.store.event_count(), count);
+    f.review(
+        OWNER,
+        RecordClientReviewRequest {
+            evidence: citation(f.evidence, 1),
+            ..f.request(1, ClientReviewOutcomeKind::Accepted)
+        },
+    )
+    .await
+    .expect("the ordinary material is citable");
+}

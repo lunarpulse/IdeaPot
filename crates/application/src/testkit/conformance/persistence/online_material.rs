@@ -194,7 +194,7 @@ pub(super) async fn online_material(
         .find(|material| material.material_id == receipt.material_id)
         .expect("online_material: registrant sees it");
     assert_eq!(material.channel, "Online material");
-    assert!(material.online.is_some() && !material.can_share && !material.can_revise);
+    assert!(material.online.is_some() && material.can_share && !material.can_revise);
     assert!(service
         .read(owner, topic)
         .await

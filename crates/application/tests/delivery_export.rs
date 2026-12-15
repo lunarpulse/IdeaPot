@@ -4662,3 +4662,150 @@ async fn a_re_delivery_export_racing_a_branch_delivery_is_a_conflict() {
     assert_eq!(f.links().len(), 1, "the loser left no link");
     assert_eq!(f.exports().len(), 2);
 }
+
+const CONNECTOR_TITLE: &str = "CONNECTOR_DOC_TITLE";
+
+/// Commits, directly, PRD draft 2: draft 1's text and lineage plus an evidence
+/// entry naming `material`, the way a draft generated before connector
+/// materials were excluded could have recorded one.
+async fn commit_draft_naming_material(f: &Fixture, material: Uuid) {
+    use ideapot_application::{DraftSection, IdPort, LineageEntry, LineageSource};
+    let mut draft = f
+        .store
+        .events()
+        .into_iter()
+        .find_map(|recorded| match recorded.event {
+            DomainEvent::GeneratedArtifact(GeneratedArtifactEvent::DraftGenerated(draft)) => {
+                Some(draft)
+            }
+            _ => None,
+        })
+        .expect("draft v1");
+    let text = f.store.content(&draft.body).expect("draft text");
+    draft.version += 1;
+    draft.body = ContentRef {
+        content_id: f.ids.next_uuid(),
+        version: 1,
+    };
+    let event_id = draft.lineage[0].event_id;
+    let at = draft
+        .lineage
+        .partition_point(|entry| entry.section <= DraftSection::PremisesAndEvidence);
+    draft.lineage.insert(
+        at,
+        LineageEntry {
+            section: DraftSection::PremisesAndEvidence,
+            source: LineageSource::Evidence,
+            event_id,
+            content: None,
+            source_id: Some(material),
+            related_id: None,
+            version: Some(1),
+            state: None,
+            member: None,
+            statement: None,
+        },
+    );
+    let stream = generated_artifact_stream_id(f.topic);
+    let version = f
+        .store
+        .events()
+        .iter()
+        .filter(|recorded| recorded.header.stream_id == stream)
+        .count() as u64;
+    let reference = draft.body.clone();
+    let event = DomainEvent::GeneratedArtifact(GeneratedArtifactEvent::DraftGenerated(draft));
+    let key = f.command();
+    f.store
+        .commit(CommitBatch {
+            topic_guard: None,
+            expected_versions: vec![ExpectedStreamVersion {
+                stream_id: stream,
+                version,
+            }],
+            events: vec![RecordedDomainEvent {
+                header: EventHeader {
+                    schema_version: 1,
+                    event_id: f.ids.next_event_id(),
+                    causation_id: key,
+                    correlation_id: key,
+                    actor: human(A).actor,
+                    recorded_at: NOW_MICROS,
+                    stream_id: stream,
+                    payload: canonicalize(&event),
+                },
+                event,
+            }],
+            content_writes: vec![ideapot_application::ContentWrite {
+                reference,
+                body: text,
+            }],
+            attachment_writes: Vec::new(),
+            reservation_judged_at_micros: None,
+            idempotency: IdempotencyRecord {
+                key: IdempotencyKey {
+                    principal_id: id(A),
+                    command_type: "SeedRawDraft".into(),
+                    scope_marker: f.topic.to_string(),
+                    key,
+                },
+                request_digest: [7; 32],
+                result_bytes: Vec::new(),
+            },
+        })
+        .await
+        .expect("the historical draft commits");
+}
+
+#[tokio::test]
+async fn a_draft_recorded_with_connector_evidence_is_never_listed_previewed_or_exported() {
+    let f = Fixture::new().await;
+    let before = f.records(A).await.expect("candidates");
+    assert!(before.items.iter().any(|item| item.item == prd(1)));
+    let doc = Uuid::from_u128(0xC011_0001);
+    ideapot_application::testkit::connector_stub::seed_connector_material(
+        f.store.as_ref(),
+        f.store.as_ref(),
+        f.topic,
+        doc,
+        id(A),
+        CONNECTOR_TITLE,
+        "Connector body",
+    )
+    .await;
+    commit_draft_naming_material(&f, doc).await;
+    let written = f.store.event_count();
+    // The official record is untouched and still offered; the newest PRD
+    // draft reaches the connector material, so no draft is offered at all.
+    for viewer in [OWNER, A, B, C] {
+        let read = f.records(viewer).await.expect("candidates");
+        assert!(read.items.iter().any(|item| item.item == official(1)));
+        assert!(
+            read.items
+                .iter()
+                .all(|item| !matches!(item.item, HandoffItemWire::ArtifactDraft { .. })),
+            "viewer {viewer}"
+        );
+        assert!(!serde_json::to_string(&read)
+            .unwrap()
+            .contains(CONNECTOR_TITLE));
+    }
+    // Choosing it anyway is the refusal of any other private source, for the
+    // preview and for the export, which writes nothing.
+    for viewer in [OWNER, A] {
+        assert_eq!(
+            f.preview(viewer, vec![yes(official(1)), yes(prd(2))])
+                .await
+                .unwrap_err(),
+            invalid(SELECTION_CHANGED),
+            "viewer {viewer}"
+        );
+    }
+    let request = f.export_request(vec![yes(official(1)), yes(prd(2))], &"0".repeat(64));
+    assert_eq!(
+        f.export(A, request).await.unwrap_err(),
+        invalid(NOT_ALL_INCLUDED)
+    );
+    assert_eq!(f.store.event_count(), written);
+    assert!(f.exports().is_empty());
+}

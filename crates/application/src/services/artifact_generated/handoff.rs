@@ -123,6 +123,15 @@ impl GeneratedInputs {
             .is_some_and(|collected| collected.private_lineage)
     }
 
+    /// Whether a stored draft's recorded lineage reaches a connector material
+    /// or a record derived from one, however long ago it was generated.
+    pub(crate) fn draft_private(&self, record: &DraftRecord) -> bool {
+        self.collected.as_ref().is_some_and(|collected| {
+            let lineage = &record.generated.lineage;
+            collected.derives_from_connector(lineage) || collected.wording_from_connector(lineage)
+        })
+    }
+
     /// The counts a candidate's lineage line shows, from common-visible
     /// inputs only: premise claims, evidence materials, open points.
     pub(crate) fn official_counts(&self) -> Option<(usize, usize, usize)> {

@@ -484,7 +484,7 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::PermissionChoice => "Your choice".into(),
         Msg::PermissionTopicMembers => "Every topic member can open it.".into(),
         Msg::PermissionOnlyMe => "Only you can open it, and anyone you explicitly share it with.".into(),
-        Msg::PermissionOnline => "Only you can open it; online material cannot be shared yet.".into(),
+        Msg::PermissionOnline => "Only you can open it, and anyone you explicitly share its stored copy with.".into(),
         Msg::PermissionEvidenceAndAi => "Can be cited as evidence and selected as input when you generate a private AI summary.".into(),
         Msg::PermissionEvidenceNoAi => "Can be cited as evidence; never sent to the AI.".into(),
         Msg::PermissionExcluded => "Not offered as evidence or AI context.".into(),
@@ -587,7 +587,7 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::DefaultNone => "No sharing default is set. Choose explicitly.".into(),
         Msg::DefaultLoading => "Loading sharing default…".into(),
         Msg::DefaultFailed => "Sharing defaults could not be loaded. Choose visibility explicitly.".into(),
-        Msg::OnlineNotice => "Online material is fetched from an allowed source when you preview it and again when you register it. Only you can see it. It cannot be shared yet and is never sent to the AI.".into(),
+        Msg::OnlineNotice => "Online material is fetched from an allowed source when you preview it and again when you register it. Only you can see it until you share its stored copy with members you choose. It is never sent to the AI.".into(),
         Msg::OnlineNoSources => "No online sources are allowed for this topic. A sharing administrator can allow them.".into(),
         Msg::OnlineStoredNote => "What will be stored: the address, the source, the collection time, the version and the text copy below.".into(),
         Msg::OnlineUnconfirmedNote => "What will be stored: the address, the source, the collection time and this reason. The material is marked unconfirmed and is never offered as evidence or AI context.".into(),
@@ -2547,6 +2547,23 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::OnlineScopeRevoked => "Connector scope revoked".into(),
         Msg::OnlineScopeRevokedNote => "An administrator revoked the scope this material was fetched under. It keeps its recorded versions, but it cannot be imported again, refreshed, or cited as new evidence.".into(),
         // </11.4>
+        // <11.5>
+        Msg::PartialCountSourceNotSent { count } => if count == 1 { format!("{count} record whose source is not sent to the AI") } else { format!("{count} records whose sources are not sent to the AI") }.into(),
+        Msg::PartialViewSourceNotSent { n } => format!("View withheld record {n}").into(),
+        Msg::SharingBoundaryHeading => "Source boundary".into(),
+        Msg::SourceBoundaryPublicWeb => "Public web".into(),
+        Msg::SourceBoundaryConnectionInternal => "Connection-internal document".into(),
+        Msg::SharingBoundaryLine { title, boundary } => format!("“{title}” comes from this source boundary: {boundary}.").into(),
+        Msg::SharingBoundaryNoAccess => "The members you choose will see the stored copy and its source address. Sharing it does not give them access to the original, and the copy does not follow later changes at the source.".into(),
+        Msg::SharingBoundaryNoOnward => "Sharing inside this topic never allows sending this material, or anything that cites it, to an AI provider or handing it off outside the topic.".into(),
+        Msg::SharingBoundaryPrivateWarning => "Warning: the source is not public. Make sure the members you choose may read this content; IdeaPot cannot check their access at the source.".into(),
+        Msg::SharingBoundaryAckLegend => "Confirm the copy".into(),
+        Msg::SharingBoundaryAck => "I am giving the members I choose a copy of this material. They do not get access to its source.".into(),
+        Msg::SharingBoundaryAckNeeded => "Confirm that you are giving a copy of this material before you share it.".into(),
+        Msg::ConnectorSourceNotSent => "Nothing was sent: this request used material whose source cannot be sent to the AI. No question was used, and you do not need to retry.".into(),
+        Msg::SharedOnlineNote => "This is a stored copy of online material. It does not give you access to the original, and it is never sent to an AI provider or handed off outside the topic.".into(),
+        Msg::CitesOnlineMaterialNote => "This cites online material, so it is never sent to the AI or handed off outside the topic.".into(),
+        // </11.5>
     }
 }
 

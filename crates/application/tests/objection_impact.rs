@@ -3026,6 +3026,6 @@ async fn summary_of_clarification_answer_does_not_inherit_private_facilitation_m
         }) if output_id == &view.summaries[0].output
             && purpose == "share-summary"
             && facilitation_mode.is_none()
-            && assembly_version == "share-summary-v3"
+            && assembly_version == "share-summary-v4"
     )));
 }

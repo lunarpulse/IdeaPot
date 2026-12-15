@@ -1087,3 +1087,116 @@ async fn a_revoked_session_owner_cannot_present_or_commit() {
         "a removed member cannot generate"
     );
 }
+
+/// REQUESTER's claim citing REQUESTER's page (a fetched web page when
+/// `connector`, else an ordinary shared file), and OTHER's claim disputing
+/// it. Returns the page or file.
+async fn world_with_cited_page(connector: bool) -> (World, Uuid) {
+    let w = World::new(true).await;
+    let page = if connector {
+        let page = id(960);
+        ideapot_application::testkit::connector_stub::seed_connector_material(
+            w.store.as_ref(),
+            w.store.as_ref(),
+            w.topic,
+            page,
+            id(REQUESTER),
+            "CONNECTOR-TITLE",
+            "CONNECTOR-BODY",
+        )
+        .await;
+        page
+    } else {
+        w.register(
+            REQUESTER,
+            "cited",
+            "CONNECTOR-BODY Seoul branch",
+            "Topic members",
+        )
+        .await
+    };
+    let record =
+        |body: &str, evidence: Vec<MaterialCitationWire>| WorkbenchActionWire::RecordClaim {
+            body: body.into(),
+            form: "Claim".into(),
+            state: "Uncertainty".into(),
+            evidence,
+            condition: None,
+            scope: None,
+            review_result: None,
+            interprets: Vec::new(),
+        };
+    let cited = w
+        .wb(REQUESTER, record("CITING-CLAIM-BODY", w.pins(&[page])))
+        .await;
+    let opposing = w.wb(OTHER, record("OPPOSING-CLAIM-BODY", Vec::new())).await;
+    w.wb(
+        OTHER,
+        WorkbenchActionWire::RelateClaim {
+            claim_id: opposing,
+            related_claim_id: cited,
+            kind: "Disputes".into(),
+        },
+    )
+    .await;
+    (w, page)
+}
+
+#[tokio::test]
+async fn a_connector_material_is_never_a_draft_source_and_its_citing_records_are_only_counted() {
+    let (w, page) = world_with_cited_page(true).await;
+    // Pinning the page is refused before anything is sent or written.
+    assert_eq!(w.draft(&[page]).await, Err(Error::Denied));
+    w.untouched();
+    // A draft from an ordinary material still goes; the page, the claim that
+    // cites it and the dispute against it are not in what the provider got.
+    w.draft(&[w.one]).await.expect("draft");
+    let request = w.model.requests.lock()[0].clone();
+    let sent = format!("{}\n{}", request.instructions, request.data);
+    for absent in [
+        "CONNECTOR-BODY",
+        "CONNECTOR-TITLE",
+        "CITING-CLAIM-BODY",
+        "OPPOSING-CLAIM-BODY",
+        "에 반론한다",
+    ] {
+        assert!(!sent.contains(absent), "{absent}");
+    }
+    assert_eq!(frames(&request.data).expect("frames").len(), 1);
+    // The records the proposal did not reflect are counted, never shown: the
+    // withheld claim and dispute are among them.
+    let drafts = w.present().await;
+    assert_eq!(
+        drafts[0].perspective_omissions,
+        Some(ideapot_wire::PerspectiveOmissionsWire {
+            unresolved_dissent: 1,
+            condition: 0,
+            uncertainty: 2,
+            objection: 0,
+        })
+    );
+}
+
+#[tokio::test]
+async fn the_same_draft_from_a_file_material_is_unchanged() {
+    let (w, cited) = world_with_cited_page(false).await;
+    w.draft(&[cited]).await.expect("draft from the cited file");
+    let request = w.model.requests.lock()[0].clone();
+    let sent = frames(&request.data).expect("frames");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].1, "CONNECTOR-BODY Seoul branch",
+        "the file's body is included"
+    );
+    assert!(!request.data.contains("CITING-CLAIM-BODY"));
+    let drafts = w.present().await;
+    assert_eq!(
+        drafts[0].perspective_omissions,
+        Some(ideapot_wire::PerspectiveOmissionsWire {
+            unresolved_dissent: 1,
+            condition: 0,
+            uncertainty: 2,
+            objection: 0,
+        })
+    );
+}

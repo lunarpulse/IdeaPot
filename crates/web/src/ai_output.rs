@@ -53,7 +53,7 @@ pub(crate) fn PartialPerspectiveNotice(
         return rsx! {};
     }
     let scope = try_use_context::<crate::topic_links::AnchorScope>();
-    let mut counts = [0usize; 4];
+    let mut counts = [0usize; 5];
     let mut links = Vec::with_capacity(perspective.missing.len());
     for missing in &perspective.missing {
         let index = match missing.kind {
@@ -61,6 +61,7 @@ pub(crate) fn PartialPerspectiveNotice(
             PerspectiveKindWire::Condition => 1,
             PerspectiveKindWire::Uncertainty => 2,
             PerspectiveKindWire::Objection => 3,
+            PerspectiveKindWire::SourceNotSent => 4,
         };
         counts[index] += 1;
         let n = counts[index];
@@ -68,7 +69,8 @@ pub(crate) fn PartialPerspectiveNotice(
             0 => Msg::PartialViewDissent { n },
             1 => Msg::PartialViewCondition { n },
             2 => Msg::PartialViewUncertainty { n },
-            _ => Msg::PartialViewObjection { n },
+            3 => Msg::PartialViewObjection { n },
+            _ => Msg::PartialViewSourceNotSent { n },
         };
         let anchor = match &missing.target {
             PerspectiveTargetWire::Claim { id } => crate::form::record_anchor_of("claim", id),
@@ -97,7 +99,8 @@ pub(crate) fn PartialPerspectiveNotice(
                 0 => Msg::PartialCountDissent { count },
                 1 => Msg::PartialCountCondition { count },
                 2 => Msg::PartialCountUncertainty { count },
-                _ => Msg::PartialCountObjection { count },
+                3 => Msg::PartialCountObjection { count },
+                _ => Msg::PartialCountSourceNotSent { count },
             };
             t.get(kind).into_owned()
         })
@@ -334,6 +337,49 @@ mod tests {
 
         assert!(!html.contains("partial-perspective"));
         assert!(!html.contains("Some perspectives are missing."));
+    }
+
+    #[test]
+    fn withheld_records_are_counted_by_their_own_kind_and_name_no_source() {
+        let claim = Uuid::from_u128(6);
+        let from = Uuid::from_u128(7);
+        let to = Uuid::from_u128(8);
+        let html = render_notice(vec![
+            MissingPerspectiveWire {
+                kind: PerspectiveKindWire::SourceNotSent,
+                target: PerspectiveTargetWire::Claim {
+                    id: claim.to_string(),
+                },
+            },
+            MissingPerspectiveWire {
+                kind: PerspectiveKindWire::SourceNotSent,
+                target: PerspectiveTargetWire::Disputes {
+                    from: from.to_string(),
+                    to: to.to_string(),
+                },
+            },
+            MissingPerspectiveWire {
+                kind: PerspectiveKindWire::Uncertainty,
+                target: PerspectiveTargetWire::Claim {
+                    id: Uuid::from_u128(9).to_string(),
+                },
+            },
+        ]);
+
+        assert!(html.contains(
+            "Records not reflected in this answer: 1 uncertainty, 2 records whose sources are not sent to the AI."
+        ));
+        assert!(html.contains(&format!(
+            "href=\"#{}\">View withheld record 1</a>",
+            record_anchor("claim", &claim)
+        )));
+        assert!(html.contains(&format!(
+            "href=\"#{}\">View withheld record 2</a>",
+            relation_anchor("Disputes", from, to)
+        )));
+        for id in [claim, from, to] {
+            assert!(!html.contains(&id.to_string()), "{html}");
+        }
     }
 
     #[test]

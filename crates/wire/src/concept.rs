@@ -138,6 +138,11 @@ pub struct ConceptSourceWire {
     pub version: u64,
     /// The version the source has now.
     pub current_version: u64,
+    /// The source is an online (connector) material the viewer can use, so
+    /// what cites it stays out of AI inputs and hand-offs. Omitted when
+    /// false, so the keys of every other source are unchanged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub connector: bool,
 }
 
 /// One version of a meaning.

@@ -24,6 +24,7 @@ pub struct AiImpact {
     stale: BTreeMap<Uuid, Vec<AiStaleReasonWire>>,
     dependencies: BTreeMap<Uuid, Dependencies>,
     visible_materials: BTreeSet<Uuid>,
+    connector_derived: BTreeSet<Uuid>,
 }
 
 /// Claim records are topic-member visible even when some citations are hidden.
@@ -86,6 +87,7 @@ impl AiImpact {
             return Self::default();
         }
         let fold = super::workbench::Fold::from_snapshot(snapshot);
+        let lineage = super::connector_lineage::ConnectorLineage::of(snapshot, &fold);
         let shares =
             super::access::AccessService::<dyn crate::AccessReadPort>::sharing_states(snapshot);
         let visible_materials: BTreeSet<_> = fold
@@ -243,10 +245,12 @@ impl AiImpact {
                 materials: materials.to_vec(),
                 ..Dependencies::default()
             };
+            let mut derived = false;
             for (index, record) in snapshot.events.iter().enumerate() {
                 if !provenance.used_event_ids.contains(&record.header.event_id) {
                     continue;
                 }
+                derived |= lineage.derives(&record.event);
                 let claim = match &record.event {
                     DomainEvent::ClaimRecorded(claim)
                         if claim.topic_id == snapshot.access.facts.topic_id =>
@@ -295,6 +299,10 @@ impl AiImpact {
                         dependencies.revised_invariants.insert(invariant_id);
                     }
                 }
+            }
+            derived |= lineage.cites(&dependencies.materials);
+            if derived {
+                result.connector_derived.insert(output.content_id);
             }
             for turn in &session.turns {
                 if turn.answer_ref != *output
@@ -376,6 +384,25 @@ impl AiImpact {
             result.stale.insert(output.content_id, reasons);
             result.dependencies.insert(output.content_id, dependencies);
         }
+        // A later output that carried an earlier derived one is derived too.
+        loop {
+            let affected: Vec<_> = result
+                .dependencies
+                .iter()
+                .filter(|(id, deps)| {
+                    !result.connector_derived.contains(id)
+                        && deps
+                            .outputs
+                            .iter()
+                            .any(|source| result.connector_derived.contains(source))
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            if affected.is_empty() {
+                break;
+            }
+            result.connector_derived.extend(affected);
+        }
         // Fixed point also handles a summary whose source answer was itself
         // produced using an earlier answer. Missing legacy lineage is a leaf.
         loop {
@@ -406,6 +433,13 @@ impl AiImpact {
 
     pub fn stale(&self, output_id: Uuid) -> Vec<AiStaleReasonWire> {
         self.stale.get(&output_id).cloned().unwrap_or_default()
+    }
+
+    /// Whether the output's recorded inputs include a connector material or a
+    /// record that rests on one (directly, or through an earlier output that
+    /// did). Such an output is history the AI is never given again.
+    pub fn is_connector_derived(&self, output_id: Uuid) -> bool {
+        self.connector_derived.contains(&output_id)
     }
 
     pub fn is_stale(&self, output_id: Uuid) -> bool {

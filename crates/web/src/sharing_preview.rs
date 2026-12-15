@@ -17,7 +17,7 @@ use ideapot_kernel::Uuid;
 use ideapot_wire::{
     AiSessionWire, ChangeKind, OwnShareWire, ShareItemsWire, ShareSelectionWire,
     SharingContentWire, SharingExcludedWire, SharingPreviewRequestWire, SharingVersionWire,
-    StopSharingWire,
+    SourceBoundaryWire, StopSharingWire,
 };
 
 use crate::ai_output::{SharingAnswer, StaleNotice};
@@ -175,6 +175,40 @@ pub(crate) fn share_ready(
         && reviewed.recipients == recipients_now
         && !blocked
         && !reviewed.recipients.is_empty()
+}
+
+/// What the member confirmed a copy for: the items, the recipients and the
+/// server's preview tokens the confirmation was given at.
+type AcknowledgementKey = (Vec<ShareSelectionWire>, Vec<Uuid>, Vec<SharingVersionWire>);
+
+/// Whether the copy confirmation still holds: it was given for exactly what
+/// the preview shows now. A change of the items, the recipients or the read
+/// preview ends it; the server's token stays what authorizes the share.
+fn acknowledgement_holds(given: Option<&AcknowledgementKey>, now: &AcknowledgementKey) -> bool {
+    given == Some(now)
+}
+
+/// The title and closed source boundary of every online material a preview
+/// carries.
+fn online_boundaries(content: &[SharingContentWire]) -> Vec<(String, SourceBoundaryWire)> {
+    content
+        .iter()
+        .filter_map(|item| {
+            item.material_metadata
+                .as_ref()
+                .and_then(|metadata| metadata.online_boundary)
+                .map(|boundary| (item.title.clone(), boundary))
+        })
+        .collect()
+}
+
+/// The label of a source boundary, chosen from the closed value.
+fn boundary_label(t: Text, boundary: SourceBoundaryWire) -> String {
+    t.get(match boundary {
+        SourceBoundaryWire::PublicWeb => Msg::SourceBoundaryPublicWeb,
+        SourceBoundaryWire::ConnectionInternal => Msg::SourceBoundaryConnectionInternal,
+    })
+    .into_owned()
 }
 
 /// Whether the preview shown is being read again for a change of the topic:
@@ -1028,6 +1062,13 @@ pub(crate) fn SharedContent(
                     }
                     dt { "{t.get(Msg::SharedChannel)}" }
                     dd { "{metadata.channel}" }
+                    if let Some(boundary) = metadata.online_boundary {
+                        dt { "{t.get(Msg::SharingBoundaryHeading)}" }
+                        dd { "{boundary_label(t, boundary)}" }
+                    }
+                }
+                if metadata.online_boundary.is_some() {
+                    p { class: "type-meta", "{t.get(Msg::SharedOnlineNote)}" }
                 }
                 // The status S-05 shows travels with the shared material.
                 if let Some(extraction) = &metadata.extraction {
@@ -1253,13 +1294,70 @@ pub(crate) fn PreviewReady(
     // Nothing to share (every item it held left it): `Share` waits, and the
     // line says so.
     let nothing_chosen = items_now.is_empty();
+    // The source boundary of every online material this preview copies.
+    let boundaries = online_boundaries(&value.content);
+    let acknowledgement_key = (
+        items_now.clone(),
+        recipients_now.clone(),
+        value.expected_versions.clone(),
+    );
+    let mut acknowledged = use_signal(|| None::<AcknowledgementKey>);
+    // A confirmation belongs to one reading of one choice: any change of the
+    // items, the recipients or the preview read ends it, so choosing the same
+    // items again later asks again.
+    use_effect(use_reactive!(|items_now, recipients_now, value| {
+        let _ = (&items_now, &recipients_now, &value);
+        acknowledged.set(None);
+    }));
+    let has_copy = !boundaries.is_empty();
+    let confirmed = acknowledgement_holds(acknowledged.read().as_ref(), &acknowledgement_key);
+    let unconfirmed_copy = !boundaries.is_empty() && !confirmed;
     let share_blocked = nothing_chosen
+        || unconfirmed_copy
         || !share_ready(busy, loaded, &request, &items_now, &recipients_now, blocked);
     let updating = preview_updating(loaded, &request, &items_now, &recipients_now);
     rsx! {
         h3 { "{t.get(Msg::SelectedContent)}" }
         for (index, content) in value.content.iter().enumerate() {
             SharedContent { key: "{index}", content: content.clone(), onfollow }
+        }
+        if !boundaries.is_empty() {
+            section {
+                class: "stack-tight",
+                "data-component": "source-boundary",
+                "aria-labelledby": "sharing-boundary-heading",
+                h3 { id: "sharing-boundary-heading", class: "type-heading", "{t.get(Msg::SharingBoundaryHeading)}" }
+                for (index, (title, boundary)) in boundaries.iter().enumerate() {
+                    p { key: "{index}",
+                        {t.get(Msg::SharingBoundaryLine {
+                            title: title.clone(),
+                            boundary: boundary_label(t, *boundary),
+                        }).into_owned()}
+                    }
+                }
+                p { "{t.get(Msg::SharingBoundaryNoAccess)}" }
+                p { "{t.get(Msg::SharingBoundaryNoOnward)}" }
+                if boundaries.iter().any(|(_, boundary)| *boundary != SourceBoundaryWire::PublicWeb) {
+                    FeedbackMessage {
+                        id: "sharing-boundary-warning",
+                        tone: Tone::Warning,
+                        text: t.get(Msg::SharingBoundaryPrivateWarning).into_owned(),
+                    }
+                }
+                ChoiceGroup { id: "sharing-boundary-confirm", legend: t.get(Msg::SharingBoundaryAckLegend).into_owned(),
+                    CheckOption {
+                        id: "sharing-boundary-ack",
+                        label: t.get(Msg::SharingBoundaryAck).into_owned(),
+                        checked: confirmed,
+                        onchange: {
+                            let key = acknowledgement_key.clone();
+                            move |event: FormEvent| {
+                                acknowledged.set(event.checked().then(|| key.clone()));
+                            }
+                        },
+                    }
+                }
+            }
         }
         if !also.is_empty() {
             ChoiceGroup { id: "sharing-also", legend: t.get(Msg::PreviewAlsoShare).into_owned(),
@@ -1363,6 +1461,12 @@ pub(crate) fn PreviewReady(
                     tone: Tone::Info,
                     text: t.get(Msg::PreviewChooseRecipient).into_owned(),
                 }
+            } else if unconfirmed_copy {
+                FeedbackMessage {
+                    id: "sharing-reason",
+                    tone: Tone::Info,
+                    text: t.get(Msg::SharingBoundaryAckNeeded).into_owned(),
+                }
             } else {
                 FeedbackMessage {
                     id: "sharing-reason",
@@ -1385,7 +1489,17 @@ pub(crate) fn PreviewReady(
                 described_by: "sharing-reason",
                 onclick: move |_| {
                     let items_now = sharing.selection.peek().clone();
+                    // The confirmation is read as it stands now, never as it
+                    // stood when this was drawn.
+                    let live_key = (
+                        items_now.clone(),
+                        sharing.recipients.peek().clone(),
+                        value.expected_versions.clone(),
+                    );
+                    let copy_confirmed =
+                        acknowledgement_holds(acknowledged.peek().as_ref(), &live_key);
                     if items_now.is_empty()
+                        || (has_copy && !copy_confirmed)
                         || !share_ready(
                         *sharing.busy.peek(),
                         is_ready.call(()),
@@ -3167,6 +3281,7 @@ mod tests {
                     .then(|| "Interpretation entered by a contributor; not verified".into()),
                 unconfirmed: channel != "Markdown",
                 offline,
+                online_boundary: None,
             }),
         };
         let mut vdom = VirtualDom::new_with_props(SharedHarness, SharedHarnessProps { content });
@@ -3238,5 +3353,305 @@ mod tests {
         assert!(render_kind("Q&A").contains("Q&#38;A · original · by junho"));
         assert!(render_kind("AI summary").contains("AI summary · derived · by junho"));
         assert!(render_kind("Insight").contains("Insight · by junho"));
+    }
+
+    // ── Sharing online material: the source boundary and the copy confirmation ──
+
+    fn online_content(boundary: SourceBoundaryWire) -> SharingContentWire {
+        SharingContentWire {
+            kind: "Material".into(),
+            title: "Design doc".into(),
+            author: "owner".into(),
+            body: "Stored copy".into(),
+            question: None,
+            answer: None,
+            inputs: Vec::new(),
+            stale: Vec::new(),
+            material_metadata: Some(SharingMaterialMetadataWire {
+                original_location: "http://docs.example/design.md".into(),
+                source_revision: "v1".into(),
+                authored_at_micros: None,
+                channel: "Online material".into(),
+                extraction: None,
+                extraction_reason: None,
+                unconfirmed: false,
+                offline: None,
+                online_boundary: Some(boundary),
+            }),
+        }
+    }
+
+    fn ready_online(boundary: SourceBoundaryWire) -> String {
+        let mut props = ready(vec![id(20)], vec![id(20)], true);
+        props.value.content = vec![online_content(boundary)];
+        render_ready(props)
+    }
+
+    #[test]
+    fn an_online_material_preview_states_its_boundary_and_waits_for_the_copy_confirmation() {
+        let html = ready_online(SourceBoundaryWire::ConnectionInternal);
+        assert!(
+            html.contains("data-component=\"source-boundary\""),
+            "{html}"
+        );
+        assert!(html.contains(">Source boundary</h3>"), "{html}");
+        assert!(
+            html.contains(
+                "“Design doc” comes from this source boundary: Connection-internal document."
+            ),
+            "{html}"
+        );
+        // The two statements: no access to the original, no AI or handoff.
+        assert!(
+            html.contains("Sharing it does not give them access to the original"),
+            "{html}"
+        );
+        assert!(
+            html.contains("never allows sending this material, or anything that cites it, to an AI provider or handing it off outside the topic."),
+            "{html}"
+        );
+        // A source that is not public carries the warning.
+        assert!(html.contains("id=\"sharing-boundary-warning\""), "{html}");
+        // The confirmation is a checkbox named by its sentence, unchecked, and
+        // `Share` waits for it, saying why.
+        let ack = tag(&html, "sharing-boundary-ack");
+        assert!(ack.contains("type=\"checkbox\""), "{ack}");
+        assert!(!ack.contains("checked"), "{ack}");
+        assert!(
+            html.contains("I am giving the members I choose a copy of this material. They do not get access to its source."),
+            "{html}"
+        );
+        let share = tag(&html, "share-confirm");
+        assert!(share.contains("aria-disabled=\"true\""), "{share}");
+        assert!(
+            html.contains(
+                "Confirm that you are giving a copy of this material before you share it."
+            ),
+            "{html}"
+        );
+        assert!(
+            !html.contains("All recipients can access every input"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn a_public_source_has_no_warning_and_a_file_preview_has_no_boundary_or_confirmation() {
+        let public = ready_online(SourceBoundaryWire::PublicWeb);
+        assert!(
+            public.contains("comes from this source boundary: Public web."),
+            "{public}"
+        );
+        assert!(!public.contains("sharing-boundary-warning"), "{public}");
+        assert!(public.contains("id=\"sharing-boundary-ack\""), "{public}");
+        // Positive control: the same ready preview of a file or an answer
+        // needs no confirmation and may send.
+        let file = render_ready(ready(vec![id(20)], vec![id(20)], true));
+        for absent in ["source-boundary", "sharing-boundary-ack", "Source boundary"] {
+            assert!(!file.contains(absent), "{absent}: {file}");
+        }
+        assert!(
+            !tag(&file, "share-confirm").contains("aria-disabled"),
+            "{file}"
+        );
+    }
+
+    #[test]
+    fn the_copy_confirmation_ends_with_any_change_of_what_it_was_given_for() {
+        let key = |items: Vec<ShareSelectionWire>, recipients: Vec<Uuid>, token: &str| {
+            (
+                items,
+                recipients,
+                vec![SharingVersionWire {
+                    token: token.into(),
+                }],
+            )
+        };
+        let given = key(vec![material(9)], vec![id(20)], "v1");
+        assert!(acknowledgement_holds(Some(&given), &given.clone()));
+        assert!(!acknowledgement_holds(None, &given));
+        for changed in [
+            key(vec![material(9), insight()], vec![id(20)], "v1"),
+            key(vec![material(9)], vec![id(20), id(21)], "v1"),
+            key(vec![material(9)], vec![], "v1"),
+            key(vec![material(9)], vec![id(20)], "v2"),
+        ] {
+            assert!(!acknowledgement_holds(Some(&given), &changed));
+        }
+        // Only a material's closed boundary counts, from the preview as read.
+        let content = vec![
+            online_content(SourceBoundaryWire::PublicWeb),
+            preview_value(Vec::new()).content.remove(0),
+        ];
+        assert_eq!(
+            online_boundaries(&content),
+            [("Design doc".to_owned(), SourceBoundaryWire::PublicWeb)]
+        );
+    }
+
+    type AckSlot = Rc<RefCell<Option<(SharingState, Signal<SharingPreviewWire>)>>>;
+
+    /// A ready preview of one online material whose choice and read the test
+    /// changes after it is mounted.
+    #[component]
+    fn AckHarness() -> Element {
+        use_context_provider(|| crate::live_updates::LiveState {
+            notification: Signal::new(None),
+            epoch: Signal::new(0),
+            applied: Signal::new(None),
+        });
+        use_context_provider(|| TopicContext {
+            facts: Signal::new(None),
+            view: Signal::new(ContentView::Exploration),
+            read_again: Signal::new(0),
+            assistant: Signal::new(true),
+        });
+        let slot = use_context::<AckSlot>();
+        let frame = crate::test_support::provide_frame(&fixtures::topic_data(vec![]));
+        let value = use_signal(|| {
+            let mut value = preview_value(Vec::new());
+            value.content = vec![online_content(SourceBoundaryWire::PublicWeb)];
+            value
+        });
+        use_hook(|| {
+            let mut selection = frame.sharing.selection;
+            selection.set(vec![material(9)]);
+            let mut recipients = frame.sharing.recipients;
+            recipients.set(vec![id(20)]);
+            *slot.borrow_mut() = Some((frame.sharing, value));
+        });
+        let is_ready = use_callback(|_: ()| true);
+        rsx! {
+            PreviewReady {
+                topic: id(1),
+                place: PreviewPlace::Column,
+                opened: material(9),
+                request: SharingPreviewRequestWire {
+                    topic_id: id(1),
+                    items: vec![material(9)],
+                    recipients: vec![id(20)],
+                },
+                value: value(),
+                loaded: true,
+                is_ready,
+                onfollow: move |_: String| {},
+            }
+        }
+    }
+
+    #[test]
+    fn a_copy_confirmation_does_not_return_with_a_choice_or_a_read_that_came_back() {
+        use dioxus::html::{PlatformEventData, SerializedFormData, SerializedHtmlEventConverter};
+        dioxus::html::set_event_converter(Box::new(SerializedHtmlEventConverter));
+        let slot = AckSlot::default();
+        let mut dom = VirtualDom::new(AckHarness);
+        dom.provide_root_context(slot.clone());
+        let mutations = dom.rebuild_to_vec();
+        let element = mutations
+            .edits
+            .iter()
+            .find_map(|edit| match edit {
+                dioxus::dioxus_core::Mutation::SetAttribute {
+                    name: "id",
+                    value: dioxus::dioxus_core::AttributeValue::Text(value),
+                    id: element,
+                    ..
+                } if value == "sharing-boundary-ack" => Some(*element),
+                _ => None,
+            })
+            .expect("the confirmation is drawn");
+        settle(&mut dom);
+        let (sharing, value) = slot.borrow().expect("the harness drew");
+        let confirmed = |dom: &VirtualDom| {
+            let html = dioxus_ssr::render(dom);
+            let confirmation = tag(&html, "sharing-boundary-ack").contains("checked");
+            let share_waits = tag(&html, "share-confirm").contains("aria-disabled=\"true\"");
+            // `Share` waits exactly while the copy is not confirmed.
+            assert_eq!(confirmation, !share_waits, "{html}");
+            confirmation
+        };
+        let tick = |dom: &mut VirtualDom| {
+            let data = PlatformEventData::new(Box::new(SerializedFormData::new(
+                "true".into(),
+                Vec::new(),
+            )));
+            dom.runtime().handle_event(
+                "change",
+                Event::new(Rc::new(data), true).into_any(),
+                element,
+            );
+            settle(dom);
+        };
+        assert!(!confirmed(&dom));
+        tick(&mut dom);
+        assert!(confirmed(&dom));
+
+        // Another item chosen, and the first chosen alone again once the read
+        // for it has settled: asked again.
+        dom.in_scope(ScopeId::ROOT, || {
+            let mut selection = sharing.selection;
+            selection.set(vec![material(9), insight()]);
+        });
+        settle(&mut dom);
+        assert!(!confirmed(&dom));
+        dom.in_scope(ScopeId::ROOT, || {
+            let mut selection = sharing.selection;
+            selection.set(vec![material(9)]);
+        });
+        settle(&mut dom);
+        assert!(!confirmed(&dom));
+
+        // The same for another recipient set that came back.
+        tick(&mut dom);
+        assert!(confirmed(&dom));
+        for recipients in [vec![id(20), id(21)], vec![id(20)]] {
+            dom.in_scope(ScopeId::ROOT, || {
+                let mut chosen = sharing.recipients;
+                chosen.set(recipients);
+            });
+            settle(&mut dom);
+        }
+        assert!(!confirmed(&dom));
+
+        // A read that answers again with the same token but other text.
+        tick(&mut dom);
+        assert!(confirmed(&dom));
+        dom.in_scope(ScopeId::ROOT, || {
+            let mut read = value;
+            let mut again = read.peek().clone();
+            again.content[0].body = "Stored copy, read again".into();
+            read.set(again);
+        });
+        settle(&mut dom);
+        assert!(!confirmed(&dom));
+    }
+
+    #[test]
+    fn a_recipient_reads_the_boundary_and_the_stored_copy_note_in_both_languages() {
+        use crate::i18n::Text;
+        use ideapot_wire::UiLocale;
+        let content = online_content(SourceBoundaryWire::ConnectionInternal);
+        let mut vdom = VirtualDom::new_with_props(SharedHarness, SharedHarnessProps { content });
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(
+            html.contains("<dt>Source boundary</dt><dd>Connection-internal document</dd>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("This is a stored copy of online material. It does not give you access to the original"),
+            "{html}"
+        );
+        // Nothing of the connector beyond the closed label and what any
+        // shared material shows.
+        assert!(!html.contains("fake-docs"), "{html}");
+        // The same closed value picks the Korean label, not a translated string.
+        let ko = Text::new(UiLocale::Ko);
+        assert_eq!(boundary_label(ko, SourceBoundaryWire::PublicWeb), "공개 웹");
+        assert_eq!(
+            boundary_label(ko, SourceBoundaryWire::ConnectionInternal),
+            "연결 내부 문서"
+        );
+        assert_eq!(ko.get(Msg::SharingBoundaryHeading), "출처 경계");
     }
 }

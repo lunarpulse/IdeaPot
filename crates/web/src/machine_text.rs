@@ -963,6 +963,13 @@ pub(crate) const NOT_RELATED: &str = "Only related members can request an AI wor
 
 pub(crate) const NO_WORDING: &str = "There is no decision wording to clarify.";
 
+/// What the server says of an AI request that used material whose source
+/// cannot be sent to the AI: nothing was sent and nothing was charged (the
+/// stream's `SourceNotSent` code turns back into it, see
+/// `job_progress::refusal_error`).
+pub(crate) const SOURCE_NOT_SENT: &str =
+    "This request used material whose source cannot be sent to the AI.";
+
 /// What the server says of a model call that was admitted and charged and
 /// then did not end in a recorded result (the stream's `CallInterrupted`,
 /// `CallConflict`, `CallDenied` and `CallUnavailable` codes turn back into

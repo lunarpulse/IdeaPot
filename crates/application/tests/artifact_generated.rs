@@ -5137,3 +5137,184 @@ async fn unconfirmed_pdf_material_is_not_a_generated_artifact_input() {
     assert_eq!(read.drafts[0].standing, DraftStandingWire::Current);
     assert!(!reference.contains(SCAN_TITLE));
 }
+
+/// A draft recorded against the version of a claim that cited a connector
+/// material stays unreadable after a later review dropped the citation: the
+/// claim is judged as the entry recorded it, not only as it stands now.
+#[tokio::test]
+async fn a_historical_draft_built_on_a_connector_citing_claim_version_stays_unreadable() {
+    let f = Fixture::new().await;
+    let doc = Uuid::from_u128(0xC011_0003);
+    ideapot_application::testkit::connector_stub::seed_connector_material(
+        f.store.as_ref(),
+        f.store.as_ref(),
+        f.topic,
+        doc,
+        id(A),
+        "HISTORICAL_DOC_TITLE",
+        "Connector body",
+    )
+    .await;
+    let k = f
+        .record_claim(
+            A,
+            "HISTORICAL_CLAIM_BODY",
+            UNCERTAIN,
+            None,
+            vec![MaterialCitationWire {
+                material_id: doc,
+                version: 1,
+            }],
+        )
+        .await;
+    let recorded_event = f
+        .store
+        .events()
+        .into_iter()
+        .find_map(|record| match &record.event {
+            DomainEvent::ClaimRecorded(e) if e.claim_id == k => Some(record.header.event_id),
+            _ => None,
+        })
+        .expect("the claim's recording");
+    f.propose(vec![f.p]).await;
+    f.officialize(1).await;
+    f.generate_prd(A).await;
+    let body = f.store.content(&drafts_of(&f)[0].body).unwrap();
+    let (version, _) = f.claim_facts(k);
+    f.workbench(
+        OWNER,
+        WorkbenchActionWire::ReviewClaim {
+            claim_id: k,
+            version,
+            condition: None,
+            state: UNCERTAIN.into(),
+            evidence: Vec::new(),
+            result: "Checked again".into(),
+            interprets: None,
+        },
+    )
+    .await
+    .expect("review");
+    commit_raw_draft(&f, &body, |mut lineage| {
+        use ideapot_application::{DraftSection, LineageEntry};
+        let at = lineage.partition_point(|entry| entry.section <= DraftSection::OpenDissent);
+        lineage.insert(
+            at,
+            LineageEntry {
+                section: DraftSection::OpenDissent,
+                source: LineageSource::ConditionalClaim,
+                event_id: recorded_event,
+                content: None,
+                source_id: Some(k),
+                related_id: None,
+                version: Some(1),
+                state: None,
+                member: None,
+                statement: None,
+            },
+        );
+        lineage
+    })
+    .await;
+    let read = f.read(C).await;
+    let newest = read
+        .drafts
+        .iter()
+        .max_by_key(|draft| draft.version)
+        .unwrap();
+    assert_eq!(newest.standing, DraftStandingWire::SourceUnavailable);
+    assert!(newest.body.is_none());
+}
+
+/// A claim citing the registrant's connector material, made a premise of the
+/// official wording, leaves no text in the generated draft: neither its body
+/// nor the material's title, and no lineage entry names either. A draft
+/// recorded earlier with that material as evidence is unreadable, whatever
+/// its text says.
+#[tokio::test]
+async fn a_draft_never_embeds_records_resting_on_a_connector_material() {
+    const CONNECTOR_TITLE: &str = "CONNECTOR_DOC_TITLE";
+    const K_TEXT: &str = "CONNECTOR_CLAIM_BODY";
+    let f = Fixture::new().await;
+    let doc = Uuid::from_u128(0xC011_0002);
+    ideapot_application::testkit::connector_stub::seed_connector_material(
+        f.store.as_ref(),
+        f.store.as_ref(),
+        f.topic,
+        doc,
+        id(A),
+        CONNECTOR_TITLE,
+        "Connector body",
+    )
+    .await;
+    let k = f
+        .record_claim(
+            A,
+            K_TEXT,
+            UNCERTAIN,
+            None,
+            vec![MaterialCitationWire {
+                material_id: doc,
+                version: 1,
+            }],
+        )
+        .await;
+    f.propose(vec![f.p, k]).await;
+    f.officialize(1).await;
+    f.generate_prd(A).await;
+    let drafts = drafts_of(&f);
+    let [draft] = drafts.as_slice() else {
+        panic!("exactly one draft")
+    };
+    let body = f.store.content(&draft.body).unwrap();
+    assert!(body.contains(P_TEXT), "the ordinary premise stays: {body}");
+    assert!(!body.contains(K_TEXT) && !body.contains(CONNECTOR_TITLE));
+    assert!(draft.lineage.iter().all(|entry| {
+        entry.source_id != Some(k) && entry.source_id != Some(doc) && entry.related_id != Some(k)
+    }));
+    let reference = json(&normalized(f.read(A).await));
+    for viewer in [OWNER, B, C] {
+        assert_eq!(json(&normalized(f.read(viewer).await)), reference);
+    }
+    assert!(!reference.contains(K_TEXT) && !reference.contains(CONNECTOR_TITLE));
+    assert_eq!(
+        f.read(C).await.drafts[0].standing,
+        DraftStandingWire::Current
+    );
+
+    // A draft recorded before the exclusion, with the connector material as
+    // evidence, is not shown to any member.
+    commit_raw_draft(&f, &body, |mut lineage| {
+        use ideapot_application::{DraftSection, LineageEntry};
+        let event_id = lineage[0].event_id;
+        let at =
+            lineage.partition_point(|entry| entry.section <= DraftSection::PremisesAndEvidence);
+        lineage.insert(
+            at,
+            LineageEntry {
+                section: DraftSection::PremisesAndEvidence,
+                source: LineageSource::Evidence,
+                event_id,
+                content: None,
+                source_id: Some(doc),
+                related_id: None,
+                version: Some(1),
+                state: None,
+                member: None,
+                statement: None,
+            },
+        );
+        lineage
+    })
+    .await;
+    for viewer in [OWNER, C] {
+        let read = f.read(viewer).await;
+        assert_eq!(read.drafts[0].version, 2);
+        assert_eq!(
+            read.drafts[0].standing,
+            DraftStandingWire::SourceUnavailable,
+            "viewer {viewer}"
+        );
+        assert!(read.drafts[0].body.is_none(), "viewer {viewer}");
+    }
+}

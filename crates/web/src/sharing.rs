@@ -489,6 +489,7 @@ mod tests {
                 extraction_reason: None,
                 unconfirmed: false,
                 offline: None,
+                online_boundary: None,
             }),
         };
         assert_eq!(

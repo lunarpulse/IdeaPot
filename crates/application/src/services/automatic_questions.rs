@@ -920,6 +920,12 @@ pub async fn stop_automatic_questions(
     )
 }
 
+/// Whether an earlier output is left out of every later prompt: stale, or
+/// resting on a connector material (its text is never sent again).
+fn history_withheld(impact: &AiImpact, answer: &ContentRef) -> bool {
+    impact.is_stale(answer.content_id) || impact.is_connector_derived(answer.content_id)
+}
+
 /// One recorded answer of the run in the order asked, as the next prompt and
 /// the duplicate check read it.
 struct Earlier {
@@ -957,7 +963,7 @@ fn earlier_answers(
                 .automatic_question_outputs
                 .iter()
                 .find(|output| output.question_ref == state.question)?;
-            if impact.is_stale(output.answer_ref.content_id) {
+            if history_withheld(impact, &output.answer_ref) {
                 return None;
             }
             Some(Earlier {
@@ -1076,7 +1082,7 @@ fn question_current(
     question_ref: &ContentRef,
 ) -> bool {
     question_output(view, question_ref)
-        .is_some_and(|output| !impact.is_stale(output.answer_ref.content_id))
+        .is_some_and(|output| !history_withheld(impact, &output.answer_ref))
         && !revoked.contains(&content_key(question_ref))
 }
 
@@ -1159,7 +1165,7 @@ fn carried_exchange(
     let (_, shown) = find_question(view, carried.question_id)?;
     let (question, answer) = (shown.question.clone()?, shown.answer.clone()?);
     let output = question_output(view, &carried.question)?;
-    if impact.is_stale(output.answer_ref.content_id) {
+    if history_withheld(impact, &output.answer_ref) {
         return None;
     }
     Some(Earlier {
@@ -1193,7 +1199,7 @@ fn step_notes(
     }
     let current = |purpose: &str| {
         step_output(view, &subject.question_ref, purpose)
-            .filter(|turn| !impact.is_stale(turn.answer_ref.content_id))
+            .filter(|turn| !history_withheld(impact, &turn.answer_ref))
             .map(|turn| turn.answer_ref.clone())
     };
     if let Some(reference) = current(AUTOMATIC_ANSWER_REVIEW_PURPOSE) {
@@ -1698,13 +1704,21 @@ async fn run_step(
     }
     let review = if step == CheckStep::ContextCheck {
         let subject = subject.as_ref().ok_or(AiSessionCommandError::Conflict)?;
+        let turn = step_output(
+            &view,
+            &subject.question_ref,
+            AUTOMATIC_ANSWER_REVIEW_PURPOSE,
+        )
+        .ok_or(AiSessionCommandError::Conflict)?;
+        // The review's open and settled points go to the model, so a review
+        // that rested on a connector material is refused like its question.
+        if impact.is_connector_derived(turn.answer_ref.content_id) {
+            return Err(AiSessionCommandError::Invalid(
+                super::context_assembler::SOURCE_NOT_SENT.into(),
+            ));
+        }
         Some((
-            step_output(
-                &view,
-                &subject.question_ref,
-                AUTOMATIC_ANSWER_REVIEW_PURPOSE,
-            )
-            .ok_or(AiSessionCommandError::Conflict)?,
+            turn,
             stored_review(&view, &subject.question_ref).ok_or(AiSessionCommandError::Conflict)?,
         ))
     } else {
@@ -1748,7 +1762,9 @@ async fn run_step(
     let history_materials = impact.material_dependencies_for(&history_outputs);
     let context_versions =
         ContextAssembler::context_stream_versions_with_fold(&s1, &fold, owner, &history_materials);
-    let perspective_records = ContextAssembler::perspectives_with_fold(&s1, owner, &fold);
+    let carried = ContextAssembler::perspectives_with_fold(&s1, owner, &fold);
+    let withheld = carried.markers();
+    let perspective_records = carried.records;
     let mut pool = Vec::with_capacity(2 + earlier.len() * 2);
     for reference in [&topic.title, &topic.purpose] {
         pool.push(crate::EvidenceCandidate {
@@ -1901,6 +1917,7 @@ async fn run_step(
                 evidence,
                 fixed: &[topic.title.clone(), topic.purpose.clone()],
                 perspectives,
+                withheld,
                 step: question_number,
                 exchanges: &exchanges,
                 notes: &notes,
@@ -1916,6 +1933,7 @@ async fn run_step(
                 answer: &subject.answer,
                 topic: title.as_deref().zip(purpose.as_deref()),
                 perspectives,
+                withheld,
                 evidence,
                 fixed: &step_fixed,
                 input_budget,
@@ -1933,6 +1951,7 @@ async fn run_step(
                 settled: &stored.settled,
                 topic: title.as_deref().zip(purpose.as_deref()),
                 perspectives,
+                withheld,
                 evidence,
                 fixed: &step_fixed,
                 input_budget,

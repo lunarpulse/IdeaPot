@@ -117,9 +117,10 @@ fn limit_token(limit: Option<u32>) -> &'static str {
 }
 
 /// The sentence of who can open a material, from its audience token and
-/// whether it is online (only its registrant can open that).
+/// whether it is online (only its registrant can open that, and those the
+/// registrant shared its stored copy with).
 pub(crate) fn who_can_open(audience: &str, online: bool) -> Msg {
-    if online {
+    if online && !audience.starts_with(crate::machine_text::AUDIENCE_SHARED_WITH_YOU_PREFIX) {
         return Msg::PermissionOnline;
     }
     match audience {
@@ -270,7 +271,7 @@ mod tests {
                 true,
                 false,
                 "Only me",
-                "Only you can open it; online material cannot be shared yet.",
+                "Only you can open it, and anyone you explicitly share its stored copy with.",
                 "Can be cited as evidence; never sent to the AI.",
             ),
             (
@@ -284,7 +285,7 @@ mod tests {
                 true,
                 true,
                 "Only me",
-                "Only you can open it; online material cannot be shared yet.",
+                "Only you can open it, and anyone you explicitly share its stored copy with.",
                 "Not offered as evidence or AI context.",
             ),
         ];
@@ -363,10 +364,15 @@ mod tests {
             who_can_open("Shared with you by tracer_owner", false),
             Msg::PermissionSharedWithYou
         );
-        // Online material is only ever the registrant's, whatever the audience says.
+        // Online material is the registrant's and whoever it was shared with;
+        // the person it was shared with is told so, not that it is theirs alone.
         assert_eq!(
             who_can_open("Only me · shared with joon", true),
             Msg::PermissionOnline
+        );
+        assert_eq!(
+            who_can_open("Shared with you by tracer_owner", true),
+            Msg::PermissionSharedWithYou
         );
         // Nothing else is guessed: an unknown token is the server's own words.
         assert_eq!(

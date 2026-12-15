@@ -220,6 +220,9 @@ fn ai_answer_wire(answer: ideapot_application::ModelAnswer) -> AiAnswerWire {
                             PerspectiveKind::Objection => {
                                 ideapot_wire::PerspectiveKindWire::Objection
                             }
+                            PerspectiveKind::SourceNotSent => {
+                                ideapot_wire::PerspectiveKindWire::SourceNotSent
+                            }
                         },
                         target: match missing.target {
                             PerspectiveTarget::Claim { id } => {
@@ -1228,6 +1231,10 @@ pub async fn request_expert_clarification(
                 .ai_session_read
                 .as_deref()
                 .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+            workbench: state
+                .workbench_read
+                .as_deref()
+                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
             ids: state.id_port.as_ref(),
             clock: state.clock_port.as_ref(),
         },
@@ -1275,6 +1282,10 @@ pub async fn send_expert_request(
                 .ok_or_else(|| ServerFnError::new("session unavailable"))?,
             reader: state
                 .ai_session_read
+                .as_deref()
+                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+            workbench: state
+                .workbench_read
                 .as_deref()
                 .ok_or_else(|| ServerFnError::new("session unavailable"))?,
             ids: state.id_port.as_ref(),

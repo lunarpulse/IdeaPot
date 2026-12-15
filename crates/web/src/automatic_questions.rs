@@ -65,6 +65,7 @@ pub(crate) fn automatic_failure(error: &ServerFnError) -> (Msg, bool) {
         crate::machine_text::BUDGET_EXHAUSTED => (Msg::AutomaticFailBudget, false),
         crate::machine_text::REQUEST_DENIED => (Msg::AutomaticFailDenied, false),
         crate::machine_text::AI_UNAVAILABLE => (Msg::AutomaticFailUnavailable, false),
+        crate::machine_text::SOURCE_NOT_SENT => (Msg::ConnectorSourceNotSent, false),
         crate::machine_text::INVALID_REQUEST | crate::machine_text::NOT_FOUND => {
             (Msg::AutomaticFailRequest, false)
         }

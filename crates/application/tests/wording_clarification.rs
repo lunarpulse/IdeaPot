@@ -2232,6 +2232,7 @@ async fn a_suggestion_cannot_be_shared_summarized_cited_or_reused() {
             &ideapot_application::ExpertRequestPorts {
                 commit: w.store.as_ref(),
                 reader: w.store.as_ref(),
+                workbench: w.store.as_ref(),
                 ids: &w.ids,
                 clock: w.clock.as_ref(),
             },
@@ -2337,7 +2338,7 @@ async fn a_later_question_never_sees_the_suggestion() {
         unreachable!("evidence_for returns EvidenceUsed");
     };
     assert_eq!(assembly_version, PRIVATE_QUESTION_ASSEMBLY_VERSION);
-    assert_eq!(assembly_version, "private-question-v7");
+    assert_eq!(assembly_version, "private-question-v8");
     assert!(!used_content.contains(&suggestion.question_ref));
     assert!(!used_content.contains(&suggestion.answer_ref));
     assert!(!used_event_ids.contains(&suggestion.event_id));
@@ -3336,4 +3337,141 @@ async fn every_model_call_runs_under_model_wait() {
         .expect("suggestion");
     assert_eq!(w.model.calls(), 1);
     assert_eq!(log.stages(), ALL_STAGES);
+}
+
+#[tokio::test]
+async fn a_premise_resting_on_a_connector_material_refuses_the_whole_request() {
+    const NOT_SENT: &str = "This request used material whose source cannot be sent to the AI.";
+    for through_dependency in [false, true] {
+        let w = World::build(6, true).await;
+        let page = id(970);
+        ideapot_application::testkit::connector_stub::seed_connector_material(
+            w.store.as_ref(),
+            w.store.as_ref(),
+            w.topic,
+            page,
+            id(OWNER),
+            "Fetched page",
+            "PAGE-BODY",
+        )
+        .await;
+        let derived = w
+            .claim(
+                "DERIVED-PREMISE-BODY",
+                "Uncertainty",
+                None,
+                vec![cite(page)],
+            )
+            .await;
+        // The premise either cites the page itself or only depends on a claim
+        // that does: the recorded dependency carries the derivation.
+        let premise = if through_dependency {
+            let dependent = w
+                .claim("DEPENDENT-PREMISE-BODY", "Uncertainty", None, Vec::new())
+                .await;
+            w.wb(
+                OWNER,
+                WorkbenchActionWire::RelateClaim {
+                    claim_id: dependent,
+                    related_claim_id: derived,
+                    kind: "Depends on".into(),
+                },
+            )
+            .await;
+            dependent
+        } else {
+            derived
+        };
+        w.propose(WORDING, CONDITIONS, UNCERTAINTY, vec![w.p, premise])
+            .await;
+        let events = w.session_events().len();
+        assert_eq!(
+            w.run(w.attempt().await).await,
+            Err(Error::Invalid(NOT_SENT.into())),
+            "through_dependency={through_dependency}"
+        );
+        assert_eq!(w.model.calls(), 0);
+        assert_eq!(w.session_events().len(), events, "no charge, no record");
+    }
+    // The same request over a file-cited premise is sent with its body.
+    let w = World::new(3).await;
+    w.run(w.attempt().await).await.expect("suggestion");
+    assert!(w.model.last().data.contains(P_BODY));
+}
+
+/// Reviews a claim to cite a connector page while the model wait is reported:
+/// the premise and the topic stay as they were, only a dependency changes.
+struct CitingProgress<'a> {
+    world: &'a World,
+    claim: Uuid,
+    page: Uuid,
+}
+
+#[async_trait]
+impl JobProgress for CitingProgress<'_> {
+    async fn entered(&self, _job: JobKindWire, stage: ProgressStageWire) {
+        if stage == ProgressStageWire::ModelWait {
+            self.world
+                .wb(
+                    OWNER,
+                    WorkbenchActionWire::ReviewClaim {
+                        claim_id: self.claim,
+                        version: 1,
+                        condition: None,
+                        state: "Uncertainty".into(),
+                        evidence: vec![cite(self.page)],
+                        result: "Cited a page".into(),
+                        interprets: None,
+                    },
+                )
+                .await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_dependency_that_gains_a_connector_citation_before_the_model_call_refuses_the_request() {
+    let w = World::build(6, true).await;
+    let page = id(971);
+    ideapot_application::testkit::connector_stub::seed_connector_material(
+        w.store.as_ref(),
+        w.store.as_ref(),
+        w.topic,
+        page,
+        id(OWNER),
+        "Fetched page",
+        "PAGE-BODY",
+    )
+    .await;
+    let dependency = w
+        .claim("DEPENDENCY-BODY", "Uncertainty", None, Vec::new())
+        .await;
+    let premise = w
+        .claim("DEPENDENT-PREMISE-BODY", "Uncertainty", None, Vec::new())
+        .await;
+    w.wb(
+        OWNER,
+        WorkbenchActionWire::RelateClaim {
+            claim_id: premise,
+            related_claim_id: dependency,
+            kind: "Depends on".into(),
+        },
+    )
+    .await;
+    w.propose(WORDING, CONDITIONS, UNCERTAINTY, vec![w.p, premise])
+        .await;
+    let events = w.session_events().len();
+    let progress = CitingProgress {
+        world: &w,
+        claim: dependency,
+        page,
+    };
+    assert_eq!(
+        w.run_with(w.attempt().await, &w.model, &progress).await,
+        Err(Error::Invalid(
+            "This request used material whose source cannot be sent to the AI.".into()
+        ))
+    );
+    assert_eq!(w.model.calls(), 0);
+    assert_eq!(w.session_events().len(), events, "no charge, no record");
 }

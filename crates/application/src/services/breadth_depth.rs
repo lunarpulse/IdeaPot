@@ -429,7 +429,9 @@ pub async fn check_breadth_depth_with_progress(
         owner,
         &material_ids,
     );
-    let perspective_records = super::context_assembler::ContextAssembler::perspectives(&s1, owner);
+    let carried = super::context_assembler::ContextAssembler::perspectives(&s1, owner);
+    let withheld = carried.markers();
+    let perspective_records = carried.records;
     for record in &perspective_records {
         evidence_candidates.extend(record.candidates.iter().cloned());
     }
@@ -536,6 +538,7 @@ pub async fn check_breadth_depth_with_progress(
                 evidence,
                 fixed: &fixed,
                 perspectives,
+                withheld,
                 input_budget,
                 approval: &approval,
                 model_id,

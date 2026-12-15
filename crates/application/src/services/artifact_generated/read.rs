@@ -119,18 +119,20 @@ fn sections_wire(snapshot: &WorkbenchSnapshot, record: &DraftRecord) -> Vec<Arti
 
 /// Whether every material a stored lineage names as evidence is still
 /// common-visible: neither withdrawn, access-lost nor no longer shared with
-/// every topic member.
+/// every topic member, and nothing it names derives from a connector
+/// material.
 pub(super) fn evidence_readable(collected: Option<&Collected>, lineage: &[LineageEntry]) -> bool {
-    lineage
-        .iter()
-        .filter(|entry| entry.source == LineageSource::Evidence)
-        .all(|entry| {
-            collected.is_some_and(|collected| {
-                entry
-                    .source_id
-                    .is_some_and(|material| collected.visible_materials.contains(&material))
+    collected.is_none_or(|collected| !collected.derives_from_connector(lineage))
+        && lineage
+            .iter()
+            .filter(|entry| entry.source == LineageSource::Evidence)
+            .all(|entry| {
+                collected.is_some_and(|collected| {
+                    entry
+                        .source_id
+                        .is_some_and(|material| collected.visible_materials.contains(&material))
+                })
             })
-        })
 }
 
 /// Whether the stored lineage of a part still equals the recomputed one of

@@ -24,6 +24,16 @@ pub(crate) fn inaccessible_line(t: Text, count: u32) -> String {
     t.get(Msg::InaccessibleEvidence(count)).into_owned()
 }
 
+/// Whether the claim cites an online material the viewer can read: only such
+/// a viewer is told that what cites it never goes to the AI or a hand-off.
+pub(crate) fn cites_online_material(data: &TopicWorkbenchWire, claim: &ClaimWire) -> bool {
+    claim.evidence.iter().any(|citation| {
+        data.materials.iter().any(|material| {
+            material.material_id == citation.material_id && material.online.is_some()
+        })
+    })
+}
+
 /// The title a claim is named by in a link: its body, or the catalog's
 /// untitled-claim word when the claim is not in the read.
 pub(crate) fn claim_title(t: Text, claims: &[ClaimWire], claim_id: Uuid) -> String {
@@ -259,6 +269,13 @@ pub(crate) fn ClaimRecord(
                         }
                     }
                 }
+                if cites_online_material(&data, &claim) {
+                    p {
+                        class: "claim-record__row",
+                        "data-component": "claim-online-source",
+                        "{t.get(Msg::CitesOnlineMaterialNote)}"
+                    }
+                }
                 if !claim.interprets.is_empty() {
                     {claim_interpretation(t, data.topic_id, &claim, &data.client_statements)}
                 }
@@ -471,5 +488,55 @@ pub(crate) fn ClaimsSection(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::form::tests::fixtures;
+    use ideapot_wire::connector::OnlineMaterialWire;
+    use ideapot_wire::workbench::MaterialCitationWire;
+
+    fn online() -> OnlineMaterialWire {
+        OnlineMaterialWire {
+            source: "Team docs".into(),
+            boundary: "Connection-internal document".into(),
+            collected_at_micros: 0,
+            version_kind: Some("ETag".into()),
+            sha256: None,
+            issue: None,
+            can_import_again: false,
+            scope_revoked: false,
+        }
+    }
+
+    fn citing(materials: &[u128]) -> ClaimWire {
+        ClaimWire {
+            evidence: materials
+                .iter()
+                .map(|id| MaterialCitationWire {
+                    material_id: Uuid::from_u128(*id),
+                    version: 1,
+                })
+                .collect(),
+            ..fixtures::claim(1, 1)
+        }
+    }
+
+    #[test]
+    fn a_claim_is_marked_only_for_a_viewer_who_can_see_the_online_material_it_cites() {
+        let mut shown = fixtures::material(10, "Doc", 1);
+        shown.online = Some(online());
+        let file = fixtures::material(11, "Notes", 1);
+        let data = fixtures::topic_data_with_materials(vec![shown, file]);
+        assert!(cites_online_material(&data, &citing(&[10])));
+        assert!(cites_online_material(&data, &citing(&[11, 10])));
+        assert!(!cites_online_material(&data, &citing(&[11])));
+        assert!(!cites_online_material(&data, &citing(&[])));
+        // A viewer whose read does not carry the material gets no mark, only
+        // the existing count of evidence they cannot see.
+        let without = fixtures::topic_data_with_materials(vec![fixtures::material(11, "Notes", 1)]);
+        assert!(!cites_online_material(&without, &citing(&[10])));
     }
 }

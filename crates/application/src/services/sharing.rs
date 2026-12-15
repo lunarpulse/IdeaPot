@@ -258,12 +258,47 @@ impl SharingService {
                     {
                         return Err(SharingError::NotFound);
                     }
-                    // Online material stays with its registrant until the
-                    // source-boundary preview exists (epic 11.5).
+                    // A connector material is shareable only as a fetched,
+                    // current, in-scope stored copy. Every other state is
+                    // refused as an unselectable material, so a refusal
+                    // reveals nothing beyond what the registrant already sees.
                     if item.connector.is_some() {
-                        return Err(SharingError::Invalid(
-                            ideapot_wire::connector::ONLINE_CANNOT_SHARE.into(),
-                        ));
+                        let fold = super::workbench::Fold::from_snapshot(snapshot);
+                        let current = fold
+                            .materials
+                            .get(material_id)
+                            .ok_or(SharingError::NotFound)?;
+                        // The registrant owns the material, so the refusal may
+                        // say what the connector flows already say: a stored
+                        // copy that is corrupt is unavailable and one whose
+                        // scope was revoked names that. Withdrawn and
+                        // unconfirmed copies stay one uniform refusal.
+                        if current.malformed() {
+                            return Err(SharingError::Unavailable);
+                        }
+                        if current.unavailable() {
+                            return Err(SharingError::NotFound);
+                        }
+                        if current.scope_revoked() {
+                            return Err(SharingError::Invalid(
+                                ideapot_wire::connector::ONLINE_IMPORT_SCOPE_REVOKED.into(),
+                            ));
+                        }
+                        if current.excluded() {
+                            return Err(SharingError::NotFound);
+                        }
+                        // A revocation committed after the preview is a stale
+                        // preview, never a share under a revoked scope.
+                        let scope_stream = ideapot_domain::connector::connector_scope_stream_id(
+                            snapshot.access.facts.topic_id,
+                        );
+                        expected.insert(
+                            scope_stream,
+                            fold.versions
+                                .get(&scope_stream)
+                                .copied()
+                                .unwrap_or_default(),
+                        );
                     }
                     items.push(SharedItem::Material {
                         material_id: *material_id,
@@ -449,12 +484,26 @@ impl SharingService {
                 // The same current body, channel and status S-05 shows.
                 // Sharing later explicitly authorizes the revised material.
                 let status = current.status().map_err(|_| SharingError::Unavailable)?;
+                // The closed boundary of the stored copy, from the version
+                // shown; nothing else of the connector source is exposed.
+                let online_boundary =
+                    current
+                        .current_connector()
+                        .or(item.connector.as_ref())
+                        .map(|source| match source.boundary {
+                            crate::SourceBoundary::PublicWeb => SourceBoundaryWire::PublicWeb,
+                            crate::SourceBoundary::ConnectionInternal => {
+                                SourceBoundaryWire::ConnectionInternal
+                            }
+                        });
                 result.material_metadata = Some(SharingMaterialMetadataWire {
                     original_location: match &item.original_location {
                         Some(reference) => self.text(reference).await?,
                         None => "Unknown".into(),
                     },
-                    source_revision: match &item.source_revision {
+                    // The marker of the current version, shown only when it
+                    // is a real ETag; a digest-derived one is not shared.
+                    source_revision: match current.source_revision_ref(false) {
                         Some(reference) => self.text(reference).await?,
                         None => "Unknown".into(),
                     },
@@ -471,6 +520,7 @@ impl SharingService {
                         }),
                         None => None,
                     },
+                    online_boundary,
                 });
             }
             SharedItem::Insight { body, .. } => {

@@ -10,13 +10,14 @@
 //! neither withdrawn nor access-lost, and the public objections, disputes and
 //! conditional claims. Registrant, Only-me, private-session and partially
 //! shared inputs leave no trace here: no reference, title, count or omission.
+use super::super::connector_lineage::ConnectorLineage;
 use super::super::official::CurrentOfficial;
 use super::super::premise::premise_graph;
 use super::super::workbench::{objection_models, Fold, WorkbenchError};
 use crate::{
     AccessReadPort, AccessService, ContentRef, DomainEvent, DraftSection, EpistemicState,
-    LineageEntry, LineageSource, LineageState, MaterialAudience, ObjectionStatus, OmissionKind,
-    Uuid, WorkbenchSnapshot,
+    LineageEntry, LineageSource, LineageState, ObjectionStatus, OmissionKind, Uuid,
+    WorkbenchSnapshot,
 };
 use ideapot_domain::{
     agreement::decision_stream_id,
@@ -183,6 +184,9 @@ pub(super) struct Collected {
     /// shows the claim without that evidence); an external handoff refuses the
     /// official content and every draft built on it.
     pub(super) private_lineage: bool,
+    /// The connector-derived records of the snapshot, kept to judge a stored
+    /// lineage by the ids it names.
+    pub(super) connector: ConnectorLineage,
     /// The streams the draft used, with their versions at the snapshot.
     pub(super) streams: BTreeMap<Uuid, u64>,
 }
@@ -197,6 +201,54 @@ pub(super) fn is_conditional(state: EpistemicState) -> bool {
 }
 
 impl Collected {
+    /// Whether a stored lineage names an input that is a connector material
+    /// or derives from one: evidence, a premise or conditional claim, an
+    /// objection or a dispute. A draft rendered before connector materials
+    /// were excluded may still carry such entries and their text.
+    pub(super) fn derives_from_connector(&self, lineage: &[LineageEntry]) -> bool {
+        let connector = &self.connector;
+        lineage.iter().any(|entry| {
+            let claim = |id: Option<Uuid>| id.is_some_and(|id| connector.contains_claim(id));
+            // A premise or conditional claim is also judged as the version
+            // its entry recorded read it: a citation dropped since still
+            // means the draft was built on that claim's connector-derived
+            // text.
+            let recorded = || connector.claim_event_cited(entry.event_id);
+            match entry.source {
+                LineageSource::Evidence => entry
+                    .source_id
+                    .is_some_and(|material| connector.contains_material(material)),
+                LineageSource::PremiseClaim
+                | LineageSource::ClaimCondition
+                | LineageSource::ConditionalClaim => claim(entry.source_id) || recorded(),
+                LineageSource::Dispute => claim(entry.source_id) || claim(entry.related_id),
+                LineageSource::Objection => entry
+                    .source_id
+                    .is_some_and(|objection| connector.contains_objection(objection)),
+                LineageSource::ClientCitation => claim(entry.related_id),
+                LineageSource::OfficialWording
+                | LineageSource::OfficialConditions
+                | LineageSource::OfficialUncertainty
+                | LineageSource::OfficialAgreement
+                | LineageSource::OfficializedBy
+                | LineageSource::Omission
+                | LineageSource::Invariant
+                | LineageSource::ImpactBasis => false,
+            }
+        })
+    }
+
+    /// Whether a stored lineage rests on an official wording whose premises
+    /// derive from a connector material.
+    pub(super) fn wording_from_connector(&self, lineage: &[LineageEntry]) -> bool {
+        lineage.iter().any(|entry| {
+            entry.source == LineageSource::OfficialWording
+                && entry
+                    .version
+                    .is_some_and(|version| self.connector.contains_wording(version))
+        })
+    }
+
     /// Every content reference the renderer reads.
     pub(super) fn content_refs(&self) -> Vec<&ContentRef> {
         let mut refs = vec![&self.official.wording];
@@ -615,6 +667,10 @@ pub(super) fn collect(
     let fold = Fold::from_snapshot(snapshot);
     let graph = premise_graph(snapshot);
     let latest = latest_events(snapshot);
+    // Records resting on a connector material are left out of the draft
+    // whole (no body, no title) and only mark the lineage private.
+    let connector = ConnectorLineage::of(snapshot, &fold);
+    let mut connector_derived = false;
     let record = &current.record;
     let official = OfficialInput {
         event_id: current.event_id,
@@ -696,6 +752,10 @@ pub(super) fn collect(
     let chain = graph.chain(graph.premises(record.wording_version));
     let mut premises = Vec::with_capacity(chain.claims.len());
     for chained in &chain.claims {
+        if connector.contains_claim(chained.claim_id) {
+            connector_derived = true;
+            continue;
+        }
         let claim = graph
             .claim(chained.claim_id)
             .ok_or(WorkbenchError::Unavailable)?;
@@ -750,6 +810,10 @@ pub(super) fn collect(
             model.status,
             ObjectionStatus::Reviewing | ObjectionStatus::Unresolved
         ) {
+            if connector.contains_objection(model.objection_id) {
+                connector_derived = true;
+                continue;
+            }
             objections.entry(model.claim_id).or_default().push(model);
         }
     }
@@ -758,6 +822,13 @@ pub(super) fn collect(
     }
     let mut all_points = Vec::new();
     for claim in graph.claims() {
+        if connector.contains_claim(claim.claim_id) {
+            let open = objections
+                .remove(&claim.claim_id)
+                .is_some_and(|list| !list.is_empty());
+            connector_derived |= open || is_conditional(claim.state);
+            continue;
+        }
         let version = fold.claims.get(&claim.claim_id).map(|refs| refs.version);
         let claim_event = latest.claim.get(&claim.claim_id).copied();
         for model in objections.remove(&claim.claim_id).unwrap_or_default() {
@@ -795,6 +866,13 @@ pub(super) fn collect(
         }
     }
     for (claim_id, related_id, event_id) in &latest.disputes {
+        if connector.contains_dispute(*claim_id, *related_id)
+            || connector.contains_claim(*claim_id)
+            || connector.contains_claim(*related_id)
+        {
+            connector_derived = true;
+            continue;
+        }
         let (Some(claim), Some(related)) = (graph.claim(*claim_id), graph.claim(*related_id))
         else {
             continue;
@@ -829,20 +907,24 @@ pub(super) fn collect(
 
     // The draft's lineage stays within the domain limit: evidence is the one
     // input without a fixed bound, so it yields to the rest.
-    let topic = snapshot.access.facts.topic_id;
     let private_citation = |claim_id: Uuid| {
         graph.claim(claim_id).is_some_and(|claim| {
             claim.citations.iter().any(|citation| {
                 fold.materials
                     .get(&citation.material_id)
                     .is_none_or(|material| {
-                        material.registration.topic_id != topic
-                            || material.registration.audience != MaterialAudience::TopicMembers
+                        !AccessService::<dyn AccessReadPort>::material_common_visible(
+                            snapshot,
+                            &material.registration,
+                            false,
+                        )
                     })
             })
         })
     };
-    let private_lineage = premises.iter().any(|premise| private_citation(premise.claim))
+    let private_lineage = connector_derived
+        || connector.contains_wording(record.wording_version)
+        || premises.iter().any(|premise| private_citation(premise.claim))
         || points.iter().any(|point| {
             private_citation(point.claim)
                 || matches!(&point.kind, PointKind::Dispute { related, .. } if private_citation(*related))
@@ -859,6 +941,7 @@ pub(super) fn collect(
         citations_omitted: 0,
         visible_materials,
         private_lineage,
+        connector,
         streams: BTreeMap::new(),
     };
     // Citations come first in lineage order, so the cut keeps the earliest.

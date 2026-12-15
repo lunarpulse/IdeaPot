@@ -6825,6 +6825,7 @@ fn the_concept_read_has_a_fixed_key_set_with_null_for_what_is_absent_and_no_ids(
                             title: Some("Pilot log".into()),
                             version: 1,
                             current_version: 2,
+                            connector: false,
                         },
                         ConceptSourceWire {
                             kind: ConceptSourceKindWire::Statement,
@@ -6832,6 +6833,7 @@ fn the_concept_read_has_a_fixed_key_set_with_null_for_what_is_absent_and_no_ids(
                             title: None,
                             version: 1,
                             current_version: 1,
+                            connector: false,
                         },
                     ],
                 ),
@@ -7767,4 +7769,39 @@ fn automation_limit_policy_round_trips_a_value_and_null() {
             policy
         );
     }
+}
+
+#[test]
+fn a_withheld_record_is_marked_with_its_own_kind_and_the_other_kinds_keep_their_names() {
+    use ideapot_wire::{
+        MissingPerspectiveWire, PartialPerspectiveWire, PerspectiveKindWire, PerspectiveTargetWire,
+    };
+    let kinds = [
+        (PerspectiveKindWire::UnresolvedDissent, "unresolved_dissent"),
+        (PerspectiveKindWire::Condition, "condition"),
+        (PerspectiveKindWire::Uncertainty, "uncertainty"),
+        (PerspectiveKindWire::Objection, "objection"),
+        (PerspectiveKindWire::SourceNotSent, "source_not_sent"),
+    ];
+    let partial = PartialPerspectiveWire {
+        input_budget: Some(10),
+        missing: kinds
+            .iter()
+            .map(|(kind, _)| MissingPerspectiveWire {
+                kind: *kind,
+                target: PerspectiveTargetWire::Claim { id: "c".into() },
+            })
+            .collect(),
+    };
+    let text = serde_json::to_string(&partial).unwrap();
+    for (_, name) in kinds {
+        assert!(
+            text.contains(&format!("\"kind\":\"{name}\"")),
+            "{name}: {text}"
+        );
+    }
+    assert_eq!(
+        serde_json::from_str::<PartialPerspectiveWire>(&text).unwrap(),
+        partial
+    );
 }

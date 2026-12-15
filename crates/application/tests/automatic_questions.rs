@@ -1866,3 +1866,243 @@ async fn a_continued_run_reuses_the_carried_question_when_the_next_one_repeats_i
     assert_eq!(new.state.status, AutomaticRunStatus::Completed);
     assert!(new.state.pending().is_none(), "nothing left pending");
 }
+
+fn record_claim(body: &str, evidence: Vec<MaterialCitationWire>) -> WorkbenchActionWire {
+    WorkbenchActionWire::RecordClaim {
+        body: body.into(),
+        form: "Claim".into(),
+        state: "Uncertainty".into(),
+        evidence,
+        condition: None,
+        scope: None,
+        review_result: None,
+        interprets: Vec::new(),
+    }
+}
+
+fn citing(material_id: Uuid) -> Vec<MaterialCitationWire> {
+    vec![MaterialCitationWire {
+        material_id,
+        version: 1,
+    }]
+}
+
+/// OTHER's fetched web page, cited by one of OTHER's claims; a second claim
+/// of OTHER cites nothing. The owner cannot read the page.
+async fn plant_connector_claims(w: &World) {
+    let page = id(950);
+    ideapot_application::testkit::connector_stub::seed_connector_material(
+        w.store.as_ref(),
+        w.store.as_ref(),
+        w.topic,
+        page,
+        id(OTHER),
+        "CONNECTOR-TITLE",
+        "CONNECTOR-BODY",
+    )
+    .await;
+    w.wb(OTHER, record_claim("CONNECTOR-CLAIM-BODY", citing(page)))
+        .await;
+    w.wb(OTHER, record_claim("PLAIN-CLAIM-BODY", Vec::new()))
+        .await;
+}
+
+#[tokio::test]
+async fn records_resting_on_a_connector_material_never_reach_an_automatic_prompt() {
+    use ideapot_application::services::context_assembler::WITHHELD_RECORDS_NOTICE;
+
+    let w = World::new(true, 6).await;
+    plant_connector_claims(&w).await;
+    w.start().await.expect("start");
+    let (run, question, _) = w.run().await;
+    w.answer_with(w.command(), run, question, &format!("ANSWER {MARKER}"))
+        .await
+        .expect("answer");
+    let requests = w.model.requests.lock().clone();
+    assert_eq!(
+        w.model.purposes()[..3],
+        [
+            "automatic-question",
+            "automatic-answer-review",
+            "automatic-context-check"
+        ]
+    );
+    for request in &requests {
+        let sent = format!("{}\n{}", request.instructions, request.data);
+        for absent in ["CONNECTOR-BODY", "CONNECTOR-TITLE", "CONNECTOR-CLAIM-BODY"] {
+            assert!(!sent.contains(absent), "{}: {absent}", request.purpose);
+        }
+        // Every prompt of the run says records were withheld.
+        assert!(
+            request.instructions.contains(WITHHELD_RECORDS_NOTICE),
+            "{}",
+            request.purpose
+        );
+    }
+    assert!(requests[0].data.contains("PLAIN-CLAIM-BODY"));
+}
+
+#[tokio::test]
+async fn the_same_automatic_run_over_a_file_material_is_unchanged() {
+    let w = World::new(true, 6).await;
+    plant_shared_claim_with_body(&w, "FILE-CLAIM-BODY").await;
+    w.start().await.expect("start");
+    let (run, question, _) = w.run().await;
+    w.answer_with(w.command(), run, question, &format!("ANSWER {MARKER}"))
+        .await
+        .expect("answer");
+    let requests = w.model.requests.lock().clone();
+    assert!(requests[0].data.contains("FILE-CLAIM-BODY"));
+    for request in &requests {
+        assert!(
+            !request.instructions.contains("were withheld"),
+            "{}",
+            request.purpose
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_earlier_exchange_resting_on_a_connector_material_is_not_carried_into_a_new_run() {
+    for connector in [true, false] {
+        let w = World::new(true, 2).await;
+        let claim = w
+            .wb(OTHER, record_claim("HISTORY-CLAIM-BODY", Vec::new()))
+            .await;
+        w.start().await.expect("start");
+        let (run, question, _) = w.run().await;
+        w.answer_with(w.command(), run, question, "서울 ANSWER-SENTINEL")
+            .await
+            .expect("answer");
+        // After the exchange, the claim it rested on is reviewed to cite the page.
+        let page = if connector {
+            let page = id(951);
+            ideapot_application::testkit::connector_stub::seed_connector_material(
+                w.store.as_ref(),
+                w.store.as_ref(),
+                w.topic,
+                page,
+                id(OTHER),
+                "History page",
+                "HISTORY-PAGE-BODY",
+            )
+            .await;
+            page
+        } else {
+            w.wb(
+                OTHER,
+                WorkbenchActionWire::RegisterMaterial {
+                    filename: "memo.md".into(),
+                    title: "History file".into(),
+                    body: "HISTORY-FILE-BODY".into(),
+                    audience: "Topic members".into(),
+                    original_location: None,
+                    source_revision: None,
+                    authored_at_micros: None,
+                    attachment: None,
+                    interpretation: None,
+                    position: None,
+                    offline: None,
+                },
+            )
+            .await
+        };
+        w.wb(
+            OTHER,
+            WorkbenchActionWire::ReviewClaim {
+                claim_id: claim,
+                version: 1,
+                condition: None,
+                state: "Uncertainty".into(),
+                evidence: citing(page),
+                result: "Looked again".into(),
+                interprets: None,
+            },
+        )
+        .await;
+        w.raise_and_resume(6).await;
+        let calls = w.model.calls();
+        w.start().await.expect("new explicit start");
+        let first = w.model.requests.lock()[calls].clone();
+        assert_eq!(first.purpose, "automatic-question");
+        let sent = format!("{}\n{}", first.instructions, first.data);
+        if connector {
+            // The earlier question and answer rested on the claim, which now
+            // rests on the page: the new run starts clean.
+            for absent in [
+                "서울 ANSWER-SENTINEL",
+                "What is unclear at step 1?",
+                "HISTORY-CLAIM-BODY",
+                "HISTORY-PAGE-BODY",
+            ] {
+                assert!(!sent.contains(absent), "{absent}");
+            }
+            let view = w.view().await;
+            assert!(view.automatic_runs[1].state.continued.is_none());
+        } else {
+            for present in [
+                "서울 ANSWER-SENTINEL",
+                "What is unclear at step 1?",
+                "HISTORY-CLAIM-BODY",
+            ] {
+                assert!(sent.contains(present), "{present}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_scope_check_whose_stored_review_rested_on_a_connector_material_is_refused_unsent() {
+    let w = World::new(true, 2).await;
+    w.start().await.expect("start");
+    // The question was asked before the claim existed, so only the review
+    // that follows carries it.
+    let claim = w
+        .wb(OTHER, record_claim("REVIEWED-CLAIM-BODY", Vec::new()))
+        .await;
+    let (run, question, _) = w.run().await;
+    w.answer_with(w.command(), run, question, &format!("answer {MARKER}"))
+        .await
+        .expect("answer");
+    w.assert_exhausted_at(
+        question,
+        CheckStep::ContextCheck,
+        &[CheckStep::AnswerReview],
+    )
+    .await;
+    let page = id(952);
+    ideapot_application::testkit::connector_stub::seed_connector_material(
+        w.store.as_ref(),
+        w.store.as_ref(),
+        w.topic,
+        page,
+        id(OTHER),
+        "Later page",
+        "LATER-PAGE-BODY",
+    )
+    .await;
+    w.wb(
+        OTHER,
+        WorkbenchActionWire::ReviewClaim {
+            claim_id: claim,
+            version: 1,
+            condition: None,
+            state: "Uncertainty".into(),
+            evidence: citing(page),
+            result: "Looked again".into(),
+            interprets: None,
+        },
+    )
+    .await;
+    w.raise_and_resume(6).await;
+    let calls = w.model.calls();
+    let used = w.used().await;
+    assert_eq!(
+        w.start().await,
+        Err(Error::Invalid(
+            "This request used material whose source cannot be sent to the AI.".into()
+        ))
+    );
+    assert_eq!(w.model.calls(), calls);
+    assert_eq!(w.used().await, used);
+}

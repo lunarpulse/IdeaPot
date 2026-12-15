@@ -239,6 +239,7 @@ impl World {
             &ideapot_application::ExpertRequestPorts {
                 commit: self.store.as_ref(),
                 reader: self.store.as_ref(),
+                workbench: self.store.as_ref(),
                 ids: &self.ids,
                 clock: &self.clock,
             },
@@ -261,6 +262,7 @@ impl World {
             &ideapot_application::ExpertRequestPorts {
                 commit: self.store.as_ref(),
                 reader: self.store.as_ref(),
+                workbench: self.store.as_ref(),
                 ids: &self.ids,
                 clock: &self.clock,
             },
@@ -610,6 +612,7 @@ async fn requests_from_every_session_in_the_topic_reach_the_recipient() {
         &ideapot_application::ExpertRequestPorts {
             commit: w.store.as_ref(),
             reader: w.store.as_ref(),
+            workbench: w.store.as_ref(),
             ids: &w.ids,
             clock: &w.clock,
         },

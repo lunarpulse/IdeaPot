@@ -65,6 +65,14 @@ fn private_source_reason(title: &str) -> String {
     )
 }
 
+/// A connector copy stays out whoever it is shared with in the topic, so the
+/// reason never says it lacks a wider audience.
+fn connector_source_reason(title: &str) -> String {
+    format!(
+        "Not included: {title} is a stored copy of online material, so it is never shared externally."
+    )
+}
+
 /// The external handoff preview (S-10). See the module documentation.
 pub struct HandoffService {
     reads: Arc<dyn WorkbenchReadPort>,
@@ -143,7 +151,10 @@ impl HandoffService {
             });
             let generated = context.inputs.generated();
             for kind in GENERATED_ARTIFACT_KINDS {
-                let Some(record) = generated.latest(kind) else {
+                let Some(record) = generated
+                    .latest(kind)
+                    .filter(|record| !context.inputs.draft_private(record))
+                else {
                     continue;
                 };
                 let draft = &record.generated;
@@ -473,9 +484,13 @@ pub(super) async fn judge_handoff(
     }
     // The viewer's own materials that keep a concept or relation out of
     // every handoff, each once, titled by the source itself.
-    for title in &index.own_private {
+    for (title, connector) in &index.own_private {
         excluded.push(HandoffExcludedWire {
-            reason: private_source_reason(title),
+            reason: if *connector {
+                connector_source_reason(title)
+            } else {
+                private_source_reason(title)
+            },
             title: title.clone(),
         });
     }

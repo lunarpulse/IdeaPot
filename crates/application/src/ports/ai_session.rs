@@ -261,6 +261,9 @@ pub enum PerspectiveKind {
     Condition,
     Uncertainty,
     Objection,
+    /// The record rests on a source the product never sends to the AI, so it
+    /// was withheld without reading its body.
+    SourceNotSent,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

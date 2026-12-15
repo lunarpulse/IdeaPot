@@ -17,7 +17,7 @@ use super::ai_session::{hash, map_commit, principal_id, record, AiSessionCommand
 use crate::{
     ports::{
         AccessReadPort, AiSessionReadPort, ClockPort, CommitBatch, CommitPort, ContentWrite,
-        ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord,
+        ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, WorkbenchReadPort,
     },
     AiSessionView, ContentRef, DomainEvent, ExpertRequestRecord, IdPort, Principal,
     TopicAccessFacts,
@@ -194,6 +194,7 @@ async fn present(
 pub struct ExpertRequestPorts<'a> {
     pub commit: &'a dyn CommitPort,
     pub reader: &'a dyn AiSessionReadPort,
+    pub workbench: &'a dyn WorkbenchReadPort,
     pub ids: &'a dyn IdPort,
     pub clock: &'a dyn ClockPort,
 }
@@ -217,6 +218,27 @@ pub struct ExpertRequestDispatchRequest {
     pub request_id: Uuid,
 }
 
+/// Refuses a request whose source answer rests on a connector material: the
+/// requester's stored copy never leaves the topic through an AI answer.
+async fn ensure_answer_sendable(
+    workbench: &dyn WorkbenchReadPort,
+    owner: Uuid,
+    view: &AiSessionView,
+    answer: Uuid,
+) -> Result<(), AiSessionCommandError> {
+    let snapshot = workbench
+        .workbench_snapshot(view.state.topic_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::NotFound)?;
+    if super::ai_impact::AiImpact::evaluate(owner, &snapshot, view).is_connector_derived(answer) {
+        return Err(AiSessionCommandError::Invalid(
+            super::context_assembler::SOURCE_NOT_SENT.into(),
+        ));
+    }
+    Ok(())
+}
+
 pub async fn request_expert_clarification(
     ports: &ExpertRequestPorts<'_>,
     principal: &Principal,
@@ -225,6 +247,7 @@ pub async fn request_expert_clarification(
     let ExpertRequestPorts {
         commit,
         reader,
+        workbench,
         ids,
         clock,
     } = *ports;
@@ -270,13 +293,14 @@ pub async fn request_expert_clarification(
         return present(reader, owner, &receipt.result_bytes).await;
     }
     let (view, snapshot, topic_version) = owned_view(reader, owner, session_id).await?;
-    if !view
+    let Some(turn) = view
         .turns
         .iter()
-        .any(|turn| turn.event_id == source_turn_id)
-    {
+        .find(|turn| turn.event_id == source_turn_id)
+    else {
         return Err(AiSessionCommandError::NotFound);
-    }
+    };
+    ensure_answer_sendable(workbench, owner, &view, turn.answer_ref.content_id).await?;
     let request_id = ids.next_uuid();
     let question_ref = ContentRef {
         content_id: ids.next_uuid(),
@@ -364,6 +388,7 @@ pub async fn dispatch_expert_request(
     let ExpertRequestPorts {
         commit,
         reader,
+        workbench,
         ids,
         clock,
     } = *ports;
@@ -397,6 +422,15 @@ pub async fn dispatch_expert_request(
         .iter()
         .find(|request| request.request_id == request_id)
         .ok_or(AiSessionCommandError::NotFound)?;
+    // The source answer is judged again: a citation added since the request
+    // was recorded can make it rest on a connector material.
+    if let Some(turn) = view
+        .turns
+        .iter()
+        .find(|turn| turn.event_id == request.source_turn_id)
+    {
+        ensure_answer_sendable(workbench, owner, &view, turn.answer_ref.content_id).await?;
+    }
     let events = ideapot_domain::ai_session::decide_dispatch_expert_request(
         &view.state,
         &snapshot.facts,

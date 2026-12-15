@@ -876,7 +876,14 @@ fn SourcesFact(sources: Vec<ConceptSourceWire>) -> Element {
             dd {
                 ul {
                     for source in sources.iter() {
-                        li { key: "{source.handle}-{source.version}-{source.title.is_some()}", "{source_text(t, source)}" }
+                        li { key: "{source.handle}-{source.version}-{source.title.is_some()}",
+                            "{source_text(t, source)}"
+                            // Only a viewer who can use the online material is told
+                            // what citing it means; the flag is absent for anyone else.
+                            if source.connector {
+                                span { "data-component": "concept-online-source", " {t.get(Msg::CitesOnlineMaterialNote)}" }
+                            }
+                        }
                     }
                 }
             }

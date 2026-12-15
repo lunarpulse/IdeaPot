@@ -469,7 +469,7 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::PermissionChoice => "내 선택".into(),
         Msg::PermissionTopicMembers => "사안 구성원 모두가 열 수 있습니다.".into(),
         Msg::PermissionOnlyMe => "나와, 내가 명시적으로 공유한 사람만 열 수 있습니다.".into(),
-        Msg::PermissionOnline => "나만 열 수 있습니다. 온라인 자료는 아직 공유할 수 없습니다.".into(),
+        Msg::PermissionOnline => "나만 열 수 있고, 내가 명시적으로 저장 사본을 공유한 사람도 열 수 있습니다.".into(),
         Msg::PermissionEvidenceAndAi => "근거로 인용할 수 있고, 비공개 AI 요약을 만들 때 입력으로 고를 수 있습니다.".into(),
         Msg::PermissionEvidenceNoAi => "근거로 인용할 수 있으나 AI에 보내지 않습니다.".into(),
         Msg::PermissionExcluded => "근거나 AI 맥락으로 쓰이지 않습니다.".into(),
@@ -572,7 +572,7 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::DefaultNone => "설정된 공유 기본값이 없습니다. 직접 고르세요.".into(),
         Msg::DefaultLoading => "공유 기본값을 불러오는 중…".into(),
         Msg::DefaultFailed => "공유 기본값을 불러오지 못했습니다. 공개 범위를 직접 고르세요.".into(),
-        Msg::OnlineNotice => "온라인 자료는 미리 볼 때와 등록할 때 허용된 출처에서 가져옵니다. 나만 볼 수 있고 아직 공유할 수 없으며 AI에 보내지 않습니다.".into(),
+        Msg::OnlineNotice => "온라인 자료는 미리 볼 때와 등록할 때 허용된 출처에서 가져옵니다. 고른 구성원에게 저장 사본을 공유하기 전까지는 나만 볼 수 있고, AI에는 보내지 않습니다.".into(),
         Msg::OnlineNoSources => "이 사안에 허용된 온라인 출처가 없습니다. 공유 관리자가 허용할 수 있습니다.".into(),
         Msg::OnlineStoredNote => "저장되는 것: 주소, 출처, 수집 시각, 버전과 아래의 글 사본입니다.".into(),
         Msg::OnlineUnconfirmedNote => "저장되는 것: 주소, 출처, 수집 시각과 이 이유입니다. 이 자료는 확인되지 않은 것으로 표시되어 근거나 AI 맥락으로 쓰이지 않습니다.".into(),
@@ -2527,6 +2527,23 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::OnlineScopeRevoked => "커넥터 범위 철회됨".into(),
         Msg::OnlineScopeRevokedNote => "관리자가 이 자료를 가져온 범위를 철회했습니다. 기록된 버전은 그대로 남지만 다시 가져오거나 새로 고치거나 새 근거로 인용할 수 없습니다.".into(),
         // </11.4>
+        // <11.5>
+        Msg::PartialCountSourceNotSent { count } => format!("출처를 AI로 보내지 않는 기록 {count}건").into(),
+        Msg::PartialViewSourceNotSent { n } => format!("보류된 기록 {n} 보기").into(),
+        Msg::SharingBoundaryHeading => "출처 경계".into(),
+        Msg::SourceBoundaryPublicWeb => "공개 웹".into(),
+        Msg::SourceBoundaryConnectionInternal => "연결 내부 문서".into(),
+        Msg::SharingBoundaryLine { title, boundary } => format!("“{title}”의 출처 경계: {boundary}.").into(),
+        Msg::SharingBoundaryNoAccess => "고른 구성원은 저장된 사본과 출처 주소를 보게 됩니다. 공유해도 원본에 접근할 권한은 생기지 않으며, 사본은 출처의 이후 변경을 따라가지 않습니다.".into(),
+        Msg::SharingBoundaryNoOnward => "이 사안 안에서 공유해도 이 자료나 이를 인용한 기록을 AI 제공자에게 보내거나 사안 밖으로 전달할 수 있게 되지는 않습니다.".into(),
+        Msg::SharingBoundaryPrivateWarning => "주의: 이 출처는 공개되어 있지 않습니다. 고른 구성원이 이 내용을 읽어도 되는지 확인하세요. IdeaPot은 출처에서의 구성원 접근 권한을 확인할 수 없습니다.".into(),
+        Msg::SharingBoundaryAckLegend => "사본 확인".into(),
+        Msg::SharingBoundaryAck => "내가 고른 구성원에게 이 자료의 사본을 줍니다. 구성원은 원본에 접근할 수 없습니다.".into(),
+        Msg::SharingBoundaryAckNeeded => "공유하기 전에 이 자료의 사본을 준다는 것을 확인하세요.".into(),
+        Msg::ConnectorSourceNotSent => "아무것도 보내지 않았습니다. 이 요청에는 출처를 AI로 보낼 수 없는 자료가 쓰였습니다. 질문 예산은 줄지 않았으며 다시 요청하지 않아도 됩니다.".into(),
+        Msg::SharedOnlineNote => "온라인 자료의 저장된 사본입니다. 원본에 접근할 권한은 생기지 않으며, AI 제공자에게 보내거나 사안 밖으로 전달되지 않습니다.".into(),
+        Msg::CitesOnlineMaterialNote => "온라인 자료를 인용하므로 AI에 보내거나 사안 밖으로 전달되지 않습니다.".into(),
+        // </11.5>
     }
 }
 

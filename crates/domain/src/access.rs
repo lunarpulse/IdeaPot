@@ -274,11 +274,14 @@ pub fn derivative_inputs_visible(
 }
 
 /// Whether a material is a common-visible input of the topic: of this topic,
-/// written for every topic member (`TopicMembers`), and neither withdrawn,
+/// written for every topic member (`TopicMembers`), neither withdrawn,
 /// access-lost nor an unconfirmed extraction (`excluded`, which the
-/// application folds from the ledger). Registrant, Only-me and partially
-/// shared materials are never common-visible, even to a viewer who may read
-/// them. The same rule decides which inputs a generated draft may use.
+/// application folds from the ledger), and not fetched from a connector.
+/// A connector material is the registrant's own stored copy: sharing it with
+/// members never makes it a common-visible input, whatever its audience
+/// says. Registrant, Only-me and partially shared materials are never
+/// common-visible, even to a viewer who may read them. The same rule decides
+/// which inputs a generated draft may use.
 pub fn material_common_visible(
     topic: &TopicAccessFacts,
     material: &crate::source::MaterialRegistered,
@@ -286,6 +289,7 @@ pub fn material_common_visible(
 ) -> bool {
     material.topic_id == topic.topic_id
         && material.audience == crate::source::MaterialAudience::TopicMembers
+        && material.connector.is_none()
         && !excluded
 }
 
@@ -2656,5 +2660,24 @@ mod tests {
             &material(9, MaterialAudience::TopicMembers),
             false
         ));
+        // A connector material is never common-visible, even when its
+        // audience says `TopicMembers` (a state the validator keeps out).
+        let mut connector = material(3, MaterialAudience::TopicMembers);
+        connector.connector = Some(crate::source::ConnectorSource {
+            kind: crate::source::ConnectorKind::Web,
+            connection: "fake-docs".into(),
+            provider: reference.clone(),
+            boundary: crate::source::SourceBoundary::ConnectionInternal,
+            collected_at_micros: 1,
+            version: None,
+            format: None,
+            body_sha256: None,
+            issue: None,
+            revision: None,
+            grant: None,
+        });
+        assert!(!material_common_visible(&facts, &connector, false));
+        connector.audience = MaterialAudience::Registrant;
+        assert!(!material_common_visible(&facts, &connector, false));
     }
 }

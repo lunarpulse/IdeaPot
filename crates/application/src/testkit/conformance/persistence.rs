@@ -5749,6 +5749,7 @@ impl ExpertWorld {
             &crate::ExpertRequestPorts {
                 commit,
                 reader: self.p.sessions.as_ref(),
+                workbench: self.p.workbench.as_ref(),
                 ids: self.ids.as_ref(),
                 clock: self.clock.as_ref(),
             },
@@ -5790,6 +5791,7 @@ impl ExpertWorld {
             &crate::ExpertRequestPorts {
                 commit: self.p.commit.as_ref(),
                 reader: self.p.sessions.as_ref(),
+                workbench: self.p.workbench.as_ref(),
                 ids: self.ids.as_ref(),
                 clock: self.clock.as_ref(),
             },
@@ -6607,6 +6609,7 @@ async fn expert_request_delivery_reads(
         &crate::ExpertRequestPorts {
             commit: w.p.commit.as_ref(),
             reader: w.p.sessions.as_ref(),
+            workbench: w.p.workbench.as_ref(),
             ids: w.ids.as_ref(),
             clock: w.clock.as_ref(),
         },
@@ -6670,6 +6673,7 @@ async fn expert_request_delivery_reads(
         &crate::ExpertRequestPorts {
             commit: w.p.commit.as_ref(),
             reader: w.p.sessions.as_ref(),
+            workbench: w.p.workbench.as_ref(),
             ids: w.ids.as_ref(),
             clock: w.clock.as_ref(),
         },

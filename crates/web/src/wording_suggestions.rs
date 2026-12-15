@@ -46,6 +46,7 @@ pub(crate) fn clarification_failure(error: &ServerFnError) -> Msg {
         crate::machine_text::AI_UNAVAILABLE => Msg::WordingFailUnavailable,
         crate::machine_text::NOT_RELATED => Msg::WordingNotRelated,
         crate::machine_text::NO_WORDING => Msg::WordingNoWording,
+        crate::machine_text::SOURCE_NOT_SENT => Msg::ConnectorSourceNotSent,
         crate::machine_text::NOT_FOUND => Msg::WordingTopicUnavailable,
         _ => Msg::WordingUnknown,
     }
@@ -1577,6 +1578,10 @@ mod tests {
             ("AI response unavailable", "The suggestion could not be made. No question was used; try again."),
             (crate::machine_text::NOT_RELATED, crate::machine_text::NOT_RELATED),
             (crate::machine_text::NO_WORDING, crate::machine_text::NO_WORDING),
+            (
+                crate::machine_text::SOURCE_NOT_SENT,
+                "Nothing was sent: this request used material whose source cannot be sent to the AI. No question was used, and you do not need to retry.",
+            ),
             ("not found", "Topic unavailable"),
             ("session unavailable", UNKNOWN),
         ] {

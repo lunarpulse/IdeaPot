@@ -133,6 +133,10 @@ pub enum JobFailureWire {
     NotRelated,
     /// There is no decision wording to work on.
     NoWording,
+    /// The request used material whose source cannot be sent to the AI (a
+    /// connector copy, or a record or earlier answer resting on one). Nothing
+    /// was sent or charged.
+    SourceNotSent,
     /// The call was admitted and debited, then interrupted before its result.
     CallInterrupted,
     /// The call was admitted and debited, then lost to a conflicting record.
@@ -452,6 +456,10 @@ mod tests {
             (
                 completed(JobOutcomeWire::Refused(JobFailureWire::NoWording)),
                 r#"{"frame":"Completed","schema_version":1,"outcome":{"Refused":"NoWording"}}"#,
+            ),
+            (
+                completed(JobOutcomeWire::Refused(JobFailureWire::SourceNotSent)),
+                r#"{"frame":"Completed","schema_version":1,"outcome":{"Refused":"SourceNotSent"}}"#,
             ),
             (
                 ProgressFrameWire::Progress {

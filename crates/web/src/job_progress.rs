@@ -51,6 +51,7 @@ pub(crate) fn refusal_error(code: JobFailureWire) -> ServerFnError {
         JobFailureWire::EvidenceChanged => crate::machine_text::EVIDENCE_CHANGED,
         JobFailureWire::NotRelated => crate::machine_text::NOT_RELATED,
         JobFailureWire::NoWording => crate::machine_text::NO_WORDING,
+        JobFailureWire::SourceNotSent => crate::machine_text::SOURCE_NOT_SENT,
         JobFailureWire::CallInterrupted => crate::machine_text::MODEL_CALL_INTERRUPTED,
         JobFailureWire::CallConflict => crate::machine_text::MODEL_CALL_CONFLICT,
         JobFailureWire::CallDenied => crate::machine_text::MODEL_CALL_DENIED,
@@ -325,6 +326,7 @@ mod server {
             crate::machine_text::EVIDENCE_CHANGED => JobFailureWire::EvidenceChanged,
             crate::machine_text::NOT_RELATED => JobFailureWire::NotRelated,
             crate::machine_text::NO_WORDING => JobFailureWire::NoWording,
+            crate::machine_text::SOURCE_NOT_SENT => JobFailureWire::SourceNotSent,
             crate::machine_text::MODEL_CALL_INTERRUPTED => JobFailureWire::CallInterrupted,
             crate::machine_text::MODEL_CALL_CONFLICT => JobFailureWire::CallConflict,
             crate::machine_text::MODEL_CALL_DENIED => JobFailureWire::CallDenied,
@@ -359,6 +361,7 @@ mod server {
                 crate::machine_text::EVIDENCE_CHANGED => JobFailureWire::EvidenceChanged,
                 crate::machine_text::NOT_RELATED => JobFailureWire::NotRelated,
                 crate::machine_text::NO_WORDING => JobFailureWire::NoWording,
+                crate::machine_text::SOURCE_NOT_SENT => JobFailureWire::SourceNotSent,
                 _ => JobFailureWire::InvalidRequest,
             },
         }
@@ -892,7 +895,7 @@ mod tests {
         JobKindWire::AutomaticContextCheck,
     ];
 
-    const CODES: [JobFailureWire; 16] = [
+    const CODES: [JobFailureWire; 17] = [
         JobFailureWire::NotFound,
         JobFailureWire::Unauthenticated,
         JobFailureWire::Denied,
@@ -904,6 +907,7 @@ mod tests {
         JobFailureWire::EvidenceChanged,
         JobFailureWire::NotRelated,
         JobFailureWire::NoWording,
+        JobFailureWire::SourceNotSent,
         JobFailureWire::CallInterrupted,
         JobFailureWire::CallConflict,
         JobFailureWire::CallDenied,
@@ -966,8 +970,14 @@ mod tests {
             E::CallUnavailable,
         ];
         let invalid: &[&str] = match job {
-            JobKindWire::PrivateQuestion => &["unknown facilitation mode"],
-            JobKindWire::ShareSummary => &[crate::machine_text::EVIDENCE_CHANGED],
+            JobKindWire::PrivateQuestion => &[
+                "unknown facilitation mode",
+                crate::machine_text::SOURCE_NOT_SENT,
+            ],
+            JobKindWire::ShareSummary => &[
+                crate::machine_text::EVIDENCE_CHANGED,
+                crate::machine_text::SOURCE_NOT_SENT,
+            ],
             JobKindWire::BreadthDepthCheck => &[
                 "Use at most 5 areas",
                 "Name every area or remove it",
@@ -979,13 +989,14 @@ mod tests {
                 "Only a person can request an AI wording suggestion.",
                 crate::machine_text::NOT_RELATED,
                 crate::machine_text::NO_WORDING,
+                crate::machine_text::SOURCE_NOT_SENT,
             ],
             JobKindWire::ClaimDraftProposal => {
                 &["Select at least one material for the claim draft."]
             }
             JobKindWire::AutomaticQuestions
             | JobKindWire::AutomaticAnswerReview
-            | JobKindWire::AutomaticContextCheck => &[],
+            | JobKindWire::AutomaticContextCheck => &[crate::machine_text::SOURCE_NOT_SENT],
         };
         errors.extend(invalid.iter().map(|reason| E::Invalid((*reason).into())));
         errors
@@ -1026,10 +1037,27 @@ mod tests {
             ),
             (crate::machine_text::NOT_RELATED, JobFailureWire::NotRelated),
             (crate::machine_text::NO_WORDING, JobFailureWire::NoWording),
+            (
+                crate::machine_text::SOURCE_NOT_SENT,
+                JobFailureWire::SourceNotSent,
+            ),
             ("Use at most 5 areas", JobFailureWire::InvalidRequest),
         ] {
             assert_eq!(server::failure_code(E::Invalid(reason.into())), code);
         }
+        // A request that used material the AI never receives is refused with
+        // its own code, and every screen that starts such a job says so
+        // definitely instead of leaving the outcome unknown.
+        let streamed = refusal_error(JobFailureWire::SourceNotSent);
+        assert_eq!(said(&streamed), Ok(Msg::ConnectorSourceNotSent));
+        assert_eq!(
+            clarification_failure(&streamed),
+            Msg::ConnectorSourceNotSent
+        );
+        assert_eq!(
+            crate::automatic_questions::automatic_failure(&streamed),
+            (Msg::ConnectorSourceNotSent, false)
+        );
     }
 
     #[test]
@@ -1046,6 +1074,7 @@ mod tests {
                 JobFailureWire::BudgetExhausted => Msg::BudgetExhausted,
                 JobFailureWire::Conflict => Msg::AskFailConflict,
                 JobFailureWire::AiUnavailable => Msg::AskFailUnavailable,
+                JobFailureWire::SourceNotSent => Msg::ConnectorSourceNotSent,
                 JobFailureWire::NotFound
                 | JobFailureWire::Unauthenticated
                 | JobFailureWire::InvalidRequest

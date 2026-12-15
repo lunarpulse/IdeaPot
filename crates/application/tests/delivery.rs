@@ -2776,10 +2776,59 @@ async fn unconfirmed_online_material_is_not_a_handoff_candidate() {
         .unwrap()
         .contains("\"title\": \"Pilot log\""));
     let fetched_row = format!(
-        "Not included: {ONLINE_OK} is not shared with every member so it is never shared externally."
+        "Not included: {ONLINE_OK} is a stored copy of online material, so it is never shared externally."
     );
     assert_eq!(titles(&mine.excluded), [(ONLINE_OK, fetched_row.as_str())]);
     assert!(!json(&mine).contains(ONLINE_FAILED));
+    // Sharing the copy with every other member inside the topic changes
+    // neither the exclusion nor its reason: the row never says the copy
+    // lacks an audience it was given.
+    let service = SharingService::new(
+        f.store.clone(),
+        f.store.clone() as Arc<dyn ideapot_application::AiSessionReadPort>,
+        f.store.clone(),
+    );
+    let items = vec![ShareSelectionWire::Material {
+        material_id: fetched,
+    }];
+    let recipients = vec![id(OWNER), id(B), id(C)];
+    let preview = service
+        .preview(
+            id(A),
+            SharingPreviewRequestWire {
+                topic_id: f.topic,
+                items: items.clone(),
+                recipients: recipients.clone(),
+            },
+        )
+        .await
+        .expect("share preview");
+    handle_share_items(
+        ideapot_application::ShareItemsPorts {
+            commit: f.store.as_ref(),
+            reads: f.store.clone(),
+            sessions: f.store.clone(),
+            content: f.store.clone(),
+            ids: &f.ids,
+            clock: f.clock.as_ref(),
+        },
+        &human(A),
+        ShareItemsWire {
+            command_id: f.command(),
+            topic_id: f.topic,
+            items,
+            recipients,
+            expected_versions: preview.expected_versions,
+        },
+    )
+    .await
+    .expect("share with every member");
+    let shared = f.preview(A, selection.clone()).await.unwrap();
+    assert_eq!(
+        titles(&shared.excluded),
+        [(ONLINE_OK, fetched_row.as_str())]
+    );
+    assert!(!json(&shared).contains("not shared with every member"));
     for viewer in [OWNER, B, C] {
         let theirs = f.preview(viewer, selection.clone()).await.unwrap();
         assert_eq!(theirs.bundle_json, mine.bundle_json, "viewer {viewer}");
@@ -2967,5 +3016,230 @@ async fn unconfirmed_pdf_material_cited_by_a_concept_is_unavailable_to_the_hando
         );
         let text = json(&read) + &json(&candidates);
         assert!(!text.contains(PDF_UNCONFIRMED), "viewer {viewer}");
+    }
+}
+
+const CONNECTOR_CLAIM: &str = "CONNECTOR_CLAIM_BODY";
+
+/// A fetched connector material (registrant-only, as every registration is):
+/// every concept and relation resting on it stays out of the candidates and
+/// out of a chosen selection, for every member; a Topic members file stays
+/// offered.
+#[tokio::test]
+async fn a_concept_or_relation_resting_on_a_connector_material_is_never_a_handoff_item() {
+    let f = Fixture::new().await;
+    let doc = Uuid::from_u128(0x0A11_0010);
+    register_online(&f, doc, 0x400, ONLINE_OK, false).await;
+    // Concept 3 cites the Topic members file, concept 4 the connector
+    // material; relation 2 ends at concept 4, relation 3 joins concepts 3
+    // and 1.
+    let (snapshot, pilot) = f.candidate(OWNER, MATERIAL_TITLE).await;
+    f.create_with(
+        OWNER,
+        "Plan",
+        "A subscription",
+        vec![cites(pilot)],
+        snapshot,
+    )
+    .await;
+    create_raw_concept(&f, 4, 0x500, "Tenant", doc).await;
+    f.relate_meanings(end(4, 4, 1), end(1, 1, 1)).await;
+    f.relate_meanings(end(3, 3, 1), end(1, 1, 1)).await;
+
+    let base = f.candidates(A).await;
+    let offers = |read: &ideapot_wire::HandoffCandidatesWire, item: HandoffItemWire| {
+        read.items.iter().any(|candidate| candidate.item == item)
+    };
+    assert!(offers(&base, concept(3, &[(3, 1)])));
+    assert!(offers(&base, relation(3, 1)));
+    assert!(!offers(&base, concept(4, &[(4, 1)])));
+    assert!(!offers(&base, relation(2, 1)));
+    for viewer in [OWNER, B, C] {
+        assert_eq!(f.candidates(viewer).await, base, "viewer {viewer}");
+    }
+    let text = json(&base);
+    assert!(!text.contains("Tenant") && !text.contains(ONLINE_OK));
+
+    let written = f.event_count();
+    for viewer in [A, B] {
+        for selection in [
+            vec![yes(official(1)), yes(concept(4, &[(4, 1)]))],
+            vec![yes(concept(1, &[(1, 1)])), yes(relation(2, 1))],
+        ] {
+            assert_eq!(
+                f.preview(viewer, selection).await.unwrap_err(),
+                invalid(SELECTION_CHANGED),
+                "viewer {viewer}"
+            );
+        }
+    }
+    assert_eq!(f.event_count(), written);
+    // The file-based concepts and their relation are unchanged.
+    let read = f
+        .preview(
+            B,
+            vec![
+                yes(concept(1, &[(1, 1)])),
+                yes(concept(3, &[(3, 1)])),
+                yes(relation(3, 1)),
+            ],
+        )
+        .await
+        .unwrap();
+    assert!(
+        read.exportable && read.excluded.is_empty(),
+        "{:?}",
+        read.excluded
+    );
+    let bundle = read.bundle_json.as_deref().unwrap();
+    assert!(bundle.contains("\"title\": \"Pilot log\""));
+    assert!(!bundle.contains("Tenant") && !bundle.contains(ONLINE_OK));
+}
+
+/// A relation recorded against the connector-sourced version of a meaning
+/// stays out of every handoff after that meaning is corrected to a version
+/// with no connector source: the relation pinned what it rested on. A preview
+/// of the chosen item is the same judgement an export takes.
+#[tokio::test]
+async fn a_relation_pinned_to_a_connector_meaning_version_stays_out_after_a_correction() {
+    let f = Fixture::new().await;
+    let doc = Uuid::from_u128(0x0A11_0011);
+    register_online(&f, doc, 0x400, ONLINE_OK, false).await;
+    create_raw_concept(&f, 4, 0x500, "Tenant", doc).await;
+    f.relate_meanings(end(4, 4, 1), end(1, 1, 1)).await;
+    f.correct(OWNER, (4, 4, 1), "A meaning without the page")
+        .await;
+
+    let offers = |read: &ideapot_wire::HandoffCandidatesWire| {
+        read.items.iter().any(|candidate| {
+            matches!(
+                candidate.item,
+                HandoffItemWire::Relation { relation: 2, .. }
+            )
+        })
+    };
+    for viewer in [A, OWNER, B, C] {
+        assert!(!offers(&f.candidates(viewer).await), "viewer {viewer}");
+        assert_eq!(
+            f.preview(
+                viewer,
+                vec![yes(concept(1, &[(1, 1)])), yes(relation(2, 1))]
+            )
+            .await
+            .unwrap_err(),
+            invalid(SELECTION_CHANGED),
+            "viewer {viewer}"
+        );
+    }
+}
+
+/// An official record whose wording rests on a claim citing a connector
+/// material, or that discloses a dispute by one, and every draft built on it
+/// are not offered, are refused when chosen and leave no connector text in a
+/// generated draft; the same flows over a Topic members file are unchanged.
+/// The material is the registrant's own fetched copy (the only audience the
+/// registration check accepts, so the claim can be recorded).
+#[tokio::test]
+async fn official_wording_and_drafts_resting_on_a_connector_material_are_never_handed_off() {
+    for connector in [false, true] {
+        for dispute in [false, true] {
+            let f = Fixture::bare().await;
+            let doc = if connector {
+                let doc = Uuid::from_u128(0x0A11_0020);
+                register_online(&f, doc, 0x600, ONLINE_OK, false).await;
+                doc
+            } else {
+                f.register(A, ONLINE_OK, "Topic members").await
+            };
+            let k = f
+                .record_claim(
+                    A,
+                    CONNECTOR_CLAIM,
+                    "Uncertainty",
+                    None,
+                    vec![MaterialCitationWire {
+                        material_id: doc,
+                        version: 1,
+                    }],
+                )
+                .await;
+            if dispute {
+                f.propose(vec![f.p]).await;
+                f.relate(k, f.p, "Disputes").await;
+            } else {
+                f.propose(vec![f.p, k]).await;
+            }
+            f.officialize(1).await;
+            f.generate_prd(OWNER).await;
+            let label = format!("connector {connector}, dispute {dispute}");
+            let draft = f
+                .snapshot()
+                .await
+                .events
+                .iter()
+                .find_map(|recorded| match &recorded.event {
+                    ideapot_application::DomainEvent::GeneratedArtifact(
+                        ideapot_application::GeneratedArtifactEvent::DraftGenerated(draft),
+                    ) => Some(draft.body.clone()),
+                    _ => None,
+                })
+                .expect("a generated draft");
+            let body = f.store.content(&draft).expect("draft text");
+
+            if connector {
+                // Neither the claim's text nor the material's title is in the
+                // draft, and no handoff names the official record or a draft.
+                assert!(!body.contains(CONNECTOR_CLAIM), "{label}");
+                assert!(!body.contains(ONLINE_OK), "{label}");
+                let written = f.event_count();
+                for viewer in [OWNER, A, B, C] {
+                    let read = f.candidates(viewer).await;
+                    assert!(
+                        read.items.iter().all(|candidate| !matches!(
+                            candidate.item,
+                            HandoffItemWire::OfficialRecord { .. }
+                                | HandoffItemWire::ArtifactDraft { .. }
+                        )),
+                        "{label}, viewer {viewer}"
+                    );
+                    let text = json(&read);
+                    assert!(
+                        !text.contains(CONNECTOR_CLAIM) && !text.contains(ONLINE_OK),
+                        "{label}, viewer {viewer}"
+                    );
+                    for item in [official(1), prd(1)] {
+                        assert_eq!(
+                            f.preview(viewer, vec![yes(item)]).await.unwrap_err(),
+                            invalid(SELECTION_CHANGED),
+                            "{label}, viewer {viewer}"
+                        );
+                    }
+                }
+                assert_eq!(f.event_count(), written);
+            } else {
+                assert!(body.contains(CONNECTOR_CLAIM), "{label}");
+                for viewer in [OWNER, A, B, C] {
+                    let read = f.candidates(viewer).await;
+                    for item in [official(1), prd(1)] {
+                        assert!(
+                            read.items.iter().any(|candidate| candidate.item == item),
+                            "{label}, viewer {viewer}"
+                        );
+                    }
+                }
+                let read = f
+                    .preview(B, vec![yes(official(1)), yes(prd(1))])
+                    .await
+                    .unwrap();
+                assert!(read.exportable && read.excluded.is_empty(), "{label}");
+                assert!(
+                    read.bundle_json
+                        .as_deref()
+                        .unwrap()
+                        .contains(CONNECTOR_CLAIM),
+                    "{label}"
+                );
+            }
+        }
     }
 }

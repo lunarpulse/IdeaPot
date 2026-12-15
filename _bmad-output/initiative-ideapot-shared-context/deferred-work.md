@@ -790,3 +790,10 @@
 - 좁힌 재허용의 자동 재결합: 철회된 범위의 자료는 같은 범위를 다시 허용해야 표시가 닫힌다. 더 좁은 접두사를 새로 허용해도 그 범위 안의 자료를 자동으로 다시 묶지 않는다(자료의 `grant`는 등록 때의 허용 하나를 가리키고, 재결합은 별도 결정·이벤트가 필요하다). 필요가 확인되면 재결합 명령과 감사 기록을 새 범위로 인셉션한다.
 - 구성원별 원본 권한: 허용 범위는 사안 단위이며 연결은 운영자 소유 자격 증명을 쓴다. 허용 범위 안의 문서를 구성원 본인이 원본에서 읽을 수 있는지 확인하려면 OIDC(DF-3)·구성원별 secret 저장이 먼저다. 그 전에는 사안 구성원이면 허용 범위의 모든 주소를 미리보기·등록할 수 있다.
 - 범위 철회 attention: 범위가 철회돼 자료가 `Connector scope revoked`가 돼도 등록자와 인용한 구성원에게 attention 항목이나 알림은 가지 않고 S-05 표시와 인용 거절만 있다. 엔트리 11.11(connector attention)에서 철회를 항목으로 올릴지 정한다.
+
+## 11.5 connector 공유·파생 경계 이월 (2026-12-14)
+
+- 사본 확인은 UI 한정이다: S-04의 `I am giving the members I choose a copy of this material…` 체크는 브라우저에서 선택·받는 사람·미리보기가 바뀌면 풀리는 등록자 본인의 확인이며 와이어·이벤트에 남지 않아 영속 기록이나 감사 근거가 아니다(인가는 서버의 미리보기 토큰). 확인을 감사해야 하면 새 이벤트와 golden이 필요하므로 별도 엔트리로 인셉션한다.
+- 전문가 교환의 근거 turn 계보: 사람 간 전문가 교환(expert exchange)이 기록한 근거 turn이 connector 자료에서 나온 AI 출력인 경우의 connector 계보는 분류하지 않는다. 지금은 기록된 계보(자료 인용·개념 출처·공식 기록·초안)만 닫힌 표지로 판정하고, 이 경로는 기존 동작 그대로다.
+- 채널 경계 변형: 원본 경계는 구현된 두 값(`PublicWeb`, `ConnectionInternal`)의 닫힌 enum이다. Slack·Teams 같은 채널 경계(대화방·스레드 단위 비공개 등)의 변형과 그 미리보기 문구는 해당 connector 엔트리(11.9)와 함께 추가한다.
+- Dispute lineage entries of a stored generated draft keep only the relation event id, so they are judged against the current claims, not the recorded claim versions. Resolving them as recorded needs a lineage format and digest change.

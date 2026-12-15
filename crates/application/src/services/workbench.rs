@@ -247,6 +247,20 @@ impl MaterialRefs {
         self.at_version(self.version)
             .and_then(|entry| entry.connector.as_ref())
     }
+    /// The marker text of the current version's source. A viewer other than
+    /// the registrant gets it only when it is a real ETag; a marker derived
+    /// from the stored text's digest stays with the registrant.
+    pub(crate) fn source_revision_ref(&self, registrant_view: bool) -> Option<&ContentRef> {
+        let source = self.current_connector();
+        if !registrant_view
+            && source.is_some_and(|source| source.version != Some(crate::ConnectorVersion::ETag))
+        {
+            return None;
+        }
+        source
+            .and_then(|source| source.revision.as_ref())
+            .or(self.registration.source_revision.as_ref())
+    }
     /// The connector scope this material was fetched under is revoked (or
     /// never recorded, or the topic's scope stream is contradictory).
     pub(crate) fn scope_revoked(&self) -> bool {
@@ -745,11 +759,12 @@ impl TopicWorkbenchService {
             contributor: handle(snapshot, material.registered_by),
             registered_at_micros: refs.registered_at,
             version: refs.version,
-            // Online material is never shared yet and never revised: it changes
-            // only through its source.
+            // A fetched online material is shared like any stored copy; one
+            // that is unconfirmed, revoked or unavailable is not, and it
+            // never changes except through its source.
             can_share: principal == material.registered_by
                 && material.audience == MaterialAudience::Registrant
-                && material.connector.is_none(),
+                && (material.connector.is_none() || !refs.excluded()),
             // An offline record is never revised; a new record is registered.
             can_revise: principal == material.registered_by
                 && material.offline.is_none()
@@ -775,11 +790,7 @@ impl TopicWorkbenchService {
             // An online material shows the marker of its current version: the
             // registration's, or the one of the document fetched again.
             source_revision: self
-                .optional_body(
-                    refs.current_connector()
-                        .and_then(|source| source.revision.as_ref())
-                        .or(material.source_revision.as_ref()),
-                )
+                .optional_body(refs.source_revision_ref(principal == material.registered_by))
                 .await?
                 .unwrap_or_else(|| "Unknown".into()),
             authored_at_micros: material.authored_at_micros,
@@ -808,6 +819,7 @@ impl TopicWorkbenchService {
                             && refs.is_unconfirmed()
                             && !refs.scope_revoked(),
                         refs.scope_revoked(),
+                        principal == material.registered_by,
                     )
                     .await?,
                 ),
@@ -824,6 +836,7 @@ impl TopicWorkbenchService {
         source: &ConnectorSource,
         can_import_again: bool,
         scope_revoked: bool,
+        registrant_view: bool,
     ) -> Result<ideapot_wire::connector::OnlineMaterialWire, WorkbenchError> {
         Ok(ideapot_wire::connector::OnlineMaterialWire {
             source: self.body(&source.provider).await?,
@@ -832,7 +845,11 @@ impl TopicWorkbenchService {
             version_kind: source
                 .version
                 .map(|version| super::connector::version_kind_label(version).into()),
-            sha256: source.body_sha256.map(|digest| digest.to_string()),
+            // The stored text's digest stays with the registrant.
+            sha256: source
+                .body_sha256
+                .filter(|_| registrant_view)
+                .map(|digest| digest.to_string()),
             issue: source.issue.map(|issue| issue.describe().into()),
             can_import_again,
             scope_revoked,

@@ -435,6 +435,7 @@ mod tests {
             points_omitted: 0,
             visible_materials: BTreeSet::new(),
             private_lineage: false,
+            connector: crate::services::connector_lineage::ConnectorLineage::default(),
             streams: BTreeMap::new(),
         }
     }

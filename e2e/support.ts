@@ -194,6 +194,8 @@ export const alsoShare = (preview: Locator, label: string) =>
 export const sharingReason = (preview: Locator) => preview.locator("#sharing-reason");
 /** The preview's line after a share that did not go through (`This preview changed after another update …`). */
 export const sharingFailure = (preview: Locator) => preview.locator("#sharing-failure");
+/** The preview's sentence when its read is refused (the held selection stays, with no `Share`): `The sharing preview is unavailable. Your selections are retained.` */
+export const sharingPreviewUnavailable = (preview: Locator) => preview.locator("#sharing-preview-unavailable");
 /** The cursor of the read `surface` itself applied (its own `data-reflected-cursor`): it changes each time the surface applies a new read. */
 export const ownCursor = (surface: Locator) => surface.getAttribute("data-reflected-cursor");
 export const aiGeneratedNotice = (scope: Scope) => scope.locator('[data-component="ai-generated-notice"]');
@@ -6981,4 +6983,107 @@ export async function askDenied(page: Page, topic: string, question: string): Pr
   expect(await askRefusal(page, await pending)).toBe("Denied");
   await expect(privatePanel(page).getByRole("alert")).toHaveText("Not asked: AI is not available for this topic. No question was used.");
   await expect(remaining(page)).toHaveText(before);
+}
+
+// Sharing online material (S-04 preview of a connector material and the recipient's stored copy; crates/web/src/{materials,sharing_preview}.rs). The
+// registrant gives the members they choose the stored copy only: the preview names the closed source boundary and asks for the copy confirmation,
+// and the recipient reads the copy with its boundary row and a note, never the source.
+/** The closed boundary labels of the two implemented source boundaries. */
+export const publicWebBoundary = "Public web";
+export const connectionInternalBoundary = "Connection-internal document";
+/** The preview's `Source boundary` section (present only while a preview holds an online material) and its fixed sentences. */
+export const sharingBoundary = (preview: Locator) => preview.getByRole("region", { name: "Source boundary", exact: true });
+export const sharingBoundaryLine = (title: string, boundary: string) => `“${title}” comes from this source boundary: ${boundary}.`;
+export const boundaryNoAccess = "The members you choose will see the stored copy and its source address. Sharing it does not give them access to the original, and the copy does not follow later changes at the source.";
+export const boundaryNoOnward = "Sharing inside this topic never allows sending this material, or anything that cites it, to an AI provider or handing it off outside the topic.";
+export const boundaryPrivateWarning = "Warning: the source is not public. Make sure the members you choose may read this content; IdeaPot cannot check their access at the source.";
+/** The warning (an alert) of a source that is not public. */
+export const boundaryWarning = (preview: Locator) => sharingBoundary(preview).getByRole("alert").filter({ hasText: boundaryPrivateWarning });
+/** The copy confirmation (the `Confirm the copy` group's checkbox) and the line that says `Share` waits for it. */
+export const copyAcknowledgement = "I am giving the members I choose a copy of this material. They do not get access to its source.";
+export const copyConfirmation = (preview: Locator) => sharingBoundary(preview).getByRole("group", { name: "Confirm the copy", exact: true }).getByRole("checkbox", { name: copyAcknowledgement, exact: true });
+export const copyConfirmationNeeded = "Confirm that you are giving a copy of this material before you share it.";
+/** The recipient's note under a shared online material. */
+export const storedCopyNote = "This is a stored copy of online material. It does not give you access to the original, and it is never sent to an AI provider or handed off outside the topic.";
+/** The note a viewer who can read an online material sees on a claim or concept source that cites it. */
+export const citesOnlineNote = "This cites online material, so it is never sent to the AI or handed off outside the topic.";
+/** A material record's own `Share` (offered only for a fetched, in-scope material its registrant owns) and the preview's `Share`. */
+export const materialShareButton = (record: Locator) => record.getByRole("button", { name: "Share", exact: true });
+export const confirmShareButton = (preview: Locator) => preview.getByRole("button", { name: "Share", exact: true });
+/** The recipient's `Shared with you` list, a shared material's heading in it and its sentence while nothing is shared. */
+export const receivedShares = (page: Page) => page.getByRole("region", { name: "Shared with you", exact: true });
+export const receivedMaterialHeading = (scope: Scope, sharer: string) => scope.getByRole("heading", { name: `Material shared by ${sharer}`, exact: true });
+export const nothingShared = "Nothing has been shared with you in this topic.";
+
+/** Presses a material record's `Share` and returns the preview it opens (read once a recipient is chosen). */
+export async function openMaterialShare(page: Page, record: Locator): Promise<Locator> {
+  await materialShareButton(record).click();
+  const preview = sharingPreview(page);
+  await expect(preview.getByRole("heading", { name: "Review before sharing", exact: true })).toBeVisible();
+  return preview;
+}
+
+/**
+ * Checks exactly the `chosen` members among the `candidates` the open preview offers, then waits for the preview read of exactly that set
+ * (the response is matched by the recipients it names, read once as it arrives) and for the preview to show it as its applied read, so a
+ * confirmation made afterwards is made on, and judged against, the read for this set.
+ */
+export async function chooseShareRecipients(page: Page, candidates: string[], chosen: string[]): Promise<void> {
+  const preview = sharingPreview(page);
+  await expect(permissionPanel(preview)).toBeVisible();
+  const boxes: { handle: string; box: Locator }[] = [];
+  for (const handle of candidates) {
+    const box = preview.getByRole("checkbox", { name: handle, exact: true });
+    if (await box.count()) boxes.push({ handle, box });
+  }
+  let changes = false;
+  for (const { handle, box } of boxes) if ((await box.isChecked()) !== chosen.includes(handle)) changes = true;
+  const wanted = [...chosen].sort();
+  const settled = changes
+    ? readyResponse<{ recipients: { handle: string }[] }>(
+      page, candidate => candidate.request().method() === "POST" && candidate.url().includes("preview_sharing_reflected") && candidate.ok(),
+      value => JSON.stringify(value.recipients.map(recipient => recipient.handle).sort()) === JSON.stringify(wanted),
+    )
+    : null;
+  for (const { handle, box } of boxes) await box.setChecked(chosen.includes(handle));
+  for (const handle of chosen) await expect(preview.getByRole("checkbox", { name: handle, exact: true })).toBeChecked();
+  if (settled) await expect(preview).toHaveAttribute("data-reflected-cursor", (await settled).body.cursor);
+}
+
+/** Presses the open preview's `Share` (which must be usable) and requires the commit to be accepted; returns the request the browser sent. */
+export async function confirmMaterialShare(page: Page): Promise<Request> {
+  const preview = sharingPreview(page);
+  const share = confirmShareButton(preview);
+  await expect(share).not.toHaveAttribute("aria-disabled");
+  const pending = page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("share_selected_items"));
+  await share.click();
+  const response = await pending;
+  expect(response.ok()).toBe(true);
+  await expect(sharingOutcome(page).and(page.getByRole("status"))).toHaveText("Shared.");
+  await expect(preview).toHaveCount(0);
+  return response.request();
+}
+
+/**
+ * Presses the open preview's `Share` but aborts the commit before it reaches the server (nothing is recorded); returns the request and the
+ * exact body the browser sent, to be sent again later with `replayText`.
+ */
+export async function holdShareCommit(page: Page): Promise<{ request: Request; body: string }> {
+  const sentBody = await failNextRequest(page, "share_selected_items");
+  const sent = page.waitForRequest(request => request.method() === "POST" && request.url().includes("share_selected_items"));
+  await confirmShareButton(sharingPreview(page)).click();
+  const request = await sent;
+  return { request, body: sentBody() };
+}
+
+/** Stops the share whose entry in the member's own shares holds `text` and names `recipient`, confirming the stop. */
+export async function stopSharingTo(page: Page, text: string, recipient: string): Promise<void> {
+  await openPrivatePanel(page);
+  const own = privatePanel(page).getByRole("region", { name: "Your shares", exact: true });
+  const record = own.getByRole("listitem").filter({ hasText: text }).filter({ hasText: recipient });
+  await record.getByRole("button", { name: "Stop sharing", exact: true }).click();
+  await expect(own).toContainText("Content already read is not recalled.");
+  await own.getByRole("button", { name: "Confirm stop sharing", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: /^Sharing stopped\.$/ })).toBeVisible();
+  await expect(record).toHaveCount(0);
 }

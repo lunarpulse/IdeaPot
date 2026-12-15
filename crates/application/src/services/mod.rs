@@ -20,6 +20,7 @@ pub mod command_handler;
 pub mod comment_handler;
 pub mod concept;
 pub mod connector;
+pub mod connector_lineage;
 pub mod connector_scope;
 pub mod context_assembler;
 mod context_change;

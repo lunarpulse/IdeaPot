@@ -88,6 +88,27 @@ fn current_wording(
     Ok(Some((current, event_id)))
 }
 
+/// Refuses a request whose premises, or any claim they depend on, rest on a
+/// connector material: the lineage follows the recorded dependencies, so it
+/// is judged on every snapshot the request reads rather than by stream
+/// versions of the premises alone.
+fn premises_sendable(
+    snapshot: &WorkbenchSnapshot,
+    fold: &super::workbench::Fold,
+    premises: &[Uuid],
+) -> Result<(), AiSessionCommandError> {
+    let lineage = super::connector_lineage::ConnectorLineage::of(snapshot, fold);
+    if premises
+        .iter()
+        .any(|premise| lineage.contains_claim(*premise))
+    {
+        return Err(AiSessionCommandError::Invalid(
+            super::context_assembler::SOURCE_NOT_SENT.into(),
+        ));
+    }
+    Ok(())
+}
+
 /// The streams a clarification judged: the topic (context version), the
 /// decision (wording version) and each premise claim (state, condition,
 /// citations). Sorted by stream id. Every one is a record the requester sees.
@@ -319,6 +340,11 @@ pub async fn suggest_wording_clarification_with_progress(
     if decision.wording_version != wording_version {
         return Err(AiSessionCommandError::Conflict);
     }
+    // A premise that rests on a connector material would put its claim body
+    // in the prompt, and a clarified wording may rewrite any premise, so the
+    // whole request is refused rather than sent in part.
+    let fold = super::workbench::Fold::from_snapshot(&s1);
+    premises_sendable(&s1, &fold, &decision.premises)?;
     progress
         .entered(
             JobKindWire::WordingClarification,
@@ -328,7 +354,6 @@ pub async fn suggest_wording_clarification_with_progress(
 
     // Inputs from s1 only, as the requester may read them (AD-8): the stored
     // wording version and the claims a person linked to it as premises.
-    let fold = super::workbench::Fold::from_snapshot(&s1);
     let decision_refs: Vec<ContentRef> = std::iter::once(decision.wording.clone())
         .chain(decision.conditions.clone())
         .chain(decision.uncertainty.clone())
@@ -476,6 +501,9 @@ pub async fn suggest_wording_clarification_with_progress(
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::Conflict)?;
     let before_fold = super::workbench::Fold::from_snapshot(&before_model);
+    // A premise's dependency may have gained a connector citation without
+    // touching any stream this request reads, so the lineage is judged again.
+    premises_sendable(&before_model, &before_fold, &decision.premises)?;
     if clarification_stream_versions(&before_model, &before_fold, topic_id, &decision.premises)
         != stream_versions
     {
@@ -542,6 +570,7 @@ pub async fn suggest_wording_clarification_with_progress(
             .map_err(map_commit)?
             .ok_or(AiSessionCommandError::Conflict)?;
         let s2_fold = super::workbench::Fold::from_snapshot(&s2);
+        premises_sendable(&s2, &s2_fold, &decision.premises)?;
         if clarification_stream_versions(&s2, &s2_fold, topic_id, &decision.premises)
             != stream_versions
         {

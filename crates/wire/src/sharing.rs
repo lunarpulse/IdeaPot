@@ -67,9 +67,22 @@ pub struct SharingMaterialMetadataWire {
     /// As `MaterialWire::offline`; present only for an offline record.
     #[serde(default)]
     pub offline: Option<crate::workbench::OfflineMaterialWire>,
+    /// The source boundary of an online material's stored copy; absent for
+    /// every other material.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub online_boundary: Option<SourceBoundaryWire>,
 }
 fn markdown_channel() -> String {
     "Markdown".into()
+}
+/// The closed boundary label of an online material in a sharing preview or
+/// shared copy; screens choose their text from this value, never from a
+/// translated string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceBoundaryWire {
+    PublicWeb,
+    ConnectionInternal,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharingContentWire {

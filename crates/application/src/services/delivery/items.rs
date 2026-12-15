@@ -8,6 +8,7 @@ use crate::services::artifact_generated::{DraftStanding, GeneratedInputs};
 use crate::services::body_if_present;
 use crate::services::client_relay::{fold_client_relay, official_client_review};
 use crate::services::concept::fold_concepts;
+use crate::services::connector_lineage::ConnectorLineage;
 use crate::services::official::CurrentOfficial;
 use crate::services::reconsideration::OfficialAgreementState;
 use crate::services::workbench::{Fold, WorkbenchError};
@@ -39,6 +40,8 @@ pub(crate) struct Context<'a> {
     pub concepts: ConceptState,
     pub relay: ClientRelayState,
     pub fold: Fold,
+    /// The records of the topic that rest on a connector material.
+    pub connector: ConnectorLineage,
 }
 
 /// What an allowed item adds to the bundle.
@@ -221,7 +224,10 @@ pub(super) struct RelationLineage {
 pub(super) struct Index {
     pub concepts: BTreeMap<u64, ConceptLineage>,
     pub relations: BTreeMap<u64, RelationLineage>,
-    pub own_private: BTreeSet<String>,
+    /// Titles of the viewer's own materials that keep a record out, with
+    /// whether each is a connector copy (never shared, whoever it is shared
+    /// with inside the topic).
+    pub own_private: BTreeSet<(String, bool)>,
 }
 
 /// One list of sources as classified.
@@ -239,6 +245,7 @@ impl<'a> Context<'a> {
         snapshot: &'a WorkbenchSnapshot,
         content: &'a dyn ContentStorePort,
     ) -> Result<Self, WorkbenchError> {
+        let fold = Fold::from_snapshot(snapshot);
         Ok(Self {
             viewer,
             snapshot,
@@ -246,7 +253,8 @@ impl<'a> Context<'a> {
             inputs: GeneratedInputs::of(snapshot, viewer)?,
             concepts: fold_concepts(snapshot)?,
             relay: fold_client_relay(snapshot)?,
-            fold: Fold::from_snapshot(snapshot),
+            connector: ConnectorLineage::of(snapshot, &fold),
+            fold,
         })
     }
 
@@ -260,7 +268,7 @@ impl<'a> Context<'a> {
     async fn cite(
         &self,
         sources: &[ConceptSource],
-        own_private: &mut BTreeSet<String>,
+        own_private: &mut BTreeSet<(String, bool)>,
     ) -> Result<Cited, WorkbenchError> {
         let mut cited = Cited {
             shared: Vec::new(),
@@ -327,7 +335,7 @@ impl<'a> Context<'a> {
                                         registration,
                                     )
                             }) {
-                                own_private.insert(title);
+                                own_private.insert((title, registration.connector.is_some()));
                             }
                         }
                     }
@@ -359,6 +367,7 @@ impl<'a> Context<'a> {
                 lineage.meanings.push(cited.shared);
                 lineage.titles.push(cited.titles);
             }
+            lineage.private |= self.connector.contains_concept(record.concept);
             concepts.insert(record.concept, lineage);
         }
         let mut relations = BTreeMap::new();
@@ -376,7 +385,9 @@ impl<'a> Context<'a> {
             relations.insert(
                 record.relation,
                 RelationLineage {
-                    private: cited.private || ends_private,
+                    private: cited.private
+                        || ends_private
+                        || self.connector.contains_relation(record.relation),
                     unavailable: cited.unavailable,
                     moved: cited.moved,
                     titles: cited.titles,
@@ -466,7 +477,7 @@ impl<'a> Context<'a> {
             HandoffItemKey::ArtifactDraft(kind),
             draft_title(kind, version),
             confirmed,
-            !self.inputs.private_lineage(),
+            !self.inputs.private_lineage() && !self.inputs.draft_private(record),
         );
         evaluated.needs = vec![HandoffItemKey::OfficialRecord];
         let newest = generated

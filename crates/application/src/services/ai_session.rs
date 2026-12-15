@@ -423,8 +423,10 @@ pub async fn ask_question_with_progress(
         return Err(AiSessionCommandError::Conflict);
     }
     let impact = super::ai_impact::AiImpact::evaluate(owner, &workbench_snapshot, &view);
-    view.turns
-        .retain(|turn| !impact.is_stale(turn.answer_ref.content_id));
+    view.turns.retain(|turn| {
+        !impact.is_stale(turn.answer_ref.content_id)
+            && !impact.is_connector_derived(turn.answer_ref.content_id)
+    });
     let history_materials = impact.material_dependencies_for(
         &view
             .turns
@@ -439,8 +441,10 @@ pub async fn ask_question_with_progress(
             &history_materials,
             objection_id,
         );
-    let mut perspective_records =
+    let carried =
         super::context_assembler::ContextAssembler::perspectives(&workbench_snapshot, owner);
+    let withheld = carried.markers();
+    let mut perspective_records = carried.records;
     if let Some(id) = objection_id {
         let objection = super::context_assembler::ContextAssembler::selected_objection(
             &workbench_snapshot,
@@ -448,6 +452,16 @@ pub async fn ask_question_with_progress(
             id,
         )
         .ok_or(AiSessionCommandError::NotFound)?;
+        // Judged after the objection proved readable, so an unreadable or
+        // unknown id stays a plain `NotFound`.
+        if super::context_assembler::ContextAssembler::objection_rests_on_unsent_source(
+            &workbench_snapshot,
+            id,
+        ) {
+            return Err(AiSessionCommandError::Invalid(
+                super::context_assembler::SOURCE_NOT_SENT.into(),
+            ));
+        }
         perspective_records.insert(0, objection);
     }
     let mut evidence_candidates = Vec::with_capacity(3 + view.turns.len() * 2);
@@ -559,6 +573,7 @@ pub async fn ask_question_with_progress(
                 question_ref.clone(),
             ],
             perspectives,
+            withheld,
             input_budget,
             approval: &approval,
             model_id,
@@ -1045,6 +1060,13 @@ pub async fn compose_summary_with_progress(
             "Evidence changed — regenerate before use".into(),
         ));
     }
+    // An earlier answer that rests on a connector material is never sent
+    // again, even as a selected turn.
+    if turn_ids.iter().any(|id| impact.is_connector_derived(*id)) {
+        return Err(AiSessionCommandError::Invalid(
+            super::context_assembler::SOURCE_NOT_SENT.into(),
+        ));
+    }
     let mut guard_materials = material_ids.clone();
     guard_materials.extend(impact.material_dependencies_for(&turn_ids));
     guard_materials.sort_unstable();
@@ -1140,7 +1162,9 @@ pub async fn compose_summary_with_progress(
         });
     }
     let mut perspectives = Vec::new();
-    for record in super::context_assembler::ContextAssembler::perspectives(&snapshot, owner) {
+    let carried = super::context_assembler::ContextAssembler::perspectives(&snapshot, owner);
+    let withheld = carried.markers();
+    for record in carried.records {
         let evidence = super::access::AccessService::<dyn AccessReadPort>::filter_evidence_snapshot(
             owner,
             record.candidates.clone(),
@@ -1181,6 +1205,7 @@ pub async fn compose_summary_with_progress(
             fixed_text: &fixed_text,
             fixed,
             perspectives,
+            withheld,
             input_budget: budget,
         },
     );

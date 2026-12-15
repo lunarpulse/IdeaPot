@@ -30,6 +30,7 @@ pub(crate) fn statement_source(number: u64, version: u64, current: u64) -> Conce
         title: None,
         version,
         current_version: current,
+        connector: false,
     }
 }
 
@@ -45,6 +46,7 @@ pub(crate) fn material_source(
         title: Some(title.into()),
         version,
         current_version: current,
+        connector: false,
     }
 }
 
@@ -958,6 +960,26 @@ fn the_decision_line_follows_the_recorded_links() {
         "{earlier}"
     );
     assert!(!earlier.contains("Open the recorded change"), "{earlier}");
+}
+
+#[component]
+fn SourcesHarness(sources: Vec<ConceptSourceWire>) -> Element {
+    rsx! { SourcesFact { sources } }
+}
+
+#[test]
+fn only_an_online_material_source_carries_the_note_that_citing_it_stays_out_of_the_ai() {
+    let mut online = material_source(1, "Design doc", 1, 1);
+    online.connector = true;
+    let sources = vec![online, material_source(2, "Interview notes", 1, 1)];
+    let mut dom = VirtualDom::new_with_props(SourcesHarness, SourcesHarnessProps { sources });
+    dom.rebuild_in_place();
+    let html = dioxus_ssr::render(&dom);
+    let note = "This cites online material, so it is never sent to the AI or handed off outside the topic.";
+    assert_eq!(html.matches(note).count(), 1, "{html}");
+    let at = html.find(note).unwrap();
+    assert!(html[..at].contains("Design doc"), "{html}");
+    assert!(at < html.find("Interview notes").unwrap(), "{html}");
 }
 
 // ── Sources and a failed refresh ───────────────────────────────────────────

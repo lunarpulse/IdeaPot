@@ -1431,7 +1431,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 101 spec files and 336 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 102 spec files and 339 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `experience-tracer.spec.ts` (the experience contract end to end on sign-in, the home and a refused topic: catalog English with the display language fixed to English, 44px targets, visible focus and measured contrast on every action and input, the on-demand topic form, an identical coded refusal for an inaccessible, a missing and a malformed topic, and a language switch that changes only `html lang`; it prints a `[budget]` line per screen and does not fail on the default view budget),
 `experience-gate.spec.ts` (six whole-surface tests: all fourteen screens at desktop and phone widths, default and expanded content, private assistance and sharing preview, primary actions, keyboard-measured contract budgets, same-named-action reporting and planted floor/primary-action failures),
@@ -1468,6 +1468,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `online-material.spec.ts` (online documents from the allowed fake sources: preview and registration for the registrant only, policy refusals, unconfirmed fetch failures and lost-response recovery),
 `connector-credentials.spec.ts` (authenticated online documents: a missing, installed, revoked, rotated and world-readable secret file, a rotation retry under two members, and providers that reflect the token),
 `connector-scope.spec.ts` (connector scopes, three tests: a grant with a path prefix made by the seeded scope administrator shown to members on S-12 (live) and on the online form's **Allowed addresses start with: …** and to no nonmember, with an address inside it registered and one outside it refused with the policy sentence before any request; other paths, a sibling prefix, an encoded dot-dot, an unconfigured connection, another topic's grant and a redirect out of the grant all refused alike with no write; and a revoked scope marking its materials **Connector scope revoked** without taking back their versions or claim citations, closing new citations and **Import again**, a narrower re-grant leaving the mark and a re-grant of the same scope closing it),
+`connector-sharing.spec.ts` (sharing the stored copy of online material, three tests with four accounts made for each test alone — the registrant, a member recipient, a member who is not chosen and a nonmember: the registrant's **Share** on a fetched, in-scope document (an unconfirmed import offers none) opening a preview that names the **Source boundary**, the no-access and no-onward-use sentences and the non-public warning, with **Share** disabled until a recipient is chosen and **I am giving the members I choose a copy of this material. They do not get access to its source.** is checked, that check ending with any change of the recipients, and the share leaving the recipient with the stored copy, the **Source boundary** row and the stored-copy note while the other member and the nonmember find nothing and the fake source receives no further request; the recipient's private question and summary withholding the claim that cites the shared document (one **View withheld record 1** and no other missing kind, none of the document or claim text in the answer) while the claim on a shared file material is not withheld; and a scope revoked after a preview refusing the held commit with nothing shared, an earlier share staying readable and stoppable, and **Share** no longer offered for the revoked materials),
 `withdrawal.spec.ts` (material withdrawal, original-location loss and independent-review limits),
 `private-revision.spec.ts` (Only-me revision privacy and active-share boundaries),
 `ai-stale.spec.ts` (AI derivative staleness, blocked reuse, regeneration and private-cause recipient isolation),
@@ -1546,7 +1547,7 @@ password is passed as `IDEAPOT_RESIDUAL_SCAN_PASSWORD` only in that seed CLI
 child's environment, so no new `.env`, Compose, CI or dummy-listing secret is
 required. The stylesheet test still uses `tracer_owner`.
 
-The `existing` Playwright project runs the 90 baseline specifications first;
+The `existing` Playwright project runs the 91 baseline specifications first;
 the `sharing-defaults` project (`sharing-defaults.spec.ts` and
 `data-processing-approval.spec.ts`) depends on it and changes deployment-global
 policy and administrator designations only afterwards. Both projects are rerunnable against the same dedicated
@@ -2225,7 +2226,8 @@ likewise keeps "Extraction unconfirmed", its reason and its position).
 is registered from its address: in **Register material** choose **Material
 input** → **Online material**. The form says **Online material is fetched from
 an allowed source when you preview it and again when you register it. Only you
-can see it. It cannot be shared yet and is never sent to the AI.** and only then
+can see it until you share its stored copy with members you choose. It is never
+sent to the AI.** and only then
 reads the deployment's sources (no new loading text when the page opens).
 **Online source** offers each configured web connection the topic has an active
 scope for (below) as `{label} — {boundary}` (**Public web** or
@@ -2292,8 +2294,8 @@ digest** and **Stored copy SHA-256: …** (full digest on hover); an unconfirmed
 one shows **Unconfirmed: {reason}** and **Never offered as evidence or AI
 context.** instead. **Open material** shows the **Stored copy** as plain text,
 not rendered Markdown. Online material is always **Only me**: other members,
-their notifications and nonmembers never see it; it cannot be shared
-(**Online material cannot be shared yet.**), is never offered as AI context
+their notifications and nonmembers never see it until its registrant shares the
+stored copy (below); it is never offered as AI context
 (session materials or breadth-and-depth inputs) and has no **Register new
 version**. Its registrant may cite a fetched one as claim evidence; an
 unconfirmed one is never offered. When a registration's response is lost,
@@ -2301,6 +2303,37 @@ unconfirmed one is never offered. When a registration's response is lost,
 (the preview and the inputs stay) through live updates and **Reload workbench**; pressing
 the same register button again resends the exact request (same command
 ID), which returns the original receipt without fetching again.
+
+**Sharing online material.** A fetched, in-scope online material shows **Share**
+to its registrant only (an unconfirmed one and one whose connector scope was
+revoked show none). The preview is **Review before sharing**
+with the copy exactly as the recipient will read it and a **Source boundary**
+section: **“{title}” comes from this source boundary: Public web.** or
+**Connection-internal document.**, that the members you choose see the stored
+copy and its source address but get no access to the original and no later
+change at the source, and that sharing inside the topic never allows sending the
+material, or anything that cites it, to an AI provider or handing it off outside
+the topic. A boundary other than **Public web** adds a warning that IdeaPot
+cannot check the recipients' access at the source. **Share** stays disabled
+until a recipient is chosen and the **Confirm the copy** box is checked (**I am
+giving the members I choose a copy of this material. They do not get access to
+its source.**); any change of the items, the recipients or the read preview
+unchecks it. The check is the registrant's own confirmation in the browser, not
+a recorded fact or an authorization: the server's preview token still decides
+whether the share is accepted. A recipient reads **Material shared by
+{sharer}** with the stored copy, the source details, a **Source boundary** row
+and **This is a stored copy of online material. It does not give you access to
+the original, and it is never sent to an AI provider or handed off outside the
+topic.** Reading never contacts the source, the material's audience stays
+**Only me**, and neither the shared
+copy nor a claim, relation, concept, official record or draft that cites it
+reaches AI input or an external handoff; an answer or summary that leaves such a
+claim out says **{n} record whose source is not sent to the AI** with a **View
+withheld record {n}** link. A share that is active cannot be replaced by a newer
+version: stop sharing first. An administrator revoking the scope does not stop
+existing shares (recipients keep reading the stored copy and the registrant can
+**Stop sharing**), but a share previewed before the revoke is refused when
+confirmed and no new share is offered for that material.
 
 **Failed fetches and Import again.** A fetch fails with exactly one closed
 reason, the same for every connector: **The source did not answer in time**
