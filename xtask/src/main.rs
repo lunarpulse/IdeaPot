@@ -129,9 +129,10 @@ fn cmd_conformance() -> i32 {
             reports.push((backend, report));
         }
         // The memory fake is the reference transcript every backend must
-        // reproduce byte for byte. The model-admission contract runs as its
-        // own test and writes a sibling transcript, compared the same way.
-        for suffix in ["", ".model-admission"] {
+        // reproduce byte for byte. The model-admission and material-deletion
+        // contracts run as their own tests and write sibling transcripts,
+        // compared the same way.
+        for suffix in ["", ".model-admission", ".material-deletion"] {
             let transcripts = reports
                 .iter()
                 .map(|(backend, report)| {
@@ -1078,6 +1079,8 @@ fn assert_ci_e2e_job(
         "seed:",
         "rustfs-init:",
         "rustfs-turso-init:",
+        "rustfs-recovery-init:",
+        "rustfs-turso-recovery-init:",
         "app-e2e-turso:",
         "connector-fake:",
     ] {
@@ -1109,7 +1112,7 @@ fn pc_ci_e2e_job_check() -> Result<(), String> {
         \x20       path: e2e/test-results/ ${{ env.LOG_DIR }}\n";
     let script =
         "COMPOSE_FILE BUILDX_BAKE_ENTITLEMENTS_FS LOG_DIR compose-gate-override.yml 0.7.10";
-    let compose = "services:\n  app-e2e: &tools-build\n    build:\n      dockerfile: e2e/Dockerfile.gate\n      additional_contexts:\n        dxtools: ${IDEAPOT_DXTOOLS}\n  seed: *tools-build\n  rustfs-init: *tools-build\n  rustfs-turso-init: *tools-build\n  app-e2e-turso: *tools-build\n  connector-fake: *tools-build\n";
+    let compose = "services:\n  app-e2e: &tools-build\n    build:\n      dockerfile: e2e/Dockerfile.gate\n      additional_contexts:\n        dxtools: ${IDEAPOT_DXTOOLS}\n  seed: *tools-build\n  rustfs-init: *tools-build\n  rustfs-turso-init: *tools-build\n  rustfs-recovery-init: *tools-build\n  rustfs-turso-recovery-init: *tools-build\n  app-e2e-turso: *tools-build\n  connector-fake: *tools-build\n";
     let dockerfile = "RUN cargo install dioxus-cli --version 0.7.10 --locked\nCOPY --from=dxtools . /root/.local/share/.dx/tools\n";
     let inputs = [workflow, script, compose, dockerfile];
     assert_ci_e2e_job(workflow, script, compose, dockerfile)?;

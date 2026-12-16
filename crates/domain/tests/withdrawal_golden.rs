@@ -1,4 +1,7 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+// The deletion-request golden is read and, on request, written at run time:
+// test-side file I/O, not domain logic.
+#![allow(clippy::disallowed_methods)]
 use ideapot_domain::{
     alignment::AlignmentInvalidated, canonicalize, cause::*, source::*, topic::*, DomainEvent,
 };
@@ -107,4 +110,47 @@ fn old_context_json_decodes_without_cause_and_optional_fields_can_be_absent(
     assert_eq!(event.cause, None);
     assert_eq!(event.material_version, Some(2));
     Ok(())
+}
+
+fn deletion_requested() -> MaterialDeletionRequested {
+    MaterialDeletionRequested {
+        schema_version: 1,
+        topic_id: id(1),
+        material_id: id(2),
+        material_version: 3,
+        requested_by: id(5),
+    }
+}
+
+/// Run with `IDEAPOT_UPDATE_GOLDEN=1` to (re)write the file.
+#[test]
+fn material_deletion_requested_has_stable_identifier_only_bytes() {
+    let event = DomainEvent::MaterialDeletionRequested(deletion_requested());
+    let bytes = canonicalize(&event);
+    let actual: String = bytes
+        .as_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden/material_deletion_requested.canonical.hex");
+    if std::env::var_os("IDEAPOT_UPDATE_GOLDEN").is_some() {
+        std::fs::write(&path, format!("{actual}\n")).expect("write golden vector");
+    }
+    let committed = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+        panic!("missing golden ({error}); run with IDEAPOT_UPDATE_GOLDEN=1")
+    });
+    assert_eq!(actual, committed.trim());
+
+    // The event carries nothing a person wrote: none of the content-bearing
+    // field names of its sibling events are in its bytes.
+    for name in ["title", "body", "reason", "sha256", "preview"] {
+        assert!(
+            !bytes
+                .as_bytes()
+                .windows(name.len())
+                .any(|window| window == name.as_bytes()),
+            "{name}"
+        );
+    }
 }

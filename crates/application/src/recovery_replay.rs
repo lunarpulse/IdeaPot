@@ -36,6 +36,14 @@
 //! A `ScopeReduced` effect (reserved, no event produces it) cannot be applied
 //! safely and fails the whole replay before anything is written.
 //!
+//! A `MaterialDeletionRequested` effect is applied by no replay: its
+//! restriction is a fact of the ledger, not something a replay can write
+//! without a person's request. It counts as in force (skipped) only when the
+//! database holds the request event the effect names. Otherwise, and for any
+//! effect an older backup or an orphaned intent leaves behind, the whole
+//! replay (and the pending count) fails before anything is written: a
+//! restore that cannot prove the restriction is not opened as if it held.
+//!
 //! A `ConnectorScopeRevoked` effect reads the topic's scope stream (the cause
 //! check and the receipt check are the same as above); it is a **noop** when
 //! the named grant is not active in the restored state (absent or already
@@ -348,7 +356,8 @@ pub struct ReplayReport {
 /// Why a replay did not complete (exit 17).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplayError {
-    /// A reserved kind that cannot be applied safely.
+    /// A kind that cannot be applied safely (reserved, or a restriction a
+    /// replay cannot prove).
     Unsupported(EffectKind),
     /// The restored database could not be read or written.
     Database(PortError),
@@ -514,6 +523,24 @@ impl ReplayPorts<'_> {
         let cause = effect.cause_event_id;
         match effect.kind {
             EffectKind::ScopeReduced => Err(ReplayError::Unsupported(effect.kind)),
+            EffectKind::MaterialDeletionRequested => {
+                let material_id = need(effect.material_id, "a material")?;
+                let topic_id = need(effect.topic_id, "a topic")?;
+                let events = self.ledger.load_events(material_id).await?;
+                let proven = events.iter().any(|recorded| {
+                    recorded.header.event_id == cause
+                        && matches!(
+                            &recorded.event,
+                            DomainEvent::MaterialDeletionRequested(event)
+                                if event.material_id == material_id && event.topic_id == topic_id
+                        )
+                });
+                if proven {
+                    Ok(Decision::Skipped)
+                } else {
+                    Err(ReplayError::Unsupported(effect.kind))
+                }
+            }
             EffectKind::ShareStopped => {
                 let share_id = need(effect.share_id, "a share")?;
                 let topic_id = need(effect.topic_id, "a topic")?;
@@ -826,6 +853,25 @@ fn reject_reserved(effects: &[RecoveryEffect]) -> Result<(), ReplayError> {
     }
 }
 
+/// Every deletion request in the record must be provable before any other
+/// effect is written, so a mixed record never half applies.
+async fn prove_deletions(
+    ports: &ReplayPorts<'_>,
+    effects: &[RecoveryEffect],
+) -> Result<(), ReplayError> {
+    let unwritten = ContentRef {
+        content_id: Uuid::nil(),
+        version: 1,
+    };
+    for effect in effects
+        .iter()
+        .filter(|e| e.kind == EffectKind::MaterialDeletionRequested)
+    {
+        ports.plan(effect, &unwritten).await?;
+    }
+    Ok(())
+}
+
 /// Applies `effects` in order (see the module docs). Resumable and idempotent:
 /// running it again applies nothing that is already in force.
 pub async fn replay(
@@ -833,6 +879,7 @@ pub async fn replay(
     effects: &[RecoveryEffect],
 ) -> Result<ReplayReport, ReplayError> {
     reject_reserved(effects)?;
+    prove_deletions(&ports, effects).await?;
     let mut report = ReplayReport::default();
     for effect in effects {
         let reason = ContentRef {
@@ -862,6 +909,7 @@ pub async fn count_pending(
     effects: &[RecoveryEffect],
 ) -> Result<usize, ReplayError> {
     reject_reserved(effects)?;
+    prove_deletions(&ports, effects).await?;
     let unwritten = ContentRef {
         content_id: Uuid::nil(),
         version: 1,

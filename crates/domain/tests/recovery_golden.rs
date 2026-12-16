@@ -51,7 +51,9 @@ fn effect(kind: EffectKind) -> RecoveryEffect {
             // A person actor is optional for this kind; the vector carries one.
             e.actor_id = Some(id(3));
         }
-        EffectKind::MaterialWithdrawn | EffectKind::MaterialAccessLost => {
+        EffectKind::MaterialWithdrawn
+        | EffectKind::MaterialAccessLost
+        | EffectKind::MaterialDeletionRequested => {
             e.topic_id = Some(id(2));
             e.material_id = Some(id(5));
             e.actor_id = Some(id(3));
@@ -86,8 +88,17 @@ fn effect(kind: EffectKind) -> RecoveryEffect {
     e
 }
 
-fn all_kinds() -> Vec<RecoveryEffect> {
+/// The kinds codec v1 had before the deletion request: its vector is kept
+/// byte for byte so an older record still decodes.
+fn legacy_kinds() -> Vec<RecoveryEffect> {
     (1..=9u8)
+        .filter_map(EffectKind::from_tag)
+        .map(effect)
+        .collect()
+}
+
+fn all_kinds() -> Vec<RecoveryEffect> {
+    (1..=10u8)
         .filter_map(EffectKind::from_tag)
         .map(effect)
         .collect()
@@ -135,6 +146,16 @@ fn vectors() -> Vec<(&'static str, Vec<Vec<u8>>, Expect)> {
     vec![
         ("genesis", vec![g.encode()], Expect::Valid),
         ("all_kinds", vec![g.encode(), fb.clone()], Expect::Valid),
+        (
+            "legacy_kinds",
+            vec![g.encode(), genesis().next(legacy_kinds()).encode()],
+            Expect::Valid,
+        ),
+        (
+            "unknown_next_kind",
+            vec![flip(fb.clone(), FIRST_KIND, 0x0b)],
+            Expect::Decode(DecodeError::UnknownKind(11)),
+        ),
         (
             "truncated",
             vec![truncated],
@@ -261,5 +282,16 @@ fn recovery_vectors_match_committed_files_and_fail_as_expected() {
 #[test]
 fn all_kinds_vector_holds_every_kind_once() {
     let kinds: Vec<u8> = full().effects.iter().map(|e| e.kind.tag()).collect();
+    assert_eq!(kinds, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+}
+
+#[test]
+fn legacy_vector_holds_kinds_one_to_nine_only() {
+    let kinds: Vec<u8> = genesis()
+        .next(legacy_kinds())
+        .effects
+        .iter()
+        .map(|e| e.kind.tag())
+        .collect();
     assert_eq!(kinds, vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
 }

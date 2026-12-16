@@ -280,6 +280,7 @@ pub fn evolve(state: &mut ConstitutionState, event: &crate::DomainEvent) -> Resu
         | crate::DomainEvent::MaterialRegistered(_)
         | crate::DomainEvent::MaterialRevised(_)
         | crate::DomainEvent::MaterialWithdrawn(_)
+        | crate::DomainEvent::MaterialDeletionRequested(_)
         | crate::DomainEvent::MaterialAccessLost(_)
         | crate::DomainEvent::MaterialUpstreamChanged(_)
         | crate::DomainEvent::MaterialAccessRestored(_)

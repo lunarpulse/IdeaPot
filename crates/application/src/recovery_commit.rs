@@ -79,4 +79,8 @@ where
         }
         self.inner.commit(batch).await
     }
+
+    fn records_restrictions(&self) -> bool {
+        true
+    }
 }

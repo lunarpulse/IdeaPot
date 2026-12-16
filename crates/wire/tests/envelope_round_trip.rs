@@ -4691,6 +4691,7 @@ fn claim_citations_are_statement_numbers_and_omitted_when_absent() {
         summary: vec![],
         inaccessible_evidence_count: 0,
         client_statements: vec![],
+        pending_deletions: vec![],
     };
     let plain = serde_json::to_string(&workbench).unwrap();
     assert!(!plain.contains("client_statements"), "{plain}");

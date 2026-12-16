@@ -162,7 +162,8 @@ pub use ideapot_domain::delivery::{
     MAX_EXPORT_INPUTS,
 };
 pub use ports::access::{
-    AccessReadPort, NotificationPolicyReadPort, NotificationPolicySnapshot, TopicAccessSnapshot,
+    AccessReadPort, NotificationPolicyReadPort, NotificationPolicySnapshot, SharingAdministrators,
+    TopicAccessSnapshot,
 };
 pub use ports::acquisition::{
     AcquiredContent, AcquisitionError, AcquisitionPort, AcquisitionRequest,
@@ -396,9 +397,10 @@ pub use ideapot_domain::source::{
     ConnectorSource, ConnectorVersion, ConversationScope, ConversationSource, ConversationUnit,
     ExtractionIssue, ExtractionState, GitObjectId, GitPin, GitReference, GitSource, InputChannel,
     MaterialAccessLost, MaterialAccessRestored, MaterialAttachment, MaterialAudience,
-    MaterialRegistered, MaterialRevised, MaterialUpstreamChanged, MaterialWithdrawn, OfflineKind,
-    OfflineRecord, OnlineFormat, ReviewedAtSource, SourceBoundary, DOCX_MEDIA_TYPE,
-    IMAGE_MEDIA_TYPES, JPEG_MEDIA_TYPE, PDF_MEDIA_TYPE, PNG_MEDIA_TYPE, WEBP_MEDIA_TYPE,
+    MaterialDeletionRequested, MaterialRegistered, MaterialRevised, MaterialUpstreamChanged,
+    MaterialWithdrawn, OfflineKind, OfflineRecord, OnlineFormat, ReviewedAtSource, SourceBoundary,
+    DOCX_MEDIA_TYPE, IMAGE_MEDIA_TYPES, JPEG_MEDIA_TYPE, PDF_MEDIA_TYPE, PNG_MEDIA_TYPE,
+    WEBP_MEDIA_TYPE,
 };
 pub use ideapot_domain::topic::scope_objection::{
     scope_objection_stream_id, JudgeScopeObjection, ObjectionRecord, RaiseScopeObjection,

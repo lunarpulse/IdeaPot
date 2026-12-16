@@ -1788,6 +1788,33 @@ async fn withdrawal_and_a_lost_original_location_read_like_a_revision() {
 }
 
 #[tokio::test]
+async fn a_revised_material_whose_text_is_asked_to_be_deleted_is_not_described_by_title() {
+    let f = Fixture::new().await;
+    f.record_claim(Y_TEXT, VERIFIED, None, &[f.material]).await;
+    f.revise_material(f.material, "Rewritten").await;
+    for viewer in VIEWERS {
+        let causes = serde_json::to_string(&f.impact(viewer).await.changes).unwrap();
+        assert!(causes.contains(&revised(MATERIAL, 1)), "{causes}");
+    }
+    f.inject(vec![(
+        f.material,
+        Uuid::from_u128(0xDE1E_7E00_0001),
+        DomainEvent::MaterialDeletionRequested(ideapot_domain::source::MaterialDeletionRequested {
+            schema_version: 1,
+            topic_id: f.topic,
+            material_id: f.material,
+            material_version: 2,
+            requested_by: id(OWNER),
+        }),
+    )])
+    .await;
+    for viewer in VIEWERS {
+        let changes = serde_json::to_string(&f.impact(viewer).await.changes).unwrap();
+        assert!(!changes.contains(MATERIAL), "viewer {viewer}: {changes}");
+    }
+}
+
+#[tokio::test]
 async fn an_accepted_correction_lists_the_corrected_claim_its_dependents_and_their_objections() {
     let f = Fixture::new().await;
     let b = f

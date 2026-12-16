@@ -417,6 +417,11 @@ pub fn reconstruct_event(
                 .map(DomainEvent::MaterialWithdrawn)
                 .map_err(|error| error.to_string())
         }
+        "MaterialDeletionRequested" => serde_json::from_value::<
+            ideapot_application::MaterialDeletionRequested,
+        >(event_json.clone())
+        .map(DomainEvent::MaterialDeletionRequested)
+        .map_err(|error| error.to_string()),
         "MaterialAccessLost" => {
             serde_json::from_value::<ideapot_application::MaterialAccessLost>(event_json.clone())
                 .map(DomainEvent::MaterialAccessLost)

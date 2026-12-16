@@ -13,22 +13,25 @@ use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::connector::NewerOnlineVersionWire;
 use ideapot_wire::workbench::{
-    ChangeReasonWire, MaterialDetailWire, MaterialWire, TopicWorkbenchWire,
+    ChangeReasonWire, MaterialDetailWire, MaterialReadWire, MaterialWire, TopicWorkbenchWire,
 };
 
 use crate::claim_record::{inaccessible_line, ClaimReference};
 use crate::controls::{
     ActionControl, ActionKind, DetailDisclosure, EmptyState, FeedbackMessage, Tone,
 };
-use crate::form::{record_anchor, use_landing, FormRegion, FormToggle};
+use crate::form::{
+    record_anchor, use_landing, use_outcome_shown, FormOutcome, FormRegion, FormToggle, Landing,
+};
 use crate::i18n::{use_text, Msg, Text};
+use crate::material_forms::DeleteRequestForm;
 use crate::material_forms::{
     InputKind, RegisterMaterialForm, ReportForm, VersionForm, WithdrawForm,
 };
 use crate::permission_panel::{effect_of, who_can_open, PanelRow, PermissionPanel};
 use crate::topic_frame::TopicFrameState;
 use crate::workbench::{
-    image_interpretation, offline_blocks, read_workbench_material_reflected, utc, utc_date,
+    image_interpretation, offline_blocks, read_workbench_material_state_reflected, utc, utc_date,
     ACCEPT_DOCX, ACCEPT_PDF,
 };
 use crate::workspace_nav::Area;
@@ -301,6 +304,15 @@ pub(crate) fn material_states(material: &MaterialWire) -> Vec<MaterialState> {
     states
 }
 
+/// Why a body read gave no text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unreadable {
+    /// The read was refused or failed.
+    Refused,
+    /// The material's original text is awaiting deletion confirmation.
+    DeletionPending,
+}
+
 /// What a material's body shows: the answer to the read for the opening the
 /// member asked for (the current version, or one chosen from the history). An
 /// answer that belongs to an earlier opening, or to a body since closed,
@@ -310,13 +322,16 @@ pub(crate) struct BodyRead {
     pub(crate) detail: Option<MaterialDetailWire>,
     pub(crate) pending: bool,
     pub(crate) failed: bool,
+    /// The read says the original text's deletion is unconfirmed: the record
+    /// is a progress row whatever the list still shows.
+    pub(crate) deletion_pending: bool,
     pub(crate) generation: u64,
 }
 
 impl BodyRead {
     /// An open body is unsettled even before its read-start effect runs.
     pub(crate) fn busy(&self, open: bool) -> bool {
-        open && (self.pending || (self.detail.is_none() && !self.failed))
+        open && !self.deletion_pending && (self.pending || (self.detail.is_none() && !self.failed))
     }
 
     /// An opening (or the lack of one) starts: whatever was read for an
@@ -325,6 +340,7 @@ impl BodyRead {
         self.generation += 1;
         self.pending = open;
         self.failed = false;
+        self.deletion_pending = false;
         self.detail = None;
         self.generation
     }
@@ -334,20 +350,16 @@ impl BodyRead {
     pub(crate) fn answer(
         &mut self,
         generation: u64,
-        result: Result<MaterialDetailWire, ()>,
+        result: Result<MaterialDetailWire, Unreadable>,
     ) -> bool {
         if generation != self.generation {
             return false;
         }
+        self.detail = None;
         match result {
-            Ok(detail) => {
-                self.failed = false;
-                self.detail = Some(detail);
-            }
-            Err(()) => {
-                self.detail = None;
-                self.failed = true;
-            }
+            Ok(detail) => self.detail = Some(detail),
+            Err(Unreadable::Refused) => self.failed = true,
+            Err(Unreadable::DeletionPending) => self.deletion_pending = true,
         }
         self.pending = false;
         true
@@ -402,7 +414,7 @@ pub(crate) fn MaterialsSection(
             FormRegion { base: "register-material", on_demand,
                 RegisterMaterialForm { data: data.clone(), reload_generation: reload }
             }
-            if show_list && data.materials.is_empty() {
+            if show_list && data.materials.is_empty() && data.pending_deletions.is_empty() {
                 EmptyState { text: t.get(Msg::EmptyNone).into_owned() }
             }
             if data.inaccessible_evidence_count > 0 {
@@ -417,11 +429,12 @@ pub(crate) fn MaterialsSection(
             if gloss && show_list && !data.materials.is_empty() {
                 p { class: "type-meta", "data-gloss": "material", "{t.get(Msg::MaterialVersionGloss)}" }
             }
-            for (material, position) in data.materials.iter().zip(duplicate_positions(&data.materials)).filter(|_| show_list) {
-                SourceRecord {
-                    key: "{material.material_id}",
+            for (id, material, position) in material_slots(&data, show_list) {
+                MaterialSlot {
+                    key: "{id}",
                     data: data.clone(),
-                    material: material.clone(),
+                    material_id: id,
+                    material,
                     position,
                     reload,
                     onshare,
@@ -881,6 +894,10 @@ pub(crate) fn SourceRecord(
     /// This material's place among the visible materials that share its
     /// title, `(n, m)`; `None` when its title is unique in the list.
     position: Option<(usize, usize)>,
+    /// The element the focus of a confirmed deletion request is waiting to
+    /// go to while the official view hides this content (set by the slot).
+    #[props(default)]
+    focus_deferred: Option<String>,
 ) -> Element {
     let t = use_text();
     let topic_id = data.topic_id;
@@ -922,7 +939,7 @@ pub(crate) fn SourceRecord(
         if let Some(version) = asked {
             spawn(async move {
                 let result = crate::live_updates::read_reflected(|| {
-                    read_workbench_material_reflected(
+                    read_workbench_material_state_reflected(
                         topic_id.to_string(),
                         material_id.to_string(),
                         version,
@@ -930,13 +947,23 @@ pub(crate) fn SourceRecord(
                     )
                 })
                 .await
-                .map(|(value, _)| value)
-                .map_err(|_| ());
+                .map_err(|_| Unreadable::Refused)
+                .and_then(|(value, _)| match value {
+                    MaterialReadWire::Available(detail) => Ok(*detail),
+                    // The text stopped being readable before the list says
+                    // so: the record is the progress row from now on.
+                    MaterialReadWire::Pending { .. } => Err(Unreadable::DeletionPending),
+                });
                 body_read.write().answer(generation, result);
             });
         }
     }));
     let read = body_read();
+    if read.deletion_pending {
+        return rsx! {
+            PendingDeletionRecord { material_id, focus_deferred }
+        };
+    }
     let pending = read.pending;
     let failed = read.failed;
     let open = selected().is_some();
@@ -1030,6 +1057,7 @@ pub(crate) fn SourceRecord(
                 class: "source-record",
                 tabindex: "-1",
                 "data-component": "source-record",
+                "data-focus-deferred": focus_deferred,
                 "aria-labelledby": "{anchor}-title",
                 h3 { id: "{anchor}-title", class: "type-heading", "{material.title}" }
                 p { class: "source-record__row",
@@ -1365,7 +1393,107 @@ pub(crate) fn SourceRecord(
                 }
                 VersionForm { data: data.clone(), material: material.clone(), position, reload_generation: reload }
                 WithdrawForm { data: data.clone(), material: material.clone(), position, reload_generation: reload }
+                DeleteRequestForm { data: data.clone(), material: material.clone(), position, reload_generation: reload }
                 ReportForm { data: data.clone(), material: material.clone(), reload_generation: reload }
+            }
+        }
+    }
+}
+
+type MaterialSlotEntry = (Uuid, Option<MaterialWire>, Option<(usize, usize)>);
+
+/// Every entry of the list in order: the materials whose text can be read,
+/// then the progress rows of those whose deletion is unconfirmed. The row of
+/// the second kind has an identifier and nothing else.
+fn material_slots(data: &TopicWorkbenchWire, show_list: bool) -> Vec<MaterialSlotEntry> {
+    if !show_list {
+        return Vec::new();
+    }
+    data.materials
+        .iter()
+        .zip(duplicate_positions(&data.materials))
+        .map(|(material, position)| (material.material_id, Some(material.clone()), position))
+        .chain(
+            data.pending_deletions
+                .iter()
+                .map(|row| (row.material_id, None, None)),
+        )
+        .collect()
+}
+
+/// One entry of the list, kept mounted through its states: a source-record
+/// while the text can be read and a progress row once its deletion was
+/// requested. The focus that follows a confirmed request waits here, above
+/// both, so the change of state never ends the wait.
+#[component]
+fn MaterialSlot(
+    data: Rc<TopicWorkbenchWire>,
+    material_id: Uuid,
+    material: Option<MaterialWire>,
+    position: Option<(usize, usize)>,
+    reload: u64,
+    onshare: Callback<Uuid>,
+) -> Element {
+    let frame = use_context::<TopicFrameState>();
+    let on_demand = frame.material_forms.delete.slot(material_id).on_demand;
+    let deferred = use_landing(on_demand, data.clone());
+    let focus_deferred = deferred().map(|landing| landing.element_id());
+    match material {
+        Some(material) => rsx! {
+            SourceRecord { data, material, position, reload, onshare, focus_deferred }
+        },
+        None => rsx! {
+            PendingDeletionRecord { material_id, focus_deferred }
+        },
+    }
+}
+
+/// A material whose original text is being confirmed for deletion: the same
+/// `material-{id}` article, with no title, text, version or action, because
+/// none of them is read any more.
+#[component]
+fn PendingDeletionRecord(material_id: Uuid, focus_deferred: Option<String>) -> Element {
+    let t = use_text();
+    let frame = use_context::<TopicFrameState>();
+    let slot = frame.material_forms.delete.slot(material_id);
+    let on_demand = slot.on_demand;
+    // The row is the server's word that the request was recorded: a retained
+    // request whose answer was lost has nothing left to confirm, and the
+    // focus lands here as it would have on the receipt.
+    let unknown = slot.model.read().retry.unknown;
+    use_effect(use_reactive!(|unknown| {
+        if unknown {
+            let (mut model, mut on_demand) = (slot.model, slot.on_demand);
+            if model.write().confirmed_by_read() {
+                on_demand
+                    .write()
+                    .committed(Landing::MaterialDeletionRequested { id: material_id });
+            }
+        }
+    }));
+    let recorded = use_outcome_shown(on_demand);
+    let anchor = record_anchor("material", &material_id);
+    rsx! {
+        article {
+            id: "{anchor}",
+            class: "source-record",
+            tabindex: "-1",
+            "data-component": "source-record",
+            "data-focus-deferred": focus_deferred,
+            "aria-labelledby": "{anchor}-title",
+            h3 { id: "{anchor}-title", class: "type-heading", "{t.get(Msg::PendingDeletionHeading)}" }
+            p { class: "source-record__state",
+                span { "{t.get(Msg::StateLabel)}" }
+                span { class: "source-record__state-name source-record__state--unconfirmed",
+                    "{t.get(Msg::PendingDeletionState)}"
+                }
+            }
+            p { class: "source-record__row", "{t.get(Msg::PendingDeletionNote)}" }
+            if recorded {
+                FormOutcome {
+                    base: record_anchor("delete-material", &material_id),
+                    text: Msg::OutcomeMaterialDeletionRequested,
+                }
             }
         }
     }
@@ -1473,6 +1601,58 @@ pub(crate) mod tests {
                 .find(text)
                 .unwrap_or_else(|| panic!("{text} missing after {from}: {html}"));
             from += at + text.len();
+        }
+    }
+
+    #[test]
+    fn only_the_reader_the_server_names_gets_the_deletion_request_control() {
+        let mut asked = fixtures::material(1, "Spec", 1);
+        asked.can_request_deletion = true;
+        let html = render(vec![asked, fixtures::material(2, "Memo", 1)]);
+        let first = record(&html, 1);
+        let base = record_anchor("delete-material", &Uuid::from_u128(1));
+        assert!(first.contains("Request deletion of the original text: Spec"));
+        let note = format!("id=\"{base}-note\"");
+        let at = first.find(&note).expect("the impact note is drawn");
+        assert!(first[at..].contains("nobody can open, share, cite or reuse this text again"));
+        let submit = first
+            .find(&format!("id=\"{base}-submit\""))
+            .expect("the confirm button is drawn");
+        let button = &first[first[..submit].rfind('<').unwrap()..];
+        let button = &button[..button.find('>').unwrap()];
+        assert!(
+            button.contains(&format!("aria-describedby=\"{base}-note\"")),
+            "{button}"
+        );
+        assert!(first.contains("Confirm deletion request"));
+        let second = record(&html, 2);
+        assert!(!second.contains("Request deletion of the original text"));
+        assert!(!second.contains("delete-material"));
+    }
+
+    #[test]
+    fn a_material_whose_deletion_is_unconfirmed_is_a_row_with_nothing_to_open_or_do() {
+        use ideapot_wire::workbench::PendingDeletionWire;
+        let mut data = fixtures::topic_data(vec![]);
+        data.materials = vec![fixtures::material(1, "Kept", 1)];
+        data.pending_deletions = vec![PendingDeletionWire {
+            material_id: Uuid::from_u128(7),
+        }];
+        for (locale, heading, state) in [
+            (
+                UiLocale::En,
+                "Material awaiting deletion confirmation",
+                "Deletion not confirmed yet",
+            ),
+            (UiLocale::Ko, "삭제 확인 중인 자료", "삭제 확인 중"),
+        ] {
+            let html = render_in(data.clone(), locale, true);
+            let row = record(&html, 7);
+            assert!(row.contains(heading) && row.contains(state), "{row}");
+            assert!(!row.contains("<button") && !row.contains("<a "), "{row}");
+            assert!(!row.contains("<pre"), "{row}");
+            // The other material is as it was.
+            assert!(record(&html, 1).contains("Kept"));
         }
     }
 
@@ -1852,11 +2032,20 @@ pub(crate) mod tests {
 
         // A refusal says so without a name, and a later opening clears it.
         let refused = read.begin(true);
-        assert!(read.answer(refused, Err(())));
+        assert!(read.answer(refused, Err(Unreadable::Refused)));
         assert!(read.failed && read.detail.is_none() && !read.pending);
         assert!(!read.busy(true), "a refusal settles the opening");
         read.begin(true);
         assert!(!read.failed);
+
+        // A deletion request the list has not shown yet is no refusal: the
+        // record is a progress row at once, with nothing of the old read.
+        let asked = read.begin(true);
+        assert!(read.answer(asked, Err(Unreadable::DeletionPending)));
+        assert!(read.deletion_pending && !read.failed && read.detail.is_none());
+        assert!(!read.busy(true), "the progress row has nothing to wait for");
+        read.begin(true);
+        assert!(!read.deletion_pending);
     }
 
     #[test]
@@ -3041,6 +3230,7 @@ pub(crate) mod tests {
             source_revision: "v1-tag".into(),
             can_withdraw: true,
             can_report_access_lost: true,
+            can_request_deletion: false,
             ..online_record(wire, vec![version(1, None)])
         }
     }
@@ -3281,6 +3471,7 @@ pub(crate) mod tests {
         let recipient = MaterialWire {
             can_withdraw: false,
             can_report_access_lost: true,
+            can_request_deletion: false,
             ..online_record(wire, vec![version(1, None)])
         };
         let html = render(vec![recipient]);
@@ -3304,6 +3495,7 @@ pub(crate) mod tests {
         let html = render(vec![MaterialWire {
             can_withdraw: false,
             can_report_access_lost: true,
+            can_request_deletion: false,
             ..online_record(online(None, false), vec![version(1, None)])
         }]);
         assert!(!html.contains("available again"), "{html}");
@@ -3315,6 +3507,7 @@ pub(crate) mod tests {
             let mut material = MaterialWire {
                 can_withdraw,
                 can_report_access_lost: can_report,
+                can_request_deletion: false,
                 ..online_record(online(None, false), vec![version(1, None)])
             };
             material.access_losses = vec![ChangeReasonWire {

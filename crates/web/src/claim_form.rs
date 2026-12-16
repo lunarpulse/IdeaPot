@@ -1361,6 +1361,7 @@ pub(crate) mod tests {
             excluded: false,
             can_withdraw: false,
             can_report_access_lost: false,
+            can_request_deletion: false,
             withdrawal: None,
             access_losses: Vec::new(),
             online: None,

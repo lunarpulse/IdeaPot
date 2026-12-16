@@ -1116,9 +1116,14 @@ async fn resolve(
                     ChangeCauseKind::MaterialRevised
                     | ChangeCauseKind::MaterialWithdrawn
                     | ChangeCauseKind::MaterialAccessLost => {
-                        if let Some((material, source)) =
-                            context_reason::material_source(viewer, snapshot, cause.cause())
-                        {
+                        if let Some((material, source)) = context_reason::material_source(
+                            viewer,
+                            snapshot,
+                            cause.cause(),
+                        )
+                        .filter(|(material, _)| {
+                            !super::sharing::deletion_requested(snapshot, material.material_id)
+                        }) {
                             let title = body(content, &material.title).await?;
                             let (text, reason, by, source_kind) = match &source.event {
                                 DomainEvent::MaterialRevised(event) => (

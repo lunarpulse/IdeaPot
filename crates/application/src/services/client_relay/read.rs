@@ -407,12 +407,18 @@ async fn review_wire(
                 .materials
                 .get(&cited.material_id)
                 .ok_or(WorkbenchError::Unavailable)?;
-            Some(ClientReviewEvidenceWire {
-                title: body(content, &material.registration.title).await?,
-                version: cited.version,
-                current_version: material.version,
-                available: !material.unavailable(),
-            })
+            // A cited text whose deletion was requested is read for nobody,
+            // so its title is not resolved: the review shows no evidence.
+            if material.text_blocked() {
+                None
+            } else {
+                Some(ClientReviewEvidenceWire {
+                    title: body(content, &material.registration.title).await?,
+                    version: cited.version,
+                    current_version: material.version,
+                    available: !material.unavailable(),
+                })
+            }
         }
         None => None,
     };

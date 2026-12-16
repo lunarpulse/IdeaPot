@@ -21,6 +21,7 @@
 //! | `TopicMemberRemoved` | `TopicMemberRemoved` | `topic_id`, `member_id`; the actor is the event header's actor when it is a person (a human account id), else absent |
 //! | `MaterialWithdrawn` | `MaterialWithdrawn` | `material_id`, `topic_id`, `withdrawn_by` (actor); `reason` is NOT copied |
 //! | `MaterialAccessLost` | `MaterialAccessLost` | `material_id`, `topic_id`, `reported_by` (actor); `reason` is NOT copied |
+//! | `MaterialDeletionRequested` | `MaterialDeletionRequested` | `material_id`, `topic_id`, `requested_by` (actor). It restricts every version of the material's original text, so no version is copied: the version stays in the event |
 //! | `SharingAdminRevoked` | `SharingAdminRevoked` | `account` (revoked account), `revoked_by` (actor) |
 //! | `DataProcessingApprovalRevoked` | `DataProcessingApprovalRevoked` | `topic_id`, `provider`, `purpose` (operator configuration labels, the approval's key, never user text), `revoked_by` (actor) |
 //! | `DataProcessingApprovalReplaced` | `DataProcessingApprovalSet` | `topic_id`, `provider`, `purpose` (the approval's key), `approver_id` (actor); the model, criteria and flags are NOT copied. It says "the approval of this key was replaced": a replay revokes what is active for the key and never grants |
@@ -41,9 +42,11 @@
 //! the encoding except the trailing digest.
 //!
 //! Codec v1 was extended in place for `ConnectorScopeRevoked` (kind tag 9 and
-//! the `grant_id` option after `account_id`). That is valid only until a real
-//! installation's record exists; once one does, any further addition needs a
-//! new codec version.
+//! the `grant_id` option after `account_id`) and for `MaterialDeletionRequested`
+//! (kind tag 10, no new field). A reader of an earlier build rejects tag 10 as
+//! an unknown kind instead of skipping it. In-place extension is valid only
+//! until a real installation's record exists; once one does, any further
+//! addition needs a new codec version.
 
 use crate::connector::ConnectorScopeEvent;
 use crate::{DomainEvent, RecordedDomainEvent};
@@ -78,6 +81,9 @@ pub enum EffectKind {
     /// A `ConnectorScopeRevoked` withdrew a connector scope grant: an older
     /// dump would still hold the grant active.
     ConnectorScopeRevoked = 9,
+    /// A `MaterialDeletionRequested` stopped any use of a material's original
+    /// text: an older dump would still hold the text readable.
+    MaterialDeletionRequested = 10,
 }
 
 impl EffectKind {
@@ -96,6 +102,7 @@ impl EffectKind {
             7 => Self::ScopeReduced,
             8 => Self::DataProcessingApprovalReplaced,
             9 => Self::ConnectorScopeRevoked,
+            10 => Self::MaterialDeletionRequested,
             _ => return None,
         })
     }
@@ -166,7 +173,9 @@ const fn shape_of(kind: EffectKind) -> Shape {
             actor_optional: true,
             ..none
         },
-        EffectKind::MaterialWithdrawn | EffectKind::MaterialAccessLost => Shape {
+        EffectKind::MaterialWithdrawn
+        | EffectKind::MaterialAccessLost
+        | EffectKind::MaterialDeletionRequested => Shape {
             topic: true,
             material: true,
             actor: true,
@@ -264,6 +273,12 @@ fn effect_of(recorded: &RecordedDomainEvent) -> Option<RecoveryEffect> {
             material_id: Some(e.material_id),
             actor_id: Some(e.withdrawn_by),
             ..RecoveryEffect::base(EffectKind::MaterialWithdrawn, recorded)
+        },
+        DomainEvent::MaterialDeletionRequested(e) => RecoveryEffect {
+            topic_id: Some(e.topic_id),
+            material_id: Some(e.material_id),
+            actor_id: Some(e.requested_by),
+            ..RecoveryEffect::base(EffectKind::MaterialDeletionRequested, recorded)
         },
         DomainEvent::MaterialAccessLost(e) => RecoveryEffect {
             topic_id: Some(e.topic_id),
@@ -979,11 +994,11 @@ mod tests {
 
     #[test]
     fn kind_tags_are_stable() {
-        for tag in 1..=9u8 {
+        for tag in 1..=10u8 {
             assert_eq!(EffectKind::from_tag(tag).map(EffectKind::tag), Some(tag));
         }
         assert_eq!(EffectKind::from_tag(0), None);
-        assert_eq!(EffectKind::from_tag(10), None);
+        assert_eq!(EffectKind::from_tag(11), None);
     }
 
     #[test]
@@ -1051,6 +1066,57 @@ mod tests {
         let mut effect = effects_of(&restricting()).remove(0);
         effect.member_id = Some(id(1));
         let bytes = Segment::seal(id(1), 1, [1u8; 32], vec![effect]).encode();
+        assert_eq!(Segment::decode(&bytes), Err(DecodeError::BadShape));
+    }
+
+    fn deletion_requested_event(n: u128) -> RecordedDomainEvent {
+        recorded(
+            n,
+            DomainEvent::MaterialDeletionRequested(crate::source::MaterialDeletionRequested {
+                schema_version: 1,
+                topic_id: id(81),
+                material_id: id(82),
+                material_version: 4,
+                requested_by: id(83),
+            }),
+        )
+    }
+
+    #[test]
+    fn a_deletion_request_copies_ids_and_its_own_cause_only() {
+        let effects = effects_of(&[deletion_requested_event(8)]);
+        assert_eq!(effects.len(), 1);
+        let e = &effects[0];
+        assert_eq!(e.kind, EffectKind::MaterialDeletionRequested);
+        assert_eq!(e.kind.tag(), 10);
+        assert_eq!(
+            (e.topic_id, e.material_id, e.actor_id, e.cause_event_id),
+            (Some(id(81)), Some(id(82)), Some(id(83)), id(8))
+        );
+        assert_eq!(
+            (e.share_id, e.member_id, e.account_id, e.grant_id),
+            (None, None, None, None)
+        );
+        assert_eq!((e.provider.as_ref(), e.purpose.as_ref()), (None, None));
+        assert_eq!((e.cause_position, e.recorded_at), (None, 1_008));
+        assert!(e.shape_ok());
+
+        let bytes = Segment::genesis(id(1)).next(effects.clone()).encode();
+        assert_eq!(Segment::decode(&bytes).map(|s| s.effects), Ok(effects));
+    }
+
+    #[test]
+    fn a_deletion_request_is_never_read_as_a_withdrawal_or_an_unknown_tag() {
+        let withdrawn = effects_of(&restricting()).remove(2);
+        assert_eq!(withdrawn.kind, EffectKind::MaterialWithdrawn);
+        let deletion = effects_of(&[deletion_requested_event(8)]).remove(0);
+        assert_ne!(deletion.kind, withdrawn.kind);
+        assert_eq!(EffectKind::from_tag(10), Some(deletion.kind));
+        assert_eq!(EffectKind::from_tag(11), None);
+
+        let mut shaped = deletion;
+        shaped.member_id = Some(id(1));
+        let bytes = Segment::seal(id(1), 1, [1u8; 32], vec![shaped]).encode();
         assert_eq!(Segment::decode(&bytes), Err(DecodeError::BadShape));
     }
 

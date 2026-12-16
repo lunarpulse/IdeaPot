@@ -26,3 +26,14 @@ async fn model_admission_conformance() {
     }
     println!("{transcript}");
 }
+
+#[allow(clippy::disallowed_methods)]
+#[tokio::test]
+async fn material_deletion_conformance() {
+    let transcript = persistence::run_material_deletion(&MemoryPersistenceHarness::default()).await;
+    if let Some(path) = std::env::var_os("IDEAPOT_CONFORMANCE_REPORT") {
+        std::fs::write(persistence::material_deletion_report(&path), &transcript)
+            .expect("write memory material-deletion transcript");
+    }
+    println!("{transcript}");
+}

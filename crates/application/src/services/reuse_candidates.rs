@@ -534,6 +534,7 @@ fn changed_kinds(
             DomainEvent::MaterialRegistered(_)
             | DomainEvent::MaterialRevised(_)
             | DomainEvent::MaterialWithdrawn(_)
+            | DomainEvent::MaterialDeletionRequested(_)
             | DomainEvent::MaterialAccessLost(_)
             | DomainEvent::MaterialAccessRestored(_) => Some(ReuseContextChangeWire::Material),
             _ => None,
@@ -618,6 +619,7 @@ fn common_snapshot(snapshot: &WorkbenchSnapshot, viewers: &BTreeSet<Uuid>) -> Wo
             DomainEvent::MaterialRegistered(event) => materials.contains(&event.material_id),
             DomainEvent::MaterialRevised(event) => materials.contains(&event.material_id),
             DomainEvent::MaterialWithdrawn(event) => materials.contains(&event.material_id),
+            DomainEvent::MaterialDeletionRequested(event) => materials.contains(&event.material_id),
             DomainEvent::MaterialAccessLost(event) => materials.contains(&event.material_id),
             DomainEvent::MaterialAccessRestored(event) => materials.contains(&event.material_id),
             DomainEvent::ItemShared(event) => material_shares.contains(&event.share_id),

@@ -1302,6 +1302,15 @@ pub async fn compose_summary_with_progress(
                     &material.registration,
                 )
             })
+            || {
+                let refreshed_fold = super::workbench::Fold::from_snapshot(&refreshed);
+                materials.iter().any(|material| {
+                    refreshed_fold
+                        .materials
+                        .get(&material.registration.material_id)
+                        .is_none_or(|refs| refs.text_blocked())
+                })
+            }
         {
             return Err(AiSessionCommandError::Conflict);
         }

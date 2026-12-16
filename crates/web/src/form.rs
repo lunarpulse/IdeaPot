@@ -300,6 +300,11 @@ pub(crate) enum Landing {
     MaterialReported {
         id: Uuid,
     },
+    /// A deletion request: the read holds it once the material is a progress
+    /// row, and the focus goes to that row (the same `material-{id}`).
+    MaterialDeletionRequested {
+        id: Uuid,
+    },
     /// A key question, an understanding check or a stance: the id the server
     /// answered with.
     KeyQuestion {
@@ -597,7 +602,8 @@ impl Landing {
             | Landing::Relation { .. }
             | Landing::Material { .. }
             | Landing::MaterialWithdrawn { .. }
-            | Landing::MaterialReported { .. } => true,
+            | Landing::MaterialReported { .. }
+            | Landing::MaterialDeletionRequested { .. } => true,
             Landing::KeyQuestion { .. }
             | Landing::Check { .. }
             | Landing::Stance { .. }
@@ -655,7 +661,8 @@ impl Landing {
             Landing::Relation { from, to, kind } => relation_anchor(kind, *from, *to),
             Landing::Material { id, .. }
             | Landing::MaterialWithdrawn { id }
-            | Landing::MaterialReported { id } => record_anchor("material", id),
+            | Landing::MaterialReported { id }
+            | Landing::MaterialDeletionRequested { id } => record_anchor("material", id),
             Landing::KeyQuestion { id } => record_anchor("key-question", id),
             Landing::Check { id } => record_anchor("check", id),
             Landing::Stance { id } => record_anchor("stance", id),
@@ -1092,6 +1099,10 @@ impl Landing {
                 .is_some_and(|material| {
                     !material.can_report_access_lost && !material.access_losses.is_empty()
                 }),
+            Landing::MaterialDeletionRequested { id } => data
+                .pending_deletions
+                .iter()
+                .any(|row| row.material_id == *id),
             Landing::KeyQuestion { .. }
             | Landing::Check { .. }
             | Landing::Stance { .. }
@@ -1208,6 +1219,9 @@ pub(crate) fn landing_of(action: &WorkbenchActionWire, recorded: Uuid) -> Option
         }
         Action::ReportMaterialAccessLost { material_id, .. } => {
             Landing::MaterialReported { id: *material_id }
+        }
+        Action::RequestMaterialDeletion { material_id } => {
+            Landing::MaterialDeletionRequested { id: *material_id }
         }
     })
 }
@@ -2310,6 +2324,30 @@ impl<S: FormSpec> FormModel<S> {
         }
     }
 
+    /// What a confirmed record leaves: the draft that follows is a new one,
+    /// and what was asked of the old one (a file being read) must not answer
+    /// it, though its counters start again.
+    fn confirmed(&mut self) {
+        self.retry.succeeded();
+        self.generation += 1;
+        self.draft = S::after_success(&self.draft);
+        self.start = self.draft.clone();
+        self.following = S::FOLLOWS_READ;
+        self.issues = Issues::none();
+        self.status = None;
+    }
+
+    /// A read that holds the record settles a request whose answer was lost
+    /// (its outcome unknown): there is nothing left to confirm. `false` when
+    /// no such request is retained.
+    pub(crate) fn confirmed_by_read(&mut self) -> bool {
+        if !self.retry.unknown {
+            return false;
+        }
+        self.confirmed();
+        true
+    }
+
     /// The server's answer. Only a confirmed record clears the draft (the next
     /// one starts from what the kind keeps, or the read again); every failure
     /// keeps it. Returns how it ended and the field to focus. `None` when the
@@ -2326,16 +2364,7 @@ impl<S: FormSpec> FormModel<S> {
         self.progress = None;
         Some(match result {
             Ok(recorded) => {
-                self.retry.succeeded();
-                // The draft that follows is a new one: what was asked of the
-                // old one (a file being read) must not answer it, though its
-                // counters start again.
-                self.generation += 1;
-                self.draft = S::after_success(&self.draft);
-                self.start = self.draft.clone();
-                self.following = S::FOLLOWS_READ;
-                self.issues = Issues::none();
-                self.status = None;
+                self.confirmed();
                 (Ok(recorded), None)
             }
             Err(error) => {
@@ -3682,6 +3711,30 @@ pub(crate) mod tests {
         assert_eq!(
             landing_of(&withdraw, recorded),
             Some(Landing::MaterialWithdrawn { id: a })
+        );
+    }
+
+    #[test]
+    fn a_deletion_request_lands_on_its_progress_row_and_nowhere_before_it() {
+        let id = Uuid::from_u128(0x0456_789a_bcde_f000);
+        let landing = Landing::MaterialDeletionRequested { id };
+        let mut data = crate::form::tests::fixtures::topic_data(vec![]);
+        let reads =
+            |data: &TopicWorkbenchWire| LandingReads::workbench(std::rc::Rc::new(data.clone()));
+        // The record is still a material, or not in the read at all: no focus yet.
+        assert_eq!(landing.resolve(&reads(&data)), None);
+        data.pending_deletions
+            .push(ideapot_wire::workbench::PendingDeletionWire { material_id: id });
+        assert_eq!(
+            landing.resolve(&reads(&data)),
+            Some(record_anchor("material", &id))
+        );
+        assert_eq!(
+            landing_of(
+                &WorkbenchActionWire::RequestMaterialDeletion { material_id: id },
+                Uuid::nil()
+            ),
+            Some(landing)
         );
     }
 
@@ -7629,6 +7682,7 @@ pub(crate) mod tests {
                 excluded: false,
                 can_withdraw: false,
                 can_report_access_lost: false,
+                can_request_deletion: false,
                 withdrawal: None,
                 access_losses: Vec::new(),
                 online: None,
@@ -7653,6 +7707,7 @@ pub(crate) mod tests {
                 summary: vec![],
                 inaccessible_evidence_count: 0,
                 client_statements: vec![],
+                pending_deletions: vec![],
             }
         }
 

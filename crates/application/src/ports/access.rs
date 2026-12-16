@@ -32,6 +32,39 @@ pub trait AccessReadPort: Send + Sync {
         &self,
         principal: Uuid,
     ) -> Result<Vec<TopicAccessSnapshot>, PortError>;
+
+    /// The persisted workspace sharing administrators with the version of the
+    /// policy stream that named them. A store that does not hold the policy
+    /// names no administrator, which only ever narrows what a person may do.
+    async fn sharing_administrators(&self) -> Result<SharingAdministrators, PortError> {
+        Ok(SharingAdministrators::default())
+    }
+}
+
+/// The accounts the workspace policy stream currently designates as
+/// administrators, at the stream version they were read at.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SharingAdministrators {
+    pub accounts: std::collections::BTreeSet<Uuid>,
+    pub version: u64,
+}
+
+impl SharingAdministrators {
+    /// Folds the workspace policy stream's events in stream order.
+    pub fn from_events(events: &[RecordedDomainEvent]) -> Self {
+        let mut state = ideapot_domain::sharing_policy::SharingPolicyState::default();
+        for recorded in events {
+            state.apply(&recorded.event);
+        }
+        Self {
+            accounts: state.admins,
+            version: events.len() as u64,
+        }
+    }
+
+    pub fn contains(&self, account: Uuid) -> bool {
+        self.accounts.contains(&account)
+    }
 }
 
 /// The only inputs `notification_decision` reads besides the viewer, the event

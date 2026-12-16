@@ -17,6 +17,8 @@ use ideapot_kernel::{
 use ideapot_wire::workbench::*;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    future::Future,
+    pin::Pin,
     sync::Arc,
 };
 
@@ -232,6 +234,15 @@ pub(crate) struct PendingUpstream {
     pub(crate) event_id: Uuid,
     pub(crate) at: i64,
 }
+/// The first request to delete a material's original text.
+#[derive(Clone)]
+pub(crate) struct DeletionRefs {
+    /// The first command's identity: the cause the recovery effect names and
+    /// the key its receipt was stored under.
+    pub(crate) command_id: Uuid,
+    /// The account that sent the first command.
+    pub(crate) actor: Option<Uuid>,
+}
 pub(crate) struct MaterialRefs {
     pub(crate) registration: MaterialRegistered,
     pub(crate) body: ContentRef,
@@ -270,6 +281,9 @@ pub(crate) struct MaterialRefs {
     /// The observation that started the current interval in which the
     /// reviewed commit was not on the tracked branch.
     pub(crate) reviewed_unavailable_since: Option<Transition>,
+    /// The first request to delete the original text. From it on, no path
+    /// reads or reuses the text of any version.
+    pub(crate) deletion: Option<DeletionRefs>,
 }
 impl MaterialRefs {
     /// The version entry recorded as `version`.
@@ -286,6 +300,9 @@ impl MaterialRefs {
         self.at_version(self.version)
             .is_some_and(MaterialVersionRefs::is_unconfirmed)
     }
+    /// Withdrawn or its original location lost. A requested deletion is not
+    /// one of these: it blocks reading and reuse (`text_blocked`) without
+    /// becoming a withdrawal or an access loss anyone is told about.
     pub(crate) fn unavailable(&self) -> bool {
         self.withdrawal.is_some() || !self.access_losses.is_empty()
     }
@@ -295,6 +312,28 @@ impl MaterialRefs {
         !self.registration.connector_is_consistent()
             || self.revision_contradicts_source
             || self.refresh_contradicts_source
+    }
+    /// The original text may not be read or reused: its deletion was
+    /// requested. Visibility and the right to ask are separate questions.
+    pub(crate) fn text_blocked(&self) -> bool {
+        self.deletion.is_some()
+    }
+    /// Only text entered directly (no original, offline record or connector
+    /// at its first registration) can be asked to be deleted.
+    pub(crate) fn deletion_supported(&self) -> bool {
+        self.registration.attachment.is_none()
+            && self.registration.offline.is_none()
+            && self.registration.connector.is_none()
+    }
+    /// Whether `principal` may ask to delete this text: the registrant or a
+    /// persisted administrator. Reading or withdrawing alone is not enough.
+    pub(crate) fn deletion_requestable_by(
+        &self,
+        principal: Uuid,
+        administrators: &crate::SharingAdministrators,
+    ) -> bool {
+        self.deletion_supported()
+            && (principal == self.registration.registered_by || administrators.contains(principal))
     }
     /// The current version's online source.
     pub(crate) fn current_connector(&self) -> Option<&ConnectorSource> {
@@ -372,7 +411,11 @@ impl MaterialRefs {
                 == Some(crate::ReviewedAtSource::Unavailable)
     }
     pub(crate) fn excluded(&self) -> bool {
-        self.unavailable() || self.is_unconfirmed() || self.malformed() || self.scope_revoked()
+        self.unavailable()
+            || self.text_blocked()
+            || self.is_unconfirmed()
+            || self.malformed()
+            || self.scope_revoked()
     }
     /// Every AI input path (sessions, breadth and depth, assembled context)
     /// leaves out what is excluded and every online material: its fetched
@@ -548,6 +591,7 @@ impl Fold {
                             revoked_scope: false,
                             scope_revocation: None,
                             reviewed_unavailable_since: None,
+                            deletion: None,
                             access_losses: Vec::new(),
                             access_restorations: Vec::new(),
                             pending_upstream: None,
@@ -603,6 +647,19 @@ impl Fold {
                             at: recorded.header.recorded_at,
                             event_id: recorded.header.event_id,
                         });
+                    }
+                }
+                DomainEvent::MaterialDeletionRequested(e) => {
+                    if let Some(material) = fold.materials.get_mut(&e.material_id) {
+                        if recorded.header.stream_id == e.material_id
+                            && e.topic_id == material.registration.topic_id
+                            && material.deletion.is_none()
+                        {
+                            material.deletion = Some(DeletionRefs {
+                                command_id: recorded.header.causation_id,
+                                actor: recorded.header.actor.id.parse().ok(),
+                            });
+                        }
                     }
                 }
                 DomainEvent::MaterialAccessLost(e) => {
@@ -874,6 +931,24 @@ pub(crate) fn allowed_materials(
         })
         .collect()
 }
+/// Whether `principal` may read the text of `material_id` right now: the
+/// material is visible to them and its deletion was not requested. Being
+/// allowed to see a row is not a right to its text.
+pub(crate) fn usable_material(
+    principal: Uuid,
+    snapshot: &WorkbenchSnapshot,
+    fold: &Fold,
+    material_id: Uuid,
+) -> bool {
+    fold.materials.get(&material_id).is_some_and(|material| {
+        !material.text_blocked()
+            && AccessService::<dyn AccessReadPort>::material_visible(
+                principal,
+                snapshot,
+                &material.registration,
+            )
+    })
+}
 
 /// Everyone who authored at least one record the viewer can read: a claim's
 /// current recording, an invariant proposal, a relation, a current material
@@ -980,6 +1055,7 @@ impl TopicWorkbenchService {
         principal: Uuid,
         snapshot: &WorkbenchSnapshot,
         refs: &MaterialRefs,
+        can_request_deletion: bool,
     ) -> Result<MaterialWire, WorkbenchError> {
         let material = &refs.registration;
         let shared_with: BTreeSet<_> = AccessService::<dyn AccessReadPort>::sharing_states(snapshot)
@@ -1086,6 +1162,7 @@ impl TopicWorkbenchService {
             unconfirmed: status.unconfirmed,
             offline,
             excluded: refs.excluded(),
+            can_request_deletion,
             can_withdraw: principal == material.registered_by && refs.withdrawal.is_none(),
             can_report_access_lost: !refs
                 .access_losses
@@ -1269,7 +1346,7 @@ impl TopicWorkbenchService {
     ) -> Result<(MaterialAttachment, String, Vec<u8>), WorkbenchError> {
         let snapshot = self.snapshot(principal, topic_id).await?;
         let fold = Fold::from_snapshot(&snapshot);
-        if !allowed_materials(principal, &snapshot, &fold).contains(&material_id) {
+        if !usable_material(principal, &snapshot, &fold, material_id) {
             return Err(WorkbenchError::NotFound);
         }
         let refs = fold
@@ -1299,12 +1376,80 @@ impl TopicWorkbenchService {
         let bytes = blobs.get(&attachment.blob).await.map_err(blob_error)?;
         let current = self.snapshot(principal, topic_id).await?;
         let current_fold = Fold::from_snapshot(&current);
-        if !allowed_materials(principal, &current, &current_fold).contains(&material_id) {
+        if !usable_material(principal, &current, &current_fold, material_id) {
             return Err(WorkbenchError::NotFound);
         }
         self.reauthorize(principal, &snapshot).await?;
         Ok((attachment.clone(), title, bytes))
     }
+    /// The administrators the right to ask for deletion of `refs` is judged
+    /// with. The registrant needs none, and only directly entered text can
+    /// be asked about, so the policy is read only when it can matter.
+    async fn administrators_for(
+        &self,
+        principal: Uuid,
+        refs: &MaterialRefs,
+    ) -> Result<crate::SharingAdministrators, WorkbenchError> {
+        if refs.deletion_supported() && principal != refs.registration.registered_by {
+            Ok(self.access.sharing_administrators().await?)
+        } else {
+            Ok(crate::SharingAdministrators::default())
+        }
+    }
+    /// What a reader may ask to delete, over the visible materials: read the
+    /// policy once, and only if some visible text belongs to someone else.
+    async fn deletion_administrators(
+        &self,
+        principal: Uuid,
+        fold: &Fold,
+        allowed: &BTreeSet<Uuid>,
+    ) -> Result<crate::SharingAdministrators, WorkbenchError> {
+        let needed = allowed
+            .iter()
+            .filter_map(|id| fold.materials.get(id))
+            .any(|refs| refs.deletion_supported() && principal != refs.registration.registered_by);
+        if needed {
+            Ok(self.access.sharing_administrators().await?)
+        } else {
+            Ok(crate::SharingAdministrators::default())
+        }
+    }
+    /// The progress answer for a visible material whose original text is
+    /// blocked: only a reader who may ask about the deletion learns of it,
+    /// everyone else gets what a missing material gets. Built before any
+    /// metadata or content is read.
+    async fn pending_read(
+        &self,
+        principal: Uuid,
+        snapshot: &WorkbenchSnapshot,
+        refs: &MaterialRefs,
+    ) -> Result<(MaterialReadWire, crate::LedgerPosition), WorkbenchError> {
+        let administrators = Box::pin(self.administrators_for(principal, refs)).await?;
+        if !refs.deletion_requestable_by(principal, &administrators) {
+            return Err(WorkbenchError::NotFound);
+        }
+        self.reauthorize(principal, snapshot).await?;
+        Ok((
+            MaterialReadWire::Pending {
+                material_id: refs.registration.material_id,
+            },
+            snapshot.access.authorization_position,
+        ))
+    }
+    /// The material's detail where its text may be read, or only that its
+    /// deletion is unconfirmed. Never a body in the second case.
+    pub async fn material_read(
+        &self,
+        principal: Uuid,
+        topic_id: Uuid,
+        material_id: Uuid,
+        version: Option<u64>,
+    ) -> Result<MaterialReadWire, WorkbenchError> {
+        self.material_read_reflected(principal, topic_id, material_id, version)
+            .await
+            .map(|(value, _)| value)
+    }
+
     pub async fn material(
         &self,
         principal: Uuid,
@@ -1317,6 +1462,8 @@ impl TopicWorkbenchService {
             .map(|(value, _)| value)
     }
 
+    /// The detail of a material whose text may be read; a material whose
+    /// deletion was requested is `NotFound` here (see [`Self::material_read`]).
     pub async fn material_reflected(
         &self,
         principal: Uuid,
@@ -1324,6 +1471,21 @@ impl TopicWorkbenchService {
         material_id: Uuid,
         version: Option<u64>,
     ) -> Result<(MaterialDetailWire, crate::LedgerPosition), WorkbenchError> {
+        match Box::pin(self.material_read_reflected(principal, topic_id, material_id, version))
+            .await?
+        {
+            (MaterialReadWire::Available(detail), position) => Ok((*detail, position)),
+            (MaterialReadWire::Pending { .. }, _) => Err(WorkbenchError::NotFound),
+        }
+    }
+
+    pub async fn material_read_reflected(
+        &self,
+        principal: Uuid,
+        topic_id: Uuid,
+        material_id: Uuid,
+        version: Option<u64>,
+    ) -> Result<(MaterialReadWire, crate::LedgerPosition), WorkbenchError> {
         let snapshot = self.snapshot(principal, topic_id).await?;
         let fold = Fold::from_snapshot(&snapshot);
         if !allowed_materials(principal, &snapshot, &fold).contains(&material_id) {
@@ -1333,6 +1495,9 @@ impl TopicWorkbenchService {
             .materials
             .get(&material_id)
             .ok_or(WorkbenchError::NotFound)?;
+        if material.text_blocked() {
+            return Box::pin(self.pending_read(principal, &snapshot, material)).await;
+        }
         let selected = material
             .at_version(version.unwrap_or(material.version))
             .ok_or(WorkbenchError::NotFound)?;
@@ -1341,20 +1506,38 @@ impl TopicWorkbenchService {
                 Some(pending) => Some(self.body(&pending.body).await?),
                 None => None,
             };
+        let administrators = Box::pin(self.administrators_for(principal, material)).await?;
         let detail = MaterialDetailWire {
             material: self
-                .material_metadata(principal, &snapshot, material)
+                .material_metadata(
+                    principal,
+                    &snapshot,
+                    material,
+                    material.deletion_requestable_by(principal, &administrators),
+                )
                 .await?,
             body: self.body(&selected.body).await?,
             newer_body,
         };
+        // A request that committed while the text was being fetched wins:
+        // the fetched body is dropped, not returned.
         let current = self.snapshot(principal, topic_id).await?;
         let current_fold = Fold::from_snapshot(&current);
         if !allowed_materials(principal, &current, &current_fold).contains(&material_id) {
             return Err(WorkbenchError::NotFound);
         }
+        if let Some(blocked) = current_fold
+            .materials
+            .get(&material_id)
+            .filter(|refs| refs.text_blocked())
+        {
+            return Box::pin(self.pending_read(principal, &current, blocked)).await;
+        }
         self.reauthorize(principal, &snapshot).await?;
-        Ok((detail, snapshot.access.authorization_position))
+        Ok((
+            MaterialReadWire::Available(Box::new(detail)),
+            snapshot.access.authorization_position,
+        ))
     }
     pub async fn objections(
         &self,
@@ -1519,6 +1702,7 @@ impl TopicWorkbenchService {
             relations: Vec::new(),
             summary: Vec::new(),
             inaccessible_evidence_count: 0,
+            pending_deletions: Vec::new(),
         };
         for (id, reason) in &fold.related {
             view.related_members.push(RelatedMemberWire {
@@ -1560,11 +1744,23 @@ impl TopicWorkbenchService {
                 },
             });
         }
+        let administrators =
+            Box::pin(self.deletion_administrators(principal, &fold, &allowed)).await?;
         for id in &allowed {
             let material = &fold.materials[id];
+            // A blocked text gets no row here: its progress row is built
+            // from identifiers alone below.
+            if material.text_blocked() {
+                continue;
+            }
             view.materials.push(
-                self.material_metadata(principal, &snapshot, material)
-                    .await?,
+                self.material_metadata(
+                    principal,
+                    &snapshot,
+                    material,
+                    material.deletion_requestable_by(principal, &administrators),
+                )
+                .await?,
             );
         }
         let mut denied = BTreeSet::new();
@@ -1669,8 +1865,34 @@ impl TopicWorkbenchService {
         let current = self.snapshot(principal, topic_id).await?;
         let current_fold = Fold::from_snapshot(&current);
         let still_allowed = allowed_materials(principal, &current, &current_fold);
-        view.materials
-            .retain(|material| still_allowed.contains(&material.material_id));
+        view.materials.retain(|material| {
+            still_allowed.contains(&material.material_id)
+                && !current_fold
+                    .materials
+                    .get(&material.material_id)
+                    .is_some_and(MaterialRefs::text_blocked)
+        });
+        // The right to ask is judged again with the policy as it is now: a
+        // grant revoked while this read ran must not leave a progress row.
+        let administrators =
+            Box::pin(self.deletion_administrators(principal, &current_fold, &still_allowed))
+                .await?;
+        for material in &mut view.materials {
+            material.can_request_deletion = current_fold
+                .materials
+                .get(&material.material_id)
+                .is_some_and(|refs| refs.deletion_requestable_by(principal, &administrators));
+        }
+        view.pending_deletions = current_fold
+            .materials
+            .iter()
+            .filter(|(id, refs)| {
+                still_allowed.contains(*id)
+                    && refs.text_blocked()
+                    && refs.deletion_requestable_by(principal, &administrators)
+            })
+            .map(|(id, _)| PendingDeletionWire { material_id: *id })
+            .collect();
         for claim in &mut view.claims {
             for objection in &mut claim.objections {
                 if objection
@@ -2014,6 +2236,11 @@ fn citations(
             .get(&citation.material_id)
             .ok_or(WorkbenchError::NotFound)?;
         if !allowed.contains(&citation.material_id) {
+            return Err(WorkbenchError::NotFound);
+        }
+        // A blocked text is refused like a material that does not exist: the
+        // reader is not told a deletion was requested.
+        if material.text_blocked() {
             return Err(WorkbenchError::NotFound);
         }
         if material.malformed() {
@@ -2474,7 +2701,7 @@ async fn active_reservation(
 /// so a retry that re-uploaded the same file under a new key replays the
 /// original result and `BlobRef`; the unused upload is reclaimed after it
 /// expires.
-fn request_digest(request: &WorkbenchCommandWire) -> Result<[u8; 32], WorkbenchError> {
+pub(super) fn request_digest(request: &WorkbenchCommandWire) -> Result<[u8; 32], WorkbenchError> {
     let keyless;
     let subject = match &request.action {
         WorkbenchActionWire::RegisterMaterial {
@@ -2557,6 +2784,7 @@ async fn handle_workbench_routed(
         WorkbenchActionWire::RegisterMaterial { .. } => "RegisterMaterial",
         WorkbenchActionWire::ReviseMaterial { .. } => "ReviseMaterial",
         WorkbenchActionWire::WithdrawMaterial { .. } => "WithdrawMaterial",
+        WorkbenchActionWire::RequestMaterialDeletion { .. } => "RequestMaterialDeletion",
         WorkbenchActionWire::ReportMaterialAccessLost { .. } => "ReportMaterialAccessLost",
         WorkbenchActionWire::RecordClaim { .. } => "RecordClaim",
         WorkbenchActionWire::AdoptClaimDraft { .. } => "AdoptClaimDraft",
@@ -2567,13 +2795,29 @@ async fn handle_workbench_routed(
         WorkbenchActionWire::ResolveObjection { .. } => "ResolveObjection",
     };
     let topic_id = request.topic_id;
-    super::observe::command(
-        "workbench",
-        command_type,
-        topic_id,
-        handle_workbench_inner(ports, session_reader, principal, request, command_type),
-    )
-    .await
+    type Outcome<'a> = Pin<
+        Box<dyn Future<Output = Result<(WorkbenchResultWire, bool), WorkbenchError>> + Send + 'a>,
+    >;
+    let outcome: Outcome<'_> = if matches!(
+        request.action,
+        WorkbenchActionWire::RequestMaterialDeletion { .. }
+    ) {
+        Box::pin(super::material_deletion::handle_material_deletion(
+            ports,
+            principal,
+            request,
+            command_type,
+        ))
+    } else {
+        Box::pin(handle_workbench_inner(
+            ports,
+            session_reader,
+            principal,
+            request,
+            command_type,
+        ))
+    };
+    super::observe::command("workbench", command_type, topic_id, outcome).await
 }
 
 async fn handle_workbench_inner(
@@ -2956,6 +3200,9 @@ async fn handle_workbench_inner(
             if material.malformed() {
                 return Err(WorkbenchError::Unavailable);
             }
+            if material.text_blocked() {
+                return Err(WorkbenchError::NotFound);
+            }
             if material.withdrawal.is_some() {
                 return Err(domain_error(source::SourceError::Withdrawn));
             }
@@ -3333,6 +3580,10 @@ async fn handle_workbench_inner(
             let cited_evidence = cited_evidence
                 .map(|citation| {
                     if !allowed.contains(&citation.material_id)
+                        || fold
+                            .materials
+                            .get(&citation.material_id)
+                            .is_some_and(MaterialRefs::text_blocked)
                         || !current.current.evidence.iter().any(|current| {
                             current.material_id == citation.material_id
                                 && current.version == citation.version
@@ -3499,6 +3750,10 @@ async fn handle_workbench_inner(
         // Normalized to `RecordClaim` above; an adoption never reaches here
         // unverified, and never becomes any other command.
         WorkbenchActionWire::AdoptClaimDraft { .. } => return Err(WorkbenchError::Unavailable),
+        // Handled by `material_deletion` before this function is reached.
+        WorkbenchActionWire::RequestMaterialDeletion { .. } => {
+            return Err(WorkbenchError::Unavailable)
+        }
     };
     let receipt = Box::pin(commit_workbench_batch(WorkbenchBatch {
         commit,
@@ -3850,6 +4105,7 @@ pub(crate) async fn commit_workbench_batch(
         },
         cursor: String::new(),
     };
+    let deletion_request = matches!(&event, DomainEvent::MaterialDeletionRequested(_));
     let adopted_claim =
         matches!(&event, DomainEvent::ClaimRecorded(claim) if claim.proposal_origin.is_some());
     additional_events.insert(0, (target_id, event));
@@ -3888,6 +4144,7 @@ pub(crate) async fn commit_workbench_batch(
     let receipt = commit
         .commit(CommitBatch {
             topic_guard: if objection_command
+                || deletion_request
                 || revised_invariant.is_some()
                 || adopted_claim
                 || changed_material.is_some_and(|(_, _, kind)| {

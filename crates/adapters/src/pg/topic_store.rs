@@ -1689,6 +1689,7 @@ async fn apply_topic_projection(
         | DomainEvent::TopicContextAdvanced(_)
         | DomainEvent::MaterialRevised(_)
         | DomainEvent::MaterialWithdrawn(_)
+        | DomainEvent::MaterialDeletionRequested(_)
         | DomainEvent::MaterialAccessLost(_)
         | DomainEvent::MaterialUpstreamChanged(_)
         | DomainEvent::MaterialAccessRestored(_)
@@ -2047,6 +2048,18 @@ impl AccessReadPort for PgTopicStore {
             .collect::<Result<_, _>>()?;
         tx.commit().await.map_err(database_error)?;
         Ok(snapshots)
+    }
+
+    async fn sharing_administrators(
+        &self,
+    ) -> Result<ideapot_application::SharingAdministrators, PortError> {
+        use ideapot_application::ports::LedgerReaderPort;
+        let events = super::ledger::PgLedgerReader::new(self.pool.clone())
+            .load_events(ideapot_application::sharing_policy::workspace_policy_stream_id())
+            .await?;
+        Ok(ideapot_application::SharingAdministrators::from_events(
+            &events,
+        ))
     }
 }
 

@@ -32,7 +32,8 @@ pub mod workbench;
 pub use workbench::{WorkbenchReadPort, WorkbenchSnapshot};
 
 pub use access::{
-    AccessReadPort, NotificationPolicyReadPort, NotificationPolicySnapshot, TopicAccessSnapshot,
+    AccessReadPort, NotificationPolicyReadPort, NotificationPolicySnapshot, SharingAdministrators,
+    TopicAccessSnapshot,
 };
 pub use acquisition::{AcquiredContent, AcquisitionError, AcquisitionPort, AcquisitionRequest};
 pub use ai_session::{

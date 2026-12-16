@@ -1156,6 +1156,9 @@ pub struct MaterialState {
     /// The current version's online source; `None` for other channels.
     pub connector: Option<ConnectorSource>,
     pub withdrawn: bool,
+    /// The first deletion request of the original text. It is not a revision:
+    /// `version` and `body` stay what the last registration or revision set.
+    pub deletion_requested: Option<MaterialDeletionRequested>,
     pub access_lost_by: std::collections::BTreeSet<Uuid>,
     /// The digest of the most recently recorded state of the online source:
     /// the registration, an adoption or a revision, or an observation,
@@ -1186,6 +1189,8 @@ pub enum SourceError {
     Withdrawn,
     WithdrawalDenied,
     AccessLossAlreadyRecorded,
+    DeletionAlreadyRequested,
+    DeletionUnsupported,
 }
 impl core::fmt::Display for SourceError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -1205,6 +1210,8 @@ impl core::fmt::Display for SourceError {
             Self::AccessLossAlreadyRecorded => {
                 "You have already reported original location access loss"
             }
+            Self::DeletionAlreadyRequested => "deletion of this material is already requested",
+            Self::DeletionUnsupported => "deletion can only be requested for text entered directly",
             Self::InvalidContentReference => {
                 "material content references require a positive version"
             }
@@ -1327,6 +1334,15 @@ pub fn evolve(state: &mut MaterialState, event: &crate::DomainEvent) {
             }) =>
         {
             state.withdrawn = true;
+        }
+        crate::DomainEvent::MaterialDeletionRequested(event)
+            if state.material.as_ref().is_some_and(|m| {
+                m.material_id == event.material_id && m.topic_id == event.topic_id
+            }) =>
+        {
+            state
+                .deletion_requested
+                .get_or_insert_with(|| event.clone());
         }
         crate::DomainEvent::MaterialAccessLost(event)
             if state.material.as_ref().is_some_and(|m| {
@@ -1702,6 +1718,68 @@ pub fn decide_withdraw_material(
         topic_id: command.topic_id,
         withdrawn_by: command.withdrawn_by,
         reason: command.reason,
+    })
+}
+
+/// The original text of a material, in every version, is asked to be deleted.
+/// It carries identifiers only: no title, body, preview, reason or hash, so
+/// the event and the recovery effect derived from it disclose nothing a
+/// restored database would not already hold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaterialDeletionRequested {
+    pub schema_version: u32,
+    pub topic_id: Uuid,
+    pub material_id: Uuid,
+    /// The current version when the request was accepted.
+    pub material_version: u64,
+    pub requested_by: Uuid,
+}
+
+impl CanonicalEncode for MaterialDeletionRequested {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("material_id", &self.material_id);
+        enc.field("material_version", &self.material_version);
+        enc.field("requested_by", &self.requested_by);
+        enc.field("schema_version", &self.schema_version);
+        enc.field("topic_id", &self.topic_id);
+        enc.finish_map();
+    }
+}
+
+/// Who may ask (the registrant or the topic's administrator) is decided by
+/// the application before this source decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestMaterialDeletion {
+    pub material_id: Uuid,
+    pub topic_id: Uuid,
+    pub requested_by: Uuid,
+}
+
+/// Only text entered directly (no attachment, offline record or connector
+/// at its first registration) can be asked to be deleted. A withdrawn
+/// material can: withdrawing is not deleting.
+pub fn decide_request_deletion(
+    state: &MaterialState,
+    command: RequestMaterialDeletion,
+) -> Result<MaterialDeletionRequested, SourceError> {
+    let material = state
+        .material
+        .as_ref()
+        .filter(|m| m.material_id == command.material_id && m.topic_id == command.topic_id)
+        .ok_or(SourceError::NotRegistered)?;
+    if material.attachment.is_some() || material.offline.is_some() || material.connector.is_some() {
+        return Err(SourceError::DeletionUnsupported);
+    }
+    if state.deletion_requested.is_some() {
+        return Err(SourceError::DeletionAlreadyRequested);
+    }
+    Ok(MaterialDeletionRequested {
+        schema_version: 1,
+        topic_id: command.topic_id,
+        material_id: command.material_id,
+        material_version: state.version,
+        requested_by: command.requested_by,
     })
 }
 /// Visibility is authorized by the application before this source decision.

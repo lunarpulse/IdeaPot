@@ -263,6 +263,14 @@ pub trait CommitPort: Send + Sync {
     ) -> Result<Option<CommitReceipt>, PortError>;
 
     async fn commit(&self, batch: CommitBatch) -> Result<CommitReceipt, PortError>;
+
+    /// Whether every restricting batch committed through this port is first
+    /// appended to a verified recovery record. A command whose restriction
+    /// must not exist unrecorded (the deletion request) is refused, before any
+    /// write, by a port that does not.
+    fn records_restrictions(&self) -> bool {
+        false
+    }
 }
 
 /// Version-aware content reads; writes share the CommitPort transaction.
@@ -380,6 +388,7 @@ pub fn workbench_topic_of(event: &crate::DomainEvent) -> Option<Uuid> {
         DomainEvent::TopicContextAdvanced(event) => Some(event.topic_id),
         DomainEvent::MaterialRevised(event) => Some(event.topic_id),
         DomainEvent::MaterialWithdrawn(event) => Some(event.topic_id),
+        DomainEvent::MaterialDeletionRequested(event) => Some(event.topic_id),
         DomainEvent::MaterialAccessLost(event) => Some(event.topic_id),
         DomainEvent::MaterialUpstreamChanged(event) => Some(event.topic_id),
         DomainEvent::MaterialAccessRestored(event) => Some(event.topic_id),

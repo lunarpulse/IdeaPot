@@ -39,6 +39,10 @@ services:
     build: *tools-build
   rustfs-turso-init:
     build: *tools-build
+  rustfs-recovery-init:
+    build: *tools-build
+  rustfs-turso-recovery-init:
+    build: *tools-build
   app-e2e-turso:
     build: *tools-build
     volumes: [*bind-e2e-ro, *bind-demo, *bind-config]

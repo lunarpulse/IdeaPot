@@ -65,7 +65,7 @@ test("open material bodies track returned versions, retain historical pins and r
       await parentGate;
       await route.continue();
     });
-    await currentPage.route("**/*read_workbench_material_reflected*", async route => {
+    await currentPage.route("**/*read_workbench_material_state_reflected*", async route => {
       const response = await route.fetch();
       capturedDetail();
       await detailGate;
@@ -83,13 +83,13 @@ test("open material bodies track returned versions, retain historical pins and r
     await expect(pinned.getByText("Showing version 1; the current version is 2.", { exact: true })).toBeVisible();
     releaseParent();
     await currentPage.unroute("**/*read_topic_workbench*");
-    await currentPage.unroute("**/*read_workbench_material_reflected*");
+    await currentPage.unroute("**/*read_workbench_material_state_reflected*");
     await expect(header(2)).toBeVisible();
-    await currentPage.route("**/*read_workbench_material_reflected*", route => route.abort("failed"));
+    await currentPage.route("**/*read_workbench_material_state_reflected*", route => route.abort("failed"));
     workbench(directory, topic, handles[0], { ReviseMaterial: { material_id: material, version: 2, filename: "memo.md", body: "# Body v3", reason: "Third body" } });
     await expect(header(3)).toBeVisible();
     await expect(current.getByRole("alert")).toHaveText("Material unavailable");
-    await currentPage.unroute("**/*read_workbench_material_reflected*");
+    await currentPage.unroute("**/*read_workbench_material_state_reflected*");
     workbench(directory, topic, handles[0], { ReviseMaterial: { material_id: material, version: 3, filename: "memo.md", body: "# Body v4", reason: "Fourth body" } });
     await expect(header(4)).toBeVisible();
     await expect(materialBody(current)).toHaveText("# Body v4");

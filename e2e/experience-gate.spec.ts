@@ -168,7 +168,7 @@ test("every main-flow area of a topic with content meets the floor in its defaul
         await visitGateScreen(page, screen, fixture.topic);
         if (viewport === desktop && screen === "topic-evidence") {
           const source = materialRecord(page, claims.text.material);
-          const release = await holdNextResponse(page, "read_workbench_material_reflected");
+          const release = await holdNextResponse(page, "read_workbench_material_state_reflected");
           try {
             const floor = expandEverything(source).then(() => bodyFloor(page));
             await Promise.all([

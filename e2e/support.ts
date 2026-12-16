@@ -1403,7 +1403,7 @@ type SentBody = {
  */
 export type RecordKind =
   | "claim" | "objection" | "invariant" | "material" | "share-material" | "claim-history" | "claim-history-content" | "invariant-history" | "objections-heading"
-  | "review-claim" | "raise-objection" | "maintain-objection" | "resolve-objection" | "revise-invariant" | "revise-material" | "withdraw-material" | "report-location"
+  | "review-claim" | "raise-objection" | "maintain-objection" | "resolve-objection" | "revise-invariant" | "revise-material" | "withdraw-material" | "delete-material" | "report-location"
   | "key-question" | "check" | "stance" | "qa" | "insight" | "summary" | "own-share" | "sent-request" | "incoming-request" | "breadth-depth-check" | "key-question-adopted";
 /** The random tail of a record's identifier: the last 12 hex digits. */
 export const recordTail = (id: string) => id.replace(/-/g, "").slice(-12);
@@ -1445,6 +1445,12 @@ const WORKBENCH_FORMS: Record<string, OnDemandForm> = {
   },
   "Withdraw material": {
     opener: "Withdraw this material", material: true, first: "Reason", outcome: "Material withdrawn.", landing: action => recordAnchor("material", String(action.WithdrawMaterial.material_id)), removesOpener: () => true,
+  },
+  // It has no field: opening leaves the focus on the opener, and confirming turns the record into the progress row at the same anchor.
+  "Request deletion of the original text": {
+    opener: "Request deletion of the original text", material: true, submit: "Confirm deletion request", first: "Reason", mayOpenWithoutField: true,
+    outcome: "Deletion requested. The original text can no longer be used; deletion is not confirmed yet.",
+    landing: action => recordAnchor("material", String(action.RequestMaterialDeletion.material_id)), removesOpener: () => true,
   },
   "Report original location unavailable": {
     opener: "Report the original location unavailable", first: "Reason", outcome: "Original location reported unavailable.",
@@ -4621,6 +4627,9 @@ export const tooManyStatements = "Cite at most 8 client statements.";
 export const duplicateStatement = "Cite each client statement only once.";
 /** An S-02 authoring form's line of a command whose response was lost (the form stays open, its inputs kept). */
 export const formUnknown = "Outcome unknown: the result could not be confirmed. Your inputs are retained; submit again to confirm (the same request is reused).";
+/** The heading and the state of a material whose deletion is requested but not confirmed (S-05): the row names nothing else of the material. */
+export const pendingDeletionHeading = "Material awaiting deletion confirmation";
+export const pendingDeletionState = "Deletion not confirmed yet";
 /** An S-02 authoring form's line when the input changed while the earlier submission is unconfirmed. */
 export const formUnconfirmedEdited = "The earlier submission is not confirmed yet. Submit it unchanged to confirm it before changing anything.";
 /** The claim form's help under the client statements it can cite. */

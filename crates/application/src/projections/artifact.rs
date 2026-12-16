@@ -104,6 +104,7 @@ impl ProjectionFold for ArtifactSummary {
                 | DomainEvent::MaterialRegistered(_)
                 | DomainEvent::MaterialRevised(_)
                 | DomainEvent::MaterialWithdrawn(_)
+                | DomainEvent::MaterialDeletionRequested(_)
                 | DomainEvent::MaterialAccessLost(_)
                 | DomainEvent::MaterialUpstreamChanged(_)
                 | DomainEvent::MaterialAccessRestored(_)

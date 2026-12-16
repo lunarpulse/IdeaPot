@@ -157,6 +157,44 @@ pub async fn read_workbench_material_reflected(
     crate::live_updates::reflected(value, position, minimum)
 }
 
+/// The material's detail, or only that its original text's deletion is
+/// unconfirmed (shown to the registrant and administrators alone; everyone
+/// else gets what a missing material gets). The reads above never carry the
+/// second answer.
+#[cfg(feature = "server")]
+pub async fn read_workbench_material_state(
+    topic_id: String,
+    material_id: String,
+    version: Option<u64>,
+) -> Result<MaterialReadWire, ServerFnError> {
+    let actor = principal().await?;
+    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let material_id = Uuid::parse_str(&material_id).map_err(|_| ServerFnError::new("not found"))?;
+    service()?
+        .material_read(actor_id, topic_id, material_id, version)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))
+}
+
+#[server]
+pub async fn read_workbench_material_state_reflected(
+    topic_id: String,
+    material_id: String,
+    version: Option<u64>,
+    minimum: Option<String>,
+) -> Result<ideapot_wire::ReflectedReadWire<MaterialReadWire>, ServerFnError> {
+    let actor = principal().await?;
+    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let material_id = Uuid::parse_str(&material_id).map_err(|_| ServerFnError::new("not found"))?;
+    let (value, position) = service()?
+        .material_read_reflected(actor_id, topic_id, material_id, version)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))?;
+    crate::live_updates::reflected(value, position, minimum)
+}
+
 #[server]
 pub async fn submit_workbench(
     request: WorkbenchCommandWire,
@@ -542,7 +580,8 @@ pub(crate) fn EvidenceBody(
     let nothing_recorded = data.claims.is_empty()
         && data.invariants.is_empty()
         && data.relations.is_empty()
-        && data.materials.is_empty();
+        && data.materials.is_empty()
+        && data.pending_deletions.is_empty();
     rsx! {
         crate::context_summary::ContextSummary {
             data: data.clone(),
@@ -1288,6 +1327,7 @@ mod tests {
             excluded: extraction == Some(crate::machine_text::UNCONFIRMED_EXTRACTION),
             can_withdraw: true,
             can_report_access_lost: true,
+            can_request_deletion: false,
             withdrawal: None,
             access_losses: Vec::new(),
             offline: None,
@@ -1607,6 +1647,7 @@ mod interpretation_tests {
             summary: vec![],
             inaccessible_evidence_count: 0,
             client_statements: statements,
+            pending_deletions: vec![],
         }
     }
 

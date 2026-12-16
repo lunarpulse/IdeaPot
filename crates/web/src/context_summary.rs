@@ -204,7 +204,7 @@ pub(crate) fn ContextSummary(
             }
             if nothing_between && empty_line {
                 EmptyState {
-                    text: if data.claims.is_empty() && data.invariants.is_empty() && data.relations.is_empty() && data.materials.is_empty() {
+                    text: if data.claims.is_empty() && data.invariants.is_empty() && data.relations.is_empty() && data.materials.is_empty() && data.pending_deletions.is_empty() {
                         t.get(Msg::EvidenceEmpty).into_owned()
                     } else {
                         t.get(Msg::SummaryEmpty).into_owned()

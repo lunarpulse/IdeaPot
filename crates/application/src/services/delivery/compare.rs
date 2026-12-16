@@ -536,6 +536,7 @@ fn material_event(event: &DomainEvent) -> Option<Uuid> {
         DomainEvent::MaterialRegistered(event) => Some(event.material_id),
         DomainEvent::MaterialRevised(event) => Some(event.material_id),
         DomainEvent::MaterialWithdrawn(event) => Some(event.material_id),
+        DomainEvent::MaterialDeletionRequested(event) => Some(event.material_id),
         DomainEvent::MaterialAccessLost(event) => Some(event.material_id),
         DomainEvent::MaterialAccessRestored(event) => Some(event.material_id),
         DomainEvent::ItemShared(event) => match event.item {

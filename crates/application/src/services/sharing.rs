@@ -59,6 +59,20 @@ fn material(snapshot: &WorkbenchSnapshot, id: Uuid) -> Option<&MaterialRegistere
             _ => None,
         })
 }
+/// Whether the shared item is a material whose original text was asked to
+/// be deleted: it is neither previewed, confirmed nor read from a share.
+fn text_blocked(fold: &super::workbench::Fold, item: &SharedItem) -> bool {
+    matches!(item, SharedItem::Material { material_id }
+        if fold.materials.get(material_id).is_some_and(|refs| refs.text_blocked()))
+}
+/// Whether the material's original text was asked to be deleted: its title
+/// is resolved for nobody.
+pub(super) fn deletion_requested(snapshot: &WorkbenchSnapshot, id: Uuid) -> bool {
+    snapshot.events.iter().any(|recorded| {
+        matches!(&recorded.event, DomainEvent::MaterialDeletionRequested(asked)
+            if asked.material_id == id)
+    })
+}
 fn versions(snapshot: &WorkbenchSnapshot, viewer: Uuid) -> BTreeMap<Uuid, u64> {
     let hidden: BTreeSet<_> = snapshot
         .events
@@ -255,6 +269,13 @@ impl SharingService {
                     let item = material(snapshot, *material_id).ok_or(SharingError::NotFound)?;
                     if item.registered_by != principal
                         || item.audience != MaterialAudience::Registrant
+                    {
+                        return Err(SharingError::NotFound);
+                    }
+                    if super::workbench::Fold::from_snapshot(snapshot)
+                        .materials
+                        .get(material_id)
+                        .is_some_and(|refs| refs.text_blocked())
                     {
                         return Err(SharingError::NotFound);
                     }
@@ -477,6 +498,9 @@ impl SharingService {
                     .materials
                     .get(material_id)
                     .ok_or(SharingError::NotFound)?;
+                if current.text_blocked() {
+                    return Err(SharingError::NotFound);
+                }
                 let item = &current.registration;
                 result.kind = "Material".into();
                 result.title = self.text(&item.title).await?;
@@ -558,7 +582,9 @@ impl SharingService {
                             }
                         }
                         DerivativeInput::Material { material_id, .. } => {
-                            if let Some(item) = material(snapshot, *material_id) {
+                            if let Some(item) = material(snapshot, *material_id)
+                                .filter(|_| !deletion_requested(snapshot, *material_id))
+                            {
                                 if AccessService::<dyn AccessReadPort>::material_visible(
                                     principal, snapshot, item,
                                 ) {
@@ -817,9 +843,11 @@ impl SharingService {
     ) -> Result<(Vec<SharedItemWire>, crate::LedgerPosition), SharingError> {
         let snapshot = self.snapshot(principal, topic_id).await?;
         let mut result = Vec::new();
+        let fold = super::workbench::Fold::from_snapshot(&snapshot);
         for state in AccessService::<dyn AccessReadPort>::sharing_states(&snapshot) {
             if let Some(share) = &state.share {
                 if share.sharer != principal
+                    && !text_blocked(&fold, &share.item)
                     && AccessService::<dyn AccessReadPort>::shared_item_visible(
                         principal, &snapshot, &state,
                     )
@@ -840,29 +868,31 @@ impl SharingService {
             }
         }
         let current = self.snapshot(principal, topic_id).await?;
+        let current_fold = super::workbench::Fold::from_snapshot(&current);
         let states = AccessService::<dyn AccessReadPort>::sharing_states(&current);
         result.retain_mut(|(item, input_materials, source)| {
             let mut materials = input_materials.iter();
             item.content.inputs.retain(|_| {
                 materials.next().is_some_and(|material_id| {
                     material_id.is_none_or(|id| {
-                        material(&current, id).is_some_and(|source| {
-                            AccessService::<dyn AccessReadPort>::material_visible(
-                                principal, &current, source,
-                            )
-                        })
+                        !deletion_requested(&current, id)
+                            && material(&current, id).is_some_and(|source| {
+                                AccessService::<dyn AccessReadPort>::material_visible(
+                                    principal, &current, source,
+                                )
+                            })
                     })
                 })
             });
             RenderedContent::reflect_stale(&mut item.content, source, principal, &current);
+            // A request that committed while the content was fetched wins:
+            // the fetched title or body is dropped with the share.
             states.iter().any(|state| {
-                state
-                    .share
-                    .as_ref()
-                    .is_some_and(|share| share.share_id == item.share_id)
-                    && AccessService::<dyn AccessReadPort>::shared_item_visible(
-                        principal, &current, state,
-                    )
+                state.share.as_ref().is_some_and(|share| {
+                    share.share_id == item.share_id && !text_blocked(&current_fold, &share.item)
+                }) && AccessService::<dyn AccessReadPort>::shared_item_visible(
+                    principal, &current, state,
+                )
             })
         });
         Ok((
@@ -887,11 +917,25 @@ impl SharingService {
     ) -> Result<(Vec<OwnShareWire>, crate::LedgerPosition), SharingError> {
         let snapshot = self.snapshot(principal, topic_id).await?;
         let mut result = Vec::new();
+        let fold = super::workbench::Fold::from_snapshot(&snapshot);
         for state in AccessService::<dyn AccessReadPort>::sharing_states(&snapshot) {
             if let Some(share) = &state.share {
                 if share.sharer == principal && !state.stopped {
                     // Revocable shares remain listed without inaccessible derivative content.
-                    let content = if AccessService::<dyn AccessReadPort>::shared_item_visible(
+                    let content = if text_blocked(&fold, &share.item) {
+                        SharingContentWire {
+                            kind: "Material".into(),
+                            title: "Unavailable material".into(),
+                            author: handle(&snapshot, principal),
+                            body: "The original text of this material is no longer available."
+                                .into(),
+                            question: None,
+                            answer: None,
+                            inputs: Vec::new(),
+                            material_metadata: None,
+                            stale: Vec::new(),
+                        }
+                    } else if AccessService::<dyn AccessReadPort>::shared_item_visible(
                         principal, &snapshot, &state,
                     ) {
                         self.content(principal, &snapshot, principal, &share.item)

@@ -574,6 +574,7 @@ pub(crate) mod tests {
             summary: vec![],
             inaccessible_evidence_count: 0,
             client_statements: vec![],
+            pending_deletions: vec![],
         }
     }
 

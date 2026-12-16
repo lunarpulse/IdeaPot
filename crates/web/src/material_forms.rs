@@ -29,7 +29,7 @@ use crate::controls::{
 };
 use crate::form::{
     action_offered, record_anchor, use_form, use_form_store, workbench_request, FormDisclosure,
-    FormShell, FormSpec, FormStatus, FormStore, Issue, Issues, PendingUpload,
+    FormDisclosureView, FormShell, FormSpec, FormStatus, FormStore, Issue, Issues, PendingUpload,
 };
 use crate::i18n::{use_text, Msg};
 use crate::materials::OriginalKind;
@@ -1154,6 +1154,61 @@ impl FormSpec for ReportSpec {
     }
 }
 
+// ── Ask to delete the original text of a material ────────────────────────
+
+/// The request to delete a material's original text. It has no field: who
+/// asks, which versions and that nothing is deleted yet are the server's, so
+/// the draft only names the material. The draft type is the withdrawal's; its
+/// reason is never drawn or sent.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DeleteSpec;
+
+impl FormSpec for DeleteSpec {
+    type Draft = SourceChangeDraft;
+    type Field = SourceChangeField;
+    type Edit = SourceChangeEdit;
+    type Ctx = Uuid;
+    type Request = WorkbenchCommandWire;
+    const FOLLOWS_READ: bool = true;
+
+    fn initial(material_id: &Uuid) -> SourceChangeDraft {
+        SourceChangeDraft {
+            material_id: *material_id,
+            ..SourceChangeDraft::default()
+        }
+    }
+
+    fn apply(draft: &mut SourceChangeDraft, edit: SourceChangeEdit) -> SourceChangeField {
+        draft.reason = edit.0;
+        SourceChangeField::Reason
+    }
+
+    fn validate(_: &SourceChangeDraft) -> Issues<SourceChangeField> {
+        Issues::new(Vec::new())
+    }
+
+    fn revalidates(_: SourceChangeField) -> bool {
+        false
+    }
+
+    fn request(topic_id: Uuid, draft: &SourceChangeDraft) -> WorkbenchCommandWire {
+        workbench_request(
+            topic_id,
+            WorkbenchActionWire::RequestMaterialDeletion {
+                material_id: draft.material_id,
+            },
+        )
+    }
+
+    fn field_id(_: SourceChangeField, base: &str) -> String {
+        format!("{base}-confirm")
+    }
+
+    fn server_field(_: &str) -> Option<SourceChangeField> {
+        None
+    }
+}
+
 // ── The frame's states ────────────────────────────────────────────────────
 
 /// The frame's states of the material forms, one store per kind (see
@@ -1170,6 +1225,7 @@ pub(crate) struct MaterialForms {
     pub(crate) version: FormStore<VersionSpec>,
     pub(crate) withdraw: FormStore<WithdrawSpec>,
     pub(crate) report: FormStore<ReportSpec>,
+    pub(crate) delete: FormStore<DeleteSpec>,
     /// What the frame runs for the forms outside any screen: reading a picked
     /// file and fetching an online preview. Their lifetime is the frame's, as
     /// a submission's is, so a draft is never left waiting for a task that
@@ -1273,6 +1329,7 @@ pub(crate) fn use_material_forms_with(
         version,
         withdraw: use_form_store(workbench_revision),
         report: use_form_store(workbench_revision),
+        delete: use_form_store(workbench_revision),
         read_register,
         read_version,
         online_preview,
@@ -1295,6 +1352,7 @@ impl MaterialForms {
         self.version.observe_reload(generation);
         self.withdraw.observe_reload(generation);
         self.report.observe_reload(generation);
+        self.delete.observe_reload(generation);
     }
 
     /// What a coded refusal of the topic does: nothing protected stays. A
@@ -1306,6 +1364,7 @@ impl MaterialForms {
         self.version.reset();
         self.withdraw.reset();
         self.report.reset();
+        self.delete.reset();
     }
 }
 
@@ -2101,6 +2160,77 @@ pub(crate) fn ReportForm(
                 status,
                 busy,
                 onedit: move |edit| editing.edit(&id, edit),
+                onsubmit: move |_| submitting.submit(&id),
+            }
+        }
+    }
+}
+
+/// The deletion request as drawn: what confirming does, and the one button
+/// that confirms.
+#[component]
+pub(crate) fn DeletionRequestFormView(
+    base: String,
+    status: Option<FormStatus>,
+    busy: bool,
+    #[props(default)] onsubmit: EventHandler<()>,
+) -> Element {
+    let t = use_text();
+    rsx! {
+        FormShell {
+            base: base.clone(),
+            name: t.get(Msg::DeleteMaterialFormName).into_owned(),
+            submit: t.get(Msg::DeleteMaterialSubmit).into_owned(),
+            working: t.get(Msg::FormSubmitting).into_owned(),
+            busy,
+            status,
+            onsubmit,
+            kind: ActionKind::Danger,
+            submit_note: t.get(Msg::DeleteMaterialImpact).into_owned(),
+        }
+    }
+}
+
+/// One material's deletion request, offered where the read allows it. Its
+/// landing is the progress row's (the material stops being a record here
+/// once the request is in), so this form is drawn without one.
+#[component]
+pub(crate) fn DeleteRequestForm(
+    data: Rc<TopicWorkbenchWire>,
+    material: MaterialWire,
+    reload_generation: u64,
+    /// The material's place among visible same-titled materials, `(n, m)`.
+    position: Option<(usize, usize)>,
+) -> Element {
+    let frame = use_context::<TopicFrameState>();
+    let id = material.material_id;
+    let base = record_anchor("delete-material", &id);
+    let form = use_form(
+        frame.material_forms.delete,
+        id,
+        data.topic_id,
+        base.clone(),
+        reload_generation,
+    );
+    let (_, _, status, busy) = form.shown(&id);
+    let on_demand = form.slot.on_demand;
+    let offered = action_offered(material.can_request_deletion, &form.slot.model.read());
+    if !offered && !on_demand().recorded {
+        return rsx! {};
+    }
+    let submitting = form.clone();
+    rsx! {
+        FormDisclosureView {
+            base: base.clone(),
+            label: Msg::DeleteMaterialOpen,
+            accessible_name: Some(Msg::DeleteMaterialName { title: material.title.clone(), position }),
+            outcome: Msg::OutcomeMaterialDeletionRequested,
+            offered,
+            on_demand,
+            DeletionRequestFormView {
+                base,
+                status,
+                busy,
                 onsubmit: move |_| submitting.submit(&id),
             }
         }

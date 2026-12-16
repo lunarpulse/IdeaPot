@@ -78,6 +78,12 @@ pub enum WorkbenchActionWire {
         material_id: Uuid,
         reason: String,
     },
+    /// Asks to delete the original text of one directly entered material.
+    /// Who asks, the version and that nothing is deleted yet are decided by
+    /// the server; the request carries no text, actor, role or outcome.
+    RequestMaterialDeletion {
+        material_id: Uuid,
+    },
     ReportMaterialAccessLost {
         material_id: Uuid,
         reason: String,
@@ -242,6 +248,11 @@ pub struct TopicWorkbenchWire {
     /// a claim may cite; omitted when the topic has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub client_statements: Vec<ClientStatementCandidateWire>,
+    /// Materials whose original text is no longer usable while its deletion
+    /// is unconfirmed, for the readers who may ask about them: identifiers
+    /// only, so a reader without that right gets no row and no count.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_deletions: Vec<PendingDeletionWire>,
 }
 /// Why S-02 marks a claim as needing review. The same single definition feeds
 /// the S-02 claim record and the attention list.
@@ -441,6 +452,11 @@ pub struct MaterialWire {
     pub can_withdraw: bool,
     #[serde(default)]
     pub can_report_access_lost: bool,
+    /// The reader may ask to delete this material's original text: the
+    /// registrant of directly entered text, or a topic administrator. Decided
+    /// by the server; never an input.
+    #[serde(default)]
+    pub can_request_deletion: bool,
     #[serde(default)]
     pub withdrawal: Option<ChangeReasonWire>,
     #[serde(default)]
@@ -493,6 +509,20 @@ pub struct MaterialDetailWire {
     /// own read only; omitted for every other reader.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub newer_body: Option<String>,
+}
+/// A material whose original text is being confirmed for deletion. It is a
+/// different type from [`MaterialWire`] so that no title, body, preview or
+/// digest can be carried or blanked: what is not there cannot leak.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingDeletionWire {
+    pub material_id: Uuid,
+}
+/// One material read: the usable detail, or only that its deletion is
+/// unconfirmed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MaterialReadWire {
+    Available(Box<MaterialDetailWire>),
+    Pending { material_id: Uuid },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaimWire {
@@ -717,6 +747,7 @@ mod tests {
             excluded: false,
             can_withdraw: false,
             can_report_access_lost: false,
+            can_request_deletion: false,
             withdrawal: None,
             access_losses: Vec::new(),
             online: None,
@@ -769,6 +800,7 @@ mod tests {
             summary: Vec::new(),
             inaccessible_evidence_count: 0,
             client_statements: Vec::new(),
+            pending_deletions: Vec::new(),
         }
     }
 
@@ -1076,6 +1108,75 @@ mod tests {
         assert!(
             serde_json::from_str::<SummarySectionWire>(r#"{"section":"purpose","items":[]}"#)
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_pending_deletion_is_ids_only_and_absent_when_there_is_none() {
+        let none = serde_json::to_value(workbench(Vec::new())).unwrap();
+        assert!(none.get("pending_deletions").is_none());
+        let old: TopicWorkbenchWire = serde_json::from_value(none).unwrap();
+        assert!(old.pending_deletions.is_empty());
+
+        let pending = TopicWorkbenchWire {
+            pending_deletions: vec![PendingDeletionWire {
+                material_id: Uuid::from_u128(7),
+            }],
+            ..workbench(vec![material(8, 1)])
+        };
+        let value = serde_json::to_value(&pending).unwrap();
+        let rows = value["pending_deletions"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        let keys: Vec<&str> = rows[0]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, ["material_id"]);
+        assert_eq!(
+            serde_json::from_value::<TopicWorkbenchWire>(value).unwrap(),
+            pending
+        );
+    }
+
+    #[test]
+    fn a_pending_read_carries_only_the_material_id() {
+        let read = MaterialReadWire::Pending {
+            material_id: Uuid::from_u128(7),
+        };
+        let text = serde_json::to_string(&read).unwrap();
+        assert_eq!(
+            text,
+            format!(
+                r#"{{"Pending":{{"material_id":"{}"}}}}"#,
+                Uuid::from_u128(7)
+            )
+        );
+        assert_eq!(
+            serde_json::from_str::<MaterialReadWire>(&text).unwrap(),
+            read
+        );
+    }
+
+    #[test]
+    fn a_deletion_request_names_only_the_material() {
+        let command = WorkbenchCommandWire {
+            command_id: Uuid::from_u128(1),
+            topic_id: Uuid::from_u128(2),
+            action: WorkbenchActionWire::RequestMaterialDeletion {
+                material_id: Uuid::from_u128(3),
+            },
+        };
+        let value = serde_json::to_value(&command).unwrap();
+        let body = value["action"]["RequestMaterialDeletion"]
+            .as_object()
+            .unwrap();
+        let keys: Vec<&str> = body.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["material_id"]);
+        assert_eq!(
+            serde_json::from_value::<WorkbenchCommandWire>(value).unwrap(),
+            command
         );
     }
 }

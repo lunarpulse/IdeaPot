@@ -2718,6 +2718,19 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::SourceBoundaryPublicChannel => "Public channel".into(),
         Msg::SourceBoundaryPrivateChannel => "Private channel".into(),
         // </11.9>
+        // <8.1>
+        Msg::DeleteMaterialOpen => "Request deletion of the original text".into(),
+        Msg::DeleteMaterialName { title, position } => {
+            named("Request deletion of the original text", &title, position)
+        }
+        Msg::DeleteMaterialFormName => "Request deletion of the original text".into(),
+        Msg::DeleteMaterialImpact => "Once you confirm, nobody can open, share, cite or reuse this text again, including its earlier versions. Deletion is not confirmed yet. Copies already delivered, and claims or AI answers written from this text, are not removed.".into(),
+        Msg::DeleteMaterialSubmit => "Confirm deletion request".into(),
+        Msg::OutcomeMaterialDeletionRequested => "Deletion requested. The original text can no longer be used; deletion is not confirmed yet.".into(),
+        Msg::PendingDeletionHeading => "Material awaiting deletion confirmation".into(),
+        Msg::PendingDeletionState => "Deletion not confirmed yet".into(),
+        Msg::PendingDeletionNote => "The original text and its earlier versions cannot be opened, shared, cited or revised. This does not mean the text has been deleted.".into(),
+        // </8.1>
     }
 }
 

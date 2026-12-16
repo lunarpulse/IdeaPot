@@ -730,5 +730,6 @@ fn empty_workbench(topic_id: Uuid, topic_version: u64, now: i64) -> TopicWorkben
         relations: Vec::new(),
         summary: Vec::new(),
         inaccessible_evidence_count: 0,
+        pending_deletions: Vec::new(),
     }
 }

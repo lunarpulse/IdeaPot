@@ -1319,6 +1319,78 @@ async fn an_unrelated_member_records_the_clients_acceptance_on_the_relay_stream_
 }
 
 #[tokio::test]
+async fn a_review_citing_text_asked_to_be_deleted_shows_no_evidence_or_title() {
+    let (f, _) = Fixture::relayed().await;
+    let request = RecordClientReviewRequest {
+        evidence: citation(f.evidence, 1),
+        ..f.request(1, ClientReviewOutcomeKind::Accepted)
+    };
+    f.clock.set_time(NOW_MS + 5_000);
+    let recording = Recording::new(&f);
+    record_client_review(&recording.ports(), &human(C), request)
+        .await
+        .unwrap();
+    let before = f.read(OWNER).await;
+    assert!(before.result_relays[0].reviews[0].evidence.is_some());
+
+    let event =
+        DomainEvent::MaterialDeletionRequested(ideapot_domain::source::MaterialDeletionRequested {
+            schema_version: 1,
+            topic_id: f.topic,
+            material_id: f.evidence,
+            material_version: 1,
+            requested_by: id(OWNER),
+        });
+    let command = f.command();
+    let version = f.events_on(f.evidence).len() as u64;
+    f.store
+        .commit(CommitBatch {
+            expected_versions: vec![ExpectedStreamVersion {
+                stream_id: f.evidence,
+                version,
+            }],
+            topic_guard: None,
+            events: vec![RecordedDomainEvent {
+                header: EventHeader {
+                    schema_version: 1,
+                    event_id: f.command(),
+                    causation_id: command,
+                    correlation_id: command,
+                    actor: human(OWNER).actor,
+                    recorded_at: NOW_MS * 1_000,
+                    stream_id: f.evidence,
+                    payload: canonicalize(&event),
+                },
+                event,
+            }],
+            content_writes: Vec::new(),
+            attachment_writes: Vec::new(),
+            reservation_judged_at_micros: None,
+            idempotency: IdempotencyRecord {
+                key: IdempotencyKey {
+                    principal_id: id(OWNER),
+                    command_type: "RawDeletion".into(),
+                    scope_marker: f.topic.to_string(),
+                    key: command,
+                },
+                request_digest: [8; 32],
+                result_bytes: b"{}".to_vec(),
+            },
+        })
+        .await
+        .unwrap();
+
+    let after = f.read(OWNER).await;
+    assert_eq!(after.result_relays[0].reviews[0].evidence, None);
+    assert!(
+        !serde_json::to_string(&after)
+            .unwrap()
+            .contains(EVIDENCE_TITLE),
+        "the cited text's title is resolved for nobody"
+    );
+}
+
+#[tokio::test]
 async fn an_acceptance_with_conditions_keeps_them_and_every_outcome_reads_its_own_value() {
     let (f, _) = Fixture::relayed().await;
     let version = f.version().await;

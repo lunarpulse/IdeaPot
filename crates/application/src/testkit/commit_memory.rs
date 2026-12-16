@@ -661,6 +661,15 @@ impl crate::AccessReadPort for MemoryCommitPort {
             })
             .collect())
     }
+
+    async fn sharing_administrators(&self) -> Result<crate::SharingAdministrators, PortError> {
+        let events = crate::LedgerReaderPort::load_events(
+            self,
+            crate::sharing_policy::workspace_policy_stream_id(),
+        )
+        .await?;
+        Ok(crate::SharingAdministrators::from_events(&events))
+    }
 }
 
 fn memory_access_snapshots(state: &State) -> Vec<crate::TopicAccessSnapshot> {
@@ -748,6 +757,7 @@ impl crate::WorkbenchReadPort for MemoryCommitPort {
                     DomainEvent::MaterialRegistered(event) => event.topic_id == topic_id,
                     DomainEvent::MaterialRevised(event) => event.topic_id == topic_id,
                     DomainEvent::MaterialWithdrawn(event) => event.topic_id == topic_id,
+                    DomainEvent::MaterialDeletionRequested(event) => event.topic_id == topic_id,
                     DomainEvent::MaterialAccessLost(event) => event.topic_id == topic_id,
                     DomainEvent::MaterialUpstreamChanged(event) => event.topic_id == topic_id,
                     DomainEvent::MaterialAccessRestored(event) => event.topic_id == topic_id,

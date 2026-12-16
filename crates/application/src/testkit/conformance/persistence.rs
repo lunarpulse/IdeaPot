@@ -45,6 +45,7 @@ mod delivery_export;
 mod execution;
 mod git_material;
 mod git_versions;
+mod material_deletion;
 mod model_admission_guard;
 mod notification_policy;
 mod officialization;
@@ -73,6 +74,7 @@ use delivery_export::{delivery_export, delivery_redelivery};
 use execution::{execution_freeze, execution_records};
 use git_material::git_material;
 use git_versions::git_versions;
+use material_deletion::material_deletion;
 use model_admission_guard::model_admission_guard;
 use notification_policy::notification_policy_snapshot;
 use officialization::{
@@ -272,6 +274,35 @@ pub async fn run_model_admission(h: &impl PersistenceHarness) -> String {
 pub fn model_admission_report(suite_report: &std::ffi::OsStr) -> std::path::PathBuf {
     let mut path = std::path::PathBuf::from(suite_report);
     path.set_extension("model-admission.txt");
+    path
+}
+
+/// Independently runnable deletion-request contract: who may ask, what is
+/// written and recorded, and what no read or reuse gets back. Run on its own
+/// like the model-admission contract, for the same stack-size reason.
+pub async fn run_material_deletion(h: &impl PersistenceHarness) -> String {
+    let accounts = h.fixture_principals();
+    let owner = accounts[0];
+    let reader = accounts
+        .iter()
+        .copied()
+        .find(|account| *account != owner)
+        .unwrap_or(Uuid::from_u128(0x81f02));
+    let admin = accounts
+        .iter()
+        .copied()
+        .find(|account| *account != owner && *account != reader)
+        .unwrap_or(Uuid::from_u128(0x81f03));
+    let mut transcript = String::new();
+    Box::pin(material_deletion(h, owner, reader, admin, &mut transcript)).await;
+    transcript
+}
+
+/// Where [`run_material_deletion`] writes its transcript beside the suite's;
+/// `cargo xtask conformance` compares this sibling across backends.
+pub fn material_deletion_report(suite_report: &std::ffi::OsStr) -> std::path::PathBuf {
+    let mut path = std::path::PathBuf::from(suite_report);
+    path.set_extension("material-deletion.txt");
     path
 }
 

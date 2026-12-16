@@ -394,6 +394,17 @@ async fn model_admission_conformance() {
     println!("{transcript}");
 }
 
+#[allow(clippy::disallowed_methods)]
+#[tokio::test]
+async fn material_deletion_conformance() {
+    let transcript = persistence::run_material_deletion(&TursoHarness::default()).await;
+    if let Some(path) = std::env::var_os("IDEAPOT_CONFORMANCE_REPORT") {
+        std::fs::write(persistence::material_deletion_report(&path), &transcript)
+            .expect("write turso material-deletion transcript");
+    }
+    println!("{transcript}");
+}
+
 // Regression for the review 2.5 upgrade finding: a database populated under
 // 0001 only must receive its historical stream → topic attribution when 0002
 // runs, so a stale topic guard conflicts and a later reattributed event

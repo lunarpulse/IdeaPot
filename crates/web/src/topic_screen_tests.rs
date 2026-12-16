@@ -144,6 +144,7 @@ fn wire(claims: Vec<ClaimWire>, summary: Vec<SummarySectionWire>) -> TopicWorkbe
         summary,
         inaccessible_evidence_count: 0,
         client_statements: vec![],
+        pending_deletions: vec![],
     }
 }
 
@@ -727,6 +728,7 @@ fn material(id: u128, title: &str) -> ideapot_wire::workbench::MaterialWire {
         excluded: false,
         can_withdraw: false,
         can_report_access_lost: false,
+        can_request_deletion: false,
         withdrawal: None,
         access_losses: vec![],
         online: None,

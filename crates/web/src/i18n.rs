@@ -4403,6 +4403,21 @@ pub(crate) enum Msg {
     SourceBoundaryPublicChannel,
     SourceBoundaryPrivateChannel,
     // </11.9>
+    // <8.1>
+    DeleteMaterialOpen,
+    /// The accessible name of a material's deletion-request opener.
+    DeleteMaterialName {
+        title: String,
+        position: Option<(usize, usize)>,
+    },
+    DeleteMaterialFormName,
+    DeleteMaterialImpact,
+    DeleteMaterialSubmit,
+    OutcomeMaterialDeletionRequested,
+    PendingDeletionHeading,
+    PendingDeletionState,
+    PendingDeletionNote,
+    // </8.1>
 }
 
 impl Msg {
@@ -8310,6 +8325,20 @@ impl Msg {
         Msg::SourceBoundaryPublicChannel,
         Msg::SourceBoundaryPrivateChannel,
         // </11.9>
+        // <8.1>
+        Msg::DeleteMaterialOpen,
+        Msg::DeleteMaterialName {
+            title: String::new(),
+            position: None,
+        },
+        Msg::DeleteMaterialFormName,
+        Msg::DeleteMaterialImpact,
+        Msg::DeleteMaterialSubmit,
+        Msg::OutcomeMaterialDeletionRequested,
+        Msg::PendingDeletionHeading,
+        Msg::PendingDeletionState,
+        Msg::PendingDeletionNote,
+        // </8.1>
     ];
 }
 
@@ -10948,6 +10977,17 @@ fn example_index(msg: &Msg) -> usize {
         Msg::SourceBoundaryPublicChannel => 2516,
         Msg::SourceBoundaryPrivateChannel => 2517,
         // </11.9>
+        // <8.1>
+        Msg::DeleteMaterialOpen => 2518,
+        Msg::DeleteMaterialName { .. } => 2519,
+        Msg::DeleteMaterialFormName => 2520,
+        Msg::DeleteMaterialImpact => 2521,
+        Msg::DeleteMaterialSubmit => 2522,
+        Msg::OutcomeMaterialDeletionRequested => 2523,
+        Msg::PendingDeletionHeading => 2524,
+        Msg::PendingDeletionState => 2525,
+        Msg::PendingDeletionNote => 2526,
+        // </8.1>
     }
 }
 

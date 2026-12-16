@@ -964,7 +964,7 @@ async fn share_summary_of_pdf(
     offline: Option<OfflineKind>,
     availability_loss: Option<bool>,
 ) -> Result<Vec<Uuid>, SharingError> {
-    share_summary_of(revise_to, offline, availability_loss, false).await
+    share_summary_of(revise_to, offline, availability_loss, false, false).await
 }
 
 /// [`share_summary_of_pdf`]; with `online`, the summarized material is the
@@ -975,6 +975,7 @@ async fn share_summary_of(
     offline: Option<OfflineKind>,
     availability_loss: Option<bool>,
     online: bool,
+    deleted_after: bool,
 ) -> Result<Vec<Uuid>, SharingError> {
     let store = Arc::new(MemoryCommitPort::default());
     let ids = FakeId::new(200, 2000);
@@ -1266,11 +1267,11 @@ async fn share_summary_of(
             },
         )
         .await?;
-    handle_share_items(
+    let shares = handle_share_items(
         ideapot_application::ShareItemsPorts {
             commit: store.as_ref(),
             reads: store.clone(),
-            sessions,
+            sessions: sessions.clone(),
             content: store.clone(),
             ids: &ids,
             clock: &clock,
@@ -1284,7 +1285,41 @@ async fn share_summary_of(
             expected_versions: preview.expected_versions,
         },
     )
-    .await
+    .await?;
+    if deleted_after {
+        // The input's text is asked to be deleted after the summary was
+        // shared: no read resolves its title any more, for the owner or the
+        // recipient.
+        append(
+            store.as_ref(),
+            &ids,
+            DomainEvent::MaterialDeletionRequested(
+                ideapot_domain::source::MaterialDeletionRequested {
+                    schema_version: 1,
+                    topic_id: topic,
+                    material_id: material,
+                    material_version: 1,
+                    requested_by: owner,
+                },
+            ),
+            material,
+            1,
+            vec![],
+        )
+        .await;
+        let service = SharingService::new(store.clone(), sessions, store.clone());
+        let own = serde_json::to_string(&service.own_shares(owner, topic).await?).unwrap();
+        let received = serde_json::to_string(&service.received(recipient, topic).await?).unwrap();
+        assert!(!own.contains("Pilot PDF"), "{own}");
+        assert!(!received.contains("Pilot PDF"), "{received}");
+    }
+    Ok(shares)
+}
+
+#[tokio::test]
+async fn an_already_shared_summary_does_not_show_the_title_of_a_deleted_input() {
+    let shared = share_summary_of(None, None, None, false, true).await;
+    assert!(shared.is_ok(), "{shared:?}");
 }
 
 #[tokio::test]
@@ -1315,12 +1350,12 @@ async fn shared_summary_inputs_exclude_offline_explanations_and_missing_records(
 #[tokio::test]
 async fn a_stored_summary_of_online_material_is_never_shared() {
     // The same summary of an ordinary Topic-members material shares fine.
-    let shared = share_summary_of(None, None, None, false).await;
+    let shared = share_summary_of(None, None, None, false, false).await;
     assert!(shared.is_ok(), "{shared:?}");
     // Online material is refused by the share path itself (revert-sensitive:
     // `excluded` alone would let it through).
     assert_eq!(
-        share_summary_of(None, None, None, true).await,
+        share_summary_of(None, None, None, true, false).await,
         Err(SharingError::NotFound)
     );
 }

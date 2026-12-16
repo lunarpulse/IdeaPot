@@ -4664,3 +4664,46 @@ fn slack_material_and_scope_events_roundtrip_the_ledger_codec_with_the_four_gold
     rejects!(unread_metadata, "unread with messages", p => p["event"]["connector"]["conversation"]["messages"] = 1.into());
     rejects!(unread_metadata, "direct conversation", p => p["event"]["connector"]["issue"] = "DirectConversation".into());
 }
+
+#[test]
+fn a_deletion_request_roundtrips_the_ledger_codec_as_identifiers_only() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::MaterialDeletionRequested;
+    let id = Uuid::from_u128;
+    let domain = DomainEvent::MaterialDeletionRequested(MaterialDeletionRequested {
+        schema_version: 1,
+        topic_id: id(1),
+        material_id: id(9),
+        material_version: 3,
+        requested_by: id(2),
+    });
+    let recorded = record_of(&domain, id(9));
+    let wire = recorded_event_to_wire(&recorded).expect("translates");
+    assert_eq!(wire.kind, "MaterialDeletionRequested");
+    let fields = wire.payload.as_object().expect("event fields");
+    let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "material_id",
+            "material_version",
+            "requested_by",
+            "schema_version",
+            "topic_id"
+        ]
+    );
+    let metadata = serde_json::json!({ "event": wire.payload });
+    let rebuilt = reconstruct_event("MaterialDeletionRequested", &metadata).expect("decodes");
+    assert_eq!(rebuilt, domain);
+    verify_reconstructed_event_payload(
+        "MaterialDeletionRequested",
+        &rebuilt,
+        &recorded.header.payload,
+    )
+    .expect("rebuilt event keeps its canonical bytes");
+
+    let mut corrupt = metadata.clone();
+    corrupt["event"]["material_id"] = 7.into();
+    assert!(reconstruct_event("MaterialDeletionRequested", &corrupt).is_err());
+}

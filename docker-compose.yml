@@ -13,6 +13,19 @@ x-e2e-s3-env: &e2e-s3-env
 x-turso-e2e-s3-env: &turso-e2e-s3-env
   <<: *e2e-s3-env
   IDEAPOT_S3_ENDPOINT: http://rustfs-turso:9000
+# The recovery record of the e2e servers (a restricting request such as a
+# material deletion is refused without a verified record): its own bucket of
+# the profile's RustFS, which has one root key, so it is the attachment key.
+# `rustfs-recovery-init` creates and initialises it before a server starts.
+x-e2e-recovery-env: &e2e-recovery-env
+  IDEAPOT_RECOVERY_S3_ENDPOINT: http://rustfs:9000
+  IDEAPOT_RECOVERY_S3_BUCKET: ideapot-e2e-recovery
+  IDEAPOT_RECOVERY_S3_ALLOW_HTTP: "true"
+  IDEAPOT_RECOVERY_S3_ACCESS_KEY_ID: ${IDEAPOT_E2E_S3_ACCESS_KEY_ID:-ideapot-e2e-key}
+  IDEAPOT_RECOVERY_S3_SECRET_ACCESS_KEY: ${IDEAPOT_E2E_S3_SECRET_ACCESS_KEY:?Set IDEAPOT_E2E_S3_SECRET_ACCESS_KEY in .env}
+x-turso-e2e-recovery-env: &turso-e2e-recovery-env
+  <<: *e2e-recovery-env
+  IDEAPOT_RECOVERY_S3_ENDPOINT: http://rustfs-turso:9000
 
 services:
   postgres:
@@ -164,6 +177,30 @@ services:
         condition: service_healthy
     command: ["/app/cli", "blob-bucket", "create"]
 
+  # Creates the recovery bucket and its genesis once; a later run finds the
+  # record (exit 11) and keeps it. The bucket is made with the attachment
+  # settings pointed at it, and the record is initialised with them as they
+  # are, since the record must not share the attachment store.
+  rustfs-recovery-init:
+    profiles: ["e2e"]
+    build: *rustfs-init-build
+    environment:
+      <<: [*e2e-s3-env, *e2e-recovery-env]
+    depends_on:
+      rustfs-init:
+        condition: service_completed_successfully
+    command: ["/bin/sh", "-ec", "IDEAPOT_S3_BUCKET=$$IDEAPOT_RECOVERY_S3_BUCKET /app/cli blob-bucket create && { /app/cli recovery-init || [ $$? -eq 11 ]; }"]
+
+  rustfs-turso-recovery-init:
+    profiles: ["turso-e2e"]
+    build: *rustfs-init-build
+    environment:
+      <<: [*turso-e2e-s3-env, *turso-e2e-recovery-env]
+    depends_on:
+      rustfs-turso-init:
+        condition: service_completed_successfully
+    command: ["/bin/sh", "-ec", "IDEAPOT_S3_BUCKET=$$IDEAPOT_RECOVERY_S3_BUCKET /app/cli blob-bucket create && { /app/cli recovery-init || [ $$? -eq 11 ]; }"]
+
   # Epic 11: fake online sources for the e2e profiles (D3, D9); internal only.
   # Documents on 8090 (allowed origins), control API on 8091 (Playwright only).
   # Git API on 8092 (alias git.connector-fake.test), its control routes on 8091.
@@ -209,7 +246,7 @@ services:
       # Operator-owned connector secrets (docs/connector-credentials.md): a
       # read-only directory; Playwright rotates the files in the same volume.
       IDEAPOT_CONNECTOR_SECRETS_DIR: /run/secrets/ideapot-connectors
-      <<: *e2e-s3-env
+      <<: [*e2e-s3-env, *e2e-recovery-env]
     # Playwright reaches app-e2e through the internal Compose network.
     # app-e2e intentionally has no host port mapping.
     volumes:
@@ -219,6 +256,8 @@ services:
       postgres:
         condition: service_healthy
       rustfs-init:
+        condition: service_completed_successfully
+      rustfs-recovery-init:
         condition: service_completed_successfully
       connector-fake:
         condition: service_started
@@ -278,6 +317,7 @@ services:
       TRACER_OWNER_PASSWORD: ${TRACER_OWNER_PASSWORD:?Set TRACER_OWNER_PASSWORD in .env}
       TRACER_OBSERVER_PASSWORD: ${TRACER_OBSERVER_PASSWORD:?Set TRACER_OBSERVER_PASSWORD in .env}
       TRACER_CONSULTANT_PASSWORD: ${TRACER_CONSULTANT_PASSWORD:?Set TRACER_CONSULTANT_PASSWORD in .env}
+      TRACER_SCOPE_ADMIN_PASSWORD: ${TRACER_SCOPE_ADMIN_PASSWORD:?Set TRACER_SCOPE_ADMIN_PASSWORD in .env}
       DEMO_JIMIN_PASSWORD: ${DEMO_JIMIN_PASSWORD:?Set DEMO_JIMIN_PASSWORD in .env}
       DEMO_JUNHO_PASSWORD: ${DEMO_JUNHO_PASSWORD:?Set DEMO_JUNHO_PASSWORD in .env}
       DEMO_MINSEO_PASSWORD: ${DEMO_MINSEO_PASSWORD:?Set DEMO_MINSEO_PASSWORD in .env}
@@ -313,7 +353,7 @@ services:
       IDEAPOT_BACKEND: turso
       IDEAPOT_TURSO_DB_PATH: /data/ideapot.db
       # PDF originals live in the profile's RustFS bucket, not beside the database.
-      <<: *turso-e2e-s3-env
+      <<: [*turso-e2e-s3-env, *turso-e2e-recovery-env]
       CURSOR_KEY: ${CURSOR_KEY:?Set CURSOR_KEY in .env to 32-byte hex}
       IDEAPOT_QUESTION_LIMIT: ${IDEAPOT_QUESTION_LIMIT:-10}
       IDEAPOT_CONTEXT_INPUT_BUDGET: ${IDEAPOT_E2E_CONTEXT_INPUT_BUDGET:-1500}
@@ -339,6 +379,8 @@ services:
       - connector-secrets-turso-e2e:/run/secrets/ideapot-connectors:ro
     depends_on:
       rustfs-turso-init:
+        condition: service_completed_successfully
+      rustfs-turso-recovery-init:
         condition: service_completed_successfully
       connector-fake:
         condition: service_started
@@ -367,6 +409,7 @@ services:
       TRACER_OWNER_PASSWORD: ${TRACER_OWNER_PASSWORD:?Set TRACER_OWNER_PASSWORD in .env}
       TRACER_OBSERVER_PASSWORD: ${TRACER_OBSERVER_PASSWORD:?Set TRACER_OBSERVER_PASSWORD in .env}
       TRACER_CONSULTANT_PASSWORD: ${TRACER_CONSULTANT_PASSWORD:?Set TRACER_CONSULTANT_PASSWORD in .env}
+      TRACER_SCOPE_ADMIN_PASSWORD: ${TRACER_SCOPE_ADMIN_PASSWORD:?Set TRACER_SCOPE_ADMIN_PASSWORD in .env}
       DEMO_JIMIN_PASSWORD: ${DEMO_JIMIN_PASSWORD:?Set DEMO_JIMIN_PASSWORD in .env}
       DEMO_JUNHO_PASSWORD: ${DEMO_JUNHO_PASSWORD:?Set DEMO_JUNHO_PASSWORD in .env}
       DEMO_MINSEO_PASSWORD: ${DEMO_MINSEO_PASSWORD:?Set DEMO_MINSEO_PASSWORD in .env}

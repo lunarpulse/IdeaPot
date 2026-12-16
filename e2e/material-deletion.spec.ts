@@ -1,0 +1,269 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { expect, test } from "@playwright/test";
+import type { Browser, BrowserContext, Page } from "@playwright/test";
+import {
+  admitScopeAdmin, commit, compactViewport, form, formOutcome, loseNextResponse, materialAction, materialState, noHorizontalOverflow, openEvidence,
+  pendingDeletionHeading, pendingDeletionState, recordAnchor, scopeAdmin, seedTopicAccounts, signIn, switchToFullWork, switchToSimpleView, workbench,
+} from "./support";
+
+const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
+const observerPassword = process.env.TRACER_OBSERVER_PASSWORD;
+const scopeAdminPassword = process.env.TRACER_SCOPE_ADMIN_PASSWORD;
+if (!process.env.IDEAPOT_CLI || !ownerPassword || !observerPassword || !scopeAdminPassword) throw new Error("Set IDEAPOT_CLI and the TRACER owner, observer and scope administrator passwords");
+
+const requestName = "Request deletion of the original text";
+const materialsName = { en: "Materials", ko: "자료" } as const;
+const materialsOf = (page: Page, locale: "en" | "ko" = "en") => page.getByRole("region", { name: materialsName[locale], exact: true });
+
+/** A topic of its own with `tracer_owner` (the registrant) and `tracer_observer` (a reader), and the materials the owner registers for members. */
+function seed(directory: string, unique: string, label: string, titles: string[]) {
+  const seeded = seedTopicAccounts(directory, `material-deletion-${label}-${unique}`, {
+    owner: "tracer_owner", title: `Material deletion ${label} ${unique}`, purpose: `Stop using a source ${unique}`, members: ["tracer_observer"], related: [],
+  });
+  const materials = titles.map(title =>
+    workbench(directory, seeded.topic, "tracer_owner", { RegisterMaterial: { filename: "source.md", title, body: `# ${title}`, audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } }).target_id);
+  return { topic: seeded.topic, materials };
+}
+
+test("a deletion request turns the record into a row that names nothing and a reader sees no trace of it", async ({ browser }) => {
+  test.setTimeout(180_000);
+  const directory = mkdtempSync(join(tmpdir(), "ideapot-material-deletion-"));
+  const ownerContext = await browser.newContext();
+  const observerContext = await browser.newContext();
+  try {
+    const unique = randomUUID();
+    const titleA = `Deletion memo ${unique}`;
+    const titleB = `Kept memo ${unique}`;
+    const { topic, materials: [a, b] } = seed(directory, unique, "request", [titleA, titleB]);
+
+    const observer = await observerContext.newPage();
+    await signIn(observer, "tracer_observer", observerPassword!);
+    await openEvidence(observer, topic);
+    const observerA = observer.locator(`#${recordAnchor("material", a)}`);
+    await expect(observerA.getByRole("heading", { name: titleA, exact: true })).toBeVisible();
+    // A reader who did not register the material is offered no request.
+    await expect(observerA.getByRole("button", { name: new RegExp(`^${requestName}`) })).toHaveCount(0);
+
+    const owner = await ownerContext.newPage();
+    await signIn(owner, "tracer_owner", ownerPassword!);
+    await openEvidence(owner, topic);
+    const ownerA = owner.locator(`#${recordAnchor("material", a)}`);
+    const ownerB = owner.locator(`#${recordAnchor("material", b)}`);
+    await expect(materialAction(ownerB, requestName, { title: titleB })).toBeVisible();
+    const request = await form(ownerA, requestName, { title: titleA });
+    // What confirming does is said before it is done: the read and reuse stop now and the deletion is not confirmed.
+    await expect(request).toContainText("nobody can open, share, cite or reuse this text again");
+    await expect(request).toContainText("Deletion is not confirmed yet");
+    // `commit` checks the opener is gone, the sentence beside where it was and the focus on the same `material-{id}` record.
+    await commit(owner, request, requestName);
+    await expect(formOutcome(owner, recordAnchor("delete-material", a))).toBeVisible();
+    await expect(ownerA).toBeFocused();
+    await expect(ownerA.getByRole("heading", { name: pendingDeletionHeading, exact: true })).toBeVisible();
+    await expect(materialState(ownerA)).toContainText(pendingDeletionState);
+    await expect(ownerA.getByRole("button")).toHaveCount(0);
+    await expect(materialsOf(owner)).not.toContainText(titleA);
+    await expect(ownerB.getByRole("heading", { name: titleB, exact: true })).toBeVisible();
+
+    // The row is the server's state, not the page's: it stays across a reload, still without the title.
+    await openEvidence(owner, topic);
+    await expect(ownerA.getByRole("heading", { name: pendingDeletionHeading, exact: true })).toBeVisible();
+    await expect(materialsOf(owner)).not.toContainText(titleA);
+
+    // The reader has no body, no record, no row and no word about it.
+    await openEvidence(observer, topic);
+    await expect(observer.locator(`#${recordAnchor("material", b)}`).getByRole("heading", { name: titleB, exact: true })).toBeVisible();
+    await expect(observerA).toHaveCount(0);
+    await expect(observer.getByText(pendingDeletionHeading, { exact: true })).toHaveCount(0);
+    await expect(observer.locator("main")).not.toContainText(titleA);
+  } finally {
+    await ownerContext.close();
+    await observerContext.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("a deletion request whose answer is lost converges to the row and replaying it records nothing twice", async ({ browser }) => {
+  test.setTimeout(180_000);
+  const directory = mkdtempSync(join(tmpdir(), "ideapot-material-deletion-lost-"));
+  const context = await browser.newContext();
+  const observerContext = await browser.newContext();
+  try {
+    const unique = randomUUID();
+    const title = `Lost request memo ${unique}`;
+    const { topic, materials: [a] } = seed(directory, unique, "lost", [title]);
+    const page = await context.newPage();
+    await signIn(page, "tracer_owner", ownerPassword!);
+    await openEvidence(page, topic);
+    let commands = 0;
+    page.on("request", sent => { if (sent.method() === "POST" && sent.url().includes("submit_workbench")) commands++; });
+    const record = page.locator(`#${recordAnchor("material", a)}`);
+    const request = await form(record, requestName, { title });
+    const lost = await loseNextResponse(page, "submit_workbench");
+    await request.getByRole("button", { name: "Confirm deletion request", exact: true }).click();
+    // The server recorded the request before the answer was dropped: the live read turns the record into the row without a reload.
+    await expect(record.getByRole("heading", { name: pendingDeletionHeading, exact: true })).toBeVisible();
+    await expect(materialState(record)).toContainText(pendingDeletionState);
+    await expect(materialsOf(page)).not.toContainText(title);
+    // No receipt arrived, yet the row is the record's end state: nothing is left to retry, the work mode holds nothing unconfirmed, and the focus
+    // went to the row as a receipt would have sent it.
+    await expect(record).toBeFocused();
+    await expect(formOutcome(page, recordAnchor("delete-material", a))).toBeVisible();
+    await expect(record.getByRole("button")).toHaveCount(0);
+    await expect(page.getByRole("form", { name: requestName, exact: true })).toHaveCount(0);
+    await switchToSimpleView(page);
+    await switchToFullWork(page);
+    const first = lost();
+    expect(commands).toBe(1);
+
+    // Sending the lost request again, byte for byte and with the same session, gets the first result and cursor.
+    const headers = Object.fromEntries(Object.entries(first.request.headers()).filter(([name]) => !["host", "content-length", "cookie"].includes(name.toLowerCase())));
+    const replay = await page.request.post(first.request.url(), { data: first.body, headers });
+    expect(replay.ok(), await replay.text()).toBe(true);
+    expect(await replay.text()).toBe(first.text);
+    expect(commands).toBe(1);
+
+    // Still one row after a reload, and nothing of the material.
+    await openEvidence(page, topic);
+    await expect(page.getByRole("heading", { name: pendingDeletionHeading, exact: true })).toHaveCount(1);
+    await expect(materialsOf(page)).not.toContainText(title);
+
+    const observer = await observerContext.newPage();
+    await signIn(observer, "tracer_observer", observerPassword!);
+    await openEvidence(observer, topic);
+    await expect(observer.locator(`#${recordAnchor("material", a)}`)).toHaveCount(0);
+    await expect(observer.getByText(pendingDeletionHeading, { exact: true })).toHaveCount(0);
+    await expect(observer.locator("main")).not.toContainText(title);
+  } finally {
+    await context.close();
+    await observerContext.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("an administrator who did not register a material requests deletion of its text and the registrant sees the row too", async ({ browser }) => {
+  test.setTimeout(180_000);
+  const directory = mkdtempSync(join(tmpdir(), "ideapot-material-deletion-admin-"));
+  const adminContext = await browser.newContext();
+  const ownerContext = await browser.newContext();
+  const observerContext = await browser.newContext();
+  try {
+    const unique = randomUUID();
+    const title = `Administered memo ${unique}`;
+    const seeded = seedTopicAccounts(directory, `material-deletion-admin-${unique}`, {
+      owner: "tracer_owner", title: `Material deletion admin ${unique}`, purpose: `Stop using a source ${unique}`, members: ["tracer_observer"], related: [],
+    });
+    const material = workbench(directory, seeded.topic, "tracer_owner", { RegisterMaterial: { filename: "source.md", title, body: `# ${title}`, audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } }).target_id;
+    // The seeded sharing administrator becomes a member of this topic only, which is what makes it this topic's administrator.
+    admitScopeAdmin(seeded.topic, seeded.accountId("tracer_owner"));
+
+    const observer = await observerContext.newPage();
+    await signIn(observer, "tracer_observer", observerPassword!);
+    await openEvidence(observer, seeded.topic);
+    const observed = observer.locator(`#${recordAnchor("material", material)}`);
+    await expect(observed.getByRole("heading", { name: title, exact: true })).toBeVisible();
+    // A member who neither registered the material nor administers the topic is offered nothing.
+    await expect(observed.getByRole("button", { name: new RegExp(`^${requestName}`) })).toHaveCount(0);
+
+    const admin = await adminContext.newPage();
+    await signIn(admin, scopeAdmin, scopeAdminPassword!);
+    await openEvidence(admin, seeded.topic);
+    const adminRecord = admin.locator(`#${recordAnchor("material", material)}`);
+    await expect(adminRecord.getByRole("heading", { name: title, exact: true })).toBeVisible();
+    const request = await form(adminRecord, requestName, { title });
+    await commit(admin, request, requestName);
+    await expect(adminRecord).toBeFocused();
+    await expect(adminRecord.getByRole("heading", { name: pendingDeletionHeading, exact: true })).toBeVisible();
+    await expect(materialState(adminRecord)).toContainText(pendingDeletionState);
+    await expect(materialsOf(admin)).not.toContainText(title);
+
+    // The registrant did nothing and sees the same row; the observer still sees no trace of it.
+    const owner = await ownerContext.newPage();
+    await signIn(owner, "tracer_owner", ownerPassword!);
+    await openEvidence(owner, seeded.topic);
+    const ownerRecord = owner.locator(`#${recordAnchor("material", material)}`);
+    await expect(ownerRecord.getByRole("heading", { name: pendingDeletionHeading, exact: true })).toBeVisible();
+    await expect(materialState(ownerRecord)).toContainText(pendingDeletionState);
+    await expect(ownerRecord.getByRole("button")).toHaveCount(0);
+    await expect(materialsOf(owner)).not.toContainText(title);
+
+    await openEvidence(observer, seeded.topic);
+    await expect(observed).toHaveCount(0);
+    await expect(observer.locator("main")).not.toContainText(title);
+  } finally {
+    await adminContext.close();
+    await ownerContext.close();
+    await observerContext.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+type Locale = "en" | "ko";
+const wording = {
+  en: {
+    open: requestName, confirm: "Confirm deletion request", heading: pendingDeletionHeading, state: pendingDeletionState,
+    impact: /nobody can open, share, cite or reuse this text again/,
+    outcome: "Deletion requested. The original text can no longer be used; deletion is not confirmed yet.",
+  },
+  ko: {
+    open: "원문 삭제 요청하기", confirm: "삭제 요청 확인", heading: "삭제 확인 중인 자료", state: "삭제 확인 중",
+    impact: /더 이상 열람·공유·인용·재사용할 수 없습니다/,
+    outcome: "삭제를 요청했습니다. 원문은 더 이상 사용할 수 없으며, 삭제는 아직 확인되지 않았습니다.",
+  },
+} as const;
+const widths = [{ width: 320, height: 568 }, compactViewport, { width: 719, height: 900 }, { width: 1280, height: 900 }];
+
+/** The confirmation of a deletion request made with the keyboard alone, in `locale`, at each contracted width: one material per width. */
+async function confirmByKeyboard(browser: Browser, locale: Locale) {
+  test.setTimeout(300_000);
+  const directory = mkdtempSync(join(tmpdir(), `ideapot-material-deletion-keys-${locale}-`));
+  const contexts: BrowserContext[] = [];
+  try {
+    const unique = randomUUID();
+    const titles = widths.map(size => `Keyboard memo ${size.width} ${unique}`);
+    const { topic, materials } = seed(directory, unique, `keys-${locale}`, titles);
+    const text = wording[locale];
+    for (const [index, size] of widths.entries()) {
+      const context = await browser.newContext({ viewport: size });
+      contexts.push(context);
+      const page = await context.newPage();
+      await signIn(page, "tracer_owner", ownerPassword!);
+      if (locale === "ko") await context.addCookies([{ name: "ip_locale", value: "ko", url: new URL(page.url()).origin }]);
+      await openEvidence(page, topic);
+      if (locale === "ko") await expect(page.locator("html")).toHaveAttribute("lang", "ko");
+      const id = materials[index];
+      const title = titles[index];
+      const record = page.locator(`#${recordAnchor("material", id)}`);
+      const opener = materialAction(record, text.open, { title }, locale);
+      await opener.focus();
+      await page.keyboard.press("Enter");
+      await expect(opener).toHaveAttribute("aria-expanded", "true");
+      // The form has no field: the next stop is the one button that confirms, and the impact sentence describes it.
+      await page.keyboard.press("Tab");
+      const confirm = record.getByRole("button", { name: text.confirm, exact: true });
+      await expect(confirm).toBeFocused();
+      await expect(confirm).toHaveAccessibleDescription(text.impact);
+      await page.keyboard.press("Enter");
+      await expect(record.getByRole("heading", { name: text.heading, exact: true })).toBeVisible();
+      await expect(record).toBeFocused();
+      await expect(materialState(record)).toContainText(text.state);
+      await expect(formOutcome(page, recordAnchor("delete-material", id))).toHaveText(text.outcome);
+      await expect(record.getByRole("button")).toHaveCount(0);
+      await expect(materialsOf(page, locale)).not.toContainText(title);
+      await noHorizontalOverflow(materialsOf(page, locale));
+    }
+  } finally {
+    for (const context of contexts) await context.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+test("confirming a deletion request by keyboard lands on the row at every contracted width in English", async ({ browser }) => {
+  await confirmByKeyboard(browser, "en");
+});
+
+test("confirming a deletion request by keyboard lands on the row at every contracted width in Korean", async ({ browser }) => {
+  await confirmByKeyboard(browser, "ko");
+});
