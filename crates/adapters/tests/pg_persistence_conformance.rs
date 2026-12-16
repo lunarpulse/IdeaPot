@@ -244,6 +244,68 @@ impl PersistenceHarness for PgHarness {
         let active = self.databases.lock().await.active.clone()?;
         Some(Arc::new(PgLedgerReader::new(active.pool.clone())))
     }
+    async fn ledger_verification_reader(
+        &self,
+    ) -> Option<Arc<dyn ideapot_application::ports::LedgerVerificationReadPort>> {
+        let active = self.databases.lock().await.active.clone()?;
+        Some(Arc::new(PgLedgerReader::new(active.pool.clone())))
+    }
+    async fn change_stored_payload(&self, position: u64) {
+        let active = self
+            .databases
+            .lock()
+            .await
+            .active
+            .clone()
+            .expect("fresh database before changing a payload");
+        let changed =
+            sqlx::query("UPDATE events SET payload = '\\x00'::bytea WHERE sequence_number = $1")
+                .bind(i64::try_from(position).expect("position"))
+                .execute(&active.pool)
+                .await
+                .expect("change stored payload")
+                .rows_affected();
+        assert_eq!(changed, 1, "one stored event changes");
+    }
+    async fn nest_stored_metadata(&self, position: u64, depth: usize) {
+        let active = self
+            .databases
+            .lock()
+            .await
+            .active
+            .clone()
+            .expect("fresh database before changing metadata");
+        let nested = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+        let changed =
+            sqlx::query("UPDATE events SET metadata = $1::jsonb WHERE sequence_number = $2")
+                .bind(nested)
+                .bind(i64::try_from(position).expect("position"))
+                .execute(&active.pool)
+                .await
+                .expect("nest stored metadata")
+                .rows_affected();
+        assert_eq!(changed, 1, "one stored event changes");
+    }
+    async fn rewrite_stored_link(&self, position: u64, prev_hash: [u8; 32], hash: [u8; 32]) {
+        let active = self
+            .databases
+            .lock()
+            .await
+            .active
+            .clone()
+            .expect("fresh database before rewriting a link");
+        let changed = sqlx::query(
+            "UPDATE events SET prev_hash = $1, event_hash = $2 WHERE sequence_number = $3",
+        )
+        .bind(prev_hash.to_vec())
+        .bind(hash.to_vec())
+        .bind(i64::try_from(position).expect("position"))
+        .execute(&active.pool)
+        .await
+        .expect("rewrite stored link")
+        .rows_affected();
+        assert_eq!(changed, 1, "one stored event changes");
+    }
     fn fixture_principals(&self) -> Vec<Uuid> {
         vec![Uuid::from_u128(0x100), Uuid::from_u128(0x101)]
     }
@@ -765,4 +827,23 @@ async fn pg_stream_checkpoint_conformance() {
         Err(error) => std::panic::resume_unwind(error.into_panic()),
     };
     assert!(scenarios > 0, "no checkpoint scenario ran");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires PostgreSQL 18.6 via DATABASE_URL or Docker"]
+async fn pg_ledger_verification_conformance() {
+    let harness = Arc::new(PgHarness::start().await);
+    let suite_harness = Arc::clone(&harness);
+    // Joined so a scenario panic still drops every throwaway database first.
+    let result = tokio::spawn(async move {
+        ideapot_application::testkit::conformance::ledger_verification::run(suite_harness.as_ref())
+            .await
+    })
+    .await;
+    harness.finish().await;
+    let scenarios = match result {
+        Ok(scenarios) => scenarios,
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    };
+    assert!(scenarios > 0, "no ledger verification scenario ran");
 }

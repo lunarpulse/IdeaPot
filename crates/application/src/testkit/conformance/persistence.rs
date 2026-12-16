@@ -117,6 +117,26 @@ pub trait PersistenceHarness: Send + Sync {
     async fn stream_checkpoint_reader(&self) -> Option<Arc<dyn StreamCheckpointReadPort>> {
         None
     }
+    /// Ledger verification reader over the database of the latest `fresh()`.
+    async fn ledger_verification_reader(&self) -> Option<Arc<dyn LedgerVerificationReadPort>> {
+        None
+    }
+    /// Overwrites the stored canonical payload of the event at global
+    /// `position` in the latest `fresh()` database, leaving its metadata and
+    /// hash columns as written. Only called when a verification reader exists.
+    async fn change_stored_payload(&self, _position: u64) {
+        panic!("this backend exposes no stored ledger rows");
+    }
+    /// Replaces the stored metadata of the event at `position` with JSON
+    /// nested `depth` arrays deep, deeper than a JSON decoder recurses.
+    async fn nest_stored_metadata(&self, _position: u64, _depth: usize) {
+        panic!("this backend exposes no stored ledger rows");
+    }
+    /// Overwrites the stored predecessor and event hash columns of the event
+    /// at `position`, leaving everything else as written.
+    async fn rewrite_stored_link(&self, _position: u64, _prev_hash: [u8; 32], _hash: [u8; 32]) {
+        panic!("this backend exposes no stored ledger rows");
+    }
 }
 
 /// Test-only control of a commit paused before it becomes visible.

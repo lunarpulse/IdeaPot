@@ -19,12 +19,12 @@ use ideapot_adapters::{
 };
 use ideapot_application::{
     checkpoint::{
-        sign_checkpoint, CheckpointDay, CheckpointError, KeyId, SignedStreamCheckpoint,
-        StreamCheckpoint,
+        sign_checkpoint, CheckpointDay, CheckpointError, KeyId, LedgerMismatchReason,
+        SignedStreamCheckpoint, StreamCheckpoint,
     },
     ports::{
         signing_key::{SigningKeyPort, VerifyingKeyBytes},
-        ClockPort, StreamCheckpointReadPort,
+        ClockPort, LedgerVerificationReadPort, LedgerVerifyError, StreamCheckpointReadPort,
     },
 };
 use ideapot_kernel::Uuid;
@@ -36,6 +36,7 @@ const USAGE: &str =
     "usage: checkpoint prepare --ledger-id UUID --day YYYY-MM-DD [--cutoff N] --out FILE | \
 sign --input FILE --key-file PATH --out FILE | public-key --key-file PATH --out FILE | \
 verify --input FILE --ledger-id UUID --trust-dir DIR | \
+verify-ledger --input FILE --ledger-id UUID --trust-dir DIR [--previous FILE] | \
 publish --input FILE --ledger-id UUID --trust-dir DIR --store-config FILE --record-dir DIR | \
 prune --ledger-id UUID --store-config FILE --record-dir DIR [--as-of UTC] [--apply]";
 
@@ -108,6 +109,9 @@ pub async fn run(args: &[String]) -> i32 {
         eprintln!("checkpoint: FAIL usage: {USAGE}");
         return 2;
     };
+    if command == "verify-ledger" {
+        return verify_ledger_command(rest).await;
+    }
     let outcome = match command.as_str() {
         "prepare" => prepare(rest).await,
         "sign" => sign(rest).await,
@@ -203,47 +207,79 @@ async fn prepare(args: &[String]) -> Result<String, Fail> {
     ))
 }
 
-/// Reads from an existing, already migrated database: never creates a file,
-/// migrates or seeds. The backend named by `IDEAPOT_BACKEND` must be valid.
+/// An existing, already migrated database opened for reading: never creates a
+/// file, migrates or seeds. The backend named by `IDEAPOT_BACKEND` must be valid.
+enum OpenLedger {
+    Turso(ideapot_adapters::turso::TursoLedger),
+    Postgres(
+        ideapot_adapters::pg::ledger::PgLedgerReader,
+        sqlx::postgres::PgPool,
+    ),
+}
+
+impl OpenLedger {
+    async fn open() -> Result<Self, Fail> {
+        let backend = match std::env::var("IDEAPOT_BACKEND") {
+            Ok(value) => Some(value),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(std::env::VarError::NotUnicode(_)) => {
+                return Err(Fail::usage("IDEAPOT_BACKEND must be postgres or turso"))
+            }
+        };
+        match backend.as_deref() {
+            Some("turso") => {
+                let path = std::env::var("IDEAPOT_TURSO_DB_PATH")
+                    .map_err(|_| Fail::usage("IDEAPOT_TURSO_DB_PATH is not set"))?;
+                // A missing file gets its own message; the read-only open below
+                // is what guarantees nothing is ever created.
+                match tokio::fs::metadata(&path).await {
+                    Ok(meta) if meta.is_file() => {}
+                    _ => return Err(Fail::invalid("database file does not exist")),
+                }
+                let database = ideapot_adapters::turso::open_existing_database_read_only(&path)
+                    .await
+                    .map_err(|_| Fail::invalid("database could not be opened"))?;
+                let commit = ideapot_adapters::turso::TursoCommit::new(database);
+                Ok(Self::Turso(ideapot_adapters::turso::TursoLedger::new(
+                    &commit,
+                )))
+            }
+            None | Some("postgres") => {
+                let pool = crate::database_pool()
+                    .await
+                    .map_err(|_| Fail::invalid("database could not be opened"))?;
+                Ok(Self::Postgres(
+                    ideapot_adapters::pg::ledger::PgLedgerReader::new(pool.clone()),
+                    pool,
+                ))
+            }
+            Some(_) => Err(Fail::usage("IDEAPOT_BACKEND must be postgres or turso")),
+        }
+    }
+
+    async fn close(self) {
+        if let Self::Postgres(_, pool) = self {
+            pool.close().await;
+        }
+    }
+}
+
 async fn read_tails(
     cutoff: Option<u64>,
 ) -> Result<ideapot_application::ports::StreamCheckpointRead, Fail> {
-    let backend = std::env::var("IDEAPOT_BACKEND").ok();
-    let unavailable = Fail::invalid("ledger could not be read");
-    let outcome = match backend.as_deref() {
-        Some("turso") => {
-            let path = std::env::var("IDEAPOT_TURSO_DB_PATH")
-                .map_err(|_| Fail::usage("IDEAPOT_TURSO_DB_PATH is not set"))?;
-            // `open_dev_database` creates a missing file; refuse before it can.
-            match tokio::fs::metadata(&path).await {
-                Ok(meta) if meta.is_file() => {}
-                _ => return Err(Fail::invalid("database file does not exist")),
-            }
-            let database = ideapot_adapters::turso::open_dev_database(&path)
-                .await
-                .map_err(|_| Fail::invalid("database could not be opened"))?;
-            let commit = ideapot_adapters::turso::TursoCommit::new(database);
-            ideapot_adapters::turso::TursoLedger::new(&commit)
-                .read_stream_tails(cutoff)
-                .await
-        }
-        None | Some("postgres") => {
-            let pool = crate::database_pool()
-                .await
-                .map_err(|_| Fail::invalid("database could not be opened"))?;
-            let outcome = ideapot_adapters::pg::ledger::PgLedgerReader::new(pool.clone())
-                .read_stream_tails(cutoff)
-                .await;
-            pool.close().await;
-            outcome
-        }
-        Some(_) => return Err(Fail::usage("IDEAPOT_BACKEND must be postgres or turso")),
+    let ledger = OpenLedger::open().await?;
+    let outcome = match &ledger {
+        OpenLedger::Turso(reader) => reader.read_stream_tails(cutoff).await,
+        OpenLedger::Postgres(reader, _) => reader.read_stream_tails(cutoff).await,
     };
+    ledger.close().await;
     outcome.map_err(|error| match error {
         ideapot_application::ports::StreamCheckpointReadError::NotACommitBoundary => {
             Fail::invalid("cutoff is not a commit boundary")
         }
-        ideapot_application::ports::StreamCheckpointReadError::Storage(_) => unavailable,
+        ideapot_application::ports::StreamCheckpointReadError::Storage(_) => {
+            Fail::invalid("ledger could not be read")
+        }
     })
 }
 
@@ -379,17 +415,47 @@ impl Trust {
     /// Decodes and verifies `bytes` against the trusted keys, the expected
     /// ledger and the signing key's day window.
     fn verify(&self, bytes: &[u8], ledger: Uuid) -> Result<SignedStreamCheckpoint, Fail> {
-        let signed = SignedStreamCheckpoint::decode(bytes)?;
-        verify_stream_checkpoint(&signed, ledger, &self.keys)?;
+        self.check(bytes, ledger).map_err(Fail::from)
+    }
+
+    fn check(&self, bytes: &[u8], ledger: Uuid) -> Result<SignedStreamCheckpoint, Rejection> {
+        let signed = SignedStreamCheckpoint::decode(bytes).map_err(Rejection::Content)?;
+        verify_stream_checkpoint(&signed, ledger, &self.keys).map_err(Rejection::Trust)?;
         if let Some((from, to)) = self.windows.get(&signed.key_id().to_hex()) {
             let day = signed.checkpoint().day().as_str();
             if day < from.as_str() || to.as_deref().is_some_and(|to| day > to) {
-                return Err(Fail::invalid(
-                    "signing key was not active on the file's day",
-                ));
+                return Err(Rejection::InactiveKey);
             }
         }
         Ok(signed)
+    }
+}
+
+/// Why a file failed authentication, kept apart from its display text so
+/// callers classify by variant.
+enum Rejection {
+    /// Not a well-formed v1 file.
+    Content(CheckpointError),
+    /// Ledger binding, key trust or signature.
+    Trust(CheckpointError),
+    InactiveKey,
+}
+
+impl From<Rejection> for Fail {
+    fn from(rejection: Rejection) -> Self {
+        match rejection {
+            Rejection::Content(error) | Rejection::Trust(error) => error.into(),
+            Rejection::InactiveKey => Fail::invalid("signing key was not active on the file's day"),
+        }
+    }
+}
+
+impl Rejection {
+    fn reason(&self) -> &'static str {
+        match self {
+            Self::Content(_) | Self::Trust(CheckpointError::LedgerMismatch) => "input",
+            Self::Trust(_) | Self::InactiveKey => "signature",
+        }
     }
 }
 
@@ -428,6 +494,112 @@ fn summary(signed: &SignedStreamCheckpoint) -> String {
         s.stream_count,
         s.key_id.to_hex()
     )
+}
+
+// ── verify-ledger ─────────────────────────────────────────────────────────────
+
+/// A failed `verify-ledger`: the stable reason and, for a located mismatch,
+/// the diagnostic stream and version. Nothing else reaches the output.
+enum LedgerFail {
+    Usage,
+    Invalid {
+        reason: &'static str,
+        at: Option<ideapot_application::checkpoint::LedgerMismatchAt>,
+    },
+}
+
+impl LedgerFail {
+    const fn reason(reason: &'static str) -> Self {
+        Self::Invalid { reason, at: None }
+    }
+}
+
+async fn verify_ledger_command(args: &[String]) -> i32 {
+    match verify_ledger(args).await {
+        Ok(line) => {
+            println!("checkpoint verify-ledger: ok {line}");
+            0
+        }
+        Err(LedgerFail::Usage) => {
+            eprintln!("checkpoint verify-ledger: FAIL usage: reason=usage");
+            2
+        }
+        Err(LedgerFail::Invalid { reason, at }) => {
+            let location = at.map_or_else(String::new, |at| {
+                format!(
+                    " stream={} version={}",
+                    at.stream_id.hyphenated(),
+                    at.version
+                )
+            });
+            eprintln!("checkpoint verify-ledger: FAIL invalid: reason={reason}{location}");
+            1
+        }
+    }
+}
+
+/// Authenticates every supplied file before the database is opened.
+async fn verify_ledger(args: &[String]) -> Result<String, LedgerFail> {
+    let found = flags(args, &["input", "ledger-id", "trust-dir", "previous"])
+        .map_err(|_| LedgerFail::Usage)?;
+    let required = |name| required(&found, name).map_err(|_| LedgerFail::Usage);
+    let ledger = ledger_id(required("ledger-id")?).map_err(|_| LedgerFail::Usage)?;
+    let (input, trust_dir) = (required("input")?, required("trust-dir")?);
+    let input_error = |_| LedgerFail::reason("input");
+    let trust = Trust::load(trust_dir).await.map_err(input_error)?;
+    let authenticate = |bytes: Vec<u8>| {
+        trust
+            .check(&bytes, ledger)
+            .map_err(|rejection| LedgerFail::reason(rejection.reason()))
+    };
+    let current = authenticate(read_file(input).await.map_err(input_error)?)?;
+    let previous = match found.get("previous") {
+        Some(path) => Some(authenticate(read_file(path).await.map_err(input_error)?)?),
+        None => None,
+    };
+    if let Some(previous) = &previous {
+        let (before, now) = (previous.checkpoint(), current.checkpoint());
+        if before.day().as_str() >= now.day().as_str() || before.cutoff() > now.cutoff() {
+            return Err(LedgerFail::reason("regression"));
+        }
+    }
+
+    let ledger = OpenLedger::open().await.map_err(|fail| {
+        if fail.code == 2 {
+            LedgerFail::Usage
+        } else {
+            LedgerFail::reason("ledger")
+        }
+    })?;
+    let outcome = match &ledger {
+        OpenLedger::Turso(reader) => reader.verify_against_checkpoint(current.checkpoint()).await,
+        OpenLedger::Postgres(reader, _) => {
+            reader.verify_against_checkpoint(current.checkpoint()).await
+        }
+    };
+    ledger.close().await;
+    match outcome {
+        Ok(verified) => Ok(format!(
+            "signed_through={} observed_through={} unattested_after={} unattested_through={} previous={}",
+            verified.signed_through,
+            verified.observed_through,
+            verified.signed_through,
+            verified.observed_through,
+            if previous.is_some() { "checked" } else { "not_supplied" },
+        )),
+        Err(LedgerVerifyError::Unreadable) => Err(LedgerFail::reason("ledger")),
+        Err(LedgerVerifyError::Mismatch(mismatch)) => Err(LedgerFail::Invalid {
+            reason: match mismatch.reason {
+                LedgerMismatchReason::Payload => "payload",
+                LedgerMismatchReason::Chain => "chain",
+                LedgerMismatchReason::Missing => "missing",
+                LedgerMismatchReason::Unexpected => "unexpected",
+                LedgerMismatchReason::Tail => "tail",
+                LedgerMismatchReason::Boundary => "boundary",
+            },
+            at: mismatch.at,
+        }),
+    }
 }
 
 // ── publish ───────────────────────────────────────────────────────────────────

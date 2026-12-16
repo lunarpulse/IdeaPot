@@ -554,6 +554,72 @@ pub(crate) fn checkpoint_stream_tail(
         tail: hash.try_into().map_err(|_| corrupt())?,
     })
 }
+
+/// Rows fetched per keyset page of a ledger verification read; the only row
+/// buffer such a read holds, whatever the event count.
+pub(crate) const VERIFY_PAGE_ROWS: usize = 256;
+
+/// Where a stored row sits, read from the identity columns before any content
+/// column is decoded.
+#[derive(Clone, Copy)]
+pub(crate) struct LedgerRowCoordinates {
+    pub(crate) global_seq: u64,
+    pub(crate) stream_id: Uuid,
+    pub(crate) version: u64,
+}
+
+impl LedgerRowCoordinates {
+    /// `None` for a row no schema constraint allows: only the canonical
+    /// lowercase hyphenated stream spelling, a positive sequence and a
+    /// positive version identify a row. Such a row cannot be located.
+    pub(crate) fn parse(global_seq: i64, stream_id: &str, version: i64) -> Option<Self> {
+        let stream: Uuid = stream_id.parse().ok()?;
+        if stream.hyphenated().to_string() != stream_id {
+            return None;
+        }
+        Some(Self {
+            global_seq: u64::try_from(global_seq).ok().filter(|seq| *seq > 0)?,
+            stream_id: stream,
+            version: u64::try_from(version).ok().filter(|version| *version > 0)?,
+        })
+    }
+}
+
+/// Comparison facts of one stored row. `header` is `None` when the content
+/// columns do not reconstruct the hash-bound payload. A hash column that is
+/// not 32 bytes can never link, so it is reported as a stored hash that
+/// differs from its recomputation.
+pub(crate) fn ledger_row_facts(
+    at: LedgerRowCoordinates,
+    header: Option<&ideapot_kernel::hashchain::EventHeader>,
+    prev_hash: &[u8],
+    stored_hash: &[u8],
+) -> ideapot_application::checkpoint::LedgerRowFacts {
+    let facts =
+        |prev_hash, stored_hash, computed_hash| ideapot_application::checkpoint::LedgerRowFacts {
+            global_seq: at.global_seq,
+            stream_id: at.stream_id,
+            version: at.version,
+            payload_valid: header.is_some(),
+            prev_hash,
+            stored_hash,
+            computed_hash,
+        };
+    let (Ok(prev), Ok(stored)) = (
+        <[u8; 32]>::try_from(prev_hash),
+        <[u8; 32]>::try_from(stored_hash),
+    ) else {
+        return facts([0; 32], [0; 32], [0xff; 32]);
+    };
+    let computed = header.map_or(stored, |header| {
+        *ideapot_kernel::hashchain::event_hash(
+            &ideapot_kernel::canonical::Hash::from_bytes(prev),
+            header,
+        )
+        .as_bytes()
+    });
+    facts(prev, stored, computed)
+}
 #[cfg(test)]
 mod tests {
     use super::*;

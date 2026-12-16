@@ -55,8 +55,9 @@ pub use extraction::{position_marked, ExtractionOutcome, ExtractionPort, Positio
 pub use ideapot_kernel::EpistemicTier;
 pub use identity::{IdentityPort, Principal};
 pub use ledger::{
-    AppendResult, LedgerReaderPort, LedgerWriteError, LedgerWriterPort, StreamCheckpointRead,
-    StreamCheckpointReadError, StreamCheckpointReadPort,
+    AppendResult, LedgerReaderPort, LedgerVerificationReadPort, LedgerVerifyError,
+    LedgerWriteError, LedgerWriterPort, StreamCheckpointRead, StreamCheckpointReadError,
+    StreamCheckpointReadPort,
 };
 pub use notification::{
     DeliveryStatus, FieldValue, NotificationBody, NotificationError, NotificationKind,

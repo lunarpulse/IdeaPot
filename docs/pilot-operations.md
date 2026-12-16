@@ -590,8 +590,8 @@ text from reading, not from a guess that can be checked; the repository stays pr
 
 **What verification proves, and what it does not.** `verify` proves that a key the operator trusts signed exactly this
 ledger id, this UTC day, this position and this list of stream tails, and that the file was not altered since. It does
-not prove that the operator was honest, that the database still matches (comparing it, finding the first changed stream
-and reporting what was added after the signature is the separate ticket 8.10, which will read these files), that this is
+not prove that the operator was honest, that the database still matches (that is `verify-ledger`, below, which reads
+these files and the database), that this is
 the latest publication, or that any deletion finished. A key the file names is never trusted by itself: only the
 operator's trust directory decides.
 
@@ -615,6 +615,7 @@ path is echoed.
 | `sign --input FILE --key-file PATH --out FILE` | Adds `key_id` and `signature` | The offline key; a link or a file readable by group or others is refused |
 | `public-key --key-file PATH --out FILE` | Writes the raw 32-byte public key and prints `key_id=` | The offline key |
 | `verify --input FILE --ledger-id UUID --trust-dir DIR` | Verifies and prints `format day cutoff streams key_id` | Neither database nor network |
+| `verify-ledger --input FILE --ledger-id UUID --trust-dir DIR [--previous FILE]` | Authenticates the file (and the previous file) exactly as `verify` does, then compares one read-only snapshot of the ledger with it and prints the signed and observed positions. Never writes, migrates or creates a database (`IDEAPOT_BACKEND` is `postgres` or `turso`, as for `prepare`) | The files, then the database read-only |
 | `publish --input FILE --ledger-id UUID --trust-dir DIR --store-config FILE --record-dir DIR` | Checks locally, creates the slot only when the file's day is today (UTC), fetches the slot back into a fresh scratch directory, verifies that copy, and only then writes the publication record. A future day is refused (exit 1); a past day is only reconciled when its slot already holds this exact file (a missed day is never created late) | The store; no database; a provisioned `--record-dir` |
 | `prune --ledger-id UUID --store-config FILE --record-dir DIR [--as-of UTC] [--apply]` | Dry run by default; with `--apply` removes expired slots using the host clock. `--as-of` places the clock for a dry run only and is refused with `--apply` (exit 2) | The store; a provisioned `--record-dir` |
 
@@ -733,6 +734,86 @@ reach it; never the key), each rotation (old and new key id, window days), each 
 exit 3 or 4 with what was done, each expiry apply (count, date) and the repository rules in force. The record sheet of
 13.17 is not changed by this.
 
+**Comparing the database with a checkpoint (`verify-ledger`).** `verify` says who signed a list; `verify-ledger` asks
+whether today's ledger still contains the history that list commits to.
+
+1. *Fetch the file independently.* Take the signed file from the external slot
+   (`refs/tags/checkpoint-v1/<ledger-uuid>/<UTC-day>`) on a machine other than the pilot host, or from the operator's own
+   retained copy. Never use a file copied from the host being checked. Pin the ledger id and the trust directory from the
+   operator's record; neither comes from the database or the file.
+2. *Fetch the previous day's file the same way* and pass it as `--previous`. A valid signature does not show a file is
+   the latest one; `--previous` is the only rollback check the command has, and it covers only the two files you give it.
+   Without it nothing detects a database restored to an older state together with an older checkpoint.
+3. *Run it with read-only access*, with the backend selected as for `prepare`:
+   `IDEAPOT_BACKEND=postgres DATABASE_URL=... ideapot-cli checkpoint verify-ledger --input F --ledger-id U --trust-dir D [--previous P]`
+   or `IDEAPOT_BACKEND=turso IDEAPOT_TURSO_DB_PATH=/path/to/ledger.db ideapot-cli checkpoint verify-ledger ...`.
+   The database is opened only after every supplied file has been authenticated. Use a read-only role on PostgreSQL;
+   the command takes one read-only `REPEATABLE READ` snapshot and reads it in fixed-size pages, so memory does not grow
+   with the number of events and a writer committing meanwhile is seen entirely or not at all.
+
+Success is one stdout line, exit 0, nothing on stderr:
+
+```text
+checkpoint verify-ledger: ok signed_through=C observed_through=H unattested_after=C unattested_through=H previous=checked|not_supplied
+```
+
+`C` is the signed global cutoff and `H` the highest global position in the snapshot (0 for an empty ledger).
+`unattested_after=C unattested_through=H` name the range `(C, H]`: positions strictly after `C` through `H` in every
+stream. It is a range of positions, not a count (positions may have gaps), and `C=H` means it is empty. Rows in it get
+local integrity checks (payload, links, hashes) and no signature credit: they are the rows observed after the signed
+cutoff `C` by global position, whenever they were written and whatever was signed or published when.
+Streams created after the cutoff are wholly inside it. `previous=checked` means the second file was authenticated on the
+same terms and is on an earlier UTC day with a cutoff not above this one (an equal cutoff is allowed); `not_supplied`
+means no rollback comparison was made.
+
+Failure is one stderr line, nothing on stdout:
+
+```text
+checkpoint verify-ledger: FAIL invalid: reason=R [stream=UUID version=N]      (exit 1)
+checkpoint verify-ledger: FAIL usage: reason=usage                            (exit 2)
+```
+
+| `reason` | Meaning | Location |
+|---|---|---|
+| `signature` | Signature does not verify, key not trusted, or key not active on the file's day | none |
+| `input` | File or trust directory unusable, or the file belongs to another ledger | none |
+| `regression` | The previous file is not on an earlier day, or its cutoff is higher | none |
+| `ledger` | The database could not be opened or read, or a row could not be located | none |
+| `boundary` | The signed cutoff is not a commit boundary of this ledger and no earlier mismatch explains it | none |
+| `missing` | A signed stream is absent, shorter than signed, or a version is skipped | first missing version (1 for an absent stream) |
+| `unexpected` | A row at or before the cutoff that the file does not account for, including a whole stream | its version |
+| `payload` | A stored event no longer re-derives its stored canonical payload | its version |
+| `chain` | A repeated version, a broken link to the preceding row, or a stored hash that does not recompute | its version |
+| `tail` | Every row is locally consistent, but the chain end at the signed version differs from the signed one | the signed version |
+
+Only the stream id and version appear: no event content, hash, path, SQL or database error text. Signature, input and
+regression failures give no location because nothing about the database was read yet, and a mismatch is reported only
+for the first stream in raw UUID-byte order (signed prefix before any unsigned suffix). Exit codes 3 and 4 belong to
+publication and are not used. Treat any exit 1 from a file that verified before as an incident: keep the independent
+originals, investigate on a copy of the database, and do not sign a new checkpoint from the suspect database to make it
+pass.
+
+**What a pass proves, and what it does not.** A pass shows that every stream's rows up to `C` are locally consistent and
+end at exactly the chain-end hashes a trusted key signed for that ledger and day, with no stream added or removed inside
+the signed range. It does not prove: that the file is the newest publication (a newer one may exist, and a missing newer
+file is invisible); anything about `(C, H]` beyond local consistency, so a consistent rewrite or removal made entirely
+after the last signature is undetectable; the original authenticity of data written before checkpoints existed; or that
+any deletion finished (physical erasure, blob versions, restore durability and completion are later tickets and are
+not asserted here). A rewritten prefix is located only at its signed tail: a signature over one hash per stream cannot say
+which historical event was edited, so `tail` (or an earlier `payload`/`chain`) names the first observable
+disagreement, not the edited event. A database and an older checkpoint replaced together pass unless `--previous`
+supplies a later cutoff. This is also not a restore gate.
+
+**Rehearsal of `verify-ledger`.** Run it on a synthetic ledger of each backend (a signed prefix, then an append, then a
+changed event, then a forged signature) before relying on it; the CLI's process tests do exactly this on a file-backed
+Turso ledger, and an `#[ignore]` PostgreSQL run of the same cases is started with
+`cargo test -p ideapot-cli --test checkpoint verify_ledger_ -- --ignored`. That run creates and drops throwaway
+databases, so it needs rehearsal credentials: Docker (it starts its own server) or a `DATABASE_URL` for a separate test
+server whose role may connect to `postgres` and has `CREATEDB`. Never point it at the pilot server, and never give
+those credentials to the verifier: the operator's `verify-ledger` run uses a separate read-only role. Synthetic runs are
+not pilot evidence; the first run against the real ledger and the real external file is the operator's step and is
+recorded in the operator log.
+
 **Failure classes and alerts.** Alert on: `prepare` failure or no signature by the end of the UTC day; `status` listing a
 day; exit 3 left unresolved; any exit 4; a record or slot disappearing early; a trust directory that changed without a
 recorded reason. Exit 1 on `verify` of a published file is an incident too (the file, the trust directory or the key
@@ -751,6 +832,17 @@ repository, with the real key and rules, is the operator's step below.
   fetched from the repository on another machine, and record the date, `remote_oid` and result.
 - Rehearse once on the real repository: a rejected publish (exit 3, then the same file again), one rotation with
   windows, and an expiry dry run.
+
+## What the operator does (8.10)
+
+- Fetch the signed file and the previous day's file from the external repository on a machine other than the pilot host,
+  pin the ledger id and the trust directory, and run `verify-ledger` with a read-only database role; record the date, the
+  printed line and the exit code.
+- Run it again after the next day's publication with `--previous`, and record that `previous=checked` was printed.
+- Rehearse the failure path on a copy of the ledger, never on the live database: a changed event, a removed stream and a
+  forged signature, and record the reasons printed. Do not sign a new checkpoint from a database that failed.
+- Decide who runs it and how often (for example after each publication and before any restore is trusted), and alert on
+  any exit 1.
 
 ## What the operator does (13.16)
 

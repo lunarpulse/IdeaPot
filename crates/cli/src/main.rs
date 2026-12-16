@@ -39,12 +39,12 @@ async fn main() {
         ) => std::process::exit(recovery::run(cmd, &args[2..]).await),
         Some(cmd) => {
             eprintln!("ideapot-cli: unknown subcommand '{cmd}'");
-            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing|connector-scope · blob-bucket create · checkpoint prepare|sign|public-key|verify|publish · connectors check · db-state [--embedded] · migrate · recovery-init|check|apply|export|import · seed");
+            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing|connector-scope · blob-bucket create · checkpoint prepare|sign|public-key|verify|verify-ledger|publish · connectors check · db-state [--embedded] · migrate · recovery-init|check|apply|export|import · seed");
             std::process::exit(1);
         }
         None => {
             eprintln!("ideapot-cli: subcommand required");
-            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing|connector-scope · blob-bucket create · checkpoint prepare|sign|public-key|verify|publish · connectors check · db-state [--embedded] · migrate · recovery-init|check|apply|export|import · seed");
+            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing|connector-scope · blob-bucket create · checkpoint prepare|sign|public-key|verify|verify-ledger|publish · connectors check · db-state [--embedded] · migrate · recovery-init|check|apply|export|import · seed");
             std::process::exit(1);
         }
     };

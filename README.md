@@ -1788,10 +1788,12 @@ restore keeps a withdrawn share and a removed member denied, is [docs/pilot-reco
 
 Signed stream checkpoints (a daily, content-free list of every stream's version and chain-end hash, signed with an
 offline key and published to a separate private repository, kept 365 days) are in the Stream checkpoints section of
-[docs/pilot-operations.md](docs/pilot-operations.md): `ideapot-cli checkpoint prepare|sign|public-key|verify|publish|prune`
+[docs/pilot-operations.md](docs/pilot-operations.md): `ideapot-cli checkpoint prepare|sign|public-key|verify|verify-ledger|publish|prune`
 (exit codes 0 done, 1 invalid, 2 usage, 3 unverified, 4 conflict) and the operator's schedule
-`scripts/pilot-checkpoint.sh prepare|publish|status|expire|--self-test`. Only `prepare` reads the database, and it takes
-`IDEAPOT_BACKEND` as `postgres` or `turso` (any other value is refused there).
+`scripts/pilot-checkpoint.sh prepare|publish|status|expire|--self-test`. `prepare` and `verify-ledger` read the
+database (`verify-ledger` compares one read-only snapshot with an independently fetched signed file and reports the first
+located mismatch and the unattested range); both take `IDEAPOT_BACKEND` as `postgres` or `turso` (any other value is
+refused).
 
 ### Native Turso dev backend
 

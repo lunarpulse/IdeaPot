@@ -229,6 +229,26 @@ pub async fn open_dev_database(path: &str) -> Result<Arc<::turso::Database>, Por
     Ok(Arc::new(database))
 }
 
+/// Open an existing development database for reading only, in the same
+/// multiprocess WAL mode as [`open_dev_database`]. The engine opens it
+/// read-only without the create flag, so a file that disappears or is renamed
+/// away before the open is an error and no empty database is left behind.
+pub async fn open_existing_database_read_only(
+    path: &str,
+) -> Result<Arc<::turso::Database>, PortError> {
+    let canonical = std::fs::canonicalize(path).map_err(commit::storage_error)?;
+    let path = canonical
+        .to_str()
+        .ok_or_else(|| commit::storage_error("database path is not UTF-8"))?;
+    let database = ::turso::Builder::new_local(path)
+        .experimental_multiprocess_wal(true)
+        .read_only(true)
+        .build()
+        .await
+        .map_err(commit::storage_error)?;
+    Ok(Arc::new(database))
+}
+
 /// Backfill stream → workbench topic attribution for databases populated
 /// before 0002 created the table. The membership rule (`workbench_topic_of`)
 /// is a typed match over more than twenty event variants whose topic ids

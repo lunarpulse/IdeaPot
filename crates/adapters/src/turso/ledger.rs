@@ -1,10 +1,11 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 use super::commit::{query, storage_error, Cell, Row, I, T};
 use ideapot_application::{
+    checkpoint::{LedgerRowComparison, LedgerSnapshotFacts, LedgerVerified, StreamCheckpoint},
     ports::{
         realtime::{EventScope, ReplayBatch, SequencedEvent, REPLAY_PAGE_LIMIT},
-        LedgerReaderPort, PortError, StreamCheckpointRead, StreamCheckpointReadError,
-        StreamCheckpointReadPort,
+        LedgerReaderPort, LedgerVerificationReadPort, LedgerVerifyError, PortError,
+        StreamCheckpointRead, StreamCheckpointReadError, StreamCheckpointReadPort,
     },
     RecordedDomainEvent,
 };
@@ -226,6 +227,133 @@ impl StreamCheckpointReadPort for TursoLedger {
             tails,
         })
     }
+}
+
+#[async_trait::async_trait]
+impl LedgerVerificationReadPort for TursoLedger {
+    async fn verify_against_checkpoint(
+        &self,
+        checkpoint: &StreamCheckpoint,
+    ) -> Result<LedgerVerified, LedgerVerifyError> {
+        // In-process writers first; the read transaction pins one snapshot
+        // for readers in other processes.
+        let _barrier = self.barrier.lock().await;
+        let mut connection =
+            super::connect(&self.database).map_err(|_| LedgerVerifyError::Unreadable)?;
+        let read = connection
+            .transaction_with_behavior(::turso::transaction::TransactionBehavior::Deferred)
+            .await
+            .map_err(|_| LedgerVerifyError::Unreadable)?;
+        let outcome = Box::pin(verify_snapshot(&read, checkpoint)).await;
+        let released = read.rollback().await;
+        let verified = outcome?;
+        released.map_err(|_| LedgerVerifyError::Unreadable)?;
+        Ok(verified)
+    }
+}
+
+// Never echoes the storage error: a verification report carries no storage text.
+fn unreadable(_: PortError) -> LedgerVerifyError {
+    LedgerVerifyError::Unreadable
+}
+
+async fn verify_snapshot(
+    connection: &::turso::Connection,
+    checkpoint: &StreamCheckpoint,
+) -> Result<LedgerVerified, LedgerVerifyError> {
+    let cutoff = i64::try_from(checkpoint.cutoff()).map_err(|_| LedgerVerifyError::Unreadable)?;
+    let observed = query(
+        connection,
+        "SELECT COALESCE(MAX(sequence_number),0) FROM events",
+        vec![],
+    )
+    .await
+    .map_err(unreadable)?
+    .first()
+    .ok_or(LedgerVerifyError::Unreadable)?
+    .integer(0)
+    .map_err(unreadable)?;
+    let cutoff_is_boundary = if cutoff == 0 {
+        true
+    } else {
+        let own = query(
+            connection,
+            "SELECT command_id FROM events WHERE sequence_number=?",
+            vec![I(cutoff)],
+        )
+        .await
+        .map_err(unreadable)?;
+        let next = query(
+            connection,
+            "SELECT command_id FROM events WHERE sequence_number>? ORDER BY sequence_number LIMIT 1",
+            vec![I(cutoff)],
+        )
+        .await
+        .map_err(unreadable)?;
+        // Same predicate as the checkpoint tail read.
+        match own.first() {
+            None => false,
+            Some(own) => match next.first() {
+                None => true,
+                Some(next) => {
+                    own.text(0).map_err(unreadable)? != next.text(0).map_err(unreadable)?
+                }
+            },
+        }
+    };
+
+    let mut comparison = LedgerRowComparison::new(checkpoint);
+    // Binary text order is the signed inventory's UUID byte order. The first
+    // page has no lower bound: a malformed first row must be met, not skipped.
+    let mut cursor: Option<(String, i64)> = None;
+    let columns = format!("SELECT {COLUMNS},prev_hash,event_hash FROM events");
+    let limit = crate::ledger_codec::VERIFY_PAGE_ROWS;
+    let first_sql = format!("{columns} ORDER BY stream_id,sequence_number LIMIT {limit}");
+    let next_sql = format!(
+        "{columns} WHERE stream_id>? OR (stream_id=? AND sequence_number>?) \
+         ORDER BY stream_id,sequence_number LIMIT {limit}"
+    );
+    loop {
+        let rows = match &cursor {
+            None => query(connection, &first_sql, vec![]).await,
+            Some((stream, sequence)) => {
+                let after = vec![T(stream.clone()), T(stream.clone()), I(*sequence)];
+                query(connection, &next_sql, after).await
+            }
+        }
+        .map_err(unreadable)?;
+        for row in &rows {
+            let sequence = row.integer(0).map_err(unreadable)?;
+            let stream = row.text(1).map_err(unreadable)?;
+            let version = row.integer(2).map_err(unreadable)?;
+            // Coordinates first: a row that cannot be located is never decoded.
+            let at = crate::ledger_codec::LedgerRowCoordinates::parse(sequence, &stream, version)
+                .ok_or(LedgerVerifyError::Unreadable)?;
+            let header = decode(row).ok().map(|recorded| recorded.header);
+            // Not the declared 32-byte blob: chain evidence that cannot link,
+            // reported at the row's own coordinates.
+            let prev_hash = row.blob(10).unwrap_or_default();
+            let stored_hash = row.blob(11).unwrap_or_default();
+            comparison
+                .push(&crate::ledger_codec::ledger_row_facts(
+                    at,
+                    header.as_ref(),
+                    &prev_hash,
+                    &stored_hash,
+                ))
+                .map_err(LedgerVerifyError::Mismatch)?;
+            cursor = Some((stream, sequence));
+        }
+        if rows.len() < crate::ledger_codec::VERIFY_PAGE_ROWS {
+            break;
+        }
+    }
+    comparison
+        .finish(LedgerSnapshotFacts {
+            observed_through: u64::try_from(observed).map_err(|_| LedgerVerifyError::Unreadable)?,
+            cutoff_is_boundary,
+        })
+        .map_err(LedgerVerifyError::Mismatch)
 }
 
 async fn checkpoint_rows(

@@ -474,3 +474,307 @@ async fn stream_rows_are_objects_and_may_be_reordered() {
     );
     verify(&reordered, ledger(), &trusted).expect("reordered row verifies");
 }
+
+mod ledger_comparison {
+    use super::{ledger, CheckpointDay};
+    use ideapot_application::{
+        checkpoint::{
+            compare_ledger_rows, LedgerMismatch, LedgerMismatchAt, LedgerMismatchReason,
+            LedgerRowFacts, LedgerSnapshotFacts, LedgerVerified, StreamCheckpoint, StreamTail,
+        },
+        Uuid,
+    };
+    use LedgerMismatchReason::{Boundary, Chain, Missing, Payload, Tail, Unexpected};
+
+    const A: u128 = 0xa;
+    const B: u128 = 0xb;
+    const C: u128 = 0xc;
+
+    fn link_hash(stream: u128, version: u64, salt: u8) -> [u8; 32] {
+        let mut hash = [salt; 32];
+        hash[..16].copy_from_slice(&stream.to_be_bytes());
+        hash[16..24].copy_from_slice(&version.to_be_bytes());
+        hash
+    }
+
+    /// One internally consistent stream whose versions sit at the given global sequences.
+    fn chain(stream: u128, seqs: &[u64], salt: u8) -> Vec<LedgerRowFacts> {
+        let mut prev = [0u8; 32];
+        seqs.iter()
+            .zip(1u64..)
+            .map(|(&global_seq, version)| {
+                let hash = link_hash(stream, version, salt);
+                let row = LedgerRowFacts {
+                    global_seq,
+                    stream_id: Uuid::from_u128(stream),
+                    version,
+                    payload_valid: true,
+                    prev_hash: prev,
+                    stored_hash: hash,
+                    computed_hash: hash,
+                };
+                prev = hash;
+                row
+            })
+            .collect()
+    }
+
+    fn ordered(streams: Vec<Vec<LedgerRowFacts>>) -> Vec<LedgerRowFacts> {
+        let mut rows: Vec<_> = streams.into_iter().flatten().collect();
+        rows.sort_by_key(|row| (*row.stream_id.as_bytes(), row.global_seq));
+        rows
+    }
+
+    fn signed(cutoff: u64, streams: &[(u128, u64)]) -> StreamCheckpoint {
+        let tails = streams
+            .iter()
+            .map(|&(stream, version)| StreamTail {
+                stream_id: Uuid::from_u128(stream),
+                version,
+                tail: link_hash(stream, version, 0),
+            })
+            .collect();
+        StreamCheckpoint::new(
+            ledger(),
+            CheckpointDay::parse("2026-12-16").expect("day"),
+            cutoff,
+            tails,
+        )
+        .expect("checkpoint")
+    }
+
+    fn snapshot(observed_through: u64) -> LedgerSnapshotFacts {
+        LedgerSnapshotFacts {
+            observed_through,
+            cutoff_is_boundary: true,
+        }
+    }
+
+    fn run(
+        checkpoint: &StreamCheckpoint,
+        rows: &[LedgerRowFacts],
+        observed_through: u64,
+    ) -> Result<LedgerVerified, LedgerMismatch> {
+        compare_ledger_rows(checkpoint, rows, snapshot(observed_through))
+    }
+
+    fn at(reason: LedgerMismatchReason, stream: u128, version: u64) -> LedgerMismatch {
+        LedgerMismatch {
+            reason,
+            at: Some(LedgerMismatchAt {
+                stream_id: Uuid::from_u128(stream),
+                version,
+            }),
+        }
+    }
+
+    fn ok(signed_through: u64, observed_through: u64) -> Result<LedgerVerified, LedgerMismatch> {
+        Ok(LedgerVerified {
+            signed_through,
+            observed_through,
+        })
+    }
+
+    #[test]
+    fn empty_and_new_streams_only_are_unattested_ranges() {
+        assert_eq!(run(&signed(0, &[]), &[], 0), ok(0, 0));
+        let rows = ordered(vec![chain(A, &[1, 3], 0), chain(B, &[2], 0)]);
+        assert_eq!(run(&signed(0, &[]), &rows, 3), ok(0, 3));
+    }
+
+    #[test]
+    fn signed_prefix_with_appends_and_new_streams_verifies() {
+        let rows = ordered(vec![
+            chain(A, &[1, 3, 4], 0),
+            chain(B, &[2], 0),
+            chain(C, &[5], 0),
+        ]);
+        let cp = signed(3, &[(A, 2), (B, 1)]);
+        assert_eq!(run(&cp, &rows, 5), ok(3, 5));
+        let prefix_only: Vec<_> = rows
+            .iter()
+            .filter(|row| row.global_seq <= 3)
+            .copied()
+            .collect();
+        assert_eq!(run(&cp, &prefix_only, 3), ok(3, 3));
+    }
+
+    #[test]
+    fn absent_signed_streams_are_found_at_both_ends_and_even_below_the_cutoff() {
+        let lowest = Uuid::from_bytes([0u8; 16]);
+        let highest = Uuid::from_bytes([0xff; 16]);
+        let make = |ids: &[Uuid]| {
+            let tails = ids
+                .iter()
+                .map(|&stream_id| StreamTail {
+                    stream_id,
+                    version: 1,
+                    tail: [1; 32],
+                })
+                .collect();
+            StreamCheckpoint::new(
+                ledger(),
+                CheckpointDay::parse("2026-12-16").expect("day"),
+                5,
+                tails,
+            )
+            .expect("checkpoint")
+        };
+        let missing = |id| LedgerMismatch {
+            reason: Missing,
+            at: Some(LedgerMismatchAt {
+                stream_id: id,
+                version: 1,
+            }),
+        };
+        let rows = ordered(vec![chain(A, &[9], 0)]);
+        let observed = snapshot(9);
+        assert_eq!(
+            compare_ledger_rows(&make(&[lowest]), &rows, observed),
+            Err(missing(lowest))
+        );
+        assert_eq!(
+            compare_ledger_rows(&make(&[highest]), &rows, observed),
+            Err(missing(highest))
+        );
+        // No rows at all and H < C: the absent stream is reported, not the boundary.
+        assert_eq!(
+            compare_ledger_rows(&make(&[lowest, highest]), &[], snapshot(0)),
+            Err(missing(lowest))
+        );
+    }
+
+    #[test]
+    fn cutoff_above_every_row_is_a_boundary_only_without_a_located_cause() {
+        assert_eq!(
+            run(&signed(3, &[]), &[], 0),
+            Err(LedgerMismatch {
+                reason: Boundary,
+                at: None
+            })
+        );
+        let rows = ordered(vec![chain(A, &[1, 2, 3], 0)]);
+        let not_boundary = LedgerSnapshotFacts {
+            observed_through: 3,
+            cutoff_is_boundary: false,
+        };
+        assert_eq!(
+            compare_ledger_rows(&signed(3, &[(A, 3)]), &rows, not_boundary),
+            Err(LedgerMismatch {
+                reason: Boundary,
+                at: None
+            })
+        );
+        // A shortened signed stream is located even though the cutoff is also bad.
+        assert_eq!(
+            compare_ledger_rows(&signed(3, &[(A, 4)]), &rows, not_boundary),
+            Err(at(Missing, A, 4))
+        );
+    }
+
+    #[test]
+    fn truncation_extra_rows_and_unsigned_prefix_streams_are_located() {
+        let cp = signed(4, &[(A, 3)]);
+        // Truncated after v1, including when the row at the cutoff vanished.
+        let rows = ordered(vec![chain(A, &[1], 0)]);
+        assert_eq!(run(&cp, &rows, 1), Err(at(Missing, A, 2)));
+        // v3 crosses the cutoff: not an unsigned append.
+        let rows = ordered(vec![chain(A, &[1, 2, 5], 0)]);
+        assert_eq!(run(&cp, &rows, 5), Err(at(Missing, A, 3)));
+        // Extra prefix row beyond the signed version.
+        let rows = ordered(vec![chain(A, &[1, 2, 3, 4], 0)]);
+        assert_eq!(run(&cp, &rows, 4), Err(at(Unexpected, A, 4)));
+        // Wholly extra stream below the cutoff.
+        let rows = ordered(vec![chain(A, &[1, 2, 3], 0), chain(B, &[4], 0)]);
+        assert_eq!(run(&cp, &rows, 4), Err(at(Unexpected, B, 1)));
+    }
+
+    #[test]
+    fn rows_fail_in_gap_duplicate_payload_link_order_inside_a_stream() {
+        let cp = signed(3, &[(A, 3)]);
+        let mut gap = chain(A, &[1, 2, 3], 0);
+        gap.remove(1);
+        assert_eq!(run(&cp, &gap, 3), Err(at(Missing, A, 2)));
+
+        let mut dup = chain(A, &[1, 2, 3], 0);
+        dup[2].version = 2;
+        assert_eq!(run(&cp, &dup, 3), Err(at(Chain, A, 2)));
+
+        let mut payload = chain(A, &[1, 2, 3], 0);
+        payload[1].payload_valid = false;
+        payload[1].prev_hash = [9; 32];
+        assert_eq!(run(&cp, &payload, 3), Err(at(Payload, A, 2)));
+
+        let mut link = chain(A, &[1, 2, 3], 0);
+        link[1].prev_hash = [9; 32];
+        assert_eq!(run(&cp, &link, 3), Err(at(Chain, A, 2)));
+
+        let mut stored = chain(A, &[1, 2, 3], 0);
+        stored[2].stored_hash = [9; 32];
+        assert_eq!(run(&cp, &stored, 3), Err(at(Chain, A, 3)));
+    }
+
+    #[test]
+    fn earliest_stream_in_uuid_order_wins_and_prefix_beats_suffix() {
+        let cp = signed(4, &[(A, 2), (B, 2)]);
+        let mut a = chain(A, &[1, 2, 5, 6], 0);
+        a[2].prev_hash = [9; 32];
+        let mut b = chain(B, &[3, 4], 0);
+        b[0].payload_valid = false;
+        let mut c = chain(C, &[7], 0);
+        c[0].payload_valid = false;
+        // The unsigned suffix break of A does not hide B's prefix break.
+        assert_eq!(
+            run(&cp, &ordered(vec![a.clone(), b.clone(), c.clone()]), 7),
+            Err(at(Payload, B, 1))
+        );
+        // Without a prefix fault the first suffix fault is reported, not C's.
+        b[0].payload_valid = true;
+        assert_eq!(
+            run(&cp, &ordered(vec![a.clone(), b.clone(), c]), 7),
+            Err(at(Chain, A, 3))
+        );
+        // Two broken prefixes: only the first stream appears.
+        b[1].prev_hash = [8; 32];
+        a[1].payload_valid = false;
+        assert_eq!(run(&cp, &ordered(vec![a, b]), 7), Err(at(Payload, A, 2)));
+    }
+
+    #[test]
+    fn suffix_rows_get_local_checks_but_no_signature_credit() {
+        let cp = signed(2, &[(A, 2)]);
+        let mut rows = chain(A, &[1, 2, 3, 4], 0);
+        rows[2].prev_hash = [7; 32];
+        assert_eq!(run(&cp, &ordered(vec![rows]), 4), Err(at(Chain, A, 3)));
+        // A new stream beginning above version 1 is a gap, not an allowed start.
+        let mut new_stream = chain(B, &[3, 4], 0);
+        new_stream.remove(0);
+        new_stream[0].global_seq = 3;
+        let rows = ordered(vec![chain(A, &[1, 2], 0), new_stream]);
+        assert_eq!(run(&cp, &rows, 3), Err(at(Missing, B, 1)));
+    }
+
+    #[test]
+    fn ledger_verification_two_pole_rejects_recomputed_prefix() {
+        let cp = signed(3, &[(A, 3)]);
+        let clean = ordered(vec![chain(A, &[1, 2, 3], 0)]);
+        assert_eq!(run(&cp, &clean, 3), ok(3, 3));
+
+        // Every payload, link and hash recomputes, only the chain differs.
+        let replaced = ordered(vec![chain(A, &[1, 2, 3], 7)]);
+        assert_eq!(run(&cp, &replaced, 3), Err(at(Tail, A, 3)));
+        // The same replacement verifies against evidence that signed it.
+        let resigned = StreamCheckpoint::new(
+            ledger(),
+            CheckpointDay::parse("2026-12-16").expect("day"),
+            3,
+            vec![StreamTail {
+                stream_id: Uuid::from_u128(A),
+                version: 3,
+                tail: link_hash(A, 3, 7),
+            }],
+        )
+        .expect("checkpoint");
+        assert_eq!(run(&resigned, &replaced, 3), ok(3, 3));
+    }
+}

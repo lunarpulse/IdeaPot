@@ -218,6 +218,63 @@ impl PersistenceHarness for TursoHarness {
         let commit = TursoCommit::new(backend.database.clone());
         Some(Arc::new(ideapot_adapters::turso::TursoLedger::new(&commit)))
     }
+    async fn ledger_verification_reader(
+        &self,
+    ) -> Option<Arc<dyn ideapot_application::ports::LedgerVerificationReadPort>> {
+        let backend = self.active.lock().await.clone()?;
+        let commit = TursoCommit::new(backend.database.clone());
+        Some(Arc::new(ideapot_adapters::turso::TursoLedger::new(&commit)))
+    }
+    async fn change_stored_payload(&self, position: u64) {
+        let backend = self
+            .active
+            .lock()
+            .await
+            .clone()
+            .expect("fresh database before changing a payload");
+        connect(&backend.database)
+            .expect("tamper connection")
+            .execute_batch(&format!(
+                "UPDATE events SET payload = X'00' WHERE sequence_number = {position};"
+            ))
+            .await
+            .expect("change stored payload");
+    }
+    async fn nest_stored_metadata(&self, position: u64, depth: usize) {
+        let backend = self
+            .active
+            .lock()
+            .await
+            .clone()
+            .expect("fresh database before changing metadata");
+        let nested = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+        connect(&backend.database)
+            .expect("tamper connection")
+            .execute_batch(&format!(
+                "UPDATE events SET metadata = '{nested}' WHERE sequence_number = {position};"
+            ))
+            .await
+            .expect("nest stored metadata");
+    }
+    async fn rewrite_stored_link(&self, position: u64, prev_hash: [u8; 32], hash: [u8; 32]) {
+        let backend = self
+            .active
+            .lock()
+            .await
+            .clone()
+            .expect("fresh database before rewriting a link");
+        let hex = |bytes: [u8; 32]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        connect(&backend.database)
+            .expect("tamper connection")
+            .execute_batch(&format!(
+                "UPDATE events SET prev_hash = X'{}', event_hash = X'{}' \
+                 WHERE sequence_number = {position};",
+                hex(prev_hash),
+                hex(hash)
+            ))
+            .await
+            .expect("rewrite stored link");
+    }
     fn fixture_principals(&self) -> Vec<Uuid> {
         vec![Uuid::from_u128(1)]
     }
@@ -1520,6 +1577,29 @@ fn turso_stream_checkpoint_conformance() {
         .expect("spawn runner");
     let scenarios = runner.join().expect("checkpoint conformance");
     assert!(scenarios > 0, "no checkpoint scenario ran");
+}
+
+// Own runtime thread with a large stack, as for the checkpoint scenario.
+#[test]
+fn turso_ledger_verification_conformance() {
+    let runner = std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(4)
+                .enable_all()
+                .build()
+                .expect("runtime")
+                .block_on(async {
+                    ideapot_application::testkit::conformance::ledger_verification::run(
+                        &TursoHarness::default(),
+                    )
+                    .await
+                })
+        })
+        .expect("spawn runner");
+    let scenarios = runner.join().expect("ledger verification conformance");
+    assert!(scenarios > 0, "no ledger verification scenario ran");
 }
 
 // A stored stream id in any spelling but the canonical lowercase hyphenated

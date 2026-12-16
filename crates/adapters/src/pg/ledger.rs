@@ -20,13 +20,18 @@ use std::collections::{BTreeMap, HashMap};
 use tracing::instrument;
 
 use crate::event_wire::{domain_event_payload, event_type_name};
-use crate::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+use crate::ledger_codec::{
+    ledger_row_facts, reconstruct_event, verify_reconstructed_event_payload, LedgerRowCoordinates,
+    VERIFY_PAGE_ROWS,
+};
 
 use ideapot_application::{
+    checkpoint::{LedgerRowComparison, LedgerSnapshotFacts, LedgerVerified, StreamCheckpoint},
     ports::{
         ledger::{
-            AppendResult, LedgerReaderPort, LedgerWriteError, LedgerWriterPort,
-            StreamCheckpointRead, StreamCheckpointReadError, StreamCheckpointReadPort,
+            AppendResult, LedgerReaderPort, LedgerVerificationReadPort, LedgerVerifyError,
+            LedgerWriteError, LedgerWriterPort, StreamCheckpointRead, StreamCheckpointReadError,
+            StreamCheckpointReadPort,
         },
         persistence::PortError,
         realtime::{EventScope, ReplayBatch, SequencedEvent},
@@ -703,6 +708,162 @@ impl StreamCheckpointReadPort for PgLedgerReader {
             tails,
         })
     }
+}
+
+#[async_trait]
+impl LedgerVerificationReadPort for PgLedgerReader {
+    async fn verify_against_checkpoint(
+        &self,
+        checkpoint: &StreamCheckpoint,
+    ) -> Result<LedgerVerified, LedgerVerifyError> {
+        Box::pin(verify_snapshot(&self.pool, checkpoint)).await
+    }
+}
+
+// Never echoes the database error: a verification report carries no storage text.
+fn unreadable(_: sqlx::Error) -> LedgerVerifyError {
+    LedgerVerifyError::Unreadable
+}
+
+/// One read-only REPEATABLE READ snapshot: head, boundary and every row page
+/// come from it, so a concurrent batch is seen entirely or not at all. Writers
+/// are serialized by the ledger barrier lock until they commit, so the
+/// snapshot is always a prefix of the commit order.
+async fn verify_snapshot(
+    pool: &PgPool,
+    checkpoint: &StreamCheckpoint,
+) -> Result<LedgerVerified, LedgerVerifyError> {
+    let cutoff = i64::try_from(checkpoint.cutoff()).map_err(|_| LedgerVerifyError::Unreadable)?;
+    let mut tx = pool.begin().await.map_err(unreadable)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .map_err(unreadable)?;
+    let observed: i64 =
+        sqlx::query_scalar("SELECT COALESCE(MAX(sequence_number), 0)::bigint FROM events")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(unreadable)?;
+    let cutoff_is_boundary = if cutoff == 0 {
+        true
+    } else {
+        let own: Option<String> =
+            sqlx::query_scalar("SELECT command_id::text FROM events WHERE sequence_number = $1")
+                .bind(cutoff)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(unreadable)?;
+        let next: Option<String> = sqlx::query_scalar(
+            "SELECT command_id::text FROM events WHERE sequence_number > $1 \
+             ORDER BY sequence_number LIMIT 1",
+        )
+        .bind(cutoff)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(unreadable)?;
+        // Same predicate as the checkpoint tail read.
+        matches!(own, Some(own) if next.as_deref() != Some(own.as_str()))
+    };
+
+    let mut comparison = LedgerRowComparison::new(checkpoint);
+    // One ordered pass inside the snapshot, read through a cursor in fixed-size
+    // pages: the sort happens once, with no per-page rescan and no synthetic
+    // lower bound a malformed first row could fall below. Raw byte order of the
+    // canonical UUID text is the signed inventory's order; the "C" collation
+    // keeps it independent of the database locale.
+    sqlx::query(
+        "DECLARE ledger_verification NO SCROLL CURSOR FOR \
+         SELECT sequence_number, stream_id::text AS stream_id, stream_version, \
+                schema_version, event_type, actor_kind, actor_id, \
+                payload, metadata, event_hash, prev_hash, \
+                event_id, causation_id, correlation_id, \
+                (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis, \
+                (EXTRACT(EPOCH FROM recorded_at) * 1000000)::bigint AS recorded_at_micros \
+         FROM events \
+         ORDER BY stream_id::text COLLATE \"C\", sequence_number",
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(unreadable)?;
+    let fetch = format!("FETCH FORWARD {VERIFY_PAGE_ROWS} FROM ledger_verification");
+    loop {
+        let rows = sqlx::query(sqlx::AssertSqlSafe(fetch.clone()))
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(unreadable)?;
+        for row in &rows {
+            let sequence: i64 = row.try_get("sequence_number").map_err(unreadable)?;
+            let stream: String = row.try_get("stream_id").map_err(unreadable)?;
+            let version: i64 = row.try_get("stream_version").map_err(unreadable)?;
+            // Coordinates first: a row that cannot be located is never decoded.
+            let at = LedgerRowCoordinates::parse(sequence, &stream, version)
+                .ok_or(LedgerVerifyError::Unreadable)?;
+            // Not the declared 32-byte value: chain evidence that cannot link,
+            // reported at the row's own coordinates.
+            let prev_hash: Vec<u8> = row.try_get("prev_hash").unwrap_or_default();
+            let stored_hash: Vec<u8> = row.try_get("event_hash").unwrap_or_default();
+            let header = verification_header(row);
+            comparison
+                .push(&ledger_row_facts(
+                    at,
+                    header.as_ref(),
+                    &prev_hash,
+                    &stored_hash,
+                ))
+                .map_err(LedgerVerifyError::Mismatch)?;
+        }
+        if rows.len() < VERIFY_PAGE_ROWS {
+            break;
+        }
+    }
+    tx.rollback().await.map_err(unreadable)?;
+    comparison
+        .finish(LedgerSnapshotFacts {
+            observed_through: u64::try_from(observed).map_err(|_| LedgerVerifyError::Unreadable)?,
+            cutoff_is_boundary,
+        })
+        .map_err(LedgerVerifyError::Mismatch)
+}
+
+/// The header the writer hashed, or `None` when the content columns do not
+/// reconstruct it. Every read is fallible: stored JSON deeper than the decoder
+/// allows is a row that does not reconstruct, not a panic. Unlike the replay
+/// decode, an unknown actor kind is corruption here, not a Human.
+fn verification_header(row: &PgRow) -> Option<EventHeader> {
+    let event_type: String = row.try_get("event_type").ok()?;
+    let kind = match row.try_get::<String, _>("actor_kind").ok()?.as_str() {
+        "Agent" => ActorKind::Agent,
+        "Human" => ActorKind::Human,
+        "System" => ActorKind::System,
+        _ => return None,
+    };
+    let metadata: serde_json::Value = row.try_get("metadata").ok()?;
+    let event = reconstruct_event(&event_type, &metadata).ok()?;
+    let payload = CanonicalBytes::from_storage(row.try_get("payload").ok()?);
+    verify_reconstructed_event_payload(&event_type, &event, &payload).ok()?;
+    let identity = |column: &str| -> Option<Uuid> {
+        let raw: Option<String> = row.try_get(column).ok()?;
+        parse_canonical_uuid(column, raw.as_deref()?).ok()
+    };
+    let recorded_at = if metadata["recorded_at_micros"] == true {
+        row.try_get("recorded_at_micros").ok()?
+    } else {
+        row.try_get("recorded_at_millis").ok()?
+    };
+    Some(EventHeader {
+        schema_version: u32::try_from(row.try_get::<i32, _>("schema_version").ok()?).ok()?,
+        event_id: identity("event_id")?,
+        causation_id: identity("causation_id")?,
+        correlation_id: identity("correlation_id")?,
+        actor: Actor {
+            kind,
+            id: row.try_get("actor_id").ok()?,
+        },
+        recorded_at,
+        stream_id: parse_canonical_uuid("stream_id", &row.try_get::<String, _>("stream_id").ok()?)
+            .ok()?,
+        payload,
+    })
 }
 
 fn read_database_error(error: sqlx::Error, operation: &str) -> PortError {

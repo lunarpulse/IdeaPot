@@ -88,6 +88,7 @@ gate_ids! {
     FreezeBeforeAutonomy,
     // Epic 8
     StreamCheckpointSignature,
+    LedgerVerificationPrefix,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -183,6 +184,7 @@ pub const REGISTRY: &[GateEntry] = &[
     GateEntry { id: GateId::ClarificationPromotionEdge, epic: 6, kind: GateKind::Port, status: GateStatus::Pending, suite: SuiteRequirement::Suite(None) },
     GateEntry { id: GateId::FreezeBeforeAutonomy, epic: 8, kind: GateKind::CiGuard, status: GateStatus::Pending, suite: SuiteRequirement::None },
     GateEntry { id: GateId::StreamCheckpointSignature, epic: 8, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "checkpoint_signature_two_pole_rejects_changed_tail" })) },
+    GateEntry { id: GateId::LedgerVerificationPrefix, epic: 8, kind: GateKind::Port, status: GateStatus::Implemented, suite: SuiteRequirement::Suite(Some(MutationEvidence { two_pole_test: "ledger_verification_two_pole_rejects_recomputed_prefix" })) },
 ];
 
 /// A registry consistency failure.

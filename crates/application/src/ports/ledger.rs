@@ -189,3 +189,36 @@ pub trait StreamCheckpointReadPort: Send + Sync {
         cutoff: Option<u64>,
     ) -> Result<StreamCheckpointRead, StreamCheckpointReadError>;
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LedgerVerifyError {
+    Mismatch(crate::checkpoint::LedgerMismatch),
+    /// The snapshot could not be read, or a malformed row could not be located.
+    /// Deliberately carries no underlying error text.
+    Unreadable,
+}
+
+impl core::fmt::Display for LedgerVerifyError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Mismatch(mismatch) => {
+                write!(f, "ledger disagrees with checkpoint: {:?}", mismatch.reason)
+            }
+            Self::Unreadable => f.write_str("ledger snapshot unreadable"),
+        }
+    }
+}
+
+impl std::error::Error for LedgerVerifyError {}
+
+/// Read-only comparison of one ledger snapshot with an authenticated
+/// checkpoint. Reads identity, link and hash columns plus what is needed to
+/// re-derive each canonical payload; returns positions or a classified
+/// mismatch, never row content.
+#[async_trait]
+pub trait LedgerVerificationReadPort: Send + Sync {
+    async fn verify_against_checkpoint(
+        &self,
+        checkpoint: &crate::checkpoint::StreamCheckpoint,
+    ) -> Result<crate::checkpoint::LedgerVerified, LedgerVerifyError>;
+}
