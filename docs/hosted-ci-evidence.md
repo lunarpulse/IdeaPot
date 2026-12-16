@@ -1,0 +1,159 @@
+# Hosted CI evidence
+
+Pre-run checklist and result record for ticket 13.8. The administrator runs `CI` and `Determinism Guards` on the hosted
+repository and reads the results; the agent only prepares this sheet, and fixes a failure that occurs only on the hosted
+runner when the administrator hands over its log. Decision D81 (2026-12-16): hosted CI is a **private GitHub repository
+with GitHub Actions**; a result from any other remote (for example the earlier Gitea runs) is not evidence for it.
+
+This sheet is an **unfilled template**. Nothing here is a pass: a run counts only when its job states below are read from
+the hosted run page for the target SHA.
+
+## Rules
+
+- Never write a secret, key, password, token or operations data here or in a CI input. The workflows register no product
+  secret and no external model key; if one seems to be needed, stop and report it.
+- A local result, or a success at another SHA, never replaces a hosted result for the target SHA.
+- Not evidence: `queued` / `waiting`, `cancelled`, `skipped`, a job that failed while installing Rust, Docker or a pinned
+  tool, an out-of-space (`ENOSPC`) or runner-lost failure, and an artifact upload that succeeded while the job failed.
+  Record each as it is; none of them is a pass or a "did not run" verdict by itself.
+- Never skip a test, loosen an assertion or raise a timeout to get a pass; never reduce the backend or OS matrix.
+
+## 1. Remote and permissions (before pushing)
+
+- [ ] Remote (the private GitHub repository): `<administrator>`. The main branch of `git@github.com:lunarpulse/IdeaPot.git`
+  already received pushes on 2026-12-16; its existing runs may be checked first, but only a run whose target SHA equals the
+  one recorded below counts.
+- [ ] Settings → Actions → General allows Actions for the repository and the pinned actions used by the workflows
+  (`actions/checkout@v4`, `dtolnay/rust-toolchain@stable`, `Swatinem/rust-cache@v2`, `actions/upload-artifact` pinned by
+  SHA).
+- [ ] Both workflows trigger on `push` to `main` or a pull request **targeting** `main` of this remote
+  (`.github/workflows/ci.yml`, `.github/workflows/determinism.yml`). Do not depend on a manual start or a push to another
+  remote.
+- [ ] The workflow files at the target SHA are the ones in this repository (no local edit left unpushed).
+- [ ] No repository secret is needed; none is registered for CI.
+- [ ] Actions minutes: macOS runners are billed at a higher multiplier than Linux on private repositories; the golden replay
+  runs on `macos-latest` once per push.
+
+## 2. Runner resources (write the observed value, not the expectation)
+
+| Need | Workflow job(s) | Observed / confirmed |
+|---|---|---|
+| `ubuntu-latest` hosted runner | every job except the macOS leg | `<administrator>` |
+| `macos-latest` hosted runner | `Golden replay (canonical vectors, macos-latest)` | `<administrator>` |
+| Rust 1.99.0 with `wasm32-unknown-unknown`, Clippy, rustfmt (installed by the workflow) and network to fetch them | Rust jobs | `<administrator>` |
+| `jq` on `ubuntu-latest` | `Guard A: adapters !→ domain` | `<administrator>` |
+| Network to pull `postgres:18.6`, `rustfs/rustfs:1.0.4@sha256:ed9210d6…`, the compose images, crates.io, and the digest-pinned tool downloads in `e2e/compose-e2e.sh` (binaryen, wasm-bindgen, esbuild, tailwindcss; npm registry) | conformance, both e2e jobs | `<administrator>` |
+| Linux x86_64 runner with Docker daemon, Docker Compose, Buildx and OpenSSL; the checkout must be readable by the daemon (the e2e script refuses non-x86_64) | `Compose e2e (pg)`, `Compose e2e (turso)` | `<administrator>` |
+| Free disk: workspace / temporary directory / Docker storage (`df -h` of each, GiB) | all Rust jobs and both e2e jobs (the 2026-12-01 Gitea runs failed with `ENOSPC` while installing Rust) | workspace `<GiB>`, temp `<GiB>`, Docker `<GiB>` |
+| Concurrency: number of jobs the runner pool runs at once (the workflows declare no `concurrency` group) | whole run | `<administrator>` |
+
+Declared limits, so a timeout is read correctly: only `Compose e2e` declares a limit, **180 minutes per backend**. No other
+job declares a time limit, CPU, memory or disk size. A full local e2e run takes about 35–45 minutes per backend; that is not
+a hosted guarantee. The two e2e jobs use different Compose project names (`ideapot-e2e-<backend>-…`) and only tear down their
+own project.
+
+## 3. Target and trigger
+
+- Target SHA (40 hex, the commit pushed to the remote's `main` or the PR head): `<sha>`
+- Push or PR: `<push|pull request #n>`
+- Date (ISO `YYYY-MM-DD`): `<date>`
+- `.env`: the e2e jobs start with `--ci-env`; the checkout has no `.env`, so the script fills only the `replace-with-*`
+  values and an empty `CURSOR_KEY` with random hex. An existing `.env` is kept as is and never completed.
+
+## 4. Required jobs
+
+`CI` — every job must show `success` for the target SHA.
+
+| Job | Run ID / job URL | State |
+|---|---|---|
+| Build server | `<url>` | `<state>` |
+| Build daemon | `<url>` | `<state>` |
+| Build web (wasm32) (build and Clippy) | `<url>` | `<state>` |
+| Build cli | `<url>` | `<state>` |
+| Clippy (workspace) | `<url>` | `<state>` |
+| Tests (workspace) | `<url>` | `<state>` |
+| Persistence conformance (memory + Turso + PostgreSQL 18.6 + RustFS 1.0.4) | `<url>` | `<state>` |
+| Compose e2e (pg) | `<url>` | `<state>` |
+| Compose e2e (turso) | `<url>` | `<state>` |
+| Format check | `<url>` | `<state>` |
+
+The conformance job must have run, in order: the runner reachability check, `cargo xtask conformance` (memory, Turso and
+PostgreSQL transcripts identical), the ignored `pg_workbench`, `pg_ledger` + `pg_access_upgrade`, `pg_command_guard`,
+`pg_sharing` + `pg_context_change` and `s3_blob_store` suites. Open the log; a step that did not run is not a pass.
+
+`Determinism Guards` — every job must show `success` for the same SHA.
+
+| Job | Run ID / job URL | State |
+|---|---|---|
+| Guard A: adapters !→ domain | `<url>` | `<state>` |
+| Guard B: wasm-clean web | `<url>` | `<state>` |
+| License gate (AC5: deny + about + headers) (cargo-deny 0.19.9, cargo-about 0.9.0, NOTICE diff) | `<url>` | `<state>` |
+| Positive controls (inverted assertions) | `<url>` | `<state>` |
+| Golden replay (canonical vectors, ubuntu-latest) | `<url>` | `<state>` |
+| Golden replay (canonical vectors, macos-latest) | `<url>` | `<state>` |
+| Fail-closed gate registry + conformance mutation meta-gate (Story 1.1b) | `<url>` | `<state>` |
+| Required: golden replay (needs both golden-replay legs) | `<url>` | `<state>` |
+
+The two commented-out jobs in `determinism.yml` (`drop-rebuild`, `panic-adapter`) are stubs and are not part of the check.
+
+## 5. e2e result per backend
+
+A pass needs the whole Playwright suite and the experience gate, read from the job log and the artifact — an upload that
+succeeded proves nothing. Download `e2e-<backend>-results` (14-day retention; save it before it expires) and read
+`summary.tsv` (stage, exit status, seconds, log path) and `experience-report.md`.
+
+| Field | pg | turso |
+|---|---|---|
+| Run ID / job URL | `<url>` | `<url>` |
+| Stage exit statuses (`<backend>-down`, `<backend>-playwright`, `<backend>-cleanup`; `<backend>-service-logs` on failure) | `<statuses>` | `<statuses>` |
+| Playwright totals (passed / failed / did not run / skipped) | `<counts>` | `<counts>` |
+| Experience gate / report | `<result>` | `<result>` |
+| First failed stage (if any) | `<stage>` | `<stage>` |
+
+## 6. A failed e2e spec: classify, do not excuse
+
+Applies only to a failure listed in README "Known non-deterministic results". Anything else is a real failure: report the
+log to the agent.
+
+1. Keep the first full run and its failing spec name, line and symptom (the `work-mode.spec.ts:94` shared-account ordering
+   contamination — seventeen `Mark as read` buttons — and the empty live-region text are different symptoms; record which).
+2. Rerun **only that spec**, on the same SHA and the same backend, with the same Compose inputs, without `npm ci` side
+   effects being a surprise (`scripts/verify-browser.sh` or the compose command with Playwright arguments):
+   `--project=existing --no-deps <spec>`.
+3. Record both runs side by side. A 15-second request or hydration timeout is not blamed on host load without a measurement
+   (see the README trace procedure). If the isolated rerun also fails, it is a real failure; two failing runs are not a flake.
+4. If the `sharing-defaults` tests report `did not run`, the project depends on `existing`: after the preceding failure is
+   fixed or classified, run `--project=sharing-defaults --no-deps` on that backend and record the result next to the full
+   run. An isolated pass never turns a failed full run into a pass.
+
+| Backend | Spec (file:line) | First run (symptom) | Isolated rerun (run / result) | Classification | `sharing-defaults` isolated rerun |
+|---|---|---|---|---|---|
+| `<backend>` | `<spec>` | `<symptom>` | `<link / result>` | `<known / real>` | `<result or not needed>` |
+
+## 7. Result record (fill after the runs)
+
+- Date: `<date>`
+- Remote: `<remote>`
+- Target SHA: `<sha>`
+- `CI` run ID and URL: `<id> <url>`
+- `Determinism Guards` run ID and URL: `<id> <url>`
+- Outcome per job and backend: the two tables above; for a remaining failure write only the last failed step and the action
+  needed, not a log dump.
+- Fix at a hosted-only failure: the fixing SHA and its run IDs (the administrator reruns the fixed commit and reads its
+  result; the earlier failed run stays recorded).
+- Reruns (links): `<links>`
+- Verdict: `<both workflows green at the target SHA | not yet>` — "green" only when every job in section 4 is `success` and
+  both e2e rows in section 5 passed.
+
+## 8. Where the IDs must be recorded
+
+When both workflows pass, the same SHA and both run IDs go into **both** places (the 13.8 Verify step compares them):
+
+1. `_bmad-output/initiative-ideapot-shared-context/deferred-work.md` — the `hosted-CI evidence pending` item (epic 2 entries
+   7, 9, 10), next to the 2026-12-01 follow-up.
+2. `_bmad-output/initiative-ideapot-shared-context/epic-backend-parity/epic-backend-parity-retrospective.md` — F7 and its
+   2026-12-01 follow-up record.
+
+The earlier epic 2 conformance pass records (Gitea CI #5 at `3dbcfc47cc1ba0b27fca7337f4fa160711f86ad8`) stay as they are;
+they are not replaced by this entry. Until both workflows pass, write a partial result as partial: name the failed or
+missing jobs and do not close the pending item.
