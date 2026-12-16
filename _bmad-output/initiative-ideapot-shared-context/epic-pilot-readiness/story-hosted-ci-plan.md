@@ -3,7 +3,7 @@ title: 'hosted CI 실행 증거: 실행 전 점검표와 결과 기록 양식'
 type: 'chore'
 ticket: '8'
 created: '2026-12-16'
-status: built
+status: blocked
 baseline_revision: 'adc373608088b8697b52aea9192051d8e292971b'
 route: 'oneshot'
 route_source: 'auto'
@@ -19,6 +19,8 @@ context:
   - '{project-root}/.github/workflows/determinism.yml'
 warnings: []
 deferred: []
+blocked_at: "2026-12-16"
+blocked_reason: "Agent checklist done; the hosted CI runs on the administrator's GitHub remote and their IDs and results are not recorded yet"
 ---
 
 ## Implementation Notes

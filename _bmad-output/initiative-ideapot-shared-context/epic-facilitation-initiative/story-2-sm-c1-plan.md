@@ -3,7 +3,7 @@ title: '합성 사안 내부 사용 2회차: 에이전트 준비와 승인 기�
 type: 'chore'
 ticket: '10'
 created: '2026-12-16'
-status: built
+status: blocked
 baseline_revision: 'adc373608088b8697b52aea9192051d8e292971b'
 route: 'oneshot'
 route_source: 'auto'
@@ -19,6 +19,8 @@ context:
   - '{project-root}/docs/internal-use.md'
 warnings: ['human-steps-pending']
 deferred: []
+blocked_at: "2026-12-16"
+blocked_reason: "Agent preparation done; the human SM-C1 session with pseudonyms A, B, C is not held yet and the session date is not set"
 ---
 
 ## Intent
