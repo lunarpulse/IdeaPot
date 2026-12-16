@@ -577,6 +577,181 @@ browser session: the rehearsal drives the CLI and the database, not the web UI. 
 use a bit flip and a deletion made with the rehearsal's own S3 client on its own bucket; the interrupted-write cases
 (a crash between the record write and the commit) are covered by the application's service tests, not by this script.
 
+## Stream checkpoints
+
+**What it is.** Once a day the operator publishes a signed list of every stream the ledger holds at one commit boundary:
+the stream id, its version and the hash at the end of its chain, read from the last stored row. The list lives outside the
+pilot host, in a separate private Git repository, so a change made to the database and its history together can be
+noticed later. It exports no standalone title, body, body digest, payload, metadata, actor or content reference, and it
+computes no new content hash. **Residual limit:** the chain-end hash it publishes commits to the canonical event
+payloads, and some events encode body text or content hashes. Someone who already knows an event's other fields and the
+previous hash in its chain could test a candidate body against a published tail. The checkpoint therefore hides the
+text from reading, not from a guess that can be checked; the repository stays private for that reason too.
+
+**What verification proves, and what it does not.** `verify` proves that a key the operator trusts signed exactly this
+ledger id, this UTC day, this position and this list of stream tails, and that the file was not altered since. It does
+not prove that the operator was honest, that the database still matches (comparing it, finding the first changed stream
+and reporting what was added after the signature is the separate ticket 8.10, which will read these files), that this is
+the latest publication, or that any deletion finished. A key the file names is never trusted by itself: only the
+operator's trust directory decides.
+
+**Who holds what.** Database access, the signing key and Git write access are three separate things and none stands in
+for another.
+
+| Thing | Where | Never |
+|---|---|---|
+| Private seed (32 random bytes, mode 0600 regular file) | An offline signing machine; an encrypted offline copy for backup | On the pilot host, in the app, the daemon, CI, `.env`, this repository, a chat or a shell argument |
+| Trust directory (`<key_id>.pub` raw public keys, optional `<key_id>.window`) | The verifier's and the operator's machines, installed over a channel other than the Git repository; the key id (SHA-256 of the public key) is confirmed by a second channel | Fetched from the store or taken from a checkpoint file |
+| Git deploy key for the checkpoint repository (write, no admin) | The operator's publishing machine | Next to the signing key, on the pilot host, in the product repository or a URL in the store config |
+| Database access for `prepare` | The pilot host, read-only role | The signing machine |
+
+**Commands.** `ideapot-cli checkpoint <command>`; each prints one `checkpoint <command>: ok ...` line (`prune` adds detail
+lines) or one `checkpoint <command>: FAIL <class>: <fixed text>` line on stderr. Nothing from a file, a remote, a key or a
+path is echoed.
+
+| Command | Does | Needs |
+|---|---|---|
+| `prepare --ledger-id UUID --day YYYY-MM-DD [--cutoff N] --out FILE` | Exports the unsigned list from an existing, migrated ledger (never migrates or creates a Turso file; `IDEAPOT_BACKEND` is `postgres` or `turso`). `--cutoff` must be `0` or a commit boundary; the default is the latest. A refused cutoff writes no file | The database only |
+| `sign --input FILE --key-file PATH --out FILE` | Adds `key_id` and `signature` | The offline key; a link or a file readable by group or others is refused |
+| `public-key --key-file PATH --out FILE` | Writes the raw 32-byte public key and prints `key_id=` | The offline key |
+| `verify --input FILE --ledger-id UUID --trust-dir DIR` | Verifies and prints `format day cutoff streams key_id` | Neither database nor network |
+| `publish --input FILE --ledger-id UUID --trust-dir DIR --store-config FILE --record-dir DIR` | Checks locally, creates the slot only when the file's day is today (UTC), fetches the slot back into a fresh scratch directory, verifies that copy, and only then writes the publication record. A future day is refused (exit 1); a past day is only reconciled when its slot already holds this exact file (a missed day is never created late) | The store; no database; a provisioned `--record-dir` |
+| `prune --ledger-id UUID --store-config FILE --record-dir DIR [--as-of UTC] [--apply]` | Dry run by default; with `--apply` removes expired slots using the host clock. `--as-of` places the clock for a dry run only and is refused with `--apply` (exit 2) | The store; a provisioned `--record-dir` |
+
+Outputs are create-only: a file that exists with other bytes is never overwritten (exit 4); the same bytes succeed again.
+
+Exit codes: **0** done; **1** invalid input, signature or trust failure (also a future or missed day, and a record root
+that is not provisioned); **2** usage; **3** `unverified`: the store could not be reached or the copy could not be
+confirmed, nothing was recorded (run the same file again); **4** `conflict`: the store holds different bytes for the
+slot, or a record exists and the store, answering successfully, no longer has its slot, or a record or expiry
+observation is damaged or disagrees with the file: an incident, not a retry.
+
+A publication record is trusted only as a whole: its ledger, a real calendar day, the reference derived from ledger and
+day, a canonical key id, the cutoff and key of the checkpoint it describes, a commit id, and a verification time that is
+not before the slot's day must all agree, or `publish` and `prune` stop with exit 4 and remove nothing. The operator's
+`--record-dir` must already exist (it is provisioned, not created implicitly); only the per-ledger directory beneath it
+is created, and its directory entry is synced before the record is reported. A record that already exists is reported as
+it is stored; a later run never replaces its verification time.
+
+**The store.** One slot per ledger and UTC day: a single parentless commit holding only `checkpoint.json`, on the tag
+`refs/tags/checkpoint-v1/<ledger-uuid>/<UTC-day>`. Never the default branch (its history would keep every file reachable
+after expiry). The store config is a few `key=value` lines: `kind=git`, `ledger_id=<uuid>` and `remote=<remote>`, where
+the remote is `ssh://[user@]host/path`, scp-like `user@host:path`, or (rehearsals) `file:///path` or an absolute local
+path; HTTP(S), any `<helper>::<address>` form, option-looking and whitespace values, tokens in URLs and unknown keys are
+refused. `kind=directory` with `path=` is for rehearsals and tests: its root must already exist, and a missing root is an
+unreachable store, never evidence that a slot is absent. Every `git` the tool runs ignores the operator's repository
+selecting environment (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, object-directory, namespace and
+similar), has hooks off, allows only the `ssh` and `file` transports and reads no system configuration. Its global Git
+configuration is empty unless `IDEAPOT_CHECKPOINT_GIT_CONFIG` names a file (use it for a `core.sshCommand` that selects
+the deploy key); `GIT_SSH` and `GIT_SSH_COMMAND` pass through. Set the repository's rules so that tags under
+`checkpoint-v1/` cannot be changed or deleted by the publishing role; only the expiry role may delete them.
+
+**Daily procedure (UTC).** `scripts/pilot-checkpoint.sh` holds the steps; settings are `IDEAPOT_CHECKPOINT_*` variables
+(see its header), no secret among them.
+
+1. On the pilot host a timer runs `scripts/pilot-checkpoint.sh prepare` shortly after 00:00 UTC. A failure, or a file
+   waiting for a signature, notifies the operator (`IDEAPOT_CHECKPOINT_NOTIFY`).
+2. The operator carries the unsigned file to the signing machine, checks the ledger id, today's date and that the cutoff is
+   not lower than the previous day's, then signs it. Only the signed file travels back.
+3. On the publishing machine: `scripts/pilot-checkpoint.sh publish <signed-file>`. Success prints `published <ref>
+   remote_oid=... verified_at_utc=...` and exits 0; that and the record file are the only evidence of publication.
+4. `scripts/pilot-checkpoint.sh status` (daily, and as an alert) lists days without a record.
+
+Example systemd units for the pilot host (the user, paths and the `IDEAPOT_CHECKPOINT_CLI` that reaches a read-only
+database role are the operator's; the unit file carries no secret):
+
+```ini
+# /etc/systemd/system/ideapot-checkpoint-prepare.service
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/ideapot/checkpoint.env
+ExecStart=/opt/ideapot/scripts/pilot-checkpoint.sh prepare
+# /etc/systemd/system/ideapot-checkpoint-prepare.timer
+[Timer]
+OnCalendar=*-*-* 00:10:00 UTC
+Persistent=true
+[Install]
+WantedBy=timers.target
+```
+
+The same with cron; cron does not export what a sourced file sets, so export it explicitly:
+`10 0 * * * set -a; . /etc/ideapot/checkpoint.env; set +a; /opt/ideapot/scripts/pilot-checkpoint.sh prepare`, with the
+host's time zone set to UTC.
+
+**A new day, no change.** The same rows are signed again under the new day: a day's slot is not skipped because nothing
+changed.
+
+**A missed day.** There is no catch-up: the offline step was skipped or failed, so that day stays unpublished, `publish`
+will not create a slot for a past day, and the operator records it as an incident with the cause. Never sign a past
+date, never use an online or spare key to cover it. Publish the next day normally. If `prepare` ran but the publish was
+interrupted (exit 3, a lost answer, a record that could not be written), run `publish` again with the same signed file
+the same day: it reads the store back, and if the exact file is there it records the verification. On a later day the
+same command only reconciles: if the slot already holds the exact file it records the verification at the real, later
+time; if it holds nothing, the day stays missed (exit 1). A different file for a taken slot is exit 4.
+
+**Key set-up and rotation (operator-initiated).**
+
+1. Generate the seed on the signing machine from the operating system's random source, in a directory only the
+   operator can enter, with the umask set before the file exists, an exclusive create that refuses to overwrite a key,
+   and nothing secret on a command line or in shell history:
+   `( umask 077; set -C; head -c 32 /dev/urandom > /path/private-dir/key )` (a prepared `0700` directory; `set -C`
+   makes the redirect fail if the file exists). Keep an encrypted offline copy, derive the public key with
+   `public-key`, and confirm the printed `key_id` over a second channel. `sign` and `public-key` read the key through one
+   checked descriptor and refuse a link, a non-regular file or any group or other permission.
+2. Install it in every trust directory as `<key_id>.pub`, and give it a window in `<key_id>.window`
+   (`from=YYYY-MM-DD`, optional `to=YYYY-MM-DD`; the day of the file decides). A window file must be named after an
+   installed key's fingerprint and a range that ends before it starts is refused (`verify` exits 1).
+3. To rotate: install the new public key first and set the old key's `to=` to its last signing day and the new key's
+   `from=` to the next day (overlapping windows are allowed during a hand-over). From then on only the new key signs;
+   retire the old private seed from signing but keep it only as long as the operator's custody policy says.
+4. Never remove an old `<key_id>.pub` or its `.window` before the **last** published file signed by it has expired:
+   `prune` prints `key <key_id> keep-until <UTC>` for exactly this. A removed key makes its retained files fail with
+   `signing key is not trusted`.
+5. A leaked private key is not a rotation: stop publishing, record the affected period as an incident, and do not
+   claim earlier trust was restored.
+
+**Retention and expiry.** A slot is kept 365 × 24 hours from its record's `verified_at_utc` (the first confirmed
+publication; a late confirmation counts from its real time). Each day the operator runs
+`scripts/pilot-checkpoint.sh expire` (dry run, lists what is due), reads it, then `... expire --apply`. Apply removes a
+slot only after the whole record validates and a fresh read shows the store still holds exactly the commit the record
+names, holding a checkpoint the record describes; it deletes only that tag (the delete is conditional on the commit; the
+directory rehearsal store moves the file to a private tombstone name and checks its identity before unlinking), writes
+`<day>.expired.json` beside the record after the read-back shows it gone, and never deletes a record, a public key or any
+other ref. Its report separates `removed` (done by this run), `absent` (the store no longer had it; the observation is
+written now) and `already` (an earlier run's valid observation, skipped). A damaged record or observation, a
+store/record mismatch (exit 4) or an unreachable store (exit 3) removes nothing for that slot. `--apply` always uses the
+host clock (keep it in UTC and synchronised); `--as-of` is accepted only for a dry-run rehearsal.
+
+**What expiry does not do.** Deleting the tag does not erase the commit from the hosting service's unreachable objects,
+caches, forks or earlier clones, and the retention is not a physical-erasure promise. A checkpoint exports no body or
+body digest, but see the residual limit under "What it is": a published tail can confirm a guessed body for someone who
+knows the other event fields, and that cannot be taken back by expiry.
+
+**Operator record (separate from `pilot-records.md`).** Keep one dated entry per event in the operator's own log: the
+first real publication (date, `remote_oid`, `verify` result), key creation and custody (where the offline copy is, who can
+reach it; never the key), each rotation (old and new key id, window days), each missed or failed day with cause, each
+exit 3 or 4 with what was done, each expiry apply (count, date) and the repository rules in force. The record sheet of
+13.17 is not changed by this.
+
+**Failure classes and alerts.** Alert on: `prepare` failure or no signature by the end of the UTC day; `status` listing a
+day; exit 3 left unresolved; any exit 4; a record or slot disappearing early; a trust directory that changed without a
+recorded reason. Exit 1 on `verify` of a published file is an incident too (the file, the trust directory or the key
+changed).
+
+**Rehearsal.** The CLI's process tests drive prepare, sign, verify, publish, rotation and expiry against a real ledger
+file, a directory store and a temporary bare Git remote. They are not a pilot publication; the first one on the real
+repository, with the real key and rules, is the operator's step below.
+
+## What the operator does (8.2)
+
+- Create the separate private repository, its deploy key and the rules above; record them.
+- Create the signing seed offline, back it up offline, install and confirm the public key and its window in every trust
+  directory, and record where the custody is.
+- Install the daily timer, notification and `status` alert; make the first real publication, run `verify` on the file
+  fetched from the repository on another machine, and record the date, `remote_oid` and result.
+- Rehearse once on the real repository: a rejected publish (exit 3, then the same file again), one rotation with
+  windows, and an expiry dry run.
+
 ## What the operator does (13.16)
 
 - Measure a sample of the pilot's documents, decide the OQ-5 values (dated decision), put them in

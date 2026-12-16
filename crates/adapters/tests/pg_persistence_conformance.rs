@@ -238,6 +238,12 @@ impl PersistenceHarness for PgHarness {
     fn attributes_streams_to_first_topic(&self) -> bool {
         true
     }
+    async fn stream_checkpoint_reader(
+        &self,
+    ) -> Option<Arc<dyn ideapot_application::ports::StreamCheckpointReadPort>> {
+        let active = self.databases.lock().await.active.clone()?;
+        Some(Arc::new(PgLedgerReader::new(active.pool.clone())))
+    }
     fn fixture_principals(&self) -> Vec<Uuid> {
         vec![Uuid::from_u128(0x100), Uuid::from_u128(0x101)]
     }
@@ -740,4 +746,23 @@ async fn model_admission_conformance() {
             .expect("write PostgreSQL model-admission transcript");
     }
     println!("{transcript}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires PostgreSQL 18.6 via DATABASE_URL or Docker"]
+async fn pg_stream_checkpoint_conformance() {
+    let harness = Arc::new(PgHarness::start().await);
+    let suite_harness = Arc::clone(&harness);
+    // Joined so a scenario panic still drops every throwaway database first.
+    let result = tokio::spawn(async move {
+        ideapot_application::testkit::conformance::stream_checkpoint::run(suite_harness.as_ref())
+            .await
+    })
+    .await;
+    harness.finish().await;
+    let scenarios = match result {
+        Ok(scenarios) => scenarios,
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    };
+    assert!(scenarios > 0, "no checkpoint scenario ran");
 }

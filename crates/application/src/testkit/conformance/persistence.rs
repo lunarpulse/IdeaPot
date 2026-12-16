@@ -112,6 +112,11 @@ pub trait PersistenceHarness: Send + Sync {
     /// its first event (SQL backends) instead of judging each event's own
     /// topic id (the memory backend).
     fn attributes_streams_to_first_topic(&self) -> bool;
+    /// Checkpoint reader over the database of the latest `fresh()`; `None` for
+    /// backends without a ledger of stored hashes.
+    async fn stream_checkpoint_reader(&self) -> Option<Arc<dyn StreamCheckpointReadPort>> {
+        None
+    }
 }
 
 /// Test-only control of a commit paused before it becomes visible.

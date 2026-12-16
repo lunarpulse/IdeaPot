@@ -1786,6 +1786,13 @@ The operator's record of the backup, restore and rotation runs on the pilot host
 restore keeps a withdrawn share and a removed member denied, is [docs/pilot-records.md](docs/pilot-records.md), checked by
 `scripts/check-pilot-records.sh [--file <path>] [--template] [--self-test]`.
 
+Signed stream checkpoints (a daily, content-free list of every stream's version and chain-end hash, signed with an
+offline key and published to a separate private repository, kept 365 days) are in the Stream checkpoints section of
+[docs/pilot-operations.md](docs/pilot-operations.md): `ideapot-cli checkpoint prepare|sign|public-key|verify|publish|prune`
+(exit codes 0 done, 1 invalid, 2 usage, 3 unverified, 4 conflict) and the operator's schedule
+`scripts/pilot-checkpoint.sh prepare|publish|status|expire|--self-test`. Only `prepare` reads the database, and it takes
+`IDEAPOT_BACKEND` as `postgres` or `turso` (any other value is refused there).
+
 ### Native Turso dev backend
 
 The dev backend switch is `IDEAPOT_BACKEND=turso` with the database file in

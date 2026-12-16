@@ -4,6 +4,7 @@
 //! Dependencies: `domain`, `kernel`, `wire`.
 
 pub mod attachment_lifecycle;
+pub mod checkpoint;
 pub mod connectors_config;
 pub mod input_budget;
 pub mod ports;

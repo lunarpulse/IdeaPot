@@ -536,6 +536,24 @@ pub fn verify_reconstructed_event_payload(
     }
 }
 
+/// Typed checkpoint row from stored columns; a row the schema constraints
+/// should have prevented is corruption, reported without echoing its contents.
+pub(crate) fn checkpoint_stream_tail(
+    stream_id: Uuid,
+    version: i64,
+    hash: &[u8],
+) -> Result<ideapot_application::checkpoint::StreamTail, ideapot_application::ports::PortError> {
+    let corrupt =
+        || ideapot_application::ports::PortError::Unavailable("corrupt stream tail row".to_owned());
+    Ok(ideapot_application::checkpoint::StreamTail {
+        stream_id,
+        version: u64::try_from(version)
+            .ok()
+            .filter(|version| *version > 0)
+            .ok_or_else(corrupt)?,
+        tail: hash.try_into().map_err(|_| corrupt())?,
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;

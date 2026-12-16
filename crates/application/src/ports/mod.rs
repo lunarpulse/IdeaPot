@@ -54,7 +54,10 @@ pub use determinism::{ClockPort, IdPort, RngPort};
 pub use extraction::{position_marked, ExtractionOutcome, ExtractionPort, PositionUnit};
 pub use ideapot_kernel::EpistemicTier;
 pub use identity::{IdentityPort, Principal};
-pub use ledger::{AppendResult, LedgerReaderPort, LedgerWriteError, LedgerWriterPort};
+pub use ledger::{
+    AppendResult, LedgerReaderPort, LedgerWriteError, LedgerWriterPort, StreamCheckpointRead,
+    StreamCheckpointReadError, StreamCheckpointReadPort,
+};
 pub use notification::{
     DeliveryStatus, FieldValue, NotificationBody, NotificationError, NotificationKind,
     NotificationPayload, NotificationPort,

@@ -143,3 +143,49 @@ pub trait LedgerReaderPort: Send + Sync {
         scope: &EventScope,
     ) -> Result<ReplayBatch, PortError>;
 }
+
+// ── Stream checkpoint extraction ──────────────────────────────────────────────
+
+/// Last stored row of every stream at one commit boundary of the ledger.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamCheckpointRead {
+    /// The boundary the tails were read at: the requested cutoff, or the latest
+    /// committed position (0 for an empty ledger).
+    pub position: u64,
+    /// One entry per stream that existed at `position`, ascending by stream id.
+    pub tails: Vec<crate::checkpoint::StreamTail>,
+}
+
+#[derive(Debug)]
+pub enum StreamCheckpointReadError {
+    /// The requested cutoff is not 0 or the last event of a committed batch:
+    /// in the future, skipped by a rollback, inside a batch, or not provably
+    /// a batch end. No nearby position is substituted.
+    NotACommitBoundary,
+    Storage(PortError),
+}
+
+impl core::fmt::Display for StreamCheckpointReadError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::NotACommitBoundary => f.write_str("cutoff is not a commit boundary"),
+            Self::Storage(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for StreamCheckpointReadError {}
+
+/// Narrow read of per-stream tails for signed checkpoints. Reads stored
+/// version and chain-end hash columns only; never event bodies, payloads or
+/// metadata, and computes no hash.
+#[async_trait]
+pub trait StreamCheckpointReadPort: Send + Sync {
+    /// Latest boundary when `cutoff` is `None`. Watermark, boundary check and
+    /// rows all come from one consistent snapshot taken after in-flight
+    /// writers have committed or not yet started.
+    async fn read_stream_tails(
+        &self,
+        cutoff: Option<u64>,
+    ) -> Result<StreamCheckpointRead, StreamCheckpointReadError>;
+}

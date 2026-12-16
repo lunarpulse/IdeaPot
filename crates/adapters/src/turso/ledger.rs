@@ -3,7 +3,8 @@ use super::commit::{query, storage_error, Cell, Row, I, T};
 use ideapot_application::{
     ports::{
         realtime::{EventScope, ReplayBatch, SequencedEvent, REPLAY_PAGE_LIMIT},
-        LedgerReaderPort, PortError,
+        LedgerReaderPort, PortError, StreamCheckpointRead, StreamCheckpointReadError,
+        StreamCheckpointReadPort,
     },
     RecordedDomainEvent,
 };
@@ -178,4 +179,110 @@ impl LedgerReaderPort for TursoLedger {
             stream_versions_at_watermark: at,
         })
     }
+}
+#[async_trait::async_trait]
+impl StreamCheckpointReadPort for TursoLedger {
+    async fn read_stream_tails(
+        &self,
+        cutoff: Option<u64>,
+    ) -> Result<StreamCheckpointRead, StreamCheckpointReadError> {
+        use StreamCheckpointReadError::{NotACommitBoundary, Storage};
+        let cutoff = cutoff
+            .map(i64::try_from)
+            .transpose()
+            .map_err(|_| NotACommitBoundary)?;
+        // The mutex orders this read after in-process writers; the explicit
+        // read transaction is what pins one snapshot across processes.
+        let _barrier = self.barrier.lock().await;
+        let mut connection = super::connect(&self.database).map_err(Storage)?;
+        let read = connection
+            .transaction_with_behavior(::turso::transaction::TransactionBehavior::Deferred)
+            .await
+            .map_err(|e| Storage(storage_error(e)))?;
+        let outcome = checkpoint_rows(&read, cutoff).await;
+        read.rollback()
+            .await
+            .map_err(|e| Storage(storage_error(e)))?;
+        let (position, rows) = outcome?;
+        let mut tails = rows
+            .iter()
+            .map(|row| {
+                // Only the canonical lowercase hyphenated spelling is a stored
+                // stream id; anything else is row corruption, reported without
+                // echoing the text.
+                let raw = row.text(0)?;
+                let id: Uuid = raw
+                    .parse()
+                    .ok()
+                    .filter(|id: &Uuid| id.hyphenated().to_string() == raw)
+                    .ok_or_else(|| storage_error("corrupt stream tail row"))?;
+                crate::ledger_codec::checkpoint_stream_tail(id, row.integer(1)?, &row.blob(2)?)
+            })
+            .collect::<Result<Vec<_>, PortError>>()
+            .map_err(Storage)?;
+        tails.sort_by_key(|tail| *tail.stream_id.as_bytes());
+        Ok(StreamCheckpointRead {
+            position: u64::try_from(position).map_err(|_| NotACommitBoundary)?,
+            tails,
+        })
+    }
+}
+
+async fn checkpoint_rows(
+    connection: &::turso::Connection,
+    cutoff: Option<i64>,
+) -> Result<(i64, Vec<Row>), StreamCheckpointReadError> {
+    use StreamCheckpointReadError::{NotACommitBoundary, Storage};
+    let latest = query(
+        connection,
+        "SELECT COALESCE(MAX(sequence_number),0) FROM events",
+        vec![],
+    )
+    .await
+    .map_err(Storage)?[0]
+        .integer(0)
+        .map_err(Storage)?;
+    let position = cutoff.unwrap_or(latest);
+    if cutoff.is_some() && position != 0 {
+        if position > latest {
+            return Err(NotACommitBoundary);
+        }
+        let own = query(
+            connection,
+            "SELECT command_id FROM events WHERE sequence_number=?",
+            vec![I(position)],
+        )
+        .await
+        .map_err(Storage)?;
+        let next = query(
+            connection,
+            "SELECT command_id FROM events WHERE sequence_number>? ORDER BY sequence_number LIMIT 1",
+            vec![I(position)],
+        )
+        .await
+        .map_err(Storage)?;
+        // A batch shares one command id; equal ids cannot be told apart from a
+        // batch, so the position is not proven to be a boundary.
+        let own = own
+            .first()
+            .ok_or(NotACommitBoundary)?
+            .text(0)
+            .map_err(Storage)?;
+        if let Some(next) = next.first() {
+            if next.text(0).map_err(Storage)? == own {
+                return Err(NotACommitBoundary);
+            }
+        }
+    }
+    let rows = query(
+        connection,
+        "SELECT e.stream_id,e.stream_version,e.event_hash FROM events e \
+         JOIN (SELECT stream_id,MAX(sequence_number) AS last FROM events \
+               WHERE sequence_number<=? GROUP BY stream_id) m \
+           ON e.sequence_number=m.last",
+        vec![I(position)],
+    )
+    .await
+    .map_err(Storage)?;
+    Ok((position, rows))
 }

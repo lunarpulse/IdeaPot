@@ -1,3 +1,5 @@
+mod checkpoint;
+mod checkpoint_store;
 mod connectors_check;
 mod recovery;
 
@@ -30,18 +32,19 @@ async fn main() {
         Some("seed") => seed(&args[2..]).await,
         Some("blob-bucket") => blob_bucket(&args[2..]).await,
         Some("connectors") => connectors(&args[2..]).await,
+        Some("checkpoint") => std::process::exit(checkpoint::run(&args[2..]).await),
         Some(
             cmd @ ("recovery-init" | "recovery-check" | "recovery-apply" | "recovery-export"
             | "recovery-import"),
         ) => std::process::exit(recovery::run(cmd, &args[2..]).await),
         Some(cmd) => {
             eprintln!("ideapot-cli: unknown subcommand '{cmd}'");
-            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing|connector-scope · blob-bucket create · connectors check · db-state [--embedded] · migrate · recovery-init|check|apply|export|import · seed");
+            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing|connector-scope · blob-bucket create · checkpoint prepare|sign|public-key|verify|publish · connectors check · db-state [--embedded] · migrate · recovery-init|check|apply|export|import · seed");
             std::process::exit(1);
         }
         None => {
             eprintln!("ideapot-cli: subcommand required");
-            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing|connector-scope · blob-bucket create · connectors check · db-state [--embedded] · migrate · recovery-init|check|apply|export|import · seed");
+            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing|connector-scope · blob-bucket create · checkpoint prepare|sign|public-key|verify|publish · connectors check · db-state [--embedded] · migrate · recovery-init|check|apply|export|import · seed");
             std::process::exit(1);
         }
     };

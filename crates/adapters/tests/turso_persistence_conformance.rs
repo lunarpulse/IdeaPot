@@ -209,6 +209,15 @@ impl PersistenceHarness for TursoHarness {
     fn attributes_streams_to_first_topic(&self) -> bool {
         true
     }
+    async fn stream_checkpoint_reader(
+        &self,
+    ) -> Option<Arc<dyn ideapot_application::ports::StreamCheckpointReadPort>> {
+        let backend = self.active.lock().await.clone()?;
+        // A second commit handle on the same database file keeps its own
+        // in-process barrier, so the read relies on its transaction snapshot.
+        let commit = TursoCommit::new(backend.database.clone());
+        Some(Arc::new(ideapot_adapters::turso::TursoLedger::new(&commit)))
+    }
     fn fixture_principals(&self) -> Vec<Uuid> {
         vec![Uuid::from_u128(1)]
     }
@@ -1487,4 +1496,61 @@ async fn earlier_list_shaped_approvals_seed_keys_from_the_last_list_only() {
         2,
         "the list-shaped history stays"
     );
+}
+
+// Own runtime thread with a large stack: the boxed scenario futures are still
+// deep when polled, and a Turso runner thread has little margin.
+#[test]
+fn turso_stream_checkpoint_conformance() {
+    let runner = std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(4)
+                .enable_all()
+                .build()
+                .expect("runtime")
+                .block_on(async {
+                    ideapot_application::testkit::conformance::stream_checkpoint::run(
+                        &TursoHarness::default(),
+                    )
+                    .await
+                })
+        })
+        .expect("spawn runner");
+    let scenarios = runner.join().expect("checkpoint conformance");
+    assert!(scenarios > 0, "no checkpoint scenario ran");
+}
+
+// A stored stream id in any spelling but the canonical lowercase hyphenated
+// one is row corruption: the checkpoint read must fail, not normalize it.
+#[tokio::test]
+async fn checkpoint_read_rejects_noncanonical_stream_id_text() {
+    use ideapot_application::ports::{StreamCheckpointReadError, StreamCheckpointReadPort};
+    let (guard, database) = UpgradeDb::open().await;
+    migrate(&database).await.expect("migrate");
+    let connection = connect(&database).expect("connection");
+    connection
+        .execute(
+            "INSERT INTO events(stream_id,stream_version,schema_version,event_type,command_id,\
+             actor_kind,actor_id,payload,metadata,event_hash,prev_hash,recorded_at) \
+             VALUES (?,1,1,'t','c','Human','a',?,'{}',?,?,1)",
+            vec![
+                turso::Value::Text("00000000-0000-0000-0000-00000000000A".into()),
+                turso::Value::Blob(vec![0]),
+                turso::Value::Blob(vec![1; 32]),
+                turso::Value::Blob(vec![0; 32]),
+            ],
+        )
+        .await
+        .expect("insert corrupt row");
+    let commit = TursoCommit::new(database.clone());
+    let outcome = ideapot_adapters::turso::TursoLedger::new(&commit)
+        .read_stream_tails(None)
+        .await;
+    assert!(
+        matches!(outcome, Err(StreamCheckpointReadError::Storage(_))),
+        "uppercase stream id text must be refused"
+    );
+    drop(guard);
 }

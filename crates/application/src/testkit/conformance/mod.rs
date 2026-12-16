@@ -6,3 +6,4 @@ pub mod blob_store;
 pub mod constitution_store;
 pub mod ledger;
 pub mod persistence;
+pub mod stream_checkpoint;

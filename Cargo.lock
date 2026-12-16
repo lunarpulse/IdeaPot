@@ -3526,6 +3526,7 @@ dependencies = [
 name = "ideapot-cli"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "ideapot-adapters",
  "ideapot-application",
  "ideapot-kernel",

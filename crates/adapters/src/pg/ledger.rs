@@ -24,7 +24,10 @@ use crate::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload}
 
 use ideapot_application::{
     ports::{
-        ledger::{AppendResult, LedgerReaderPort, LedgerWriteError, LedgerWriterPort},
+        ledger::{
+            AppendResult, LedgerReaderPort, LedgerWriteError, LedgerWriterPort,
+            StreamCheckpointRead, StreamCheckpointReadError, StreamCheckpointReadPort,
+        },
         persistence::PortError,
         realtime::{EventScope, ReplayBatch, SequencedEvent},
     },
@@ -612,6 +615,92 @@ impl LedgerReaderPort for PgLedgerReader {
             events,
             stream_versions_before,
             stream_versions_at_watermark,
+        })
+    }
+}
+
+#[async_trait]
+impl StreamCheckpointReadPort for PgLedgerReader {
+    async fn read_stream_tails(
+        &self,
+        cutoff: Option<u64>,
+    ) -> Result<StreamCheckpointRead, StreamCheckpointReadError> {
+        use StreamCheckpointReadError::{NotACommitBoundary, Storage};
+        let cutoff = cutoff
+            .map(i64::try_from)
+            .transpose()
+            .map_err(|_| NotACommitBoundary)?;
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| Storage(read_database_error(e, "begin checkpoint read")))?;
+        // Same lock as every writer: no batch is half-committed while the
+        // watermark, boundary check and rows are read in this transaction.
+        sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
+            .bind(PG_ADVISORY_LEDGER_NS)
+            .bind(PG_ADVISORY_LEDGER_BARRIER)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| Storage(read_database_error(e, "acquire checkpoint barrier")))?;
+        let latest: i64 =
+            sqlx::query_scalar("SELECT COALESCE(MAX(sequence_number), 0)::bigint FROM events")
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|e| Storage(read_database_error(e, "read checkpoint watermark")))?;
+        let position = cutoff.unwrap_or(latest);
+        if cutoff.is_some() && position != 0 {
+            if position > latest {
+                return Err(NotACommitBoundary);
+            }
+            let own: Option<String> = sqlx::query_scalar(
+                "SELECT command_id::text FROM events WHERE sequence_number = $1",
+            )
+            .bind(position)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| Storage(read_database_error(e, "read checkpoint boundary")))?;
+            let next: Option<String> = sqlx::query_scalar(
+                "SELECT command_id::text FROM events WHERE sequence_number > $1 \
+                 ORDER BY sequence_number LIMIT 1",
+            )
+            .bind(position)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| Storage(read_database_error(e, "read checkpoint successor")))?;
+            // A batch shares one command id; equal ids cannot be told apart
+            // from a batch, so the position is not proven to be a boundary.
+            match own {
+                Some(own) if next.as_deref() != Some(own.as_str()) => {}
+                _ => return Err(NotACommitBoundary),
+            }
+        }
+        let rows = sqlx::query(
+            "SELECT DISTINCT ON (stream_id) stream_id::text AS stream_id, stream_version, \
+                    event_hash \
+             FROM events WHERE sequence_number <= $1 \
+             ORDER BY stream_id, sequence_number DESC",
+        )
+        .bind(position)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| Storage(read_database_error(e, "read checkpoint tails")))?;
+        tx.commit()
+            .await
+            .map_err(|e| Storage(read_database_error(e, "end checkpoint read")))?;
+        let mut tails = rows
+            .iter()
+            .map(|row| {
+                let id = parse_uuid("stream_id", row.get("stream_id"))?;
+                let hash: Vec<u8> = row.get("event_hash");
+                crate::ledger_codec::checkpoint_stream_tail(id, row.get("stream_version"), &hash)
+            })
+            .collect::<Result<Vec<_>, PortError>>()
+            .map_err(Storage)?;
+        tails.sort_by_key(|tail| *tail.stream_id.as_bytes());
+        Ok(StreamCheckpointRead {
+            position: u64::try_from(position).map_err(|_| NotACommitBoundary)?,
+            tails,
         })
     }
 }
