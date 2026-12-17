@@ -427,6 +427,11 @@ async fn refresh_inner(
     if material.withdrawal.is_some() {
         return Err(domain_error(source::SourceError::Withdrawn));
     }
+    // A requested deletion stops every new copy: nothing is fetched, read or
+    // written, whatever the remote now holds.
+    if material.text_blocked() {
+        return Err(material_unavailable());
+    }
     if registration.connector.is_none() {
         return Err(invalid(ONLINE_REFRESH_NO_SOURCE));
     }
@@ -779,6 +784,11 @@ async fn adopt_inner(
     }
     if material.withdrawal.is_some() {
         return Err(domain_error(source::SourceError::Withdrawn));
+    }
+    // A requested deletion stops adoption before the observed text is read:
+    // adopting would write it again as a new copy.
+    if material.text_blocked() {
+        return Err(material_unavailable());
     }
     if registration.connector.is_none() {
         return Err(invalid(ONLINE_ADOPT_NO_NEWER));

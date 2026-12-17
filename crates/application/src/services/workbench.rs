@@ -222,6 +222,34 @@ pub(crate) struct Transition {
     pub(crate) event_id: Uuid,
     pub(crate) at: i64,
 }
+/// The stored text that marks where an online version came from and what it
+/// covers: the version marker, a Git reference's name, a conversation's scope
+/// and its label. The connection's own label is not among them.
+pub(crate) fn connector_marks(source: &ConnectorSource) -> impl Iterator<Item = &ContentRef> {
+    source
+        .revision
+        .iter()
+        .chain(source.git.iter().filter_map(|git| match &git.reference {
+            ideapot_domain::source::GitReference::Branch(name)
+            | ideapot_domain::source::GitReference::Tag(name) => Some(name),
+            ideapot_domain::source::GitReference::Commit(_) => None,
+        }))
+        .chain(
+            source
+                .conversation
+                .iter()
+                .flat_map(|conversation| [&conversation.scope, &conversation.label]),
+        )
+}
+/// One observation of the online source, adopted or not. Each stored body is
+/// a copy that outlives the observation being replaced or cleared, so a
+/// deletion request lists every one.
+#[derive(Clone)]
+pub(crate) struct ObservationRefs {
+    pub(crate) compared_version: u64,
+    pub(crate) body: ContentRef,
+    pub(crate) connector: ConnectorSource,
+}
 /// The latest observed state of the online source that differs from the
 /// current version.
 #[derive(Clone)]
@@ -261,6 +289,11 @@ pub(crate) struct MaterialRefs {
     /// adopted. Registrant-only content: it never decides availability,
     /// exclusion or citability, and is replaced or cleared by later facts.
     pub(crate) pending_upstream: Option<PendingUpstream>,
+    /// Every observation of the online source recorded in the material's own
+    /// stream, in order, whether or not it was adopted, replaced or cleared.
+    /// Unlike `pending_upstream` it never forgets one: each holds a stored
+    /// body.
+    pub(crate) observations: Vec<ObservationRefs>,
     /// Whether the Git document's reviewed commit was last seen on the
     /// tracked branch. Registrant-only status that never decides
     /// availability, exclusion or citability.
@@ -322,20 +355,15 @@ impl MaterialRefs {
     pub(crate) fn text_blocked(&self) -> bool {
         self.deletion.is_some()
     }
-    /// Directly entered text, a file and an offline record can be asked to be
-    /// deleted; a connector material cannot until 8.4.
-    pub(crate) fn deletion_supported(&self) -> bool {
-        self.registration.connector.is_none()
-    }
-    /// Whether `principal` may ask to delete this text: the registrant or a
-    /// persisted administrator. Reading or withdrawing alone is not enough.
+    /// Whether `principal` may ask to delete this text, whatever channel it
+    /// came through: the registrant or a persisted administrator. Reading,
+    /// withdrawing or losing access alone is not enough.
     pub(crate) fn deletion_requestable_by(
         &self,
         principal: Uuid,
         administrators: &crate::SharingAdministrators,
     ) -> bool {
-        self.deletion_supported()
-            && (principal == self.registration.registered_by || administrators.contains(principal))
+        principal == self.registration.registered_by || administrators.contains(principal)
     }
     /// The current version's online source.
     pub(crate) fn current_connector(&self) -> Option<&ConnectorSource> {
@@ -597,6 +625,7 @@ impl Fold {
                             access_losses: Vec::new(),
                             access_restorations: Vec::new(),
                             pending_upstream: None,
+                            observations: Vec::new(),
                             known_reviewed: crate::ReviewedAtSource::Reachable,
                             history: vec![MaterialVersionRefs {
                                 version: 1,
@@ -706,6 +735,14 @@ impl Fold {
                 }
                 DomainEvent::MaterialUpstreamChanged(e) => {
                     if let Some(material) = fold.materials.get_mut(&e.material_id) {
+                        // Every stored body is a copy whether or not the record
+                        // is consistent with the material, so every observation
+                        // naming it is listed, before any validity check.
+                        material.observations.push(ObservationRefs {
+                            compared_version: e.compared_version,
+                            body: e.body.clone(),
+                            connector: e.connector.clone(),
+                        });
                         let consistent = e.is_intrinsically_valid()
                             && recorded.header.stream_id == e.material_id
                             && e.topic_id == material.registration.topic_id
@@ -1387,14 +1424,14 @@ impl TopicWorkbenchService {
         Ok((attachment.clone(), title, bytes))
     }
     /// The administrators the right to ask for deletion of `refs` is judged
-    /// with. The registrant needs none, and a connector material cannot be
-    /// asked about, so the policy is read only when it can matter.
+    /// with. The registrant needs none, so the policy is read only when it can
+    /// matter.
     async fn administrators_for(
         &self,
         principal: Uuid,
         refs: &MaterialRefs,
     ) -> Result<crate::SharingAdministrators, WorkbenchError> {
-        if refs.deletion_supported() && principal != refs.registration.registered_by {
+        if principal != refs.registration.registered_by {
             Ok(self.access.sharing_administrators().await?)
         } else {
             Ok(crate::SharingAdministrators::default())
@@ -1411,7 +1448,7 @@ impl TopicWorkbenchService {
         let needed = allowed
             .iter()
             .filter_map(|id| fold.materials.get(id))
-            .any(|refs| refs.deletion_supported() && principal != refs.registration.registered_by);
+            .any(|refs| principal != refs.registration.registered_by);
         if needed {
             Ok(self.access.sharing_administrators().await?)
         } else {

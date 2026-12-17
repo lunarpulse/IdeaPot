@@ -1094,6 +1094,52 @@ async fn a_withdrawn_material_has_no_item_of_any_kind() {
     assert!(w.items(OWNER).await.is_empty());
 }
 
+#[tokio::test]
+async fn a_requested_deletion_takes_every_connector_item_away() {
+    let w = World::new().await;
+    let m = w.web(30, OWNER).await;
+    let other = w.web(31, OWNER).await;
+    w.share(m, &[R]).await;
+    let lost = w.lose(m, OWNER).await;
+    w.lose(other, OWNER).await;
+    let items = w.items(OWNER).await;
+    assert_eq!(items.len(), 2);
+    assert_eq!(
+        w.kinds(OWNER).await.get(&m.id),
+        Some(&LOST),
+        "the registrant's item exists before the request"
+    );
+    assert!(items
+        .iter()
+        .any(|item| item.item_key == key(LOST, w.topic, m.id, lost)));
+    assert_eq!(
+        w.kinds(R).await.get(&m.id),
+        Some(&LOST),
+        "so does the recipient's"
+    );
+
+    w.commit(
+        m.id,
+        OWNER,
+        DomainEvent::MaterialDeletionRequested(MaterialDeletionRequested {
+            schema_version: 1,
+            topic_id: w.topic,
+            material_id: m.id,
+            material_version: 1,
+            requested_by: id(OWNER),
+        }),
+        Vec::new(),
+    )
+    .await;
+    // The requested material has no item for anyone; the other import keeps its.
+    assert_eq!(
+        w.kinds(OWNER).await,
+        BTreeMap::from([(other.id, LOST)]),
+        "the registrant's item for the requested import is gone"
+    );
+    assert!(w.items(R).await.is_empty(), "so is the recipient's");
+}
+
 // ── Access loss ───────────────────────────────────────────────────────────
 
 #[tokio::test]

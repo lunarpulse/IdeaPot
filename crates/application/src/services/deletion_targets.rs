@@ -6,7 +6,9 @@
 //! named), [`RemovalTargets::trace`] lists every version of the original by
 //! the kind of copy it is (the directly entered text, the file's blob, the
 //! text extracted from it, an image's interpretation, an offline record and
-//! its participation context) and every AI output that carries the original's
+//! its participation context, a web, Git or Slack version's normalized text
+//! with its source marks, and every observation of the remote source, adopted
+//! or not) and every AI output that carries the original's
 //! text, from the sessions of every owner. The outputs are the ones
 //! [`AiImpact`] withholds, taken from the same judgment, so the list and the
 //! blocking cannot differ.
@@ -28,7 +30,8 @@ use ideapot_domain::sharing::SharedItem;
 use ideapot_kernel::blob::BlobRef;
 
 use super::ai_impact::AiImpact;
-use super::workbench::Fold;
+use super::connector_lineage::ConnectorLineage;
+use super::workbench::{connector_marks, Fold};
 use crate::{
     AccessReadPort, AccessService, AiSessionReadPort, AiSessionView, ContentRef, InputChannel,
     PortError, Uuid, WorkbenchSnapshot,
@@ -47,6 +50,14 @@ pub enum RemovalKind {
     ImageInterpretation,
     /// An offline record and its participation context.
     OfflineContribution,
+    /// The normalized text of a web, Git or Slack version, with where it came
+    /// from (marker, Git reference, conversation range) and, for the first
+    /// version, the title and location it was registered under.
+    OnlineNormalizedText,
+    /// The text of an observation of the remote source, adopted or not, with
+    /// its marker. The remote original is not a target: the request never
+    /// touches it.
+    ObservedUpstreamText,
     /// An AI answer or summary made from the original's text.
     AiOutput,
 }
@@ -72,6 +83,58 @@ pub struct RemovalTarget {
     readers: BTreeSet<Uuid>,
 }
 
+/// The recorded facts of a topic that cite a connector material the request
+/// names, as ids only. They are members' own writing (claims, objections,
+/// disputes, concepts, relations, links, decision wordings): the request
+/// neither blocks nor removes them, and this list never carries their text.
+/// It is judged by the same lineage as every other connector derivation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Derivatives {
+    pub claims: BTreeSet<Uuid>,
+    pub objections: BTreeSet<Uuid>,
+    /// Each dispute as its two claim ids.
+    pub disputes: BTreeSet<(Uuid, Uuid)>,
+    pub concepts: BTreeSet<u64>,
+    pub relations: BTreeSet<u64>,
+    pub links: BTreeSet<Uuid>,
+    pub wordings: BTreeSet<u64>,
+}
+
+/// What a viewer who cannot read the material is shown.
+static NO_DERIVATIVES: Derivatives = Derivatives {
+    claims: BTreeSet::new(),
+    objections: BTreeSet::new(),
+    disputes: BTreeSet::new(),
+    concepts: BTreeSet::new(),
+    relations: BTreeSet::new(),
+    links: BTreeSet::new(),
+    wordings: BTreeSet::new(),
+};
+
+impl Derivatives {
+    pub fn is_empty(&self) -> bool {
+        self.claims.is_empty()
+            && self.objections.is_empty()
+            && self.disputes.is_empty()
+            && self.concepts.is_empty()
+            && self.relations.is_empty()
+            && self.links.is_empty()
+            && self.wordings.is_empty()
+    }
+
+    fn of(lineage: &ConnectorLineage) -> Self {
+        Self {
+            claims: lineage.claims().clone(),
+            objections: lineage.objections().clone(),
+            disputes: lineage.disputes().clone(),
+            concepts: lineage.concepts().clone(),
+            relations: lineage.relations().clone(),
+            links: lineage.links().clone(),
+            wordings: lineage.wordings().clone(),
+        }
+    }
+}
+
 /// Whether every output of every session could be tied to a request or not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TraceStatus {
@@ -91,6 +154,11 @@ pub struct RemovalTargets {
     requested_version: u64,
     targets: Vec<RemovalTarget>,
     untraced: Vec<ContentRef>,
+    /// Records that cite the material; empty for any channel but a connector.
+    derivatives: Derivatives,
+    /// The members who can read the material: the only ones the derivatives
+    /// are shown to.
+    material_readers: BTreeSet<Uuid>,
 }
 
 impl RemovalTargets {
@@ -174,6 +242,15 @@ impl RemovalTargets {
                     registration_content,
                     None,
                 ));
+            } else if let Some(connector) = &version.connector {
+                registration_content.push(version.body.clone());
+                registration_content.extend(connector_marks(connector).cloned());
+                targets.push(target(
+                    RemovalKind::OnlineNormalizedText,
+                    version.version,
+                    registration_content,
+                    None,
+                ));
             } else {
                 registration_content.push(version.body.clone());
                 targets.push(target(
@@ -184,6 +261,36 @@ impl RemovalTargets {
                 ));
             }
         }
+        // Every observation of the remote source keeps a stored body, adopted
+        // or not, and only the registrant is ever shown one.
+        let registrant_only: BTreeSet<Uuid> = material_readers
+            .iter()
+            .copied()
+            .filter(|member| *member == owner)
+            .collect();
+        for observation in &refs.observations {
+            let mut content = vec![observation.body.clone()];
+            content.extend(connector_marks(&observation.connector).cloned());
+            targets.push(RemovalTarget {
+                kind: RemovalKind::ObservedUpstreamText,
+                material_id,
+                material_version: observation.compared_version,
+                content,
+                blob: None,
+                owner,
+                cause_event_id,
+                readers: registrant_only.clone(),
+            });
+        }
+        let derivatives = if refs.registration.connector.is_some() {
+            Derivatives::of(&ConnectorLineage::of_materials(
+                snapshot,
+                &fold,
+                BTreeSet::from([material_id]),
+            ))
+        } else {
+            Derivatives::default()
+        };
 
         let mut untraced = Vec::new();
         for (session_id, session_owner) in sessions
@@ -234,6 +341,8 @@ impl RemovalTargets {
             requested_version: request.material_version,
             targets,
             untraced,
+            derivatives,
+            material_readers,
         }))
     }
 
@@ -271,6 +380,16 @@ impl RemovalTargets {
     /// The outputs whose dependencies were never recorded.
     pub fn untraced(&self) -> &[ContentRef] {
         &self.untraced
+    }
+
+    /// The records that cite a connector material, by id only, for a viewer
+    /// who can read the material; empty for anyone else.
+    pub fn derivatives_visible_to(&self, viewer: Uuid) -> &Derivatives {
+        if self.material_readers.contains(&viewer) {
+            &self.derivatives
+        } else {
+            &NO_DERIVATIVES
+        }
     }
 
     /// The targets `viewer` may see: copies of an original they can read, and

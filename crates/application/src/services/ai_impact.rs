@@ -67,6 +67,23 @@ pub(crate) fn deleted_originals(
             })
             .collect();
         let registration = &refs.registration;
+        // An online version's marker and conversation range, and every
+        // observation of the source (adopted or not) with its marker: each
+        // is stored text of the original.
+        content_ids.extend(
+            refs.history
+                .iter()
+                .filter_map(|version| version.connector.as_ref())
+                .flat_map(super::workbench::connector_marks)
+                .map(|reference| reference.content_id),
+        );
+        for observation in &refs.observations {
+            content_ids.insert(observation.body.content_id);
+            content_ids.extend(
+                super::workbench::connector_marks(&observation.connector)
+                    .map(|reference| reference.content_id),
+            );
+        }
         content_ids.insert(registration.title.content_id);
         content_ids.insert(registration.body.content_id);
         content_ids.extend(
@@ -779,5 +796,151 @@ mod tests {
                 meaning: 1
             })
             .is_empty());
+    }
+
+    #[test]
+    fn a_requested_import_names_every_version_mark_observation_and_stream_event() {
+        use crate::{
+            canonicalize, Actor, ActorKind, ConnectorKind, ConnectorSource, ConnectorVersion,
+            ContentDigest, ContentRef, ConversationSource, ConversationUnit, EventHeader,
+            MaterialAudience, MaterialDeletionRequested, MaterialRegistered, MaterialRevised,
+            MaterialUpstreamChanged, OnlineFormat, SourceBoundary,
+        };
+        let id = Uuid::from_u128;
+        let (topic, material, owner) = (id(1), id(2), id(3));
+        let reference = |n: u128| ContentRef {
+            content_id: id(n),
+            version: 1,
+        };
+        // A Slack-shaped source: its scope and label are stored text too.
+        let source = |marker: Option<ContentRef>, text: &str| ConnectorSource {
+            kind: ConnectorKind::Slack,
+            connection: "fake-slack".into(),
+            provider: reference(300),
+            boundary: SourceBoundary::PrivateChannel,
+            collected_at_micros: 1,
+            version: Some(ConnectorVersion::ContentDigest),
+            format: Some(OnlineFormat::Conversation),
+            body_sha256: Some(ContentDigest::of(text.as_bytes())),
+            issue: None,
+            revision: marker,
+            grant: None,
+            git: None,
+            conversation: Some(ConversationSource {
+                unit: ConversationUnit::Thread,
+                scope: reference(310),
+                label: reference(311),
+                messages: 4,
+                speakers: 3,
+            }),
+        };
+        let recorded = |seed: u128, event: DomainEvent| RecordedDomainEvent {
+            header: EventHeader {
+                schema_version: 1,
+                event_id: id(1000 + seed),
+                causation_id: id(90),
+                correlation_id: id(90),
+                actor: Actor {
+                    kind: ActorKind::Human,
+                    id: owner.to_string(),
+                },
+                recorded_at: 100,
+                stream_id: material,
+                payload: canonicalize(&event),
+            },
+            event,
+        };
+        let events = vec![
+            recorded(
+                1,
+                DomainEvent::MaterialRegistered(MaterialRegistered {
+                    schema_version: 1,
+                    material_id: material,
+                    topic_id: topic,
+                    title: reference(100),
+                    body: reference(101),
+                    original_location: Some(reference(102)),
+                    source_revision: Some(reference(103)),
+                    authored_at_micros: None,
+                    audience: MaterialAudience::Registrant,
+                    registered_by: owner,
+                    attachment: None,
+                    offline: None,
+                    connector: Some(source(None, "first")),
+                }),
+            ),
+            recorded(
+                2,
+                DomainEvent::MaterialRevised(MaterialRevised {
+                    schema_version: 1,
+                    material_id: material,
+                    topic_id: topic,
+                    version: 2,
+                    body: reference(110),
+                    reason: reference(111),
+                    revised_by: owner,
+                    attachment: None,
+                    connector: Some(source(Some(reference(112)), "second")),
+                }),
+            ),
+            recorded(
+                3,
+                DomainEvent::MaterialUpstreamChanged(MaterialUpstreamChanged {
+                    schema_version: 1,
+                    material_id: material,
+                    topic_id: topic,
+                    observed_by: owner,
+                    compared_version: 2,
+                    body: reference(120),
+                    connector: source(Some(reference(121)), "third"),
+                    reviewed_at_source: None,
+                }),
+            ),
+            recorded(
+                4,
+                DomainEvent::MaterialDeletionRequested(MaterialDeletionRequested {
+                    schema_version: 1,
+                    topic_id: topic,
+                    material_id: material,
+                    material_version: 2,
+                    requested_by: owner,
+                }),
+            ),
+        ];
+        let event_ids: BTreeSet<Uuid> = events.iter().map(|e| e.header.event_id).collect();
+        let snapshot = WorkbenchSnapshot {
+            access: crate::TopicAccessSnapshot {
+                facts: crate::TopicAccessFacts {
+                    topic_id: topic,
+                    members: BTreeSet::from([owner]),
+                    related: BTreeSet::new(),
+                    version: 1,
+                },
+                authorization_position: crate::LedgerPosition(10),
+            },
+            events,
+            handles: BTreeMap::new(),
+            artifact_streams: BTreeMap::new(),
+        };
+        let fold = crate::services::workbench::Fold::from_snapshot(&snapshot);
+        let originals = deleted_originals(&snapshot, &fold);
+        let original = &originals[&material];
+        // Registration text, each version's body and marker, the range and its
+        // label, and the observation's body and marker.
+        for (name, content) in [
+            ("title", 100),
+            ("registered body", 101),
+            ("location", 102),
+            ("source marker", 103),
+            ("second body", 110),
+            ("second marker", 112),
+            ("conversation scope", 310),
+            ("conversation label", 311),
+            ("observed body", 120),
+            ("observed marker", 121),
+        ] {
+            assert!(original.content_ids.contains(&id(content)), "{name}");
+        }
+        assert_eq!(original.event_ids, event_ids, "every event of the stream");
     }
 }

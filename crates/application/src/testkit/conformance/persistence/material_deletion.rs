@@ -1,6 +1,6 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
-//! The request to delete the original of a material that is not a connector import,
-//! through the real command and read services over each backend's ports: who
+//! The request to delete the original of a material, whatever channel it came
+//! through, through the real command and read services over each backend's ports: who
 //! may ask, what an accepted request writes and records, what a refused or
 //! repeated one leaves untouched, what no reader or reuse path gets back, and
 //! how a request races a read and a reuse.
@@ -816,6 +816,7 @@ pub(super) async fn material_deletion(
     );
     transcript.push_str("material_deletion_recovery: causes_in_ledger pending=0 replay_skipped unproven_fails mixed_preflight writes=0\n");
     Box::pin(dependent_copies(h, owner, reader, admin, transcript)).await;
+    Box::pin(online_copies(h, owner, reader, admin, transcript)).await;
 }
 
 /// The original of the dependent-copies scenario: two versions, read by every
@@ -1436,4 +1437,388 @@ async fn dependent_copies(
         others_before
     );
     transcript.push_str("material_deletion_dependents_third_member: shares unchanged\n");
+}
+
+/// A web import with two versions (the second adopted) and two observations
+/// of its source that were never adopted.
+const ONLINE: Uuid = Uuid::from_u128(0x83010);
+/// Another import: not part of the request.
+const ONLINE_OTHER: Uuid = Uuid::from_u128(0x83020);
+/// A claim that cites the import.
+const ONLINE_CLAIM: Uuid = Uuid::from_u128(0x83300);
+
+const ONLINE_CONFIG: &str = r#"{ "version": 4, "basis": "fixture", "connections": [
+  { "id": "fake-docs", "kind": "web", "label": "Fake team docs", "boundary": "connection_internal",
+    "network": "private", "origins": ["http://connector-fake:8090"],
+    "auth": {"scheme": "none"} } ] }"#;
+
+/// The stored copies a request on a connector import lists, the claim that
+/// cites it (by id, for those who can read the import only), and the refresh
+/// no backend lets bring a copy back.
+async fn online_copies(
+    h: &impl PersistenceHarness,
+    owner: Uuid,
+    reader: Uuid,
+    admin: Uuid,
+    transcript: &mut String,
+) {
+    use crate::testkit::connector_stub::{open_admission, seed_connector_material};
+    use crate::{ConnectorSource, ContentDigest, MaterialCitation};
+    use ideapot_wire::connector::{RefreshOnlineMaterialRequestWire, ONLINE_MATERIAL_UNAVAILABLE};
+
+    let p = h.fresh().await;
+    append(
+        &p,
+        owner,
+        0x83001,
+        TOPIC,
+        0,
+        vec![
+            DomainEvent::TopicOpened(crate::decide_open_topic(crate::OpenTopic {
+                topic_id: TOPIC,
+                owner_id: owner,
+                title: reference(0x83f10, 1),
+                purpose: reference(0x83f11, 1),
+            })),
+            DomainEvent::TopicMemberAdmitted(crate::TopicMemberAdmitted {
+                schema_version: 1,
+                topic_id: TOPIC,
+                member_id: reader,
+            }),
+            DomainEvent::TopicMemberAdmitted(crate::TopicMemberAdmitted {
+                schema_version: 1,
+                topic_id: TOPIC,
+                member_id: admin,
+            }),
+        ],
+        vec![
+            ContentWrite {
+                reference: reference(0x83f10, 1),
+                body: "Topic".into(),
+            },
+            ContentWrite {
+                reference: reference(0x83f11, 1),
+                body: "Purpose".into(),
+            },
+        ],
+    )
+    .await;
+    for (material, body) in [
+        (ONLINE, "Online first text"),
+        (ONLINE_OTHER, "Other online text"),
+    ] {
+        seed_connector_material(
+            p.commit.as_ref(),
+            p.reader.as_ref(),
+            TOPIC,
+            material,
+            owner,
+            "Online memo",
+            body,
+        )
+        .await;
+    }
+    let registered = p
+        .reader
+        .load_events(ONLINE)
+        .await
+        .expect("material_deletion: import stream")
+        .into_iter()
+        .find_map(|recorded| match recorded.event {
+            DomainEvent::MaterialRegistered(event) => Some(event),
+            _ => None,
+        })
+        .expect("material_deletion: the import is registered");
+    let first_source = registered
+        .connector
+        .clone()
+        .expect("material_deletion: a connector source");
+    let later = |base: &ConnectorSource, marker: &ContentRef, text: &str| ConnectorSource {
+        revision: Some(marker.clone()),
+        body_sha256: Some(ContentDigest::of(text.as_bytes())),
+        collected_at_micros: base.collected_at_micros + 1,
+        ..base.clone()
+    };
+    let write = |content: &ContentRef, text: &str| ContentWrite {
+        reference: content.clone(),
+        body: text.into(),
+    };
+    // Version 2 is adopted; the two observations after it are not.
+    let (body_2, marker_2, reason_2) = (
+        reference(0x83101, 1),
+        reference(0x83102, 1),
+        reference(0x83103, 1),
+    );
+    let source_2 = later(&first_source, &marker_2, "Online second text");
+    append(
+        &p,
+        owner,
+        0x83100,
+        ONLINE,
+        1,
+        vec![DomainEvent::MaterialRevised(crate::MaterialRevised {
+            schema_version: 1,
+            material_id: ONLINE,
+            topic_id: TOPIC,
+            version: 2,
+            body: body_2.clone(),
+            reason: reason_2.clone(),
+            revised_by: owner,
+            attachment: None,
+            connector: Some(source_2.clone()),
+        })],
+        vec![
+            write(&body_2, "Online second text"),
+            write(&marker_2, "marker-2"),
+            write(&reason_2, "Adopted"),
+        ],
+    )
+    .await;
+    for (index, (body, marker, text)) in [
+        (
+            reference(0x83104, 1),
+            reference(0x83105, 1),
+            "Online third text",
+        ),
+        (
+            reference(0x83106, 1),
+            reference(0x83107, 1),
+            "Online fourth text",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        append(
+            &p,
+            owner,
+            0x83110 + index as u128,
+            ONLINE,
+            2 + index as u64,
+            vec![DomainEvent::MaterialUpstreamChanged(
+                crate::MaterialUpstreamChanged {
+                    schema_version: 1,
+                    material_id: ONLINE,
+                    topic_id: TOPIC,
+                    observed_by: owner,
+                    compared_version: 2,
+                    body: body.clone(),
+                    connector: later(&source_2, &marker, text),
+                    reviewed_at_source: None,
+                },
+            )],
+            vec![write(&body, text), write(&marker, "marker")],
+        )
+        .await;
+    }
+    append(
+        &p,
+        owner,
+        0x83300,
+        ONLINE_CLAIM,
+        0,
+        vec![DomainEvent::ClaimRecorded(crate::ClaimRecorded {
+            proposal_origin: None,
+            schema_version: 1,
+            claim_id: ONLINE_CLAIM,
+            topic_id: TOPIC,
+            body: reference(0x83301, 1),
+            form: ideapot_domain::claim::ContributionForm::Claim,
+            state: ideapot_domain::claim::EpistemicState::ConditionalAssumption,
+            evidence: vec![MaterialCitation {
+                material_id: ONLINE,
+                version: 1,
+            }],
+            condition: None,
+            scope: None,
+            review_result: None,
+            contributor: owner,
+            interprets: None,
+        })],
+        vec![ContentWrite {
+            reference: reference(0x83301, 1),
+            body: "A claim citing the import".into(),
+        }],
+    )
+    .await;
+
+    let recorder = Arc::new(MemoryRecoveryRecord::default());
+    recorder
+        .init(Uuid::from_u128(0x8301))
+        .await
+        .expect("material_deletion: record genesis");
+    let rig = Rig {
+        commit: p.commit.clone(),
+        workbench: p.workbench.clone(),
+        access: p.access.clone(),
+        content: p.content.clone(),
+        recorder,
+        ids: Arc::new(FakeId::new(0x83_5000, 0x83_5000)),
+    };
+    for stranger in [reader, admin] {
+        assert_eq!(
+            rig.send(stranger, 0x83600, delete(ONLINE)).await,
+            Err(WorkbenchError::NotFound),
+            "material_deletion: the import is the registrant's own"
+        );
+    }
+    assert!(request_event(&p, ONLINE).await.is_none());
+    rig.send(owner, 0x83610, delete(ONLINE))
+        .await
+        .expect("material_deletion: the registrant asks about an import");
+    let (cause, _) = request_event(&p, ONLINE)
+        .await
+        .expect("material_deletion: the request is in the stream");
+
+    async fn read(
+        p: &PersistencePorts,
+        owner: Uuid,
+        reader: Uuid,
+        admin: Uuid,
+        cause: Uuid,
+    ) -> (crate::RemovalTargets, String) {
+        let snapshot = p
+            .workbench
+            .workbench_snapshot(TOPIC)
+            .await
+            .expect("material_deletion: snapshot")
+            .expect("material_deletion: topic");
+        let trace = crate::RemovalTargets::trace(&snapshot, p.sessions.as_ref(), cause)
+            .await
+            .expect("material_deletion: trace read")
+            .expect("material_deletion: the request is in the snapshot");
+        let targets: Vec<String> = trace
+            .targets()
+            .iter()
+            .map(|target| {
+                format!(
+                    "{:?}:{}:{:x}:{}",
+                    target.kind,
+                    target.material_version,
+                    target
+                        .content
+                        .iter()
+                        .map(|content| content.content_id.as_u128())
+                        .max()
+                        .unwrap_or(0),
+                    target.content.len()
+                )
+            })
+            .collect();
+        let visible = [("owner", owner), ("reader", reader), ("admin", admin)]
+            .into_iter()
+            .map(|(name, who)| (name, trace.visible_to(who).len()))
+            .collect::<Vec<_>>();
+        let derivatives = [("owner", owner), ("reader", reader)]
+            .into_iter()
+            .map(|(name, who)| {
+                (
+                    name,
+                    trace
+                        .derivatives_visible_to(who)
+                        .claims
+                        .iter()
+                        .copied()
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let line = format!(
+            "targets={targets:?} visible={visible:?} derivatives={derivatives:?} status={:?}",
+            trace.trace_status()
+        );
+        (trace, line)
+    }
+    let (trace, line) = read(&p, owner, reader, admin, cause).await;
+    let kinds: Vec<_> = trace
+        .targets()
+        .iter()
+        .map(|target| (target.kind, target.material_version))
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            (crate::RemovalKind::OnlineNormalizedText, 1),
+            (crate::RemovalKind::OnlineNormalizedText, 2),
+            (crate::RemovalKind::ObservedUpstreamText, 2),
+            (crate::RemovalKind::ObservedUpstreamText, 2),
+        ],
+        "material_deletion: both versions and both observations, adopted or not"
+    );
+    let other_base = (ONLINE_OTHER.as_u128() << 8) | 0x5eed_0000_0000_0000_0000;
+    for target in trace.targets() {
+        assert!(
+            target
+                .content
+                .iter()
+                .all(|content| content.content_id.as_u128() & !0xff != other_base),
+            "material_deletion: an unrelated import is not listed"
+        );
+    }
+    assert_eq!(
+        trace.derivatives_visible_to(owner).claims,
+        BTreeSet::from([ONLINE_CLAIM])
+    );
+    assert!(trace.derivatives_visible_to(reader).is_empty());
+    assert!(trace.derivatives_visible_to(admin).is_empty());
+    assert_eq!(trace.visible_to(reader).len(), 0);
+    assert_eq!(trace.trace_status(), crate::TraceStatus::Complete);
+    transcript.push_str(&format!("material_deletion_online: {line}\n"));
+
+    // Pending progress only; an unrelated import reads on.
+    let service = rig.service(p.content.clone());
+    assert_eq!(
+        service.material_read(owner, TOPIC, ONLINE, None).await,
+        Ok(MaterialReadWire::Pending {
+            material_id: ONLINE
+        })
+    );
+    assert!(matches!(
+        service
+            .material_read(owner, TOPIC, ONLINE_OTHER, None)
+            .await,
+        Ok(MaterialReadWire::Available(_))
+    ));
+
+    // A refresh now is refused before the host is asked or anything is
+    // written, and the list reads the same afterwards.
+    let stub = crate::testkit::connector_stub::StubConnectorFetch::new(
+        crate::connectors_config::ConnectorsConfig::parse(ONLINE_CONFIG)
+            .expect("material_deletion: connector config"),
+    );
+    let ids = FakeId::new(0x83_7000, 0x83_7000);
+    let clock = FakeClock::new(83);
+    let admission = open_admission();
+    let before = total(&p).await;
+    let refused = crate::refresh_online_material(
+        &crate::ConnectorPorts {
+            commit: p.commit.as_ref(),
+            reads: p.workbench.as_ref(),
+            access: p.access.as_ref(),
+            fetch: &stub,
+            ids: &ids,
+            content: p.content.as_ref(),
+            ledger: p.reader.as_ref(),
+            admission: &admission,
+            clock: &clock,
+        },
+        &human(owner),
+        RefreshOnlineMaterialRequestWire {
+            topic_id: TOPIC,
+            command_id: fixture_uuid(0x83700),
+            material_id: ONLINE,
+            expected_version: 2,
+        },
+    )
+    .await;
+    assert_eq!(
+        refused.map(|_| ()),
+        Err(WorkbenchError::Invalid(ONLINE_MATERIAL_UNAVAILABLE.into())),
+        "material_deletion: a refresh after the request"
+    );
+    assert!(stub.calls().is_empty() && stub.credential_reads().is_empty());
+    assert_eq!(total(&p).await, before);
+    let (_, again) = read(&p, owner, reader, admin, cause).await;
+    assert_eq!(again, line, "material_deletion: re-read");
+    transcript.push_str("material_deletion_online_refresh: refused fetches=0 writes=0 list=same\n");
 }

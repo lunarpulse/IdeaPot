@@ -72,8 +72,12 @@ pub(in crate::services::attention) fn connector_items(
         share_dependent: false,
     };
     for (material_id, material) in &fold.materials {
+        // A material whose deletion was requested draws no online row on S-05
+        // (only its progress), so it has no item: nothing here asks for an
+        // action that is refused.
         if material.registration.connector.is_none()
             || material.withdrawal.is_some()
+            || material.text_blocked()
             || material.registration.topic_id != read.topic_id
         {
             continue;

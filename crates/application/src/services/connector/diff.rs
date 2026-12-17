@@ -453,6 +453,11 @@ async fn compare_inner(
     if material.withdrawal.is_some() {
         return Err(domain_error(source::SourceError::Withdrawn));
     }
+    // A requested deletion stops the comparison before either stored text is
+    // read.
+    if material.text_blocked() {
+        return Err(material_unavailable());
+    }
     let no_newer = || WorkbenchError::Invalid(ONLINE_COMPARE_NO_NEWER.into());
     let pending = material.pending_upstream.as_ref().ok_or_else(no_newer)?;
     let current = material.current_connector().ok_or_else(no_newer)?;

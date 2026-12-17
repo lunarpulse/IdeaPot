@@ -865,6 +865,11 @@ async fn import_again_inner(
     if material.withdrawal.is_some() {
         return Err(domain_error(ideapot_domain::source::SourceError::Withdrawn));
     }
+    // A requested deletion stops every new copy, before any scope, address or
+    // fetch is read.
+    if material.text_blocked() {
+        return Err(material_unavailable());
+    }
     // One scope read decides both whether this material may be imported again
     // and whether its address may be fetched: a contradictory or corrupt
     // stream is `Unavailable` before any refusal of the material.

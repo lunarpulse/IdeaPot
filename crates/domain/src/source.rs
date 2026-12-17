@@ -1190,7 +1190,6 @@ pub enum SourceError {
     WithdrawalDenied,
     AccessLossAlreadyRecorded,
     DeletionAlreadyRequested,
-    DeletionUnsupported,
 }
 impl core::fmt::Display for SourceError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -1211,9 +1210,6 @@ impl core::fmt::Display for SourceError {
                 "You have already reported original location access loss"
             }
             Self::DeletionAlreadyRequested => "deletion of this material is already requested",
-            Self::DeletionUnsupported => {
-                "deletion cannot be requested for material imported from a connector"
-            }
             Self::InvalidContentReference => {
                 "material content references require a positive version"
             }
@@ -1758,21 +1754,20 @@ pub struct RequestMaterialDeletion {
     pub requested_by: Uuid,
 }
 
-/// Text entered directly, an attachment (PDF, DOCX, Markdown file, image) and
-/// an offline record can be asked to be deleted; material imported from a
-/// connector cannot yet. A withdrawn material can: withdrawing is not deleting.
+/// Text entered directly, an attachment (PDF, DOCX, Markdown file, image), an
+/// offline record and material imported from a connector (web, Git, Slack) can
+/// be asked to be deleted. A withdrawn material can: withdrawing is not
+/// deleting. The request is a fact about the local copies; it says nothing of
+/// the remote original, which it never touches.
 pub fn decide_request_deletion(
     state: &MaterialState,
     command: RequestMaterialDeletion,
 ) -> Result<MaterialDeletionRequested, SourceError> {
-    let material = state
+    state
         .material
         .as_ref()
         .filter(|m| m.material_id == command.material_id && m.topic_id == command.topic_id)
         .ok_or(SourceError::NotRegistered)?;
-    if material.connector.is_some() {
-        return Err(SourceError::DeletionUnsupported);
-    }
     if state.deletion_requested.is_some() {
         return Err(SourceError::DeletionAlreadyRequested);
     }

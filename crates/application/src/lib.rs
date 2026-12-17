@@ -295,7 +295,9 @@ pub use services::data_processing::{
     DataProcessingCommandError, DataProcessingCommandPorts, DataProcessingPreview,
     DataProcessingView, MODEL_PROVIDER, MODEL_PURPOSE,
 };
-pub use services::deletion_targets::{RemovalKind, RemovalTarget, RemovalTargets, TraceStatus};
+pub use services::deletion_targets::{
+    Derivatives, RemovalKind, RemovalTarget, RemovalTargets, TraceStatus,
+};
 pub use services::delivery::{
     confirm_handoff_delivery, export_handoff, ConfirmHandoffDeliveryRequest, ExportHandoffRequest,
     HandoffDeliveryReceipt, HandoffExportReceipt, HandoffPorts, HandoffService,

@@ -160,7 +160,7 @@ fn another_topic_or_material_is_not_registered_and_a_withdrawal_does_not_block()
 }
 
 #[test]
-fn a_file_and_an_offline_record_can_be_requested_but_a_connector_material_cannot() {
+fn a_file_an_offline_record_and_a_connector_material_can_all_be_requested() {
     let offline = registered(RegisterMaterial {
         offline: Some(OfflineRecord {
             kind: OfflineKind::Record,
@@ -209,10 +209,9 @@ fn a_file_and_an_offline_record_can_be_requested_but_a_connector_material_cannot
         }),
         ..register_command()
     });
-    assert_eq!(
-        decide_request_deletion(&slack, request(2)),
-        Err(SourceError::DeletionUnsupported)
-    );
+    let requested = decide_request_deletion(&slack, request(2)).expect("a connector is accepted");
+    assert_eq!(requested.material_id, id(3));
+    assert_eq!(requested.material_version, 1);
 }
 
 #[test]

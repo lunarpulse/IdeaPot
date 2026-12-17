@@ -51,6 +51,17 @@ impl ConnectorLineage {
             .filter(|(_, material)| material.registration.connector.is_some())
             .map(|(id, _)| *id)
             .collect();
+        Self::of_materials(snapshot, fold, materials)
+    }
+
+    /// The records that derive from exactly `materials`, by the same judgment
+    /// as [`Self::of`], which passes every connector material. A deletion
+    /// request asks it about the one material it names.
+    pub(crate) fn of_materials(
+        snapshot: &WorkbenchSnapshot,
+        fold: &Fold,
+        materials: BTreeSet<Uuid>,
+    ) -> Self {
         if materials.is_empty() {
             return Self::default();
         }
@@ -252,6 +263,35 @@ impl ConnectorLineage {
     /// A dispute record whose either endpoint is derived.
     pub fn contains_dispute(&self, from: Uuid, to: Uuid) -> bool {
         self.disputes.contains(&(from, to))
+    }
+
+    pub(crate) fn claims(&self) -> &BTreeSet<Uuid> {
+        &self.claims
+    }
+
+    pub(crate) fn objections(&self) -> &BTreeSet<Uuid> {
+        &self.objections
+    }
+
+    /// Each dispute as its two claim ids.
+    pub(crate) fn disputes(&self) -> &BTreeSet<(Uuid, Uuid)> {
+        &self.disputes
+    }
+
+    pub(crate) fn concepts(&self) -> &BTreeSet<u64> {
+        &self.concepts
+    }
+
+    pub(crate) fn relations(&self) -> &BTreeSet<u64> {
+        &self.relations
+    }
+
+    pub(crate) fn links(&self) -> &BTreeSet<Uuid> {
+        &self.links
+    }
+
+    pub(crate) fn wordings(&self) -> &BTreeSet<u64> {
+        &self.wordings
     }
 
     pub fn contains_concept(&self, concept: u64) -> bool {

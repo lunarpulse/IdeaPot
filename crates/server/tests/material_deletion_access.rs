@@ -716,7 +716,10 @@ async fn the_request_is_judged_by_the_session_and_recorded_before_it_is_accepted
     .to_string();
     assert!(!error.contains("Offline sentinel quote"));
 
-    // A connector material is still refused, like a missing one.
+    // A connector material is asked about like any other: its registrant is
+    // accepted, while an administrator who cannot read it (the material is the
+    // registrant's own) is refused like a missing one. Afterwards its text is
+    // unreadable and only its progress is shown.
     let connector = Uuid::from_u128(0x8310);
     seed_connector_material(
         store.as_ref(),
@@ -730,7 +733,7 @@ async fn the_request_is_judged_by_the_session_and_recorded_before_it_is_accepted
     .await;
     let events = store.event_count();
     let effects = recorder.appended_effects().len();
-    for who in [owner, admin] {
+    for who in [admin, member, outsider] {
         assert_eq!(
             submit(who, Uuid::now_v7(), topic, delete(connector))
                 .await
@@ -741,14 +744,37 @@ async fn the_request_is_judged_by_the_session_and_recorded_before_it_is_accepted
     }
     assert_eq!(store.event_count(), events);
     assert_eq!(recorder.appended_effects().len(), effects);
-    assert!(matches!(
+    submit(owner, Uuid::now_v7(), topic, delete(connector))
+        .await
+        .expect("the registrant asks to delete a connector material");
+    assert_eq!(recorder.appended_effects().len(), effects + 1);
+    assert_eq!(
         with_request_principal(
             Some(actor(owner)),
             read_workbench_material_state(topic.to_string(), connector.to_string(), None),
         )
-        .await,
-        Ok(MaterialReadWire::Available(_))
-    ));
+        .await
+        .expect("progress"),
+        MaterialReadWire::Pending {
+            material_id: connector
+        }
+    );
+    for who in [admin, member] {
+        let error = with_request_principal(
+            Some(actor(who)),
+            read_workbench_material_state(topic.to_string(), connector.to_string(), None),
+        )
+        .await
+        .expect_err("not theirs to read")
+        .to_string();
+        assert!(!error.contains("Stored design text"));
+    }
+    let member_json = json(
+        &with_request_principal(Some(actor(member)), read_topic_workbench(topic.to_string()))
+            .await
+            .expect("member view"),
+    );
+    assert!(!member_json.contains(&connector.to_string()));
 
     // Outputs that carry the text of a material: only another member's
     // Only-me copy rests on `private`, so the requester and a third member read
