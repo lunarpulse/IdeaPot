@@ -432,8 +432,8 @@ to new backups). Until it ran, `promote` and `backup` refuse with the class `mis
 | Command | Does | Success line |
 |---|---|---|
 | `recovery-init` | creates the genesis segment | `recovery-init: ok installation=<uuid> head=<seq>:<hex>` |
-| `recovery-check [--expected-head <seq>:<hex>] [--with-db] [--require-applied]` | reads the whole record and verifies the chain; `--expected-head` also refuses a record older than, or forked from, that head; `--with-db` counts the effects not yet applied in the database; `--require-applied` fails when any is pending or `--with-db` is missing | `recovery-check: ok head=… segments=<n> effects=<n> pending=<m\|na>` |
-| `recovery-apply --expected-head <seq>:<hex>` | check (needs the database), replay, re-count; idempotent | `recovery-apply: ok head=… applied=<a> skipped=<s> noop=<n>` |
+| `recovery-check [--expected-head <seq>:<hex>] [--with-db] [--require-applied]` | reads the whole record and verifies the chain; `--expected-head` also refuses a record older than, or forked from, that head; `--with-db` counts the effects not yet applied in the database plus the deletion requests whose removal reading does not confirm; `--require-applied` fails when any is pending or `--with-db` is missing | `recovery-check: ok head=… segments=<n> effects=<n> pending=<m\|na> deletions=<n> deletion_head=<seq>:<hex>\|none` |
+| `recovery-apply --expected-head <seq>:<hex>` | check (needs the database), replay, remove again what each deletion request listed and confirm it in the stores, re-count; idempotent | `recovery-apply: ok head=… applied=<a> skipped=<s> noop=<n> deletions=<n> erased=<e> deletion_head=<seq>:<hex>\|none` |
 | `recovery-export --out <dir>` | verifies the chain, writes each segment as `<dir>/<20-digit seq>.seg` | `recovery-export: ok head=… segments=<n>` |
 | `recovery-import --from <dir>` | into an **empty** store only, after the whole directory verifies as one chain from genesis | `recovery-import: ok head=…` |
 
@@ -478,6 +478,42 @@ restored database, appends a new `ConnectorScopeRevoked` for exactly that grant 
 A grant that is absent or already revoked is a no-op, and a later, distinct grant of the same scope is another grant and
 is not touched. A grant is not a reduction, so the record holds none and a replay never creates one: after a restore,
 grants made after the backup are gone and must be granted again through `cli admin connector-scope grant`.
+
+**A deletion request is replayed and then carried out again.** The restored database holds the texts and file bytes a
+deletion request had already removed: the removal is undone with the database and the bucket. For every recorded
+deletion effect `recovery-apply` (1) appends a new `MaterialDeletionRequested` for the person the record names (header
+actor the system, causation the cause; the replay does not judge who may ask) when the material exists in the restored
+database, the cause is not in its ledger, no earlier replay wrote it and no other request already restricts the material;
+a material the restored database does not have is a no-op; (2) for every request the restored ledger then holds, removes
+the stored texts (including the title, the extracted text and the interpretation of every revision) and the file bytes
+of **every revision's key**, reading each store again, and the blobs only when the bucket's retention settings are
+confirmed in the same pass. A request that is not confirmed (no readable blob store, a failing delete or read, an
+unreadable retention check, a failing text store) ends `recovery-apply` with exit 17 (`replay-failed`, the number of
+requests only, no store message or key) and the marker stays. The message counts requests; it does not say which store
+failed. First check the blob store settings (`IDEAPOT_BLOB_BACKEND` and its variables, the bucket's versioning, lock and
+default retention) and that the restored objects are present, then run `recovery-apply` again: it is repeatable and
+reaches the same final state. When the blob store could not be opened at all, the message adds a fixed hint to check
+`IDEAPOT_BLOB_BACKEND` and its settings (no error text, key, path or endpoint).
+`recovery-check --with-db` counts an unconfirmed request in `pending` (reading only: no stored text for any listed
+reference, an erasure record for each, every listed key missing and the retention settings readable), so
+`--require-applied` fails with 16 until it is 0. The blob store is the one the application uses
+(`IDEAPOT_BLOB_BACKEND`, `IDEAPOT_BLOB_DIR` or `IDEAPOT_S3_*`); a CLI that cannot open it confirms no file original.
+A file that was uploaded after the backup is not in the restored ledger, so the pass does not know its key.
+
+**The deletion head.** `deletions=<n>` is the number of deletion effects in the record and `deletion_head=<seq>:<hex>`
+the head of the **newest segment that holds one** (`none` when there is none). It is in the form `--expected-head` takes:
+a record given it as `--expected-head` is accepted only if it reaches that segment, so an export interrupted right after
+the commit (the segment missing, exit 14), a record with a missing middle segment (13), a segment altered after sealing
+(12) and an older export (14) are refused before the replay or any removal starts. Keep the `deletion_head` the last
+`recovery-check` printed with the other off-store heads, and give it to `--expected-head` for the next restore: it is
+the cutoff you restore against.
+`recovery-check --with-db` also reads the blob bucket's retention settings (read only) when the record holds a
+deletion. What it proves is limited to what the record holds: a request whose effect never reached the record is not in
+it.
+
+**An orphaned request is applied.** The record is written before the database commit, so a request whose commit failed
+can be in the record alone (the requester saw a failure and retries under the same cause). A restore applies it too and
+removes the text: a restriction is never withdrawn by a restore, so the error is on the over-restricting side.
 
 **When the gate passes.** The restored instance is safe to reopen only because the record of the store it used was
 proven continuous up to a head not older than the backup's and everything in it is applied. That is an authoritative

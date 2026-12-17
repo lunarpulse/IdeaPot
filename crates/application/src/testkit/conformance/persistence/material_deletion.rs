@@ -10,7 +10,7 @@ mod erasure;
 use super::officialization::officialization_events;
 use super::*;
 use crate::recovery::{EffectKind, RecoveryEffect};
-use crate::recovery_replay::{count_pending, replay as replay_record, ReplayError, ReplayPorts};
+use crate::recovery_replay::{count_pending, replay as replay_record, ReplayPorts, ReplayReport};
 use crate::services::sharing_policy::{designate_sharing_admin, SharingPolicyCommandPorts};
 use crate::services::workbench::{TopicWorkbenchService, WorkbenchError};
 use crate::testkit::{
@@ -763,8 +763,10 @@ pub(super) async fn material_deletion(
     transcript.push_str("material_deletion_failure: record_down nothing_written commit_failed intent_kept retry same_cause\n");
 
     // The record and the database agree: every cause is a request in the
-    // ledger, so the restore check counts nothing pending; an unproven one, or
-    // one mixed with a restriction that would be applied, fails before any write.
+    // ledger, so the restore check counts nothing pending. An effect of another
+    // cause for a material that already carries a request, or for a material the
+    // database does not hold, restricts nothing more: each effect is judged on
+    // its own, so a mix of them is a noop and writes nothing.
     let ids = FakeId::new(0x81_6000, 0x81_6000);
     let clock = FakeClock::new(84);
     let ports = ReplayPorts {
@@ -792,31 +794,29 @@ pub(super) async fn material_deletion(
     };
     assert_eq!(
         count_pending(ports, std::slice::from_ref(&orphan)).await,
-        Err(ReplayError::Unsupported(
-            EffectKind::MaterialDeletionRequested
-        ))
+        Ok(0),
+        "material_deletion: another cause for a requested material is a noop"
     );
-    let withdrawal = RecoveryEffect {
-        kind: EffectKind::MaterialWithdrawn,
-        material_id: Some(CONTROL),
-        cause_event_id: fixture_uuid(0x81c0),
+    let absent = RecoveryEffect {
+        material_id: Some(fixture_uuid(0x81c1)),
+        cause_event_id: fixture_uuid(0x81c2),
         ..effects[0].clone()
     };
     let before = total(&p).await;
     assert_eq!(
-        replay_record(ports, &[withdrawal, orphan])
-            .await
-            .map(|_| ()),
-        Err(ReplayError::Unsupported(
-            EffectKind::MaterialDeletionRequested
-        ))
+        replay_record(ports, &[absent, orphan]).await,
+        Ok(ReplayReport {
+            applied: 0,
+            skipped: 0,
+            noop: 2
+        })
     );
     assert_eq!(
         total(&p).await,
         before,
-        "material_deletion: preflight writes nothing"
+        "material_deletion: a noop writes nothing"
     );
-    transcript.push_str("material_deletion_recovery: causes_in_ledger pending=0 replay_skipped unproven_fails mixed_preflight writes=0\n");
+    transcript.push_str("material_deletion_recovery: causes_in_ledger pending=0 replay_skipped orphan_noop target_absent_noop writes=0\n");
     Box::pin(dependent_copies(h, owner, reader, admin, transcript)).await;
     Box::pin(online_copies(h, owner, reader, admin, transcript)).await;
 }

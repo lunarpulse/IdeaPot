@@ -10,6 +10,7 @@ pub mod input_budget;
 pub mod ports;
 pub mod projections;
 pub mod recovery_commit;
+pub mod recovery_erasure;
 pub mod recovery_replay;
 pub use ideapot_domain::recovery;
 pub mod services;

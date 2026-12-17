@@ -19,7 +19,11 @@ use super::{
     recovery_memory::MemoryRecoveryRecord,
 };
 use crate::ports::realtime::EventScope;
-use crate::recovery_replay::{count_pending, gate, replay, ReplayPorts, ReplayReport};
+use crate::recovery_erasure::{count_unerased, erase_restored, RestoredErasurePorts};
+use crate::recovery_replay::{
+    confirm_deletions, count_pending, gate, replay, Reflected, ReplayError, ReplayPorts,
+    ReplayReport,
+};
 use crate::*;
 
 pub const OWNER: u128 = 1;
@@ -57,6 +61,12 @@ fn reference(n: u128) -> ContentRef {
         content_id: id(n),
         version: 1,
     }
+}
+
+/// The stored title and body of a scenario material (`register` writes both).
+pub fn material_refs(material: u128) -> (ContentRef, ContentRef) {
+    let base = material * 10;
+    (reference(base + 1), reference(base + 2))
 }
 
 /// The ports of a memory store, as a backend harness would hand them out.
@@ -283,6 +293,36 @@ impl Script {
         .unwrap();
     }
 
+    /// The registrant asks, through the real service, for the deletion of a
+    /// material's original text. `commit` must be a recording port: the
+    /// request is refused without a verified record.
+    pub async fn request_deletion(&self, commit: &dyn CommitPort, material: u128) {
+        let blobs = MemoryBlobStore::new();
+        let extraction = StubExtractionPort::new();
+        handle_workbench(
+            WorkbenchCommandPorts {
+                commit,
+                reads: self.ports.workbench.clone(),
+                access: self.ports.access.clone(),
+                blobs: &blobs,
+                content_store: self.ports.content.as_ref(),
+                extraction: &extraction,
+                ids: &self.ids,
+                clock: &self.clock,
+            },
+            &principal(OWNER),
+            ideapot_wire::workbench::WorkbenchCommandWire {
+                command_id: self.ids.next_uuid(),
+                topic_id: self.topic,
+                action: ideapot_wire::workbench::WorkbenchActionWire::RequestMaterialDeletion {
+                    material_id: id(material),
+                },
+            },
+        )
+        .await
+        .unwrap();
+    }
+
     /// A topic that only exists after the dump, with a member admitted and removed.
     pub async fn stage_c(&self, commit: &dyn CommitPort) -> Uuid {
         let topic = self.open_topic(commit, "Later topic").await;
@@ -331,6 +371,21 @@ impl Script {
         .expect("the topic member can still read the material")
         .material
         .excluded
+    }
+
+    /// Whether `member` can read the body of `material` through the real
+    /// service: a material whose deletion was requested answers `NotFound`
+    /// there (its read is pending, body-free), so `true` means a readable body.
+    pub async fn material_readable(&self, member: u128, material: u128) -> bool {
+        TopicWorkbenchService::new(
+            self.ports.workbench.clone(),
+            self.ports.access.clone(),
+            self.ports.content.clone(),
+            Arc::new(FakeClock::new(1)),
+        )
+        .material(id(member), self.topic, id(material), None)
+        .await
+        .is_ok()
     }
 
     /// Every event of the ledger, in order.
@@ -505,5 +560,180 @@ where
         0
     );
     assert_eq!(old.all_events().await.len(), events_before + 3);
+    assert_eq!(record.segments(), record_before);
+}
+
+/// A backup taken before a deletion request, plus the record that holds the
+/// request: the replay writes the request back for the person the record names
+/// (the cause kept as causation), the removal pass takes the text of that
+/// material out of the restored store and leaves the unrelated material's text,
+/// and a second run applies and changes nothing. The record is never appended
+/// to, and the durable position of the effect in it is the record's head.
+///
+/// `fresh` hands out a new, empty store and its deleting role each call (the
+/// first call serves the full history, the second the old dump).
+pub async fn recovery_deletion_scenario<F, Fut>(fresh: F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = (PersistencePorts, Arc<dyn ContentEraserPort>)>,
+{
+    let (full_ports, _) = fresh().await;
+    let mut script = Script::new(full_ports);
+    let record = Arc::new(MemoryRecoveryRecord::default());
+    record.init(id(0x1318)).await.unwrap();
+    let commit = RecordingCommitPort::new(script.ports.commit.clone(), record.clone());
+    script.stage_a(&commit).await;
+    script.request_deletion(&commit, WITHDRAWN_MATERIAL).await;
+    let topic = script.topic;
+    drop(script);
+
+    let verified = gate(record.as_ref(), None).await.unwrap();
+    let effects = verified.effects();
+    assert_eq!(effects.len(), 1);
+    let cause = effects[0].cause_event_id;
+    let positions = verified.deletion_positions();
+    assert_eq!(positions.len(), 1);
+    assert_eq!(
+        (
+            positions[0].cause_event_id,
+            positions[0].material_id,
+            positions[0].topic_id
+        ),
+        (cause, id(WITHDRAWN_MATERIAL), topic)
+    );
+    assert_eq!(positions[0].head(), verified.head);
+    assert_eq!(verified.deletion_head(), Some(verified.head));
+
+    let (old_ports, eraser) = fresh().await;
+    let old = dump(old_ports).await;
+    assert_eq!(old.topic, topic);
+    let (deleted_title, deleted_body) = material_refs(WITHDRAWN_MATERIAL);
+    let (kept_title, kept_body) = material_refs(SHARED_MATERIAL);
+    let replayer = Replayer::default();
+    let replay_ports = replayer.plain(&old.ports);
+    let erasure = RestoredErasurePorts {
+        replay: replay_ports,
+        workbench: old.ports.workbench.as_ref(),
+        sessions: old.ports.sessions.as_ref(),
+        text: eraser.as_ref(),
+        blobs: None,
+    };
+
+    // The restored backup still holds both texts and no request.
+    for reference in [&deleted_title, &deleted_body, &kept_title, &kept_body] {
+        assert!(eraser.get(reference).await.unwrap().is_some());
+    }
+    let missing = confirm_deletions(replay_ports, &effects).await.unwrap();
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].reflected, Reflected::Missing);
+    assert!(!missing[0].reflected.is_durable());
+    assert_eq!(missing[0].request_event_id, None);
+    assert_eq!(count_pending(replay_ports, &effects).await.unwrap(), 1);
+    assert_eq!(count_unerased(erasure, &effects).await.unwrap(), 0);
+    assert!(matches!(
+        erase_restored(erasure, &effects).await,
+        Err(ReplayError::Inconsistent(_))
+    ));
+    assert!(old.material_readable(OWNER, WITHDRAWN_MATERIAL).await);
+    assert!(old.material_readable(OWNER, SHARED_MATERIAL).await);
+
+    let events_before = old.all_events().await.len();
+    let record_before = record.segments();
+    let report = replay(replay_ports, &effects).await.unwrap();
+    assert_eq!(
+        report,
+        ReplayReport {
+            applied: 1,
+            skipped: 0,
+            noop: 0
+        }
+    );
+    let events = old.all_events().await;
+    assert_eq!(events.len(), events_before + 1);
+    let request = events
+        .iter()
+        .find(|e| matches!(e.event, DomainEvent::MaterialDeletionRequested(_)))
+        .unwrap();
+    assert_eq!(request.header.causation_id, cause);
+    assert_eq!(request.header.correlation_id, cause);
+    assert_ne!(request.header.event_id, cause);
+    assert_eq!(request.header.actor.kind, ActorKind::System);
+    match &request.event {
+        DomainEvent::MaterialDeletionRequested(event) => {
+            assert_eq!(event.requested_by, id(OWNER));
+            assert_eq!(event.material_id, id(WITHDRAWN_MATERIAL));
+            assert_eq!(event.topic_id, topic);
+        }
+        _ => unreachable!(),
+    }
+    let replayed = confirm_deletions(replay_ports, &effects).await.unwrap();
+    assert_eq!(replayed.len(), 1);
+    assert_eq!(replayed[0].reflected, Reflected::Replayed);
+    assert!(replayed[0].reflected.is_durable());
+    assert_eq!(replayed[0].request_event_id, Some(request.header.event_id));
+    assert_eq!(replayed[0].stream_version, Some(2));
+    assert_eq!(
+        (
+            replayed[0].cause_event_id,
+            replayed[0].material_id,
+            replayed[0].topic_id
+        ),
+        (cause, id(WITHDRAWN_MATERIAL), topic)
+    );
+
+    // The request restricts, but the restored text is still stored until the
+    // removal pass has run.
+    assert_eq!(count_pending(replay_ports, &effects).await.unwrap(), 0);
+    assert_eq!(count_unerased(erasure, &effects).await.unwrap(), 1);
+    assert!(!old.material_readable(OWNER, WITHDRAWN_MATERIAL).await);
+    assert!(old.material_readable(OWNER, SHARED_MATERIAL).await);
+    let erased = erase_restored(erasure, &effects).await.unwrap();
+    assert_eq!(erased.len(), 1);
+    assert!(erased[0].confirmed());
+    assert!(erased[0].texts_removed && erased[0].blobs_removed);
+    assert_eq!(erased[0].cause_event_id, cause);
+    assert_eq!(erased[0].request_event_id, request.header.event_id);
+    assert_eq!(erased[0].material_id, id(WITHDRAWN_MATERIAL));
+    assert_eq!(erased[0].trace, TraceStatus::Complete);
+
+    // Only the deleted material's text is gone, and it is recorded as erased.
+    for reference in [&deleted_title, &deleted_body] {
+        assert_eq!(eraser.get(reference).await.unwrap(), None);
+    }
+    assert_eq!(
+        eraser
+            .erased(&[deleted_title.clone(), deleted_body.clone()])
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        eraser.get(&kept_title).await.unwrap().as_deref(),
+        Some("Memo title")
+    );
+    assert_eq!(
+        eraser.get(&kept_body).await.unwrap().as_deref(),
+        Some("Memo body")
+    );
+    assert_eq!(count_unerased(erasure, &effects).await.unwrap(), 0);
+    assert!(!old.material_readable(OWNER, WITHDRAWN_MATERIAL).await);
+    assert!(old.material_readable(OWNER, SHARED_MATERIAL).await);
+
+    // A second run applies nothing, removes the same, and the record is untouched.
+    let again = replay(replay_ports, &effects).await.unwrap();
+    assert_eq!(
+        again,
+        ReplayReport {
+            applied: 0,
+            skipped: 1,
+            noop: 0
+        }
+    );
+    let erased_again = erase_restored(erasure, &effects).await.unwrap();
+    assert_eq!(erased_again, erased);
+    assert_eq!(count_pending(replay_ports, &effects).await.unwrap(), 0);
+    assert_eq!(count_unerased(erasure, &effects).await.unwrap(), 0);
+    assert_eq!(old.all_events().await.len(), events_before + 1);
     assert_eq!(record.segments(), record_before);
 }

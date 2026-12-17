@@ -6,15 +6,19 @@
 //! database failures name only the class.
 
 use std::path::Path;
+use std::sync::Arc;
 
+use ideapot_adapters::blob_backend::blob_eraser_from_env;
 use ideapot_adapters::determinism::{SystemClock, UuidV7Id};
 use ideapot_adapters::recovery_s3::{RecoveryS3Config, S3RecoveryRecord};
 use ideapot_application::ports::{RecoveryRecordError, RecoveryRecordPort};
-use ideapot_application::recovery::{RecordHead, RecoveryEffect};
+use ideapot_application::recovery::{EffectKind, RecordHead, RecoveryEffect};
+use ideapot_application::recovery_erasure::{pending_total, restore_apply, RestoredErasurePorts};
 use ideapot_application::recovery_replay::{
-    chain_from_files, count_pending, gate, import_chain, replay, segment_file_name, GateError,
-    ImportError, ReplayError, ReplayPorts, VerifiedRecord,
+    chain_from_files, gate, import_chain, segment_file_name, GateError, ImportError, ReplayError,
+    ReplayPorts, VerifiedRecord,
 };
+use ideapot_application::BlobEraserPort;
 
 use crate::Backend;
 
@@ -88,6 +92,12 @@ fn hex(bytes: &[u8]) -> String {
 
 fn format_head(head: &RecordHead) -> String {
     format!("{}:{}", head.sequence, hex(&head.digest))
+}
+
+/// `<sequence>:<hex64>` of the newest segment that holds a deletion effect, or
+/// `none`: the value to give `--expected-head` to require that effect.
+fn format_deletion_head(head: Option<RecordHead>) -> String {
+    head.map_or_else(|| "none".to_owned(), |head| format_head(&head))
 }
 
 fn parse_head(text: &str) -> Result<RecordHead, Fail> {
@@ -191,8 +201,49 @@ fn db_fail(error: impl std::fmt::Display) -> Fail {
     Fail::new(15, "unavailable", "the database could not be opened")
 }
 
-/// Counts pending effects through the UNDECORATED commit port (never written).
-async fn pending_of(effects: &[RecoveryEffect]) -> Result<usize, Fail> {
+/// The blob store of the installation in its deleting role, tried only when
+/// the record holds a deletion effect. A store that cannot be opened is
+/// `None`: no file original is then confirmed removed. The second value is the
+/// fixed hint a failure appends when the store was needed and failed to open
+/// (empty otherwise); it carries no error text, key, path or endpoint.
+async fn blob_eraser_for(
+    effects: &[RecoveryEffect],
+) -> (Option<Arc<dyn BlobEraserPort>>, &'static str) {
+    if effects
+        .iter()
+        .any(|effect| effect.kind == EffectKind::MaterialDeletionRequested)
+    {
+        match blob_eraser_from_env().await {
+            Ok(store) => (Some(store), ""),
+            Err(_) => (None, BLOB_OPEN_HINT),
+        }
+    } else {
+        (None, "")
+    }
+}
+
+const BLOB_OPEN_HINT: &str =
+    " (the blob store could not be opened; check IDEAPOT_BLOB_BACKEND and its settings)";
+
+fn erasure_ports<'a>(
+    backend: &'a Backend,
+    replay: ReplayPorts<'a>,
+    blobs: Option<&'a dyn BlobEraserPort>,
+) -> RestoredErasurePorts<'a> {
+    RestoredErasurePorts {
+        replay,
+        workbench: backend.workbench.as_ref(),
+        sessions: backend.ai_session.as_ref(),
+        text: backend.eraser.as_ref(),
+        blobs,
+    }
+}
+
+/// Counts pending effects through the UNDECORATED commit port (never written):
+/// the effects a replay would still apply plus the restored deletion requests
+/// whose removal reading does not confirm.
+async fn pending_of(effects: &[RecoveryEffect]) -> Result<(usize, &'static str), Fail> {
+    let (blob_store, blob_hint) = blob_eraser_for(effects).await;
     let backend = Backend::open_undecorated().await.map_err(db_fail)?;
     let clock = SystemClock::default();
     let ports = ReplayPorts {
@@ -202,12 +253,17 @@ async fn pending_of(effects: &[RecoveryEffect]) -> Result<usize, Fail> {
         ids: &UuidV7Id,
         clock: &clock,
     };
-    let counted = count_pending(ports, effects).await;
+    let erasure = erasure_ports(&backend, ports, blob_store.as_deref());
+    let counted = pending_total(ports, erasure, effects).await;
     let _ = backend.finish().await;
-    counted.map_err(|error| match error {
-        ReplayError::Database(_) => Fail::new(15, "unavailable", "the database could not be read"),
-        other => other.into(),
-    })
+    counted
+        .map(|pending| (pending, blob_hint))
+        .map_err(|error| match error {
+            ReplayError::Database(_) => {
+                Fail::new(15, "unavailable", "the database could not be read")
+            }
+            other => other.into(),
+        })
 }
 
 async fn check(args: &[String]) -> Result<String, Fail> {
@@ -229,12 +285,12 @@ async fn check(args: &[String]) -> Result<String, Fail> {
     let record = open_record()?;
     let verified = gate(&record, expected.as_ref()).await?;
     let pending = if with_db {
-        let pending = pending_of(&verified.effects()).await?;
+        let (pending, blob_hint) = pending_of(&verified.effects()).await?;
         if require_applied && pending > 0 {
             return Err(Fail::new(
                 16,
                 "unapplied",
-                format!("{pending} effect(s) are not applied in the database"),
+                format!("{pending} effect(s) are not applied in the database{blob_hint}"),
             ));
         }
         pending.to_string()
@@ -242,10 +298,12 @@ async fn check(args: &[String]) -> Result<String, Fail> {
         "na".to_owned()
     };
     Ok(format!(
-        "head={} segments={} effects={} pending={pending}",
+        "head={} segments={} effects={} pending={pending} deletions={} deletion_head={}",
         format_head(&verified.head),
         verified.segments.len(),
         verified.effect_count(),
+        verified.deletion_positions().len(),
+        format_deletion_head(verified.deletion_head()),
     ))
 }
 
@@ -259,6 +317,7 @@ async fn apply(args: &[String]) -> Result<String, Fail> {
     let record = open_record()?;
     let verified = gate(&record, Some(&expected)).await?;
     let effects = verified.effects();
+    let (blob_store, blob_hint) = blob_eraser_for(&effects).await;
     // Replay writes through the undecorated commit port: replayed events are
     // consequences of effects the record already holds.
     let backend = Backend::open_undecorated().await.map_err(db_fail)?;
@@ -270,27 +329,23 @@ async fn apply(args: &[String]) -> Result<String, Fail> {
         ids: &UuidV7Id,
         clock: &clock,
     };
-    let outcome = async {
-        let report = replay(ports, &effects).await?;
-        let pending = count_pending(ports, &effects).await?;
-        Ok::<_, ReplayError>((report, pending))
-    }
-    .await;
+    let erasure = erasure_ports(&backend, ports, blob_store.as_deref());
+    let outcome = restore_apply(ports, erasure, &effects).await;
     let _ = backend.finish().await;
-    let (report, pending) = outcome?;
-    if pending > 0 {
-        return Err(Fail::new(
-            17,
-            "replay-failed",
-            format!("{pending} effect(s) are still pending after the replay"),
-        ));
-    }
+    let applied = outcome.map_err(|error| {
+        let mut fail = Fail::from(error);
+        fail.detail.push_str(blob_hint);
+        fail
+    })?;
     Ok(format!(
-        "head={} applied={} skipped={} noop={}",
+        "head={} applied={} skipped={} noop={} deletions={} erased={} deletion_head={}",
         format_head(&verified.head),
-        report.applied,
-        report.skipped,
-        report.noop
+        applied.report.applied,
+        applied.report.skipped,
+        applied.report.noop,
+        verified.deletion_positions().len(),
+        applied.erased,
+        format_deletion_head(verified.deletion_head()),
     ))
 }
 

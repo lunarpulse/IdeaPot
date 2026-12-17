@@ -36,13 +36,19 @@
 //! A `ScopeReduced` effect (reserved, no event produces it) cannot be applied
 //! safely and fails the whole replay before anything is written.
 //!
-//! A `MaterialDeletionRequested` effect is applied by no replay: its
-//! restriction is a fact of the ledger, not something a replay can write
-//! without a person's request. It counts as in force (skipped) only when the
-//! database holds the request event the effect names. Otherwise, and for any
-//! effect an older backup or an orphaned intent leaves behind, the whole
-//! replay (and the pending count) fails before anything is written: a
-//! restore that cannot prove the restriction is not opened as if it held.
+//! A `MaterialDeletionRequested` effect reads the material's stream: it is
+//! **skipped** when the stream holds the request the effect names (the cause
+//! itself, or an earlier replay's request caused by it), a **noop** when the
+//! material is absent from the restored database or another request already
+//! restricts it, and otherwise a new `MaterialDeletionRequested` is appended
+//! for the person the record names (header actor: the system, causation: the
+//! cause). The replay does not judge who may ask: the record only states that
+//! the request was accepted, and the restriction it writes is the one the
+//! request already made. An orphaned intent (an effect whose commit never
+//! happened) is therefore applied as well, in the over-restricting direction.
+//! Removing the stored text and bytes is not the replay's business: that is
+//! [`crate::recovery_erasure::erase_restored`], and [`confirm_deletions`] says
+//! where each effect stands in the restored ledger.
 //!
 //! A `ConnectorScopeRevoked` effect reads the topic's scope stream (the cause
 //! check and the receipt check are the same as above); it is a **noop** when
@@ -70,7 +76,10 @@ use ideapot_domain::{
     },
     sharing::{self, ShareState, ShareStopped, SharingError, StopSharing},
     sharing_policy::{workspace_policy_stream_id, SharingAdminRevoked, SharingPolicyState},
-    source::{self, MaterialState, MaterialWithdrawn, ReportMaterialAccessLost, SourceError},
+    source::{
+        self, MaterialState, MaterialWithdrawn, ReportMaterialAccessLost, RequestMaterialDeletion,
+        SourceError,
+    },
     topic::{decide_member, TopicMemberCommand},
 };
 use ideapot_kernel::{
@@ -176,6 +185,59 @@ impl VerifiedRecord {
 
     pub fn effect_count(&self) -> usize {
         self.segments.iter().map(|s| s.effects.len()).sum()
+    }
+
+    /// Where every deletion effect is held in the record: the segment that
+    /// carries it, in record order.
+    pub fn deletion_positions(&self) -> Vec<DeletionPosition> {
+        self.segments
+            .iter()
+            .flat_map(|segment| {
+                segment
+                    .effects
+                    .iter()
+                    .filter(|effect| effect.kind == EffectKind::MaterialDeletionRequested)
+                    .filter_map(|effect| {
+                        Some(DeletionPosition {
+                            cause_event_id: effect.cause_event_id,
+                            material_id: effect.material_id?,
+                            topic_id: effect.topic_id?,
+                            sequence: segment.sequence,
+                            segment_digest: segment.digest,
+                        })
+                    })
+            })
+            .collect()
+    }
+
+    /// The head of the newest segment that holds a deletion effect, or `None`
+    /// when the record holds none. As `--expected-head` it admits only a
+    /// record that reaches that effect.
+    pub fn deletion_head(&self) -> Option<RecordHead> {
+        self.deletion_positions().last().map(DeletionPosition::head)
+    }
+}
+
+/// The segment of the record that holds one deletion effect. Ids and the
+/// segment's chain position only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeletionPosition {
+    pub cause_event_id: Uuid,
+    pub material_id: Uuid,
+    pub topic_id: Uuid,
+    /// Sequence of the segment holding the effect.
+    pub sequence: u64,
+    /// Digest of that segment.
+    pub segment_digest: [u8; 32],
+}
+
+impl DeletionPosition {
+    /// The record head at the segment holding the effect.
+    pub const fn head(&self) -> RecordHead {
+        RecordHead {
+            sequence: self.sequence,
+            digest: self.segment_digest,
+        }
     }
 }
 
@@ -356,8 +418,7 @@ pub struct ReplayReport {
 /// Why a replay did not complete (exit 17).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplayError {
-    /// A kind that cannot be applied safely (reserved, or a restriction a
-    /// replay cannot prove).
+    /// A kind that cannot be applied safely (reserved).
     Unsupported(EffectKind),
     /// The restored database could not be read or written.
     Database(PortError),
@@ -435,6 +496,92 @@ fn need<T>(value: Option<T>, what: &str) -> Result<T, ReplayError> {
 
 fn has_cause(events: &[RecordedDomainEvent], cause: Uuid) -> bool {
     events.iter().any(|e| e.header.event_id == cause)
+}
+
+/// Where a deletion effect stands in the restored ledger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reflected {
+    /// The request event the effect names is in the ledger (the backup was
+    /// taken after it).
+    Original,
+    /// A request caused by the effect was written by a replay.
+    Replayed,
+    /// The material already carries a request of another cause.
+    ByOtherRequest,
+    /// The material is not in the restored database: nothing to restrict.
+    TargetAbsent,
+    /// The material exists and no request restricts it.
+    Missing,
+}
+
+impl Reflected {
+    /// Whether the restored ledger holds the effect's restriction or has
+    /// nothing it could apply to. Only `Missing` is not.
+    pub const fn is_durable(self) -> bool {
+        !matches!(self, Self::Missing)
+    }
+}
+
+/// One deletion effect read against the restored ledger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeletionConfirmation {
+    pub cause_event_id: Uuid,
+    pub material_id: Uuid,
+    pub topic_id: Uuid,
+    /// The request event that restricts the material, when one does.
+    pub request_event_id: Option<Uuid>,
+    /// The material stream's version right after that request event.
+    pub stream_version: Option<u64>,
+    pub reflected: Reflected,
+}
+
+/// The first deletion request of one material's stream.
+struct SeenRequest {
+    event_id: Uuid,
+    causation_id: Uuid,
+    stream_version: u64,
+}
+
+struct MaterialLedger {
+    state: MaterialState,
+    request: Option<SeenRequest>,
+}
+
+impl MaterialLedger {
+    fn fold(events: &[RecordedDomainEvent]) -> Self {
+        let mut state = MaterialState::default();
+        let mut request = None;
+        for (index, recorded) in events.iter().enumerate() {
+            source::evolve(&mut state, &recorded.event);
+            if request.is_none()
+                && matches!(recorded.event, DomainEvent::MaterialDeletionRequested(_))
+            {
+                request = Some(SeenRequest {
+                    event_id: recorded.header.event_id,
+                    causation_id: recorded.header.causation_id,
+                    stream_version: index as u64 + 1,
+                });
+            }
+        }
+        Self { state, request }
+    }
+
+    fn reflected(&self, cause: Uuid, topic_id: Uuid) -> Reflected {
+        if !self
+            .state
+            .material
+            .as_ref()
+            .is_some_and(|material| material.topic_id == topic_id)
+        {
+            return Reflected::TargetAbsent;
+        }
+        match &self.request {
+            Some(request) if request.event_id == cause => Reflected::Original,
+            Some(request) if request.causation_id == cause => Reflected::Replayed,
+            Some(_) => Reflected::ByOtherRequest,
+            None => Reflected::Missing,
+        }
+    }
 }
 
 fn needs_reason(kind: EffectKind) -> bool {
@@ -526,20 +673,34 @@ impl ReplayPorts<'_> {
             EffectKind::MaterialDeletionRequested => {
                 let material_id = need(effect.material_id, "a material")?;
                 let topic_id = need(effect.topic_id, "a topic")?;
+                let actor = need(effect.actor_id, "an actor")?;
                 let events = self.ledger.load_events(material_id).await?;
-                let proven = events.iter().any(|recorded| {
-                    recorded.header.event_id == cause
-                        && matches!(
-                            &recorded.event,
-                            DomainEvent::MaterialDeletionRequested(event)
-                                if event.material_id == material_id && event.topic_id == topic_id
-                        )
-                });
-                if proven {
-                    Ok(Decision::Skipped)
-                } else {
-                    Err(ReplayError::Unsupported(effect.kind))
+                let ledger = MaterialLedger::fold(&events);
+                match ledger.reflected(cause, topic_id) {
+                    Reflected::Original | Reflected::Replayed => return Ok(Decision::Skipped),
+                    _ if self.already_replayed(effect).await? => return Ok(Decision::Skipped),
+                    Reflected::TargetAbsent | Reflected::ByOtherRequest => {
+                        return Ok(Decision::Noop)
+                    }
+                    Reflected::Missing => {}
                 }
+                let event = source::decide_request_deletion(
+                    &ledger.state,
+                    RequestMaterialDeletion {
+                        material_id,
+                        topic_id,
+                        requested_by: actor,
+                    },
+                )
+                .map_err(|error| ReplayError::Inconsistent(error.to_string()))?;
+                Ok(Decision::Apply(Box::new(Planned {
+                    target: Target::Stream {
+                        stream_id: material_id,
+                        version: events.len() as u64,
+                    },
+                    event: DomainEvent::MaterialDeletionRequested(event),
+                    writes_reason: false,
+                })))
             }
             EffectKind::ShareStopped => {
                 let share_id = need(effect.share_id, "a share")?;
@@ -853,23 +1014,36 @@ fn reject_reserved(effects: &[RecoveryEffect]) -> Result<(), ReplayError> {
     }
 }
 
-/// Every deletion request in the record must be provable before any other
-/// effect is written, so a mixed record never half applies.
-async fn prove_deletions(
-    ports: &ReplayPorts<'_>,
+/// Reads every deletion effect of `effects` against the restored ledger, in
+/// order, `Missing` included. Read only: nothing is written.
+pub async fn confirm_deletions(
+    ports: ReplayPorts<'_>,
     effects: &[RecoveryEffect],
-) -> Result<(), ReplayError> {
-    let unwritten = ContentRef {
-        content_id: Uuid::nil(),
-        version: 1,
-    };
+) -> Result<Vec<DeletionConfirmation>, ReplayError> {
+    let mut confirmations = Vec::new();
     for effect in effects
         .iter()
         .filter(|e| e.kind == EffectKind::MaterialDeletionRequested)
     {
-        ports.plan(effect, &unwritten).await?;
+        let material_id = need(effect.material_id, "a material")?;
+        let topic_id = need(effect.topic_id, "a topic")?;
+        let events = ports.ledger.load_events(material_id).await?;
+        let ledger = MaterialLedger::fold(&events);
+        let reflected = ledger.reflected(effect.cause_event_id, topic_id);
+        let request = ledger
+            .request
+            .as_ref()
+            .filter(|_| !matches!(reflected, Reflected::TargetAbsent | Reflected::Missing));
+        confirmations.push(DeletionConfirmation {
+            cause_event_id: effect.cause_event_id,
+            material_id,
+            topic_id,
+            request_event_id: request.map(|request| request.event_id),
+            stream_version: request.map(|request| request.stream_version),
+            reflected,
+        });
     }
-    Ok(())
+    Ok(confirmations)
 }
 
 /// Applies `effects` in order (see the module docs). Resumable and idempotent:
@@ -879,7 +1053,6 @@ pub async fn replay(
     effects: &[RecoveryEffect],
 ) -> Result<ReplayReport, ReplayError> {
     reject_reserved(effects)?;
-    prove_deletions(&ports, effects).await?;
     let mut report = ReplayReport::default();
     for effect in effects {
         let reason = ContentRef {
@@ -909,7 +1082,6 @@ pub async fn count_pending(
     effects: &[RecoveryEffect],
 ) -> Result<usize, ReplayError> {
     reject_reserved(effects)?;
-    prove_deletions(&ports, effects).await?;
     let unwritten = ContentRef {
         content_id: Uuid::nil(),
         version: 1,

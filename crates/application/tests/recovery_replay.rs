@@ -21,8 +21,8 @@ use ideapot_application::testkit::{
     conformance::persistence::PersistenceHarness,
     recovery_memory::MemoryRecoveryRecord,
     recovery_replay_scenario::{
-        dump, effects_of_record, full_run, id, memory_ports, recovery_replay_scenario, Full,
-        Replayer, Script, MEMBER_B, MEMBER_C, OWNER,
+        dump, effects_of_record, full_run, id, memory_ports, recovery_deletion_scenario,
+        recovery_replay_scenario, Full, Replayer, Script, MEMBER_B, MEMBER_C, OWNER,
     },
 };
 use ideapot_application::*;
@@ -54,6 +54,18 @@ fn count_kind(store: &MemoryCommitPort, f: impl Fn(&DomainEvent) -> bool) -> usi
 async fn the_shared_scenario_holds_on_the_memory_backend() {
     let harness = MemoryPersistenceHarness::default();
     recovery_replay_scenario(|| harness.fresh()).await;
+}
+
+#[tokio::test]
+async fn the_deletion_scenario_holds_on_the_memory_backend() {
+    recovery_deletion_scenario(|| async {
+        let store = Arc::new(MemoryCommitPort::default());
+        (
+            memory_ports(store.clone()),
+            store as Arc<dyn ContentEraserPort>,
+        )
+    })
+    .await;
 }
 
 #[tokio::test]

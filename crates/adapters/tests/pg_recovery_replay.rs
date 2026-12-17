@@ -15,9 +15,11 @@ use ideapot_adapters::pg::{
 use ideapot_application::{
     testkit::{
         conformance::persistence::PersistencePorts,
-        recovery_replay_scenario::{recovery_replay_scenario, scenario_principals},
+        recovery_replay_scenario::{
+            recovery_deletion_scenario, recovery_replay_scenario, scenario_principals,
+        },
     },
-    Uuid,
+    ContentEraserPort, Uuid,
 };
 use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions},
@@ -75,6 +77,11 @@ impl Pg {
     /// accounts. The previous database's pool is retired (the scenario is
     /// done with it) so connection slots are not exhausted.
     async fn fresh(&self) -> PersistencePorts {
+        self.fresh_with_eraser().await.0
+    }
+
+    /// The same new database's ports and its content store's deleting role.
+    async fn fresh_with_eraser(&self) -> (PersistencePorts, Arc<dyn ContentEraserPort>) {
         let previous = self
             .created
             .lock()
@@ -120,17 +127,18 @@ impl Pg {
             .expect("seed scenario principal");
         }
         let store = Arc::new(PgTopicStore::new(pool.clone(), [7; 32]));
-        PersistencePorts {
+        let ports = PersistencePorts {
             commit: store.clone(),
             sessions: store.clone(),
             workbench: store.clone(),
             notification_policy: store.clone(),
             access: store.clone(),
             data_processing: store.clone(),
-            content: store,
+            content: store.clone(),
             reader: Arc::new(PgLedgerReader::new(pool.clone())),
             projections: Arc::new(PgProjectionStateStore::new(pool)),
-        }
+        };
+        (ports, store as Arc<dyn ContentEraserPort>)
     }
 
     async fn finish(&self) {
@@ -167,6 +175,20 @@ async fn recovery_replay_scenario_holds_on_postgres() {
     // throwaway database before its payload is rethrown.
     let result =
         tokio::spawn(async move { recovery_replay_scenario(|| suite.fresh()).await }).await;
+    pg.finish().await;
+    if let Err(error) = result {
+        std::panic::resume_unwind(error.into_panic());
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL 18.6 via DATABASE_URL or Docker"]
+async fn recovery_deletion_scenario_holds_on_postgres() {
+    let pg = Arc::new(Pg::start().await);
+    let suite = Arc::clone(&pg);
+    let result =
+        tokio::spawn(async move { recovery_deletion_scenario(|| suite.fresh_with_eraser()).await })
+            .await;
     pg.finish().await;
     if let Err(error) = result {
         std::panic::resume_unwind(error.into_panic());

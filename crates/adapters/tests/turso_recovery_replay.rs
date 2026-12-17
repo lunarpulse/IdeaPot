@@ -12,10 +12,10 @@ use std::{
 
 use ideapot_adapters::turso::{migrate, TursoCommit, TursoTopicStore};
 use ideapot_application::{
-    ports::ContentStorePort,
+    ports::{ContentEraserPort, ContentStorePort},
     testkit::{
         conformance::persistence::PersistencePorts,
-        recovery_replay_scenario::recovery_replay_scenario,
+        recovery_replay_scenario::{recovery_deletion_scenario, recovery_replay_scenario},
     },
     Uuid,
 };
@@ -27,6 +27,13 @@ fn legacy_store(commit: TursoCommit) -> TursoTopicStore {
 }
 
 async fn fresh_ports(files: &Mutex<Vec<PathBuf>>) -> PersistencePorts {
+    fresh_with_eraser(files).await.0
+}
+
+/// The ports and the deleting role of the same Turso store.
+async fn fresh_with_eraser(
+    files: &Mutex<Vec<PathBuf>>,
+) -> (PersistencePorts, Arc<dyn ContentEraserPort>) {
     let path = std::env::temp_dir().join(format!("ideapot-turso-recovery-{}.db", Uuid::new_v4()));
     files.lock().expect("file registry").push(path.clone());
     let database = Arc::new(
@@ -37,7 +44,8 @@ async fn fresh_ports(files: &Mutex<Vec<PathBuf>>) -> PersistencePorts {
     );
     migrate(&database).await.expect("turso migrations");
     let commit = TursoCommit::new(database);
-    PersistencePorts {
+    let eraser: Arc<dyn ContentEraserPort> = Arc::new(commit.clone());
+    let ports = PersistencePorts {
         commit: Arc::new(commit.clone()),
         content: Arc::new(commit.clone()) as Arc<dyn ContentStorePort>,
         reader: Arc::new(commit.ledger()),
@@ -47,7 +55,8 @@ async fn fresh_ports(files: &Mutex<Vec<PathBuf>>) -> PersistencePorts {
         access: Arc::new(legacy_store(commit.clone())),
         data_processing: Arc::new(legacy_store(commit.clone())),
         sessions: Arc::new(legacy_store(commit)),
-    }
+    };
+    (ports, eraser)
 }
 
 // The test removes its own temporary database files.
@@ -72,6 +81,18 @@ async fn recovery_replay_scenario_holds_on_turso() {
     recovery_replay_scenario(move || {
         let files = shared.clone();
         async move { fresh_ports(&files).await }
+    })
+    .await;
+    remove_files(&files);
+}
+
+#[tokio::test]
+async fn recovery_deletion_scenario_holds_on_turso() {
+    let files = Arc::new(Mutex::new(Vec::new()));
+    let shared = files.clone();
+    recovery_deletion_scenario(move || {
+        let files = shared.clone();
+        async move { fresh_with_eraser(&files).await }
     })
     .await;
     remove_files(&files);

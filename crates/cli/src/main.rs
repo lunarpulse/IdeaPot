@@ -174,6 +174,8 @@ struct Backend {
     accounts: Arc<dyn AccountStore>,
     commit: Arc<dyn CommitPort>,
     content: Arc<dyn ideapot_application::ContentStorePort>,
+    /// The deleting role of the content store (the restore's removal pass).
+    eraser: Arc<dyn ideapot_application::ContentEraserPort>,
     access: Arc<dyn AccessReadPort>,
     workbench: Arc<dyn WorkbenchReadPort>,
     ai_session: Arc<dyn AiSessionReadPort>,
@@ -213,6 +215,7 @@ impl Backend {
                     database.clone(),
                 )),
                 content: Arc::new(commit.clone()),
+                eraser: Arc::new(commit.clone()),
                 ledger_reader: Arc::new(ideapot_adapters::turso::TursoLedger::new(&commit)),
                 ledger_writer: Arc::new(ideapot_adapters::turso::TursoLedgerWriter::new(&commit)),
                 commit: Arc::new(commit),
@@ -231,6 +234,7 @@ impl Backend {
                 )),
                 commit: store.clone(),
                 content: store.clone(),
+                eraser: store.clone(),
                 access: store.clone(),
                 workbench: store.clone(),
                 ledger_reader: Arc::new(ideapot_adapters::pg::ledger::PgLedgerReader::new(
