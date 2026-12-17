@@ -9,6 +9,8 @@ use crate::{
 };
 use ideapot_wire::AiStaleReasonWire;
 
+use crate::{PortError, SharingAdministrators, WorkbenchReadPort};
+
 #[derive(Default)]
 struct Dependencies {
     materials: Vec<MaterialCitation>,
@@ -32,6 +34,16 @@ pub struct AiImpact {
     /// Outputs with no recorded provenance that no recorded input of theirs
     /// ties to a requested original: neither a copy nor known to be free of one.
     untraced: BTreeSet<Uuid>,
+    /// The reader the evaluation was made for.
+    viewer: Uuid,
+    /// The requested originals the reader may ask about: a topic member who
+    /// sees the original and registered it, plus (after
+    /// `with_sharing_administrators`) the visible ones a persisted
+    /// administrator may ask about.
+    told: BTreeSet<Uuid>,
+    /// The requested originals the reader sees but did not register: told
+    /// only when the persisted policy names the reader an administrator.
+    admin_candidates: BTreeSet<Uuid>,
 }
 
 /// One original whose deletion was requested, with what an output must name
@@ -208,8 +220,34 @@ impl AiImpact {
             .filter(|id| !visible_materials.contains(id))
             .collect();
         let deleted = deleted_originals(snapshot, &fold);
+        let member = super::access::AccessService::<dyn crate::AccessReadPort>::topic_decision(
+            viewer,
+            &snapshot.access,
+        )
+        .allowed;
+        let mut told = BTreeSet::new();
+        let mut admin_candidates = BTreeSet::new();
+        if member {
+            for material_id in deleted.keys() {
+                if !visible_materials.contains(material_id) {
+                    continue;
+                }
+                let registered_by = fold
+                    .materials
+                    .get(material_id)
+                    .map(|material| material.registration.registered_by);
+                if registered_by == Some(viewer) {
+                    told.insert(*material_id);
+                } else {
+                    admin_candidates.insert(*material_id);
+                }
+            }
+        }
         let mut result = Self {
             visible_materials,
+            viewer,
+            told,
+            admin_candidates,
             ..Self::default()
         };
         let mut corrections: BTreeMap<Uuid, BTreeMap<Uuid, usize>> = BTreeMap::new();
@@ -604,8 +642,69 @@ impl AiImpact {
         result
     }
 
+    /// Adds the originals a persisted administrator may ask about. Without
+    /// the viewer among `administrators` nothing changes, so a reader whose
+    /// list was not loaded is told only about what they registered.
+    pub fn with_sharing_administrators(mut self, administrators: &SharingAdministrators) -> Self {
+        if administrators.contains(self.viewer) {
+            let candidates = std::mem::take(&mut self.admin_candidates);
+            self.told.extend(candidates);
+        }
+        self
+    }
+
+    /// Evaluates for a reader whose presentation may tell the deletion
+    /// reason. The administrator list is read from the store, and only when
+    /// some output of the session traces to a visible requested original
+    /// that was registered by someone else.
+    pub async fn evaluate_for_reader(
+        viewer: Uuid,
+        snapshot: &WorkbenchSnapshot,
+        session: &AiSessionView,
+        reads: &dyn WorkbenchReadPort,
+    ) -> Result<Self, PortError> {
+        let impact = Self::evaluate(viewer, snapshot, session);
+        if !impact
+            .deletion_derived
+            .values()
+            .flatten()
+            .any(|root| impact.admin_candidates.contains(root))
+        {
+            return Ok(impact);
+        }
+        let administrators = reads.sharing_policy_administrators().await?;
+        Ok(impact.with_sharing_administrators(&administrators))
+    }
+
     pub fn stale(&self, output_id: Uuid) -> Vec<AiStaleReasonWire> {
         self.stale.get(&output_id).cloned().unwrap_or_default()
+    }
+
+    /// The reasons a reader is shown. A withheld output made only from
+    /// requested originals the reader may not ask about carries the reason of
+    /// an output whose source is gone (`SourceWithdrawn`) instead of the
+    /// deletion request, which is told only to those who may ask about it.
+    /// Every other output shows exactly `stale`.
+    pub fn shown_stale(&self, output_id: Uuid) -> Vec<AiStaleReasonWire> {
+        let reasons = self.stale(output_id);
+        let Some(roots) = self.deletion_derived.get(&output_id) else {
+            return reasons;
+        };
+        if roots.iter().any(|root| self.told.contains(root)) {
+            return reasons;
+        }
+        let mut shown = Vec::with_capacity(reasons.len());
+        for reason in reasons {
+            let reason = if reason == AiStaleReasonWire::SourceDeletionRequested {
+                AiStaleReasonWire::SourceWithdrawn
+            } else {
+                reason
+            };
+            if !shown.contains(&reason) {
+                shown.push(reason);
+            }
+        }
+        shown
     }
 
     /// Whether the output's recorded inputs include a connector material or a
@@ -628,7 +727,7 @@ impl AiImpact {
         if self.withholds(output_id) {
             *answer = crate::ModelAnswer::withheld();
         }
-        answer.stale = self.stale(output_id);
+        answer.stale = self.shown_stale(output_id);
     }
 
     /// Every withheld output of the evaluated session, with the requested
@@ -757,6 +856,90 @@ pub fn impacted_derivatives(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_deletion_reason_is_shown_only_to_a_reader_who_may_ask_about_it() {
+        let id = Uuid::from_u128;
+        let (output, original, other) = (id(10), id(20), id(21));
+        let build = |viewer: Uuid, told: &[Uuid], candidates: &[Uuid]| AiImpact {
+            stale: BTreeMap::from([(
+                output,
+                vec![
+                    AiStaleReasonWire::EvidenceRevised,
+                    AiStaleReasonWire::SourceDeletionRequested,
+                ],
+            )]),
+            deletion_derived: BTreeMap::from([(output, BTreeSet::from([original, other]))]),
+            viewer,
+            told: told.iter().copied().collect(),
+            admin_candidates: candidates.iter().copied().collect(),
+            ..AiImpact::default()
+        };
+        let neutral = vec![
+            AiStaleReasonWire::EvidenceRevised,
+            AiStaleReasonWire::SourceWithdrawn,
+        ];
+        let told_reasons = vec![
+            AiStaleReasonWire::EvidenceRevised,
+            AiStaleReasonWire::SourceDeletionRequested,
+        ];
+        // Nobody told: the neutral form, while the internal judgment is whole.
+        let stranger = build(id(1), &[], &[original]);
+        assert_eq!(stranger.shown_stale(output), neutral);
+        assert_eq!(stranger.stale(output), told_reasons);
+        assert!(stranger.withholds(output));
+        // One of two originals told is enough.
+        assert_eq!(
+            build(id(1), &[other], &[]).shown_stale(output),
+            told_reasons
+        );
+        // An administrator is told only for the originals they could see; with
+        // no administrator named, a candidate stays untold (fail closed).
+        let administrator = SharingAdministrators {
+            accounts: BTreeSet::from([id(1)]),
+            version: 1,
+        };
+        assert_eq!(
+            build(id(1), &[], &[original])
+                .with_sharing_administrators(&administrator)
+                .shown_stale(output),
+            told_reasons
+        );
+        assert_eq!(
+            build(id(1), &[], &[original])
+                .with_sharing_administrators(&SharingAdministrators::default())
+                .shown_stale(output),
+            neutral
+        );
+        assert_eq!(
+            build(id(1), &[], &[])
+                .with_sharing_administrators(&administrator)
+                .shown_stale(output),
+            neutral,
+            "an administrator who cannot see the original is not told"
+        );
+        // A reason already withdrawn is not repeated.
+        let both = AiImpact {
+            stale: BTreeMap::from([(
+                output,
+                vec![
+                    AiStaleReasonWire::SourceWithdrawn,
+                    AiStaleReasonWire::SourceDeletionRequested,
+                ],
+            )]),
+            deletion_derived: BTreeMap::from([(output, BTreeSet::from([original]))]),
+            ..AiImpact::default()
+        };
+        assert_eq!(
+            both.shown_stale(output),
+            [AiStaleReasonWire::SourceWithdrawn]
+        );
+        // An output that is not withheld shows `stale` unchanged.
+        assert_eq!(
+            stranger.shown_stale(id(99)),
+            Vec::<AiStaleReasonWire>::new()
+        );
+    }
 
     #[test]
     fn a_client_statement_never_makes_an_ai_derivative_stale() {

@@ -764,6 +764,12 @@ impl crate::NotificationPolicyReadPort for MemoryCommitPort {
 
 #[async_trait]
 impl crate::WorkbenchReadPort for MemoryCommitPort {
+    async fn sharing_policy_administrators(
+        &self,
+    ) -> Result<crate::SharingAdministrators, PortError> {
+        <Self as crate::AccessReadPort>::sharing_administrators(self).await
+    }
+
     async fn workbench_snapshot(
         &self,
         topic_id: Uuid,

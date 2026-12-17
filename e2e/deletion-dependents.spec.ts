@@ -21,6 +21,14 @@ const reason = { en: "Made from an original whose deletion was requested", ko: "
 const note = { en: "The text of this output is withheld. It cannot be read, used as context, selected or shared. This does not mean it has been deleted.", ko: "이 결과의 본문은 열람할 수 없습니다. 맥락으로 쓰거나 고르거나 공유할 수 없습니다. 삭제되었다는 뜻은 아닙니다." } as const;
 /** The other stale sentences: a deletion-dependent output carries its own reason alone. */
 const evidenceReasons = ["Evidence changed — regenerate before use", "Source withdrawn", "Original location unavailable", "Depends on a stale answer"];
+/**
+ * What a reader who may not ask about the deletion (neither the registrant nor a persisted administrator) is shown instead: the reason and
+ * note of an output whose source is gone, with no sentence that names a deletion.
+ */
+const neutral = { reason: "Source withdrawn", note: "This historical output cannot be used as context, selected, or shared." } as const;
+const neutralOthers = evidenceReasons.filter(other => other !== neutral.reason);
+/** The Korean form of the neutral reason and of the first sentence of its note. */
+const neutralKo = { reason: "출처가 철회됨", note: "이 이전 결과는 맥락으로 쓰거나 고르거나 공유할 수 없습니다." } as const;
 
 const summary = (page: Page, index: number) => privatePanel(page).getByRole("listitem").filter({ has: page.getByRole("heading", { name: `AI summary ${index}`, exact: true }) });
 const answer = (page: Page, question: string) => privatePanel(page).getByRole("article").filter({ has: page.getByText(question, { exact: true }) });
@@ -45,10 +53,10 @@ async function compose(page: Page, index: number, qa: number, title: string | nu
   await expect(summary(page, index)).toBeVisible();
 }
 
-async function share(page: Page, opener: string, recipient: string) {
+async function share(page: Page, opener: string, ...recipients: string[]) {
   await shareItem(privatePanel(page), opener).click();
   const preview = sharingPreview(privatePanel(page));
-  await preview.getByRole("checkbox", { name: recipient, exact: true }).check();
+  for (const recipient of recipients) await preview.getByRole("checkbox", { name: recipient, exact: true }).check();
   await preview.getByRole("button", { name: "Share", exact: true }).click();
   await expect(preview).toHaveCount(0);
 }
@@ -138,16 +146,19 @@ test("outputs made from a material whose deletion was requested lose their text 
       await expect(shareItem(privatePanel(owners), "Share summary 2")).not.toHaveAttribute("aria-disabled");
       await expect(shareItem(privatePanel(owners), "Share Q&A 2")).not.toHaveAttribute("aria-disabled");
 
-      // The recipient reads the same: no text and the reason for the withheld one, the kept one as it was.
+      // The recipient may not ask about the deletion: no text and the reason of a withdrawn source for the withheld one, never the deletion request; the kept one as it was.
       await openEvidence(recipient, seeded.topic);
       const inbox = recipient.getByRole("region", { name: "Shared with you", exact: true });
       await expect(inbox.locator("article.shared-content")).toHaveCount(2);
       await expect(aiStaleNotice(inbox)).toHaveCount(1);
       const gone = inbox.locator("article.shared-content").filter({ has: aiStaleNotice(recipient) });
-      await expect(gone).toContainText(reason.en);
-      await expect(gone).toContainText(note.en);
-      for (const other of evidenceReasons) await expect(gone).not.toContainText(other);
+      await expect(gone).toContainText(neutral.reason);
+      await expect(gone).toContainText(neutral.note);
+      await expect(gone).not.toContainText(reason.en);
+      await expect(gone).not.toContainText(note.en);
+      for (const other of neutralOthers) await expect(gone).not.toContainText(other);
       const text = await everyText(gone);
+      expect(text).not.toMatch(/deletion/i);
       for (const written of writtenM) expect(text).not.toContain(written);
       expect(text).not.toContain("What does the deleted source say?");
       expect(text).not.toContain(titleM);
@@ -198,6 +209,72 @@ test("the withheld reason and its note are drawn in Korean too", async ({ browse
   }
 });
 
+test("a persisted administrator and the registrant read the deletion reason of a received share; another member reads only the neutral one", async ({ browser }) => {
+  test.setTimeout(300_000);
+  const directory = mkdtempSync(join(tmpdir(), "ideapot-deletion-dependents-told-"));
+  const contexts = await Promise.all([browser.newContext(), browser.newContext(), browser.newContext()]);
+  try {
+    const unique = randomUUID();
+    const seeded = seedTopicAccounts(directory, `deletion-dependents-told-${unique}`, {
+      owner: "tracer_owner", title: `Deletion dependents told ${unique}`, purpose: `Tell only those who may ask ${unique}`, members: ["tracer_observer"], related: [],
+    });
+    const title = `Told source ${unique}`;
+    const material = registerMaterial(directory, seeded.topic, "tracer_owner", { filename: "source.md", title, body: `# ${title}`, audience: "Topic members" }).target_id;
+    admitScopeAdmin(seeded.topic, seeded.accountId("tracer_owner"));
+    const [ownerPage, memberPage, adminPage] = await Promise.all(contexts.map(context => context.newPage()));
+    await signIn(ownerPage, "tracer_owner", owner!, { waitHydrated: false });
+    await signIn(memberPage, "tracer_observer", observer!, { waitHydrated: false });
+    await signIn(adminPage, scopeAdmin, scopeAdminPassword!, { waitHydrated: false });
+
+    await openEvidence(ownerPage, seeded.topic);
+    await openSession(ownerPage);
+    await ask(ownerPage, "What does the told source say?");
+    await compose(ownerPage, 1, 1, title);
+    await share(ownerPage, "Share summary 1", "tracer_observer", scopeAdmin);
+    const written = await paragraphs(summary(ownerPage, 1));
+    expect(written.length).toBeGreaterThan(0);
+
+    await requestDeletion(ownerPage, seeded.topic, material, title);
+
+    const received = async (page: Page) => {
+      await openEvidence(page, seeded.topic);
+      const inbox = page.getByRole("region", { name: "Shared with you", exact: true });
+      await expect(inbox.locator("article.shared-content")).toHaveCount(1);
+      await expect(aiStaleNotice(inbox)).toHaveCount(1);
+      return inbox.locator("article.shared-content");
+    };
+    // The administrator may ask about the deletion of a material they can see: the same reason the registrant reads.
+    const told = await received(adminPage);
+    await expect(told).toContainText(reason.en);
+    await expect(told).toContainText(note.en);
+    // A member who may not ask reads no sentence about a deletion, and the same text is absent.
+    const neutralShare = await received(memberPage);
+    await expect(neutralShare).toContainText(neutral.reason);
+    await expect(neutralShare).not.toContainText(reason.en);
+    await expect(neutralShare).not.toContainText(note.en);
+    expect(await everyText(neutralShare)).not.toMatch(/deletion/i);
+    for (const page of [adminPage, memberPage]) for (const text of written) expect(await everyText(page.locator("article.shared-content"))).not.toContain(text);
+    // The same member in Korean: the neutral reason and note, and neither the deletion reason, its note nor a word for a deletion.
+    await contexts[1].addCookies([{ name: "ip_locale", value: "ko", url: new URL(memberPage.url()).origin }]);
+    await openEvidence(memberPage, seeded.topic);
+    await expect(memberPage.locator("html")).toHaveAttribute("lang", "ko");
+    const neutralShareKo = memberPage.locator("article.shared-content");
+    await expect(neutralShareKo).toHaveCount(1);
+    await expect(neutralShareKo).toContainText(neutralKo.reason);
+    await expect(neutralShareKo).toContainText(neutralKo.note);
+    await expect(neutralShareKo).not.toContainText(reason.ko);
+    await expect(neutralShareKo).not.toContainText(note.ko);
+    expect(await everyText(neutralShareKo)).not.toContain("삭제");
+    // The registrant's own panel keeps telling the reason.
+    await openEvidence(ownerPage, seeded.topic);
+    await openSession(ownerPage);
+    await expect(summary(ownerPage, 1)).toContainText(reason.en);
+  } finally {
+    await Promise.all(contexts.map(context => context.close()));
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("an administrator's request leaves no trace of a member's Only-me copy for the requester or a third member", async ({ browser }) => {
   test.setTimeout(300_000);
   const directory = mkdtempSync(join(tmpdir(), "ideapot-deletion-dependents-private-"));
@@ -243,10 +320,14 @@ test("an administrator's request leaves no trace of a member's Only-me copy for 
     // The request itself arrives live for the third member: the record is gone, which is all that changes for them.
     await expect(third.locator(`#${recordAnchor("material", material)}`)).toHaveCount(0);
 
-    // Only the member who made the copy reads that it is withheld.
+    // The member who holds the copy reads that it is withheld, but not that a deletion was requested: they may not ask about it.
     await openEvidence(holder, seeded.topic);
     await openSession(holder);
-    await expect(summary(holder, 1)).toContainText(reason.en);
+    await expect(summary(holder, 1)).toContainText(neutral.reason);
+    await expect(summary(holder, 1)).toContainText(neutral.note);
+    await expect(summary(holder, 1)).not.toContainText(reason.en);
+    await expect(summary(holder, 1)).not.toContainText(note.en);
+    for (const other of neutralOthers) await expect(summary(holder, 1)).not.toContainText(other);
     await expect(answer(holder, "What does the administered source say?")).toBeVisible();
     for (const text of written) expect(await everyText(summary(holder, 1))).not.toContain(text);
 

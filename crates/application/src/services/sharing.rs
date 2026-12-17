@@ -186,19 +186,13 @@ struct RenderedContent {
 impl RenderedContent {
     fn reflect_stale(
         content: &mut SharingContentWire,
-        source: &Option<(crate::AiSessionView, Uuid)>,
-        viewer: Uuid,
-        snapshot: &WorkbenchSnapshot,
+        impact: &Option<(super::ai_impact::AiImpact, Uuid)>,
     ) {
-        let impact = source.as_ref().map(|(session, output_id)| {
-            (
-                super::ai_impact::AiImpact::evaluate(viewer, snapshot, session),
-                *output_id,
-            )
-        });
+        // The reasons are the reader's: the deletion request is told only to
+        // those who may ask about it, everyone else reads `SourceWithdrawn`.
         content.stale = impact
             .as_ref()
-            .map(|(impact, output_id)| impact.stale(*output_id))
+            .map(|(impact, output_id)| impact.shown_stale(*output_id))
             .unwrap_or_default();
         if let Some(answer) = &mut content.answer {
             answer.stale.clone_from(&content.stale);
@@ -248,6 +242,28 @@ impl SharingService {
             return Err(SharingError::NotFound);
         }
         Ok(snapshot)
+    }
+    /// The reader-aware judgment of the output a share's source names, read
+    /// with the persisted administrators when the reader could be one.
+    async fn reader_impact(
+        &self,
+        viewer: Uuid,
+        snapshot: &WorkbenchSnapshot,
+        source: &Option<(crate::AiSessionView, Uuid)>,
+    ) -> Result<Option<(super::ai_impact::AiImpact, Uuid)>, SharingError> {
+        match source {
+            Some((session, output_id)) => Ok(Some((
+                super::ai_impact::AiImpact::evaluate_for_reader(
+                    viewer,
+                    snapshot,
+                    session,
+                    self.reads.as_ref(),
+                )
+                .await?,
+                *output_id,
+            ))),
+            None => Ok(None),
+        }
     }
     async fn text(&self, reference: &ContentRef) -> Result<String, SharingError> {
         self.content
@@ -544,9 +560,10 @@ impl SharingService {
         // An output made from an original whose deletion was requested keeps
         // no text for any reader, and its stored text may already be erased:
         // such a body is never read.
-        let withheld = source.as_ref().is_some_and(|(session, output_id)| {
-            super::ai_impact::AiImpact::evaluate(principal, snapshot, session).withholds(*output_id)
-        });
+        let impact = self.reader_impact(principal, snapshot, &source).await?;
+        let withheld = impact
+            .as_ref()
+            .is_some_and(|(impact, output_id)| impact.withholds(*output_id));
         match item {
             SharedItem::Material { material_id } => {
                 let fold = super::workbench::Fold::from_snapshot(snapshot);
@@ -664,7 +681,7 @@ impl SharingService {
                 }
             }
         }
-        RenderedContent::reflect_stale(&mut result, &source, principal, snapshot);
+        RenderedContent::reflect_stale(&mut result, &impact);
         Ok(RenderedContent {
             wire: result,
             input_materials,
@@ -936,7 +953,8 @@ impl SharingService {
         let current = self.snapshot(principal, topic_id).await?;
         let current_fold = super::workbench::Fold::from_snapshot(&current);
         let states = AccessService::<dyn AccessReadPort>::sharing_states(&current);
-        result.retain_mut(|(item, input_materials, source)| {
+        let mut kept = Vec::with_capacity(result.len());
+        for (mut item, input_materials, source) in result {
             let mut materials = input_materials.iter();
             item.content.inputs.retain(|_| {
                 materials.next().is_some_and(|material_id| {
@@ -950,21 +968,22 @@ impl SharingService {
                     })
                 })
             });
-            RenderedContent::reflect_stale(&mut item.content, source, principal, &current);
+            let impact = self.reader_impact(principal, &current, &source).await?;
+            RenderedContent::reflect_stale(&mut item.content, &impact);
             // A request that committed while the content was fetched wins:
             // the fetched title or body is dropped with the share.
-            states.iter().any(|state| {
+            let still_shared = states.iter().any(|state| {
                 state.share.as_ref().is_some_and(|share| {
                     share.share_id == item.share_id && !text_blocked(&current_fold, &share.item)
                 }) && AccessService::<dyn AccessReadPort>::shared_item_visible(
                     principal, &current, state,
                 )
-            })
-        });
-        Ok((
-            result.into_iter().map(|(item, _, _)| item).collect(),
-            current.access.authorization_position,
-        ))
+            });
+            if still_shared {
+                kept.push(item);
+            }
+        }
+        Ok((kept, current.access.authorization_position))
     }
     pub async fn own_shares(
         &self,

@@ -267,10 +267,11 @@ pub(crate) async fn session_payload(
         .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
     let viewer =
         Uuid::parse_str(&principal.actor.id).map_err(|_| ServerFnError::new("unauthenticated"))?;
-    let snapshot = state
+    let reads = state
         .workbench_read
         .as_ref()
-        .ok_or_else(|| ServerFnError::new("session unavailable"))?
+        .ok_or_else(|| ServerFnError::new("session unavailable"))?;
+    let snapshot = reads
         .workbench_snapshot(view.state.topic_id)
         .await
         .map_err(|_| ServerFnError::new("session unavailable"))?
@@ -284,8 +285,14 @@ pub(crate) async fn session_payload(
     {
         return Err(ServerFnError::new("not found"));
     }
-    let impact =
-        ideapot_application::services::ai_impact::AiImpact::evaluate(viewer, &snapshot, &view);
+    let impact = ideapot_application::services::ai_impact::AiImpact::evaluate_for_reader(
+        viewer,
+        &snapshot,
+        &view,
+        reads.as_ref(),
+    )
+    .await
+    .map_err(|_| ServerFnError::new("session unavailable"))?;
     let mut summaries = summaries;
     for summary in &mut summaries {
         if let Some(source) = view
@@ -301,7 +308,7 @@ pub(crate) async fn session_payload(
                 summary.inputs.clear();
                 summary.stale.clear();
             } else if summary.available {
-                summary.stale = impact.stale(source.output.content_id);
+                summary.stale = impact.shown_stale(source.output.content_id);
                 if let Some(answer) = &mut summary.answer {
                     answer.stale = summary.stale.clone();
                 }

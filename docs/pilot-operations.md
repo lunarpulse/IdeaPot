@@ -690,6 +690,17 @@ is bounded (20 seconds) and reads no judgment; when it fails or times out the se
 `deletion removal after request: timeout|not-found|unavailable`, with the class only. A process whose server binary did not
 set up the deletion runtime answers the status read and the check as unavailable and skips the automatic removal.
 
+**What other members read of an AI output made from the material.** Once a deletion is requested, the text of an AI answer
+or summary made from the original is withheld from every reader. Only a reader who may ask about that deletion (a topic
+member who can see the original and is its registrant, or a persisted workspace administrator, judged from the stored
+policy on each read) is told the reason "Made from an original whose deletion was requested". The registrant is told only
+while the original is visible to them, as with the deletion progress row. Everyone else (a recipient of
+a received share, a member who holds an Only-me copy) reads the reason of an output whose source is gone ("Source
+withdrawn") and no sentence that names a deletion, so the withheld output does not tell them a deletion was requested. A
+store that holds no administrator policy names no administrator, so only the registrant is told. A member who asks why a
+withheld output says "Source withdrawn" is told that the output's text is withheld and that the product does not tell them
+more; the reason is not shown to them on purpose.
+
 ## Secrets
 
 Secrets live in `.env` (git-ignored) and, for TLS, in the certificate directory. None is committed or printed by the

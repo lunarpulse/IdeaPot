@@ -79,8 +79,11 @@ pub struct ModelAnswer {
 
 impl ModelAnswer {
     /// What a reader gets of an output made from an original whose deletion
-    /// was requested: no text of any kind, and the one reason. Never stored:
-    /// it replaces a stored answer when it is read.
+    /// was requested: no text of any kind, and the one reason. The reason is
+    /// the deletion request for a reader who may ask about it; presenting the
+    /// answer (`AiImpact::present`, `shown_stale`) replaces it with
+    /// `SourceWithdrawn` for every other reader. Never stored: it replaces a
+    /// stored answer when it is read.
     pub fn withheld() -> Self {
         Self {
             evidence: Vec::new(),

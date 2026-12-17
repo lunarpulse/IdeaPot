@@ -1,6 +1,6 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! A single consistent metadata-only snapshot for the topic workbench.
-use crate::{PortError, RecordedDomainEvent, TopicAccessSnapshot, Uuid};
+use crate::{PortError, RecordedDomainEvent, SharingAdministrators, TopicAccessSnapshot, Uuid};
 use async_trait::async_trait;
 use std::collections::BTreeMap;
 
@@ -70,4 +70,12 @@ pub trait WorkbenchReadPort: Send + Sync {
         &self,
         topic_id: Uuid,
     ) -> Result<Option<WorkbenchSnapshot>, PortError>;
+
+    /// The persisted workspace sharing administrators, read when an AI
+    /// output is presented to a reader. A store that does not hold the policy
+    /// names none, which only ever narrows who is told that a deletion was
+    /// requested.
+    async fn sharing_policy_administrators(&self) -> Result<SharingAdministrators, PortError> {
+        Ok(SharingAdministrators::default())
+    }
 }

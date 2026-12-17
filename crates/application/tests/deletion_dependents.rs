@@ -1034,6 +1034,214 @@ async fn every_recorded_path_and_the_outputs_made_from_copies_are_withheld() {
 }
 
 #[tokio::test]
+async fn the_deletion_reason_is_told_only_to_the_registrant_and_a_persisted_administrator() {
+    let case = Case::new().await;
+    case.request(OWNER, 0x7010).await;
+    let told = vec![AiStaleReasonWire::SourceDeletionRequested];
+    let neutral = vec![AiStaleReasonWire::SourceWithdrawn];
+    let snapshot = case.w.snapshot().await;
+    let view = case.w.view(case.session).await;
+    for (viewer, expected) in [(OWNER, &told), (MEMBER, &neutral), (ADMIN, &neutral)] {
+        let impact =
+            AiImpact::evaluate_for_reader(id(viewer), &snapshot, &view, case.w.store.as_ref())
+                .await
+                .unwrap();
+        for output in case.copies() {
+            assert!(
+                impact.withholds(output),
+                "{viewer}: withholding is unchanged"
+            );
+            assert_eq!(
+                impact.stale(output),
+                told,
+                "{viewer}: the judgment is whole"
+            );
+            assert_eq!(impact.shown_stale(output), *expected, "{viewer}");
+            let turn = view
+                .turns
+                .iter()
+                .find(|turn| turn.answer_ref.content_id == output);
+            if let Some(turn) = turn {
+                let mut answer: ModelAnswer = serde_json::from_str(&turn.answer).unwrap();
+                impact.present(output, &mut answer);
+                let mut shown = ModelAnswer::withheld();
+                shown.stale = expected.clone();
+                assert_eq!(answer, shown, "{viewer}: no text, only the reader's reason");
+            }
+        }
+        for output in case.others() {
+            assert_eq!(
+                impact.shown_stale(output),
+                impact.stale(output),
+                "{viewer}: an output that is not withheld shows its reasons as they are"
+            );
+        }
+    }
+    // A persisted administrator who can see the original is told; the list is
+    // read from the store when the output is presented.
+    case.w.designate_admin(ADMIN).await;
+    let snapshot = case.w.snapshot().await;
+    let impact = AiImpact::evaluate_for_reader(id(ADMIN), &snapshot, &view, case.w.store.as_ref())
+        .await
+        .unwrap();
+    assert!(case
+        .copies()
+        .iter()
+        .all(|output| impact.shown_stale(*output) == told));
+    // An ordinary member stays neutral after the designation.
+    let impact = AiImpact::evaluate_for_reader(id(MEMBER), &snapshot, &view, case.w.store.as_ref())
+        .await
+        .unwrap();
+    assert!(case
+        .copies()
+        .iter()
+        .all(|output| impact.shown_stale(*output) == neutral));
+}
+
+#[tokio::test]
+async fn the_presenters_tell_the_deletion_only_to_a_session_owner_who_may_ask_about_it() {
+    use ideapot_application::ports::ai_session::{
+        AreaImportance, BreadthDepthCheckOutput, BreadthDepthCheckRequest, CheckArea, RecordsUsed,
+        WordingClarificationOutput, WordingClarificationProposal,
+    };
+    use ideapot_domain::ai_session::{BREADTH_DEPTH_CHECK_PURPOSE, WORDING_CLARIFICATION_PURPOSE};
+
+    /// A check and a wording suggestion made from `body`, numbered `number`
+    /// and the next one.
+    async fn check_and_suggestion(
+        s: &mut Session<'_>,
+        number: u128,
+        body: &ContentRef,
+    ) -> (Made, Made) {
+        let inputs = || Inputs {
+            content: vec![body.clone()],
+            events: Vec::new(),
+        };
+        let check = s
+            .purposed(
+                number,
+                BREADTH_DEPTH_CHECK_PURPOSE,
+                &serde_json::to_string(&BreadthDepthCheckRequest {
+                    areas: vec![CheckArea {
+                        label: "Cost".into(),
+                        importance: AreaImportance::Normal,
+                    }],
+                })
+                .unwrap(),
+                &serde_json::to_string(&BreadthDepthCheckOutput {
+                    answer: model_answer_with("Finding from M"),
+                    considered_members: vec![id(OWNER)],
+                    unrepresented_members: Vec::new(),
+                    records_used: RecordsUsed::default(),
+                })
+                .unwrap(),
+                inputs(),
+            )
+            .await;
+        let mut wording = model_answer_with("Suggestion from M");
+        wording.clarification = Some(WordingClarificationProposal {
+            wording: "Clearer wording from M".into(),
+            conditions: String::new(),
+            uncertainty: String::new(),
+            change_points: Vec::new(),
+        });
+        let suggestion = s
+            .purposed(
+                number + 1,
+                WORDING_CLARIFICATION_PURPOSE,
+                "wording request",
+                &serde_json::to_string(&WordingClarificationOutput {
+                    answer: wording,
+                    topic_version: 1,
+                    wording_version: 1,
+                    unchanged: false,
+                    premises_used: 0,
+                    premises_omitted: 0,
+                })
+                .unwrap(),
+                inputs(),
+            )
+            .await;
+        (check, suggestion)
+    }
+
+    let told = vec![AiStaleReasonWire::SourceDeletionRequested];
+    let neutral = vec![AiStaleReasonWire::SourceWithdrawn];
+    // MEMBER neither registered M nor is an administrator; OWNER registered it.
+    // Each owns the session whose outputs are presented to them (every session
+    // of a world shares one title and purpose reference, so each gets a world).
+    for (owner, expected) in [(MEMBER, &neutral), (OWNER, &told)] {
+        let w = World::new().await;
+        let m = w.register(OWNER, "Topic members", "Original M text").await;
+        let m_body = w.body(m, 1);
+        let mut s = w.session(owner, 1);
+        let (check, suggestion) = check_and_suggestion(&mut s, 1, &m_body).await;
+        let session = s.id;
+        w.send(OWNER, 0x7001, delete(m)).await.unwrap();
+        let snapshot = w.snapshot().await;
+        let view = w.view(session).await;
+        let impact = AiImpact::evaluate_for_reader(id(owner), &snapshot, &view, w.store.as_ref())
+            .await
+            .unwrap();
+        for output in [&check, &suggestion] {
+            assert!(impact.withholds(output.answer.content_id), "{owner}");
+        }
+        let checks = present_breadth_depth_checks(id(owner), &snapshot, &view, &impact).unwrap();
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].check_id, check.answer.content_id);
+        assert_eq!(checks[0].answer.stale, *expected, "{owner}");
+        let mut shown = ModelAnswer::withheld();
+        shown.stale = expected.clone();
+        assert_eq!(
+            checks[0].answer, shown,
+            "{owner}: no text, the reader's reason"
+        );
+        let suggestions =
+            present_wording_clarifications(id(owner), &snapshot, &view, &impact).unwrap();
+        assert_eq!(suggestions.len(), 1);
+        assert!(suggestions[0].wording.is_empty(), "{owner}");
+        assert_eq!(suggestions[0].stale, *expected, "{owner}");
+    }
+}
+
+#[tokio::test]
+async fn a_persisted_administrator_who_cannot_see_the_original_is_not_told() {
+    let w = World::new().await;
+    let m = w.register(OWNER, "Only me", "Private original text").await;
+    let mut s = w.session(OWNER, 1);
+    let copy = s
+        .turn(1, "Copy of the private original", used(vec![w.body(m, 1)]))
+        .await;
+    let session = s.id;
+    w.designate_admin(ADMIN).await;
+    w.send(OWNER, 0x7001, delete(m)).await.unwrap();
+    let snapshot = w.snapshot().await;
+    let view = w.view(session).await;
+    for (viewer, expected) in [
+        (OWNER, vec![AiStaleReasonWire::SourceDeletionRequested]),
+        (ADMIN, vec![AiStaleReasonWire::SourceWithdrawn]),
+    ] {
+        let impact = AiImpact::evaluate_for_reader(id(viewer), &snapshot, &view, w.store.as_ref())
+            .await
+            .unwrap();
+        assert!(
+            impact.withholds(copy.answer.content_id),
+            "{viewer}: withholding is unchanged"
+        );
+        assert_eq!(
+            impact.stale(copy.answer.content_id),
+            vec![AiStaleReasonWire::SourceDeletionRequested],
+            "{viewer}: the judgment is whole"
+        );
+        assert_eq!(
+            impact.shown_stale(copy.answer.content_id),
+            expected,
+            "{viewer}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_withheld_answer_has_no_text_and_an_unrelated_one_is_untouched() {
     let case = Case::new().await;
     case.request(OWNER, 0x7002).await;
@@ -1239,10 +1447,10 @@ async fn a_share_made_before_the_request_reads_back_without_text_and_an_unrelate
         let answer = content.answer.as_ref().unwrap();
         assert!(answer.evidence.is_empty() && answer.hypotheses.is_empty());
         assert!(answer.unknowns.is_empty() && answer.follow_up.is_none());
-        assert_eq!(
-            content.stale,
-            vec![AiStaleReasonWire::SourceDeletionRequested]
-        );
+        // The recipient may not ask about the deletion: the reason is the one
+        // of an output whose source is gone, never the deletion request.
+        assert_eq!(content.stale, vec![AiStaleReasonWire::SourceWithdrawn]);
+        assert_eq!(answer.stale, vec![AiStaleReasonWire::SourceWithdrawn]);
         assert!(content.inputs.is_empty());
         assert!(!serde_json::to_string(content)
             .unwrap()

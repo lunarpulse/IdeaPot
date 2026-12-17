@@ -382,8 +382,14 @@ pub(crate) async fn session_sharing_content(
     {
         return Err(ServerFnError::new("not found"));
     }
-    let impact =
-        ideapot_application::services::ai_impact::AiImpact::evaluate(principal, &current, view);
+    let impact = ideapot_application::services::ai_impact::AiImpact::evaluate_for_reader(
+        principal,
+        &current,
+        view,
+        reads.as_ref(),
+    )
+    .await
+    .map_err(|_| ServerFnError::new("unavailable"))?;
     for (summary, wire) in view.summaries.iter().zip(&mut summaries) {
         if !AccessService::<dyn AccessReadPort>::summary_inputs_visible(
             principal,
@@ -396,7 +402,7 @@ pub(crate) async fn session_sharing_content(
             wire.inputs.clear();
         }
         if wire.available {
-            wire.stale = impact.stale(summary.output.content_id);
+            wire.stale = impact.shown_stale(summary.output.content_id);
             if let Some(answer) = &mut wire.answer {
                 answer.stale = wire.stale.clone();
             }

@@ -192,11 +192,20 @@ pub(crate) fn DraftProvenance(
 #[component]
 pub(crate) fn SharingAnswer(answer: AiAnswerWire, onfollow: EventHandler<String>) -> Element {
     let t = use_text();
-    // An answer whose original has a deletion request has no text to fold
-    // away: the reason alone is shown.
+    // An answer that holds no text has nothing to fold away: the reasons
+    // alone are shown. That is a withheld answer of either form: one whose
+    // original has a deletion request, and the same one read by someone who
+    // may not ask about it, which reads like any output whose source is gone.
     let withheld = answer
         .stale
-        .contains(&AiStaleReasonWire::SourceDeletionRequested);
+        .contains(&AiStaleReasonWire::SourceDeletionRequested)
+        || (!answer.stale.is_empty()
+            && answer.evidence.is_empty()
+            && answer.hypotheses.is_empty()
+            && answer.unknowns.is_empty()
+            && answer.follow_up.is_none()
+            && answer.inaccessible_evidence_count == 0
+            && answer.partial_perspective == PartialPerspectiveWire::default());
     rsx! {
         StaleNotice { reasons: answer.stale.clone() }
         if withheld {
@@ -481,6 +490,24 @@ mod tests {
             "ai-generated-notice",
             "<details",
             "Ask the question again",
+        ] {
+            assert!(!html.contains(absent), "{absent}: {html}");
+        }
+    }
+
+    #[test]
+    fn a_withheld_answer_read_without_the_deletion_reason_draws_no_empty_disclosure() {
+        let html = render_answer(AiAnswerWire::withheld(vec![
+            AiStaleReasonWire::SourceWithdrawn,
+        ]));
+        assert!(html.contains("data-component=\"ai-stale\""), "{html}");
+        assert!(html.contains("Source withdrawn"), "{html}");
+        for absent in [
+            "deletion",
+            "<details",
+            "Historical — evidence changed",
+            "Evidence</h4>",
+            "ai-generated-notice",
         ] {
             assert!(!html.contains(absent), "{absent}: {html}");
         }

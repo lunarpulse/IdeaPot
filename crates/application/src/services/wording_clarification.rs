@@ -798,7 +798,7 @@ pub fn present_wording_clarifications(
                 Err(_) => return Err(AiSessionCommandError::Storage),
             };
             let number = u32::try_from(index + 1).map_err(|_| AiSessionCommandError::Storage)?;
-            let mut stale = impact.stale(turn.answer_ref.content_id);
+            let mut stale = impact.shown_stale(turn.answer_ref.content_id);
             let revoked = super::key_questions::source_state(&lost, impact, turn)
                 == super::key_questions::ProposalSource::Revoked;
             if revoked {

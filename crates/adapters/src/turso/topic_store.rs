@@ -1088,6 +1088,12 @@ impl AccessReadPort for TursoTopicStore {
 
 #[async_trait::async_trait]
 impl WorkbenchReadPort for TursoTopicStore {
+    async fn sharing_policy_administrators(
+        &self,
+    ) -> Result<ideapot_application::SharingAdministrators, PortError> {
+        <Self as AccessReadPort>::sharing_administrators(self).await
+    }
+
     async fn workbench_snapshot(
         &self,
         topic_id: Uuid,

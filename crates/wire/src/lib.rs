@@ -935,13 +935,18 @@ pub enum ReuseContextChangeWire {
 #[serde(rename_all = "snake_case")]
 pub enum AiStaleReasonWire {
     EvidenceRevised,
+    /// The source of this output is gone. It is also what a reader who may not
+    /// ask about a deletion sees on an output withheld for a deletion request
+    /// (see `SourceDeletionRequested`).
     SourceWithdrawn,
     OriginalLocationUnavailable,
     DependsOnStaleAnswer,
     ClaimCorrected,
     InvariantRevised,
     /// The original this output was made from has a pending deletion request:
-    /// the output's text is withheld from every reader and never reused.
+    /// the output's text is withheld from every reader and never reused. Only
+    /// a reader who may ask about that deletion is told this reason; any other
+    /// reader of the same output gets `SourceWithdrawn`.
     SourceDeletionRequested,
 }
 

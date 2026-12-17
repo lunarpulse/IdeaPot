@@ -2012,6 +2012,90 @@ async fn a_replayed_receipt_that_carries_an_answer_is_withheld_after_a_deletion_
 }
 
 #[tokio::test]
+async fn a_replayed_answer_names_the_deletion_only_to_a_session_owner_who_may_ask_about_it() {
+    let w = populated(3).await;
+    let theirs = w
+        .material(OBSERVER, "Topic members", "Original of another member")
+        .await;
+    let own = w
+        .material(OWNER, "Topic members", "Original of the owner")
+        .await;
+    let command = w.command();
+    w.run(
+        Attempt {
+            command,
+            ..w.attempt()
+        },
+        vec![area("Cost", AreaImportance::High)],
+    )
+    .await
+    .expect("check");
+    let mut kept = ModelAnswer::withheld();
+    kept.stale.clear();
+    kept.evidence = vec!["Finding that a receipt kept".into()];
+    let commit = AnswerKeepingReceipts {
+        inner: w.store.clone(),
+        answer: kept,
+    };
+    let replay = || async {
+        check_breadth_depth(
+            &ideapot_application::AiSessionModelPorts {
+                commit: &commit,
+                reader: w.store.as_ref(),
+                workbench: w.store.as_ref(),
+                content: w.store.as_ref(),
+                model: &w.model,
+                ids: &w.ids,
+                clock: w.clock.as_ref(),
+            },
+            &human(OWNER),
+            ideapot_application::CheckBreadthDepthRequest {
+                session_id: w.session,
+                command_id: command,
+                areas: vec![area("Cost", AreaImportance::High)],
+                model_id: MODEL,
+                input_budget: Some(BUDGET),
+            },
+        )
+        .await
+    };
+    // Another member registered the requested original: the session owner
+    // may not ask about its deletion, so the replay names no deletion.
+    w.wb(
+        OBSERVER,
+        WorkbenchActionWire::RequestMaterialDeletion {
+            material_id: theirs,
+        },
+    )
+    .await;
+    let answer = replay()
+        .await
+        .expect("replay after the other member's request")
+        .answer
+        .expect("a replayed answer");
+    let mut neutral = ModelAnswer::withheld();
+    neutral.stale = vec![AiStaleReasonWire::SourceWithdrawn];
+    assert_eq!(answer.stale, vec![AiStaleReasonWire::SourceWithdrawn]);
+    assert_eq!(
+        answer, neutral,
+        "the answer has no text and no deletion reason"
+    );
+    // The session owner registered a second requested original the output
+    // was made from: now they may ask about one, and are told.
+    w.wb(
+        OWNER,
+        WorkbenchActionWire::RequestMaterialDeletion { material_id: own },
+    )
+    .await;
+    assert_eq!(
+        replay().await.expect("replay after both requests").answer,
+        Some(ModelAnswer::withheld()),
+        "the registrant is told, and the text stays withheld"
+    );
+    assert_eq!(w.model.calls(), 1, "no second call");
+}
+
+#[tokio::test]
 async fn a_question_and_a_check_racing_on_one_session_commit_exactly_once() {
     for (check_held, limit) in [(true, 3), (false, 3), (true, 1), (false, 1)] {
         let w = World::new(limit).await;

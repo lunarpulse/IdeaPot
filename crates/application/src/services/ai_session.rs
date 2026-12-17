@@ -1785,8 +1785,12 @@ async fn present_result(
         .find(|provenance| provenance.command_id == command_id);
     if let Some(answer) = &mut result.answer {
         match provenance {
-            Some(provenance) => super::ai_impact::AiImpact::evaluate(viewer, &snapshot, &view)
-                .present(provenance.output_id.content_id, answer),
+            Some(provenance) => {
+                super::ai_impact::AiImpact::evaluate_for_reader(viewer, &snapshot, &view, workbench)
+                    .await
+                    .map_err(map_commit)?
+                    .present(provenance.output_id.content_id, answer)
+            }
             None => answer.stale = Vec::new(),
         }
     }
@@ -1825,11 +1829,17 @@ pub(super) async fn withhold_replay(
         .chain(&view.claim_drafts)
         .filter_map(|turn| turn.provenance.as_ref())
         .find(|provenance| provenance.command_id == command_id);
-    if provenance.is_some_and(|provenance| {
-        super::ai_impact::AiImpact::evaluate(viewer, &snapshot, &view)
-            .withholds(provenance.output_id.content_id)
-    }) {
-        result.answer = Some(ModelAnswer::withheld());
+    if let Some(provenance) = provenance {
+        let impact =
+            super::ai_impact::AiImpact::evaluate_for_reader(viewer, &snapshot, &view, workbench)
+                .await
+                .map_err(map_commit)?;
+        let output_id = provenance.output_id.content_id;
+        if impact.withholds(output_id) {
+            let mut withheld = ModelAnswer::withheld();
+            withheld.stale = impact.shown_stale(output_id);
+            result.answer = Some(withheld);
+        }
     }
     Ok(result)
 }

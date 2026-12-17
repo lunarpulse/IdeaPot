@@ -818,11 +818,14 @@ async fn the_request_is_judged_by_the_session_and_recorded_before_it_is_accepted
     assert_eq!(json(&session_of(owner, topic).await), owner_before);
     assert_eq!(json(&session_of(admin, topic).await), admin_before);
     assert_eq!(json(&shares_of(admin, topic).await), admin_shares_before);
+    // The member holds the copy but may not ask about the deletion of the
+    // registrant's memo: the answer is withheld with the reason of an output
+    // whose source is gone, never the deletion request.
     let own = session_of(member, topic).await;
     assert_eq!(
         own.turns[0].answer,
         ideapot_wire::AiAnswerWire::withheld(vec![
-            ideapot_wire::AiStaleReasonWire::SourceDeletionRequested
+            ideapot_wire::AiStaleReasonWire::SourceWithdrawn
         ])
     );
     assert!(!json(&own).contains("Private answer from the memo"));
@@ -942,18 +945,23 @@ async fn the_request_is_judged_by_the_session_and_recorded_before_it_is_accepted
         assert!(!owner_text.contains(hidden), "{hidden}");
     }
 
-    // The member who received them gets no text and the one reason; the
-    // unrelated shares are the same bytes.
+    // The member who received them gets no text and the one reason of an
+    // output whose source is gone: they may not ask about the deletion, so
+    // they are not told one was requested. The unrelated shares are the same
+    // bytes.
+    let neutral = ideapot_wire::AiAnswerWire::withheld(vec![
+        ideapot_wire::AiStaleReasonWire::SourceWithdrawn,
+    ]);
     let received_after = shares_of(member, topic).await;
     assert_eq!(received_after.len(), 4);
     for (before, after) in received_before.iter().zip(&received_after) {
-        let copy = after.content.answer.as_ref() == Some(&withheld);
+        let copy = after.content.answer.as_ref() == Some(&neutral);
         let same = json(before) == json(after);
         assert_ne!(copy, same, "a share is either withheld or unchanged");
         if copy {
             assert_eq!(
                 after.content.stale,
-                vec![ideapot_wire::AiStaleReasonWire::SourceDeletionRequested]
+                vec![ideapot_wire::AiStaleReasonWire::SourceWithdrawn]
             );
             assert!(after.content.inputs.is_empty());
         }
@@ -961,9 +969,14 @@ async fn the_request_is_judged_by_the_session_and_recorded_before_it_is_accepted
     assert_eq!(
         received_after
             .iter()
-            .filter(|item| item.content.answer.as_ref() == Some(&withheld))
+            .filter(|item| item.content.answer.as_ref() == Some(&neutral))
             .count(),
         2
+    );
+    assert!(
+        !json(&received_after).contains("SourceDeletionRequested")
+            && !json(&received_after).contains("source_deletion_requested"),
+        "the recipient is never told a deletion was requested"
     );
     let received_text = json(&received_after);
     for hidden in [

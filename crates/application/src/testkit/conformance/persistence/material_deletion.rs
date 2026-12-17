@@ -1398,8 +1398,9 @@ async fn dependent_copies(
     }
     transcript.push_str("material_deletion_dependents_preview: copies refused unrelated allowed\n");
 
-    // The reader's received copies: no text and the one reason for the two
-    // copies, the others as before.
+    // The reader's received copies: no text and the one reason of an output
+    // whose source is gone for the two copies (the reader may not ask about
+    // the deletion, so is not told one was requested), the others as before.
     let after = received(
         sharing
             .received(reader, TOPIC)
@@ -1412,11 +1413,14 @@ async fn dependent_copies(
             assert_eq!(
                 content.answer,
                 Some(ideapot_wire::AiAnswerWire::withheld(vec![
-                    SourceDeletionRequested
+                    ideapot_wire::AiStaleReasonWire::SourceWithdrawn
                 ])),
                 "material_deletion: a received copy has no text"
             );
-            assert_eq!(content.stale, vec![SourceDeletionRequested]);
+            assert_eq!(
+                content.stale,
+                vec![ideapot_wire::AiStaleReasonWire::SourceWithdrawn]
+            );
             assert!(content.inputs.is_empty());
         } else {
             assert_eq!(content.answer, before[index].answer);
@@ -1426,6 +1430,51 @@ async fn dependent_copies(
     transcript.push_str(
         "material_deletion_dependents_received: copies empty with reason unrelated unchanged\n",
     );
+
+    // What each reader is shown of the owner's copies: the registrant is told
+    // the deletion was requested; a member who may not ask about it (neither
+    // the registrant nor a persisted administrator) is not, while the
+    // judgment that withholds is the same for both.
+    let snapshot = p
+        .workbench
+        .workbench_snapshot(TOPIC)
+        .await
+        .expect("material_deletion: snapshot for presentation")
+        .expect("material_deletion: topic for presentation");
+    let owner_view = p
+        .sessions
+        .session_content(OWNER_SESSION)
+        .await
+        .expect("material_deletion: owner session for presentation")
+        .expect("material_deletion: owner session");
+    for (viewer, expected) in [
+        (owner, SourceDeletionRequested),
+        (reader, ideapot_wire::AiStaleReasonWire::SourceWithdrawn),
+        (admin, ideapot_wire::AiStaleReasonWire::SourceWithdrawn),
+    ] {
+        let impact = crate::services::ai_impact::AiImpact::evaluate_for_reader(
+            viewer,
+            &snapshot,
+            &owner_view,
+            p.workbench.as_ref(),
+        )
+        .await
+        .expect("material_deletion: reader-aware evaluation");
+        for output in [&turn_a, &summary_copied] {
+            assert!(impact.withholds(output.content_id));
+            assert_eq!(
+                impact.stale(output.content_id),
+                vec![SourceDeletionRequested],
+                "material_deletion: the judgment does not depend on the reader"
+            );
+            assert_eq!(
+                impact.shown_stale(output.content_id),
+                vec![expected],
+                "material_deletion: the reason shown depends on who may ask"
+            );
+        }
+    }
+    transcript.push_str("material_deletion_dependents_reason: told only to who may ask\n");
 
     // A third member sees no change from the reader's private copy.
     assert_eq!(

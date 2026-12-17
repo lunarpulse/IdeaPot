@@ -2351,6 +2351,12 @@ impl AccessReadPort for PgTopicStore {
 
 #[async_trait::async_trait]
 impl ideapot_application::ports::WorkbenchReadPort for PgTopicStore {
+    async fn sharing_policy_administrators(
+        &self,
+    ) -> Result<ideapot_application::SharingAdministrators, PortError> {
+        <Self as AccessReadPort>::sharing_administrators(self).await
+    }
+
     async fn workbench_snapshot(
         &self,
         topic_id: Uuid,
