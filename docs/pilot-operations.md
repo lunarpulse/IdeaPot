@@ -623,6 +623,41 @@ The visibility rules are 8.9's (see "What the requester sees (8.9)" below). Text
 members' own records (claims, concepts, links) are not copies and are not counted. The external signed checkpoint
 (`verify-ledger`, 8.10) is a separate check and does not feed this judgment.
 
+### Integration check (8.12)
+
+`e2e/deletion-audit-flow.spec.ts` drives one **synthetic** deletion end to end, and the signed-checkpoint check on a scratch ledger,
+in the compose stacks. It uses invented titles and bodies and a signing key of 32 random bytes that the spec writes to a
+temporary directory (mode 0600), with a trust directory holding the public key only. **A run of it is not pilot evidence**, and it
+is never described as one.
+
+- **Deletion flow.** The request goes through the operator CLI (`admin workbench`) with a command id the spec chooses; the
+  request's event id is `UUIDv5(CAUSE_NAMESPACE, "{principal}:{command_id}:{topic}:{material}")`, which the spec computes without
+  reading any store. The requester's row is read in the browser at each step: `Removing` with the stored-text reason before any
+  removal, `Remaining` with only the inventory reason after **Check again**, the copy reason while a registered backup is retained,
+  and "Deletion confirmed" only after the operator's `gone` and both `attest` statements. The operator's refusals are exercised
+  (`attest` before the removal is read: exit 21; `gone --evidence retention-elapsed` before the end: exit 20) and change nothing.
+  `recovery-check --with-db` and the idempotent `recovery-apply --expected-head` run on the live stack. The row never shows a copy's
+  label, kind or date, and the experience floor passes at 1440×900 and 390×844 at each stage (in Korean at the copy-retained stage).
+- **Checkpoint verification.** On a scratch ledger of the stack's own backend: the signed prefix passes, an append after the cutoff
+  passes with the unattested range reported, an altered copy of the signed file and a copy signed by an untrusted key fail with
+  `reason=signature` while the original still passes, a stored event changed in the scratch ledger fails with `reason=payload`
+  and passes again once restored, and preparing an unchanged ledger twice gives the same bytes. Only scratch copies are changed;
+  the stack's database is never modified. The spec attaches a `tamper-record` (case, exit code, output line with ids masked).
+- **Recovery record variables.** The Playwright containers carry `IDEAPOT_E2E_RECOVERY_S3_*` (not the `IDEAPOT_RECOVERY_S3_*` names:
+  those would make every CLI call of every spec record). The spec maps them for its own operator commands only. The pilot test stack's
+  `app-e2e` holds the recovery record too; without it a deletion request is refused and "Deletion confirmed" can never appear.
+- **Run it.** It is part of the whole suite: `e2e/compose-e2e.sh pg` and `e2e/compose-e2e.sh turso`. The pilot profile (PG, HTTPS)
+  runs it alone with `scripts/verify-pilot.sh <worktree> <evidence> deletion-audit-flow.spec.ts` (the spec is in the `pilot-https`
+  project). To run it alone in a compose stack, give the `playwright` (or `playwright-turso`) service a `command` override whose last
+  step is `npx playwright test --project=existing deletion-audit-flow.spec.ts` (the service's own command runs `npm ci`, the helper
+  checks and the readiness probe first). The `playwright` and `playwright-pilot` images carry
+  `psql` (`postgresql-client`) for the scratch PostgreSQL ledger; the Turso scratch file is changed with `node:sqlite`.
+  A run killed before its `finally` can leave a `ideapot_ck_<hex>` database on the PostgreSQL server: drop it with
+  `DROP DATABASE "ideapot_ck_…" WITH (FORCE)`.
+- **What it does not prove.** A real restore of the stack's database (the restore replay is proven by the 13.18/8.7 tests and the
+  backup rehearsal), real backup or provider copies, a real operator's keys, or byte equality of the checkpoint across backends
+  (one stack has one backend; the persistence conformance suites check that and run alongside).
+
 ### What the requester sees (8.9)
 
 The person who requested a deletion, and the topic's administrator who may ask about it, see the same judgment on the

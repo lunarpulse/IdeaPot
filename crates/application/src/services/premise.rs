@@ -503,8 +503,11 @@ async fn describe(
             }
             _ => None,
         });
+    // A material whose deletion was requested is not named (its title is being
+    // removed): the change reads as a change of a source nobody can see.
     let Some(registration) = registration.filter(|registration| {
         AccessService::<dyn AccessReadPort>::material_visible(viewer, snapshot, registration)
+            && !super::sharing::deletion_requested(snapshot, material_id)
     }) else {
         return Ok(Some(hidden));
     };

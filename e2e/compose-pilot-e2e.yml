@@ -40,6 +40,13 @@ services:
       IDEAPOT_S3_ALLOW_HTTP: "true"
       IDEAPOT_S3_ACCESS_KEY_ID: ${IDEAPOT_E2E_S3_ACCESS_KEY_ID:-ideapot-e2e-key}
       IDEAPOT_S3_SECRET_ACCESS_KEY: ${IDEAPOT_E2E_S3_SECRET_ACCESS_KEY:?Set IDEAPOT_E2E_S3_SECRET_ACCESS_KEY in .env}
+      # The recovery record (as in the base app-e2e): a restricting request such as a material deletion is refused without a verified one,
+      # and "Deletion confirmed" is never reached without it. Same bucket and key as `rustfs-recovery-init` prepares.
+      IDEAPOT_RECOVERY_S3_ENDPOINT: http://rustfs:9000
+      IDEAPOT_RECOVERY_S3_BUCKET: ideapot-e2e-recovery
+      IDEAPOT_RECOVERY_S3_ALLOW_HTTP: "true"
+      IDEAPOT_RECOVERY_S3_ACCESS_KEY_ID: ${IDEAPOT_E2E_S3_ACCESS_KEY_ID:-ideapot-e2e-key}
+      IDEAPOT_RECOVERY_S3_SECRET_ACCESS_KEY: ${IDEAPOT_E2E_S3_SECRET_ACCESS_KEY:?Set IDEAPOT_E2E_S3_SECRET_ACCESS_KEY in .env}
     volumes: !override
       - type: bind
         source: ${IDEAPOT_E2E_BIND_ROOT:-.}/config
@@ -50,6 +57,8 @@ services:
       postgres:
         condition: service_healthy
       rustfs-init:
+        condition: service_completed_successfully
+      rustfs-recovery-init:
         condition: service_completed_successfully
 
   playwright:

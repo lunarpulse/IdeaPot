@@ -28,6 +28,7 @@ use ideapot_application::{
         commit_memory::MemoryCommitPort,
         determinism_fakes::{FakeClock, FakeId},
         extraction_stub::StubExtractionPort,
+        recovery_memory::MemoryRecoveryRecord,
     },
     AccessReadPort, Actor, ActorKind, AgreementError, AiSessionReadPort, AttentionReadPorts,
     AttentionService, ChangeCause, ChangeCauseKind, ChangeTarget, ClaimReviewed, ClockPort,
@@ -35,10 +36,10 @@ use ideapot_application::{
     EventHeader, ExpectedStreamVersion, IdPort, IdempotencyKey, IdempotencyRecord,
     MembershipAction, MembershipRequest, OfficialContent, OfficialContentService,
     OfficializeDecisionRequest, OpenTopicRequest, PortError, PremiseHit, PremiseSourceKind,
-    Principal, RecordedDomainEvent, RecordedPremiseChange, TopicAccessSnapshot,
-    TopicAgreementService, TopicCommandPorts, TopicContextAdvanced, TopicListItem, TopicListPort,
-    TopicUnderstandingService, UnderstandingReads, Uuid, WorkbenchError, WorkbenchReadPort,
-    WorkbenchSnapshot,
+    Principal, RecordedDomainEvent, RecordedPremiseChange, RecordingCommitPort, RecoveryRecordPort,
+    TopicAccessSnapshot, TopicAgreementService, TopicCommandPorts, TopicContextAdvanced,
+    TopicListItem, TopicListPort, TopicUnderstandingService, UnderstandingReads, Uuid,
+    WorkbenchError, WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_wire::{
     agreement::{
@@ -1392,6 +1393,70 @@ async fn a_cited_material_change_gives_the_direct_and_the_premise_reason_in_topi
         .expect("A's check");
     assert!(check.context_changed);
     assert_eq!(check.invalidation_reasons, [direct, premise_text]);
+}
+
+/// A material whose deletion was requested is named to nobody, and its change
+/// neither leaks the title nor fails the reads it invalidated statements in.
+#[tokio::test]
+async fn a_cited_materials_deletion_request_drops_its_title_from_every_context_reason() {
+    let f = Fixture::new().await;
+    f.propose(vec![f.premise]).await;
+    f.align(A).await;
+    for member in [A, B] {
+        f.state(member, 1, "Hold").await;
+    }
+    f.revise_material().await;
+    let named = serde_json::to_string(&f.view(A).await).unwrap();
+    assert!(
+        named.contains(MATERIAL_TITLE),
+        "the title is named before the request"
+    );
+
+    let recorder = Arc::new(MemoryRecoveryRecord::default());
+    recorder.init(id(0x5001)).await.unwrap();
+    let recording = RecordingCommitPort::new(f.store.clone(), recorder);
+    handle_workbench(
+        ideapot_application::WorkbenchCommandPorts {
+            commit: &recording,
+            reads: f.store.clone(),
+            access: f.store.clone(),
+            blobs: &MemoryBlobStore::new(),
+            content_store: f.store.as_ref(),
+            extraction: &StubExtractionPort::new(),
+            ids: &f.ids,
+            clock: f.clock.as_ref(),
+        },
+        &human(OWNER),
+        WorkbenchCommandWire {
+            command_id: f.command(),
+            topic_id: f.topic,
+            action: WorkbenchActionWire::RequestMaterialDeletion {
+                material_id: f.material,
+            },
+        },
+    )
+    .await
+    .expect("deletion request");
+
+    for viewer in VIEWERS {
+        let agreement = serde_json::to_string(&f.view(viewer).await).unwrap();
+        assert!(
+            !agreement.contains(MATERIAL_TITLE),
+            "agreement read of {viewer} names the title"
+        );
+        let understanding = serde_json::to_string(&f.understanding(viewer).await).unwrap();
+        assert!(
+            !understanding.contains(MATERIAL_TITLE),
+            "understanding read of {viewer} names the title"
+        );
+    }
+    // The premise change is still reported, as a change of a source nobody can see.
+    let review = f.view(A).await.decision.unwrap().premise_review.unwrap();
+    assert!(review.review_needed);
+    assert_eq!(review.changes.len(), 1);
+    assert!(review.changes[0]
+        .text
+        .contains("a source cited in the chain of decision premise"));
 }
 
 #[tokio::test]

@@ -208,6 +208,12 @@ pub(crate) fn material_source<'a>(
     if !AccessService::<dyn AccessReadPort>::material_visible(viewer, snapshot, material) {
         return None;
     }
+    // A material whose deletion was requested is named to nobody: its title is
+    // on the removal list and, once erased, reading it would fail the whole
+    // read of every member whose statements it invalidated.
+    if super::sharing::deletion_requested(snapshot, id) {
+        return None;
+    }
     let source = snapshot.events.iter().find(|record| {
         record.header.event_id == cause.event_id
             && record.header.stream_id == id

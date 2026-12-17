@@ -53,13 +53,17 @@ CMD ["/app/server"]
 
 FROM mcr.microsoft.com/playwright:v1.64.1-noble AS playwright-pilot
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libnss3-tools \
+    && apt-get install -y --no-install-recommends libnss3-tools postgresql-client \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /e2e
 COPY --from=builder /out/ideapot-cli /app/cli
 ENV IDEAPOT_CLI=/app/cli
 
 FROM mcr.microsoft.com/playwright:v1.64.1-noble AS playwright
+# `psql` makes, changes and drops the scratch PostgreSQL ledger of deletion-audit-flow.spec.ts.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends postgresql-client \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /e2e
 COPY --from=builder /out/ideapot-cli /app/cli
 ENV IDEAPOT_CLI=/app/cli

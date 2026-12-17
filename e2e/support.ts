@@ -1403,7 +1403,7 @@ type SentBody = {
  */
 export type RecordKind =
   | "claim" | "objection" | "invariant" | "material" | "share-material" | "claim-history" | "claim-history-content" | "invariant-history" | "objections-heading"
-  | "review-claim" | "raise-objection" | "maintain-objection" | "resolve-objection" | "revise-invariant" | "revise-material" | "withdraw-material" | "delete-material" | "report-location"
+  | "review-claim" | "raise-objection" | "maintain-objection" | "resolve-objection" | "revise-invariant" | "revise-material" | "withdraw-material" | "delete-material" | "delete-progress" | "report-location"
   | "key-question" | "check" | "stance" | "qa" | "insight" | "summary" | "own-share" | "sent-request" | "incoming-request" | "breadth-depth-check" | "key-question-adopted";
 /** The random tail of a record's identifier: the last 12 hex digits. */
 export const recordTail = (id: string) => id.replace(/-/g, "").slice(-12);
@@ -2056,11 +2056,14 @@ export async function noUnderstanding(page: Page) {
   await goToArea(page, start);
 }
 
-/** Runs one workbench command through the CLI as `as` and returns its JSON result (the target record and the commit's cursor). */
-export function workbench(directory: string, topic: string, as: string, action: unknown): { target_id: string; cursor: string } {
+/**
+ * Runs one workbench command through the CLI as `as` and returns its JSON result (the target record and the commit's cursor).
+ * `options.commandId` names the command (a spec that must compute what the command's id derives); `options.env` is the CLI's environment (default `process.env`).
+ */
+export function workbench(directory: string, topic: string, as: string, action: unknown, options: { env?: NodeJS.ProcessEnv; commandId?: string } = {}): { target_id: string; cursor: string } {
   const path = join(directory, `${randomUUID()}.json`);
-  writeFileSync(path, JSON.stringify({ command_id: randomUUID(), topic_id: topic, action }));
-  return JSON.parse(run(["admin", "workbench", "--as", as, "--command", path]));
+  writeFileSync(path, JSON.stringify({ command_id: options.commandId ?? randomUUID(), topic_id: topic, action }));
+  return JSON.parse(run(["admin", "workbench", "--as", as, "--command", path], options.env ?? process.env));
 }
 
 /** The material a `RegisterMaterial` command registers; no original location unless `original_location` is given. */
@@ -3441,7 +3444,7 @@ export async function sendStatementDirectly(page: Page, sent: Request, statement
 type SeedTopic = { owner: string; title: string; purpose: string; members: string[]; related: { handle: string; reason: string }[]; approved?: boolean };
 
 /** Seeds a tracer topic (processing-approved unless `approved: false`), adds the consultant when needed, and returns its id and account lookup. */
-export function seedTopicAccounts(directory: string, key: string, topic: SeedTopic): { topic: string; accountId: (handle: string) => string } {
+export function seedTopicAccounts(directory: string, key: string, topic: SeedTopic, env: NodeJS.ProcessEnv = process.env): { topic: string; accountId: (handle: string) => string } {
   const fixture = JSON.parse(readFileSync(join(__dirname, "fixtures", "tracer.json"), "utf8"));
   const people = [topic.owner, ...topic.members, ...topic.related.map(member => member.handle)];
   if (people.includes("tracer_consultant")) fixture.accounts.push({ handle: "tracer_consultant", password_env: "TRACER_CONSULTANT_PASSWORD" });
@@ -3456,7 +3459,7 @@ export function seedTopicAccounts(directory: string, key: string, topic: SeedTop
   fixture.data_processing.approved_topics = [approved ? key : approvalKey];
   const path = join(directory, `${randomUUID()}.json`);
   writeFileSync(path, JSON.stringify(fixture));
-  const seeded = JSON.parse(run(["seed", "--fixture", path, "--json"]));
+  const seeded = JSON.parse(run(["seed", "--fixture", path, "--json"], env));
   const id: string | undefined = seeded.topics.find((entry: { key: string }) => entry.key === key)?.topic_id;
   if (!id) throw new Error(`Seed CLI omitted topic ${key}`);
   const accountId = (handle: string): string => {

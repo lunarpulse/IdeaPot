@@ -26,6 +26,19 @@ x-e2e-recovery-env: &e2e-recovery-env
 x-turso-e2e-recovery-env: &turso-e2e-recovery-env
   <<: *e2e-recovery-env
   IDEAPOT_RECOVERY_S3_ENDPOINT: http://rustfs-turso:9000
+# The same record for the Playwright containers, under test-only names: a spec that
+# runs the operator's deletion commands (deletion-audit-flow.spec.ts) maps them to
+# `IDEAPOT_RECOVERY_S3_*` for those child processes only. They must not carry the
+# `IDEAPOT_RECOVERY_S3_*` names themselves: every CLI call of every spec would record.
+x-e2e-recovery-cli-env: &e2e-recovery-cli-env
+  IDEAPOT_E2E_RECOVERY_S3_ENDPOINT: http://rustfs:9000
+  IDEAPOT_E2E_RECOVERY_S3_BUCKET: ideapot-e2e-recovery
+  IDEAPOT_E2E_RECOVERY_S3_ALLOW_HTTP: "true"
+  IDEAPOT_E2E_RECOVERY_S3_ACCESS_KEY_ID: ${IDEAPOT_E2E_S3_ACCESS_KEY_ID:-ideapot-e2e-key}
+  IDEAPOT_E2E_RECOVERY_S3_SECRET_ACCESS_KEY: ${IDEAPOT_E2E_S3_SECRET_ACCESS_KEY:?Set IDEAPOT_E2E_S3_SECRET_ACCESS_KEY in .env}
+x-turso-e2e-recovery-cli-env: &turso-e2e-recovery-cli-env
+  <<: *e2e-recovery-cli-env
+  IDEAPOT_E2E_RECOVERY_S3_ENDPOINT: http://rustfs-turso:9000
 
 services:
   postgres:
@@ -322,7 +335,7 @@ services:
       DEMO_JUNHO_PASSWORD: ${DEMO_JUNHO_PASSWORD:?Set DEMO_JUNHO_PASSWORD in .env}
       DEMO_MINSEO_PASSWORD: ${DEMO_MINSEO_PASSWORD:?Set DEMO_MINSEO_PASSWORD in .env}
       # Spec-driven CLI workbench commands share app-e2e's RustFS bucket.
-      <<: *e2e-s3-env
+      <<: [*e2e-s3-env, *e2e-recovery-cli-env]
     command: ["/bin/sh", "-ec", "npm ci --no-audit --no-fund && npm run check:helpers && npm run check:helpers:self-test && npm run typecheck && npm run typecheck:self-test && npm run report:self-test && node -e 'const u = new URL(process.env.PLAYWRIGHT_BASE_URL); const deadline = Date.now() + 60000; const timeout = setTimeout(() => { console.error(\"Application HTTP readiness timed out\"); process.exit(1); }, 60000); const poll = () => { const req = require(\"node:http\").get(u, res => { res.resume(); if (res.statusCode < 500) { clearTimeout(timeout); process.exit(0); } retry(); }); req.setTimeout(2000, () => req.destroy()); req.on(\"error\", retry); function retry() { if (Date.now() >= deadline) { console.error(\"Application HTTP readiness timed out\"); process.exit(1); } setTimeout(poll, 500); } }; poll()' && npx playwright test"]
     volumes:
       - ./e2e:/e2e
@@ -397,7 +410,7 @@ services:
       IDEAPOT_CLI: /app/cli
       IDEAPOT_BACKEND: turso
       IDEAPOT_TURSO_DB_PATH: /data/ideapot.db
-      <<: *turso-e2e-s3-env
+      <<: [*turso-e2e-s3-env, *turso-e2e-recovery-cli-env]
       CURSOR_KEY: ${CURSOR_KEY:?Set CURSOR_KEY in .env to 32-byte hex}
       IDEAPOT_QUESTION_LIMIT: ${IDEAPOT_QUESTION_LIMIT:-10}
       IDEAPOT_CONTEXT_INPUT_BUDGET: ${IDEAPOT_E2E_CONTEXT_INPUT_BUDGET:-1500}
