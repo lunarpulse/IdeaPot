@@ -25,6 +25,7 @@ use ideapot_application::{
         conformance::persistence::CommitStage,
         determinism_fakes::{FakeClock, FakeId},
         extraction_stub::StubExtractionPort,
+        recovery_memory::MemoryRecoveryRecord,
     },
     AccessReadPort, Actor, ActorKind, AiSessionCommandError as Error, AiSessionEvent,
     AiSessionReadPort, AiSessionResult, AiSessionState, AiSessionView, ApproveDataProcessing,
@@ -33,11 +34,11 @@ use ideapot_application::{
     DataProcessingApprovalSet, DomainEvent, JobProgress, LedgerPosition, MembershipAction,
     MembershipRequest, MissingMemberView, ModelAnswer, ModelError, ModelPort, ModelRequest,
     OpenTopicRequest, PartialPerspective, ParticipantExpertExchanges, PerspectiveKind,
-    PerspectiveTarget, PortError, Principal, RecordedDomainEvent, RecordsUsed, ReuseCandidates,
-    SessionProvenance, SessionTurn, SharingError, SharingService, TopicAccessSnapshot,
-    TopicAgreementService, TopicAiContext, TopicUnderstandingService, Uuid, WorkbenchReadPort,
-    WorkbenchSnapshot, BREADTH_DEPTH_ASSEMBLY_VERSION, BREADTH_DEPTH_CHECK_PURPOSE,
-    BREADTH_DEPTH_PROMPT_PREFIX,
+    PerspectiveTarget, PortError, Principal, RecordedDomainEvent, RecordingCommitPort, RecordsUsed,
+    RecoveryRecordPort, ReuseCandidates, SessionProvenance, SessionTurn, SharingError,
+    SharingService, TopicAccessSnapshot, TopicAgreementService, TopicAiContext,
+    TopicUnderstandingService, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
+    BREADTH_DEPTH_ASSEMBLY_VERSION, BREADTH_DEPTH_CHECK_PURPOSE, BREADTH_DEPTH_PROMPT_PREFIX,
 };
 use ideapot_domain::ai_session::ModelCallKind;
 use ideapot_wire::{
@@ -288,6 +289,8 @@ struct World {
     topic: Uuid,
     session: Uuid,
     commands: AtomicU64,
+    /// Where deletion requests record their recovery effect.
+    recorder: Arc<MemoryRecoveryRecord>,
 }
 
 impl World {
@@ -309,7 +312,9 @@ impl World {
             topic: Uuid::nil(),
             session: Uuid::nil(),
             commands: AtomicU64::new(0),
+            recorder: Arc::new(MemoryRecoveryRecord::default()),
         };
+        world.recorder.init(id(0x5001)).await.unwrap();
         world.topic = handle_open_topic(
             world.store.as_ref(),
             &world.ids,
@@ -432,7 +437,7 @@ impl World {
     async fn wb(&self, who: u128, action: WorkbenchActionWire) -> Uuid {
         handle_workbench(
             ideapot_application::WorkbenchCommandPorts {
-                commit: self.store.as_ref(),
+                commit: &RecordingCommitPort::new(self.store.clone(), self.recorder.clone()),
                 reads: self.store.clone(),
                 access: self.store.clone(),
                 blobs: &self.blobs,
@@ -1723,6 +1728,8 @@ async fn budget_omissions_reduce_records_used_but_never_the_member_result() {
 enum Change {
     RelateBystander,
     RemoveConsultant,
+    /// The registrant asks to delete this material's original.
+    RequestDeletion(Uuid),
 }
 
 /// Commits a related-member change right before the `at`-th workbench read:
@@ -1751,6 +1758,14 @@ impl WorkbenchReadPort for ChangeBetweenReads<'_> {
                     self.world
                         .member(CONSULTANT, MembershipAction::Remove)
                         .await
+                }
+                Change::RequestDeletion(material_id) => {
+                    self.world
+                        .wb(
+                            OWNER,
+                            WorkbenchActionWire::RequestMaterialDeletion { material_id },
+                        )
+                        .await;
                 }
             }
         }
@@ -1801,10 +1816,93 @@ async fn a_related_member_change_between_the_snapshots_conflicts_without_a_trace
             let expected = match change {
                 Change::RelateBystander => vec![id(OBSERVER), id(CONSULTANT), id(BYSTANDER)],
                 Change::RemoveConsultant => vec![id(OBSERVER)],
+                Change::RequestDeletion(_) => unreachable!("not in this loop"),
             };
             assert_eq!(output(&w.only_check().await).considered_members, expected);
         }
     }
+}
+
+#[tokio::test]
+async fn a_deletion_request_during_the_check_wins_before_or_after_the_model_call() {
+    for (at, model_calls) in [(2, 0), (3, 1)] {
+        let w = populated(3).await;
+        let memo = w
+            .material(OWNER, "Topic members", "Original to delete")
+            .await;
+        let session_events = w.session_events().len();
+        let reads = ChangeBetweenReads {
+            world: &w,
+            at,
+            change: Change::RequestDeletion(memo),
+            reads: AtomicUsize::new(0),
+        };
+        let result = w
+            .run(
+                Attempt {
+                    workbench: &reads,
+                    ..w.attempt()
+                },
+                vec![area("Cost", AreaImportance::High)],
+            )
+            .await;
+        // Before the provider call nothing is charged; after it the admitted
+        // call keeps its debit and no check is recorded.
+        let (expected, debited) = if model_calls == 0 {
+            (Error::Conflict, 0)
+        } else {
+            (Error::CallConflict, 1)
+        };
+        assert_eq!(result, Err(expected), "before read {at}");
+        assert_eq!(w.model.calls(), model_calls, "before read {at}");
+        assert_eq!(w.session_events().len(), session_events + debited as usize);
+        let view = w.view().await;
+        assert!(view.breadth_depth_checks.is_empty());
+        assert_eq!(view.state.questions_used, debited);
+
+        // The next check leaves the requested original out of its input.
+        w.check(vec![area("Cost", AreaImportance::High)])
+            .await
+            .expect("fresh check");
+        let prompt = w.model.last().data;
+        assert!(!prompt.contains("Original to delete"), "{prompt}");
+        assert!(prompt.contains("Pilot memo"));
+    }
+}
+
+#[tokio::test]
+async fn replaying_a_check_after_a_deletion_request_returns_no_text() {
+    let w = populated(3).await;
+    let memo = w
+        .material(OWNER, "Topic members", "Original to delete")
+        .await;
+    let command = w.command();
+    let attempt = || Attempt {
+        command,
+        ..w.attempt()
+    };
+    let first = w
+        .run(attempt(), vec![area("Cost", AreaImportance::High)])
+        .await
+        .expect("check");
+    assert_eq!(first.answer, None, "a receipt keeps no check text");
+    w.wb(
+        OWNER,
+        WorkbenchActionWire::RequestMaterialDeletion { material_id: memo },
+    )
+    .await;
+    let replay = w
+        .run(attempt(), vec![area("Cost", AreaImportance::High)])
+        .await
+        .expect("the same command still replays");
+    assert_eq!(replay.answer, None, "the replay carries no check text");
+    let check = w.only_check().await;
+    assert!(
+        w.impact().await.withholds(check.answer_ref.content_id),
+        "the stored check reads withheld"
+    );
+    assert_eq!(w.model.calls(), 1, "no second call");
+    assert_eq!(w.view().await.state.questions_used, 1, "no second debit");
 }
 
 #[tokio::test]

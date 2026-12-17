@@ -29,6 +29,7 @@ use ideapot_application::{
         conformance::persistence::CommitStage,
         determinism_fakes::{FakeClock, FakeId},
         extraction_stub::StubExtractionPort,
+        recovery_memory::MemoryRecoveryRecord,
     },
     AccessReadPort, Actor, ActorKind, AiSessionCommandError as Error, AiSessionEvent,
     AiSessionModelPorts, AiSessionReadPort, AiSessionResult, AiSessionState, AiSessionView,
@@ -38,13 +39,14 @@ use ideapot_application::{
     MeaningChangePoint, MembershipAction, MembershipRequest, ModelAnswer, ModelError, ModelPort,
     ModelRequest, OpenTopicRequest, PartialPerspective, ParticipantExpertExchanges,
     PerspectiveKind, PortError, Principal, ProposedKeyQuestion, RecordedDomainEvent,
-    ReuseCandidates, SessionProvenance, SessionTurn, SharingError, SharingService,
-    SuggestWordingClarificationRequest, TopicAccessSnapshot, TopicAgreementService, TopicAiContext,
-    TopicSnapshotGuardScope, TopicUnderstandingService, UnderstandingReads, Uuid,
-    WordingClarificationOutput, WordingClarificationProposal, WordingClarificationRequest,
-    WordingClarificationView, WorkbenchReadPort, WorkbenchSnapshot, BREADTH_DEPTH_CHECK_PURPOSE,
-    WORDING_CLARIFICATION_ASSEMBLY_VERSION, WORDING_CLARIFICATION_INSTRUCTIONS,
-    WORDING_CLARIFICATION_PROMPT_PREFIX, WORDING_CLARIFICATION_PURPOSE,
+    RecordingCommitPort, RecoveryRecordPort, ReuseCandidates, SessionProvenance, SessionTurn,
+    SharingError, SharingService, SuggestWordingClarificationRequest, TopicAccessSnapshot,
+    TopicAgreementService, TopicAiContext, TopicSnapshotGuardScope, TopicUnderstandingService,
+    UnderstandingReads, Uuid, WordingClarificationOutput, WordingClarificationProposal,
+    WordingClarificationRequest, WordingClarificationView, WorkbenchReadPort, WorkbenchSnapshot,
+    BREADTH_DEPTH_CHECK_PURPOSE, WORDING_CLARIFICATION_ASSEMBLY_VERSION,
+    WORDING_CLARIFICATION_INSTRUCTIONS, WORDING_CLARIFICATION_PROMPT_PREFIX,
+    WORDING_CLARIFICATION_PURPOSE,
 };
 use ideapot_domain::ai_session::ModelCallKind;
 use ideapot_wire::{
@@ -519,6 +521,8 @@ struct World {
     p: Uuid,
     key_question: Uuid,
     commands: AtomicU64,
+    /// Where deletion requests record their recovery effect.
+    recorder: Arc<MemoryRecoveryRecord>,
 }
 
 impl World {
@@ -549,7 +553,9 @@ impl World {
             p: Uuid::nil(),
             key_question: Uuid::nil(),
             commands: AtomicU64::new(0),
+            recorder: Arc::new(MemoryRecoveryRecord::default()),
         };
+        w.recorder.init(id(0x5001)).await.unwrap();
         w.topic = handle_open_topic(
             w.store.as_ref(),
             &w.ids,
@@ -709,7 +715,7 @@ impl World {
     async fn wb(&self, who: u128, action: WorkbenchActionWire) -> Uuid {
         handle_workbench(
             ideapot_application::WorkbenchCommandPorts {
-                commit: self.store.as_ref(),
+                commit: &RecordingCommitPort::new(self.store.clone(), self.recorder.clone()),
                 reads: self.store.clone(),
                 access: self.store.clone(),
                 blobs: &self.blobs,
@@ -2144,6 +2150,34 @@ async fn a_retry_replays_once_and_other_versions_under_the_same_command_conflict
     let view = w.view().await;
     assert_eq!(view.state.questions_used, 1);
     assert_eq!(view.wording_clarifications.len(), 1);
+}
+
+#[tokio::test]
+async fn replaying_a_suggestion_after_a_deletion_request_on_a_cited_original_makes_no_second_call()
+{
+    let w = World::new(4).await;
+    let attempt = w.attempt().await;
+    let (command, topic_version) = (attempt.command, attempt.topic_version);
+    let first = w.run(attempt).await.expect("first suggestion");
+    w.wb(
+        OWNER,
+        WorkbenchActionWire::RequestMaterialDeletion {
+            material_id: w.material,
+        },
+    )
+    .await;
+    let replay = Attempt {
+        command,
+        topic_version,
+        wording_version: 1,
+        ..w.attempt().await
+    };
+    let replayed = w.run(replay).await.expect("the same command still replays");
+    // The premise only cites the material: the answer carries none of its text,
+    // so the replay is the stored one, and it is never produced again.
+    assert_eq!(replayed, first);
+    assert_eq!(w.model.calls(), 1);
+    assert_eq!(w.view().await.state.questions_used, 1);
 }
 
 #[tokio::test]

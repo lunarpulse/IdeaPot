@@ -30,13 +30,15 @@ use ideapot_application::{
         commit_memory::MemoryCommitPort,
         determinism_fakes::{FakeClock, FakeId},
         extraction_stub::StubExtractionPort,
+        recovery_memory::MemoryRecoveryRecord,
     },
     Actor, ActorKind, AiSessionCommandError as Error, AiSessionEvent, AiSessionModelPorts,
     AiSessionReadPort, AiSessionResult, AiSessionView, ApproveDataProcessing,
     CommandExecutionGuard, CommitBatch, CommitPort, CommitReceipt, ContentStorePort, DomainEvent,
     IdempotencyKey, MembershipAction, MembershipRequest, ModelAnswer, ModelError, ModelPort,
     ModelRequest, NoProgress, OpenTopicRequest, PartialPerspective, PortError, Principal,
-    SuggestClaimDraftRequest, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
+    RecordingCommitPort, RecoveryRecordPort, SuggestClaimDraftRequest, Uuid, WorkbenchReadPort,
+    WorkbenchSnapshot,
 };
 use ideapot_wire::{
     workbench::{WorkbenchActionWire, WorkbenchCommandWire},
@@ -182,31 +184,36 @@ impl CommitPort for Recording {
     }
 }
 
-/// Withdraws `material` right before the `at`-th workbench read (1 = first
+/// Runs `action` as OWNER right before the `at`-th workbench read (1 = first
 /// snapshot, 2 = the pre-call re-read, 3 = the post-call snapshot).
-struct Withdrawing<'a> {
+struct Racing<'a> {
     world: &'a World,
     at: usize,
-    material: Uuid,
+    action: WorkbenchActionWire,
     reads: AtomicUsize,
 }
 
+fn withdraw(material: Uuid) -> WorkbenchActionWire {
+    WorkbenchActionWire::WithdrawMaterial {
+        material_id: material,
+        reason: "Source retracted".into(),
+    }
+}
+
+fn request_deletion(material: Uuid) -> WorkbenchActionWire {
+    WorkbenchActionWire::RequestMaterialDeletion {
+        material_id: material,
+    }
+}
+
 #[async_trait]
-impl WorkbenchReadPort for Withdrawing<'_> {
+impl WorkbenchReadPort for Racing<'_> {
     async fn workbench_snapshot(
         &self,
         topic_id: Uuid,
     ) -> Result<Option<WorkbenchSnapshot>, PortError> {
         if self.reads.fetch_add(1, Ordering::SeqCst) + 1 == self.at {
-            self.world
-                .wb(
-                    OWNER,
-                    WorkbenchActionWire::WithdrawMaterial {
-                        material_id: self.material,
-                        reason: "Source retracted".into(),
-                    },
-                )
-                .await;
+            self.world.wb(OWNER, self.action.clone()).await;
         }
         self.world.store.workbench_snapshot(topic_id).await
     }
@@ -227,6 +234,8 @@ struct World {
     other_private: Uuid,
     own_private: Uuid,
     commands: AtomicU64,
+    /// Where deletion requests record their recovery effect.
+    recorder: Arc<MemoryRecoveryRecord>,
 }
 
 impl World {
@@ -256,7 +265,9 @@ impl World {
             other_private: Uuid::nil(),
             own_private: Uuid::nil(),
             commands: AtomicU64::new(0),
+            recorder: Arc::new(MemoryRecoveryRecord::default()),
         };
+        w.recorder.init(id(0x5001)).await.unwrap();
         w.topic = handle_open_topic(
             w.store.as_ref(),
             &w.ids,
@@ -335,7 +346,7 @@ impl World {
     async fn wb(&self, who: u128, action: WorkbenchActionWire) -> Uuid {
         handle_workbench(
             ideapot_application::WorkbenchCommandPorts {
-                commit: self.store.as_ref(),
+                commit: &RecordingCommitPort::new(self.store.clone(), self.recorder.clone()),
                 reads: self.store.clone(),
                 access: self.store.clone(),
                 blobs: &self.blobs,
@@ -953,10 +964,10 @@ async fn a_revoked_input_clears_every_protected_field_before_serialization() {
 async fn losing_a_source_between_the_checks_stops_the_call_or_the_commit() {
     // Before dispatch: the pre-call re-read sees the withdrawal.
     let w = World::new(true).await;
-    let hook = Withdrawing {
+    let hook = Racing {
         world: &w,
         at: 2,
-        material: w.two,
+        action: withdraw(w.two),
         reads: AtomicUsize::new(0),
     };
     let result = w
@@ -969,10 +980,10 @@ async fn losing_a_source_between_the_checks_stops_the_call_or_the_commit() {
     // After dispatch: the post-call snapshot sees it, so nothing is recorded
     // and the admitted call keeps its one debit.
     let w = World::new(true).await;
-    let hook = Withdrawing {
+    let hook = Racing {
         world: &w,
         at: 3,
-        material: w.two,
+        action: withdraw(w.two),
         reads: AtomicUsize::new(0),
     };
     let result = w
@@ -1199,4 +1210,66 @@ async fn the_same_draft_from_a_file_material_is_unchanged() {
             objection: 0,
         })
     );
+}
+
+#[tokio::test]
+async fn a_deletion_request_during_the_draft_wins_before_or_after_the_model_call() {
+    // Before dispatch: the pre-call re-read sees the request.
+    let w = World::new(true).await;
+    let hook = Racing {
+        world: &w,
+        at: 2,
+        action: request_deletion(w.two),
+        reads: AtomicUsize::new(0),
+    };
+    let result = w
+        .draft_with(w.command(), w.pins(&[w.one, w.two]), Some(BUDGET), &hook)
+        .await;
+    assert_eq!(result, Err(Error::Conflict));
+    w.untouched();
+    assert_eq!(w.debited().await, 0);
+
+    // After dispatch: the post-call snapshot sees it, so no draft is recorded
+    // and the admitted call keeps its one debit.
+    let w = World::new(true).await;
+    let hook = Racing {
+        world: &w,
+        at: 3,
+        action: request_deletion(w.two),
+        reads: AtomicUsize::new(0),
+    };
+    let result = w
+        .draft_with(w.command(), w.pins(&[w.one, w.two]), Some(BUDGET), &hook)
+        .await;
+    assert_eq!(result, Err(Error::CallConflict));
+    assert_eq!(w.model.calls(), 1);
+    assert_eq!(w.commit.batches.lock().len(), 1, "the admission only");
+    assert_eq!(w.debited().await, 1);
+    assert!(w.view().await.claim_drafts.is_empty());
+}
+
+#[tokio::test]
+async fn replaying_a_draft_after_a_deletion_request_returns_no_text() {
+    let w = World::new(true).await;
+    let command = w.command();
+    let pins = w.pins(&[w.one]);
+    let first = w
+        .draft_with(command, pins.clone(), Some(BUDGET), w.store.as_ref())
+        .await
+        .expect("draft");
+    assert_eq!(first.answer, None, "a receipt keeps no draft text");
+    w.wb(OWNER, request_deletion(w.one)).await;
+    let replay = w
+        .draft_with(command, pins, Some(BUDGET), w.store.as_ref())
+        .await
+        .expect("the same command still replays");
+    assert_eq!(replay.answer, None, "the replay carries no draft text");
+    let view = w.view().await;
+    let impact = AiImpact::evaluate(id(REQUESTER), &w.snapshot().await, &view);
+    assert!(
+        impact.withholds(view.claim_drafts[0].answer_ref.content_id),
+        "the stored draft reads withheld"
+    );
+    assert_eq!(w.model.calls(), 1, "no second call");
+    assert_eq!(w.debited().await, 1, "no second debit");
 }

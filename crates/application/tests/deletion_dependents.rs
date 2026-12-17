@@ -1676,3 +1676,197 @@ async fn a_requester_without_standing_still_gets_nothing_for_a_file() {
     assert_eq!(w.store.event_count(), events);
     assert!(w.recorder.appended_effects().is_empty());
 }
+
+// ── Expert requests ─────────────────────────────────────────────────────────
+
+fn expert_ports(w: &World) -> ExpertRequestPorts<'_> {
+    ExpertRequestPorts {
+        commit: w.store.as_ref(),
+        reader: w.store.as_ref(),
+        workbench: w.store.as_ref(),
+        ids: &w.ids,
+        clock: &w.clock,
+    }
+}
+
+async fn turn_event(w: &World, session: Uuid, made: &Made) -> Uuid {
+    w.view(session)
+        .await
+        .turns
+        .iter()
+        .find(|turn| turn.answer_ref.content_id == made.answer.content_id)
+        .expect("the turn is recorded")
+        .event_id
+}
+
+fn clarification(session: Uuid, command: u128, source: Uuid) -> ExpertClarificationRequest {
+    ExpertClarificationRequest {
+        session_id: session,
+        command_id: id(command),
+        recipient_id: id(MEMBER),
+        source_turn_id: source,
+        question: "Is this right?".into(),
+        reason: "I need a second opinion".into(),
+    }
+}
+
+#[tokio::test]
+async fn a_withheld_dependent_copy_is_neither_asked_about_nor_sent_to_an_expert() {
+    let case = Case::new().await;
+    handle_membership(
+        case.w.store.as_ref(),
+        case.w.store.clone(),
+        &case.w.ids,
+        &case.w.clock,
+        &person(OWNER),
+        MembershipRequest {
+            command_id: case.w.ids.next_uuid(),
+            topic_id: case.w.topic,
+            member_id: id(MEMBER),
+            action: MembershipAction::Relate {
+                reason: "Knows the original".into(),
+            },
+        },
+    )
+    .await
+    .unwrap();
+    let copy = turn_event(&case.w, case.session, &case.a).await;
+    let plain = turn_event(&case.w, case.session, &case.u_turn).await;
+    // Recorded before the request, so there is something to send afterwards.
+    let recorded = request_expert_clarification(
+        &expert_ports(&case.w),
+        &person(OWNER),
+        clarification(case.session, 0x7301, copy),
+    )
+    .await
+    .expect("a copy can be asked about before the request");
+    case.request(OWNER, 0x7302).await;
+    let events = case.w.store.event_count();
+
+    let again = request_expert_clarification(
+        &expert_ports(&case.w),
+        &person(OWNER),
+        clarification(case.session, 0x7303, copy),
+    )
+    .await;
+    assert!(
+        matches!(again, Err(AiSessionCommandError::Invalid(_))),
+        "{again:?}"
+    );
+    let sent = dispatch_expert_request(
+        &expert_ports(&case.w),
+        &person(OWNER),
+        ExpertRequestDispatchRequest {
+            session_id: case.session,
+            command_id: id(0x7304),
+            request_id: recorded.request_id,
+        },
+    )
+    .await;
+    assert!(
+        matches!(sent, Err(AiSessionCommandError::Invalid(_))),
+        "{sent:?}"
+    );
+    assert_eq!(case.w.store.event_count(), events, "nothing was written");
+
+    request_expert_clarification(
+        &expert_ports(&case.w),
+        &person(OWNER),
+        clarification(case.session, 0x7305, plain),
+    )
+    .await
+    .expect("an unrelated answer can still be asked about");
+}
+
+// ── Share confirmation race ─────────────────────────────────────────────────
+
+/// Asks for the deletion of `material` right before the `at`-th snapshot read
+/// of the confirmation (1 = the first, 2 = the re-read after selection).
+struct RequestingReads {
+    world: Arc<World>,
+    material: Uuid,
+    by: u128,
+    at: usize,
+    reads: AtomicUsize,
+}
+
+#[async_trait]
+impl WorkbenchReadPort for RequestingReads {
+    async fn workbench_snapshot(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<WorkbenchSnapshot>, PortError> {
+        if self.reads.fetch_add(1, Ordering::SeqCst) + 1 == self.at {
+            self.world
+                .send(self.by, 0x7bbb, delete(self.material))
+                .await
+                .expect("the request commits during the confirmation");
+        }
+        self.world.store.workbench_snapshot(topic_id).await
+    }
+}
+
+#[tokio::test]
+async fn a_request_that_lands_between_selection_and_confirmation_wins_over_the_share() {
+    // The original is only its registrant's to see, so the sharer's version
+    // check has no stream of it: only the withheld check can catch the request.
+    let w = Arc::new(World::new().await);
+    let m = w.register(MEMBER, "Only me", "Private original").await;
+    let mut session = w.session(OWNER, 1);
+    let copy = session
+        .turn(1, "A copy of M", used(vec![w.body(m, 1)]))
+        .await;
+    let session_id = session.id;
+    let items = vec![ShareSelectionWire::Turn {
+        session_id,
+        turn_id: copy.answer.content_id,
+    }];
+    // The copy is not withheld yet, so it previews.
+    let preview = w
+        .sharing()
+        .preview(
+            id(OWNER),
+            SharingPreviewRequestWire {
+                topic_id: w.topic,
+                items: items.clone(),
+                recipients: vec![id(MEMBER)],
+            },
+        )
+        .await
+        .expect("the copy previews before the request");
+    let hook = Arc::new(RequestingReads {
+        world: w.clone(),
+        material: m,
+        by: MEMBER,
+        at: 2,
+        reads: AtomicUsize::new(0),
+    });
+    let confirmed = handle_share_items(
+        ShareItemsPorts {
+            commit: w.store.as_ref(),
+            reads: hook.clone(),
+            sessions: w.store.clone(),
+            content: w.store.clone(),
+            ids: &w.ids,
+            clock: &w.clock,
+        },
+        &person(OWNER),
+        ideapot_wire::sharing::ShareItemsWire {
+            command_id: w.ids.next_uuid(),
+            topic_id: w.topic,
+            items,
+            recipients: vec![id(MEMBER)],
+            expected_versions: preview.expected_versions,
+        },
+    )
+    .await;
+    assert_eq!(confirmed, Err(SharingError::Conflict));
+    assert_eq!(hook.reads.load(Ordering::SeqCst), 2, "the race fired");
+    assert!(
+        !w.store
+            .events()
+            .iter()
+            .any(|recorded| matches!(recorded.event, DomainEvent::ItemShared(_))),
+        "nothing was shared"
+    );
+}
