@@ -853,6 +853,15 @@ fn copy_kind(row: &PgRow) -> Result<CopyKind, PortError> {
         .ok_or_else(|| storage_error("unknown copy kind"))
 }
 
+/// The columns of one retained-copy row, as a literal so a query built from it
+/// stays a static string.
+macro_rules! retained_copy_select {
+    () => {
+        "SELECT request_event_id, kind, label, registered_at, retain_until, gone_at, \
+         gone_evidence FROM deletion_retained_copy"
+    };
+}
+
 fn retained_copy(row: &PgRow) -> Result<RetainedCopy, PortError> {
     let gone = match (
         column::<Option<i64>>(row, "gone_at")?,
@@ -905,12 +914,10 @@ impl RetentionTrackerPort for PgTopicStore {
         .execute(&mut *tx)
         .await
         .map_err(database_error)?;
-        let row = sqlx::query(
-            "SELECT request_event_id, kind, label, registered_at, retain_until, gone_at, \
-                    gone_evidence \
-             FROM deletion_retained_copy \
-             WHERE request_event_id = $1 AND kind = $2 AND label = $3",
-        )
+        let row = sqlx::query(concat!(
+            retained_copy_select!(),
+            " WHERE request_event_id = $1 AND kind = $2 AND label = $3"
+        ))
         .bind(copy.request_event_id.to_string())
         .bind(copy.kind.as_str())
         .bind(&copy.label)
@@ -945,12 +952,10 @@ impl RetentionTrackerPort for PgTopicStore {
         .execute(&mut *tx)
         .await
         .map_err(database_error)?;
-        let row = sqlx::query(
-            "SELECT request_event_id, kind, label, registered_at, retain_until, gone_at, \
-                    gone_evidence \
-             FROM deletion_retained_copy \
-             WHERE request_event_id = $1 AND kind = $2 AND label = $3",
-        )
+        let row = sqlx::query(concat!(
+            retained_copy_select!(),
+            " WHERE request_event_id = $1 AND kind = $2 AND label = $3"
+        ))
         .bind(request_event_id.to_string())
         .bind(kind.as_str())
         .bind(label)
@@ -997,12 +1002,10 @@ impl RetentionTrackerPort for PgTopicStore {
         .fetch_all(&mut *tx)
         .await
         .map_err(database_error)?;
-        let copies = sqlx::query(
-            "SELECT request_event_id, kind, label, registered_at, retain_until, gone_at, \
-                    gone_evidence \
-             FROM deletion_retained_copy \
-             WHERE request_event_id = $1 ORDER BY kind, label COLLATE \"C\"",
-        )
+        let copies = sqlx::query(concat!(
+            retained_copy_select!(),
+            " WHERE request_event_id = $1 ORDER BY kind, label COLLATE \"C\""
+        ))
         .bind(request_event_id.to_string())
         .fetch_all(&mut *tx)
         .await

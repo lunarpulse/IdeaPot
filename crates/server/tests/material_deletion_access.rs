@@ -2,6 +2,9 @@
 //! The deletion request at the delivery boundary: session-bound authority,
 //! the recovery record as a precondition, and what each caller can read back.
 #![cfg(feature = "server")]
+mod support {
+    pub mod workbench;
+}
 
 use axum::{
     body::{to_bytes, Body},
@@ -28,22 +31,16 @@ use ideapot_application::{
     },
     AiSessionEvent, CommitBatch, CommitPort, ContentRef, ContentWrite, DomainEvent,
     ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, LedgerReaderPort, MaterialCitation,
-    MembershipAction, MembershipRequest, ModelAnswer, OpenTopicRequest, Principal,
-    RecordedDomainEvent, RecordingCommitPort, RemovalTargets, WorkbenchReadPort,
+    MembershipAction, MembershipRequest, ModelAnswer, OpenTopicRequest, RecordedDomainEvent,
+    RecordingCommitPort, RemovalTargets, WorkbenchReadPort,
 };
-use ideapot_kernel::{
-    hashchain::{Actor, ActorKind, EventHeader},
-    Uuid,
-};
+use ideapot_kernel::{hashchain::EventHeader, Uuid};
 use ideapot_server::attachments::{original, upload, ORIGINAL_PATH, UPLOAD_PATH};
 use ideapot_web::{
     app_state::{init_app_state, AppState},
     routes::load_topic_ai,
     sharing::{preview_sharing, read_received_shares, share_selected_items},
-    workbench::{
-        read_topic_workbench, read_workbench_material, read_workbench_material_state,
-        submit_workbench,
-    },
+    workbench::{read_topic_workbench, read_workbench_material, read_workbench_material_state},
 };
 use ideapot_wire::workbench::*;
 use ideapot_wire::{ShareItemsWire, ShareSelectionWire, SharingPreviewRequestWire};
@@ -51,49 +48,8 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc,
 };
+use support::workbench::{actor, memo, submit};
 use tower::ServiceExt;
-
-fn actor(id: Uuid) -> Principal {
-    Principal {
-        actor: Actor {
-            kind: ActorKind::Human,
-            id: id.to_string(),
-        },
-    }
-}
-
-async fn submit(
-    who: Uuid,
-    command_id: Uuid,
-    topic_id: Uuid,
-    action: WorkbenchActionWire,
-) -> Result<WorkbenchResultWire, dioxus::prelude::ServerFnError> {
-    with_request_principal(
-        Some(actor(who)),
-        submit_workbench(WorkbenchCommandWire {
-            command_id,
-            topic_id,
-            action,
-        }),
-    )
-    .await
-}
-
-fn memo(title: &str, audience: &str) -> WorkbenchActionWire {
-    WorkbenchActionWire::RegisterMaterial {
-        filename: "memo.md".into(),
-        title: title.into(),
-        body: format!("# {title} body"),
-        audience: audience.into(),
-        original_location: None,
-        source_revision: None,
-        authored_at_micros: None,
-        attachment: None,
-        interpretation: None,
-        position: None,
-        offline: None,
-    }
-}
 
 fn delete(material: Uuid) -> WorkbenchActionWire {
     WorkbenchActionWire::RequestMaterialDeletion {

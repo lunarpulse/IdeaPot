@@ -32,8 +32,9 @@ use std::collections::BTreeSet;
 use crate::ports::retention::{
     validate_label, CopyKind, Gone, GoneEvidence, RetainedCopy, RetentionTrackerPort,
 };
-use crate::recovery::EffectKind;
-use crate::recovery_erasure::{blobs_read_removed, texts_read_removed, RestoredErasurePorts};
+use crate::recovery_erasure::{
+    blobs_read_removed, removed_by_reading, texts_read_removed, RestoredErasurePorts,
+};
 use crate::recovery_replay::{confirm_deletions, Reflected, VerifiedRecord};
 use crate::services::concept::fold_concepts;
 use crate::services::deletion_targets::{RemovalTargets, TraceStatus};
@@ -237,6 +238,15 @@ impl core::fmt::Display for CopyError {
 
 impl std::error::Error for CopyError {}
 
+impl From<AssessError> for CopyError {
+    fn from(error: AssessError) -> Self {
+        match error {
+            AssessError::NoSuchRequest => Self::NoSuchRequest,
+            AssessError::Unavailable => Self::Unavailable,
+        }
+    }
+}
+
 /// The removal list of one request, read from one snapshot.
 async fn targets_of(
     erasure: &RestoredErasurePorts<'_>,
@@ -375,10 +385,7 @@ async fn record_state(
     let effects: Vec<_> = record
         .effects()
         .into_iter()
-        .filter(|effect| {
-            effect.kind == EffectKind::MaterialDeletionRequested
-                && effect.material_id == Some(material_id)
-        })
+        .filter(|effect| effect.material_id == Some(material_id))
         .collect();
     let confirmations = confirm_deletions(erasure.replay, &effects)
         .await
@@ -492,10 +499,7 @@ pub async fn ensure_request(
     targets_of(erasure, topic_id, request_event_id)
         .await
         .map(|_| ())
-        .map_err(|error| match error {
-            AssessError::NoSuchRequest => CopyError::NoSuchRequest,
-            AssessError::Unavailable => CopyError::Unavailable,
-        })
+        .map_err(CopyError::from)
 }
 
 /// Registers a backup or provider copy of the request's material. The first
@@ -588,15 +592,8 @@ pub async fn attest_inventory(
     request_event_id: Uuid,
     kind: CopyKind,
 ) -> Result<(), CopyError> {
-    let (_, targets) = targets_of(&erasure, topic_id, request_event_id)
-        .await
-        .map_err(|error| match error {
-            AssessError::NoSuchRequest => CopyError::NoSuchRequest,
-            AssessError::Unavailable => CopyError::Unavailable,
-        })?;
-    if !(texts_read_removed(&erasure, &targets).await
-        && blobs_read_removed(&erasure, &targets).await)
-    {
+    let (_, targets) = targets_of(&erasure, topic_id, request_event_id).await?;
+    if !removed_by_reading(&erasure, &targets).await {
         return Err(CopyError::NotRemoved);
     }
     tracker

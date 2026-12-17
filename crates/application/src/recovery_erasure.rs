@@ -25,12 +25,10 @@ use crate::recovery::RecoveryEffect;
 use crate::recovery_replay::{
     confirm_deletions, count_pending, replay, Reflected, ReplayError, ReplayPorts, ReplayReport,
 };
-use crate::services::blob_erasure::erase_blobs;
-use crate::services::content_erasure::erase_requested;
+use crate::services::blob_erasure::{erase_blobs, read_missing};
+use crate::services::content_erasure::{erase_requested, read_back};
 use crate::services::deletion_targets::{RemovalTargets, TraceStatus};
-use crate::{
-    AiSessionReadPort, BlobEraserPort, BlobStoreError, ContentEraserPort, Uuid, WorkbenchReadPort,
-};
+use crate::{AiSessionReadPort, BlobEraserPort, ContentEraserPort, Uuid, WorkbenchReadPort};
 
 /// The ports of one removal pass over a restored database. `replay.commit`
 /// is never written here; it only completes the ports the ledger is read with.
@@ -168,7 +166,10 @@ pub async fn erase_restored(
 /// Whether reading alone shows every target removed: no stored body for any
 /// listed reference and an erasure record for each, and every listed key
 /// missing from a blob store whose retention settings are confirmed.
-async fn removed_by_reading(ports: &RestoredErasurePorts<'_>, targets: &RemovalTargets) -> bool {
+pub(crate) async fn removed_by_reading(
+    ports: &RestoredErasurePorts<'_>,
+    targets: &RemovalTargets,
+) -> bool {
     texts_read_removed(ports, targets).await && blobs_read_removed(ports, targets).await
 }
 
@@ -182,17 +183,8 @@ pub(crate) async fn texts_read_removed(
         if target.content.is_empty() {
             continue;
         }
-        for reference in &target.content {
-            if !matches!(ports.text.get(reference).await, Ok(None)) {
-                return false;
-            }
-        }
-        match ports.text.erased(&target.content).await {
-            Ok(records)
-                if target.content.iter().all(|reference| {
-                    records.iter().any(|record| &record.reference == reference)
-                }) => {}
-            _ => return false,
+        if read_back(ports.text, &target.content).await.is_err() {
+            return false;
         }
     }
     true
@@ -210,7 +202,7 @@ pub(crate) async fn blobs_read_removed(
             let Some(store) = ports.blobs else {
                 return false;
             };
-            if !matches!(store.get(blob).await, Err(BlobStoreError::Missing(_))) {
+            if read_missing(store, blob).await.is_err() {
                 return false;
             }
             holds_blob = true;

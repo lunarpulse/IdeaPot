@@ -456,8 +456,7 @@ pub struct MaterialWire {
     pub can_report_access_lost: bool,
     /// The reader may ask to delete this material's original text: the
     /// registrant of the material, or a topic administrator who can read it.
-    /// Decided
-    /// by the server; never an input.
+    /// Decided by the server; never an input.
     #[serde(default)]
     pub can_request_deletion: bool,
     #[serde(default)]

@@ -317,11 +317,11 @@ fn main() {
         // A separate slot, so `AppState` and its many constructions stay as
         // they are.
         init_deletion_runtime(DeletionRuntime {
-            eraser: composition.content_eraser.clone(),
+            eraser: composition.content_eraser,
             blobs: Some(blob_eraser),
-            retention: composition.retention.clone(),
-            record: composition.recovery_record.clone(),
-            ledger: composition.sse_ledger_reader.clone(),
+            retention: composition.retention,
+            record: composition.recovery_record,
+            ledger: composition.sse_ledger_reader,
             approvals: composition.data_processing_read.clone(),
         });
         init_app_state(AppState {

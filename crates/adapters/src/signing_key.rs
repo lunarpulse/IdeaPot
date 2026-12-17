@@ -49,14 +49,6 @@ pub fn verify_ed25519_signature_bytes(
         .map_err(|e| SigningError::VerificationFailed(format!("invalid signature: {e}")))
 }
 
-pub fn verify_genesis_signature_bytes(
-    bytes: &CanonicalBytes,
-    public_key: VerifyingKeyBytes,
-    signature: SignatureBytes,
-) -> Result<(), SigningError> {
-    verify_ed25519_signature_bytes(bytes, public_key, signature)
-}
-
 /// Checks a checkpoint against the operator's trusted keys, never a key the file
 /// supplies: the key is picked by recomputed fingerprint from `trusted_keys`.
 /// A valid signature by a trusted key is all this proves; the key's active day
@@ -82,7 +74,7 @@ pub fn verify_genesis_event_bytes(
     bytes: &CanonicalBytes,
     genesis: &ConstitutionGenesis,
 ) -> Result<VerifiedGenesis, BreakKind> {
-    verify_genesis_signature_bytes(
+    verify_ed25519_signature_bytes(
         bytes,
         VerifyingKeyBytes(genesis.public_key),
         SignatureBytes(genesis.signature),

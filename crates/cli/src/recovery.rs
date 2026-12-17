@@ -20,6 +20,7 @@ use ideapot_application::recovery_replay::{
 };
 use ideapot_application::BlobEraserPort;
 
+use crate::bytes::hex;
 use crate::Backend;
 
 pub(crate) struct Fail {
@@ -80,14 +81,6 @@ pub async fn run(command: &str, args: &[String]) -> i32 {
             fail.code
         }
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes.iter().fold(String::new(), |mut out, byte| {
-        let _ = write!(out, "{byte:02x}");
-        out
-    })
 }
 
 fn format_head(head: &RecordHead) -> String {
@@ -225,6 +218,16 @@ async fn blob_eraser_for(
 const BLOB_OPEN_HINT: &str =
     " (the blob store could not be opened; check IDEAPOT_BLOB_BACKEND and its settings)";
 
+pub(crate) fn replay_ports<'a>(backend: &'a Backend, clock: &'a SystemClock) -> ReplayPorts<'a> {
+    ReplayPorts {
+        commit: backend.commit.as_ref(),
+        ledger: backend.ledger_reader.as_ref(),
+        approvals: backend.data_processing.as_ref(),
+        ids: &UuidV7Id,
+        clock,
+    }
+}
+
 pub(crate) fn erasure_ports<'a>(
     backend: &'a Backend,
     replay: ReplayPorts<'a>,
@@ -246,13 +249,7 @@ async fn pending_of(effects: &[RecoveryEffect]) -> Result<(usize, &'static str),
     let (blob_store, blob_hint) = blob_eraser_for(effects).await;
     let backend = Backend::open_undecorated().await.map_err(db_fail)?;
     let clock = SystemClock::default();
-    let ports = ReplayPorts {
-        commit: backend.commit.as_ref(),
-        ledger: backend.ledger_reader.as_ref(),
-        approvals: backend.data_processing.as_ref(),
-        ids: &UuidV7Id,
-        clock: &clock,
-    };
+    let ports = replay_ports(&backend, &clock);
     let erasure = erasure_ports(&backend, ports, blob_store.as_deref());
     let counted = pending_total(ports, erasure, effects).await;
     let _ = backend.finish().await;
@@ -322,13 +319,7 @@ async fn apply(args: &[String]) -> Result<String, Fail> {
     // consequences of effects the record already holds.
     let backend = Backend::open_undecorated().await.map_err(db_fail)?;
     let clock = SystemClock::default();
-    let ports = ReplayPorts {
-        commit: backend.commit.as_ref(),
-        ledger: backend.ledger_reader.as_ref(),
-        approvals: backend.data_processing.as_ref(),
-        ids: &UuidV7Id,
-        clock: &clock,
-    };
+    let ports = replay_ports(&backend, &clock);
     let erasure = erasure_ports(&backend, ports, blob_store.as_deref());
     let outcome = restore_apply(ports, erasure, &effects).await;
     let _ = backend.finish().await;

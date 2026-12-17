@@ -51,6 +51,20 @@ pub(crate) async fn principal() -> Result<ideapot_application::Principal, Server
         .ok_or_else(|| ServerFnError::new("not found"))
 }
 
+/// The signed-in person and the topic and material a material read or a
+/// deletion call names, as ids; an id that does not parse is "not found".
+#[cfg(feature = "server")]
+async fn material_target(
+    topic_id: &str,
+    material_id: &str,
+) -> Result<(Uuid, Uuid, Uuid), ServerFnError> {
+    let actor = principal().await?;
+    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic_id = Uuid::parse_str(topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let material_id = Uuid::parse_str(material_id).map_err(|_| ServerFnError::new("not found"))?;
+    Ok((actor_id, topic_id, material_id))
+}
+
 #[cfg(feature = "server")]
 pub async fn read_topic_workbench(topic_id: String) -> Result<TopicWorkbenchWire, ServerFnError> {
     let actor = principal().await?;
@@ -167,10 +181,7 @@ pub async fn read_workbench_material_state(
     material_id: String,
     version: Option<u64>,
 ) -> Result<MaterialReadWire, ServerFnError> {
-    let actor = principal().await?;
-    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| ServerFnError::new("not found"))?;
-    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
-    let material_id = Uuid::parse_str(&material_id).map_err(|_| ServerFnError::new("not found"))?;
+    let (actor_id, topic_id, material_id) = material_target(&topic_id, &material_id).await?;
     service()?
         .material_read(actor_id, topic_id, material_id, version)
         .await
@@ -184,10 +195,7 @@ pub async fn read_workbench_material_state_reflected(
     version: Option<u64>,
     minimum: Option<String>,
 ) -> Result<ideapot_wire::ReflectedReadWire<MaterialReadWire>, ServerFnError> {
-    let actor = principal().await?;
-    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| ServerFnError::new("not found"))?;
-    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
-    let material_id = Uuid::parse_str(&material_id).map_err(|_| ServerFnError::new("not found"))?;
+    let (actor_id, topic_id, material_id) = material_target(&topic_id, &material_id).await?;
     let (value, position) = service()?
         .material_read_reflected(actor_id, topic_id, material_id, version)
         .await
@@ -326,10 +334,7 @@ pub async fn read_workbench_deletion_progress(
     topic_id: String,
     material_id: String,
 ) -> Result<DeletionProgressWire, ServerFnError> {
-    let actor = principal().await?;
-    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| ServerFnError::new("not found"))?;
-    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
-    let material_id = Uuid::parse_str(&material_id).map_err(|_| ServerFnError::new("not found"))?;
+    let (actor_id, topic_id, material_id) = material_target(&topic_id, &material_id).await?;
     let runtime =
         crate::app_state::deletion_runtime().ok_or_else(|| ServerFnError::new("unavailable"))?;
     let ports = deletion_ports(crate::app_state::app_state(), runtime)?;
@@ -346,10 +351,7 @@ pub async fn retry_workbench_deletion(
     topic_id: String,
     material_id: String,
 ) -> Result<DeletionProgressWire, ServerFnError> {
-    let actor = principal().await?;
-    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| ServerFnError::new("not found"))?;
-    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
-    let material_id = Uuid::parse_str(&material_id).map_err(|_| ServerFnError::new("not found"))?;
+    let (actor_id, topic_id, material_id) = material_target(&topic_id, &material_id).await?;
     let runtime =
         crate::app_state::deletion_runtime().ok_or_else(|| ServerFnError::new("unavailable"))?;
     let ports = deletion_ports(crate::app_state::app_state(), runtime)?;

@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ideapot_domain::concept::{ConceptEvent, ConceptSource, LinkTarget, MeaningEnd};
 
+use super::deletion_targets::Derivatives;
 use super::workbench::Fold;
 use crate::{DomainEvent, MaterialCitation, RelationKind, Uuid, WorkbenchSnapshot};
 
@@ -265,33 +266,17 @@ impl ConnectorLineage {
         self.disputes.contains(&(from, to))
     }
 
-    pub(crate) fn claims(&self) -> &BTreeSet<Uuid> {
-        &self.claims
-    }
-
-    pub(crate) fn objections(&self) -> &BTreeSet<Uuid> {
-        &self.objections
-    }
-
-    /// Each dispute as its two claim ids.
-    pub(crate) fn disputes(&self) -> &BTreeSet<(Uuid, Uuid)> {
-        &self.disputes
-    }
-
-    pub(crate) fn concepts(&self) -> &BTreeSet<u64> {
-        &self.concepts
-    }
-
-    pub(crate) fn relations(&self) -> &BTreeSet<u64> {
-        &self.relations
-    }
-
-    pub(crate) fn links(&self) -> &BTreeSet<Uuid> {
-        &self.links
-    }
-
-    pub(crate) fn wordings(&self) -> &BTreeSet<u64> {
-        &self.wordings
+    /// The derived records as ids only (each dispute as its two claim ids).
+    pub(crate) fn into_derivatives(self) -> Derivatives {
+        Derivatives {
+            claims: self.claims,
+            objections: self.objections,
+            disputes: self.disputes,
+            concepts: self.concepts,
+            relations: self.relations,
+            links: self.links,
+            wordings: self.wordings,
+        }
     }
 
     pub fn contains_concept(&self, concept: u64) -> bool {

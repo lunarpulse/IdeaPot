@@ -266,37 +266,36 @@ impl Script {
         .unwrap();
         self.membership(commit, self.topic, MEMBER_C, MembershipAction::Remove)
             .await;
-        let blobs = MemoryBlobStore::new();
-        let extraction = StubExtractionPort::new();
-        handle_workbench(
-            WorkbenchCommandPorts {
-                commit,
-                reads: self.ports.workbench.clone(),
-                access: self.ports.access.clone(),
-                blobs: &blobs,
-                content_store: self.ports.content.as_ref(),
-                extraction: &extraction,
-                ids: &self.ids,
-                clock: &self.clock,
-            },
-            &principal(OWNER),
-            ideapot_wire::workbench::WorkbenchCommandWire {
-                command_id: self.ids.next_uuid(),
-                topic_id: self.topic,
-                action: ideapot_wire::workbench::WorkbenchActionWire::WithdrawMaterial {
-                    material_id: id(WITHDRAWN_MATERIAL),
-                    reason: "Private reason that must never reach the record".into(),
-                },
+        self.owner_workbench_command(
+            commit,
+            ideapot_wire::workbench::WorkbenchActionWire::WithdrawMaterial {
+                material_id: id(WITHDRAWN_MATERIAL),
+                reason: "Private reason that must never reach the record".into(),
             },
         )
-        .await
-        .unwrap();
+        .await;
     }
 
     /// The registrant asks, through the real service, for the deletion of a
     /// material's original text. `commit` must be a recording port: the
     /// request is refused without a verified record.
     pub async fn request_deletion(&self, commit: &dyn CommitPort, material: u128) {
+        self.owner_workbench_command(
+            commit,
+            ideapot_wire::workbench::WorkbenchActionWire::RequestMaterialDeletion {
+                material_id: id(material),
+            },
+        )
+        .await;
+    }
+
+    /// One workbench command of the owner on the scenario's topic, through
+    /// the real service.
+    async fn owner_workbench_command(
+        &self,
+        commit: &dyn CommitPort,
+        action: ideapot_wire::workbench::WorkbenchActionWire,
+    ) {
         let blobs = MemoryBlobStore::new();
         let extraction = StubExtractionPort::new();
         handle_workbench(
@@ -314,9 +313,7 @@ impl Script {
             ideapot_wire::workbench::WorkbenchCommandWire {
                 command_id: self.ids.next_uuid(),
                 topic_id: self.topic,
-                action: ideapot_wire::workbench::WorkbenchActionWire::RequestMaterialDeletion {
-                    material_id: id(material),
-                },
+                action,
             },
         )
         .await

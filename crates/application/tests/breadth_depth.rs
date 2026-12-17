@@ -30,15 +30,16 @@ use ideapot_application::{
     AccessReadPort, Actor, ActorKind, AiSessionCommandError as Error, AiSessionEvent,
     AiSessionReadPort, AiSessionResult, AiSessionState, AiSessionView, ApproveDataProcessing,
     AreaImportance, BreadthDepthAreaView, BreadthDepthCheckOutput, BreadthDepthCheckRequest,
-    BreadthDepthCheckView, CheckArea, ContentRef, CoverageFinding, CoverageLevel,
-    DataProcessingApprovalSet, DomainEvent, JobProgress, LedgerPosition, MembershipAction,
-    MembershipRequest, MissingMemberView, ModelAnswer, ModelError, ModelPort, ModelRequest,
-    OpenTopicRequest, PartialPerspective, ParticipantExpertExchanges, PerspectiveKind,
-    PerspectiveTarget, PortError, Principal, RecordedDomainEvent, RecordingCommitPort, RecordsUsed,
-    RecoveryRecordPort, ReuseCandidates, SessionProvenance, SessionTurn, SharingError,
-    SharingService, TopicAccessSnapshot, TopicAgreementService, TopicAiContext,
-    TopicUnderstandingService, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
-    BREADTH_DEPTH_ASSEMBLY_VERSION, BREADTH_DEPTH_CHECK_PURPOSE, BREADTH_DEPTH_PROMPT_PREFIX,
+    BreadthDepthCheckView, CheckArea, CommandExecutionGuard, CommitBatch, CommitPort,
+    CommitReceipt, ContentRef, CoverageFinding, CoverageLevel, DataProcessingApprovalSet,
+    DomainEvent, IdempotencyKey, JobProgress, LedgerPosition, MembershipAction, MembershipRequest,
+    MissingMemberView, ModelAnswer, ModelError, ModelPort, ModelRequest, OpenTopicRequest,
+    PartialPerspective, ParticipantExpertExchanges, PerspectiveKind, PerspectiveTarget, PortError,
+    Principal, RecordedDomainEvent, RecordingCommitPort, RecordsUsed, RecoveryRecordPort,
+    ReuseCandidates, SessionProvenance, SessionTurn, SharingError, SharingService,
+    TopicAccessSnapshot, TopicAgreementService, TopicAiContext, TopicUnderstandingService, Uuid,
+    WorkbenchReadPort, WorkbenchSnapshot, BREADTH_DEPTH_ASSEMBLY_VERSION,
+    BREADTH_DEPTH_CHECK_PURPOSE, BREADTH_DEPTH_PROMPT_PREFIX,
 };
 use ideapot_domain::ai_session::ModelCallKind;
 use ideapot_wire::{
@@ -1903,6 +1904,111 @@ async fn replaying_a_check_after_a_deletion_request_returns_no_text() {
     );
     assert_eq!(w.model.calls(), 1, "no second call");
     assert_eq!(w.view().await.state.questions_used, 1, "no second debit");
+}
+
+/// A commit port whose replayed receipts carry an answer, as a receipt does
+/// that was written before receipts kept no answer. Only the lookup differs.
+struct AnswerKeepingReceipts {
+    inner: Arc<MemoryCommitPort>,
+    answer: ModelAnswer,
+}
+
+#[async_trait]
+impl CommitPort for AnswerKeepingReceipts {
+    async fn acquire_command_guard(
+        &self,
+        key: &IdempotencyKey,
+    ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
+        self.inner.acquire_command_guard(key).await
+    }
+
+    async fn lookup_idempotent(
+        &self,
+        key: &IdempotencyKey,
+        request_digest: [u8; 32],
+    ) -> Result<Option<CommitReceipt>, PortError> {
+        let Some(mut receipt) = self.inner.lookup_idempotent(key, request_digest).await? else {
+            return Ok(None);
+        };
+        let mut result: AiSessionResult =
+            serde_json::from_slice(&receipt.result_bytes).expect("a stored result");
+        result.answer = Some(self.answer.clone());
+        receipt.result_bytes = serde_json::to_vec(&result).expect("a result encodes");
+        Ok(Some(receipt))
+    }
+
+    async fn commit(&self, batch: CommitBatch) -> Result<CommitReceipt, PortError> {
+        self.inner.commit(batch).await
+    }
+
+    fn records_restrictions(&self) -> bool {
+        self.inner.records_restrictions()
+    }
+}
+
+#[tokio::test]
+async fn a_replayed_receipt_that_carries_an_answer_is_withheld_after_a_deletion_request() {
+    let w = populated(3).await;
+    let memo = w
+        .material(OWNER, "Topic members", "Original to delete")
+        .await;
+    let command = w.command();
+    let first = w
+        .run(
+            Attempt {
+                command,
+                ..w.attempt()
+            },
+            vec![area("Cost", AreaImportance::High)],
+        )
+        .await
+        .expect("check");
+    assert_eq!(first.answer, None, "a receipt keeps no check text");
+    let mut kept = ModelAnswer::withheld();
+    kept.stale.clear();
+    kept.evidence = vec!["Finding that a receipt kept".into()];
+    let commit = AnswerKeepingReceipts {
+        inner: w.store.clone(),
+        answer: kept.clone(),
+    };
+    let replay = || async {
+        check_breadth_depth(
+            &ideapot_application::AiSessionModelPorts {
+                commit: &commit,
+                reader: w.store.as_ref(),
+                workbench: w.store.as_ref(),
+                content: w.store.as_ref(),
+                model: &w.model,
+                ids: &w.ids,
+                clock: w.clock.as_ref(),
+            },
+            &human(OWNER),
+            ideapot_application::CheckBreadthDepthRequest {
+                session_id: w.session,
+                command_id: command,
+                areas: vec![area("Cost", AreaImportance::High)],
+                model_id: MODEL,
+                input_budget: Some(BUDGET),
+            },
+        )
+        .await
+    };
+    assert_eq!(
+        replay().await.expect("replay before the request").answer,
+        Some(kept),
+        "before a request the kept answer is served as it is"
+    );
+    w.wb(
+        OWNER,
+        WorkbenchActionWire::RequestMaterialDeletion { material_id: memo },
+    )
+    .await;
+    assert_eq!(
+        replay().await.expect("replay after the request").answer,
+        Some(ModelAnswer::withheld()),
+        "the kept answer of an output made from a requested original is withheld"
+    );
+    assert_eq!(w.model.calls(), 1, "no second call");
 }
 
 #[tokio::test]

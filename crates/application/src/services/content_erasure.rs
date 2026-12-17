@@ -128,11 +128,24 @@ async fn erase_one(
     if store.erase(cause, references).await.is_err() {
         return TargetState::Unconfirmed(Unconfirmed::EraseFailed);
     }
+    match read_back(store, references).await {
+        Ok(()) => TargetState::Removed,
+        Err(reason) => TargetState::Unconfirmed(reason),
+    }
+}
+
+/// Reads the store again for a non-empty reference list: no stored body for
+/// any reference, then an erasure record for each. Shared with the recovery
+/// path, which confirms by reading alone.
+pub(crate) async fn read_back(
+    store: &dyn ContentEraserPort,
+    references: &[ContentRef],
+) -> Result<(), Unconfirmed> {
     for reference in references {
         match store.get(reference).await {
             Ok(None) => {}
-            Ok(Some(_)) => return TargetState::Unconfirmed(Unconfirmed::StillStored),
-            Err(_) => return TargetState::Unconfirmed(Unconfirmed::Unreadable),
+            Ok(Some(_)) => return Err(Unconfirmed::StillStored),
+            Err(_) => return Err(Unconfirmed::Unreadable),
         }
     }
     match store.erased(references).await {
@@ -141,9 +154,9 @@ async fn erase_one(
                 .iter()
                 .all(|reference| records.iter().any(|record| &record.reference == reference)) =>
         {
-            TargetState::Removed
+            Ok(())
         }
-        Ok(_) => TargetState::Unconfirmed(Unconfirmed::NoErasureRecord),
-        Err(_) => TargetState::Unconfirmed(Unconfirmed::Unreadable),
+        Ok(_) => Err(Unconfirmed::NoErasureRecord),
+        Err(_) => Err(Unconfirmed::Unreadable),
     }
 }

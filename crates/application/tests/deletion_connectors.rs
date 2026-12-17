@@ -41,6 +41,14 @@ use ideapot_wire::connector::{
 use ideapot_wire::sharing::{ShareItemsWire, ShareSelectionWire, SharingPreviewRequestWire};
 use ideapot_wire::workbench::*;
 
+use deletion_common::ids::id;
+use deletion_common::people::person;
+
+mod deletion_common {
+    pub mod ids;
+    pub mod people;
+}
+
 const OWNER: u128 = 1;
 const MEMBER: u128 = 2;
 const ADMIN: u128 = 3;
@@ -54,19 +62,6 @@ const CONFIG: &str = r#"{ "version": 4, "basis": "fixture", "connections": [
 
 /// The address `seed_connector_material` records as the original location.
 const SEEDED_ADDRESS: &str = "http://connector-fake:8090/docs/tracer.md";
-
-fn id(n: u128) -> Uuid {
-    Uuid::from_u128(n)
-}
-
-fn person(who: u128) -> Principal {
-    Principal {
-        actor: Actor {
-            kind: ActorKind::Human,
-            id: id(who).to_string(),
-        },
-    }
-}
 
 fn delete(material: Uuid) -> WorkbenchActionWire {
     WorkbenchActionWire::RequestMaterialDeletion {

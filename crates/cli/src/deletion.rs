@@ -25,11 +25,11 @@
 use std::sync::Arc;
 
 use ideapot_adapters::blob_backend::blob_eraser_from_env;
-use ideapot_adapters::determinism::{SystemClock, UuidV7Id};
+use ideapot_adapters::determinism::SystemClock;
 use ideapot_adapters::recovery_s3::{RecoveryS3Config, S3RecoveryRecord};
 use ideapot_application::recovery::RecordHead;
 use ideapot_application::recovery_erasure::RestoredErasurePorts;
-use ideapot_application::recovery_replay::{gate, ReplayPorts, VerifiedRecord};
+use ideapot_application::recovery_replay::{gate, VerifiedRecord};
 use ideapot_application::{
     assess, attest_inventory, confirm_copy_gone, ensure_request, register_copy, AssessError,
     BlobEraserPort, Blocker, CopyError, CopyKind, DeletionStatus, GoneEvidence, RecordState,
@@ -37,7 +37,8 @@ use ideapot_application::{
 };
 use ideapot_kernel::Uuid;
 
-use crate::recovery::{db_fail, erasure_ports, parse_head, Fail, Flags};
+use crate::civil::{civil_from_days, days_from_civil};
+use crate::recovery::{db_fail, erasure_ports, parse_head, replay_ports, Fail, Flags};
 use crate::Backend;
 
 /// A finished command: the line it prints and whether the request is
@@ -182,16 +183,6 @@ async fn read_record(expected: Option<&RecordHead>) -> Result<Option<VerifiedRec
     Ok(Some(gate(&record, expected).await?))
 }
 
-fn replay_ports<'a>(backend: &'a Backend, clock: &'a SystemClock) -> ReplayPorts<'a> {
-    ReplayPorts {
-        commit: backend.commit.as_ref(),
-        ledger: backend.ledger_reader.as_ref(),
-        approvals: backend.data_processing.as_ref(),
-        ids: &UuidV7Id,
-        clock,
-    }
-}
-
 fn blocker_code(blocker: &Blocker) -> String {
     match blocker {
         Blocker::TraceIncomplete { untraced } => format!("{}:{untraced}", blocker.code()),
@@ -274,30 +265,6 @@ async fn status(args: &[String]) -> Result<Done, Fail> {
 
 const DAY_MICROS: i64 = 86_400_000_000;
 
-/// `(year, month, day)` of the UTC day `days` after 1970-01-01.
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    (year, month, day)
-}
-
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = year - i64::from(month <= 2);
-    let era = year.div_euclid(400);
-    let yoe = year - era * 400;
-    let mp = (month + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
 /// `--retain-until`: `unknown`, or a UTC date `YYYY-MM-DD` that names the
 /// last day of retention. The retention ends when that day ends, so the
 /// stored end is the start of the next day: a copy is never called elapsed
@@ -364,6 +331,28 @@ async fn copy(args: &[String]) -> Result<String, Fail> {
     }
 }
 
+/// Opens the store and checks that the topic holds the request, so a mistyped
+/// request id never creates a row. The store is closed again when the request
+/// is not there.
+async fn open_with_request(
+    topic_id: Uuid,
+    request_event_id: Uuid,
+) -> Result<(Backend, SystemClock), Fail> {
+    let backend = Backend::open_undecorated().await.map_err(db_fail)?;
+    let clock = SystemClock::default();
+    let present = ensure_request(
+        &erasure_ports(&backend, replay_ports(&backend, &clock), None),
+        topic_id,
+        request_event_id,
+    )
+    .await;
+    if let Err(error) = present {
+        let _ = backend.finish().await;
+        return Err(copy_fail(error));
+    }
+    Ok((backend, clock))
+}
+
 async fn register(args: &[String]) -> Result<String, Fail> {
     let flags = Flags::parse(
         args,
@@ -385,28 +374,16 @@ async fn register(args: &[String]) -> Result<String, Fail> {
         .map(parse_retain_until)
         .transpose()?
         .flatten();
-    let backend = Backend::open_undecorated().await.map_err(db_fail)?;
-    let clock = SystemClock::default();
-    let present = ensure_request(
-        &erasure_ports(&backend, replay_ports(&backend, &clock), None),
-        topic_id,
+    let (backend, clock) = open_with_request(topic_id, request_event_id).await?;
+    let stored = register_copy(
+        backend.retention.as_ref(),
+        &clock,
         request_event_id,
+        kind,
+        label,
+        retain_until,
     )
     .await;
-    let stored = match present {
-        Ok(()) => {
-            register_copy(
-                backend.retention.as_ref(),
-                &clock,
-                request_event_id,
-                kind,
-                label,
-                retain_until,
-            )
-            .await
-        }
-        Err(error) => Err(error),
-    };
     let _ = backend.finish().await;
     let stored = stored.map_err(copy_fail)?;
     Ok(format!(
@@ -430,28 +407,16 @@ async fn gone(args: &[String]) -> Result<String, Fail> {
     let kind = kind_flag(&flags)?;
     let label = label_flag(&flags)?;
     let evidence = evidence_flag(&flags)?;
-    let backend = Backend::open_undecorated().await.map_err(db_fail)?;
-    let clock = SystemClock::default();
-    let present = ensure_request(
-        &erasure_ports(&backend, replay_ports(&backend, &clock), None),
-        topic_id,
+    let (backend, clock) = open_with_request(topic_id, request_event_id).await?;
+    let stored = confirm_copy_gone(
+        backend.retention.as_ref(),
+        &clock,
         request_event_id,
+        kind,
+        label,
+        evidence,
     )
     .await;
-    let stored = match present {
-        Ok(()) => {
-            confirm_copy_gone(
-                backend.retention.as_ref(),
-                &clock,
-                request_event_id,
-                kind,
-                label,
-                evidence,
-            )
-            .await
-        }
-        Err(error) => Err(error),
-    };
     let _ = backend.finish().await;
     let stored = stored.map_err(copy_fail)?;
     let recorded = stored.gone.map_or("none", |gone| gone.evidence.as_str());

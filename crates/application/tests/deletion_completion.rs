@@ -29,49 +29,23 @@ use ideapot_application::*;
 use ideapot_wire::workbench::*;
 use parking_lot::Mutex;
 
+use deletion_common::blobs::{key, payload, pdf};
+use deletion_common::contents::reference;
+use deletion_common::ids::id;
+use deletion_common::people::person;
+
+mod deletion_common {
+    pub mod blobs;
+    pub mod contents;
+    pub mod ids;
+    pub mod people;
+}
+
 const OWNER: u128 = 1;
 const HOUR: i64 = 3_600_000_000;
 const DAY: i64 = 86_400_000_000;
 /// The clock of every retention scenario, in milliseconds.
 const T0: i64 = 10_000_000;
-
-fn id(n: u128) -> Uuid {
-    Uuid::from_u128(n)
-}
-
-fn person(who: u128) -> Principal {
-    Principal {
-        actor: Actor {
-            kind: ActorKind::Human,
-            id: id(who).to_string(),
-        },
-    }
-}
-
-fn reference(content: u128) -> ContentRef {
-    ContentRef {
-        content_id: id(content),
-        version: 1,
-    }
-}
-
-fn key(n: u128) -> BlobKey {
-    BlobKey(id(0xB000 + n))
-}
-
-fn payload(marker: &str) -> Vec<u8> {
-    format!("%PDF-1.4\n% {marker}\n%%EOF\n").into_bytes()
-}
-
-fn pdf(blob: BlobRef) -> MaterialAttachment {
-    MaterialAttachment {
-        channel: InputChannel::Pdf,
-        blob,
-        media_type: PDF_MEDIA_TYPE.into(),
-        extraction: ExtractionState::Extracted,
-        extraction_issue: None,
-    }
-}
 
 /// A stored model answer with one line of text.
 fn answer_text(line: &str) -> String {

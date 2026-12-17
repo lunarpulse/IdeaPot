@@ -16,7 +16,7 @@ use super::conformance::persistence::{
 };
 use super::retention_memory::MemoryRetention;
 use crate::{
-    ports::ai_session::TurnSlot,
+    ports::ai_session::{erased_turn_text, TurnSlot},
     ports::realtime::{EventScope, ReplayBatch, SequencedEvent},
     ports::{
         AttachmentReservation, CommandExecutionGuard, CommitBatch, CommitPort, CommitReceipt,
@@ -927,14 +927,12 @@ fn memory_content(state: &State, reference: &ContentRef) -> Result<String, PortE
 fn memory_turn_text(
     state: &State,
     reference: &ContentRef,
-    slot: crate::ports::ai_session::TurnSlot,
+    slot: TurnSlot,
 ) -> Result<String, PortError> {
     let key = (reference.content_id, reference.version);
     match state.content.get(&key) {
         Some(body) => Ok(body.clone()),
-        None if state.erased.contains_key(&key) => {
-            Ok(crate::ports::ai_session::erased_turn_text(slot))
-        }
+        None if state.erased.contains_key(&key) => Ok(erased_turn_text(slot)),
         None => Err(PortError::NotFound),
     }
 }

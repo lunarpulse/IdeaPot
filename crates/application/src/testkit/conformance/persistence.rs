@@ -281,8 +281,14 @@ pub async fn run_model_admission(h: &impl PersistenceHarness) -> String {
 /// Turso runner's stack), and `cargo xtask conformance` compares this sibling
 /// the same way.
 pub fn model_admission_report(suite_report: &std::ffi::OsStr) -> std::path::PathBuf {
+    sibling_report(suite_report, "model-admission.txt")
+}
+
+/// The file beside the suite's report that one independently run contract
+/// writes its transcript to.
+fn sibling_report(suite_report: &std::ffi::OsStr, extension: &str) -> std::path::PathBuf {
     let mut path = std::path::PathBuf::from(suite_report);
-    path.set_extension("model-admission.txt");
+    path.set_extension(extension);
     path
 }
 
@@ -310,9 +316,7 @@ pub async fn run_material_deletion(h: &impl PersistenceHarness) -> String {
 /// Where [`run_material_deletion`] writes its transcript beside the suite's;
 /// `cargo xtask conformance` compares this sibling across backends.
 pub fn material_deletion_report(suite_report: &std::ffi::OsStr) -> std::path::PathBuf {
-    let mut path = std::path::PathBuf::from(suite_report);
-    path.set_extension("material-deletion.txt");
-    path
+    sibling_report(suite_report, "material-deletion.txt")
 }
 
 /// Independently runnable retention-tracking contract (8.8): first
@@ -327,9 +331,7 @@ pub async fn run_retention_tracking(h: &impl PersistenceHarness) -> String {
 /// Where [`run_retention_tracking`] writes its transcript beside the suite's;
 /// `cargo xtask conformance` compares this sibling across backends.
 pub fn retention_tracking_report(suite_report: &std::ffi::OsStr) -> std::path::PathBuf {
-    let mut path = std::path::PathBuf::from(suite_report);
-    path.set_extension("retention-tracking.txt");
-    path
+    sibling_report(suite_report, "retention-tracking.txt")
 }
 
 /// Executes every scenario against fresh stores and returns deterministic evidence.

@@ -21,8 +21,10 @@ use ideapot_wire::sharing::{ShareSelectionWire, SharingPreviewRequestWire};
 use ideapot_wire::workbench::*;
 use std::sync::Arc;
 
-fn id(n: u128) -> Uuid {
-    Uuid::from_u128(n)
+use deletion_common::ids::id;
+
+mod deletion_common {
+    pub mod ids;
 }
 
 fn person(who: Uuid) -> Principal {

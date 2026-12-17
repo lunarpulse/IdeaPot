@@ -28,24 +28,21 @@ use ideapot_domain::recovery::{RecordHead, RecoveryEffect, Segment};
 use ideapot_kernel::blob::{BlobKey, BlobRef};
 use ideapot_wire::workbench::*;
 
+use deletion_common::contents::reference;
+use deletion_common::ids::id;
+use deletion_common::people::person;
+
+mod deletion_common {
+    pub mod contents;
+    pub mod ids;
+    pub mod people;
+}
+
 const OWNER: u128 = 1;
 const MEMBER: u128 = 2;
 const ADMIN: u128 = 3;
 const READER: u128 = 4;
 const ELSEWHERE: u128 = 5;
-
-fn id(n: u128) -> Uuid {
-    Uuid::from_u128(n)
-}
-
-fn person(who: u128) -> Principal {
-    Principal {
-        actor: Actor {
-            kind: ActorKind::Human,
-            id: id(who).to_string(),
-        },
-    }
-}
 
 /// A content store whose removal can be made to fail and that counts calls.
 struct Faulty {
@@ -129,13 +126,6 @@ struct World {
     clock: Arc<FakeClock>,
     topic: Uuid,
     fixture: AtomicU64,
-}
-
-fn reference(content: u128) -> ContentRef {
-    ContentRef {
-        content_id: id(content),
-        version: 1,
-    }
 }
 
 /// A blob store that can leave a deleted key readable.

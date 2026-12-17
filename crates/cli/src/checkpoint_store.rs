@@ -19,6 +19,8 @@ use ideapot_kernel::{
     Uuid,
 };
 
+use crate::bytes::hex;
+
 /// File name inside every slot.
 pub const SLOT_FILE: &str = "checkpoint.json";
 
@@ -494,10 +496,6 @@ fn git_read(dir: &Path, remote: &str, slot: &Slot) -> Result<Option<RemoteCopy>,
         .trim()
         .to_owned();
     Ok(Some(RemoteCopy { bytes, oid }))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn git_remove(

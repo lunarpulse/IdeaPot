@@ -1,12 +1,12 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
-//! `checkpoint prepare|sign|public-key|verify|publish`: signed stream
-//! checkpoints kept outside the database (D57).
+//! `checkpoint prepare|sign|public-key|verify|verify-ledger|publish|prune`:
+//! signed stream checkpoints kept outside the database (D57).
 //!
 //! Output contract: one `checkpoint <command>: ok ...` line on stdout, or one
 //! `checkpoint <command>: FAIL <class>: <detail>` line on stderr with a stable
-//! exit code. Only `prepare` touches a database; every other command runs with
-//! no DB URL, server or Git credential. Details are fixed text: file contents,
-//! remote output, key bytes and paths are never echoed.
+//! exit code. Only `prepare` and `verify-ledger` read a database; every other
+//! command runs with no DB URL, server or Git credential. Details are fixed
+//! text: file contents, remote output, key bytes and paths are never echoed.
 
 use std::{
     collections::BTreeMap,
@@ -30,7 +30,10 @@ use ideapot_application::{
 use ideapot_kernel::Uuid;
 use serde::{Deserialize, Serialize};
 
-use crate::checkpoint_store::{create_only, sync_dir, Created, RemoteCopy, Slot, StoreConfig};
+use crate::checkpoint_store::{
+    create_only, sync_dir, CheckpointPublishPort, Created, RemoteCopy, Slot, StoreConfig,
+};
+use crate::civil::{civil_from_days, days_from_civil};
 
 const USAGE: &str =
     "usage: checkpoint prepare --ledger-id UUID --day YYYY-MM-DD [--cutoff N] --out FILE | \
@@ -160,11 +163,14 @@ fn required<'a>(found: &'a BTreeMap<String, String>, name: &'static str) -> Resu
 }
 
 /// Canonical lowercase hyphenated UUID, the only form the file format uses.
-fn ledger_id(text: &str) -> Result<Uuid, Fail> {
+fn canonical_uuid(text: &str) -> Option<Uuid> {
     Uuid::parse_str(text)
         .ok()
         .filter(|id| id.hyphenated().to_string() == text)
-        .ok_or(Fail::usage("ledger id is not a canonical UUID"))
+}
+
+fn ledger_id(text: &str) -> Result<Uuid, Fail> {
+    canonical_uuid(text).ok_or(Fail::usage("ledger id is not a canonical UUID"))
 }
 
 async fn read_file(path: &str) -> Result<Vec<u8>, Fail> {
@@ -579,14 +585,13 @@ async fn verify_ledger(args: &[String]) -> Result<String, LedgerFail> {
     };
     ledger.close().await;
     match outcome {
-        Ok(verified) => Ok(format!(
-            "signed_through={} observed_through={} unattested_after={} unattested_through={} previous={}",
-            verified.signed_through,
-            verified.observed_through,
-            verified.signed_through,
-            verified.observed_through,
-            if previous.is_some() { "checked" } else { "not_supplied" },
-        )),
+        Ok(verified) => {
+            let (signed, observed) = (verified.signed_through, verified.observed_through);
+            Ok(format!(
+                "signed_through={signed} observed_through={observed} unattested_after={signed} unattested_through={observed} previous={}",
+                if previous.is_some() { "checked" } else { "not_supplied" },
+            ))
+        }
         Err(LedgerVerifyError::Unreadable) => Err(LedgerFail::reason("ledger")),
         Err(LedgerVerifyError::Mismatch(mismatch)) => Err(LedgerFail::Invalid {
             reason: match mismatch.reason {
@@ -654,10 +659,7 @@ impl Receipt {
     fn parse(bytes: &[u8], ledger: Uuid, file_day: &str) -> Result<Self, Fail> {
         let file: ReceiptFile = serde_json::from_slice(bytes).map_err(|_| damaged())?;
         let receipt = Self {
-            ledger: Uuid::parse_str(&file.ledger_id)
-                .ok()
-                .filter(|id| id.hyphenated().to_string() == file.ledger_id)
-                .ok_or_else(damaged)?,
+            ledger: canonical_uuid(&file.ledger_id).ok_or_else(damaged)?,
             day: CheckpointDay::parse(&file.day).map_err(|_| damaged())?,
             cutoff: file.cutoff,
             key_id: KeyId::parse(&file.key_id).map_err(|_| damaged())?,
@@ -711,6 +713,18 @@ impl Receipt {
             self.verified_at_utc()
         )
     }
+}
+
+/// The publication store a `--store-config` file names; it must be for `ledger`.
+async fn open_store(path: &str, ledger: Uuid) -> Result<Box<dyn CheckpointPublishPort>, Fail> {
+    let config_text = tokio::fs::read_to_string(path)
+        .await
+        .map_err(|_| Fail::invalid("store config could not be read"))?;
+    let config = StoreConfig::parse(&config_text).map_err(Fail::invalid)?;
+    if config.ledger_id != ledger {
+        return Err(Fail::invalid("store config is for a different ledger"));
+    }
+    Ok(config.open())
 }
 
 /// The record root is provisioned by the operator and must already exist;
@@ -767,14 +781,7 @@ async fn publish(args: &[String]) -> Result<String, Fail> {
         return Err(Fail::invalid("checkpoint day is in the future"));
     }
 
-    let config_text = tokio::fs::read_to_string(required(&found, "store-config")?)
-        .await
-        .map_err(|_| Fail::invalid("store config could not be read"))?;
-    let config = StoreConfig::parse(&config_text).map_err(Fail::invalid)?;
-    if config.ledger_id != ledger {
-        return Err(Fail::invalid("store config is for a different ledger"));
-    }
-    let store = config.open();
+    let store = open_store(required(&found, "store-config")?, ledger).await?;
     let root = record_root(required(&found, "record-dir")?).await?;
     let ledger_dir = root.join(ledger.hyphenated().to_string());
     let record_path = ledger_dir.join(format!("{day}.json"));
@@ -921,14 +928,7 @@ async fn prune(args: &[String]) -> Result<String, Fail> {
         Some(text) => unix_from_utc(text).ok_or(Fail::usage("as-of is not a UTC timestamp"))?,
         None => now_seconds(),
     };
-    let config_text = tokio::fs::read_to_string(required(&found, "store-config")?)
-        .await
-        .map_err(|_| Fail::invalid("store config could not be read"))?;
-    let config = StoreConfig::parse(&config_text).map_err(Fail::invalid)?;
-    if config.ledger_id != ledger {
-        return Err(Fail::invalid("store config is for a different ledger"));
-    }
-    let store = config.open();
+    let store = open_store(required(&found, "store-config")?, ledger).await?;
     let root = record_root(required(&found, "record-dir")?).await?;
     let dir = root.join(ledger.hyphenated().to_string());
 
@@ -1082,16 +1082,7 @@ fn clock_override() -> Option<i64> {
 
 fn utc_from_unix(seconds: i64) -> String {
     let (days, rest) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
-    // Civil-from-days (proleptic Gregorian), shifted to a March-based year.
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
+    let (year, month, day) = civil_from_days(days);
     format!(
         "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
         rest / 3_600,
@@ -1127,13 +1118,7 @@ fn unix_from_utc(text: &str) -> Option<i64> {
     if hour > 23 || minute > 59 || second > 59 {
         return None;
     }
-    let year = year - i64::from(month <= 2);
-    let era = year.div_euclid(400);
-    let yoe = year - era * 400;
-    let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
+    Some(days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second)
 }
 
 #[cfg(test)]

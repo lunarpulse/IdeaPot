@@ -38,14 +38,14 @@ pub struct AiImpact {
 /// to have been made from it: the content of every version of it (title,
 /// text, location, participation context) and the events of its stream.
 /// A claim that merely cites the material names neither.
-pub(crate) struct DeletedOriginal {
-    pub(crate) content_ids: BTreeSet<Uuid>,
-    pub(crate) event_ids: BTreeSet<Uuid>,
+struct DeletedOriginal {
+    content_ids: BTreeSet<Uuid>,
+    event_ids: BTreeSet<Uuid>,
 }
 
 /// Every requested original of the snapshot's topic, keyed by material. The
 /// request itself (`MaterialRefs::deletion`) decides, whoever reads.
-pub(crate) fn deleted_originals(
+fn deleted_originals(
     snapshot: &WorkbenchSnapshot,
     fold: &super::workbench::Fold,
 ) -> BTreeMap<Uuid, DeletedOriginal> {

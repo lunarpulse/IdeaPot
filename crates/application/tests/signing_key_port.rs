@@ -9,7 +9,7 @@
 #![allow(clippy::expect_used)]
 
 use ideapot_adapters::signing_key::{
-    verify_genesis_event_bytes, verify_genesis_signature_bytes, DeterministicSigningKey,
+    verify_ed25519_signature_bytes, verify_genesis_event_bytes, DeterministicSigningKey,
 };
 use ideapot_application::{ports::signing_key::SigningKeyPort, BreakKind, ConstitutionGenesis};
 use ideapot_domain::{
@@ -46,7 +46,7 @@ async fn deterministic_key_signs_default_genesis_constitution_and_verifies_raw_b
         "ed25519 signatures stored on ConstitutionGenesis are raw 64-byte signatures"
     );
     assert_eq!(
-        verify_genesis_signature_bytes(&canonical_genesis, public_key, signature),
+        verify_ed25519_signature_bytes(&canonical_genesis, public_key, signature),
         Ok(()),
         "valid genesis signatures must verify against the raw canonical Constitution bytes"
     );

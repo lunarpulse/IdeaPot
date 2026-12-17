@@ -1490,6 +1490,23 @@ fn stage_note_msg(stage: DeletionStageWire) -> Msg {
     }
 }
 
+/// The tone and sentence in which a check's answer is told.
+fn notice_of(stage: DeletionStageWire) -> (Tone, Msg) {
+    match stage {
+        DeletionStageWire::Removing => (Tone::Warning, Msg::DeletionRetryStillRemoving),
+        DeletionStageWire::Remaining => (Tone::Info, Msg::DeletionRetryNowRemaining),
+        DeletionStageWire::Confirmed => (Tone::Success, Msg::DeletionRetryNowConfirmed),
+    }
+}
+
+/// The next generation of a progress row's requests; an answer of an earlier
+/// one is dropped.
+fn next_generation(mut generation: Signal<u64>) -> u64 {
+    let mut current = generation.write();
+    *current += 1;
+    *current
+}
+
 /// A material whose original text is being confirmed for deletion, as drawn:
 /// the same `material-{id}` article, with no title, text, version or request
 /// action, because none of them is read any more. It says in a sentence which
@@ -1510,28 +1527,22 @@ pub(crate) fn DeletionProgressView(
     let anchor = record_anchor("material", &material_id);
     let base = record_anchor("delete-progress", &material_id);
     let shown = match &read {
-        ProgressRead::Shown(progress) => Some(progress.clone()),
+        ProgressRead::Shown(progress) => Some(progress),
         _ => None,
     };
-    let confirmed = shown
-        .as_ref()
-        .is_some_and(|progress| progress.stage == DeletionStageWire::Confirmed);
+    let confirmed = shown.is_some_and(|progress| progress.stage == DeletionStageWire::Confirmed);
     let heading = if confirmed {
         Msg::DeletionConfirmedHeading
     } else {
         Msg::PendingDeletionHeading
     };
     let heading_text = t.get(heading);
-    let state_name = t.get(
-        shown
-            .as_ref()
-            .map_or(Msg::PendingDeletionState, |progress| {
-                stage_msg(progress.stage)
-            }),
-    );
+    let state_name = t.get(shown.map_or(Msg::PendingDeletionState, |progress| {
+        stage_msg(progress.stage)
+    }));
     let retry_shown = !confirmed && !matches!(read, ProgressRead::Loading);
     let unreadable = matches!(read, ProgressRead::Unreadable);
-    let notice = shown.as_ref().and(notice);
+    let notice = shown.and(notice).map(notice_of);
     rsx! {
         article {
             id: "{anchor}",
@@ -1584,21 +1595,11 @@ pub(crate) fn DeletionProgressView(
                     text: t.get(Msg::DeletionProgressUnreadable).into_owned(),
                 }
             }
-            if let Some(stage) = notice {
+            if let Some((tone, msg)) = notice {
                 FeedbackMessage {
                     id: format!("{base}-notice"),
-                    tone: match stage {
-                        DeletionStageWire::Removing => Tone::Warning,
-                        DeletionStageWire::Remaining => Tone::Info,
-                        DeletionStageWire::Confirmed => Tone::Success,
-                    },
-                    text: t
-                        .get(match stage {
-                            DeletionStageWire::Removing => Msg::DeletionRetryStillRemoving,
-                            DeletionStageWire::Remaining => Msg::DeletionRetryNowRemaining,
-                            DeletionStageWire::Confirmed => Msg::DeletionRetryNowConfirmed,
-                        })
-                        .into_owned(),
+                    tone,
+                    text: t.get(msg).into_owned(),
                     focusable: true,
                 }
             }
@@ -1657,13 +1658,9 @@ fn PendingDeletionRecord(
     let mut read = use_signal(|| ProgressRead::Loading);
     let mut busy = use_signal(|| false);
     let mut notice = use_signal(|| None::<DeletionStageWire>);
-    let mut generation = use_signal(|| 0u64);
+    let generation = use_signal(|| 0u64);
     use_effect(use_reactive!(|topic_id, material_id| {
-        let mine = {
-            let mut current = generation.write();
-            *current += 1;
-            *current
-        };
+        let mine = next_generation(generation);
         spawn(async move {
             let answer =
                 read_workbench_deletion_progress(topic_id.to_string(), material_id.to_string())
@@ -1683,11 +1680,7 @@ fn PendingDeletionRecord(
         }
         busy.set(true);
         notice.set(None);
-        let mine = {
-            let mut current = generation.write();
-            *current += 1;
-            *current
-        };
+        let mine = next_generation(generation);
         spawn(async move {
             let answer =
                 retry_workbench_deletion(topic_id.to_string(), material_id.to_string()).await;
@@ -1737,6 +1730,22 @@ pub(crate) mod tests {
     use ideapot_wire::connector::OnlineMaterialWire;
     use ideapot_wire::workbench::{MaterialVersionWire, OfflineMaterialWire};
     use ideapot_wire::UiLocale;
+
+    #[test]
+    fn a_check_is_told_in_the_tone_and_sentence_of_the_stage_it_found() {
+        assert_eq!(
+            notice_of(DeletionStageWire::Removing),
+            (Tone::Warning, Msg::DeletionRetryStillRemoving)
+        );
+        assert_eq!(
+            notice_of(DeletionStageWire::Remaining),
+            (Tone::Info, Msg::DeletionRetryNowRemaining)
+        );
+        assert_eq!(
+            notice_of(DeletionStageWire::Confirmed),
+            (Tone::Success, Msg::DeletionRetryNowConfirmed)
+        );
+    }
 
     #[derive(Clone, PartialEq)]
     struct Shown {

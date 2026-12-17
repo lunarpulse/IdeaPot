@@ -148,15 +148,13 @@ pub(crate) fn StaleNotice(reasons: Vec<AiStaleReasonWire>) -> Element {
     if reasons.is_empty() {
         return rsx! {};
     }
-    let note = t
-        .get(
-            if reasons.contains(&AiStaleReasonWire::SourceDeletionRequested) {
-                Msg::StaleSourceDeletionNote
-            } else {
-                Msg::StaleNote
-            },
-        )
-        .into_owned();
+    let note = t.get(
+        if reasons.contains(&AiStaleReasonWire::SourceDeletionRequested) {
+            Msg::StaleSourceDeletionNote
+        } else {
+            Msg::StaleNote
+        },
+    );
     rsx! {
         div { "data-component": "ai-stale", role: "status", class: "ai-stale",
             for reason in reasons {

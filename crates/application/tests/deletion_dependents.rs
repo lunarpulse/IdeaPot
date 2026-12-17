@@ -26,29 +26,19 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use deletion_common::contents::reference;
+use deletion_common::ids::id;
+use deletion_common::people::person;
+
+mod deletion_common {
+    pub mod contents;
+    pub mod ids;
+    pub mod people;
+}
+
 const OWNER: u128 = 1;
 const MEMBER: u128 = 2;
 const ADMIN: u128 = 3;
-
-fn id(n: u128) -> Uuid {
-    Uuid::from_u128(n)
-}
-
-fn person(who: u128) -> Principal {
-    Principal {
-        actor: Actor {
-            kind: ActorKind::Human,
-            id: id(who).to_string(),
-        },
-    }
-}
-
-fn reference(content: u128) -> ContentRef {
-    ContentRef {
-        content_id: id(content),
-        version: 1,
-    }
-}
 
 fn delete(material: Uuid) -> WorkbenchActionWire {
     WorkbenchActionWire::RequestMaterialDeletion {
@@ -887,6 +877,14 @@ async fn erased_outputs_of_every_purpose_still_read_as_withheld() {
             inputs(),
         )
         .await;
+    // A plain turn and a summary made from M, the outputs every other
+    // purpose is read next to.
+    let plain = s
+        .turn(4, "Plain answer made from M", used(vec![m_body.clone()]))
+        .await;
+    let summary = s
+        .summary(5, "Plain summary of M", vec![], vec![(m, 1)], used(vec![]))
+        .await;
     let before = w.view(session).await;
     assert_eq!(before.breadth_depth_checks.len(), 1);
     assert_eq!(before.claim_drafts.len(), 1);
@@ -920,6 +918,28 @@ async fn erased_outputs_of_every_purpose_still_read_as_withheld() {
         assert!(w.store.content(&made.question).is_some());
     }
     let after = w.view(session).await;
+    // The plain turn and the summary are erased the same way and the session
+    // still reads: the member's own question is not an output and stays, the
+    // answer reads as withheld, and the summary's text is gone and withheld.
+    assert_eq!(w.store.content(&plain.answer), None, "an erased answer");
+    assert_eq!(w.store.content(&summary.answer), None, "an erased summary");
+    assert!(w.store.content(&plain.question).is_some());
+    for output in [&plain, &summary] {
+        assert!(impact.withholds(output.answer.content_id));
+    }
+    let turn = after
+        .turns
+        .iter()
+        .find(|turn| turn.answer_ref == plain.answer)
+        .expect("the plain turn still reads");
+    assert_eq!(turn.question, "Question 4");
+    let mut plain_answer: ModelAnswer = serde_json::from_str(&turn.answer).unwrap();
+    impact.present(plain.answer.content_id, &mut plain_answer);
+    assert_eq!(plain_answer, ModelAnswer::withheld());
+    assert!(after
+        .summaries
+        .iter()
+        .any(|stored| stored.output == summary.answer));
     let (checks, drafts, suggestions) = present(&after, &snapshot, &impact);
     assert_eq!(checks.len(), 1);
     assert_eq!(checks[0].answer, ModelAnswer::withheld());

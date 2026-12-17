@@ -4,6 +4,9 @@
 //! session that may ask, "check again" repeats the removal, and everyone else
 //! gets what a missing material gets with nothing written.
 #![cfg(feature = "server")]
+mod support {
+    pub mod workbench;
+}
 
 use ideapot_application::{
     handle_membership, handle_open_topic,
@@ -19,59 +22,16 @@ use ideapot_application::{
         retention_memory::MemoryRetention,
     },
     ContentRef, ContentStorePort, DomainEvent, LedgerReaderPort, MembershipAction,
-    MembershipRequest, OpenTopicRequest, Principal, RecordingCommitPort, RecoveryRecordPort,
+    MembershipRequest, OpenTopicRequest, RecordingCommitPort, RecoveryRecordPort,
 };
-use ideapot_kernel::{
-    hashchain::{Actor, ActorKind},
-    Uuid,
-};
+use ideapot_kernel::Uuid;
 use ideapot_web::{
     app_state::{init_app_state, init_deletion_runtime, AppState, DeletionRuntime},
-    workbench::{read_workbench_deletion_progress, retry_workbench_deletion, submit_workbench},
+    workbench::{read_workbench_deletion_progress, retry_workbench_deletion},
 };
 use ideapot_wire::workbench::*;
 use std::sync::Arc;
-
-fn actor(id: Uuid) -> Principal {
-    Principal {
-        actor: Actor {
-            kind: ActorKind::Human,
-            id: id.to_string(),
-        },
-    }
-}
-
-async fn submit(
-    who: Uuid,
-    topic_id: Uuid,
-    action: WorkbenchActionWire,
-) -> Result<WorkbenchResultWire, dioxus::prelude::ServerFnError> {
-    with_request_principal(
-        Some(actor(who)),
-        submit_workbench(WorkbenchCommandWire {
-            command_id: Uuid::now_v7(),
-            topic_id,
-            action,
-        }),
-    )
-    .await
-}
-
-fn memo(title: &str) -> WorkbenchActionWire {
-    WorkbenchActionWire::RegisterMaterial {
-        filename: "memo.md".into(),
-        title: title.into(),
-        body: format!("# {title} body"),
-        audience: "Topic members".into(),
-        original_location: None,
-        source_revision: None,
-        authored_at_micros: None,
-        attachment: None,
-        interpretation: None,
-        position: None,
-        offline: None,
-    }
-}
+use support::workbench::{actor, memo, submit};
 
 async fn progress(
     who: Uuid,
@@ -211,14 +171,24 @@ async fn the_requester_reads_and_repeats_the_removal_and_nobody_else_does() {
         approvals: store.clone(),
     });
 
-    let target = submit(owner, topic, memo("Target memo"))
-        .await
-        .expect("target")
-        .target_id;
-    let control = submit(owner, topic, memo("Control memo"))
-        .await
-        .expect("control")
-        .target_id;
+    let target = submit(
+        owner,
+        Uuid::now_v7(),
+        topic,
+        memo("Target memo", "Topic members"),
+    )
+    .await
+    .expect("target")
+    .target_id;
+    let control = submit(
+        owner,
+        Uuid::now_v7(),
+        topic,
+        memo("Control memo", "Topic members"),
+    )
+    .await
+    .expect("control")
+    .target_id;
     let target_body = body_of(&store, target).await;
     let control_body = body_of(&store, control).await;
 
@@ -242,6 +212,7 @@ async fn the_requester_reads_and_repeats_the_removal_and_nobody_else_does() {
     // statements open.
     submit(
         owner,
+        Uuid::now_v7(),
         topic,
         WorkbenchActionWire::RequestMaterialDeletion {
             material_id: target,

@@ -132,6 +132,15 @@ async fn delete_and_read_again(
     if blobs.delete(&blob.key).await.is_err() {
         return Err(BlobUnconfirmed::DeleteFailed);
     }
+    read_missing(blobs, blob).await
+}
+
+/// Reads the key again: `Ok` only when the store answers `Missing`. Shared
+/// with the recovery path, which confirms by reading alone.
+pub(crate) async fn read_missing(
+    blobs: &dyn BlobEraserPort,
+    blob: &BlobRef,
+) -> Result<(), BlobUnconfirmed> {
     match blobs.get(blob).await {
         Err(BlobStoreError::Missing(_)) => Ok(()),
         Ok(_) | Err(BlobStoreError::Integrity(_)) => Err(BlobUnconfirmed::StillStored),

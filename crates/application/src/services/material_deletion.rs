@@ -243,8 +243,9 @@ async fn authorize(
         .filter(|refs| refs.registration.topic_id == topic_id && !refs.malformed())
         .ok_or(WorkbenchError::NotFound)?;
     let administrators = administrators_if_needed(&*access, principal_id, refs).await?;
-    let judged = administrators.clone().unwrap_or_default();
-    if !refs.deletion_requestable_by(principal_id, &judged) {
+    let none = SharingAdministrators::default();
+    let judged = administrators.as_ref().unwrap_or(&none);
+    if !refs.deletion_requestable_by(principal_id, judged) {
         return Err(WorkbenchError::NotFound);
     }
     Ok(Authorized {

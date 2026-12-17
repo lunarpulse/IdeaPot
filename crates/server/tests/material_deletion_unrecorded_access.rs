@@ -3,10 +3,13 @@
 //! request before anything is written, with the retryable refusal, and leaves
 //! every other command as it was.
 #![cfg(feature = "server")]
+mod support {
+    pub mod workbench;
+}
 
 use ideapot_application::{
     handle_open_topic,
-    ports::identity::{with_request_principal, RequestIdentity},
+    ports::identity::RequestIdentity,
     testkit::{
         acquisition_stub::AcquisitionStub,
         commit_memory::MemoryCommitPort,
@@ -14,43 +17,13 @@ use ideapot_application::{
         fakes::make_in_memory_ledger,
         render_stub::StubContentRenderPort,
     },
-    OpenTopicRequest, Principal,
+    OpenTopicRequest,
 };
-use ideapot_kernel::{
-    hashchain::{Actor, ActorKind},
-    Uuid,
-};
-use ideapot_web::{
-    app_state::{init_app_state, AppState},
-    workbench::submit_workbench,
-};
+use ideapot_kernel::Uuid;
+use ideapot_web::app_state::{init_app_state, AppState};
 use ideapot_wire::workbench::*;
 use std::sync::Arc;
-
-fn actor(id: Uuid) -> Principal {
-    Principal {
-        actor: Actor {
-            kind: ActorKind::Human,
-            id: id.to_string(),
-        },
-    }
-}
-
-async fn submit(
-    who: Uuid,
-    topic_id: Uuid,
-    action: WorkbenchActionWire,
-) -> Result<WorkbenchResultWire, dioxus::prelude::ServerFnError> {
-    with_request_principal(
-        Some(actor(who)),
-        submit_workbench(WorkbenchCommandWire {
-            command_id: Uuid::now_v7(),
-            topic_id,
-            action,
-        }),
-    )
-    .await
-}
+use support::workbench::{actor, memo, submit};
 
 #[tokio::test]
 async fn without_a_recovery_record_the_request_is_refused_and_nothing_else_changes() {
@@ -110,20 +83,9 @@ async fn without_a_recovery_record_the_request_is_refused_and_nothing_else_chang
     });
     let material = submit(
         owner,
+        Uuid::now_v7(),
         topic,
-        WorkbenchActionWire::RegisterMaterial {
-            filename: "memo.md".into(),
-            title: "Unrecorded memo".into(),
-            body: "# body".into(),
-            audience: "Topic members".into(),
-            original_location: None,
-            source_revision: None,
-            authored_at_micros: None,
-            attachment: None,
-            interpretation: None,
-            position: None,
-            offline: None,
-        },
+        memo("Unrecorded memo", "Topic members"),
     )
     .await
     .expect("other commands are unchanged")
@@ -132,13 +94,13 @@ async fn without_a_recovery_record_the_request_is_refused_and_nothing_else_chang
     let request = WorkbenchActionWire::RequestMaterialDeletion {
         material_id: material,
     };
-    let refused = submit(owner, topic, request.clone())
+    let refused = submit(owner, Uuid::now_v7(), topic, request.clone())
         .await
         .expect_err("no record, no request");
     assert!(refused.to_string().contains("unavailable"), "{refused}");
     assert_eq!(store.events().len(), events);
     // A caller with no standing learns nothing of the deployment's state.
-    let stranger = submit(outsider, topic, request)
+    let stranger = submit(outsider, Uuid::now_v7(), topic, request)
         .await
         .expect_err("not a member");
     assert!(!stranger.to_string().contains("unavailable"), "{stranger}");

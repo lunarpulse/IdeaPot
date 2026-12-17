@@ -25,45 +25,19 @@ use ideapot_application::testkit::{
 };
 use ideapot_application::*;
 
+use deletion_common::blobs::{key, payload, pdf};
+use deletion_common::contents::reference;
+use deletion_common::ids::id;
+use deletion_common::people::person;
+
+mod deletion_common {
+    pub mod blobs;
+    pub mod contents;
+    pub mod ids;
+    pub mod people;
+}
+
 const OWNER: u128 = 1;
-
-fn id(n: u128) -> Uuid {
-    Uuid::from_u128(n)
-}
-
-fn person(who: u128) -> Principal {
-    Principal {
-        actor: Actor {
-            kind: ActorKind::Human,
-            id: id(who).to_string(),
-        },
-    }
-}
-
-fn reference(content: u128) -> ContentRef {
-    ContentRef {
-        content_id: id(content),
-        version: 1,
-    }
-}
-
-fn key(n: u128) -> BlobKey {
-    BlobKey(id(0xB000 + n))
-}
-
-fn payload(marker: &str) -> Vec<u8> {
-    format!("%PDF-1.4\n% {marker}\n%%EOF\n").into_bytes()
-}
-
-fn pdf(blob: BlobRef) -> MaterialAttachment {
-    MaterialAttachment {
-        channel: InputChannel::Pdf,
-        blob,
-        media_type: PDF_MEDIA_TYPE.into(),
-        extraction: ExtractionState::Extracted,
-        extraction_issue: None,
-    }
-}
 
 /// The stored text ids of material `number` with `versions` versions: the
 /// title and the first body, then one body per revision.

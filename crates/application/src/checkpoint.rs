@@ -517,15 +517,7 @@ impl<'a> LedgerRowComparison<'a> {
             return Ok(());
         };
         if row.global_seq > cutoff {
-            if let Some(signed) = walk.signed {
-                if walk.prefix_rows < signed.version {
-                    return Err(LedgerMismatch::located(
-                        LedgerMismatchReason::Missing,
-                        walk.id,
-                        walk.prefix_rows + 1,
-                    ));
-                }
-            }
+            walk.check_prefix_complete()?;
             if !walk.suffix_failed {
                 if let Err(failure) = walk.advance(row) {
                     walk.suffix_failed = true;
@@ -615,22 +607,26 @@ impl<'a> LedgerRowComparison<'a> {
     }
 
     fn close_current(&mut self) -> Result<(), LedgerMismatch> {
-        if let Some(walk) = self.current.take() {
-            if let Some(signed) = walk.signed {
-                if walk.prefix_rows < signed.version {
-                    return Err(LedgerMismatch::located(
-                        LedgerMismatchReason::Missing,
-                        walk.id,
-                        walk.prefix_rows + 1,
-                    ));
-                }
-            }
+        match self.current.take() {
+            Some(walk) => walk.check_prefix_complete(),
+            None => Ok(()),
         }
-        Ok(())
     }
 }
 
 impl StreamWalk {
+    /// A signed stream must have reached its signed version inside the prefix.
+    fn check_prefix_complete(&self) -> Result<(), LedgerMismatch> {
+        match self.signed {
+            Some(signed) if self.prefix_rows < signed.version => Err(LedgerMismatch::located(
+                LedgerMismatchReason::Missing,
+                self.id,
+                self.prefix_rows + 1,
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// Local integrity of the next row: gap before duplicate, then payload, then link.
     fn advance(&mut self, row: &LedgerRowFacts) -> Result<(), LedgerMismatch> {
         let fail = |reason, version| LedgerMismatch::located(reason, row.stream_id, version);

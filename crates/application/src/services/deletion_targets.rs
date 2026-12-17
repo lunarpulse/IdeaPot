@@ -121,18 +121,6 @@ impl Derivatives {
             && self.links.is_empty()
             && self.wordings.is_empty()
     }
-
-    fn of(lineage: &ConnectorLineage) -> Self {
-        Self {
-            claims: lineage.claims().clone(),
-            objections: lineage.objections().clone(),
-            disputes: lineage.disputes().clone(),
-            concepts: lineage.concepts().clone(),
-            relations: lineage.relations().clone(),
-            links: lineage.links().clone(),
-            wordings: lineage.wordings().clone(),
-        }
-    }
 }
 
 /// Whether every output of every session could be tied to a request or not.
@@ -283,11 +271,8 @@ impl RemovalTargets {
             });
         }
         let derivatives = if refs.registration.connector.is_some() {
-            Derivatives::of(&ConnectorLineage::of_materials(
-                snapshot,
-                &fold,
-                BTreeSet::from([material_id]),
-            ))
+            ConnectorLineage::of_materials(snapshot, &fold, BTreeSet::from([material_id]))
+                .into_derivatives()
         } else {
             Derivatives::default()
         };
@@ -307,27 +292,26 @@ impl RemovalTargets {
                 continue;
             };
             let impact = AiImpact::evaluate(session_owner, snapshot, &view);
-            let outputs = outputs_of(&view);
-            for (output_id, content) in &outputs {
-                if impact.untraced().contains(output_id) {
+            for (output_id, content) in outputs_of(&view) {
+                if impact.untraced().contains(&output_id) {
                     untraced.push(content.last().cloned().unwrap_or(ContentRef {
-                        content_id: *output_id,
+                        content_id: output_id,
                         version: 1,
                     }));
                 }
-                let Some(roots) = impact.withheld().get(output_id) else {
+                let Some(roots) = impact.withheld().get(&output_id) else {
                     continue;
                 };
                 if !roots.contains(&material_id) {
                     continue;
                 }
                 let mut readers = BTreeSet::from([view.state.owner_id]);
-                readers.extend(shared_with(snapshot, &shares, &view, *output_id));
+                readers.extend(shared_with(snapshot, &shares, &view, output_id));
                 targets.push(RemovalTarget {
                     kind: RemovalKind::AiOutput,
                     material_id,
                     material_version: request.material_version,
-                    content: content.clone(),
+                    content,
                     blob: None,
                     owner: view.state.owner_id,
                     cause_event_id,
