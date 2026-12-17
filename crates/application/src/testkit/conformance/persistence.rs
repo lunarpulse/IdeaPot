@@ -40,6 +40,7 @@ mod connector_failures;
 mod connector_refresh;
 mod connector_scope;
 mod conversation_material;
+mod deletion_retention;
 mod delivery;
 mod delivery_export;
 mod execution;
@@ -69,6 +70,7 @@ use connector_attention::connector_attention;
 use connector_refresh::connector_refresh_facts;
 use connector_scope::connector_scope;
 use conversation_material::conversation_material;
+use deletion_retention::retention_tracking;
 use delivery::delivery;
 use delivery_export::{delivery_export, delivery_redelivery};
 use execution::{execution_freeze, execution_records};
@@ -117,6 +119,10 @@ pub trait PersistenceHarness: Send + Sync {
     /// The content store of the latest `fresh()` database, as the role that
     /// carries out a deletion holds it.
     async fn content_eraser(&self) -> Arc<dyn ContentEraserPort>;
+    /// The retention tracker over the database of the latest `fresh()`, as
+    /// the operator-facing role that states backup and provider copies holds
+    /// it.
+    async fn retention_tracker(&self) -> Arc<dyn RetentionTrackerPort>;
     /// Checkpoint reader over the database of the latest `fresh()`; `None` for
     /// backends without a ledger of stored hashes.
     async fn stream_checkpoint_reader(&self) -> Option<Arc<dyn StreamCheckpointReadPort>> {
@@ -306,6 +312,23 @@ pub async fn run_material_deletion(h: &impl PersistenceHarness) -> String {
 pub fn material_deletion_report(suite_report: &std::ffi::OsStr) -> std::path::PathBuf {
     let mut path = std::path::PathBuf::from(suite_report);
     path.set_extension("material-deletion.txt");
+    path
+}
+
+/// Independently runnable retention-tracking contract (8.8): first
+/// registration, first confirmation, latest attestation and per-request
+/// separation of the backup and provider copies an operator states.
+pub async fn run_retention_tracking(h: &impl PersistenceHarness) -> String {
+    let mut transcript = String::new();
+    Box::pin(retention_tracking(h, &mut transcript)).await;
+    transcript
+}
+
+/// Where [`run_retention_tracking`] writes its transcript beside the suite's;
+/// `cargo xtask conformance` compares this sibling across backends.
+pub fn retention_tracking_report(suite_report: &std::ffi::OsStr) -> std::path::PathBuf {
+    let mut path = std::path::PathBuf::from(suite_report);
+    path.set_extension("retention-tracking.txt");
     path
 }
 

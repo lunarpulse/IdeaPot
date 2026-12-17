@@ -7,8 +7,10 @@ use ideapot_application::TopicAccessFacts;
 use ideapot_application::{
     ports::{
         ai_session::{erased_turn_text, TurnSlot},
-        AccessReadPort, AiSessionReadPort, CommandExecutionGuard, CommitPort, ContentEraserPort,
-        ContentStorePort, ErasedContent, PortError, TopicAccessSnapshot,
+        validate_label, AccessReadPort, AiSessionReadPort, Attestation, CommandExecutionGuard,
+        CommitPort, ContentEraserPort, ContentStorePort, CopyKind, ErasedContent, Gone,
+        GoneEvidence, PortError, RetainedCopy, RetentionRecords, RetentionTrackerPort,
+        TopicAccessSnapshot,
     },
     AiSessionEvent, AiSessionState, AttachmentReservation, BlobKey, BlobRef, ContentDigest,
     ContentRef, DataProcessingApprovalSet, ExtractionIssue, ExtractionState, InputChannel,
@@ -835,6 +837,184 @@ impl ContentEraserPort for PgTopicStore {
             }
         }
         Ok(found)
+    }
+}
+
+fn column<'r, T>(row: &'r PgRow, name: &str) -> Result<T, PortError>
+where
+    T: sqlx::Decode<'r, Postgres> + sqlx::Type<Postgres>,
+{
+    row.try_get::<T, _>(name)
+        .map_err(|error| storage_error(format!("{name} column: {error}")))
+}
+
+fn copy_kind(row: &PgRow) -> Result<CopyKind, PortError> {
+    CopyKind::parse(&column::<String>(row, "kind")?)
+        .ok_or_else(|| storage_error("unknown copy kind"))
+}
+
+fn retained_copy(row: &PgRow) -> Result<RetainedCopy, PortError> {
+    let gone = match (
+        column::<Option<i64>>(row, "gone_at")?,
+        column::<Option<String>>(row, "gone_evidence")?,
+    ) {
+        (Some(at_micros), Some(evidence)) => Some(Gone {
+            at_micros,
+            evidence: GoneEvidence::parse(&evidence)
+                .ok_or_else(|| storage_error("unknown gone_evidence"))?,
+        }),
+        (None, None) => None,
+        _ => return Err(storage_error("gone_at and gone_evidence disagree")),
+    };
+    Ok(RetainedCopy {
+        request_event_id: get_uuid(row, "request_event_id")?,
+        kind: copy_kind(row)?,
+        label: column(row, "label")?,
+        registered_at_micros: column(row, "registered_at")?,
+        retain_until_micros: column(row, "retain_until")?,
+        gone,
+    })
+}
+
+fn attestation(row: &PgRow) -> Result<Attestation, PortError> {
+    Ok(Attestation {
+        request_event_id: get_uuid(row, "request_event_id")?,
+        kind: copy_kind(row)?,
+        attested_at_micros: column(row, "attested_at")?,
+    })
+}
+
+#[async_trait::async_trait]
+impl RetentionTrackerPort for PgTopicStore {
+    async fn register(&self, copy: &RetainedCopy) -> Result<RetainedCopy, PortError> {
+        if !validate_label(&copy.label) {
+            return Err(storage_error("copy label is not valid"));
+        }
+        let mut tx = self.pool.begin().await.map_err(database_error)?;
+        sqlx::query(
+            "INSERT INTO deletion_retained_copy \
+             (request_event_id, kind, label, registered_at, retain_until) \
+             VALUES ($1, $2, $3, $4, $5) \
+             ON CONFLICT (request_event_id, kind, label) DO NOTHING",
+        )
+        .bind(copy.request_event_id.to_string())
+        .bind(copy.kind.as_str())
+        .bind(&copy.label)
+        .bind(copy.registered_at_micros)
+        .bind(copy.retain_until_micros)
+        .execute(&mut *tx)
+        .await
+        .map_err(database_error)?;
+        let row = sqlx::query(
+            "SELECT request_event_id, kind, label, registered_at, retain_until, gone_at, \
+                    gone_evidence \
+             FROM deletion_retained_copy \
+             WHERE request_event_id = $1 AND kind = $2 AND label = $3",
+        )
+        .bind(copy.request_event_id.to_string())
+        .bind(copy.kind.as_str())
+        .bind(&copy.label)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(database_error)?;
+        tx.commit().await.map_err(database_error)?;
+        retained_copy(&row)
+    }
+
+    async fn mark_gone(
+        &self,
+        request_event_id: Uuid,
+        kind: CopyKind,
+        label: &str,
+        at_micros: i64,
+        evidence: GoneEvidence,
+    ) -> Result<Option<RetainedCopy>, PortError> {
+        if !validate_label(label) {
+            return Err(storage_error("copy label is not valid"));
+        }
+        let mut tx = self.pool.begin().await.map_err(database_error)?;
+        sqlx::query(
+            "UPDATE deletion_retained_copy SET gone_at = $4, gone_evidence = $5 \
+             WHERE request_event_id = $1 AND kind = $2 AND label = $3 AND gone_at IS NULL",
+        )
+        .bind(request_event_id.to_string())
+        .bind(kind.as_str())
+        .bind(label)
+        .bind(at_micros)
+        .bind(evidence.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(database_error)?;
+        let row = sqlx::query(
+            "SELECT request_event_id, kind, label, registered_at, retain_until, gone_at, \
+                    gone_evidence \
+             FROM deletion_retained_copy \
+             WHERE request_event_id = $1 AND kind = $2 AND label = $3",
+        )
+        .bind(request_event_id.to_string())
+        .bind(kind.as_str())
+        .bind(label)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(database_error)?;
+        tx.commit().await.map_err(database_error)?;
+        row.as_ref().map(retained_copy).transpose()
+    }
+
+    async fn attest(
+        &self,
+        request_event_id: Uuid,
+        kind: CopyKind,
+        at_micros: i64,
+    ) -> Result<(), PortError> {
+        sqlx::query(
+            "INSERT INTO deletion_inventory_attestation (request_event_id, kind, attested_at) \
+             VALUES ($1, $2, $3) \
+             ON CONFLICT (request_event_id, kind) DO UPDATE \
+             SET attested_at = GREATEST(deletion_inventory_attestation.attested_at, \
+                                        EXCLUDED.attested_at)",
+        )
+        .bind(request_event_id.to_string())
+        .bind(kind.as_str())
+        .bind(at_micros)
+        .execute(&self.pool)
+        .await
+        .map_err(database_error)?;
+        Ok(())
+    }
+
+    async fn load(&self, request_event_id: Uuid) -> Result<RetentionRecords, PortError> {
+        let mut tx = self.pool.begin().await.map_err(database_error)?;
+        // Attestations are read BEFORE the copies: a copy registered after the
+        // attestation read has a later registered_at and invalidates it, while
+        // the reverse order could pair a fresh attestation with a stale (empty)
+        // copy list.
+        let attestations = sqlx::query(
+            "SELECT request_event_id, kind, attested_at FROM deletion_inventory_attestation \
+             WHERE request_event_id = $1 ORDER BY kind",
+        )
+        .bind(request_event_id.to_string())
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(database_error)?;
+        let copies = sqlx::query(
+            "SELECT request_event_id, kind, label, registered_at, retain_until, gone_at, \
+                    gone_evidence \
+             FROM deletion_retained_copy \
+             WHERE request_event_id = $1 ORDER BY kind, label COLLATE \"C\"",
+        )
+        .bind(request_event_id.to_string())
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(database_error)?;
+        tx.commit().await.map_err(database_error)?;
+        Ok(RetentionRecords {
+            copies: copies.iter().map(retained_copy).collect::<Result<_, _>>()?,
+            attestations: attestations
+                .iter()
+                .map(attestation)
+                .collect::<Result<_, _>>()?,
+        })
     }
 }
 

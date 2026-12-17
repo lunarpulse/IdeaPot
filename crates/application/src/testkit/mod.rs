@@ -32,3 +32,4 @@ pub mod recovery_memory;
 pub mod recovery_replay_scenario;
 pub mod relation_fixture;
 pub mod render_stub;
+pub mod retention_memory;

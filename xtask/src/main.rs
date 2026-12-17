@@ -129,10 +129,15 @@ fn cmd_conformance() -> i32 {
             reports.push((backend, report));
         }
         // The memory fake is the reference transcript every backend must
-        // reproduce byte for byte. The model-admission and material-deletion
-        // contracts run as their own tests and write sibling transcripts,
-        // compared the same way.
-        for suffix in ["", ".model-admission", ".material-deletion"] {
+        // reproduce byte for byte. The model-admission, material-deletion and
+        // retention-tracking contracts run as their own tests and write
+        // sibling transcripts, compared the same way.
+        for suffix in [
+            "",
+            ".model-admission",
+            ".material-deletion",
+            ".retention-tracking",
+        ] {
             let transcripts = reports
                 .iter()
                 .map(|(backend, report)| {

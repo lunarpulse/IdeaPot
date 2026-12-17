@@ -22,14 +22,14 @@ use ideapot_application::BlobEraserPort;
 
 use crate::Backend;
 
-struct Fail {
-    code: i32,
-    class: &'static str,
-    detail: String,
+pub(crate) struct Fail {
+    pub(crate) code: i32,
+    pub(crate) class: &'static str,
+    pub(crate) detail: String,
 }
 
 impl Fail {
-    fn new(code: i32, class: &'static str, detail: impl Into<String>) -> Self {
+    pub(crate) fn new(code: i32, class: &'static str, detail: impl Into<String>) -> Self {
         Self {
             code,
             class,
@@ -37,7 +37,7 @@ impl Fail {
         }
     }
 
-    fn usage(detail: impl Into<String>) -> Self {
+    pub(crate) fn usage(detail: impl Into<String>) -> Self {
         Self::new(2, "usage", detail)
     }
 }
@@ -100,7 +100,7 @@ fn format_deletion_head(head: Option<RecordHead>) -> String {
     head.map_or_else(|| "none".to_owned(), |head| format_head(&head))
 }
 
-fn parse_head(text: &str) -> Result<RecordHead, Fail> {
+pub(crate) fn parse_head(text: &str) -> Result<RecordHead, Fail> {
     let bad = || Fail::usage("--expected-head must be <sequence>:<64 hex digits>");
     let (sequence, digest) = text.split_once(':').ok_or_else(bad)?;
     let sequence = sequence.parse::<u64>().map_err(|_| bad())?;
@@ -118,13 +118,13 @@ fn parse_head(text: &str) -> Result<RecordHead, Fail> {
 }
 
 /// Parsed flags: value flags and boolean flags, each at most once.
-struct Flags {
+pub(crate) struct Flags {
     values: Vec<(&'static str, String)>,
     switches: Vec<&'static str>,
 }
 
 impl Flags {
-    fn parse(
+    pub(crate) fn parse(
         args: &[String],
         value_flags: &[&'static str],
         switch_flags: &[&'static str],
@@ -156,7 +156,7 @@ impl Flags {
         Ok(flags)
     }
 
-    fn value(&self, name: &str) -> Option<&str> {
+    pub(crate) fn value(&self, name: &str) -> Option<&str> {
         self.values
             .iter()
             .find(|(n, _)| *n == name)
@@ -194,7 +194,7 @@ async fn init(args: &[String]) -> Result<String, Fail> {
     ))
 }
 
-fn db_fail(error: impl std::fmt::Display) -> Fail {
+pub(crate) fn db_fail(error: impl std::fmt::Display) -> Fail {
     // The text of a connection error may carry the database URL; only the
     // class is reported.
     let _ = error;
@@ -225,7 +225,7 @@ async fn blob_eraser_for(
 const BLOB_OPEN_HINT: &str =
     " (the blob store could not be opened; check IDEAPOT_BLOB_BACKEND and its settings)";
 
-fn erasure_ports<'a>(
+pub(crate) fn erasure_ports<'a>(
     backend: &'a Backend,
     replay: ReplayPorts<'a>,
     blobs: Option<&'a dyn BlobEraserPort>,

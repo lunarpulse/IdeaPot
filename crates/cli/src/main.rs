@@ -1,6 +1,7 @@
 mod checkpoint;
 mod checkpoint_store;
 mod connectors_check;
+mod deletion;
 mod recovery;
 
 use ideapot_adapters::auth::AccountStore;
@@ -37,14 +38,17 @@ async fn main() {
             cmd @ ("recovery-init" | "recovery-check" | "recovery-apply" | "recovery-export"
             | "recovery-import"),
         ) => std::process::exit(recovery::run(cmd, &args[2..]).await),
+        Some(cmd @ ("deletion-status" | "deletion-copy")) => {
+            std::process::exit(deletion::run(cmd, &args[2..]).await)
+        }
         Some(cmd) => {
             eprintln!("ideapot-cli: unknown subcommand '{cmd}'");
-            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing|connector-scope · blob-bucket create · checkpoint prepare|sign|public-key|verify|verify-ledger|publish · connectors check · db-state [--embedded] · migrate · recovery-init|check|apply|export|import · seed");
+            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing|connector-scope · blob-bucket create · checkpoint prepare|sign|public-key|verify|verify-ledger|publish · connectors check · db-state [--embedded] · deletion-status · deletion-copy register|gone|attest · migrate · recovery-init|check|apply|export|import · seed");
             std::process::exit(1);
         }
         None => {
             eprintln!("ideapot-cli: subcommand required");
-            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing|connector-scope · blob-bucket create · checkpoint prepare|sign|public-key|verify|verify-ledger|publish · connectors check · db-state [--embedded] · migrate · recovery-init|check|apply|export|import · seed");
+            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing|connector-scope · blob-bucket create · checkpoint prepare|sign|public-key|verify|verify-ledger|publish · connectors check · db-state [--embedded] · deletion-status · deletion-copy register|gone|attest · migrate · recovery-init|check|apply|export|import · seed");
             std::process::exit(1);
         }
     };
@@ -182,6 +186,8 @@ struct Backend {
     data_processing: Arc<dyn ideapot_application::DataProcessingReadPort>,
     ledger_reader: Arc<dyn ideapot_application::ports::LedgerReaderPort>,
     ledger_writer: Arc<dyn ideapot_application::ports::LedgerWriterPort>,
+    /// The operator's statements about backup and provider copies (8.8).
+    retention: Arc<dyn ideapot_application::RetentionTrackerPort>,
     pg_pool: Option<sqlx::PgPool>,
 }
 
@@ -216,6 +222,7 @@ impl Backend {
                 )),
                 content: Arc::new(commit.clone()),
                 eraser: Arc::new(commit.clone()),
+                retention: Arc::new(commit.clone()),
                 ledger_reader: Arc::new(ideapot_adapters::turso::TursoLedger::new(&commit)),
                 ledger_writer: Arc::new(ideapot_adapters::turso::TursoLedgerWriter::new(&commit)),
                 commit: Arc::new(commit),
@@ -235,6 +242,7 @@ impl Backend {
                 commit: store.clone(),
                 content: store.clone(),
                 eraser: store.clone(),
+                retention: store.clone(),
                 access: store.clone(),
                 workbench: store.clone(),
                 ledger_reader: Arc::new(ideapot_adapters::pg::ledger::PgLedgerReader::new(

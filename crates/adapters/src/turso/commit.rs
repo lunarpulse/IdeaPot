@@ -1,8 +1,9 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 use ideapot_application::{
     ports::{
-        CommandExecutionGuard, CommitPort, ContentEraserPort, ContentStorePort, CursorTokenPort,
-        ErasedContent, PortError,
+        validate_label, Attestation, CommandExecutionGuard, CommitPort, ContentEraserPort,
+        ContentStorePort, CopyKind, CursorTokenPort, ErasedContent, Gone, GoneEvidence, PortError,
+        RetainedCopy, RetentionRecords, RetentionTrackerPort,
     },
     AttachmentReservation, BlobKey, BlobRef, CommitBatch, CommitReceipt, ContentDigest, ContentRef,
     ExtractionIssue, ExtractionState, IdempotencyKey, InputChannel, MaterialAttachment,
@@ -704,6 +705,205 @@ impl ContentEraserPort for TursoCommit {
             }
         }
         Ok(found)
+    }
+}
+
+const RETAINED_COPY_SELECT: &str = "SELECT request_event_id,kind,label,registered_at,retain_until,\
+     gone_at,gone_evidence FROM deletion_retained_copy";
+
+fn copy_kind(raw: &str) -> Result<CopyKind, PortError> {
+    CopyKind::parse(raw).ok_or_else(|| storage_error("unknown copy kind"))
+}
+
+fn retained_copy(row: &Row) -> Result<RetainedCopy, PortError> {
+    let gone = match (row.optional_integer(5)?, row.optional_text(6)?) {
+        (Some(at_micros), Some(evidence)) => Some(Gone {
+            at_micros,
+            evidence: GoneEvidence::parse(&evidence)
+                .ok_or_else(|| storage_error("unknown gone_evidence"))?,
+        }),
+        (None, None) => None,
+        _ => return Err(storage_error("gone_at and gone_evidence disagree")),
+    };
+    Ok(RetainedCopy {
+        request_event_id: super::topic_store::canonical_uuid("request_event_id", &row.text(0)?)?,
+        kind: copy_kind(&row.text(1)?)?,
+        label: row.text(2)?,
+        registered_at_micros: row.integer(3)?,
+        retain_until_micros: row.optional_integer(4)?,
+        gone,
+    })
+}
+
+fn attestation(request_event_id: Uuid, row: &Row) -> Result<Attestation, PortError> {
+    Ok(Attestation {
+        request_event_id,
+        kind: copy_kind(&row.text(0)?)?,
+        attested_at_micros: row.integer(1)?,
+    })
+}
+
+async fn select_copy(
+    connection: &::turso::Connection,
+    request_event_id: Uuid,
+    kind: CopyKind,
+    label: &str,
+) -> Result<Option<RetainedCopy>, PortError> {
+    let rows = query(
+        connection,
+        &format!("{RETAINED_COPY_SELECT} WHERE request_event_id=? AND kind=? AND label=?"),
+        vec![
+            T(request_event_id.to_string()),
+            T(kind.as_str().to_owned()),
+            T(label.to_owned()),
+        ],
+    )
+    .await?;
+    rows.first().map(retained_copy).transpose()
+}
+
+#[async_trait::async_trait]
+impl RetentionTrackerPort for TursoCommit {
+    async fn register(&self, copy: &RetainedCopy) -> Result<RetainedCopy, PortError> {
+        if !validate_label(&copy.label) {
+            return Err(storage_error("copy label is not valid"));
+        }
+        let _barrier = self.barrier.lock().await;
+        let mut connection = super::connect(&self.database)?;
+        let transaction = connection
+            .transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate)
+            .await
+            .map_err(storage_error)?;
+        let outcome = async {
+            execute(
+                &transaction,
+                "INSERT INTO deletion_retained_copy(request_event_id,kind,label,registered_at,\
+                 retain_until) VALUES (?,?,?,?,?) \
+                 ON CONFLICT(request_event_id,kind,label) DO NOTHING",
+                vec![
+                    T(copy.request_event_id.to_string()),
+                    T(copy.kind.as_str().to_owned()),
+                    T(copy.label.clone()),
+                    I(copy.registered_at_micros),
+                    copy.retain_until_micros.map_or(Cell::Null, I),
+                ],
+            )
+            .await?;
+            select_copy(&transaction, copy.request_event_id, copy.kind, &copy.label)
+                .await?
+                .ok_or_else(|| storage_error("registered copy is not readable"))
+        }
+        .await;
+        settle(transaction, outcome).await
+    }
+
+    async fn mark_gone(
+        &self,
+        request_event_id: Uuid,
+        kind: CopyKind,
+        label: &str,
+        at_micros: i64,
+        evidence: GoneEvidence,
+    ) -> Result<Option<RetainedCopy>, PortError> {
+        if !validate_label(label) {
+            return Err(storage_error("copy label is not valid"));
+        }
+        let _barrier = self.barrier.lock().await;
+        let mut connection = super::connect(&self.database)?;
+        let transaction = connection
+            .transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate)
+            .await
+            .map_err(storage_error)?;
+        let outcome = async {
+            execute(
+                &transaction,
+                "UPDATE deletion_retained_copy SET gone_at=?, gone_evidence=? \
+                 WHERE request_event_id=? AND kind=? AND label=? AND gone_at IS NULL",
+                vec![
+                    I(at_micros),
+                    T(evidence.as_str().to_owned()),
+                    T(request_event_id.to_string()),
+                    T(kind.as_str().to_owned()),
+                    T(label.to_owned()),
+                ],
+            )
+            .await?;
+            select_copy(&transaction, request_event_id, kind, label).await
+        }
+        .await;
+        settle(transaction, outcome).await
+    }
+
+    async fn attest(
+        &self,
+        request_event_id: Uuid,
+        kind: CopyKind,
+        at_micros: i64,
+    ) -> Result<(), PortError> {
+        let _barrier = self.barrier.lock().await;
+        let mut connection = super::connect(&self.database)?;
+        let transaction = connection
+            .transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate)
+            .await
+            .map_err(storage_error)?;
+        let outcome = async {
+            execute(
+                &transaction,
+                "INSERT INTO deletion_inventory_attestation(request_event_id,kind,attested_at) \
+                 VALUES (?,?,?) ON CONFLICT(request_event_id,kind) DO NOTHING",
+                vec![
+                    T(request_event_id.to_string()),
+                    T(kind.as_str().to_owned()),
+                    I(at_micros),
+                ],
+            )
+            .await?;
+            execute(
+                &transaction,
+                "UPDATE deletion_inventory_attestation SET attested_at=? \
+                 WHERE request_event_id=? AND kind=? AND attested_at<?",
+                vec![
+                    I(at_micros),
+                    T(request_event_id.to_string()),
+                    T(kind.as_str().to_owned()),
+                    I(at_micros),
+                ],
+            )
+            .await
+        }
+        .await;
+        settle(transaction, outcome).await
+    }
+
+    async fn load(&self, request_event_id: Uuid) -> Result<RetentionRecords, PortError> {
+        let connection = super::connect(&self.database)?;
+        // Attestations are read BEFORE the copies: a copy registered after the
+        // attestation read has a later registered_at and invalidates it, while
+        // the reverse order could pair a fresh attestation with a stale (empty)
+        // copy list.
+        let attestations = query(
+            &connection,
+            "SELECT kind,attested_at FROM deletion_inventory_attestation \
+             WHERE request_event_id=? ORDER BY kind",
+            vec![T(request_event_id.to_string())],
+        )
+        .await?
+        .iter()
+        .map(|row| attestation(request_event_id, row))
+        .collect::<Result<_, _>>()?;
+        let copies = query(
+            &connection,
+            &format!("{RETAINED_COPY_SELECT} WHERE request_event_id=? ORDER BY kind,label"),
+            vec![T(request_event_id.to_string())],
+        )
+        .await?
+        .iter()
+        .map(retained_copy)
+        .collect::<Result<_, _>>()?;
+        Ok(RetentionRecords {
+            copies,
+            attestations,
+        })
     }
 }
 

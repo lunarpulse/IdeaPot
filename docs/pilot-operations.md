@@ -554,6 +554,75 @@ The earlier manual rule ("treat a restored instance as stale and re-apply withdr
 restore that ends with `restore complete` after a normal restore; it still applies after an accepted `--import-record`, to
 the stretch after the backup.
 
+## Deletion status (8.8)
+
+A deletion request is **complete** only when the product can show every part of it, and it never stores that verdict:
+`deletion-status` derives it again on each call from the stores and from what operators stated. The product removes and
+reads back the stored texts (8.5) and the file bytes (8.6) itself. It cannot open a backup set or a provider's logs, so
+backup and provider copies are tracked as **operator statements**.
+
+```bash
+cli deletion-status --topic <uuid> --request <request-event-id> [--expected-head <seq>:<hex64>]
+cli deletion-copy register --topic <uuid> --request <id> --kind backup|provider --label <label> [--retain-until YYYY-MM-DD|unknown]
+cli deletion-copy gone     --topic <uuid> --request <id> --kind backup|provider --label <label> --evidence retention-elapsed|operator-removed
+cli deletion-copy attest   --topic <uuid> --request <id> --kind backup|provider
+```
+
+`<request-event-id>` is the event id of the request's `MaterialDeletionRequested` event (the cause the recovery record
+names for it); the label of a copy is yours (1 to 80 characters of letters, digits and `. _ : -`; never a title, a body or a digest).
+
+`deletion-status` prints one line. `ok complete=true ...` and exit 0 when nothing remains. Otherwise `incomplete ...
+blockers=<code>,<code>` on stdout and **exit 19**. It sums, and each missing piece is one closed code:
+
+| Code | Means |
+|------|-------|
+| `texts-not-removed` | A stored text of the request is still readable, or has no erasure record, or the store could not be read. |
+| `blobs-not-removed` | A file key still reads, no blob store could be opened (`IDEAPOT_BLOB_BACKEND` and its settings), or the bucket's retention settings cannot be confirmed. |
+| `trace-incomplete:<n>` | `n` AI outputs have no recorded provenance: whether they rest on the original is unknown. |
+| `record-not-durable` | No verified recovery record holds the request's deletion effect (`record=unchecked` when no record is configured), or the ledger does not reflect it. |
+| `copy-retained:<kind>:until\|elapsed\|unknown` | A registered copy is not confirmed gone: its known retention end is ahead, has passed, or is not known. |
+| `inventory-unattested:<kind>` | Nobody stated that every copy of the kind is registered, or a copy was registered after the statement. |
+
+The line carries ids, counts and these codes only: never a label, a text or a store message. The exception is a failure of
+the recovery record's configuration or gate, which prints the recovery commands' own redacted `<class>: <detail>` as
+`recovery-check` does. `register`, `gone` and `attest` all take `--topic` and read that the topic holds the request
+before they write, so a mistyped request id never creates a row. Exit codes: 2 usage, 11 no such request or copy
+(shared with the gate's `missing`; the class field says `no-such-request` or `no-such-copy` rather than `missing`),
+15 a store could not be read or written, 19 incomplete; a configured recovery record that fails the gate keeps the
+gate's codes (10, 12-14).
+
+`deletion-status` can complete only where the recovery record store is configured and verifies. Without it the line
+says `record=unchecked` and the request stays incomplete.
+
+**What the operator does.**
+
+1. Run `deletion-status` after the request. Once `texts-not-removed` and `blobs-not-removed` are gone (the removal pass
+   of 8.5-8.7 ran), register every backup set and provider copy that may still hold the material with
+   `deletion-copy register`. Give `--retain-until` as the **last day** of retention (UTC): the end is stored as the start
+   of the next day. Without it the end is unknown.
+2. When a copy is gone, state it. `--evidence retention-elapsed` is accepted only when the end is known and has passed
+   (otherwise exit 20, nothing changes); `--evidence operator-removed` is your statement and the product does not check
+   it. The first confirmation of a copy stays, and stating it again for a copy that is already gone changes nothing.
+   A wrongly registered copy cannot be edited (the first registration wins): register the right one under a new label
+   and close the wrong one with `--evidence operator-removed`, a statement the product does not check.
+3. State that the list is complete with `deletion-copy attest --kind backup` and `--kind provider`, for each kind, **after
+   the last registration**. It is refused (exit 21) while the request's texts or files are not confirmed removed by
+   reading: a backup made after the removal holds no body. A copy registered later makes the statement of its kind
+   invalid; state it again. With no copy at all the statement is still required: the product cannot find copies itself, so
+   an unattested list is never read as an empty one.
+4. The last required step makes `deletion-status` exit 0.
+
+**What is not tracked.** The product does not find backup sets or provider copies itself and does not check an operator's
+statement. A file already exported or handed over is a copy outside the product: `deletion-status` counts the exports
+whose recorded inputs come from the material (or whose concept or relation items cite it) as `outside_copies=<n>` and
+states nothing else. It does not recall the file, notify anyone or change the delivery record, and it does not block the
+completion (D82). Only exports the ledger records can be shown: a file a member copied by hand is unknown. Outside copies appear in the
+`deletion-status` output for the requester or operator only. They are not put on the shared delivery records: those are
+the same for every member, and showing them there would tell members who may not know that a deletion was requested.
+The visibility rules are 8.9's. Texts quoted in
+members' own records (claims, concepts, links) are not copies and are not counted. The external signed checkpoint
+(`verify-ledger`, 8.10) is a separate check and does not feed this judgment.
+
 ## Secrets
 
 Secrets live in `.env` (git-ignored) and, for TLS, in the certificate directory. None is committed or printed by the

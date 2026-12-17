@@ -141,6 +141,16 @@ impl PersistenceHarness for TursoHarness {
         Arc::new(backend.commit.clone())
     }
 
+    async fn retention_tracker(&self) -> Arc<dyn ideapot_application::ports::RetentionTrackerPort> {
+        let backend = self
+            .active
+            .lock()
+            .await
+            .clone()
+            .expect("fresh database before tracking retention");
+        Arc::new(backend.commit.clone())
+    }
+
     async fn fail_next_commit_at(&self, stage: CommitStage) {
         let backend = self
             .active
@@ -415,6 +425,17 @@ async fn material_deletion_conformance() {
     if let Some(path) = std::env::var_os("IDEAPOT_CONFORMANCE_REPORT") {
         std::fs::write(persistence::material_deletion_report(&path), &transcript)
             .expect("write turso material-deletion transcript");
+    }
+    println!("{transcript}");
+}
+
+#[allow(clippy::disallowed_methods)]
+#[tokio::test]
+async fn retention_tracking_conformance() {
+    let transcript = persistence::run_retention_tracking(&TursoHarness::default()).await;
+    if let Some(path) = std::env::var_os("IDEAPOT_CONFORMANCE_REPORT") {
+        std::fs::write(persistence::retention_tracking_report(&path), &transcript)
+            .expect("write turso retention-tracking transcript");
     }
     println!("{transcript}");
 }

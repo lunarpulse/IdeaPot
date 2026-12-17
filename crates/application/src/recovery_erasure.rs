@@ -169,22 +169,43 @@ pub async fn erase_restored(
 /// listed reference and an erasure record for each, and every listed key
 /// missing from a blob store whose retention settings are confirmed.
 async fn removed_by_reading(ports: &RestoredErasurePorts<'_>, targets: &RemovalTargets) -> bool {
-    let mut holds_blob = false;
+    texts_read_removed(ports, targets).await && blobs_read_removed(ports, targets).await
+}
+
+/// Whether reading alone shows every stored text of `targets` removed: no
+/// stored body for any listed reference and an erasure record for each.
+pub(crate) async fn texts_read_removed(
+    ports: &RestoredErasurePorts<'_>,
+    targets: &RemovalTargets,
+) -> bool {
     for target in targets.targets() {
-        if !target.content.is_empty() {
-            for reference in &target.content {
-                if !matches!(ports.text.get(reference).await, Ok(None)) {
-                    return false;
-                }
-            }
-            match ports.text.erased(&target.content).await {
-                Ok(records)
-                    if target.content.iter().all(|reference| {
-                        records.iter().any(|record| &record.reference == reference)
-                    }) => {}
-                _ => return false,
+        if target.content.is_empty() {
+            continue;
+        }
+        for reference in &target.content {
+            if !matches!(ports.text.get(reference).await, Ok(None)) {
+                return false;
             }
         }
+        match ports.text.erased(&target.content).await {
+            Ok(records)
+                if target.content.iter().all(|reference| {
+                    records.iter().any(|record| &record.reference == reference)
+                }) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Whether reading alone shows every listed key missing from a blob store
+/// whose retention settings are confirmed (`true` when no file is listed).
+pub(crate) async fn blobs_read_removed(
+    ports: &RestoredErasurePorts<'_>,
+    targets: &RemovalTargets,
+) -> bool {
+    let mut holds_blob = false;
+    for target in targets.targets() {
         if let Some(blob) = &target.blob {
             let Some(store) = ports.blobs else {
                 return false;

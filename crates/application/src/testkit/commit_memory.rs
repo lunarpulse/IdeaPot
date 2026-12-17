@@ -14,6 +14,7 @@ use tokio::sync::{oneshot, Mutex as AsyncMutex, Notify, OwnedMutexGuard};
 use super::conformance::persistence::{
     CommitHold, CommitStage, PersistenceHarness, PersistencePorts,
 };
+use super::retention_memory::MemoryRetention;
 use crate::{
     ports::ai_session::TurnSlot,
     ports::realtime::{EventScope, ReplayBatch, SequencedEvent},
@@ -21,7 +22,7 @@ use crate::{
         AttachmentReservation, CommandExecutionGuard, CommitBatch, CommitPort, CommitReceipt,
         ContentEraserPort, ContentStorePort, ErasedContent, IdempotencyKey, LedgerReaderPort,
         PortError, ProjectionSnapshot, ProjectionStorePort, ProjectionVersion, ProjectionWrite,
-        ReservationState,
+        ReservationState, RetentionTrackerPort,
     },
     ContentRef, MaterialAttachment, RecordedDomainEvent,
 };
@@ -1288,12 +1289,15 @@ impl crate::AiSessionReadPort for MemoryCommitPort {
 /// The memory backend as a [`PersistenceHarness`]: the reference
 /// implementation for the persistence and attachment lifecycle suites.
 #[derive(Default)]
-pub struct MemoryPersistenceHarness(Mutex<Option<Arc<MemoryCommitPort>>>);
+pub struct MemoryPersistenceHarness {
+    store: Mutex<Option<Arc<MemoryCommitPort>>>,
+    retention: Mutex<Option<Arc<MemoryRetention>>>,
+}
 
 impl MemoryPersistenceHarness {
     fn active(&self) -> Arc<MemoryCommitPort> {
         #[allow(clippy::expect_used)]
-        self.0.lock().clone().expect("fresh store")
+        self.store.lock().clone().expect("fresh store")
     }
 }
 
@@ -1301,7 +1305,8 @@ impl MemoryPersistenceHarness {
 impl PersistenceHarness for MemoryPersistenceHarness {
     async fn fresh(&self) -> PersistencePorts {
         let store = Arc::new(MemoryCommitPort::default());
-        *self.0.lock() = Some(store.clone());
+        *self.store.lock() = Some(store.clone());
+        *self.retention.lock() = Some(Arc::new(MemoryRetention::new()));
         PersistencePorts {
             commit: store.clone(),
             content: store.clone(),
@@ -1316,6 +1321,10 @@ impl PersistenceHarness for MemoryPersistenceHarness {
     }
     async fn content_eraser(&self) -> Arc<dyn ContentEraserPort> {
         self.active()
+    }
+    async fn retention_tracker(&self) -> Arc<dyn RetentionTrackerPort> {
+        #[allow(clippy::expect_used)]
+        self.retention.lock().clone().expect("fresh store")
     }
     async fn fail_next_commit_at(&self, stage: CommitStage) {
         self.active().fail_next_commit_at(stage);

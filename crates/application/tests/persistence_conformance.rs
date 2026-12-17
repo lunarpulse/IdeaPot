@@ -37,3 +37,15 @@ async fn material_deletion_conformance() {
     }
     println!("{transcript}");
 }
+
+#[allow(clippy::disallowed_methods)]
+#[tokio::test]
+async fn retention_tracking_conformance() {
+    let transcript =
+        persistence::run_retention_tracking(&MemoryPersistenceHarness::default()).await;
+    if let Some(path) = std::env::var_os("IDEAPOT_CONFORMANCE_REPORT") {
+        std::fs::write(persistence::retention_tracking_report(&path), &transcript)
+            .expect("write memory retention-tracking transcript");
+    }
+    println!("{transcript}");
+}

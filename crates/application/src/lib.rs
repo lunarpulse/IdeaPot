@@ -222,6 +222,10 @@ pub use ports::recovery_record::{RecoveryRecordError, RecoveryRecordPort};
 pub use ports::render::{
     ContentProvenance, ContentRenderPort, DiagramError, RenderError, RenderInput, RenderedOutput,
 };
+pub use ports::retention::{
+    validate_label, Attestation, CopyKind, Gone, GoneEvidence, RetainedCopy, RetentionRecords,
+    RetentionTrackerPort, MAX_LABEL_CHARS,
+};
 pub use ports::signing_key::{SignatureBytes, SigningError, SigningKeyPort, VerifyingKeyBytes};
 pub use ports::topic::{TopicListItem, TopicListPort, TopicOpenResult};
 pub use projections::{
@@ -301,6 +305,10 @@ pub use services::data_processing::{
     revoke_data_processing_approval, set_data_processing_approval, DataProcessingChange,
     DataProcessingCommandError, DataProcessingCommandPorts, DataProcessingPreview,
     DataProcessingView, MODEL_PROVIDER, MODEL_PURPOSE,
+};
+pub use services::deletion_completion::{
+    assess, attest_inventory, confirm_copy_gone, ensure_request, register_copy, AssessError,
+    Blocker, CopyError, CopyStatus, DeletionStatus, OutsideCopy, RecordState, Remaining,
 };
 pub use services::deletion_targets::{
     Derivatives, RemovalKind, RemovalTarget, RemovalTargets, TraceStatus,

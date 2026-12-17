@@ -16,11 +16,12 @@ use ideapot_application::{
         ExpectedStreamVersion, IdempotencyRecord, PortError, ProjectionVersion, ProjectionWrite,
     },
     testkit::conformance::persistence::{
-        material_deletion_report, model_admission_report, run, run_material_deletion,
-        run_model_admission, CommitHold, CommitStage, PersistenceHarness, PersistencePorts,
+        material_deletion_report, model_admission_report, retention_tracking_report, run,
+        run_material_deletion, run_model_admission, run_retention_tracking, CommitHold,
+        CommitStage, PersistenceHarness, PersistencePorts,
     },
     CommentAdded, CommentVisibility, CommitBatch, CommitReceipt, ContentEraserPort, ContentRef,
-    DomainEvent, IdempotencyKey, RecordedDomainEvent,
+    DomainEvent, IdempotencyKey, RecordedDomainEvent, RetentionTrackerPort,
 };
 use ideapot_kernel::{
     hashchain::{Actor, ActorKind, EventHeader},
@@ -221,6 +222,17 @@ impl PersistenceHarness for PgHarness {
             .active
             .clone()
             .expect("fresh database before erasing content");
+        Arc::new(PgTopicStore::new(database.pool.clone(), [7; 32]))
+    }
+
+    async fn retention_tracker(&self) -> Arc<dyn RetentionTrackerPort> {
+        let database = self
+            .databases
+            .lock()
+            .await
+            .active
+            .clone()
+            .expect("fresh database before tracking retention");
         Arc::new(PgTopicStore::new(database.pool.clone(), [7; 32]))
     }
 
@@ -1071,6 +1083,26 @@ async fn material_deletion_conformance() {
     if let Some(path) = std::env::var_os("IDEAPOT_CONFORMANCE_REPORT") {
         std::fs::write(material_deletion_report(&path), &transcript)
             .expect("write PostgreSQL material-deletion transcript");
+    }
+    println!("{transcript}");
+}
+
+#[allow(clippy::disallowed_methods)]
+#[tokio::test]
+#[ignore = "requires PostgreSQL 18.6 via DATABASE_URL or Docker"]
+async fn retention_tracking_conformance() {
+    let harness = Arc::new(PgHarness::start().await);
+    let suite_harness = Arc::clone(&harness);
+    let result =
+        tokio::spawn(async move { run_retention_tracking(suite_harness.as_ref()).await }).await;
+    harness.finish().await;
+    let transcript = match result {
+        Ok(transcript) => transcript,
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    };
+    if let Some(path) = std::env::var_os("IDEAPOT_CONFORMANCE_REPORT") {
+        std::fs::write(retention_tracking_report(&path), &transcript)
+            .expect("write PostgreSQL retention-tracking transcript");
     }
     println!("{transcript}");
 }

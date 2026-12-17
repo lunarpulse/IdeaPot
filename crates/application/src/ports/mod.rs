@@ -26,6 +26,7 @@ pub mod projection;
 pub mod realtime;
 pub mod recovery_record;
 pub mod render;
+pub mod retention;
 pub mod signing_key;
 pub mod topic;
 pub mod workbench;
@@ -80,6 +81,10 @@ pub use realtime::{EventScope, ReplayBatch, ReplayGapError, SequencedEvent};
 pub use recovery_record::{RecoveryRecordError, RecoveryRecordPort};
 pub use render::{
     ContentProvenance, ContentRenderPort, DiagramError, RenderError, RenderInput, RenderedOutput,
+};
+pub use retention::{
+    validate_label, Attestation, CopyKind, Gone, GoneEvidence, RetainedCopy, RetentionRecords,
+    RetentionTrackerPort,
 };
 pub use signing_key::{SignatureBytes, SigningError, SigningKeyPort, VerifyingKeyBytes};
 pub use topic::{TopicListItem, TopicListPort, TopicOpenResult};

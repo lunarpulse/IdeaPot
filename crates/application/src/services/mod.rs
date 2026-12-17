@@ -28,6 +28,7 @@ pub mod context_assembler;
 mod context_change;
 mod context_reason;
 pub mod data_processing;
+pub mod deletion_completion;
 pub mod deletion_targets;
 pub mod delivery;
 pub mod execution;
