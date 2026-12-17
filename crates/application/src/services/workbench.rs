@@ -242,6 +242,10 @@ pub(crate) struct DeletionRefs {
     pub(crate) command_id: Uuid,
     /// The account that sent the first command.
     pub(crate) actor: Option<Uuid>,
+    /// The request event itself: the cause a removal target names.
+    pub(crate) event_id: Uuid,
+    /// The material version the request named.
+    pub(crate) material_version: u64,
 }
 pub(crate) struct MaterialRefs {
     pub(crate) registration: MaterialRegistered,
@@ -318,12 +322,10 @@ impl MaterialRefs {
     pub(crate) fn text_blocked(&self) -> bool {
         self.deletion.is_some()
     }
-    /// Only text entered directly (no original, offline record or connector
-    /// at its first registration) can be asked to be deleted.
+    /// Directly entered text, a file and an offline record can be asked to be
+    /// deleted; a connector material cannot until 8.4.
     pub(crate) fn deletion_supported(&self) -> bool {
-        self.registration.attachment.is_none()
-            && self.registration.offline.is_none()
-            && self.registration.connector.is_none()
+        self.registration.connector.is_none()
     }
     /// Whether `principal` may ask to delete this text: the registrant or a
     /// persisted administrator. Reading or withdrawing alone is not enough.
@@ -658,6 +660,8 @@ impl Fold {
                             material.deletion = Some(DeletionRefs {
                                 command_id: recorded.header.causation_id,
                                 actor: recorded.header.actor.id.parse().ok(),
+                                event_id: recorded.header.event_id,
+                                material_version: e.material_version,
                             });
                         }
                     }
@@ -1383,8 +1387,8 @@ impl TopicWorkbenchService {
         Ok((attachment.clone(), title, bytes))
     }
     /// The administrators the right to ask for deletion of `refs` is judged
-    /// with. The registrant needs none, and only directly entered text can
-    /// be asked about, so the policy is read only when it can matter.
+    /// with. The registrant needs none, and a connector material cannot be
+    /// asked about, so the policy is read only when it can matter.
     async fn administrators_for(
         &self,
         principal: Uuid,

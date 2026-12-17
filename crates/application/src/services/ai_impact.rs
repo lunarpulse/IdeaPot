@@ -25,6 +25,78 @@ pub struct AiImpact {
     dependencies: BTreeMap<Uuid, Dependencies>,
     visible_materials: BTreeSet<Uuid>,
     connector_derived: BTreeSet<Uuid>,
+    /// Outputs that carry the text of an original whose deletion was
+    /// requested, or rest on one that does, with the originals they trace to.
+    /// Independent of who reads.
+    deletion_derived: BTreeMap<Uuid, BTreeSet<Uuid>>,
+    /// Outputs with no recorded provenance that no recorded input of theirs
+    /// ties to a requested original: neither a copy nor known to be free of one.
+    untraced: BTreeSet<Uuid>,
+}
+
+/// One original whose deletion was requested, with what an output must name
+/// to have been made from it: the content of every version of it (title,
+/// text, location, participation context) and the events of its stream.
+/// A claim that merely cites the material names neither.
+pub(crate) struct DeletedOriginal {
+    pub(crate) content_ids: BTreeSet<Uuid>,
+    pub(crate) event_ids: BTreeSet<Uuid>,
+}
+
+/// Every requested original of the snapshot's topic, keyed by material. The
+/// request itself (`MaterialRefs::deletion`) decides, whoever reads.
+pub(crate) fn deleted_originals(
+    snapshot: &WorkbenchSnapshot,
+    fold: &super::workbench::Fold,
+) -> BTreeMap<Uuid, DeletedOriginal> {
+    let mut originals = BTreeMap::new();
+    for (material_id, refs) in &fold.materials {
+        if refs.deletion.is_none() {
+            continue;
+        }
+        let mut content_ids: BTreeSet<Uuid> = refs
+            .history
+            .iter()
+            .flat_map(|version| {
+                std::iter::once(version.body.content_id).chain(
+                    version
+                        .offline
+                        .iter()
+                        .map(|record| record.participation_context.content_id),
+                )
+            })
+            .collect();
+        let registration = &refs.registration;
+        content_ids.insert(registration.title.content_id);
+        content_ids.insert(registration.body.content_id);
+        content_ids.extend(
+            registration
+                .original_location
+                .iter()
+                .chain(registration.source_revision.iter())
+                .map(|reference| reference.content_id),
+        );
+        content_ids.extend(
+            registration
+                .offline
+                .iter()
+                .map(|record| record.participation_context.content_id),
+        );
+        let event_ids = snapshot
+            .events
+            .iter()
+            .filter(|record| record.header.stream_id == *material_id)
+            .map(|record| record.header.event_id)
+            .collect();
+        originals.insert(
+            *material_id,
+            DeletedOriginal {
+                content_ids,
+                event_ids,
+            },
+        );
+    }
+    originals
 }
 
 /// Claim records are topic-member visible even when some citations are hidden.
@@ -118,6 +190,7 @@ impl AiImpact {
             })
             .filter(|id| !visible_materials.contains(id))
             .collect();
+        let deleted = deleted_originals(snapshot, &fold);
         let mut result = Self {
             visible_materials,
             ..Self::default()
@@ -236,15 +309,58 @@ impl AiImpact {
                         summary.turns.as_slice(),
                     )
                 }));
+        let mut legacy_selected: BTreeMap<Uuid, BTreeSet<Uuid>> = BTreeMap::new();
         for (output, provenance, materials, turns) in nodes {
+            // The requested originals whose text was pinned for this output.
+            let mut roots: BTreeSet<Uuid> = materials
+                .iter()
+                .map(|citation| citation.material_id)
+                .filter(|id| deleted.contains_key(id))
+                .collect();
             // Legacy outputs have unknown dependencies, not an invented stale state.
+            // What their own record names still counts for a requested original:
+            // the materials a summary was composed from and the answers it selected.
             let Some(provenance) = provenance else {
+                if roots.is_empty() {
+                    result.untraced.insert(output.content_id);
+                } else {
+                    result.deletion_derived.insert(output.content_id, roots);
+                }
+                let selected: BTreeSet<Uuid> = session
+                    .turns
+                    .iter()
+                    .filter(|turn| turn.answer_ref != *output && turns.contains(&turn.answer_ref))
+                    .map(|turn| turn.answer_ref.content_id)
+                    .collect();
+                if !selected.is_empty() {
+                    legacy_selected.insert(output.content_id, selected);
+                }
                 continue;
             };
             let mut dependencies = Dependencies {
                 materials: materials.to_vec(),
                 ..Dependencies::default()
             };
+            // The text of a requested original reached this output when it
+            // was selected or pinned for it, when one of its contents was
+            // recorded as used, or when one of its stream's events was. A
+            // claim that cites the material reaches none of these.
+            for (material_id, original) in &deleted {
+                if provenance
+                    .used_content
+                    .iter()
+                    .any(|used| original.content_ids.contains(&used.content_id))
+                    || provenance
+                        .used_event_ids
+                        .iter()
+                        .any(|event_id| original.event_ids.contains(event_id))
+                {
+                    roots.insert(*material_id);
+                }
+            }
+            if !roots.is_empty() {
+                result.deletion_derived.insert(output.content_id, roots);
+            }
             let mut derived = false;
             for (index, record) in snapshot.events.iter().enumerate() {
                 if !provenance.used_event_ids.contains(&record.header.event_id) {
@@ -403,6 +519,43 @@ impl AiImpact {
             }
             result.connector_derived.extend(affected);
         }
+        // An output that carried a withheld one is withheld too.
+        loop {
+            let mut grown = Vec::new();
+            for (id, sources) in result
+                .dependencies
+                .iter()
+                .map(|(id, deps)| (id, &deps.outputs))
+                .chain(legacy_selected.iter())
+            {
+                let inherited: BTreeSet<Uuid> = sources
+                    .iter()
+                    .filter_map(|source| result.deletion_derived.get(source))
+                    .flatten()
+                    .copied()
+                    .collect();
+                let known = result.deletion_derived.get(id);
+                if !inherited.is_empty() && known.is_none_or(|known| !inherited.is_subset(known)) {
+                    grown.push((*id, inherited));
+                }
+            }
+            if grown.is_empty() {
+                break;
+            }
+            for (id, roots) in grown {
+                result.deletion_derived.entry(id).or_default().extend(roots);
+            }
+        }
+        // A node known to rest on a requested original is no longer unknown.
+        let known: Vec<Uuid> = result.deletion_derived.keys().copied().collect();
+        for id in known {
+            result.untraced.remove(&id);
+            result
+                .stale
+                .entry(id)
+                .or_default()
+                .push(AiStaleReasonWire::SourceDeletionRequested);
+        }
         // Fixed point also handles a summary whose source answer was itself
         // produced using an earlier answer. Missing legacy lineage is a leaf.
         loop {
@@ -410,6 +563,9 @@ impl AiImpact {
                 .dependencies
                 .iter()
                 .filter_map(|(id, deps)| {
+                    if result.deletion_derived.contains_key(id) {
+                        return None;
+                    }
                     let depends_on_stale =
                         deps.outputs.iter().any(|source| result.is_stale(*source));
                     (depends_on_stale
@@ -440,6 +596,34 @@ impl AiImpact {
     /// did). Such an output is history the AI is never given again.
     pub fn is_connector_derived(&self, output_id: Uuid) -> bool {
         self.connector_derived.contains(&output_id)
+    }
+
+    /// Whether the output was made from an original whose deletion was
+    /// requested, or from an output that was. Such an output's text is never
+    /// shown, selected, shared or given to the AI again.
+    pub fn withholds(&self, output_id: Uuid) -> bool {
+        self.deletion_derived.contains_key(&output_id)
+    }
+
+    /// Presents a stored answer to a reader: the current reasons, and no text
+    /// at all when the output is withheld.
+    pub fn present(&self, output_id: Uuid, answer: &mut crate::ModelAnswer) {
+        if self.withholds(output_id) {
+            *answer = crate::ModelAnswer::withheld();
+        }
+        answer.stale = self.stale(output_id);
+    }
+
+    /// Every withheld output of the evaluated session, with the requested
+    /// originals each one traces to.
+    pub fn withheld(&self) -> &BTreeMap<Uuid, BTreeSet<Uuid>> {
+        &self.deletion_derived
+    }
+
+    /// Outputs whose dependencies were never recorded and that no recorded
+    /// input ties to a requested original.
+    pub(crate) fn untraced(&self) -> &BTreeSet<Uuid> {
+        &self.untraced
     }
 
     pub fn is_stale(&self, output_id: Uuid) -> bool {

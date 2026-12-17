@@ -394,6 +394,12 @@ pub(crate) async fn session_sharing_content(
             if let Some(answer) = &mut wire.answer {
                 answer.stale = wire.stale.clone();
             }
+            // Made from an original whose deletion was requested: no text of
+            // the summary and none of the inputs it names, for any reader.
+            if impact.withholds(summary.output.content_id) {
+                wire.answer = Some(ideapot_wire::AiAnswerWire::withheld(wire.stale.clone()));
+                wire.inputs.clear();
+            }
         }
     }
     Ok((insights, summaries))

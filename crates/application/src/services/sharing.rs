@@ -190,14 +190,28 @@ impl RenderedContent {
         viewer: Uuid,
         snapshot: &WorkbenchSnapshot,
     ) {
-        content.stale = source
+        let impact = source.as_ref().map(|(session, output_id)| {
+            (
+                super::ai_impact::AiImpact::evaluate(viewer, snapshot, session),
+                *output_id,
+            )
+        });
+        content.stale = impact
             .as_ref()
-            .map(|(session, output_id)| {
-                super::ai_impact::AiImpact::evaluate(viewer, snapshot, session).stale(*output_id)
-            })
+            .map(|(impact, output_id)| impact.stale(*output_id))
             .unwrap_or_default();
         if let Some(answer) = &mut content.answer {
             answer.stale.clone_from(&content.stale);
+        }
+        // An output made from an original whose deletion was requested keeps
+        // no text for any reader: the sharer's Q&A answer and summary text
+        // and the inputs it names are dropped, whatever the reader may see.
+        if impact
+            .as_ref()
+            .is_some_and(|(impact, output_id)| impact.withholds(*output_id))
+        {
+            content.answer = Some(ideapot_wire::AiAnswerWire::withheld(content.stale.clone()));
+            content.inputs.clear();
         }
     }
 }
@@ -748,6 +762,44 @@ impl SharingService {
         }
         Ok(current)
     }
+    /// Whether any selected output was made from an original whose deletion
+    /// was requested, or any selected original has such a request, as of
+    /// `snapshot`: a request that committed after the selection wins.
+    async fn withheld_in(
+        &self,
+        principal: Uuid,
+        snapshot: &WorkbenchSnapshot,
+        items: &[SharedItem],
+    ) -> Result<bool, SharingError> {
+        let fold = super::workbench::Fold::from_snapshot(snapshot);
+        for item in items {
+            let (session_id, output) = match item {
+                SharedItem::Material { .. } => {
+                    if text_blocked(&fold, item) {
+                        return Ok(true);
+                    }
+                    continue;
+                }
+                SharedItem::Insight { .. } => continue,
+                SharedItem::Turn {
+                    session_id, answer, ..
+                } => (*session_id, answer.content_id),
+                SharedItem::Summary {
+                    session_id, output, ..
+                } => (*session_id, output.content_id),
+            };
+            let session = self
+                .sessions
+                .session_content(session_id)
+                .await?
+                .ok_or(SharingError::NotFound)?;
+            if super::ai_impact::AiImpact::evaluate(principal, snapshot, &session).withholds(output)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
     pub async fn preview(
         &self,
         principal: Uuid,
@@ -1073,7 +1125,13 @@ pub async fn handle_share_items(
     {
         return Err(SharingError::Conflict);
     }
-    service.stable(owner, &snapshot).await?;
+    let current = service.stable(owner, &snapshot).await?;
+    if service
+        .withheld_in(owner, &current, &selection.items)
+        .await?
+    {
+        return Err(SharingError::Conflict);
+    }
     let mut expected = selection.expected;
     let mut events = Vec::new();
     let mut result = Vec::new();

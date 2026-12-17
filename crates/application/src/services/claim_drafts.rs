@@ -331,10 +331,12 @@ pub async fn suggest_claim_draft_with_progress(
         .await
         .map_err(map_commit)?
     {
-        return decode_result(
+        let replayed = decode_result(
             receipt.result_bytes,
             receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
-        );
+        )?;
+        return super::ai_session::withhold_replay(reader, workbench, owner, command_id, replayed)
+            .await;
     }
     super::model_admission::ensure_not_admitted(commit, &call_key, digest).await?;
     let input_budget = input_budget
@@ -715,7 +717,9 @@ fn source_revoked(
     stale.iter().any(|reason| {
         matches!(
             reason,
-            AiStaleReasonWire::SourceWithdrawn | AiStaleReasonWire::OriginalLocationUnavailable
+            AiStaleReasonWire::SourceWithdrawn
+                | AiStaleReasonWire::OriginalLocationUnavailable
+                | AiStaleReasonWire::SourceDeletionRequested
         )
     }) || inputs.iter().any(|pin| {
         !allowed.contains(&pin.material_id)

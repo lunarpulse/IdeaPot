@@ -1235,6 +1235,17 @@ pub async fn compose_summary_with_progress(
     {
         return Err(AiSessionCommandError::Conflict);
     }
+    // An answer whose original was asked to be deleted while the context was
+    // read never reaches the model, whoever may read that original.
+    {
+        let refresh_impact = super::ai_impact::AiImpact::evaluate(owner, &refresh, &view);
+        if turns
+            .iter()
+            .any(|turn| refresh_impact.withholds(turn.content_id))
+        {
+            return Err(AiSessionCommandError::Conflict);
+        }
+    }
     // Re-adjudicate the processing approval immediately before the provider
     // call; the earlier read must not authorize a transmission that starts
     // after a revocation landed during content reads.
@@ -1310,6 +1321,12 @@ pub async fn compose_summary_with_progress(
                         .get(&material.registration.material_id)
                         .is_none_or(|refs| refs.text_blocked())
                 })
+            }
+            // A request that arrived while the model ran wins over an answer
+            // it was selected to carry, whoever may read the original.
+            || {
+                let refreshed_impact = super::ai_impact::AiImpact::evaluate(owner, &refreshed, &view);
+                turns.iter().any(|turn| refreshed_impact.withholds(turn.content_id))
             }
         {
             return Err(AiSessionCommandError::Conflict);
@@ -1767,10 +1784,52 @@ async fn present_result(
         )
         .find(|provenance| provenance.command_id == command_id);
     if let Some(answer) = &mut result.answer {
-        answer.stale = provenance.map_or_else(Vec::new, |provenance| {
-            super::ai_impact::AiImpact::evaluate(viewer, &snapshot, &view)
-                .stale(provenance.output_id.content_id)
-        });
+        match provenance {
+            Some(provenance) => super::ai_impact::AiImpact::evaluate(viewer, &snapshot, &view)
+                .present(provenance.output_id.content_id, answer),
+            None => answer.stale = Vec::new(),
+        }
+    }
+    Ok(result)
+}
+
+/// A replayed receipt of a breadth and depth check, a wording clarification
+/// or a claim draft carries the stored answer. Whoever judged the requester,
+/// the answer of an output made from an original whose deletion was requested
+/// is withheld here too.
+pub(super) async fn withhold_replay(
+    reader: &dyn AiSessionReadPort,
+    workbench: &dyn crate::WorkbenchReadPort,
+    viewer: Uuid,
+    command_id: Uuid,
+    mut result: AiSessionResult,
+) -> Result<AiSessionResult, AiSessionCommandError> {
+    if result.answer.is_none() {
+        return Ok(result);
+    }
+    let view = reader
+        .session_content(result.session_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::NotFound)?;
+    let snapshot = workbench
+        .workbench_snapshot(result.topic_id)
+        .await
+        .map_err(map_commit)?
+        .ok_or(AiSessionCommandError::NotFound)?;
+    let provenance = view
+        .turns
+        .iter()
+        .chain(&view.breadth_depth_checks)
+        .chain(&view.wording_clarifications)
+        .chain(&view.claim_drafts)
+        .filter_map(|turn| turn.provenance.as_ref())
+        .find(|provenance| provenance.command_id == command_id);
+    if provenance.is_some_and(|provenance| {
+        super::ai_impact::AiImpact::evaluate(viewer, &snapshot, &view)
+            .withholds(provenance.output_id.content_id)
+    }) {
+        result.answer = Some(ModelAnswer::withheld());
     }
     Ok(result)
 }

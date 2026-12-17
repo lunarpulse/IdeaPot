@@ -143,7 +143,9 @@ pub(crate) fn source_state(
         .any(|reason| {
             matches!(
                 reason,
-                AiStaleReasonWire::SourceWithdrawn | AiStaleReasonWire::OriginalLocationUnavailable
+                AiStaleReasonWire::SourceWithdrawn
+                    | AiStaleReasonWire::OriginalLocationUnavailable
+                    | AiStaleReasonWire::SourceDeletionRequested
             )
         })
         || lost.used_by(check);

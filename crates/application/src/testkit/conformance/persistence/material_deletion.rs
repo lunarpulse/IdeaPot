@@ -1,5 +1,5 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
-//! The request to delete the original text of a directly entered material,
+//! The request to delete the original of a material that is not a connector import,
 //! through the real command and read services over each backend's ports: who
 //! may ask, what an accepted request writes and records, what a refused or
 //! repeated one leaves untouched, what no reader or reuse path gets back, and
@@ -815,4 +815,625 @@ pub(super) async fn material_deletion(
         "material_deletion: preflight writes nothing"
     );
     transcript.push_str("material_deletion_recovery: causes_in_ledger pending=0 replay_skipped unproven_fails mixed_preflight writes=0\n");
+    Box::pin(dependent_copies(h, owner, reader, admin, transcript)).await;
+}
+
+/// The original of the dependent-copies scenario: two versions, read by every
+/// member.
+const COPIED: Uuid = Uuid::from_u128(0x82010);
+/// Unrelated to the request: its outputs must stay as they were.
+const UNRELATED: Uuid = Uuid::from_u128(0x82020);
+const OWNER_SESSION: Uuid = Uuid::from_u128(0x82100);
+const READER_SESSION: Uuid = Uuid::from_u128(0x82200);
+const CLAIM: Uuid = Uuid::from_u128(0x82300);
+
+fn model_answer(text: &str) -> String {
+    let mut answer = crate::ModelAnswer::withheld();
+    answer.stale.clear();
+    answer.evidence = vec![text.into()];
+    serde_json::to_string(&answer).expect("material_deletion: encode answer")
+}
+
+fn evidence_used(
+    recipient: Uuid,
+    output: ContentRef,
+    used_content: Vec<ContentRef>,
+    used_event_ids: Vec<Uuid>,
+) -> DomainEvent {
+    DomainEvent::AiSession(crate::AiSessionEvent::EvidenceUsed {
+        output_id: output,
+        purpose: "deletion-test".into(),
+        facilitation_mode: None,
+        recipient_id: recipient,
+        model_id: "fixture".into(),
+        assembly_version: "fixture".into(),
+        used_content,
+        used_event_ids,
+        authorization_position: 0,
+        excluded_count: 0,
+        excluded_reason: String::new(),
+    })
+}
+
+/// One reading of everything a request on `COPIED` decides about AI outputs,
+/// as stable text: which outputs are withheld and why, and the removal
+/// targets with who may see them.
+struct DependentReading {
+    withheld: BTreeSet<u128>,
+    stale: BTreeMap<u128, Vec<ideapot_wire::AiStaleReasonWire>>,
+    targets: BTreeSet<String>,
+    visible: BTreeMap<&'static str, BTreeSet<String>>,
+    status: crate::TraceStatus,
+}
+
+impl DependentReading {
+    fn line(&self) -> String {
+        format!(
+            "withheld={:?} stale={:?} targets={:?} visible={:?} status={:?}",
+            self.withheld, self.stale, self.targets, self.visible, self.status
+        )
+    }
+}
+
+async fn read_dependents(
+    p: &PersistencePorts,
+    owner: Uuid,
+    reader: Uuid,
+    admin: Uuid,
+    cause: Uuid,
+) -> DependentReading {
+    let snapshot = p
+        .workbench
+        .workbench_snapshot(TOPIC)
+        .await
+        .expect("material_deletion: snapshot")
+        .expect("material_deletion: topic");
+    let mut withheld = BTreeSet::new();
+    let mut stale = BTreeMap::new();
+    for (session, viewer) in [(OWNER_SESSION, owner), (READER_SESSION, reader)] {
+        let view = p
+            .sessions
+            .session_content(session)
+            .await
+            .expect("material_deletion: session read")
+            .expect("material_deletion: session");
+        let impact = crate::services::ai_impact::AiImpact::evaluate(viewer, &snapshot, &view);
+        let outputs = view
+            .turns
+            .iter()
+            .map(|turn| turn.answer_ref.content_id)
+            .chain(view.summaries.iter().map(|s| s.output.content_id));
+        for output in outputs {
+            if impact.withholds(output) {
+                withheld.insert(output.as_u128());
+            }
+            let reasons = impact.stale(output);
+            if !reasons.is_empty() {
+                stale.insert(output.as_u128(), reasons);
+            }
+        }
+    }
+    let trace = crate::RemovalTargets::trace(&snapshot, p.sessions.as_ref(), cause)
+        .await
+        .expect("material_deletion: trace read")
+        .expect("material_deletion: the request is in the snapshot");
+    let describe = |target: &crate::RemovalTarget| {
+        format!(
+            "{:?}:{}:{:x}:{:?}",
+            target.kind,
+            target.material_version,
+            target
+                .content
+                .iter()
+                .map(|content| content.content_id.as_u128())
+                .max()
+                .unwrap_or(0),
+            target.owner == owner
+        )
+    };
+    let targets = trace.targets().iter().map(describe).collect();
+    let visible = [("owner", owner), ("reader", reader), ("admin", admin)]
+        .into_iter()
+        .map(|(name, who)| {
+            (
+                name,
+                trace.visible_to(who).into_iter().map(describe).collect(),
+            )
+        })
+        .collect();
+    DependentReading {
+        withheld,
+        stale,
+        targets,
+        visible,
+        status: trace.trace_status(),
+    }
+}
+
+/// The AI outputs that carry the text of a material whose deletion was asked:
+/// found from the recorded inputs, withheld for every reader, listed as
+/// removal targets for whoever may see them, and the same after every read.
+async fn dependent_copies(
+    h: &impl PersistenceHarness,
+    owner: Uuid,
+    reader: Uuid,
+    admin: Uuid,
+    transcript: &mut String,
+) {
+    use crate::{AiSessionEvent, MaterialCitation};
+    use ideapot_wire::sharing::{ShareSelectionWire, SharingPreviewRequestWire};
+    use ideapot_wire::AiStaleReasonWire::SourceDeletionRequested;
+
+    let p = h.fresh().await;
+    append(
+        &p,
+        owner,
+        0x82001,
+        TOPIC,
+        0,
+        vec![
+            DomainEvent::TopicOpened(crate::decide_open_topic(crate::OpenTopic {
+                topic_id: TOPIC,
+                owner_id: owner,
+                title: reference(0x82f10, 1),
+                purpose: reference(0x82f11, 1),
+            })),
+            DomainEvent::TopicMemberAdmitted(crate::TopicMemberAdmitted {
+                schema_version: 1,
+                topic_id: TOPIC,
+                member_id: reader,
+            }),
+            DomainEvent::TopicMemberAdmitted(crate::TopicMemberAdmitted {
+                schema_version: 1,
+                topic_id: TOPIC,
+                member_id: admin,
+            }),
+        ],
+        vec![
+            ContentWrite {
+                reference: reference(0x82f10, 1),
+                body: "Topic".into(),
+            },
+            ContentWrite {
+                reference: reference(0x82f11, 1),
+                body: "Purpose".into(),
+            },
+        ],
+    )
+    .await;
+    for (index, material) in [COPIED, UNRELATED].into_iter().enumerate() {
+        register(
+            &p,
+            owner,
+            0x82100 + index as u128,
+            material,
+            MaterialAudience::TopicMembers,
+        )
+        .await;
+    }
+    let base = COPIED.as_u128() * 16;
+    append(
+        &p,
+        owner,
+        0x82200,
+        COPIED,
+        1,
+        vec![DomainEvent::MaterialRevised(crate::MaterialRevised {
+            schema_version: 1,
+            material_id: COPIED,
+            topic_id: TOPIC,
+            version: 2,
+            body: reference(base + 2, 2),
+            reason: reference(base + 3, 1),
+            revised_by: owner,
+            attachment: None,
+            connector: None,
+        })],
+        vec![
+            ContentWrite {
+                reference: reference(base + 2, 2),
+                body: "Memo body, second version".into(),
+            },
+            ContentWrite {
+                reference: reference(base + 3, 1),
+                body: "Revised".into(),
+            },
+        ],
+    )
+    .await;
+    // A claim that cites the material: a record of a member, not a copy.
+    append(
+        &p,
+        owner,
+        0x82300,
+        CLAIM,
+        0,
+        vec![DomainEvent::ClaimRecorded(crate::ClaimRecorded {
+            proposal_origin: None,
+            schema_version: 1,
+            claim_id: CLAIM,
+            topic_id: TOPIC,
+            body: reference(0x82301, 1),
+            form: ideapot_domain::claim::ContributionForm::Claim,
+            state: ideapot_domain::claim::EpistemicState::ConditionalAssumption,
+            evidence: vec![MaterialCitation {
+                material_id: COPIED,
+                version: 1,
+            }],
+            condition: None,
+            scope: None,
+            review_result: None,
+            contributor: owner,
+            interprets: None,
+        })],
+        vec![ContentWrite {
+            reference: reference(0x82301, 1),
+            body: "A claim citing the memo".into(),
+        }],
+    )
+    .await;
+    let claim_event = p
+        .reader
+        .load_events(CLAIM)
+        .await
+        .expect("material_deletion: claim stream")[0]
+        .header
+        .event_id;
+
+    // The owner's session: a turn on the copied text (A) and a summary that
+    // selects it and names the material (S); a turn and summary on the
+    // unrelated material; a turn that only rests on the claim. The reader's
+    // session holds one private turn on the second version.
+    let copied_body = |version| reference(base + 2, version);
+    let unrelated_body = reference(UNRELATED.as_u128() * 16 + 2, 1);
+    let (turn_a, turn_unrelated, turn_claim) = (
+        reference(0x82402, 1),
+        reference(0x82404, 1),
+        reference(0x82406, 1),
+    );
+    let (summary_copied, summary_unrelated) = (reference(0x82407, 1), reference(0x82409, 1));
+    let turn_reader = reference(0x82502, 1);
+    let question = |id| ContentWrite {
+        reference: reference(id, 1),
+        body: format!("Question {id:x}"),
+    };
+    let output = |content: &ContentRef, text: &str| ContentWrite {
+        reference: content.clone(),
+        body: model_answer(text),
+    };
+    let answered = |session, who, question: u128, answer: &ContentRef| {
+        DomainEvent::AiSession(AiSessionEvent::QuestionAnswered {
+            session_id: session,
+            owner_id: who,
+            question: reference(question, 1),
+            answer: answer.clone(),
+        })
+    };
+    let composed =
+        |id: u128, turns: Vec<ContentRef>, material: Uuid, version: u64, out: &ContentRef| {
+            DomainEvent::AiSession(AiSessionEvent::SummaryComposed {
+                session_id: OWNER_SESSION,
+                owner_id: owner,
+                summary_id: Uuid::from_u128(id),
+                turns,
+                materials: vec![MaterialCitation {
+                    material_id: material,
+                    version,
+                }],
+                output: out.clone(),
+            })
+        };
+    let opened = |session, who| {
+        DomainEvent::AiSession(AiSessionEvent::SessionOpened {
+            session_id: session,
+            topic_id: TOPIC,
+            owner_id: who,
+            title: reference(0x82f10, 1),
+            purpose: reference(0x82f11, 1),
+            question_limit: 10,
+        })
+    };
+    append(
+        &p,
+        owner,
+        0x82400,
+        OWNER_SESSION,
+        0,
+        vec![
+            opened(OWNER_SESSION, owner),
+            answered(OWNER_SESSION, owner, 0x82401, &turn_a),
+            evidence_used(owner, turn_a.clone(), vec![copied_body(1)], vec![]),
+            answered(OWNER_SESSION, owner, 0x82403, &turn_unrelated),
+            evidence_used(owner, turn_unrelated.clone(), vec![unrelated_body], vec![]),
+            answered(OWNER_SESSION, owner, 0x82405, &turn_claim),
+            evidence_used(
+                owner,
+                turn_claim.clone(),
+                vec![reference(0x82301, 1)],
+                vec![claim_event],
+            ),
+            composed(0x82408, vec![turn_a.clone()], COPIED, 2, &summary_copied),
+            evidence_used(owner, summary_copied.clone(), vec![turn_a.clone()], vec![]),
+            composed(
+                0x8240a,
+                vec![turn_unrelated.clone()],
+                UNRELATED,
+                1,
+                &summary_unrelated,
+            ),
+            evidence_used(
+                owner,
+                summary_unrelated.clone(),
+                vec![turn_unrelated.clone()],
+                vec![],
+            ),
+        ],
+        vec![
+            question(0x82401),
+            output(&turn_a, "Answer from the memo"),
+            question(0x82403),
+            output(&turn_unrelated, "Answer from the other memo"),
+            question(0x82405),
+            output(&turn_claim, "Answer from the claim"),
+            output(&summary_copied, "Summary of the memo"),
+            output(&summary_unrelated, "Summary of the other memo"),
+        ],
+    )
+    .await;
+    append(
+        &p,
+        reader,
+        0x82500,
+        READER_SESSION,
+        0,
+        vec![
+            opened(READER_SESSION, reader),
+            answered(READER_SESSION, reader, 0x82501, &turn_reader),
+            evidence_used(reader, turn_reader.clone(), vec![copied_body(2)], vec![]),
+        ],
+        vec![
+            question(0x82501),
+            output(&turn_reader, "Private answer from the memo"),
+        ],
+    )
+    .await;
+
+    let selections = |session: Uuid| {
+        [
+            ShareSelectionWire::Turn {
+                session_id: session,
+                turn_id: turn_a.content_id,
+            },
+            ShareSelectionWire::Summary {
+                session_id: session,
+                summary_id: Uuid::from_u128(0x82408),
+            },
+            ShareSelectionWire::Turn {
+                session_id: session,
+                turn_id: turn_unrelated.content_id,
+            },
+            ShareSelectionWire::Summary {
+                session_id: session,
+                summary_id: Uuid::from_u128(0x8240a),
+            },
+        ]
+    };
+    let sharing =
+        crate::SharingService::new(p.workbench.clone(), p.sessions.clone(), p.content.clone());
+    let preview_of = |items: Vec<ShareSelectionWire>| SharingPreviewRequestWire {
+        topic_id: TOPIC,
+        items,
+        recipients: vec![reader],
+    };
+
+    // Shared before the request: all four reach the reader with their text.
+    let items = selections(OWNER_SESSION).to_vec();
+    let preview = sharing
+        .preview(owner, preview_of(items.clone()))
+        .await
+        .expect("material_deletion: preview before the request");
+    let ids = FakeId::new(0x82_8000, 0x82_8000);
+    crate::handle_share_items(
+        crate::ShareItemsPorts {
+            commit: p.commit.as_ref(),
+            reads: p.workbench.clone(),
+            sessions: p.sessions.clone(),
+            content: p.content.clone(),
+            ids: &ids,
+            clock: &FakeClock::new(85),
+        },
+        &human(owner),
+        ideapot_wire::sharing::ShareItemsWire {
+            command_id: fixture_uuid(0x82600),
+            topic_id: TOPIC,
+            items: items.clone(),
+            recipients: vec![reader],
+            expected_versions: preview.expected_versions,
+        },
+    )
+    .await
+    .expect("material_deletion: share before the request");
+    let received = |sharer_view: Vec<ideapot_wire::sharing::SharedItemWire>| {
+        sharer_view
+            .into_iter()
+            .map(|item| item.content)
+            .collect::<Vec<_>>()
+    };
+    let before = received(
+        sharing
+            .received(reader, TOPIC)
+            .await
+            .expect("material_deletion: received before"),
+    );
+    assert_eq!(before.len(), 4);
+    assert!(before.iter().all(|content| content
+        .answer
+        .as_ref()
+        .is_some_and(|answer| !answer.evidence.is_empty() && answer.stale.is_empty())));
+    let others_before = {
+        let third = sharing
+            .received(admin, TOPIC)
+            .await
+            .expect("material_deletion: a third member's shares");
+        assert!(third.is_empty());
+        serde_json::to_string(&third).expect("material_deletion: encode")
+    };
+    let recorder = Arc::new(MemoryRecoveryRecord::default());
+    recorder
+        .init(Uuid::from_u128(0x8201))
+        .await
+        .expect("material_deletion: record genesis");
+    let rig = Rig {
+        commit: p.commit.clone(),
+        workbench: p.workbench.clone(),
+        access: p.access.clone(),
+        content: p.content.clone(),
+        recorder,
+        ids: Arc::new(FakeId::new(0x82_5000, 0x82_5000)),
+    };
+    rig.send(owner, 0x82610, delete(COPIED))
+        .await
+        .expect("material_deletion: the registrant asks");
+    let (cause, _) = request_event(&p, COPIED)
+        .await
+        .expect("material_deletion: the request is in the stream");
+
+    let reading = read_dependents(&p, owner, reader, admin, cause).await;
+    let id = |content: &ContentRef| content.content_id.as_u128();
+    assert_eq!(
+        reading.withheld,
+        BTreeSet::from([id(&turn_a), id(&summary_copied), id(&turn_reader)]),
+        "material_deletion: the turn, the summary that selected it and the private turn"
+    );
+    for withheld in &reading.withheld {
+        assert_eq!(reading.stale[withheld], vec![SourceDeletionRequested]);
+    }
+    for kept in [&turn_unrelated, &summary_unrelated, &turn_claim] {
+        assert!(
+            !reading
+                .stale
+                .get(&id(kept))
+                .is_some_and(|reasons| reasons.contains(&SourceDeletionRequested)),
+            "material_deletion: unrelated or claim-only output is not a copy"
+        );
+    }
+    let kinds = |targets: &BTreeSet<String>, kind: &str| {
+        targets
+            .iter()
+            .filter(|target| target.starts_with(kind))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        kinds(&reading.targets, "OriginalText").len(),
+        2,
+        "material_deletion: one original text target per version"
+    );
+    assert!(reading
+        .targets
+        .iter()
+        .any(|t| t.starts_with("OriginalText:1:")));
+    assert!(reading
+        .targets
+        .iter()
+        .any(|t| t.starts_with("OriginalText:2:")));
+    assert_eq!(
+        kinds(&reading.targets, "AiOutput").len(),
+        3,
+        "material_deletion: A, S and the reader's private turn only"
+    );
+    assert_eq!(reading.status, crate::TraceStatus::Complete);
+    let outputs_of = |who: &str| kinds(&reading.visible[who], "AiOutput").len();
+    assert_eq!(
+        outputs_of("admin"),
+        0,
+        "material_deletion: a private output is not the administrator's"
+    );
+    assert_eq!(
+        outputs_of("reader"),
+        3,
+        "material_deletion: the reader's own and the shared ones"
+    );
+    assert_eq!(
+        outputs_of("owner"),
+        2,
+        "material_deletion: the owner does not see the private one"
+    );
+    assert_eq!(kinds(&reading.visible["admin"], "OriginalText").len(), 2);
+    transcript.push_str(&format!(
+        "material_deletion_dependents: {}\n",
+        reading.line()
+    ));
+
+    // A second, fresh read of the ports gives the same result. The workbench
+    // and session reads are derived from the ledger on each call, so there is
+    // no projection of them to drop; this is the rebuild.
+    let again = read_dependents(&p, owner, reader, admin, cause).await;
+    assert_eq!(again.line(), reading.line(), "material_deletion: re-read");
+    transcript.push_str("material_deletion_dependents_reread: same\n");
+
+    // Withheld outputs cannot be selected or shared; the unrelated ones can.
+    let refused = |result: Result<_, crate::SharingError>| result.is_err();
+    for blocked in [0, 1] {
+        assert!(
+            refused(
+                sharing
+                    .preview(owner, preview_of(vec![items[blocked].clone()]))
+                    .await
+            ),
+            "material_deletion: preview of a copy is refused"
+        );
+    }
+    for allowed in [2, 3] {
+        assert!(
+            sharing
+                .preview(owner, preview_of(vec![items[allowed].clone()]))
+                .await
+                .is_ok(),
+            "material_deletion: preview of an unrelated output is allowed"
+        );
+    }
+    transcript.push_str("material_deletion_dependents_preview: copies refused unrelated allowed\n");
+
+    // The reader's received copies: no text and the one reason for the two
+    // copies, the others as before.
+    let after = received(
+        sharing
+            .received(reader, TOPIC)
+            .await
+            .expect("material_deletion: received after"),
+    );
+    assert_eq!(after.len(), 4);
+    for (index, content) in after.iter().enumerate() {
+        if index < 2 {
+            assert_eq!(
+                content.answer,
+                Some(ideapot_wire::AiAnswerWire::withheld(vec![
+                    SourceDeletionRequested
+                ])),
+                "material_deletion: a received copy has no text"
+            );
+            assert_eq!(content.stale, vec![SourceDeletionRequested]);
+            assert!(content.inputs.is_empty());
+        } else {
+            assert_eq!(content.answer, before[index].answer);
+            assert!(content.stale.is_empty());
+        }
+    }
+    transcript.push_str(
+        "material_deletion_dependents_received: copies empty with reason unrelated unchanged\n",
+    );
+
+    // A third member sees no change from the reader's private copy.
+    assert_eq!(
+        serde_json::to_string(
+            &sharing
+                .received(admin, TOPIC)
+                .await
+                .expect("material_deletion: a third member's shares")
+        )
+        .expect("material_deletion: encode"),
+        others_before
+    );
+    transcript.push_str("material_deletion_dependents_third_member: shares unchanged\n");
 }

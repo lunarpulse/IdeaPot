@@ -37,6 +37,7 @@ pub(crate) fn stale_reason_label(reason: AiStaleReasonWire) -> Msg {
         AiStaleReasonWire::DependsOnStaleAnswer => Msg::StaleDependsOnStale,
         AiStaleReasonWire::ClaimCorrected => Msg::StaleClaimCorrected,
         AiStaleReasonWire::InvariantRevised => Msg::StaleInvariantRevised,
+        AiStaleReasonWire::SourceDeletionRequested => Msg::StaleSourceDeletionRequested,
     }
 }
 
@@ -147,12 +148,21 @@ pub(crate) fn StaleNotice(reasons: Vec<AiStaleReasonWire>) -> Element {
     if reasons.is_empty() {
         return rsx! {};
     }
+    let note = t
+        .get(
+            if reasons.contains(&AiStaleReasonWire::SourceDeletionRequested) {
+                Msg::StaleSourceDeletionNote
+            } else {
+                Msg::StaleNote
+            },
+        )
+        .into_owned();
     rsx! {
         div { "data-component": "ai-stale", role: "status", class: "ai-stale",
             for reason in reasons {
                 p { "{t.get(stale_reason_label(reason))}" }
             }
-            p { "{t.get(Msg::StaleNote)}" }
+            p { "{note}" }
         }
     }
 }
@@ -184,9 +194,15 @@ pub(crate) fn DraftProvenance(
 #[component]
 pub(crate) fn SharingAnswer(answer: AiAnswerWire, onfollow: EventHandler<String>) -> Element {
     let t = use_text();
+    // An answer whose original has a deletion request has no text to fold
+    // away: the reason alone is shown.
+    let withheld = answer
+        .stale
+        .contains(&AiStaleReasonWire::SourceDeletionRequested);
     rsx! {
         StaleNotice { reasons: answer.stale.clone() }
-        if answer.stale.is_empty() {
+        if withheld {
+        } else if answer.stale.is_empty() {
             AnswerBody { answer, onfollow }
         } else {
             details { class: "detail-disclosure", "data-component": "detail-disclosure",
@@ -445,6 +461,30 @@ mod tests {
             }),
             partial_perspective: Default::default(),
             stale,
+        }
+    }
+
+    #[test]
+    fn a_withheld_answer_shows_the_reason_and_no_answer_structure() {
+        let html = render_answer(AiAnswerWire::withheld(vec![
+            AiStaleReasonWire::SourceDeletionRequested,
+        ]));
+        for text in [
+            "data-component=\"ai-stale\"",
+            "Made from an original whose deletion was requested",
+            "The text of this output is withheld.",
+        ] {
+            assert!(html.contains(text), "{text}: {html}");
+        }
+        for absent in [
+            "Evidence",
+            "Hypotheses",
+            "Unknowns",
+            "ai-generated-notice",
+            "<details",
+            "Ask the question again",
+        ] {
+            assert!(!html.contains(absent), "{absent}: {html}");
         }
     }
 

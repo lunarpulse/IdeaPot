@@ -231,9 +231,17 @@ async fn ensure_answer_sendable(
         .await
         .map_err(map_commit)?
         .ok_or(AiSessionCommandError::NotFound)?;
-    if super::ai_impact::AiImpact::evaluate(owner, &snapshot, view).is_connector_derived(answer) {
+    let impact = super::ai_impact::AiImpact::evaluate(owner, &snapshot, view);
+    if impact.is_connector_derived(answer) {
         return Err(AiSessionCommandError::Invalid(
             super::context_assembler::SOURCE_NOT_SENT.into(),
+        ));
+    }
+    // An answer made from an original whose deletion was requested is not
+    // sent to anyone else.
+    if impact.withholds(answer) {
+        return Err(AiSessionCommandError::Invalid(
+            "This answer was made from an original whose deletion was requested.".into(),
         ));
     }
     Ok(())

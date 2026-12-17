@@ -78,7 +78,8 @@ pub enum WorkbenchActionWire {
         material_id: Uuid,
         reason: String,
     },
-    /// Asks to delete the original text of one directly entered material.
+    /// Asks to delete the original of one material that is not a connector
+    /// import (text, a file or an offline record).
     /// Who asks, the version and that nothing is deleted yet are decided by
     /// the server; the request carries no text, actor, role or outcome.
     RequestMaterialDeletion {
@@ -453,7 +454,8 @@ pub struct MaterialWire {
     #[serde(default)]
     pub can_report_access_lost: bool,
     /// The reader may ask to delete this material's original text: the
-    /// registrant of directly entered text, or a topic administrator. Decided
+    /// registrant of a material that is not a connector import, or a topic
+    /// administrator. Decided
     /// by the server; never an input.
     #[serde(default)]
     pub can_request_deletion: bool,

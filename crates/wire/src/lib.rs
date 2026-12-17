@@ -940,6 +940,9 @@ pub enum AiStaleReasonWire {
     DependsOnStaleAnswer,
     ClaimCorrected,
     InvariantRevised,
+    /// The original this output was made from has a pending deletion request:
+    /// the output's text is withheld from every reader and never reused.
+    SourceDeletionRequested,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -953,6 +956,22 @@ pub struct AiAnswerWire {
     pub partial_perspective: PartialPerspectiveWire,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stale: Vec<AiStaleReasonWire>,
+}
+
+impl AiAnswerWire {
+    /// What a reader gets of an output whose original has a deletion request:
+    /// no text of any kind and the reasons it is withheld.
+    pub fn withheld(stale: Vec<AiStaleReasonWire>) -> Self {
+        Self {
+            evidence: Vec::new(),
+            hypotheses: Vec::new(),
+            unknowns: Vec::new(),
+            inaccessible_evidence_count: 0,
+            follow_up: None,
+            partial_perspective: PartialPerspectiveWire::default(),
+            stale,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

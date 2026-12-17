@@ -1885,7 +1885,8 @@ impl StaleSharingFixture {
             }
             ideapot_wire::AiStaleReasonWire::DependsOnStaleAnswer
             | ideapot_wire::AiStaleReasonWire::ClaimCorrected
-            | ideapot_wire::AiStaleReasonWire::InvariantRevised => {
+            | ideapot_wire::AiStaleReasonWire::InvariantRevised
+            | ideapot_wire::AiStaleReasonWire::SourceDeletionRequested => {
                 unreachable!("this fixture creates material changes only")
             }
         };

@@ -1,13 +1,14 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 use ideapot_domain::source::{
-    decide, decide_request_deletion, decide_withdraw_material, evolve, ExtractionState,
+    decide, decide_request_deletion, decide_withdraw_material, evolve, ConnectorKind,
+    ConnectorSource, ConnectorVersion, ConversationSource, ConversationUnit, ExtractionState,
     InputChannel, MaterialAttachment, MaterialAudience, MaterialDeletionRequested, MaterialState,
-    OfflineKind, OfflineRecord, RegisterMaterial, RequestMaterialDeletion, SourceError,
-    WithdrawMaterial, PDF_MEDIA_TYPE,
+    OfflineKind, OfflineRecord, OnlineFormat, RegisterMaterial, RequestMaterialDeletion,
+    SourceBoundary, SourceError, WithdrawMaterial, PDF_MEDIA_TYPE,
 };
 use ideapot_domain::topic::ContentRef;
 use ideapot_domain::DomainEvent;
-use ideapot_kernel::blob::{BlobKey, BlobRef};
+use ideapot_kernel::blob::{BlobKey, BlobRef, ContentDigest};
 use ideapot_kernel::Uuid;
 
 fn id(n: u128) -> Uuid {
@@ -159,7 +160,7 @@ fn another_topic_or_material_is_not_registered_and_a_withdrawal_does_not_block()
 }
 
 #[test]
-fn only_text_entered_directly_can_be_requested() {
+fn a_file_and_an_offline_record_can_be_requested_but_a_connector_material_cannot() {
     let offline = registered(RegisterMaterial {
         offline: Some(OfflineRecord {
             kind: OfflineKind::Record,
@@ -167,10 +168,8 @@ fn only_text_entered_directly_can_be_requested() {
         }),
         ..register_command()
     });
-    assert_eq!(
-        decide_request_deletion(&offline, request(2)),
-        Err(SourceError::DeletionUnsupported)
-    );
+    let requested = decide_request_deletion(&offline, request(2)).expect("offline accepted");
+    assert_eq!(requested.material_version, 1);
     let pdf = registered(RegisterMaterial {
         attachment: Some(MaterialAttachment {
             channel: InputChannel::Pdf,
@@ -181,8 +180,37 @@ fn only_text_entered_directly_can_be_requested() {
         }),
         ..register_command()
     });
+    let requested = decide_request_deletion(&pdf, request(2)).expect("a file is accepted");
+    assert_eq!(requested.material_id, id(3));
+    let slack = registered(RegisterMaterial {
+        original_location: Some(content(6)),
+        source_revision: Some(content(7)),
+        audience: MaterialAudience::Registrant,
+        connector: Some(ConnectorSource {
+            kind: ConnectorKind::Slack,
+            connection: "fake-slack".into(),
+            provider: content(10),
+            boundary: SourceBoundary::PrivateChannel,
+            collected_at_micros: 1_700_000_000_000_000,
+            version: Some(ConnectorVersion::ContentDigest),
+            format: Some(OnlineFormat::Conversation),
+            body_sha256: Some(ContentDigest::of(b"transcript")),
+            issue: None,
+            revision: None,
+            grant: Some(id(60)),
+            git: None,
+            conversation: Some(ConversationSource {
+                unit: ConversationUnit::Thread,
+                scope: content(11),
+                label: content(12),
+                messages: 4,
+                speakers: 3,
+            }),
+        }),
+        ..register_command()
+    });
     assert_eq!(
-        decide_request_deletion(&pdf, request(2)),
+        decide_request_deletion(&slack, request(2)),
         Err(SourceError::DeletionUnsupported)
     );
 }

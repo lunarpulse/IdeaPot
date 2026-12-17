@@ -56,6 +56,7 @@ test("a deletion request turns the record into a row that names nothing and a re
     const request = await form(ownerA, requestName, { title: titleA });
     // What confirming does is said before it is done: the read and reuse stop now and the deletion is not confirmed.
     await expect(request).toContainText("nobody can open, share, cite or reuse this text again");
+    await expect(request).toContainText("the AI answers and summaries made from it can no longer be read, selected, shared or reused");
     await expect(request).toContainText("Deletion is not confirmed yet");
     // `commit` checks the opener is gone, the sentence beside where it was and the focus on the same `material-{id}` record.
     await commit(owner, request, requestName);
@@ -64,6 +65,7 @@ test("a deletion request turns the record into a row that names nothing and a re
     await expect(ownerA.getByRole("heading", { name: pendingDeletionHeading, exact: true })).toBeVisible();
     await expect(materialState(ownerA)).toContainText(pendingDeletionState);
     await expect(ownerA.getByRole("button")).toHaveCount(0);
+    await expect(ownerA).toContainText("AI answers and summaries made from it are withheld");
     await expect(materialsOf(owner)).not.toContainText(titleA);
     await expect(ownerB.getByRole("heading", { name: titleB, exact: true })).toBeVisible();
 
@@ -204,12 +206,12 @@ type Locale = "en" | "ko";
 const wording = {
   en: {
     open: requestName, confirm: "Confirm deletion request", heading: pendingDeletionHeading, state: pendingDeletionState,
-    impact: /nobody can open, share, cite or reuse this text again/,
+    impact: /nobody can open, share, cite or reuse this text again.*AI answers and summaries made from it can no longer be read, selected, shared or reused/,
     outcome: "Deletion requested. The original text can no longer be used; deletion is not confirmed yet.",
   },
   ko: {
     open: "원문 삭제 요청하기", confirm: "삭제 요청 확인", heading: "삭제 확인 중인 자료", state: "삭제 확인 중",
-    impact: /더 이상 열람·공유·인용·재사용할 수 없습니다/,
+    impact: /더 이상 열람·공유·인용·재사용할 수 없고, 이 원문으로 만든 AI 답변·요약도 열람·선택·공유·재사용할 수 없습니다/,
     outcome: "삭제를 요청했습니다. 원문은 더 이상 사용할 수 없으며, 삭제는 아직 확인되지 않았습니다.",
   },
 } as const;

@@ -259,10 +259,12 @@ pub async fn check_breadth_depth_with_progress(
         {
             return Err(AiSessionCommandError::NotFound);
         }
-        return decode_result(
+        let replayed = decode_result(
             receipt.result_bytes,
             receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
-        );
+        )?;
+        return super::ai_session::withhold_replay(reader, workbench, owner, command_id, replayed)
+            .await;
     }
     let input_budget = input_budget
         .filter(|budget| *budget > 0)
@@ -855,8 +857,13 @@ pub fn present_breadth_depth_checks(
         .map(|(check, source)| {
             let request: BreadthDepthCheckRequest = serde_json::from_str(&check.question)
                 .map_err(|_| AiSessionCommandError::Storage)?;
-            let output: BreadthDepthCheckOutput =
+            let mut output: BreadthDepthCheckOutput =
                 serde_json::from_str(&check.answer).map_err(|_| AiSessionCommandError::Storage)?;
+            // Made from an original whose deletion was requested: the areas
+            // the member named stay, the AI's findings and proposals do not.
+            if impact.withholds(check.answer_ref.content_id) {
+                output.answer = crate::ModelAnswer::withheld();
+            }
             let mut areas: Vec<BreadthDepthAreaView> = request
                 .areas
                 .iter()
@@ -893,7 +900,7 @@ pub fn present_breadth_depth_checks(
             );
             let stored: BTreeSet<Uuid> = output.considered_members.iter().copied().collect();
             let mut answer = output.answer;
-            answer.stale = impact.stale(check.answer_ref.content_id);
+            impact.present(check.answer_ref.content_id, &mut answer);
             let proposals = super::key_questions::present_proposals(
                 source,
                 check,

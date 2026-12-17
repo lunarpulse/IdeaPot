@@ -1,5 +1,6 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
-//! The request to delete the original text of one directly entered material.
+//! The request to delete the original of one material (directly entered text,
+//! a file or an offline record; a connector material waits for 8.4).
 //!
 //! One command writes one body-free `MaterialDeletionRequested` event. The
 //! recovery effect is not written here: the commit port derives it from the
@@ -8,7 +9,7 @@
 //!
 //! The order of judgments is part of the contract. A person is judged first
 //! (a human who is a current topic member), then the material (visible to
-//! them, directly entered text), then their right to ask (the registrant or a
+//! them, not a connector material), then their right to ask (the registrant or a
 //! persisted administrator of this workspace). Only after all of that is a
 //! receipt or an earlier request looked at, so a refused caller learns
 //! nothing about stored commands and writes nothing.

@@ -4418,6 +4418,12 @@ pub(crate) enum Msg {
     PendingDeletionState,
     PendingDeletionNote,
     // </8.1>
+    // <8.3>
+    /// The reason an AI output made from a requested original is withheld.
+    StaleSourceDeletionRequested,
+    /// What that withholding means for the output.
+    StaleSourceDeletionNote,
+    // </8.3>
 }
 
 impl Msg {
@@ -8339,6 +8345,10 @@ impl Msg {
         Msg::PendingDeletionState,
         Msg::PendingDeletionNote,
         // </8.1>
+        // <8.3>
+        Msg::StaleSourceDeletionRequested,
+        Msg::StaleSourceDeletionNote,
+        // </8.3>
     ];
 }
 
@@ -10988,6 +10998,10 @@ fn example_index(msg: &Msg) -> usize {
         Msg::PendingDeletionState => 2525,
         Msg::PendingDeletionNote => 2526,
         // </8.1>
+        // <8.3>
+        Msg::StaleSourceDeletionRequested => 2527,
+        Msg::StaleSourceDeletionNote => 2528,
+        // </8.3>
     }
 }
 

@@ -1,0 +1,1678 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! The copies a deletion request makes unreadable: AI answers and summaries
+//! whose recorded inputs carry the original's text, and the outputs made from
+//! those. What is withheld, what is listed for removal, what other members
+//! see of it (nothing), and what no later generation, share or race brings
+//! back.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use async_trait::async_trait;
+use ideapot_application::services::ai_impact::AiImpact;
+use ideapot_application::services::sharing_policy::{
+    designate_sharing_admin, SharingPolicyCommandPorts,
+};
+use ideapot_application::testkit::{
+    blob_memory::MemoryBlobStore,
+    commit_memory::MemoryCommitPort,
+    determinism_fakes::{FakeClock, FakeId},
+    extraction_stub::StubExtractionPort,
+    recovery_memory::MemoryRecoveryRecord,
+};
+use ideapot_application::*;
+use ideapot_wire::sharing::{ShareSelectionWire, SharingPreviewRequestWire};
+use ideapot_wire::workbench::*;
+use ideapot_wire::AiStaleReasonWire;
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+
+const OWNER: u128 = 1;
+const MEMBER: u128 = 2;
+const ADMIN: u128 = 3;
+
+fn id(n: u128) -> Uuid {
+    Uuid::from_u128(n)
+}
+
+fn person(who: u128) -> Principal {
+    Principal {
+        actor: Actor {
+            kind: ActorKind::Human,
+            id: id(who).to_string(),
+        },
+    }
+}
+
+fn reference(content: u128) -> ContentRef {
+    ContentRef {
+        content_id: id(content),
+        version: 1,
+    }
+}
+
+fn delete(material: Uuid) -> WorkbenchActionWire {
+    WorkbenchActionWire::RequestMaterialDeletion {
+        material_id: material,
+    }
+}
+
+/// A stored model answer with one line of text, so a withheld read is
+/// distinguishable from a stored one.
+fn answer_text(line: &str) -> String {
+    let mut answer = ModelAnswer::withheld();
+    answer.stale.clear();
+    answer.evidence = vec![line.into()];
+    serde_json::to_string(&answer).unwrap()
+}
+
+/// What a session output was recorded to have been made from.
+#[derive(Clone, Default)]
+struct Inputs {
+    content: Vec<ContentRef>,
+    events: Vec<Uuid>,
+}
+
+struct World {
+    store: Arc<MemoryCommitPort>,
+    recorder: Arc<MemoryRecoveryRecord>,
+    ids: FakeId,
+    clock: FakeClock,
+    topic: Uuid,
+    /// Explicit ledger identities of fixture events, so two worlds that differ
+    /// only in what an output was made from have the same ids and positions.
+    fixture: AtomicU64,
+}
+
+impl World {
+    async fn new() -> Self {
+        let store = Arc::new(MemoryCommitPort::default());
+        let recorder = Arc::new(MemoryRecoveryRecord::default());
+        recorder.init(id(0x5001)).await.unwrap();
+        let ids = FakeId::new(1, 1);
+        let clock = FakeClock::new(1_000);
+        let topic = handle_open_topic(
+            store.as_ref(),
+            &ids,
+            &clock,
+            &person(OWNER),
+            OpenTopicRequest {
+                command_id: ids.next_uuid(),
+                title: "Topic".into(),
+                purpose: "Purpose".into(),
+            },
+        )
+        .await
+        .unwrap()
+        .topic_id;
+        let world = Self {
+            store,
+            recorder,
+            ids,
+            clock,
+            topic,
+            fixture: AtomicU64::new(0),
+        };
+        for member in [MEMBER, ADMIN] {
+            handle_membership(
+                world.store.as_ref(),
+                world.store.clone(),
+                &world.ids,
+                &world.clock,
+                &person(OWNER),
+                MembershipRequest {
+                    command_id: world.ids.next_uuid(),
+                    topic_id: world.topic,
+                    member_id: id(member),
+                    action: MembershipAction::Admit,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        world
+    }
+
+    async fn designate_admin(&self, account: u128) {
+        designate_sharing_admin(
+            SharingPolicyCommandPorts {
+                commit: self.store.as_ref(),
+                ledger: self.store.as_ref(),
+                ids: &self.ids,
+                clock: &self.clock,
+            },
+            &person(OWNER),
+            id(account),
+            true,
+            self.ids.next_uuid(),
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn send(
+        &self,
+        who: u128,
+        command: u128,
+        action: WorkbenchActionWire,
+    ) -> Result<WorkbenchResultWire, WorkbenchError> {
+        let recording = RecordingCommitPort::new(self.store.clone(), self.recorder.clone());
+        handle_workbench(
+            WorkbenchCommandPorts {
+                commit: &recording,
+                reads: self.store.clone(),
+                access: self.store.clone(),
+                blobs: &MemoryBlobStore::new(),
+                content_store: self.store.as_ref(),
+                extraction: &StubExtractionPort::new(),
+                ids: &self.ids,
+                clock: &self.clock,
+            },
+            &person(who),
+            WorkbenchCommandWire {
+                command_id: id(command),
+                topic_id: self.topic,
+                action,
+            },
+        )
+        .await
+    }
+
+    async fn command(&self, who: u128, action: WorkbenchActionWire) -> Uuid {
+        self.send(who, self.ids.next_uuid().as_u128(), action)
+            .await
+            .unwrap()
+            .target_id
+    }
+
+    async fn register(&self, who: u128, audience: &str, text: &str) -> Uuid {
+        self.command(
+            who,
+            WorkbenchActionWire::RegisterMaterial {
+                filename: "memo.md".into(),
+                title: format!("{text} title"),
+                body: text.into(),
+                audience: audience.into(),
+                original_location: None,
+                source_revision: None,
+                authored_at_micros: None,
+                attachment: None,
+                interpretation: None,
+                position: None,
+                offline: None,
+            },
+        )
+        .await
+    }
+
+    async fn revise(&self, who: u128, material: Uuid, version: u64, text: &str) {
+        self.command(
+            who,
+            WorkbenchActionWire::ReviseMaterial {
+                material_id: material,
+                version,
+                filename: "memo.md".into(),
+                body: text.into(),
+                reason: "Edit".into(),
+                attachment: None,
+                interpretation: None,
+                position: None,
+            },
+        )
+        .await;
+    }
+
+    /// The stored references and events of a material's stream.
+    fn stream(&self, material: Uuid) -> Vec<RecordedDomainEvent> {
+        self.store
+            .events()
+            .into_iter()
+            .filter(|recorded| recorded.header.stream_id == material)
+            .collect()
+    }
+
+    fn body(&self, material: Uuid, version: u64) -> ContentRef {
+        self.stream(material)
+            .into_iter()
+            .find_map(|recorded| match recorded.event {
+                DomainEvent::MaterialRegistered(event) if version == 1 => Some(event.body),
+                DomainEvent::MaterialRevised(event) if event.version == version => Some(event.body),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    fn title(&self, material: Uuid) -> ContentRef {
+        self.stream(material)
+            .into_iter()
+            .find_map(|recorded| match recorded.event {
+                DomainEvent::MaterialRegistered(event) => Some(event.title),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    fn registration_event(&self, material: Uuid) -> Uuid {
+        self.stream(material)[0].header.event_id
+    }
+
+    fn request_event(&self, material: Uuid) -> Uuid {
+        self.stream(material)
+            .into_iter()
+            .find(|recorded| matches!(recorded.event, DomainEvent::MaterialDeletionRequested(_)))
+            .unwrap()
+            .header
+            .event_id
+    }
+
+    async fn append(
+        &self,
+        stream: Uuid,
+        version: u64,
+        actor: u128,
+        event: DomainEvent,
+        writes: Vec<ContentWrite>,
+    ) -> Uuid {
+        let n = u128::from(self.fixture.fetch_add(1, Ordering::SeqCst));
+        let event_id = id(0xE000_0000 + n);
+        self.store
+            .commit(CommitBatch {
+                topic_guard: None,
+                expected_versions: vec![ExpectedStreamVersion {
+                    stream_id: stream,
+                    version,
+                }],
+                events: vec![RecordedDomainEvent {
+                    header: ideapot_kernel::hashchain::EventHeader {
+                        schema_version: 1,
+                        event_id,
+                        causation_id: id(0xdead),
+                        correlation_id: id(0xdead),
+                        actor: person(actor).actor,
+                        recorded_at: 1,
+                        stream_id: stream,
+                        payload: canonicalize(&event),
+                    },
+                    event,
+                }],
+                content_writes: writes,
+                attachment_writes: Vec::new(),
+                reservation_judged_at_micros: None,
+                idempotency: IdempotencyRecord {
+                    key: IdempotencyKey {
+                        principal_id: id(actor),
+                        command_type: "Fixture".into(),
+                        scope_marker: stream.to_string(),
+                        key: id(0xF000_0000 + n),
+                    },
+                    request_digest: [0; 32],
+                    result_bytes: vec![],
+                },
+            })
+            .await
+            .unwrap();
+        event_id
+    }
+
+    async fn claim_citing(&self, who: u128, material: Uuid, version: u64) -> Uuid {
+        let claim = self
+            .command(
+                who,
+                WorkbenchActionWire::RecordClaim {
+                    body: "Claim".into(),
+                    form: "Insight".into(),
+                    state: "Verified fact".into(),
+                    evidence: vec![MaterialCitationWire {
+                        material_id: material,
+                        version,
+                    }],
+                    condition: None,
+                    scope: Some("This topic".into()),
+                    review_result: Some("Reviewed source".into()),
+                    interprets: Vec::new(),
+                },
+            )
+            .await;
+        self.store
+            .events()
+            .into_iter()
+            .find(|recorded| matches!(&recorded.event, DomainEvent::ClaimRecorded(event) if event.claim_id == claim))
+            .unwrap()
+            .header
+            .event_id
+    }
+
+    fn session(&self, owner: u128, number: u128) -> Session<'_> {
+        Session {
+            world: self,
+            owner,
+            id: id(0x5000 + number),
+            version: 0,
+            opened: false,
+        }
+    }
+
+    async fn snapshot(&self) -> WorkbenchSnapshot {
+        self.store
+            .workbench_snapshot(self.topic)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn view(&self, session: Uuid) -> AiSessionView {
+        self.store.session_content(session).await.unwrap().unwrap()
+    }
+
+    /// The impact of `session` as `viewer` would evaluate it now.
+    async fn impact(&self, viewer: u128, session: Uuid) -> AiImpact {
+        AiImpact::evaluate(
+            id(viewer),
+            &self.snapshot().await,
+            &self.view(session).await,
+        )
+    }
+
+    fn sharing(&self) -> SharingService {
+        SharingService::new(self.store.clone(), self.store.clone(), self.store.clone())
+    }
+
+    async fn share(&self, session: Uuid, turns: &[ContentRef], summaries: &[Uuid]) -> Vec<Uuid> {
+        let items: Vec<ShareSelectionWire> = turns
+            .iter()
+            .map(|turn| ShareSelectionWire::Turn {
+                session_id: session,
+                turn_id: turn.content_id,
+            })
+            .chain(summaries.iter().map(|summary| ShareSelectionWire::Summary {
+                session_id: session,
+                summary_id: *summary,
+            }))
+            .collect();
+        let preview = self
+            .sharing()
+            .preview(
+                id(OWNER),
+                SharingPreviewRequestWire {
+                    topic_id: self.topic,
+                    items: items.clone(),
+                    recipients: vec![id(MEMBER)],
+                },
+            )
+            .await
+            .unwrap();
+        handle_share_items(
+            ShareItemsPorts {
+                commit: self.store.as_ref(),
+                reads: self.store.clone(),
+                sessions: self.store.clone(),
+                content: self.store.clone(),
+                ids: &self.ids,
+                clock: &self.clock,
+            },
+            &person(OWNER),
+            ideapot_wire::sharing::ShareItemsWire {
+                command_id: self.ids.next_uuid(),
+                topic_id: self.topic,
+                items,
+                recipients: vec![id(MEMBER)],
+                expected_versions: preview.expected_versions,
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn approve(&self) {
+        approve_data_processing(
+            self.store.as_ref(),
+            &self.ids,
+            &self.clock,
+            &person(OWNER),
+            ApproveDataProcessing {
+                provider: MODEL_PROVIDER.into(),
+                model_id: "gpt-6-luna".into(),
+                purpose: MODEL_PURPOSE.into(),
+                store_responses: false,
+                hosted_tools: vec![],
+                approver_id: id(OWNER),
+                criteria: Default::default(),
+                approved_topic_ids: vec![self.topic],
+            },
+            self.ids.next_uuid(),
+        )
+        .await
+        .unwrap();
+    }
+}
+
+/// One member's private AI session, written as ledger facts with explicit
+/// identities.
+struct Session<'w> {
+    world: &'w World,
+    owner: u128,
+    id: Uuid,
+    version: u64,
+    opened: bool,
+}
+
+/// A turn or summary made in a session: the references of its question and
+/// answer (a summary has its output for both).
+struct Made {
+    question: ContentRef,
+    answer: ContentRef,
+}
+
+impl Session<'_> {
+    async fn push(&mut self, event: AiSessionEvent, writes: Vec<ContentWrite>) -> Uuid {
+        if !self.opened {
+            self.opened = true;
+            self.version = 1;
+            self.world
+                .append(
+                    self.id,
+                    0,
+                    self.owner,
+                    DomainEvent::AiSession(AiSessionEvent::SessionOpened {
+                        session_id: self.id,
+                        topic_id: self.world.topic,
+                        owner_id: id(self.owner),
+                        title: reference(0x8001),
+                        purpose: reference(0x8002),
+                        question_limit: 10,
+                    }),
+                    vec![
+                        ContentWrite {
+                            reference: reference(0x8001),
+                            body: "Topic".into(),
+                        },
+                        ContentWrite {
+                            reference: reference(0x8002),
+                            body: "Purpose".into(),
+                        },
+                    ],
+                )
+                .await;
+            // The title and purpose references are shared by every session.
+        }
+        let event_id = self
+            .world
+            .append(
+                self.id,
+                self.version,
+                self.owner,
+                DomainEvent::AiSession(event),
+                writes,
+            )
+            .await;
+        self.version += 1;
+        event_id
+    }
+
+    async fn evidence(&mut self, output: &ContentRef, purpose: &str, inputs: Inputs) {
+        self.push(
+            AiSessionEvent::EvidenceUsed {
+                output_id: output.clone(),
+                purpose: purpose.into(),
+                facilitation_mode: None,
+                recipient_id: id(self.owner),
+                model_id: "test-model".into(),
+                assembly_version: "recorded-lineage".into(),
+                used_content: inputs.content,
+                used_event_ids: inputs.events,
+                authorization_position: 1,
+                excluded_count: 0,
+                excluded_reason: String::new(),
+            },
+            vec![],
+        )
+        .await;
+    }
+
+    /// A question and its answer; `inputs` is what the answer's recorded
+    /// provenance names, or `None` for an output from before provenance.
+    async fn turn(&mut self, number: u128, text: &str, inputs: Option<Inputs>) -> Made {
+        let question = reference(0x9000 + number * 10);
+        let answer = reference(0x9000 + number * 10 + 1);
+        self.push(
+            AiSessionEvent::QuestionAnswered {
+                session_id: self.id,
+                owner_id: id(self.owner),
+                question: question.clone(),
+                answer: answer.clone(),
+            },
+            vec![
+                ContentWrite {
+                    reference: question.clone(),
+                    body: format!("Question {number}"),
+                },
+                ContentWrite {
+                    reference: answer.clone(),
+                    body: answer_text(text),
+                },
+            ],
+        )
+        .await;
+        if let Some(inputs) = inputs {
+            self.evidence(&answer, "private-question", inputs).await;
+        }
+        Made { question, answer }
+    }
+
+    async fn summary(
+        &mut self,
+        number: u128,
+        text: &str,
+        turns: Vec<ContentRef>,
+        materials: Vec<(Uuid, u64)>,
+        inputs: Option<Inputs>,
+    ) -> Made {
+        let output = reference(0x9000 + number * 10 + 2);
+        self.push(
+            AiSessionEvent::SummaryComposed {
+                session_id: self.id,
+                owner_id: id(self.owner),
+                summary_id: output.content_id,
+                turns,
+                materials: materials
+                    .into_iter()
+                    .map(|(material_id, version)| MaterialCitation {
+                        material_id,
+                        version,
+                    })
+                    .collect(),
+                output: output.clone(),
+            },
+            vec![ContentWrite {
+                reference: output.clone(),
+                body: answer_text(text),
+            }],
+        )
+        .await;
+        if let Some(inputs) = inputs {
+            self.evidence(&output, "share-summary", inputs).await;
+        }
+        Made {
+            question: output.clone(),
+            answer: output,
+        }
+    }
+}
+
+fn used(content: Vec<ContentRef>) -> Option<Inputs> {
+    Some(Inputs {
+        content,
+        events: Vec::new(),
+    })
+}
+
+fn by_events(events: Vec<Uuid>) -> Option<Inputs> {
+    Some(Inputs {
+        content: Vec::new(),
+        events,
+    })
+}
+
+/// M (two versions), the claim citing it, an unrelated material U and the
+/// owner's session with copies of both, as the plan's matrix lays them out.
+struct Case {
+    w: World,
+    m: Uuid,
+    u: Uuid,
+    session: Uuid,
+    /// Copies of M: the content path, the event path, the title path.
+    a: Made,
+    a_event: Made,
+    a_title: Made,
+    /// A summary naming M, and one that only selected the copy `a`.
+    s_materials: Made,
+    s_selected: Made,
+    /// A legacy summary (no provenance) naming M, and one selecting `a`.
+    legacy_named: Made,
+    legacy_selected: Made,
+    /// A legacy turn that names nothing, and the claim-only turn.
+    legacy_plain: Made,
+    claim_only: Made,
+    /// The unrelated turn and summary.
+    u_turn: Made,
+    u_summary: Made,
+}
+
+impl Case {
+    async fn new() -> Self {
+        let w = World::new().await;
+        let m = w.register(OWNER, "Topic members", "Original M text").await;
+        w.revise(OWNER, m, 1, "Original M text, second version")
+            .await;
+        let u = w.register(OWNER, "Topic members", "Unrelated U text").await;
+        let claim_event = w.claim_citing(MEMBER, m, 2).await;
+        let m_body = w.body(m, 2);
+        let m_title = w.title(m);
+        let m_registered = w.registration_event(m);
+        let u_body = w.body(u, 1);
+        let mut s = w.session(OWNER, 1);
+        let session = s.id;
+        let a = s.turn(1, "Copy of M by content", used(vec![m_body])).await;
+        let a_event = s
+            .turn(2, "Copy of M by event", by_events(vec![m_registered]))
+            .await;
+        let a_title = s.turn(3, "Copy of M by title", used(vec![m_title])).await;
+        let s_materials = s
+            .summary(4, "Summary naming M", vec![], vec![(m, 2)], used(vec![]))
+            .await;
+        let s_selected = s
+            .summary(
+                5,
+                "Summary selecting a copy",
+                vec![a.answer.clone()],
+                vec![],
+                used(vec![a.question.clone(), a.answer.clone()]),
+            )
+            .await;
+        let legacy_named = s
+            .summary(6, "Legacy summary naming M", vec![], vec![(m, 2)], None)
+            .await;
+        let legacy_selected = s
+            .summary(
+                7,
+                "Legacy summary selecting a copy",
+                vec![a.answer.clone()],
+                vec![],
+                None,
+            )
+            .await;
+        let legacy_plain = s.turn(8, "Legacy answer", None).await;
+        let claim_only = s
+            .turn(
+                9,
+                "Answer that only cites a claim",
+                by_events(vec![claim_event]),
+            )
+            .await;
+        let u_turn = s
+            .turn(10, "Unrelated answer", used(vec![u_body.clone()]))
+            .await;
+        let u_summary = s
+            .summary(
+                11,
+                "Unrelated summary",
+                vec![],
+                vec![(u, 1)],
+                used(vec![u_body]),
+            )
+            .await;
+        Self {
+            w,
+            m,
+            u,
+            session,
+            a,
+            a_event,
+            a_title,
+            s_materials,
+            s_selected,
+            legacy_named,
+            legacy_selected,
+            legacy_plain,
+            claim_only,
+            u_turn,
+            u_summary,
+        }
+    }
+
+    fn copies(&self) -> BTreeSet<Uuid> {
+        [
+            &self.a,
+            &self.a_event,
+            &self.a_title,
+            &self.s_materials,
+            &self.s_selected,
+            &self.legacy_named,
+            &self.legacy_selected,
+        ]
+        .iter()
+        .map(|made| made.answer.content_id)
+        .collect()
+    }
+
+    fn others(&self) -> BTreeSet<Uuid> {
+        [
+            &self.legacy_plain,
+            &self.claim_only,
+            &self.u_turn,
+            &self.u_summary,
+        ]
+        .iter()
+        .map(|made| made.answer.content_id)
+        .collect()
+    }
+
+    async fn request(&self, who: u128, command: u128) {
+        self.w
+            .send(who, command, delete(self.m))
+            .await
+            .expect("the request is accepted");
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_withheld_before_a_request() {
+    let case = Case::new().await;
+    let impact = case.w.impact(OWNER, case.session).await;
+    for output in case.copies().iter().chain(&case.others()) {
+        assert!(!impact.withholds(*output));
+        assert!(!impact
+            .stale(*output)
+            .contains(&AiStaleReasonWire::SourceDeletionRequested));
+    }
+}
+
+#[tokio::test]
+async fn every_recorded_path_and_the_outputs_made_from_copies_are_withheld() {
+    let case = Case::new().await;
+    case.request(OWNER, 0x7001).await;
+    for viewer in [OWNER, MEMBER, ADMIN] {
+        let impact = case.w.impact(viewer, case.session).await;
+        for output in case.copies() {
+            assert!(impact.withholds(output), "{viewer}: {output}");
+            assert_eq!(
+                impact.stale(output),
+                vec![AiStaleReasonWire::SourceDeletionRequested],
+                "one reason, whoever reads"
+            );
+        }
+        for output in case.others() {
+            assert!(!impact.withholds(output), "{viewer}: {output}");
+            assert!(!impact
+                .stale(output)
+                .contains(&AiStaleReasonWire::SourceDeletionRequested));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_withheld_answer_has_no_text_and_an_unrelated_one_is_untouched() {
+    let case = Case::new().await;
+    case.request(OWNER, 0x7002).await;
+    let impact = case.w.impact(OWNER, case.session).await;
+    let view = case.w.view(case.session).await;
+    for turn in &view.turns {
+        let mut answer: ModelAnswer = serde_json::from_str(&turn.answer).unwrap();
+        let before = serde_json::to_string(&answer).unwrap();
+        impact.present(turn.answer_ref.content_id, &mut answer);
+        if case.copies().contains(&turn.answer_ref.content_id) {
+            assert_eq!(answer, ModelAnswer::withheld());
+        } else {
+            answer.stale.clear();
+            assert_eq!(serde_json::to_string(&answer).unwrap(), before);
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_removal_targets_are_the_versions_and_the_copies_and_say_what_is_unknown() {
+    let case = Case::new().await;
+    case.request(OWNER, 0x7003).await;
+    let cause = case.w.request_event(case.m);
+    let snapshot = case.w.snapshot().await;
+    let targets = RemovalTargets::trace(&snapshot, case.w.store.as_ref(), cause)
+        .await
+        .unwrap()
+        .expect("the request is in the ledger");
+    assert_eq!(targets.cause_event_id(), cause);
+    assert_eq!(targets.material_id(), case.m);
+    assert_eq!(targets.requested_version(), 2);
+    let originals: Vec<_> = targets
+        .targets()
+        .iter()
+        .filter(|target| target.kind != RemovalKind::AiOutput)
+        .collect();
+    assert_eq!(
+        originals
+            .iter()
+            .map(|target| (target.kind, target.material_version))
+            .collect::<Vec<_>>(),
+        vec![
+            (RemovalKind::OriginalText, 1),
+            (RemovalKind::OriginalText, 2)
+        ]
+    );
+    assert_eq!(
+        originals[0].content,
+        vec![case.w.title(case.m), case.w.body(case.m, 1)]
+    );
+    assert_eq!(originals[1].content, vec![case.w.body(case.m, 2)]);
+    let outputs: BTreeSet<Uuid> = targets
+        .targets()
+        .iter()
+        .filter(|target| target.kind == RemovalKind::AiOutput)
+        .map(|target| target.content[0].content_id)
+        .collect();
+    // A legacy output that names nothing is not listed as a copy.
+    assert!(!outputs.contains(&case.legacy_plain.answer.content_id));
+    assert_eq!(outputs, case.copies());
+    for target in targets.targets() {
+        assert_eq!(target.cause_event_id, cause);
+        assert_eq!(target.material_id, case.m);
+    }
+    assert_eq!(
+        targets.trace_status(),
+        TraceStatus::Incomplete { untraced: 1 },
+        "the legacy answer that names nothing is unknown, not free of a copy"
+    );
+    assert_eq!(
+        targets.untraced(),
+        std::slice::from_ref(&case.legacy_plain.answer)
+    );
+    // The claim is a member's record and the unrelated outputs are not copies.
+    for other in [&case.claim_only, &case.u_turn, &case.u_summary] {
+        assert!(!outputs.contains(&other.answer.content_id));
+    }
+}
+
+#[tokio::test]
+async fn a_trace_with_every_dependency_recorded_is_complete_and_a_stranger_sees_only_the_original()
+{
+    let w = World::new().await;
+    let m = w.register(OWNER, "Topic members", "Original M text").await;
+    let mut session = w.session(OWNER, 1);
+    session.turn(1, "Copy", used(vec![w.body(m, 1)])).await;
+    w.send(OWNER, 0x7004, delete(m)).await.unwrap();
+    let snapshot = w.snapshot().await;
+    let targets = RemovalTargets::trace(&snapshot, w.store.as_ref(), w.request_event(m))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(targets.trace_status(), TraceStatus::Complete);
+    assert!(targets.untraced().is_empty());
+    assert_eq!(
+        RemovalTargets::trace(&snapshot, w.store.as_ref(), id(0xbad))
+            .await
+            .unwrap(),
+        None
+    );
+    let kinds = |viewer: u128| {
+        targets
+            .visible_to(id(viewer))
+            .iter()
+            .map(|target| target.kind)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        kinds(OWNER),
+        vec![RemovalKind::OriginalText, RemovalKind::AiOutput]
+    );
+    assert_eq!(
+        kinds(MEMBER),
+        vec![RemovalKind::OriginalText],
+        "another member's private output is not listed to them"
+    );
+    assert!(targets.visible_to(id(0xbeef)).is_empty());
+}
+
+#[tokio::test]
+async fn an_output_shared_with_a_member_is_listed_to_them_too() {
+    let w = World::new().await;
+    let m = w.register(OWNER, "Topic members", "Original M text").await;
+    let mut session = w.session(OWNER, 1);
+    let copy = session.turn(1, "Copy", used(vec![w.body(m, 1)])).await;
+    let session_id = session.id;
+    w.share(session_id, std::slice::from_ref(&copy.answer), &[])
+        .await;
+    w.send(OWNER, 0x7005, delete(m)).await.unwrap();
+    let snapshot = w.snapshot().await;
+    let targets = RemovalTargets::trace(&snapshot, w.store.as_ref(), w.request_event(m))
+        .await
+        .unwrap()
+        .unwrap();
+    let kinds: Vec<_> = targets
+        .visible_to(id(MEMBER))
+        .iter()
+        .map(|target| target.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![RemovalKind::OriginalText, RemovalKind::AiOutput]
+    );
+    assert!(targets
+        .visible_to(id(ADMIN))
+        .iter()
+        .all(|target| target.kind != RemovalKind::AiOutput));
+}
+
+#[tokio::test]
+async fn a_share_made_before_the_request_reads_back_without_text_and_an_unrelated_one_is_unchanged()
+{
+    let case = Case::new().await;
+    let shares = case
+        .w
+        .share(
+            case.session,
+            &[case.a.answer.clone(), case.u_turn.answer.clone()],
+            &[
+                case.s_selected.answer.content_id,
+                case.u_summary.answer.content_id,
+            ],
+        )
+        .await;
+    let read = |who: u128| {
+        let service = case.w.sharing();
+        let topic = case.w.topic;
+        async move {
+            let received = service.received(id(MEMBER), topic).await.unwrap();
+            let own = service.own_shares(id(OWNER), topic).await.unwrap();
+            let _ = who;
+            (received, own)
+        }
+    };
+    let (received_before, own_before) = read(MEMBER).await;
+    assert!(received_before.iter().all(|item| item
+        .content
+        .answer
+        .as_ref()
+        .unwrap()
+        .evidence
+        .len()
+        == 1));
+    case.request(OWNER, 0x7005).await;
+    let (received, own) = read(MEMBER).await;
+    let by_share = |items: &[ideapot_wire::sharing::SharedItemWire], share: Uuid| {
+        serde_json::to_string(
+            &items
+                .iter()
+                .find(|item| item.share_id == share)
+                .unwrap()
+                .content,
+        )
+        .unwrap()
+    };
+    let before_by_share = |share: Uuid| by_share(&received_before, share);
+    for withheld in [shares[0], shares[2]] {
+        let content = &received
+            .iter()
+            .find(|item| item.share_id == withheld)
+            .unwrap()
+            .content;
+        let answer = content.answer.as_ref().unwrap();
+        assert!(answer.evidence.is_empty() && answer.hypotheses.is_empty());
+        assert!(answer.unknowns.is_empty() && answer.follow_up.is_none());
+        assert_eq!(
+            content.stale,
+            vec![AiStaleReasonWire::SourceDeletionRequested]
+        );
+        assert!(content.inputs.is_empty());
+        assert!(!serde_json::to_string(content)
+            .unwrap()
+            .contains("Copy of M"));
+    }
+    for unrelated in [shares[1], shares[3]] {
+        assert_eq!(
+            by_share(&received, unrelated),
+            before_by_share(unrelated),
+            "an unrelated share is byte for byte what it was"
+        );
+    }
+    assert_eq!(
+        own.len(),
+        own_before.len(),
+        "the owner's list keeps its rows"
+    );
+    for item in &own {
+        let answer = item.content.answer.as_ref().unwrap();
+        if shares[0] == item.share_id || shares[2] == item.share_id {
+            assert!(answer.evidence.is_empty());
+            assert_eq!(
+                item.content.stale,
+                vec![AiStaleReasonWire::SourceDeletionRequested]
+            );
+        } else {
+            assert_eq!(answer.evidence.len(), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_copy_is_neither_previewed_nor_confirmed_for_sharing_and_a_stale_preview_loses() {
+    let case = Case::new().await;
+    // A preview taken before the request.
+    let items = vec![ShareSelectionWire::Turn {
+        session_id: case.session,
+        turn_id: case.a.answer.content_id,
+    }];
+    let before = case
+        .w
+        .sharing()
+        .preview(
+            id(OWNER),
+            SharingPreviewRequestWire {
+                topic_id: case.w.topic,
+                items: items.clone(),
+                recipients: vec![id(MEMBER)],
+            },
+        )
+        .await
+        .expect("the copy can be previewed before the request");
+    case.request(OWNER, 0x7006).await;
+    let events = case.w.store.event_count();
+    let confirmed = handle_share_items(
+        ShareItemsPorts {
+            commit: case.w.store.as_ref(),
+            reads: case.w.store.clone(),
+            sessions: case.w.store.clone(),
+            content: case.w.store.clone(),
+            ids: &case.w.ids,
+            clock: &case.w.clock,
+        },
+        &person(OWNER),
+        ideapot_wire::sharing::ShareItemsWire {
+            command_id: case.w.ids.next_uuid(),
+            topic_id: case.w.topic,
+            items,
+            recipients: vec![id(MEMBER)],
+            expected_versions: before.expected_versions,
+        },
+    )
+    .await;
+    assert!(
+        confirmed.is_err(),
+        "the earlier preview cannot be confirmed"
+    );
+    assert_eq!(case.w.store.event_count(), events, "and shares nothing");
+    for copy in [&case.a, &case.s_materials, &case.s_selected, &case.a_title] {
+        let selection = if copy.question == copy.answer {
+            ShareSelectionWire::Summary {
+                session_id: case.session,
+                summary_id: copy.answer.content_id,
+            }
+        } else {
+            ShareSelectionWire::Turn {
+                session_id: case.session,
+                turn_id: copy.answer.content_id,
+            }
+        };
+        let preview = case
+            .w
+            .sharing()
+            .preview(
+                id(OWNER),
+                SharingPreviewRequestWire {
+                    topic_id: case.w.topic,
+                    items: vec![selection],
+                    recipients: vec![id(MEMBER)],
+                },
+            )
+            .await;
+        assert!(
+            matches!(preview, Err(SharingError::Invalid(_))),
+            "{:?}",
+            copy.answer
+        );
+    }
+    case.w
+        .sharing()
+        .preview(
+            id(OWNER),
+            SharingPreviewRequestWire {
+                topic_id: case.w.topic,
+                items: vec![ShareSelectionWire::Turn {
+                    session_id: case.session,
+                    turn_id: case.u_turn.answer.content_id,
+                }],
+                recipients: vec![id(MEMBER)],
+            },
+        )
+        .await
+        .expect("an unrelated answer is still shareable");
+}
+
+#[tokio::test]
+async fn sending_the_same_request_again_changes_nothing_and_a_revision_is_refused() {
+    let case = Case::new().await;
+    case.w.designate_admin(ADMIN).await;
+    case.request(OWNER, 0x7007).await;
+    let events = case.w.store.event_count();
+    let first = case.w.impact(OWNER, case.session).await;
+    case.w
+        .send(OWNER, 0x7007, delete(case.m))
+        .await
+        .expect("the same command again");
+    case.w
+        .send(ADMIN, 0x7008, delete(case.m))
+        .await
+        .unwrap_or_else(|_| panic!("the registrant's request in progress is not re-decided"));
+    assert_eq!(case.w.store.event_count(), events);
+    let again = case.w.impact(OWNER, case.session).await;
+    assert_eq!(first.withheld(), again.withheld());
+    // A new version cannot bring the copies back: the original stays blocked.
+    assert!(case
+        .w
+        .send(
+            OWNER,
+            0x7009,
+            WorkbenchActionWire::ReviseMaterial {
+                material_id: case.m,
+                version: 2,
+                filename: "memo.md".into(),
+                body: "New text".into(),
+                reason: "Edit".into(),
+                attachment: None,
+                interpretation: None,
+                position: None,
+            }
+        )
+        .await
+        .is_err());
+    assert_eq!(
+        case.w.impact(OWNER, case.session).await.withheld(),
+        first.withheld()
+    );
+}
+
+struct CountingModel {
+    calls: AtomicUsize,
+}
+
+#[async_trait]
+impl ModelPort for CountingModel {
+    async fn answer(&self, _: ModelRequest) -> Result<ModelAnswer, ModelError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let mut answer = ModelAnswer::withheld();
+        answer.stale.clear();
+        answer.evidence = vec!["A fresh summary".into()];
+        Ok(answer)
+    }
+}
+
+fn ports<'a>(w: &'a World, model: &'a dyn ModelPort) -> AiSessionModelPorts<'a> {
+    AiSessionModelPorts {
+        commit: w.store.as_ref(),
+        reader: w.store.as_ref(),
+        workbench: w.store.as_ref(),
+        content: w.store.as_ref(),
+        model,
+        ids: &w.ids,
+        clock: &w.clock,
+    }
+}
+
+fn summarize(
+    session: Uuid,
+    command: u128,
+    turns: Vec<Uuid>,
+    materials: Vec<Uuid>,
+) -> ComposeSummaryRequest<'static> {
+    ComposeSummaryRequest {
+        session_id: session,
+        command_id: id(command),
+        turn_ids: turns,
+        material_ids: materials,
+        model_id: "gpt-6-luna",
+        input_budget: Some(12_000),
+    }
+}
+
+#[tokio::test]
+async fn a_summary_over_a_copy_or_the_original_is_refused_without_a_model_call_and_another_is_not_a_copy(
+) {
+    let case = Case::new().await;
+    case.w.approve().await;
+    case.request(OWNER, 0x700a).await;
+    let model = CountingModel {
+        calls: AtomicUsize::new(0),
+    };
+    let events = case.w.store.event_count();
+    for (command, turns, materials) in [
+        (0x7101, vec![case.a.answer.content_id], vec![]),
+        (0x7102, vec![case.a_title.answer.content_id], vec![]),
+        (0x7103, vec![], vec![case.m]),
+    ] {
+        let result = compose_summary(
+            &ports(&case.w, &model),
+            &person(OWNER),
+            summarize(case.session, command, turns, materials),
+        )
+        .await;
+        assert!(result.is_err(), "{command:x}: {result:?}");
+    }
+    assert_eq!(
+        model.calls.load(Ordering::SeqCst),
+        0,
+        "nothing reached the model"
+    );
+    assert_eq!(
+        case.w.store.event_count(),
+        events,
+        "and nothing was recorded"
+    );
+    // The unrelated answer and the unrelated material still summarise, and
+    // what that makes is not a copy of the original.
+    let fresh = compose_summary(
+        &ports(&case.w, &model),
+        &person(OWNER),
+        summarize(
+            case.session,
+            0x7104,
+            vec![case.u_turn.answer.content_id],
+            vec![case.u],
+        ),
+    )
+    .await
+    .expect("an unrelated summary is made");
+    assert_eq!(model.calls.load(Ordering::SeqCst), 1);
+    assert!(fresh.answer.is_some());
+    let impact = case.w.impact(OWNER, case.session).await;
+    let view = case.w.view(case.session).await;
+    let newest = view.summaries.last().unwrap();
+    assert!(!impact.withholds(newest.output.content_id));
+    assert!(case.copies().iter().all(|copy| impact.withholds(*copy)));
+}
+
+/// Asks for the deletion of `material` the first time the model is called, as
+/// a request that arrived while the model ran.
+struct RequestingModel {
+    world: Arc<World>,
+    material: Uuid,
+    by: u128,
+    fired: AtomicUsize,
+    calls: AtomicUsize,
+}
+
+#[async_trait]
+impl ModelPort for RequestingModel {
+    async fn answer(&self, _: ModelRequest) -> Result<ModelAnswer, ModelError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.fired.fetch_add(1, Ordering::SeqCst) == 0 {
+            self.world
+                .send(self.by, 0x7aaa, delete(self.material))
+                .await
+                .expect("the request commits during the model call");
+        }
+        let mut answer = ModelAnswer::withheld();
+        answer.stale.clear();
+        answer.evidence = vec!["A summary written during a request".into()];
+        Ok(answer)
+    }
+}
+
+#[tokio::test]
+async fn a_request_that_lands_during_the_model_call_wins_over_the_summary() {
+    // The original is only its registrant's to see, so the summary's owner has
+    // no stream of it to pin; a copy of it already sits in their session.
+    let w = Arc::new(World::new().await);
+    let m = w.register(MEMBER, "Only me", "Private original").await;
+    let mut session = w.session(OWNER, 1);
+    let copy = session
+        .turn(1, "A copy the owner kept", used(vec![w.body(m, 1)]))
+        .await;
+    let fine = session
+        .turn(2, "A fine answer", used(vec![reference(0x7777)]))
+        .await;
+    let session_id = session.id;
+    w.approve().await;
+    // The copy is not withheld yet, so it may be selected; the request wins
+    // while the model runs.
+    let model = RequestingModel {
+        world: w.clone(),
+        material: m,
+        by: MEMBER,
+        fired: AtomicUsize::new(0),
+        calls: AtomicUsize::new(0),
+    };
+    let events = w.store.event_count();
+    let result = compose_summary(
+        &ports(&w, &model),
+        &person(OWNER),
+        summarize(session_id, 0x7201, vec![copy.answer.content_id], vec![]),
+    )
+    .await;
+    assert_eq!(
+        result,
+        Err(AiSessionCommandError::CallConflict),
+        "the model ran and was charged; its answer is never recorded"
+    );
+    assert_eq!(model.calls.load(Ordering::SeqCst), 1);
+    assert!(w.store.event_count() > events);
+    let view = w.view(session_id).await;
+    assert!(view.summaries.is_empty(), "no summary exists");
+    let impact = w.impact(OWNER, session_id).await;
+    assert!(impact.withholds(copy.answer.content_id));
+    assert!(!impact.withholds(fine.answer.content_id));
+}
+
+/// B's private copy and the same private output made from something else give
+/// every other member the same bytes.
+async fn others_read(w: &World, viewer: u128) -> Vec<String> {
+    let service = TopicWorkbenchService::new(
+        w.store.clone(),
+        w.store.clone(),
+        w.store.clone(),
+        Arc::new(FakeClock::new(2_000)),
+    );
+    let sharing = w.sharing();
+    vec![
+        serde_json::to_string(&service.read(id(viewer), w.topic).await.unwrap()).unwrap(),
+        serde_json::to_string(&sharing.received(id(viewer), w.topic).await.unwrap()).unwrap(),
+        serde_json::to_string(&sharing.own_shares(id(viewer), w.topic).await.unwrap()).unwrap(),
+    ]
+}
+
+async fn only_me_world(dependent: bool) -> (World, Uuid, Uuid) {
+    let w = World::new().await;
+    w.designate_admin(ADMIN).await;
+    let m = w.register(MEMBER, "Topic members", "Shared original").await;
+    let other = w
+        .register(MEMBER, "Topic members", "Another original")
+        .await;
+    let source = if dependent { m } else { other };
+    let body = w.body(source, 1);
+    let mut session = w.session(MEMBER, 2);
+    session.turn(1, "B's private copy", used(vec![body])).await;
+    session
+        .summary(
+            2,
+            "B's private summary",
+            vec![],
+            vec![(source, 1)],
+            used(vec![]),
+        )
+        .await;
+    let session_id = session.id;
+    (w, m, session_id)
+}
+
+#[tokio::test]
+async fn another_members_private_copy_changes_nothing_anyone_else_reads() {
+    let (with, m, session) = only_me_world(true).await;
+    let (without, m2, _) = only_me_world(false).await;
+    for (w, material) in [(&with, m), (&without, m2)] {
+        w.send(ADMIN, 0x7301, delete(material))
+            .await
+            .expect("the administrator asks");
+    }
+    for viewer in [ADMIN, OWNER] {
+        assert_eq!(
+            others_read(&with, viewer).await,
+            others_read(&without, viewer).await,
+            "viewer {viewer}: the bytes do not tell whether a private copy depends on it"
+        );
+    }
+    assert_eq!(
+        with.store.event_count(),
+        without.store.event_count(),
+        "no extra write for the copy"
+    );
+    // B alone sees the reason, and the removal list shows it to B and to nobody else.
+    let b = with.impact(MEMBER, session).await;
+    assert_eq!(b.withheld().len(), 2);
+    let snapshot = with.snapshot().await;
+    let targets = RemovalTargets::trace(&snapshot, with.store.as_ref(), with.request_event(m))
+        .await
+        .unwrap()
+        .unwrap();
+    let outputs = |viewer: u128| {
+        targets
+            .visible_to(id(viewer))
+            .iter()
+            .filter(|target| target.kind == RemovalKind::AiOutput)
+            .count()
+    };
+    assert_eq!((outputs(MEMBER), outputs(ADMIN), outputs(OWNER)), (2, 0, 0));
+}
+
+impl World {
+    /// Registers a material the way a stored event says it was, so a file or
+    /// an offline record needs no upload or extraction.
+    async fn register_stored(
+        &self,
+        number: u128,
+        attachment: Option<MaterialAttachment>,
+        offline: Option<OfflineRecord>,
+    ) -> Uuid {
+        let material = id(0xA000 + number);
+        let base = 0xA100 + number * 10;
+        let mut writes = vec![
+            ContentWrite {
+                reference: reference(base + 1),
+                body: format!("Title {number}"),
+            },
+            ContentWrite {
+                reference: reference(base + 2),
+                body: format!("Text of {number}"),
+            },
+        ];
+        if offline.is_some() {
+            writes.push(ContentWrite {
+                reference: reference(base + 3),
+                body: "junho (owner), jimin (product)".into(),
+            });
+        }
+        self.append(
+            material,
+            0,
+            OWNER,
+            DomainEvent::MaterialRegistered(MaterialRegistered {
+                schema_version: 1,
+                material_id: material,
+                topic_id: self.topic,
+                title: reference(base + 1),
+                body: reference(base + 2),
+                original_location: None,
+                source_revision: None,
+                authored_at_micros: None,
+                audience: MaterialAudience::TopicMembers,
+                registered_by: id(OWNER),
+                attachment,
+                offline,
+                connector: None,
+            }),
+            writes,
+        )
+        .await;
+        material
+    }
+}
+
+fn original(
+    channel: InputChannel,
+    media_type: &str,
+    extraction: ExtractionState,
+) -> MaterialAttachment {
+    MaterialAttachment {
+        channel,
+        blob: BlobRef::of(BlobKey(id(0xB10B)), b"original bytes"),
+        media_type: media_type.into(),
+        extraction,
+        extraction_issue: (extraction == ExtractionState::Unconfirmed)
+            .then_some(ExtractionIssue::ContributorInterpretation),
+    }
+}
+
+#[tokio::test]
+async fn a_file_an_image_and_an_offline_record_are_accepted_and_each_copy_is_listed_by_kind() {
+    let w = World::new().await;
+    let pdf = w
+        .register_stored(
+            1,
+            Some(original(
+                InputChannel::Pdf,
+                PDF_MEDIA_TYPE,
+                ExtractionState::Extracted,
+            )),
+            None,
+        )
+        .await;
+    let image = w
+        .register_stored(
+            2,
+            Some(original(
+                InputChannel::Image,
+                "image/png",
+                ExtractionState::Unconfirmed,
+            )),
+            None,
+        )
+        .await;
+    let record = w
+        .register_stored(
+            3,
+            None,
+            Some(OfflineRecord {
+                kind: OfflineKind::Record,
+                participation_context: reference(0xA100 + 3 * 10 + 3),
+            }),
+        )
+        .await;
+    let service = TopicWorkbenchService::new(
+        w.store.clone(),
+        w.store.clone(),
+        w.store.clone(),
+        Arc::new(FakeClock::new(2_000)),
+    );
+    for (command, material) in [(0x7401, pdf), (0x7402, image), (0x7403, record)] {
+        assert!(matches!(
+            service
+                .material_read(id(OWNER), w.topic, material, None)
+                .await,
+            Ok(MaterialReadWire::Available(_))
+        ));
+        w.send(OWNER, command, delete(material))
+            .await
+            .expect("a file and an offline record are accepted");
+        assert_eq!(
+            service
+                .material_read(id(OWNER), w.topic, material, None)
+                .await,
+            Ok(MaterialReadWire::Pending {
+                material_id: material
+            }),
+            "the extracted text, the interpretation and the participation context stay closed"
+        );
+        assert_eq!(
+            service
+                .material_read(id(MEMBER), w.topic, material, None)
+                .await,
+            Err(WorkbenchError::NotFound)
+        );
+    }
+    let snapshot = w.snapshot().await;
+    let listed = |material: Uuid| {
+        let snapshot = &snapshot;
+        let w = &w;
+        async move {
+            RemovalTargets::trace(snapshot, w.store.as_ref(), w.request_event(material))
+                .await
+                .unwrap()
+                .unwrap()
+                .targets()
+                .iter()
+                .map(|target| (target.kind, target.material_version, target.blob.is_some()))
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(
+        listed(pdf).await,
+        vec![
+            (RemovalKind::OriginalBlob, 1, true),
+            (RemovalKind::ExtractedText, 1, false)
+        ]
+    );
+    assert_eq!(
+        listed(image).await,
+        vec![
+            (RemovalKind::OriginalBlob, 1, true),
+            (RemovalKind::ImageInterpretation, 1, false)
+        ]
+    );
+    assert_eq!(
+        listed(record).await,
+        vec![(RemovalKind::OfflineContribution, 1, false)]
+    );
+    let targets = RemovalTargets::trace(&snapshot, w.store.as_ref(), w.request_event(record))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        targets.targets()[0].content,
+        vec![
+            w.title(record),
+            w.body(record, 1),
+            reference(0xA100 + 3 * 10 + 3)
+        ],
+        "the title, the record's text and the participation context"
+    );
+}
+
+#[tokio::test]
+async fn an_output_made_from_a_files_extracted_text_or_a_participation_context_is_a_copy() {
+    let w = World::new().await;
+    let pdf = w
+        .register_stored(
+            1,
+            Some(original(
+                InputChannel::Pdf,
+                PDF_MEDIA_TYPE,
+                ExtractionState::Extracted,
+            )),
+            None,
+        )
+        .await;
+    let record = w
+        .register_stored(
+            3,
+            None,
+            Some(OfflineRecord {
+                kind: OfflineKind::Record,
+                participation_context: reference(0xA100 + 3 * 10 + 3),
+            }),
+        )
+        .await;
+    let mut session = w.session(OWNER, 1);
+    let from_pdf = session
+        .turn(1, "From the extracted text", used(vec![w.body(pdf, 1)]))
+        .await;
+    let from_context = session
+        .turn(
+            2,
+            "From the context",
+            used(vec![reference(0xA100 + 3 * 10 + 3)]),
+        )
+        .await;
+    let other = session
+        .turn(3, "Another", used(vec![reference(0x7777)]))
+        .await;
+    let session_id = session.id;
+    w.send(OWNER, 0x7410, delete(pdf)).await.unwrap();
+    let impact = w.impact(OWNER, session_id).await;
+    assert!(impact.withholds(from_pdf.answer.content_id));
+    assert!(!impact.withholds(from_context.answer.content_id));
+    assert!(!impact.withholds(other.answer.content_id));
+    w.send(OWNER, 0x7411, delete(record)).await.unwrap();
+    let impact = w.impact(OWNER, session_id).await;
+    assert!(impact.withholds(from_context.answer.content_id));
+    assert!(!impact.withholds(other.answer.content_id));
+}
+
+#[tokio::test]
+async fn a_requester_without_standing_still_gets_nothing_for_a_file() {
+    let w = World::new().await;
+    let pdf = w
+        .register_stored(
+            1,
+            Some(original(
+                InputChannel::Pdf,
+                PDF_MEDIA_TYPE,
+                ExtractionState::Extracted,
+            )),
+            None,
+        )
+        .await;
+    let events = w.store.event_count();
+    for (who, command) in [(MEMBER, 0x7420), (ADMIN, 0x7421), (0xbeef, 0x7422)] {
+        assert_eq!(
+            w.send(who, command, delete(pdf)).await,
+            Err(WorkbenchError::NotFound),
+            "reading is not enough, and the administrator named by no policy is not one"
+        );
+    }
+    assert_eq!(w.store.event_count(), events);
+    assert!(w.recorder.appended_effects().is_empty());
+}

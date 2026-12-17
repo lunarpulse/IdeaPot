@@ -1712,6 +1712,7 @@ mod tests {
         if reasons.is_empty() {
             return rsx! {};
         }
+        let deletion = reasons.contains(&AiStaleReasonWire::SourceDeletionRequested);
         rsx! {
             div { "data-component": "ai-stale", role: "status", class: "ai-stale",
                 for reason in reasons {
@@ -1723,10 +1724,15 @@ mod tests {
                             AiStaleReasonWire::DependsOnStaleAnswer => "Depends on a stale answer",
                             AiStaleReasonWire::ClaimCorrected => "Claim corrected after an objection",
                             AiStaleReasonWire::InvariantRevised => "Invariant revised",
+                            AiStaleReasonWire::SourceDeletionRequested => "Made from an original whose deletion was requested",
                         }
                     }
                 }
-                p { "This historical output cannot be used as context, selected, or shared. Ask the question again or generate a new summary using current inputs. Current permissions, processing approval, and the question budget apply." }
+                if deletion {
+                    p { "The text of this output is withheld. It cannot be read, used as context, selected or shared. This does not mean it has been deleted." }
+                } else {
+                    p { "This historical output cannot be used as context, selected, or shared. Ask the question again or generate a new summary using current inputs. Current permissions, processing approval, and the question budget apply." }
+                }
             }
         }
     }
@@ -1745,6 +1751,7 @@ mod tests {
             AiStaleReasonWire::DependsOnStaleAnswer,
             AiStaleReasonWire::ClaimCorrected,
             AiStaleReasonWire::InvariantRevised,
+            AiStaleReasonWire::SourceDeletionRequested,
         ];
         for reasons in [vec![], all] {
             let mut legacy = VirtualDom::new_with_props(

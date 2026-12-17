@@ -296,10 +296,12 @@ pub async fn suggest_wording_clarification_with_progress(
         .await
         .map_err(map_commit)?
     {
-        return decode_result(
+        let replayed = decode_result(
             receipt.result_bytes,
             receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
-        );
+        )?;
+        return super::ai_session::withhold_replay(reader, workbench, owner, command_id, replayed)
+            .await;
     }
     super::model_admission::ensure_not_admitted(commit, &admission_key, digest).await?;
     let input_budget = input_budget
@@ -804,6 +806,7 @@ pub fn present_wording_clarifications(
                         reason,
                         AiStaleReasonWire::SourceWithdrawn
                             | AiStaleReasonWire::OriginalLocationUnavailable
+                            | AiStaleReasonWire::SourceDeletionRequested
                     )
                 }) {
                     stale.push(AiStaleReasonWire::SourceWithdrawn);

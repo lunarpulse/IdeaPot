@@ -77,6 +77,30 @@ pub struct ModelAnswer {
     pub automatic_context_check: Option<AutomaticContextCheck>,
 }
 
+impl ModelAnswer {
+    /// What a reader gets of an output made from an original whose deletion
+    /// was requested: no text of any kind, and the one reason. Never stored:
+    /// it replaces a stored answer when it is read.
+    pub fn withheld() -> Self {
+        Self {
+            evidence: Vec::new(),
+            hypotheses: Vec::new(),
+            unknowns: Vec::new(),
+            inaccessible_evidence_count: 0,
+            partial_perspective: PartialPerspective::default(),
+            stale: vec![ideapot_wire::AiStaleReasonWire::SourceDeletionRequested],
+            follow_up: None,
+            coverage: Vec::new(),
+            key_questions: Vec::new(),
+            clarification: None,
+            claim_draft: None,
+            automatic_question: None,
+            automatic_review: None,
+            automatic_context_check: None,
+        }
+    }
+}
+
 /// Prefix of each source frame header the assembler writes in a claim draft
 /// prompt: `Claim source <source> (<utf8_byte_count> bytes):\n`, then exactly
 /// that many UTF-8 bytes of the source body and `\n`.

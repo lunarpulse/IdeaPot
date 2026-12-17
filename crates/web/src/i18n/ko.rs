@@ -2702,13 +2702,17 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::DeleteMaterialOpen => "원문 삭제 요청하기".into(),
         Msg::DeleteMaterialName { title, position } => named("원문 삭제 요청하기", &title, position),
         Msg::DeleteMaterialFormName => "원문 삭제 요청".into(),
-        Msg::DeleteMaterialImpact => "확인하면 이전 버전을 포함해 이 원문은 더 이상 열람·공유·인용·재사용할 수 없습니다. 삭제는 아직 확인되지 않았습니다. 이미 전달된 사본과 이 원문으로 작성된 주장·AI 응답은 지워지지 않습니다.".into(),
+        Msg::DeleteMaterialImpact => "확인하면 이전 버전을 포함해 이 원문은 더 이상 열람·공유·인용·재사용할 수 없고, 이 원문으로 만든 AI 답변·요약도 열람·선택·공유·재사용할 수 없습니다. 삭제는 아직 확인되지 않았습니다. 이미 전달된 사본과 이 원문으로 작성된 주장은 지워지지 않습니다.".into(),
         Msg::DeleteMaterialSubmit => "삭제 요청 확인".into(),
         Msg::OutcomeMaterialDeletionRequested => "삭제를 요청했습니다. 원문은 더 이상 사용할 수 없으며, 삭제는 아직 확인되지 않았습니다.".into(),
         Msg::PendingDeletionHeading => "삭제 확인 중인 자료".into(),
         Msg::PendingDeletionState => "삭제 확인 중".into(),
-        Msg::PendingDeletionNote => "원문과 이전 버전을 열람·공유·인용·개정할 수 없습니다. 원문이 삭제되었다는 뜻은 아닙니다.".into(),
+        Msg::PendingDeletionNote => "원문과 이전 버전을 열람·공유·인용·개정할 수 없고, 이 원문으로 만든 AI 답변·요약도 열람할 수 없습니다. 원문이 삭제되었다는 뜻은 아닙니다.".into(),
         // </8.1>
+        // <8.3>
+        Msg::StaleSourceDeletionRequested => "삭제가 요청된 원문으로 만든 결과입니다".into(),
+        Msg::StaleSourceDeletionNote => "이 결과의 본문은 열람할 수 없습니다. 맥락으로 쓰거나 고르거나 공유할 수 없습니다. 삭제되었다는 뜻은 아닙니다.".into(),
+        // </8.3>
     }
 }
 

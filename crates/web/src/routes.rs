@@ -392,7 +392,7 @@ pub(crate) async fn session_payload(
         .map(|turn| {
             let mut answer = serde_json::from_str::<ideapot_application::ModelAnswer>(&turn.answer)
                 .map_err(|_| ServerFnError::new("session unavailable"))?;
-            answer.stale = impact.stale(turn.answer_ref.content_id);
+            impact.present(turn.answer_ref.content_id, &mut answer);
             Ok(AiSessionTurnWire {
                 turn_id: turn.answer_ref.content_id.to_string(),
                 question: turn.question,

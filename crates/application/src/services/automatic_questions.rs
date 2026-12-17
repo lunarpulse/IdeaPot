@@ -2388,7 +2388,9 @@ fn source_revoked(reasons: &[AiStaleReasonWire]) -> bool {
     reasons.iter().any(|reason| {
         matches!(
             reason,
-            AiStaleReasonWire::SourceWithdrawn | AiStaleReasonWire::OriginalLocationUnavailable
+            AiStaleReasonWire::SourceWithdrawn
+                | AiStaleReasonWire::OriginalLocationUnavailable
+                | AiStaleReasonWire::SourceDeletionRequested
         )
     })
 }
