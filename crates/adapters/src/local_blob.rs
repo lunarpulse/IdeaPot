@@ -11,7 +11,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use ideapot_application::{BlobKey, BlobRef, BlobStoreError, BlobStorePort, Uuid};
+use ideapot_application::{BlobEraserPort, BlobKey, BlobRef, BlobStoreError, BlobStorePort, Uuid};
 
 /// Environment variable naming the blob root directory.
 pub const BLOB_DIR_ENV: &str = "IDEAPOT_BLOB_DIR";
@@ -117,5 +117,13 @@ impl BlobStorePort for LocalBlobStore {
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
             Err(error) => Err(storage(error)),
         }
+    }
+}
+
+/// A removed file keeps no bytes anywhere, so there is nothing to confirm.
+#[async_trait]
+impl BlobEraserPort for LocalBlobStore {
+    async fn confirm_unretained(&self) -> Result<(), BlobStoreError> {
+        Ok(())
     }
 }

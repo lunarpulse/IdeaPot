@@ -16,9 +16,12 @@ use ideapot_application::{
     testkit::{
         blob_memory::MemoryBlobStore,
         commit_memory::MemoryPersistenceHarness,
-        conformance::{attachment_lifecycle, blob_store::blob_store_conformance_suite},
+        conformance::{
+            attachment_lifecycle,
+            blob_store::{blob_eraser_conformance_suite, blob_store_conformance_suite},
+        },
     },
-    BlobKey, BlobStoreError, BlobStorePort, Uuid,
+    BlobEraserPort, BlobKey, BlobStoreError, BlobStorePort, Uuid,
 };
 use object_store::{aws::AmazonS3Builder, path::Path, ObjectStore, ObjectStoreExt, PutPayload};
 
@@ -140,6 +143,85 @@ async fn s3_blob_store_satisfies_blob_store_contract() {
         blob_store_conformance_suite(&connect(settings.clone()).await, 1).await;
         // A second store over the same bucket sees the same bytes.
         blob_store_conformance_suite(&connect(settings).await, 2).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs a RustFS endpoint (IDEAPOT_S3_TEST_ENDPOINT)"]
+async fn s3_blob_store_satisfies_blob_eraser_contract() {
+    with_bucket(plain_bucket, |settings| async move {
+        blob_eraser_conformance_suite(&connect(settings.clone()).await, 1).await;
+        blob_eraser_conformance_suite(&connect(settings).await, 2).await;
+    })
+    .await;
+}
+
+/// AD-8.6: after two keys are deleted, neither is listed in the bucket's
+/// object versions, and turning versioning on afterwards makes the store stop
+/// confirming that deleted keys keep no bytes.
+#[tokio::test]
+#[ignore = "needs a RustFS endpoint (IDEAPOT_S3_TEST_ENDPOINT)"]
+async fn s3_blob_store_erases_keys_without_versions_and_notices_versioning() {
+    with_bucket(plain_bucket, |settings| async move {
+        let store = connect(settings.clone()).await;
+        let keys = [
+            BlobKey(Uuid::from_u128(0x86)),
+            BlobKey(Uuid::from_u128(0x87)),
+        ];
+        for key in keys {
+            store
+                .put(key, b"%PDF-1.4\n%%EOF\n".to_vec())
+                .await
+                .expect("put");
+        }
+        // Positive control: the listing names a stored key, so its absence
+        // after the delete is a statement about the delete.
+        let before = bucket_request(&settings, "GET", Some("versions"), &[], Vec::new())
+            .await
+            .expect("version listing reaches RustFS");
+        for key in keys {
+            assert!(
+                before.body.contains(&key.to_string()),
+                "the version listing must name a stored key: {}",
+                before.body
+            );
+        }
+        for key in keys {
+            store.delete(&key).await.expect("delete");
+        }
+        store
+            .confirm_unretained()
+            .await
+            .expect("an unversioned, unlocked bucket confirms");
+        // `?versions` is the listing that would show a key kept as an object version.
+        let listing = bucket_request(&settings, "GET", Some("versions"), &[], Vec::new())
+            .await
+            .expect("version listing reaches RustFS");
+        assert!(
+            (200..300).contains(&listing.status),
+            "GET ?versions failed: HTTP {} {:?}",
+            listing.status,
+            listing.error_code()
+        );
+        for key in keys {
+            assert!(
+                !listing.body.contains(&key.to_string()),
+                "a deleted key must not remain as an object version"
+            );
+        }
+        expect_ok(
+            &settings,
+            "PUT",
+            Some("versioning"),
+            &[],
+            &VERSIONING.replace("STATUS", "Enabled"),
+        )
+        .await;
+        assert!(
+            store.confirm_unretained().await.is_err(),
+            "a bucket versioned after connect must no longer confirm"
+        );
     })
     .await;
 }

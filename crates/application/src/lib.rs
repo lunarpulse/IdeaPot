@@ -188,7 +188,7 @@ pub use ports::ai_session::{
 pub use ports::ai_session::{DataProcessingKeys, DataProcessingReadPort};
 pub use ports::anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort};
 pub use ports::automatic_questions::{AutomaticQuestionView, AutomaticRunView};
-pub use ports::blob_store::{BlobStoreError, BlobStorePort};
+pub use ports::blob_store::{BlobEraserPort, BlobStoreError, BlobStorePort};
 pub use ports::connector::{
     secret_forms, ConnectorCredentialPort, ConnectorFetchPort, ConnectorSecret,
     ConversationFetchOutcome, ConversationFetchRequest, CredentialProblem, FetchedBody,
@@ -246,6 +246,9 @@ pub use services::attention::{
     AttentionCommandPorts, AttentionError, AttentionReadPorts, AttentionService,
 };
 pub use services::automation_policy::{read_automation_limit_policy, AutomationPolicyError};
+pub use services::blob_erasure::{
+    erase_blobs, BlobErasure, BlobErasureReport, BlobState, BlobUnconfirmed,
+};
 pub use services::breadth_depth::{
     check_breadth_depth, check_breadth_depth_with_progress, present_breadth_depth_checks,
     BreadthDepthAreaView, BreadthDepthCheckView, CheckBreadthDepthRequest, MissingMemberView,

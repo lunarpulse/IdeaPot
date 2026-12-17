@@ -9,7 +9,10 @@ use ideapot_application::{
     testkit::{
         blob_memory::MemoryBlobStore,
         commit_memory::MemoryPersistenceHarness,
-        conformance::{attachment_lifecycle, blob_store::blob_store_conformance_suite},
+        conformance::{
+            attachment_lifecycle,
+            blob_store::{blob_eraser_conformance_suite, blob_store_conformance_suite},
+        },
     },
     BlobKey, BlobRef, BlobStoreError, BlobStorePort, Uuid,
 };
@@ -36,6 +39,16 @@ async fn local_blob_store_satisfies_blob_store_contract() {
     blob_store_conformance_suite(&store, 1).await;
     // A second store over the same directory sees the same bytes.
     blob_store_conformance_suite(&LocalBlobStore::new(&root.0), 2).await;
+}
+
+#[tokio::test]
+async fn local_blob_store_satisfies_blob_eraser_contract() {
+    let root = TempRoot::new();
+    let store = LocalBlobStore::new(&root.0);
+
+    blob_eraser_conformance_suite(&store, 1).await;
+    // A second store over the same directory sees the same bytes.
+    blob_eraser_conformance_suite(&LocalBlobStore::new(&root.0), 2).await;
 }
 
 /// AD-12: the attachment lifecycle suite over local files yields the same

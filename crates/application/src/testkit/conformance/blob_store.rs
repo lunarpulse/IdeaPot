@@ -7,11 +7,15 @@
 //! - an absent key is typed `Missing`.
 //! - after `delete`, `get` is `Missing`; deleting an absent key succeeds.
 //! - a reference whose digest or size differs from the stored bytes is `Integrity`.
+//!
+//! [`blob_eraser_conformance_suite`] adds the deleting role: deleted keys are
+//! `Missing`, an unrelated key is untouched, deleting again succeeds, and
+//! `confirm_unretained` succeeds on a store that keeps no versions.
 
 use ideapot_kernel::blob::{BlobKey, BlobRef, ContentDigest};
 use ideapot_kernel::Uuid;
 
-use crate::ports::blob_store::{BlobStoreError, BlobStorePort};
+use crate::ports::blob_store::{BlobEraserPort, BlobStoreError, BlobStorePort};
 
 /// Run the reusable BlobStorePort conformance scenarios. Keys are derived from
 /// `seed` so one store instance can run the suite more than once.
@@ -141,4 +145,57 @@ where
             ),
         }
     }
+}
+
+/// Run the reusable [`BlobEraserPort`] scenarios on top of the plain store
+/// contract. Keys are derived from `seed` (offsets 6 to 8, apart from those of
+/// [`blob_store_conformance_suite`]) so one store can run both suites.
+pub async fn blob_eraser_conformance_suite<S>(store: &S, seed: u128)
+where
+    S: BlobEraserPort + ?Sized,
+{
+    let first = store
+        .put(key(seed, 6), pdf("revision one"))
+        .await
+        .expect("put the first revision");
+    let second = store
+        .put(key(seed, 7), pdf("revision two"))
+        .await
+        .expect("put the second revision");
+    let unrelated_bytes = pdf("unrelated");
+    let unrelated = store
+        .put(key(seed, 8), unrelated_bytes.clone())
+        .await
+        .expect("put the unrelated blob");
+
+    for reference in [&first, &second] {
+        store
+            .delete(&reference.key)
+            .await
+            .expect("delete a stored key");
+    }
+    for reference in [&first, &second] {
+        match store.get(reference).await {
+            Err(BlobStoreError::Missing(missing)) => assert_eq!(missing, reference.key),
+            other => panic!("a deleted key must be Missing, got {other:?}"),
+        }
+    }
+    assert_eq!(
+        store
+            .get(&unrelated)
+            .await
+            .expect("unrelated blob survives"),
+        unrelated_bytes,
+        "deleting two keys must leave an unrelated key untouched"
+    );
+    for reference in [&first, &second] {
+        store
+            .delete(&reference.key)
+            .await
+            .expect("deleting a deleted key must succeed");
+    }
+    store
+        .confirm_unretained()
+        .await
+        .expect("a store that keeps no versions must confirm");
 }

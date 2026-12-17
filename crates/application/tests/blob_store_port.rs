@@ -7,7 +7,8 @@ use std::{collections::HashMap, sync::Arc};
 use async_trait::async_trait;
 use ideapot_application::{
     testkit::{
-        blob_memory::MemoryBlobStore, conformance::blob_store::blob_store_conformance_suite,
+        blob_memory::MemoryBlobStore,
+        conformance::blob_store::{blob_eraser_conformance_suite, blob_store_conformance_suite},
     },
     BlobKey, BlobRef, BlobStoreError, BlobStorePort, Uuid,
 };
@@ -20,6 +21,14 @@ async fn memory_blob_store_satisfies_blob_store_contract() {
     blob_store_conformance_suite(&store, 1).await;
     // Keys derive from the seed, so the same instance can run the suite again.
     blob_store_conformance_suite(&store, 2).await;
+}
+
+#[tokio::test]
+async fn memory_blob_store_satisfies_blob_eraser_contract() {
+    let store = MemoryBlobStore::new();
+
+    blob_eraser_conformance_suite(&store, 1).await;
+    blob_eraser_conformance_suite(&store, 2).await;
 }
 
 #[tokio::test]

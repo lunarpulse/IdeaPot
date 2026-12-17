@@ -15,9 +15,9 @@
 //! the ledger and the store on each run, so running it again after a failure,
 //! a crash or a completed run reaches the same report. Only the stored text is
 //! this pass's business. A file's bytes belong to `BlobStorePort` and are
-//! reported as still held ([`TargetErasure::blob`]) until the blob story
-//! removes them; the ledger keeps only ids, hashes and references and is
-//! never rewritten.
+//! reported as still held ([`TargetErasure::blob`]) until
+//! [`super::blob_erasure::erase_blobs`] removes them; the ledger keeps only
+//! ids, hashes and references and is never rewritten.
 
 use ideapot_kernel::blob::BlobRef;
 

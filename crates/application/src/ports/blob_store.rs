@@ -41,3 +41,15 @@ pub trait BlobStorePort: Send + Sync {
     /// Removes the bytes under `key`; removing an absent key succeeds.
     async fn delete(&self, key: &BlobKey) -> Result<(), BlobStoreError>;
 }
+
+/// The deleting role of a blob store: [`BlobStorePort`] plus a check that a
+/// deleted key left no bytes behind as an object version or a retained copy.
+/// Kept apart so only the erasure pass needs it and other implementations of
+/// the read/write port stay unchanged.
+#[async_trait]
+pub trait BlobEraserPort: BlobStorePort {
+    /// Reads the store's retention settings again and succeeds only when a
+    /// deleted key no longer holds its bytes anywhere: no version history, no
+    /// lock, no default retention. Fails when the settings cannot be read.
+    async fn confirm_unretained(&self) -> Result<(), BlobStoreError>;
+}

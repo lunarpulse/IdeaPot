@@ -18,7 +18,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use ideapot_application::{BlobKey, BlobRef, BlobStoreError, BlobStorePort};
+use ideapot_application::{BlobEraserPort, BlobKey, BlobRef, BlobStoreError, BlobStorePort};
 use object_store::{
     aws::{AmazonS3, AmazonS3Builder, AwsAuthorizer, AwsCredential},
     client::{HttpClient, HttpConnector, HttpRequest, HttpRequestBody, ReqwestConnector},
@@ -480,6 +480,17 @@ impl BlobStorePort for S3BlobStore {
             Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
             Err(error) => Err(self.storage(error)),
         }
+    }
+}
+
+#[async_trait]
+impl BlobEraserPort for S3BlobStore {
+    /// Runs the connect-time bucket check again: a bucket that has since been
+    /// versioned or locked keeps the bytes of a deleted key as object versions.
+    async fn confirm_unretained(&self) -> Result<(), BlobStoreError> {
+        inspect_bucket(&self.settings)
+            .await
+            .map_err(BlobStoreError::Storage)
     }
 }
 

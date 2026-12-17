@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use ideapot_kernel::blob::{BlobKey, BlobRef};
 use parking_lot::Mutex;
 
-use crate::ports::blob_store::{BlobStoreError, BlobStorePort};
+use crate::ports::blob_store::{BlobEraserPort, BlobStoreError, BlobStorePort};
 
 #[derive(Clone, Default)]
 pub struct MemoryBlobStore {
@@ -56,6 +56,13 @@ impl BlobStorePort for MemoryBlobStore {
 
     async fn delete(&self, key: &BlobKey) -> Result<(), BlobStoreError> {
         self.entries.lock().remove(key);
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl BlobEraserPort for MemoryBlobStore {
+    async fn confirm_unretained(&self) -> Result<(), BlobStoreError> {
         Ok(())
     }
 }
