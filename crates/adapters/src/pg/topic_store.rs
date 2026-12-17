@@ -6,8 +6,9 @@ use ideapot_application::ports::CursorTokenPort;
 use ideapot_application::TopicAccessFacts;
 use ideapot_application::{
     ports::{
-        AccessReadPort, AiSessionReadPort, CommandExecutionGuard, CommitPort, ContentStorePort,
-        PortError, TopicAccessSnapshot,
+        ai_session::{erased_turn_text, TurnSlot},
+        AccessReadPort, AiSessionReadPort, CommandExecutionGuard, CommitPort, ContentEraserPort,
+        ContentStorePort, ErasedContent, PortError, TopicAccessSnapshot,
     },
     AiSessionEvent, AiSessionState, AttachmentReservation, BlobKey, BlobRef, ContentDigest,
     ContentRef, DataProcessingApprovalSet, ExtractionIssue, ExtractionState, InputChannel,
@@ -655,6 +656,19 @@ impl CommitPort for PgTopicStore {
             }
         }
         for write in &batch.content_writes {
+            // An erased reference is never written again.
+            let erased = sqlx::query_scalar::<_, i32>(
+                "SELECT 1 FROM content_erasure WHERE content_id = $1 AND version = $2",
+            )
+            .bind(write.reference.content_id.to_string())
+            .bind(i64::try_from(write.reference.version).map_err(storage_error)?)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(database_error)?;
+            if erased.is_some() {
+                tracing::Span::current().record("conflict", true);
+                return Err(PortError::Conflict);
+            }
             sqlx::query("INSERT INTO topic_content(content_id, version, body) VALUES ($1, $2, $3)")
                 .bind(write.reference.content_id.to_string())
                 .bind(i64::try_from(write.reference.version).map_err(storage_error)?)
@@ -769,6 +783,58 @@ impl CommitPort for PgTopicStore {
             sequence_numbers,
             cursor_tokens,
         )
+    }
+}
+
+#[async_trait::async_trait]
+impl ContentEraserPort for PgTopicStore {
+    async fn erase(
+        &self,
+        cause_event_id: Uuid,
+        references: &[ContentRef],
+    ) -> Result<(), PortError> {
+        let mut tx = self.pool.begin().await.map_err(database_error)?;
+        for reference in references {
+            let version = i64::try_from(reference.version).map_err(storage_error)?;
+            sqlx::query("DELETE FROM topic_content WHERE content_id = $1 AND version = $2")
+                .bind(reference.content_id.to_string())
+                .bind(version)
+                .execute(&mut *tx)
+                .await
+                .map_err(database_error)?;
+            sqlx::query(
+                "INSERT INTO content_erasure(content_id, version, cause_event_id) \
+                 VALUES ($1, $2, $3) ON CONFLICT (content_id, version) DO NOTHING",
+            )
+            .bind(reference.content_id.to_string())
+            .bind(version)
+            .bind(cause_event_id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(database_error)?;
+        }
+        tx.commit().await.map_err(database_error)
+    }
+
+    async fn erased(&self, references: &[ContentRef]) -> Result<Vec<ErasedContent>, PortError> {
+        let mut found = Vec::new();
+        for reference in references {
+            let cause = sqlx::query_scalar::<_, String>(
+                "SELECT cause_event_id FROM content_erasure WHERE content_id = $1 AND version = $2",
+            )
+            .bind(reference.content_id.to_string())
+            .bind(i64::try_from(reference.version).map_err(storage_error)?)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(database_error)?;
+            if let Some(cause) = cause {
+                found.push(ErasedContent {
+                    reference: reference.clone(),
+                    cause_event_id: super::ledger::parse_canonical_uuid("cause_event_id", &cause)?,
+                });
+            }
+        }
+        Ok(found)
     }
 }
 
@@ -990,8 +1056,10 @@ impl AiSessionReadPort for PgTopicStore {
                 AiSessionEvent::QuestionAnswered {
                     question, answer, ..
                 } => {
-                    let question_text = snapshot_content(&mut tx, &question).await?;
-                    let answer_text = snapshot_content(&mut tx, &answer).await?;
+                    let question_text =
+                        snapshot_turn_text(&mut tx, &question, TurnSlot::Question).await?;
+                    let answer_text =
+                        snapshot_turn_text(&mut tx, &answer, TurnSlot::Answer).await?;
                     turns.push(ideapot_application::SessionTurn {
                         question: question_text,
                         answer: answer_text,
@@ -1390,6 +1458,41 @@ async fn snapshot_content(
         .await
         .map_err(database_error)?
         .ok_or_else(|| storage_error("missing session content"))
+}
+
+/// A turn's question or answer: the stored body, or for a reference with an
+/// erasure record the text a reader gets of an erased output. A body that is
+/// missing without a record stays an error.
+async fn snapshot_turn_text(
+    connection: &mut PgConnection,
+    reference: &ContentRef,
+    slot: TurnSlot,
+) -> Result<String, PortError> {
+    let version = i64::try_from(reference.version).map_err(storage_error)?;
+    let body = sqlx::query_scalar::<_, String>(
+        "SELECT body FROM topic_content WHERE content_id = $1 AND version = $2",
+    )
+    .bind(reference.content_id.to_string())
+    .bind(version)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(database_error)?;
+    if let Some(body) = body {
+        return Ok(body);
+    }
+    let erased = sqlx::query_scalar::<_, i32>(
+        "SELECT 1 FROM content_erasure WHERE content_id = $1 AND version = $2",
+    )
+    .bind(reference.content_id.to_string())
+    .bind(version)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(database_error)?;
+    if erased.is_some() {
+        Ok(erased_turn_text(slot))
+    } else {
+        Err(storage_error("missing session content"))
+    }
 }
 
 async fn session_row(pool: &PgPool, session_id: Uuid) -> Result<Option<PgRow>, PortError> {

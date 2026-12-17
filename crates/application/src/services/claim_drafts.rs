@@ -750,13 +750,26 @@ pub fn present_claim_drafts(
     view.claim_drafts
         .iter()
         .map(|turn| {
-            let output: ClaimDraftOutput =
-                serde_json::from_str(&turn.answer).map_err(|_| AiSessionCommandError::Storage)?;
             let proposal_id = turn
                 .provenance
                 .as_ref()
                 .ok_or(AiSessionCommandError::Storage)?
                 .command_id;
+            // Made from an original whose deletion was requested: revoked,
+            // and its stored text may already be erased, so it is not read.
+            if impact.withholds(turn.answer_ref.content_id) {
+                return Ok(ClaimDraftProposalWire {
+                    proposal_id,
+                    status: ProposalStatusWire::Revoked,
+                    text: None,
+                    citations: Vec::new(),
+                    inputs_used: 0,
+                    perspective_omissions: None,
+                    topic_recordable: false,
+                });
+            }
+            let output: ClaimDraftOutput =
+                serde_json::from_str(&turn.answer).map_err(|_| AiSessionCommandError::Storage)?;
             let stale = impact.stale(turn.answer_ref.content_id);
             if source_revoked(&output.inputs, &allowed, &fold, &stale) {
                 return Ok(ClaimDraftProposalWire {
@@ -880,12 +893,17 @@ pub(crate) async fn claim_draft_adoption_origin(
             })
         })
         .ok_or(WorkbenchError::NotFound)?;
+    let impact = super::ai_impact::AiImpact::evaluate(viewer, snapshot, &view);
+    // Made from an original whose deletion was requested: gone for the
+    // member, and its stored text may already be erased, so it is not read.
+    if impact.withholds(turn.answer_ref.content_id) {
+        return Err(WorkbenchError::NotFound);
+    }
     let output: ClaimDraftOutput =
         serde_json::from_str(&turn.answer).map_err(|_| WorkbenchError::Unavailable)?;
     if output.inputs.is_empty() {
         return Err(WorkbenchError::Unavailable);
     }
-    let impact = super::ai_impact::AiImpact::evaluate(viewer, snapshot, &view);
     let stale = impact.stale(turn.answer_ref.content_id);
     let allowed = super::workbench::allowed_materials(viewer, snapshot, fold);
     if source_revoked(&output.inputs, &allowed, fold, &stale) {

@@ -114,6 +114,9 @@ pub trait PersistenceHarness: Send + Sync {
     /// its first event (SQL backends) instead of judging each event's own
     /// topic id (the memory backend).
     fn attributes_streams_to_first_topic(&self) -> bool;
+    /// The content store of the latest `fresh()` database, as the role that
+    /// carries out a deletion holds it.
+    async fn content_eraser(&self) -> Arc<dyn ContentEraserPort>;
     /// Checkpoint reader over the database of the latest `fresh()`; `None` for
     /// backends without a ledger of stored hashes.
     async fn stream_checkpoint_reader(&self) -> Option<Arc<dyn StreamCheckpointReadPort>> {

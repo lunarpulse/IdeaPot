@@ -311,6 +311,34 @@ pub trait ContentStorePort: Send + Sync {
     async fn reservation(&self, key: &BlobKey) -> Result<Option<AttachmentReservation>, PortError>;
 }
 
+/// One stored body that was removed on a deletion request: the reference and
+/// the request that removed it. Ids only; the body is gone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErasedContent {
+    pub reference: ContentRef,
+    pub cause_event_id: Uuid,
+}
+
+/// The deleting side of the content store (AD-4, AD-12): the stored body of a
+/// reference is removed from the backend itself, and its id stays behind as
+/// an erasure record so a read can tell an erased body from a lost one and no
+/// later commit can write that reference again. It extends
+/// [`ContentStorePort`] instead of widening it: only the role that carries out
+/// a deletion holds it.
+#[async_trait]
+pub trait ContentEraserPort: ContentStorePort {
+    /// Removes the body of every reference in `references` and records each as
+    /// erased by the request `cause_event_id`, in one transaction: either all
+    /// of them are gone or none is. A reference that is already erased or was
+    /// never stored succeeds (the earlier record keeps its cause), so a retry
+    /// after any failure reaches the same state.
+    async fn erase(&self, cause_event_id: Uuid, references: &[ContentRef])
+        -> Result<(), PortError>;
+
+    /// The subset of `references` that carries an erasure record.
+    async fn erased(&self, references: &[ContentRef]) -> Result<Vec<ErasedContent>, PortError>;
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ProjectionVersion {
     pub generation: u64,

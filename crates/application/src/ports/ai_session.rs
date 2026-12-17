@@ -106,6 +106,29 @@ impl ModelAnswer {
 /// that many UTF-8 bytes of the source body and `\n`.
 pub const CLAIM_DRAFT_SOURCE_FRAME_PREFIX: &str = "Claim source ";
 
+/// Which text of a turn a session read is filling in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnSlot {
+    Question,
+    Answer,
+}
+
+/// What a session read gives for the question or answer of a turn whose body
+/// was erased on a deletion request: nothing for a question, and for an answer
+/// what every reader already gets of an output made from a requested original
+/// ([`ModelAnswer::withheld`]), so each consumer of a stored answer keeps
+/// parsing and the withholding judgment decides what is shown. Every backend
+/// calls this for a reference that has an erasure record and nowhere else: a
+/// body that is simply missing stays an error.
+pub fn erased_turn_text(slot: TurnSlot) -> String {
+    match slot {
+        TurnSlot::Question => String::new(),
+        // A struct of strings and lists always encodes; the empty string is
+        // unreachable and would fail loudly in the consumer's parse.
+        TurnSlot::Answer => serde_json::to_string(&ModelAnswer::withheld()).unwrap_or_default(),
+    }
+}
+
 /// The model's proposed claim text with verbatim source excerpts. It names
 /// no domain identifier: `source` is the assembler's 1-based ordinal, and
 /// `excerpt` is a nonempty exact substring of that source's body.

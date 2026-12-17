@@ -1,6 +1,9 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 use ideapot_application::{
-    ports::{CommandExecutionGuard, CommitPort, ContentStorePort, CursorTokenPort, PortError},
+    ports::{
+        CommandExecutionGuard, CommitPort, ContentEraserPort, ContentStorePort, CursorTokenPort,
+        ErasedContent, PortError,
+    },
     AttachmentReservation, BlobKey, BlobRef, CommitBatch, CommitReceipt, ContentDigest, ContentRef,
     ExtractionIssue, ExtractionState, IdempotencyKey, InputChannel, MaterialAttachment,
     ReservationState, TopicSnapshotGuardScope,
@@ -459,14 +462,27 @@ async fn commit_batch(
         }
     }
     for write in &batch.content_writes {
-        let params = vec![
-            T(write.reference.content_id.to_string()),
-            I(i64::try_from(write.reference.version).map_err(storage_error)?),
-        ];
+        let params = || -> Result<Vec<Cell>, PortError> {
+            Ok(vec![
+                T(write.reference.content_id.to_string()),
+                I(i64::try_from(write.reference.version).map_err(storage_error)?),
+            ])
+        };
         if !query(
             connection,
             "SELECT 1 FROM topic_content WHERE content_id=? AND version=?",
-            params,
+            params()?,
+        )
+        .await?
+        .is_empty()
+        {
+            return Err(PortError::Conflict);
+        }
+        // An erased reference is never written again.
+        if !query(
+            connection,
+            "SELECT 1 FROM content_erasure WHERE content_id=? AND version=?",
+            params()?,
         )
         .await?
         .is_empty()
@@ -624,6 +640,73 @@ async fn commit_batch(
         cursor_tokens: tokens,
     })
 }
+#[async_trait::async_trait]
+impl ContentEraserPort for TursoCommit {
+    async fn erase(
+        &self,
+        cause_event_id: Uuid,
+        references: &[ContentRef],
+    ) -> Result<(), PortError> {
+        let _barrier = self.barrier.lock().await;
+        let mut connection = super::connect(&self.database)?;
+        let transaction = connection
+            .transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate)
+            .await
+            .map_err(storage_error)?;
+        let outcome = async {
+            for reference in references {
+                let version = i64::try_from(reference.version).map_err(storage_error)?;
+                execute(
+                    &transaction,
+                    "DELETE FROM topic_content WHERE content_id=? AND version=?",
+                    vec![T(reference.content_id.to_string()), I(version)],
+                )
+                .await?;
+                execute(
+                    &transaction,
+                    "INSERT INTO content_erasure(content_id,version,cause_event_id) VALUES (?,?,?) \
+                     ON CONFLICT(content_id,version) DO NOTHING",
+                    vec![
+                        T(reference.content_id.to_string()),
+                        I(version),
+                        T(cause_event_id.to_string()),
+                    ],
+                )
+                .await?;
+            }
+            Ok(())
+        }
+        .await;
+        settle(transaction, outcome).await
+    }
+
+    async fn erased(&self, references: &[ContentRef]) -> Result<Vec<ErasedContent>, PortError> {
+        let connection = super::connect(&self.database)?;
+        let mut found = Vec::new();
+        for reference in references {
+            let rows = query(
+                &connection,
+                "SELECT cause_event_id FROM content_erasure WHERE content_id=? AND version=?",
+                vec![
+                    T(reference.content_id.to_string()),
+                    I(i64::try_from(reference.version).map_err(storage_error)?),
+                ],
+            )
+            .await?;
+            if let Some(row) = rows.first() {
+                found.push(ErasedContent {
+                    reference: reference.clone(),
+                    cause_event_id: super::topic_store::canonical_uuid(
+                        "cause_event_id",
+                        &row.text(0)?,
+                    )?,
+                });
+            }
+        }
+        Ok(found)
+    }
+}
+
 #[async_trait::async_trait]
 impl ContentStorePort for TursoCommit {
     async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {

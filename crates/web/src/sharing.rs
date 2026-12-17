@@ -307,6 +307,11 @@ pub(crate) async fn session_sharing_content(
         });
     }
     let mut summaries = Vec::new();
+    // A summary made from an original whose deletion was requested is read
+    // as withheld below, for every reader: its stored text, and the titles
+    // of the inputs it names, may already be erased and are never read.
+    let early =
+        ideapot_application::services::ai_impact::AiImpact::evaluate(principal, &snapshot, view);
     for summary in &view.summaries {
         let available = AccessService::<dyn AccessReadPort>::summary_inputs_visible(
             principal,
@@ -314,6 +319,7 @@ pub(crate) async fn session_sharing_content(
             view.state.owner_id,
             &summary.materials,
         );
+        let withheld = early.withholds(summary.output.content_id);
         let mut wire = AiSummaryWire {
             summary_id: summary.summary_id.to_string(),
             answer: None,
@@ -321,7 +327,7 @@ pub(crate) async fn session_sharing_content(
             available,
             stale: Vec::new(),
         };
-        if available {
+        if available && !withheld {
             let body = content
                 .get(&summary.output)
                 .await

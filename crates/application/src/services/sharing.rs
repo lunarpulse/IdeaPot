@@ -505,6 +505,48 @@ impl SharingService {
             material_metadata: None,
             stale: Vec::new(),
         };
+        // A copy does not grant access to its private session. Resolve the
+        // immutable source internally and expose only viewer-authorized reasons.
+        let identity = match item {
+            SharedItem::Turn {
+                session_id, answer, ..
+            } => Some((*session_id, answer)),
+            SharedItem::Summary {
+                session_id, output, ..
+            } => Some((*session_id, output)),
+            SharedItem::Material { .. } | SharedItem::Insight { .. } => None,
+        };
+        let source = if let Some((session_id, output)) = identity {
+            self.sessions
+                .session_content(session_id)
+                .await?
+                .filter(|session| {
+                    session.state.topic_id == snapshot.access.facts.topic_id
+                        && session.state.owner_id == sharer
+                        && match item {
+                            SharedItem::Turn {
+                                question, answer, ..
+                            } => session.turns.iter().any(|turn| {
+                                turn.question_ref == *question && turn.answer_ref == *answer
+                            }),
+                            SharedItem::Summary { summary_id, .. } => {
+                                session.summaries.iter().any(|summary| {
+                                    summary.summary_id == *summary_id && summary.output == *output
+                                })
+                            }
+                            _ => false,
+                        }
+                })
+                .map(|session| (session, output.content_id))
+        } else {
+            None
+        };
+        // An output made from an original whose deletion was requested keeps
+        // no text for any reader, and its stored text may already be erased:
+        // such a body is never read.
+        let withheld = source.as_ref().is_some_and(|(session, output_id)| {
+            super::ai_impact::AiImpact::evaluate(principal, snapshot, session).withholds(*output_id)
+        });
         match item {
             SharedItem::Material { material_id } => {
                 let fold = super::workbench::Fold::from_snapshot(snapshot);
@@ -578,12 +620,20 @@ impl SharingService {
                 result.kind = "Q&A".into();
                 result.title = "Q&A".into();
                 result.question = Some(self.text(question).await?);
-                result.answer = Some(self.answer(principal, snapshot, answer).await?)
+                result.answer = Some(if withheld {
+                    ideapot_wire::AiAnswerWire::withheld(Vec::new())
+                } else {
+                    self.answer(principal, snapshot, answer).await?
+                })
             }
             SharedItem::Summary { output, inputs, .. } => {
                 result.kind = "AI summary".into();
                 result.title = "AI summary".into();
-                result.answer = Some(self.answer(principal, snapshot, output).await?);
+                result.answer = Some(if withheld {
+                    ideapot_wire::AiAnswerWire::withheld(Vec::new())
+                } else {
+                    self.answer(principal, snapshot, output).await?
+                });
                 for input in inputs {
                     match input {
                         DerivativeInput::Turn { .. } => {
@@ -614,42 +664,6 @@ impl SharingService {
                 }
             }
         }
-        // A copy does not grant access to its private session. Resolve the
-        // immutable source internally and expose only viewer-authorized reasons.
-        let identity = match item {
-            SharedItem::Turn {
-                session_id, answer, ..
-            } => Some((*session_id, answer)),
-            SharedItem::Summary {
-                session_id, output, ..
-            } => Some((*session_id, output)),
-            SharedItem::Material { .. } | SharedItem::Insight { .. } => None,
-        };
-        let source = if let Some((session_id, output)) = identity {
-            self.sessions
-                .session_content(session_id)
-                .await?
-                .filter(|session| {
-                    session.state.topic_id == snapshot.access.facts.topic_id
-                        && session.state.owner_id == sharer
-                        && match item {
-                            SharedItem::Turn {
-                                question, answer, ..
-                            } => session.turns.iter().any(|turn| {
-                                turn.question_ref == *question && turn.answer_ref == *answer
-                            }),
-                            SharedItem::Summary { summary_id, .. } => {
-                                session.summaries.iter().any(|summary| {
-                                    summary.summary_id == *summary_id && summary.output == *output
-                                })
-                            }
-                            _ => false,
-                        }
-                })
-                .map(|session| (session, output.content_id))
-        } else {
-            None
-        };
         RenderedContent::reflect_stale(&mut result, &source, principal, snapshot);
         Ok(RenderedContent {
             wire: result,

@@ -15,6 +15,7 @@ use super::projection_state::{
 use crate::cursor::ChaChaCursorToken;
 use ideapot_application::{
     ports::{
+        ai_session::{erased_turn_text, TurnSlot},
         workbench_topic_of, AccessReadPort, AiSessionReadPort, CursorTokenPort, PortError,
         ProjectionVersion, TopicListPort, WorkbenchReadPort, TOPIC_PROJECTION_NAME,
     },
@@ -806,6 +807,37 @@ async fn snapshot_content(
     .ok_or_else(|| storage_error("missing session content"))
 }
 
+/// A turn's question or answer: the stored body, or for a reference with an
+/// erasure record the text a reader gets of an erased output. A body that is
+/// missing without a record stays an error.
+async fn snapshot_turn_text(
+    connection: &::turso::Connection,
+    reference: &ContentRef,
+    slot: TurnSlot,
+) -> Result<String, PortError> {
+    let version = i64::try_from(reference.version).map_err(storage_error)?;
+    let bodies = query(
+        connection,
+        "SELECT body FROM topic_content WHERE content_id = ? AND version = ?",
+        vec![T(reference.content_id.to_string()), I(version)],
+    )
+    .await?;
+    if let Some(row) = bodies.first() {
+        return row.text(0);
+    }
+    let erased = query(
+        connection,
+        "SELECT 1 FROM content_erasure WHERE content_id = ? AND version = ?",
+        vec![T(reference.content_id.to_string()), I(version)],
+    )
+    .await?;
+    if erased.is_empty() {
+        Err(storage_error("missing session content"))
+    } else {
+        Ok(erased_turn_text(slot))
+    }
+}
+
 /// The projection row plus the session's stream version.
 async fn session_row(
     connection: &::turso::Connection,
@@ -1255,8 +1287,10 @@ impl AiSessionReadPort for TursoTopicStore {
                     AiSessionEvent::QuestionAnswered {
                         question, answer, ..
                     } => {
-                        let question_text = snapshot_content(&read, &question).await?;
-                        let answer_text = snapshot_content(&read, &answer).await?;
+                        let question_text =
+                            snapshot_turn_text(&read, &question, TurnSlot::Question).await?;
+                        let answer_text =
+                            snapshot_turn_text(&read, &answer, TurnSlot::Answer).await?;
                         turns.push(SessionTurn {
                             question: question_text,
                             answer: answer_text,

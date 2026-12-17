@@ -37,6 +37,7 @@ const FAULT_TRIGGER: &str = "ideapot_conformance_fault";
 
 struct ActiveBackend {
     database: Arc<turso::Database>,
+    commit: TursoCommit,
     armed: StdMutex<bool>,
     hold: Mutex<Option<PendingHold>>,
 }
@@ -105,6 +106,7 @@ impl PersistenceHarness for TursoHarness {
         let commit = TursoCommit::new(database.clone());
         let backend = Arc::new(ActiveBackend {
             database,
+            commit: commit.clone(),
             armed: StdMutex::new(false),
             hold: Mutex::new(None),
         });
@@ -127,6 +129,16 @@ impl PersistenceHarness for TursoHarness {
             data_processing: Arc::new(legacy_store(commit.clone())),
             sessions: Arc::new(legacy_store(commit)),
         }
+    }
+
+    async fn content_eraser(&self) -> Arc<dyn ideapot_application::ports::ContentEraserPort> {
+        let backend = self
+            .active
+            .lock()
+            .await
+            .clone()
+            .expect("fresh database before erasing content");
+        Arc::new(backend.commit.clone())
     }
 
     async fn fail_next_commit_at(&self, stage: CommitStage) {
@@ -397,7 +409,9 @@ async fn model_admission_conformance() {
 #[allow(clippy::disallowed_methods)]
 #[tokio::test]
 async fn material_deletion_conformance() {
-    let transcript = persistence::run_material_deletion(&TursoHarness::default()).await;
+    let harness = TursoHarness::default();
+    let transcript = persistence::run_material_deletion(&harness).await;
+    turso_no_residual_copies(&harness).await;
     if let Some(path) = std::env::var_os("IDEAPOT_CONFORMANCE_REPORT") {
         std::fs::write(persistence::material_deletion_report(&path), &transcript)
             .expect("write turso material-deletion transcript");
@@ -521,6 +535,181 @@ fn registered_material(owner: Uuid, topic: Uuid) -> DomainEvent {
         offline: None,
         connector: None,
     })
+}
+
+/// No table of the database still holds the text of what the last scenario
+/// (the connector import) erased: every column of every table is searched
+/// for it, so a projection, index, receipt or cache row that copied a body
+/// would be found. The control text that stayed is found in the content table
+/// alone.
+async fn turso_no_residual_copies(harness: &TursoHarness) {
+    let database = harness
+        .active
+        .lock()
+        .await
+        .clone()
+        .expect("fresh database before the residual scan")
+        .database
+        .clone();
+    let connection = connect(&database).expect("residual scan connection");
+    let mut tables = Vec::new();
+    let mut rows = connection
+        .query(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+            (),
+        )
+        .await
+        .expect("table names");
+    while let Some(row) = rows.next().await.expect("table row") {
+        tables.push(row.get::<String>(0).expect("table name"));
+    }
+    let mut columns = Vec::new();
+    for table in &tables {
+        let mut rows = connection
+            .query(&format!("PRAGMA table_info({table})"), ())
+            .await
+            .expect("column names");
+        while let Some(row) = rows.next().await.expect("column row") {
+            columns.push((table.clone(), row.get::<String>(1).expect("column name")));
+        }
+    }
+    assert!(columns.len() > 30, "the schema was read");
+    let holders = |needle: &'static str| {
+        let (connection, columns) = (&connection, &columns);
+        async move {
+            let mut found = Vec::new();
+            for (table, column) in columns {
+                let count = upgrade_scalar(
+                    connection,
+                    &format!(
+                        "SELECT COUNT(*) FROM {table} WHERE instr(CAST({column} AS TEXT), '{needle}') > 0"
+                    ),
+                )
+                .await;
+                if count > 0 {
+                    found.push(format!("{table}.{column}"));
+                }
+            }
+            found
+        }
+    };
+    for erased in [
+        "Online first text",
+        "Online second text",
+        "Online third text",
+        "Online fourth text",
+        "marker-2",
+    ] {
+        assert!(holders(erased).await.is_empty(), "{erased} is still stored");
+    }
+    assert_eq!(
+        holders("Other online text").await,
+        vec!["topic_content.body".to_owned()],
+        "the control text is held by the content table alone"
+    );
+}
+
+/// What the database itself holds after an erasure: the bodies are rows that
+/// What the database itself holds after an erasure: the bodies are rows that
+/// no longer exist, each erasure record names only the reference and its
+/// request, an erasure that fails midway removes nothing and records nothing,
+/// and the retry reaches the same rows as an uninterrupted one.
+#[tokio::test]
+async fn content_erasure_in_the_database() {
+    use ideapot_application::ports::ContentEraserPort;
+
+    let (_file, database) = UpgradeDb::open().await;
+    migrate(&database).await.expect("erasure migrations");
+    let commit = TursoCommit::new(database.clone());
+    let stream = Uuid::from_u128(0x42501);
+    let erased_id = Uuid::from_u128(0x42502);
+    let kept_id = Uuid::from_u128(0x42504);
+    let reference = |content_id: Uuid, version| ContentRef {
+        content_id,
+        version,
+    };
+    let write = |content_id: Uuid, version, body: &str| ideapot_application::ContentWrite {
+        reference: reference(content_id, version),
+        body: body.into(),
+    };
+    let event = DomainEvent::CommentAdded(ideapot_application::CommentAdded {
+        comment_id: 1,
+        author_id: "erasure".into(),
+        body: "erasure fixture".into(),
+        reputation_score: ideapot_kernel::Decimal::new(100, 0),
+        parent_id: None,
+        visibility: ideapot_application::CommentVisibility::Public,
+    });
+    let mut seed = upgrade_batch(0x1001, stream, 0, event);
+    seed.content_writes = vec![
+        write(erased_id, 1, "first"),
+        write(erased_id, 2, "second"),
+        write(kept_id, 1, "unrelated"),
+    ];
+    commit.commit(seed).await.expect("erasure fixture commit");
+    let connection = connect(&database).expect("erasure inspection connection");
+    let rows = |table: &'static str, content_id: Uuid| {
+        let connection = &connection;
+        async move {
+            upgrade_scalar(
+                connection,
+                &format!("SELECT COUNT(*) FROM {table} WHERE content_id = '{content_id}'"),
+            )
+            .await
+        }
+    };
+    let events_before = upgrade_scalar(&connection, "SELECT COUNT(*) FROM events").await;
+    let doomed = vec![reference(erased_id, 1), reference(erased_id, 2)];
+    let cause = Uuid::from_u128(0x42505);
+
+    // The second delete fails: the first one is rolled back with it.
+    connect(&database)
+        .expect("erase fault installation connection")
+        .execute_batch(&format!(
+            "CREATE TRIGGER {FAULT_TRIGGER} BEFORE DELETE ON topic_content \
+             WHEN OLD.version = 2 \
+             BEGIN SELECT RAISE(ABORT, 'conformance erase failure'); END"
+        ))
+        .await
+        .expect("install erase fault trigger");
+    assert!(
+        commit.erase(cause, &doomed).await.is_err(),
+        "the failing delete"
+    );
+    assert_eq!(rows("topic_content", erased_id).await, 2);
+    assert_eq!(rows("content_erasure", erased_id).await, 0);
+    assert!(commit.erased(&doomed).await.expect("records").is_empty());
+    connect(&database)
+        .expect("erase fault removal connection")
+        .execute_batch(&format!("DROP TRIGGER IF EXISTS {FAULT_TRIGGER};"))
+        .await
+        .expect("remove erase fault trigger");
+
+    // The retry: no row is left for the erased content, a record names each
+    // reference and the request, the unrelated row and the ledger are as
+    // they were, and an erasure by a later request keeps the first cause.
+    commit.erase(cause, &doomed).await.expect("retry");
+    assert_eq!(rows("topic_content", erased_id).await, 0);
+    assert_eq!(rows("content_erasure", erased_id).await, 2);
+    assert_eq!(rows("topic_content", kept_id).await, 1);
+    assert_eq!(rows("content_erasure", kept_id).await, 0);
+    assert_eq!(
+        upgrade_scalar(&connection, "SELECT COUNT(*) FROM events").await,
+        events_before
+    );
+    commit
+        .erase(Uuid::from_u128(0x42506), &doomed)
+        .await
+        .expect("a later request");
+    let records = commit.erased(&doomed).await.expect("records");
+    assert_eq!(records.len(), 2);
+    assert!(records.iter().all(|record| record.cause_event_id == cause));
+    assert_eq!(
+        ideapot_application::ports::ContentStorePort::get(&commit, &doomed[0])
+            .await
+            .expect("read"),
+        None
+    );
 }
 
 async fn upgrade_scalar(connection: &turso::Connection, sql: &str) -> i64 {

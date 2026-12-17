@@ -857,11 +857,22 @@ pub fn present_breadth_depth_checks(
         .map(|(check, source)| {
             let request: BreadthDepthCheckRequest = serde_json::from_str(&check.question)
                 .map_err(|_| AiSessionCommandError::Storage)?;
-            let mut output: BreadthDepthCheckOutput =
-                serde_json::from_str(&check.answer).map_err(|_| AiSessionCommandError::Storage)?;
+            let withheld = impact.withholds(check.answer_ref.content_id);
+            let mut output: BreadthDepthCheckOutput = match serde_json::from_str(&check.answer) {
+                Ok(output) => output,
+                // The output of an erased answer: no findings, members or
+                // counts are left to show.
+                Err(_) if withheld => BreadthDepthCheckOutput {
+                    answer: crate::ModelAnswer::withheld(),
+                    considered_members: Vec::new(),
+                    unrepresented_members: Vec::new(),
+                    records_used: crate::RecordsUsed::default(),
+                },
+                Err(_) => return Err(AiSessionCommandError::Storage),
+            };
             // Made from an original whose deletion was requested: the areas
             // the member named stay, the AI's findings and proposals do not.
-            if impact.withholds(check.answer_ref.content_id) {
+            if withheld {
                 output.answer = crate::ModelAnswer::withheld();
             }
             let mut areas: Vec<BreadthDepthAreaView> = request

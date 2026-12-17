@@ -5,6 +5,8 @@
 //! repeated one leaves untouched, what no reader or reuse path gets back, and
 //! how a request races a read and a reuse.
 
+mod erasure;
+
 use super::officialization::officialization_events;
 use super::*;
 use crate::recovery::{EffectKind, RecoveryEffect};
@@ -1437,6 +1439,48 @@ async fn dependent_copies(
         others_before
     );
     transcript.push_str("material_deletion_dependents_third_member: shares unchanged\n");
+
+    // The copies are now taken out of the store itself.
+    let removed = vec![
+        reference(base + 1, 1),
+        copied_body(1),
+        copied_body(2),
+        turn_a.clone(),
+        summary_copied.clone(),
+        turn_reader.clone(),
+    ];
+    let kept = vec![
+        reference(base + 3, 1),
+        reference(UNRELATED.as_u128() * 16 + 1, 1),
+        reference(UNRELATED.as_u128() * 16 + 2, 1),
+        turn_unrelated.clone(),
+        summary_unrelated.clone(),
+        turn_claim.clone(),
+        reference(0x82401, 1),
+        reference(0x82403, 1),
+        reference(0x82405, 1),
+        reference(0x82501, 1),
+        reference(0x82301, 1),
+        reference(0x82f10, 1),
+        reference(0x82f11, 1),
+    ];
+    Box::pin(erasure::erase_dependent_copies(
+        h,
+        &p,
+        &erasure::DependentCopies {
+            rig: &rig,
+            owner,
+            reader,
+            admin,
+            cause,
+            removed,
+            kept,
+            turn_copied: turn_a.clone(),
+            turn_unrelated: turn_unrelated.clone(),
+        },
+        transcript,
+    ))
+    .await;
 }
 
 /// A web import with two versions (the second adopted) and two observations
@@ -1821,4 +1865,33 @@ async fn online_copies(
     let (_, again) = read(&p, owner, reader, admin, cause).await;
     assert_eq!(again, line, "material_deletion: re-read");
     transcript.push_str("material_deletion_online_refresh: refused fetches=0 writes=0 list=same\n");
+
+    // The copies are now taken out of the store itself.
+    let other = p
+        .reader
+        .load_events(ONLINE_OTHER)
+        .await
+        .expect("material_deletion: other import stream")
+        .into_iter()
+        .find_map(|recorded| match recorded.event {
+            DomainEvent::MaterialRegistered(event) => Some(event),
+            _ => None,
+        })
+        .expect("material_deletion: the other import is registered");
+    let mut kept = vec![other.title, other.body];
+    kept.extend(other.original_location);
+    kept.extend(other.source_revision);
+    kept.extend([reference(0x83301, 1), reference(0x83f10, 1)]);
+    Box::pin(erasure::erase_online_copies(
+        h,
+        &p,
+        &erasure::OnlineCopies {
+            rig: &rig,
+            owner,
+            cause,
+            kept,
+        },
+        transcript,
+    ))
+    .await;
 }

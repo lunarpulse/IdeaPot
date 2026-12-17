@@ -15,11 +15,13 @@ use super::conformance::persistence::{
     CommitHold, CommitStage, PersistenceHarness, PersistencePorts,
 };
 use crate::{
+    ports::ai_session::TurnSlot,
     ports::realtime::{EventScope, ReplayBatch, SequencedEvent},
     ports::{
         AttachmentReservation, CommandExecutionGuard, CommitBatch, CommitPort, CommitReceipt,
-        ContentStorePort, IdempotencyKey, LedgerReaderPort, PortError, ProjectionSnapshot,
-        ProjectionStorePort, ProjectionVersion, ProjectionWrite, ReservationState,
+        ContentEraserPort, ContentStorePort, ErasedContent, IdempotencyKey, LedgerReaderPort,
+        PortError, ProjectionSnapshot, ProjectionStorePort, ProjectionVersion, ProjectionWrite,
+        ReservationState,
     },
     ContentRef, MaterialAttachment, RecordedDomainEvent,
 };
@@ -28,6 +30,8 @@ use crate::{
 struct State {
     events: Vec<(LedgerPosition, RecordedDomainEvent)>,
     content: HashMap<(Uuid, u64), String>,
+    /// References whose body was erased, with the request that erased it.
+    erased: HashMap<(Uuid, u64), Uuid>,
     attachments: HashMap<(Uuid, u64), MaterialAttachment>,
     reservations: HashMap<BlobKey, AttachmentReservation>,
     idempotency: HashMap<IdempotencyKey, ([u8; 32], CommitReceipt)>,
@@ -246,7 +250,8 @@ impl CommitPort for MemoryCommitPort {
             }
         }
         for reference in references {
-            if state.content.contains_key(&reference) {
+            // An erased reference is never written again.
+            if state.content.contains_key(&reference) || state.erased.contains_key(&reference) {
                 return Err(PortError::Conflict);
             }
         }
@@ -359,6 +364,39 @@ impl CommitPort for MemoryCommitPort {
             (batch.idempotency.request_digest, receipt.clone()),
         );
         Ok(receipt)
+    }
+}
+
+#[async_trait]
+impl ContentEraserPort for MemoryCommitPort {
+    async fn erase(
+        &self,
+        cause_event_id: Uuid,
+        references: &[ContentRef],
+    ) -> Result<(), PortError> {
+        let mut state = self.state.lock();
+        for reference in references {
+            let key = (reference.content_id, reference.version);
+            state.content.remove(&key);
+            state.erased.entry(key).or_insert(cause_event_id);
+        }
+        Ok(())
+    }
+
+    async fn erased(&self, references: &[ContentRef]) -> Result<Vec<ErasedContent>, PortError> {
+        let state = self.state.lock();
+        Ok(references
+            .iter()
+            .filter_map(|reference| {
+                state
+                    .erased
+                    .get(&(reference.content_id, reference.version))
+                    .map(|cause| ErasedContent {
+                        reference: reference.clone(),
+                        cause_event_id: *cause,
+                    })
+            })
+            .collect())
     }
 }
 
@@ -881,6 +919,25 @@ fn memory_content(state: &State, reference: &ContentRef) -> Result<String, PortE
         .ok_or(PortError::NotFound)
 }
 
+/// The text of a turn's question or answer: the stored body, or for a
+/// reference that was erased the text a reader gets of an erased output (see
+/// [`crate::ports::ai_session::erased_turn_text`]). A body that is missing
+/// without an erasure record is still an error.
+fn memory_turn_text(
+    state: &State,
+    reference: &ContentRef,
+    slot: crate::ports::ai_session::TurnSlot,
+) -> Result<String, PortError> {
+    let key = (reference.content_id, reference.version);
+    match state.content.get(&key) {
+        Some(body) => Ok(body.clone()),
+        None if state.erased.contains_key(&key) => {
+            Ok(crate::ports::ai_session::erased_turn_text(slot))
+        }
+        None => Err(PortError::NotFound),
+    }
+}
+
 #[async_trait]
 impl crate::AiSessionReadPort for MemoryCommitPort {
     async fn session_content(
@@ -929,8 +986,8 @@ impl crate::AiSessionReadPort for MemoryCommitPort {
                     answer,
                     ..
                 }) => turns.push(crate::SessionTurn {
-                    question: memory_content(&state, question)?,
-                    answer: memory_content(&state, answer)?,
+                    question: memory_turn_text(&state, question, TurnSlot::Question)?,
+                    answer: memory_turn_text(&state, answer, TurnSlot::Answer)?,
                     question_ref: question.clone(),
                     answer_ref: answer.clone(),
                     event_id: recorded.header.event_id,
@@ -1256,6 +1313,9 @@ impl PersistenceHarness for MemoryPersistenceHarness {
             data_processing: store.clone(),
             projections: store,
         }
+    }
+    async fn content_eraser(&self) -> Arc<dyn ContentEraserPort> {
+        self.active()
     }
     async fn fail_next_commit_at(&self, stage: CommitStage) {
         self.active().fail_next_commit_at(stage);

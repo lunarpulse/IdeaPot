@@ -22,6 +22,7 @@ pub mod concept;
 pub mod connector;
 pub mod connector_lineage;
 pub mod connector_scope;
+pub mod content_erasure;
 pub mod context_assembler;
 mod context_change;
 mod context_reason;

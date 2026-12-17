@@ -208,10 +208,10 @@ pub use ports::notification::{
 };
 pub use ports::persistence::{
     AttachmentReservation, AttachmentWrite, CommandExecutionGuard, CommitBatch, CommitPort,
-    CommitReceipt, ContentStorePort, ContentWrite, ExpectedStreamVersion, IdempotencyKey,
-    IdempotencyRecord, PortError, ProjectionSnapshot, ProjectionStorePort, ProjectionVersion,
-    ProjectionWrite, ReservationState, TopicSnapshotGuard, TopicSnapshotGuardScope,
-    TOPIC_PROJECTION_NAME,
+    CommitReceipt, ContentEraserPort, ContentStorePort, ContentWrite, ErasedContent,
+    ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, PortError, ProjectionSnapshot,
+    ProjectionStorePort, ProjectionVersion, ProjectionWrite, ReservationState, TopicSnapshotGuard,
+    TopicSnapshotGuardScope, TOPIC_PROJECTION_NAME,
 };
 pub use ports::progress::{JobProgress, NoProgress, StageHook};
 pub use ports::projection::{
@@ -283,6 +283,9 @@ pub use services::connector_scope::{
     check_connector_scope_request, grant_connector_scope, read_connector_scopes,
     revoke_connector_scope, ConnectorScopeCommandPorts, ConnectorScopeError, ConnectorScopeOutcome,
     ConnectorScopeRequest, ScopeTarget,
+};
+pub use services::content_erasure::{
+    erase_requested, ErasureReport, TargetErasure, TargetState, Unconfirmed,
 };
 pub use services::context_assembler::{
     BREADTH_DEPTH_ASSEMBLY_VERSION, BREADTH_DEPTH_PROMPT_PREFIX,

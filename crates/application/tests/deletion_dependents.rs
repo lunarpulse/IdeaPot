@@ -558,6 +558,41 @@ impl Session<'_> {
         Made { question, answer }
     }
 
+    /// An output of one purpose (a check, a draft, a wording suggestion): its
+    /// stored request and its stored output body, recorded as made from `inputs`.
+    async fn purposed(
+        &mut self,
+        number: u128,
+        purpose: &str,
+        request: &str,
+        output: &str,
+        inputs: Inputs,
+    ) -> Made {
+        let question = reference(0x9000 + number * 10);
+        let answer = reference(0x9000 + number * 10 + 1);
+        self.push(
+            AiSessionEvent::QuestionAnswered {
+                session_id: self.id,
+                owner_id: id(self.owner),
+                question: question.clone(),
+                answer: answer.clone(),
+            },
+            vec![
+                ContentWrite {
+                    reference: question.clone(),
+                    body: request.into(),
+                },
+                ContentWrite {
+                    reference: answer.clone(),
+                    body: output.into(),
+                },
+            ],
+        )
+        .await;
+        self.evidence(&answer, purpose, inputs).await;
+        Made { question, answer }
+    }
+
     async fn summary(
         &mut self,
         number: u128,
@@ -752,6 +787,195 @@ impl Case {
             .await
             .expect("the request is accepted");
     }
+}
+
+/// A stored answer with one finding, as every purpose wraps it.
+fn model_answer_with(line: &str) -> ModelAnswer {
+    let mut answer = ModelAnswer::withheld();
+    answer.stale.clear();
+    answer.evidence = vec![line.into()];
+    answer
+}
+
+#[tokio::test]
+async fn erased_outputs_of_every_purpose_still_read_as_withheld() {
+    use ideapot_application::ports::ai_session::{
+        AreaImportance, BreadthDepthCheckOutput, BreadthDepthCheckRequest, CheckArea, RecordsUsed,
+        WordingClarificationOutput, WordingClarificationProposal,
+    };
+    use ideapot_domain::ai_session::{
+        BREADTH_DEPTH_CHECK_PURPOSE, CLAIM_DRAFT_PROPOSAL_PURPOSE, WORDING_CLARIFICATION_PURPOSE,
+    };
+
+    let w = World::new().await;
+    let m = w.register(OWNER, "Topic members", "Original M text").await;
+    let m_body = w.body(m, 1);
+    let mut s = w.session(OWNER, 1);
+    let session = s.id;
+    let inputs = || Inputs {
+        content: vec![m_body.clone()],
+        events: Vec::new(),
+    };
+    let check = s
+        .purposed(
+            1,
+            BREADTH_DEPTH_CHECK_PURPOSE,
+            &serde_json::to_string(&BreadthDepthCheckRequest {
+                areas: vec![CheckArea {
+                    label: "Cost".into(),
+                    importance: AreaImportance::Normal,
+                }],
+            })
+            .unwrap(),
+            &serde_json::to_string(&BreadthDepthCheckOutput {
+                answer: model_answer_with("Finding from M"),
+                considered_members: vec![id(OWNER)],
+                unrepresented_members: Vec::new(),
+                records_used: RecordsUsed::default(),
+            })
+            .unwrap(),
+            inputs(),
+        )
+        .await;
+    let pin = MaterialCitation {
+        material_id: m,
+        version: 1,
+    };
+    let draft = s
+        .purposed(
+            2,
+            CLAIM_DRAFT_PROPOSAL_PURPOSE,
+            &serde_json::to_string(
+                &ideapot_application::services::claim_drafts::ClaimDraftRequest {
+                    materials: vec![pin.clone()],
+                },
+            )
+            .unwrap(),
+            &serde_json::to_string(
+                &ideapot_application::services::claim_drafts::ClaimDraftOutput {
+                    body: "Draft text from M".into(),
+                    citations: Vec::new(),
+                    inputs: vec![pin],
+                    partial_perspective: Default::default(),
+                },
+            )
+            .unwrap(),
+            inputs(),
+        )
+        .await;
+    let mut wording = model_answer_with("Suggestion from M");
+    wording.clarification = Some(WordingClarificationProposal {
+        wording: "Clearer wording from M".into(),
+        conditions: String::new(),
+        uncertainty: String::new(),
+        change_points: Vec::new(),
+    });
+    let suggestion = s
+        .purposed(
+            3,
+            WORDING_CLARIFICATION_PURPOSE,
+            "wording request",
+            &serde_json::to_string(&WordingClarificationOutput {
+                answer: wording,
+                topic_version: 1,
+                wording_version: 1,
+                unchanged: false,
+                premises_used: 0,
+                premises_omitted: 0,
+            })
+            .unwrap(),
+            inputs(),
+        )
+        .await;
+    let before = w.view(session).await;
+    assert_eq!(before.breadth_depth_checks.len(), 1);
+    assert_eq!(before.claim_drafts.len(), 1);
+    assert_eq!(before.wording_clarifications.len(), 1);
+    w.send(OWNER, 0x7001, delete(m)).await.unwrap();
+
+    let present = |view: &AiSessionView, snapshot: &WorkbenchSnapshot, impact: &AiImpact| {
+        (
+            present_breadth_depth_checks(id(OWNER), snapshot, view, impact).unwrap(),
+            present_claim_drafts(id(OWNER), snapshot, view, impact).unwrap(),
+            present_wording_clarifications(id(OWNER), snapshot, view, impact).unwrap(),
+        )
+    };
+    let snapshot = w.snapshot().await;
+    let impact = w.impact(OWNER, session).await;
+    let withheld_before = present(&before, &snapshot, &impact);
+    for made in [&check, &draft, &suggestion] {
+        assert!(impact.withholds(made.answer.content_id));
+    }
+
+    // Erased: every presenter still reads the session, and shows what a
+    // withheld output showed, less the numbers that were stored in its body.
+    let trace = RemovalTargets::trace(&snapshot, w.store.as_ref(), w.request_event(m))
+        .await
+        .unwrap()
+        .unwrap();
+    let report = erase_requested(w.store.as_ref(), &trace).await;
+    assert!(report.texts_removed(), "{report:?}");
+    for made in [&check, &draft, &suggestion] {
+        assert_eq!(w.store.content(&made.answer), None, "an erased output");
+        assert!(w.store.content(&made.question).is_some());
+    }
+    let after = w.view(session).await;
+    let (checks, drafts, suggestions) = present(&after, &snapshot, &impact);
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].answer, ModelAnswer::withheld());
+    assert!(checks[0].answer.coverage.is_empty() && checks[0].proposals.is_none());
+    assert_eq!(checks[0].areas.len(), withheld_before.0[0].areas.len());
+    assert_eq!(
+        drafts, withheld_before.1,
+        "a revoked draft shows its handle only"
+    );
+    assert_eq!(suggestions.len(), 1);
+    assert!(suggestions[0].wording.is_empty());
+    assert_eq!(suggestions[0].stale, withheld_before.2[0].stale);
+    // Adopting the draft is refused the same way erased or not.
+    let proposal = after.claim_drafts[0]
+        .provenance
+        .as_ref()
+        .unwrap()
+        .command_id;
+    let recording = RecordingCommitPort::new(w.store.clone(), w.recorder.clone());
+    let adopted = ideapot_application::services::workbench::handle_workbench_with_adoption(
+        WorkbenchCommandPorts {
+            commit: &recording,
+            reads: w.store.clone(),
+            access: w.store.clone(),
+            blobs: &MemoryBlobStore::new(),
+            content_store: w.store.as_ref(),
+            extraction: &StubExtractionPort::new(),
+            ids: &w.ids,
+            clock: &w.clock,
+        },
+        Some(w.store.as_ref()),
+        &person(OWNER),
+        WorkbenchCommandWire {
+            command_id: id(0x7002),
+            topic_id: w.topic,
+            action: WorkbenchActionWire::AdoptClaimDraft {
+                session_id: session,
+                proposal_id: proposal,
+                claim: ClaimDraftReviewWire {
+                    body: "Human claim".into(),
+                    form: "Insight".into(),
+                    state: "Uncertainty".into(),
+                    evidence: vec![MaterialCitationWire {
+                        material_id: m,
+                        version: 1,
+                    }],
+                    condition: None,
+                    scope: Some("This topic".into()),
+                    review_result: None,
+                    interprets: Vec::new(),
+                },
+            },
+        },
+    )
+    .await;
+    assert_eq!(adopted, Err(WorkbenchError::NotFound));
 }
 
 #[tokio::test]

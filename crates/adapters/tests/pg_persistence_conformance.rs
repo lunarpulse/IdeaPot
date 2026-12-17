@@ -19,8 +19,8 @@ use ideapot_application::{
         material_deletion_report, model_admission_report, run, run_material_deletion,
         run_model_admission, CommitHold, CommitStage, PersistenceHarness, PersistencePorts,
     },
-    CommentAdded, CommentVisibility, CommitBatch, CommitReceipt, ContentRef, DomainEvent,
-    IdempotencyKey, RecordedDomainEvent,
+    CommentAdded, CommentVisibility, CommitBatch, CommitReceipt, ContentEraserPort, ContentRef,
+    DomainEvent, IdempotencyKey, RecordedDomainEvent,
 };
 use ideapot_kernel::{
     hashchain::{Actor, ActorKind, EventHeader},
@@ -211,6 +211,17 @@ impl PersistenceHarness for PgHarness {
             reader: Arc::new(PgLedgerReader::new(pool.clone())),
             projections: Arc::new(PgProjectionStateStore::new(pool)),
         }
+    }
+
+    async fn content_eraser(&self) -> Arc<dyn ContentEraserPort> {
+        let database = self
+            .databases
+            .lock()
+            .await
+            .active
+            .clone()
+            .expect("fresh database before erasing content");
+        Arc::new(PgTopicStore::new(database.pool.clone(), [7; 32]))
     }
 
     async fn fail_next_commit_at(&self, stage: CommitStage) {
@@ -563,6 +574,193 @@ fn denied_commit_batch(owner: Uuid) -> CommitBatch {
     }
 }
 
+/// No table of the database still holds the text of what the last scenario
+/// (the connector import) erased: every text, JSON and byte column of every
+/// table is searched for it, so a projection, index, receipt or cache row
+/// that copied a body would be found. The control text that stayed is found
+/// in the content table alone.
+async fn pg_no_residual_copies(harness: &PgHarness) {
+    let scenario = "pg_no_residual_copies";
+    let pool = harness
+        .databases
+        .lock()
+        .await
+        .active
+        .as_ref()
+        .expect(scenario)
+        .pool
+        .clone();
+    let columns: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT table_name::text, column_name::text, data_type::text \
+         FROM information_schema.columns WHERE table_schema = 'public' \
+           AND data_type IN ('text', 'character varying', 'json', 'jsonb', 'bytea')",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect(scenario);
+    assert!(columns.len() > 30, "{scenario}: the schema was read");
+    let holders = |needle: &'static str| {
+        let (pool, columns) = (pool.clone(), columns.clone());
+        async move {
+            let mut found = Vec::new();
+            for (table, column, data_type) in &columns {
+                let sql = if data_type == "bytea" {
+                    format!(
+                        "SELECT COUNT(*) FROM \"{table}\" \
+                         WHERE position(convert_to($1, 'UTF8') in \"{column}\") > 0"
+                    )
+                } else {
+                    format!(
+                        "SELECT COUNT(*) FROM \"{table}\" WHERE strpos(\"{column}\"::text, $1) > 0"
+                    )
+                };
+                let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+                    .bind(needle)
+                    .fetch_one(&pool)
+                    .await
+                    .expect(scenario);
+                if count > 0 {
+                    found.push(format!("{table}.{column}"));
+                }
+            }
+            found
+        }
+    };
+    for erased in [
+        "Online first text",
+        "Online second text",
+        "Online third text",
+        "Online fourth text",
+        "marker-2",
+    ] {
+        assert!(
+            holders(erased).await.is_empty(),
+            "{scenario}: {erased} is still stored"
+        );
+    }
+    assert_eq!(
+        holders("Other online text").await,
+        vec!["topic_content.body".to_owned()],
+        "{scenario}: the control text is held by the content table alone"
+    );
+}
+
+/// What the database itself holds after an erasure: the bodies are rows that
+/// What the database itself holds after an erasure: the bodies are rows that
+/// no longer exist, each erasure record names only the reference and its
+/// request, an erasure that fails midway removes nothing and records nothing,
+/// and the retry reaches the same rows as an uninterrupted one.
+async fn pg_content_erasure(harness: &PgHarness) {
+    let scenario = "pg_content_erasure";
+    let ports = harness.fresh().await;
+    let pool = harness
+        .databases
+        .lock()
+        .await
+        .active
+        .as_ref()
+        .expect(scenario)
+        .pool
+        .clone();
+    let owner = harness.fixture_principals()[0];
+    let erased_id = Uuid::from_u128(0x42502);
+    let kept_id = Uuid::from_u128(0x42504);
+    let reference = |content_id: Uuid, version| ContentRef {
+        content_id,
+        version,
+    };
+    let mut seed = denied_commit_batch(owner);
+    seed.content_writes.push(ContentWrite {
+        reference: reference(kept_id, 1),
+        body: "unrelated".into(),
+    });
+    ports.commit.commit(seed).await.expect(scenario);
+    let doomed = vec![reference(erased_id, 1), reference(erased_id, 2)];
+    let eraser = harness.content_eraser().await;
+    let cause = Uuid::from_u128(0x42505);
+    let rows = |table: &'static str, content_id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+                "SELECT COUNT(*) FROM {table} WHERE content_id = $1"
+            )))
+            .bind(content_id.to_string())
+            .fetch_one(&pool)
+            .await
+            .expect(scenario)
+        }
+    };
+    let events = || {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM events")
+                .fetch_one(&pool)
+                .await
+                .expect(scenario)
+        }
+    };
+    let events_before = events().await;
+
+    // The second delete fails: the first one is rolled back with it.
+    sqlx::raw_sql(
+        "CREATE FUNCTION conformance_deny_delete() RETURNS trigger LANGUAGE plpgsql AS $deny$ \
+         BEGIN RAISE EXCEPTION 'conformance erase failure'; END; $deny$; \
+         CREATE TRIGGER conformance_deny_delete BEFORE DELETE ON topic_content \
+         FOR EACH ROW WHEN (OLD.version = 2) EXECUTE FUNCTION conformance_deny_delete();",
+    )
+    .execute(&pool)
+    .await
+    .expect(scenario);
+    assert!(
+        eraser.erase(cause, &doomed).await.is_err(),
+        "{scenario}: the failing delete"
+    );
+    assert_eq!(rows("topic_content", erased_id).await, 2, "{scenario}");
+    assert_eq!(rows("content_erasure", erased_id).await, 0, "{scenario}");
+    assert!(eraser.erased(&doomed).await.expect(scenario).is_empty());
+    sqlx::raw_sql(
+        "DROP TRIGGER conformance_deny_delete ON topic_content; \
+         DROP FUNCTION conformance_deny_delete();",
+    )
+    .execute(&pool)
+    .await
+    .expect(scenario);
+
+    // The retry: no row is left for the erased content, a record names each
+    // reference and the request, the unrelated row and the ledger are as
+    // they were, and an erasure by a later request keeps the first cause.
+    eraser.erase(cause, &doomed).await.expect(scenario);
+    assert_eq!(rows("topic_content", erased_id).await, 0, "{scenario}");
+    assert_eq!(rows("content_erasure", erased_id).await, 2, "{scenario}");
+    let causes: Vec<String> = sqlx::query_scalar(
+        "SELECT cause_event_id FROM content_erasure WHERE content_id = $1 ORDER BY version",
+    )
+    .bind(erased_id.to_string())
+    .fetch_all(&pool)
+    .await
+    .expect(scenario);
+    assert_eq!(causes, vec![cause.to_string(); 2], "{scenario}");
+    assert_eq!(rows("topic_content", kept_id).await, 1, "{scenario}");
+    assert_eq!(rows("content_erasure", kept_id).await, 0, "{scenario}");
+    assert_eq!(events().await, events_before, "{scenario}: ledger");
+    eraser
+        .erase(Uuid::from_u128(0x42506), &doomed)
+        .await
+        .expect(scenario);
+    let first_cause = eraser.erased(&doomed).await.expect(scenario);
+    assert!(
+        first_cause
+            .iter()
+            .all(|record| record.cause_event_id == cause),
+        "{scenario}: a second request keeps the first record"
+    );
+    assert_eq!(
+        ports.content.get(&doomed[0]).await.expect(scenario),
+        None,
+        "{scenario}: read"
+    );
+}
+
 async fn pg_permission_denials(harness: &PgHarness) {
     // The content trigger fails on the second write; the idempotency trigger
     // fails after all content and events. Both must roll back the whole batch.
@@ -858,8 +1056,13 @@ async fn pg_ledger_verification_conformance() {
 async fn material_deletion_conformance() {
     let harness = Arc::new(PgHarness::start().await);
     let suite_harness = Arc::clone(&harness);
-    let result =
-        tokio::spawn(async move { run_material_deletion(suite_harness.as_ref()).await }).await;
+    let result = tokio::spawn(async move {
+        let transcript = run_material_deletion(suite_harness.as_ref()).await;
+        pg_no_residual_copies(suite_harness.as_ref()).await;
+        pg_content_erasure(suite_harness.as_ref()).await;
+        transcript
+    })
+    .await;
     harness.finish().await;
     let transcript = match result {
         Ok(transcript) => transcript,

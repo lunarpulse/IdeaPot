@@ -883,3 +883,14 @@
 - 8.8 인계: 인용 파생물(주장·반론·논쟁·개념·관계·연결·결정 문구)은 구성원이 쓴 기록이라 막지도 제거하지도 않는다. 완료 판정은 이 목록을 "남은 사본"으로 세지 않는다. 요청은 원격 원본에 아무것도 하지 않으며(fetch 포트를 부르지 않음) 원격 삭제·접근 상실·복원·철회는 요청과 별개의 사실이다. 원격 원본이나 이미 읽혀 나간 바이트는 회수하지 않는다.
 - 차단 경로: 요청 뒤 connector 새로고침·채택·다시 가져오기·버전 비교는 등록자 판정·철회 검사 뒤, fetch·본문 읽기·쓰기 전에 `ONLINE_MATERIAL_UNAVAILABLE`로 거절된다. 요청과 겹친 새로고침은 자료 stream 버전 확인에서 `Conflict`가 된다(테스트로 고정). 채택·다시 가져오기도 같은 stream 확인을 거치지만 겹침 테스트는 새로고침만 있다. 멱등 replay는 그 앞이다(저장된 영수증은 본문이 없다).
 - 문구: `DeleteMaterialImpact`·`PendingDeletionNote`는 원격 원본을 건드리지 않는다는 말을 하지 않는다. 8.9의 삭제 화면이 connector 자료에 맞춘 문구를 정해야 한다.
+
+## 8.5 실삭제 확인 이월 (2026-12-17)
+
+- 해소 기록(AD-12 삭제 conformance): 위 "Add AD-12 content deletion conformance scenarios in epic 8" 이월 중 텍스트 본문 저장소(`ContentStorePort`)의 삭제는 8.5가 전달했다. `ContentEraserPort::erase`는 한 트랜잭션에서 `topic_content` 행을 지우고 `content_erasure`(참조·요청 원인 ID)를 남기며, 메모리·PG·Turso가 같은 transcript로 장애 후 재시도와 ID 전용 감사 이력 보존을 보인다(`material_deletion` conformance의 `material_erasure_*`). blob 바이트·첨부 메타데이터·백업은 해소되지 않았다.
+- 8.6 인계: `erase_requested`는 파일 원본의 blob 바이트와 `material_attachment` 행(blob key·digest·크기)을 지우지 않는다. 보고의 `TargetErasure::blob`이 아직 남은 바이트다. 이 행의 key가 8.6이 바이트를 찾는 유일한 경로이므로 8.6이 바이트 부재를 확인하기 전에 지우지 않는다.
+- 8.7 인계: 삭제는 `topic_content` 본문과 삭제 기록만 바꾼다. 복구용 기록 codec·재생 게이트(13.18)는 바꾸지 않았다. 백업으로 되돌린 DB에는 삭제 전 본문이 있으므로 복구본은 삭제 효과(요청 원인 ID 목록)를 다시 적용한 뒤에만 열어야 한다. `content_erasure`는 DB 안에 있어 복구로 함께 사라진다.
+- 8.8 인계: `ErasureReport::texts_removed()`는 저장소 본문의 부재 확인일 뿐이다. 완료 판정은 `trace`(출처 불명 출력)·남은 blob·백업·provider 사본·외부 전달을 따로 더해야 한다. PG의 dead tuple·WAL, 호스팅 저장소의 스냅샷은 이 확인에 들어 있지 않다. 원장 이벤트가 담은 첨부 digest와 연결 자료 `body_sha256`은 해시 체인의 일부라 지우지 않았다.
+- 8.9·8.12 인계: 제품 안에서 `erase_requested`를 부르는 곳이 아직 없다. 요청 직후 자동 실행할지(daemon 한 pass), 요청자의 재시도 조작으로 실행할지는 8.8·8.9가 정한다. 호출하는 쪽은 `RemovalTargets::trace`를 매번 새로 도출하고 `ErasureReport`의 `Unconfirmed` 사유(`EraseFailed`·`StillStored`·`Unreadable`·`NoErasureRecord`)만 화면에 낸다.
+- 읽기 계약: 삭제 기록이 있는 turn의 답변은 세션 읽기에서 `ModelAnswer::withheld()` JSON, 질문은 빈 문자열이다. 삭제 기록 없이 본문이 없는 참조는 여전히 읽기 오류다. withheld 출력의 본문은 공유·세션 요약 읽기가 읽지 않는다. 삭제 대상에 새 종류의 본문이 더해지면 그 읽기 경로도 같은 규칙을 따라야 한다.
+- 한계: `erase_requested`는 목록에 오른 참조(내용 ID와 버전)만 지운다. 같은 내용 ID의 목록에 없는 다른 버전이나, `RemovalTargets`가 아직 모르는 새 종류의 본문은 지우지 않는다. 새 종류의 본문 저장소가 생기면 `RemovalKind`에 더하고 이 삭제와 읽기 경로를 함께 고쳐야 한다. `ContentEraserPort::erase`는 원인 이벤트 ID가 실제 요청인지 확인하지 않는다(호출하는 서비스가 `RemovalTargets`에서 온 ID만 넘긴다). 삭제 기록은 그 참조를 처음 지운 요청의 ID를 가지며, 두 요청의 목록에 모두 오른 참조(두 원문에 의존한 출력)는 먼저 지운 요청의 ID로 남고 나중 요청의 pass도 `Removed`로 확인한다.
+- 투영·인덱스·캐시: 본문을 담은 테이블은 `topic_content`뿐이다. 토픽·세션·접근·작업대 투영은 참조·ID·버전만 가지며(`ai_session_projection`, `topic_list_projection`, `topic_workbench_stream_projection`, 투영 상태 키는 비어 있다), 명령 영수증(`command_idempotency`)은 대상 ID와 cursor만 가진다. 요청 안의 `CachedContent`는 한 번의 읽기 동안만 산다. 이 조사는 PG·Turso 두 저장소의 모든 문자열·JSON·바이트 열에서 지운 본문의 문자열을 찾는 conformance 검사(`pg_no_residual_copies`, `turso_no_residual_copies`)로 고정했다. 새 투영·색인·캐시가 본문을 복사하면 이 검사가 실패한다.

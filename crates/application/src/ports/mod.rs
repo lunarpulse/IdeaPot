@@ -66,9 +66,9 @@ pub use notification::{
 };
 pub use persistence::{
     workbench_topic_of, AttachmentReservation, AttachmentWrite, CommandExecutionGuard, CommitBatch,
-    CommitPort, CommitReceipt, ContentStorePort, ContentWrite, ExpectedStreamVersion,
-    IdempotencyKey, IdempotencyRecord, PortError, ProjectionSnapshot, ProjectionStorePort,
-    ProjectionVersion, ProjectionWrite, ReservationState, TopicSnapshotGuard,
+    CommitPort, CommitReceipt, ContentEraserPort, ContentStorePort, ContentWrite, ErasedContent,
+    ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, PortError, ProjectionSnapshot,
+    ProjectionStorePort, ProjectionVersion, ProjectionWrite, ReservationState, TopicSnapshotGuard,
     TopicSnapshotGuardScope, TOPIC_PROJECTION_NAME,
 };
 pub use presence::{PresenceBusPort, PresenceEntry, PresenceError, PresencePort, PresenceSnapshot};

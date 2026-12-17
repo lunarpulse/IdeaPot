@@ -11,7 +11,7 @@ use axum::{
 };
 use ideapot_application::RecoveryRecordPort;
 use ideapot_application::{
-    canonicalize, handle_membership, handle_open_topic,
+    canonicalize, erase_requested, handle_membership, handle_open_topic,
     ports::{
         identity::{with_request_principal, RequestIdentity},
         RecoveryRecordError,
@@ -29,7 +29,7 @@ use ideapot_application::{
     AiSessionEvent, CommitBatch, CommitPort, ContentRef, ContentWrite, DomainEvent,
     ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, LedgerReaderPort, MaterialCitation,
     MembershipAction, MembershipRequest, ModelAnswer, OpenTopicRequest, Principal,
-    RecordedDomainEvent, RecordingCommitPort,
+    RecordedDomainEvent, RecordingCommitPort, RemovalTargets, WorkbenchReadPort,
 };
 use ideapot_kernel::{
     hashchain::{Actor, ActorKind, EventHeader},
@@ -1018,4 +1018,45 @@ async fn the_request_is_judged_by_the_session_and_recorded_before_it_is_accepted
         assert!(!received_text.contains(hidden), "{hidden}");
     }
     assert_eq!(json(&session_of(admin, topic).await), admin_before);
+
+    // The copies are then taken out of the store. Every reader gets the same
+    // bytes as before: the stored text they were already denied is gone, and
+    // an unrelated output still reads.
+    let cause = store
+        .load_events(copied)
+        .await
+        .expect("material stream")
+        .into_iter()
+        .find_map(|recorded| match recorded.event {
+            DomainEvent::MaterialDeletionRequested(_) => Some(recorded.header.event_id),
+            _ => None,
+        })
+        .expect("the request is in the stream");
+    let snapshot = store
+        .workbench_snapshot(topic)
+        .await
+        .expect("snapshot")
+        .expect("topic");
+    let trace = RemovalTargets::trace(&snapshot, store.as_ref(), cause)
+        .await
+        .expect("trace")
+        .expect("the request is in the snapshot");
+    let report = erase_requested(store.as_ref(), &trace).await;
+    assert!(report.texts_removed(), "{report:?}");
+    for output in [reference(answer + 1), reference(answer_summary + 1)] {
+        assert_eq!(store.content(&output), None, "an erased output");
+    }
+    assert!(store.content(&reference(kept + 1)).is_some());
+    assert_eq!(json(&session_of(owner, topic).await), json(&owner_after));
+    assert_eq!(json(&shares_of(member, topic).await), json(&received_after));
+    assert_eq!(json(&session_of(admin, topic).await), admin_before);
+    assert!(json(&session_of(member, topic).await).contains("\"turns\""));
+    let own_shares = with_request_principal(
+        Some(actor(owner)),
+        ideapot_web::sharing::read_own_shares(topic),
+    )
+    .await
+    .expect("own shares");
+    let own_text = json(&own_shares);
+    assert!(!own_text.contains("Answer from the copied memo"));
 }

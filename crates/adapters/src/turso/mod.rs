@@ -69,6 +69,12 @@ pub async fn migrate(database: &::turso::Database) -> Result<(), PortError> {
         ))
         .await
         .map_err(commit::storage_error)?;
+    connect(database)?
+        .execute_batch(include_str!(
+            "../../../../migrations-turso/0009_content_erasure.sql"
+        ))
+        .await
+        .map_err(commit::storage_error)?;
     seed_data_processing_keys(database).await?;
     version_material_attachment(database).await?;
     // Files written by the first adapter (f003219) still carry numeric event

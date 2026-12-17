@@ -790,12 +790,13 @@ pub fn present_wording_clarifications(
         .iter()
         .enumerate()
         .map(|(index, turn)| {
-            let output: WordingClarificationOutput =
-                serde_json::from_str(&turn.answer).map_err(|_| AiSessionCommandError::Storage)?;
-            let proposal = output
-                .answer
-                .clarification
-                .ok_or(AiSessionCommandError::Storage)?;
+            let parsed = match serde_json::from_str::<WordingClarificationOutput>(&turn.answer) {
+                Ok(output) => Some(output),
+                // The output of an erased answer: it keeps no numbers, and it
+                // is revoked below by the same request that erased it.
+                Err(_) if impact.withholds(turn.answer_ref.content_id) => None,
+                Err(_) => return Err(AiSessionCommandError::Storage),
+            };
             let number = u32::try_from(index + 1).map_err(|_| AiSessionCommandError::Storage)?;
             let mut stale = impact.stale(turn.answer_ref.content_id);
             let revoked = super::key_questions::source_state(&lost, impact, turn)
@@ -813,8 +814,8 @@ pub fn present_wording_clarifications(
                 }
                 return Ok(WordingClarificationView {
                     number,
-                    topic_version: output.topic_version,
-                    wording_version: output.wording_version,
+                    topic_version: parsed.as_ref().map_or(0, |output| output.topic_version),
+                    wording_version: parsed.as_ref().map_or(0, |output| output.wording_version),
                     unchanged: false,
                     wording: String::new(),
                     conditions: None,
@@ -826,6 +827,11 @@ pub fn present_wording_clarifications(
                     stale,
                 });
             }
+            let output = parsed.ok_or(AiSessionCommandError::Storage)?;
+            let proposal = output
+                .answer
+                .clarification
+                .ok_or(AiSessionCommandError::Storage)?;
             let optional = |text: String| (!text.is_empty()).then_some(text);
             let captured = output.answer.partial_perspective;
             let perspective_omissions = captured.input_budget.map(|_| {
