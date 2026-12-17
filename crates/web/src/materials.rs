@@ -13,7 +13,8 @@ use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::connector::NewerOnlineVersionWire;
 use ideapot_wire::workbench::{
-    ChangeReasonWire, MaterialDetailWire, MaterialReadWire, MaterialWire, TopicWorkbenchWire,
+    ChangeReasonWire, DeletionProgressWire, DeletionReasonWire, DeletionStageWire,
+    MaterialDetailWire, MaterialReadWire, MaterialWire, TopicWorkbenchWire,
 };
 
 use crate::claim_record::{inaccessible_line, ClaimReference};
@@ -31,8 +32,9 @@ use crate::material_forms::{
 use crate::permission_panel::{effect_of, who_can_open, PanelRow, PermissionPanel};
 use crate::topic_frame::TopicFrameState;
 use crate::workbench::{
-    image_interpretation, offline_blocks, read_workbench_material_state_reflected, utc, utc_date,
-    ACCEPT_DOCX, ACCEPT_PDF,
+    image_interpretation, offline_blocks, read_workbench_deletion_progress,
+    read_workbench_material_state_reflected, retry_workbench_deletion, utc, utc_date, ACCEPT_DOCX,
+    ACCEPT_PDF,
 };
 use crate::workspace_nav::Area;
 
@@ -961,7 +963,7 @@ pub(crate) fn SourceRecord(
     let read = body_read();
     if read.deletion_pending {
         return rsx! {
-            PendingDeletionRecord { material_id, focus_deferred }
+            PendingDeletionRecord { topic_id, material_id, focus_deferred }
         };
     }
     let pending = read.pending;
@@ -1443,8 +1445,183 @@ fn MaterialSlot(
             SourceRecord { data, material, position, reload, onshare, focus_deferred }
         },
         None => rsx! {
-            PendingDeletionRecord { material_id, focus_deferred }
+            PendingDeletionRecord { topic_id: data.topic_id, material_id, focus_deferred }
         },
+    }
+}
+
+/// What a progress row has read of the server's judgment of its deletion.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ProgressRead {
+    /// Not answered yet: the row says only that deletion is not confirmed.
+    Loading,
+    Shown(DeletionProgressWire),
+    /// The status could not be read. Nothing of an earlier answer is kept.
+    Unreadable,
+}
+
+/// The sentence of each closed reason.
+fn reason_msg(reason: DeletionReasonWire) -> Msg {
+    match reason {
+        DeletionReasonWire::TextsNotRemoved => Msg::DeletionReasonTextsNotRemoved,
+        DeletionReasonWire::BlobsNotRemoved => Msg::DeletionReasonBlobsNotRemoved,
+        DeletionReasonWire::TraceIncomplete => Msg::DeletionReasonTraceIncomplete,
+        DeletionReasonWire::RecordNotDurable => Msg::DeletionReasonRecordNotDurable,
+        DeletionReasonWire::CopyRetained => Msg::DeletionReasonCopyRetained,
+        DeletionReasonWire::InventoryUnattested => Msg::DeletionReasonInventoryUnattested,
+    }
+}
+
+/// The state name of a stage; only `Confirmed` says the deletion is done.
+fn stage_msg(stage: DeletionStageWire) -> Msg {
+    match stage {
+        DeletionStageWire::Removing => Msg::DeletionStageRemoving,
+        DeletionStageWire::Remaining => Msg::DeletionStageRemaining,
+        DeletionStageWire::Confirmed => Msg::DeletionStageConfirmed,
+    }
+}
+
+/// What the stage means.
+fn stage_note_msg(stage: DeletionStageWire) -> Msg {
+    match stage {
+        DeletionStageWire::Removing => Msg::DeletionNoteRemoving,
+        DeletionStageWire::Remaining => Msg::DeletionNoteRemaining,
+        DeletionStageWire::Confirmed => Msg::DeletionNoteConfirmed,
+    }
+}
+
+/// A material whose original text is being confirmed for deletion, as drawn:
+/// the same `material-{id}` article, with no title, text, version or request
+/// action, because none of them is read any more. It says in a sentence which
+/// stage the deletion is at and lists the closed reasons it is not confirmed;
+/// "Check again" is the one action. `notice` is what the last check found,
+/// told as a status or an alert.
+#[component]
+pub(crate) fn DeletionProgressView(
+    material_id: Uuid,
+    read: ProgressRead,
+    busy: bool,
+    notice: Option<DeletionStageWire>,
+    #[props(default)] focus_deferred: Option<String>,
+    #[props(default)] recorded: bool,
+    #[props(default)] onretry: EventHandler<()>,
+) -> Element {
+    let t = use_text();
+    let anchor = record_anchor("material", &material_id);
+    let base = record_anchor("delete-progress", &material_id);
+    let shown = match &read {
+        ProgressRead::Shown(progress) => Some(progress.clone()),
+        _ => None,
+    };
+    let confirmed = shown
+        .as_ref()
+        .is_some_and(|progress| progress.stage == DeletionStageWire::Confirmed);
+    let heading = if confirmed {
+        Msg::DeletionConfirmedHeading
+    } else {
+        Msg::PendingDeletionHeading
+    };
+    let heading_text = t.get(heading);
+    let state_name = t.get(
+        shown
+            .as_ref()
+            .map_or(Msg::PendingDeletionState, |progress| {
+                stage_msg(progress.stage)
+            }),
+    );
+    let retry_shown = !confirmed && !matches!(read, ProgressRead::Loading);
+    let unreadable = matches!(read, ProgressRead::Unreadable);
+    let notice = shown.as_ref().and(notice);
+    rsx! {
+        article {
+            id: "{anchor}",
+            class: "source-record",
+            tabindex: "-1",
+            "data-component": "source-record",
+            "data-focus-deferred": focus_deferred,
+            "aria-labelledby": "{anchor}-title",
+            h3 { id: "{anchor}-title", class: "type-heading", "{heading_text}" }
+            p { class: "source-record__state",
+                span { "{t.get(Msg::StateLabel)}" }
+                if confirmed {
+                    span { class: "source-record__state-name source-record__state--available",
+                        "{state_name}"
+                    }
+                } else {
+                    span { class: "source-record__state-name source-record__state--unconfirmed",
+                        "{state_name}"
+                    }
+                }
+            }
+            if !confirmed {
+                p { class: "source-record__row", "{t.get(Msg::PendingDeletionNote)}" }
+            }
+            if let Some(progress) = shown {
+                p { class: "source-record__row", "{t.get(stage_note_msg(progress.stage))}" }
+                if !progress.reasons.is_empty() {
+                    p { id: "{base}-reasons-heading", class: "source-record__row",
+                        "{t.get(Msg::DeletionReasonsHeading)}"
+                    }
+                    ul {
+                        class: "item-list",
+                        "aria-labelledby": "{base}-reasons-heading",
+                        for reason in progress.reasons.iter().copied() {
+                            li { key: "{reason:?}", "{t.get(reason_msg(reason))}" }
+                        }
+                    }
+                }
+                if progress.outside_copy {
+                    p { class: "source-record__row", "{t.get(Msg::DeletionOutsideCopy)}" }
+                }
+                if progress.remote_original {
+                    p { class: "source-record__row", "{t.get(Msg::DeletionRemoteOriginalRow)}" }
+                }
+            }
+            if unreadable {
+                FeedbackMessage {
+                    id: format!("{base}-unreadable"),
+                    tone: Tone::Error,
+                    text: t.get(Msg::DeletionProgressUnreadable).into_owned(),
+                }
+            }
+            if let Some(stage) = notice {
+                FeedbackMessage {
+                    id: format!("{base}-notice"),
+                    tone: match stage {
+                        DeletionStageWire::Removing => Tone::Warning,
+                        DeletionStageWire::Remaining => Tone::Info,
+                        DeletionStageWire::Confirmed => Tone::Success,
+                    },
+                    text: t
+                        .get(match stage {
+                            DeletionStageWire::Removing => Msg::DeletionRetryStillRemoving,
+                            DeletionStageWire::Remaining => Msg::DeletionRetryNowRemaining,
+                            DeletionStageWire::Confirmed => Msg::DeletionRetryNowConfirmed,
+                        })
+                        .into_owned(),
+                    focusable: true,
+                }
+            }
+            if retry_shown {
+                div { class: "action-row",
+                    ActionControl {
+                        id: format!("{base}-retry"),
+                        label: t.get(Msg::DeletionRetryAction).into_owned(),
+                        busy_label: Some(t.get(Msg::DeletionRetryBusy).into_owned()),
+                        kind: ActionKind::Secondary,
+                        busy,
+                        stays_in_simple: true,
+                        onclick: move |_| onretry.call(()),
+                    }
+                }
+            }
+            if recorded && !confirmed {
+                FormOutcome {
+                    base: record_anchor("delete-material", &material_id),
+                    text: Msg::OutcomeMaterialDeletionRequested,
+                }
+            }
+        }
     }
 }
 
@@ -1452,8 +1629,11 @@ fn MaterialSlot(
 /// `material-{id}` article, with no title, text, version or action, because
 /// none of them is read any more.
 #[component]
-fn PendingDeletionRecord(material_id: Uuid, focus_deferred: Option<String>) -> Element {
-    let t = use_text();
+fn PendingDeletionRecord(
+    topic_id: Uuid,
+    material_id: Uuid,
+    focus_deferred: Option<String>,
+) -> Element {
     let frame = use_context::<TopicFrameState>();
     let slot = frame.material_forms.delete.slot(material_id);
     let on_demand = slot.on_demand;
@@ -1472,29 +1652,80 @@ fn PendingDeletionRecord(material_id: Uuid, focus_deferred: Option<String>) -> E
         }
     }));
     let recorded = use_outcome_shown(on_demand);
-    let anchor = record_anchor("material", &material_id);
+    // The server's judgment, read when the row appears and again after each
+    // check. An answer that comes after a newer request is dropped.
+    let mut read = use_signal(|| ProgressRead::Loading);
+    let mut busy = use_signal(|| false);
+    let mut notice = use_signal(|| None::<DeletionStageWire>);
+    let mut generation = use_signal(|| 0u64);
+    use_effect(use_reactive!(|topic_id, material_id| {
+        let mine = {
+            let mut current = generation.write();
+            *current += 1;
+            *current
+        };
+        spawn(async move {
+            let answer =
+                read_workbench_deletion_progress(topic_id.to_string(), material_id.to_string())
+                    .await;
+            if generation() != mine {
+                return;
+            }
+            read.set(match answer {
+                Ok(progress) => ProgressRead::Shown(progress),
+                Err(_) => ProgressRead::Unreadable,
+            });
+        });
+    }));
+    let onretry = EventHandler::new(move |()| {
+        if busy() {
+            return;
+        }
+        busy.set(true);
+        notice.set(None);
+        let mine = {
+            let mut current = generation.write();
+            *current += 1;
+            *current
+        };
+        spawn(async move {
+            let answer =
+                retry_workbench_deletion(topic_id.to_string(), material_id.to_string()).await;
+            busy.set(false);
+            if generation() != mine {
+                return;
+            }
+            let base = record_anchor("delete-progress", &material_id);
+            // The check button goes away with a confirmed deletion: the focus
+            // follows to the message that says so.
+            let focus = match answer {
+                Ok(progress) => {
+                    let confirmed = progress.stage == DeletionStageWire::Confirmed;
+                    notice.set(Some(progress.stage));
+                    read.set(ProgressRead::Shown(progress));
+                    if confirmed {
+                        format!("{base}-notice")
+                    } else {
+                        format!("{base}-retry")
+                    }
+                }
+                Err(_) => {
+                    read.set(ProgressRead::Unreadable);
+                    format!("{base}-retry")
+                }
+            };
+            crate::section_scroll::focus_element_when_settled(&focus);
+        });
+    });
     rsx! {
-        article {
-            id: "{anchor}",
-            class: "source-record",
-            tabindex: "-1",
-            "data-component": "source-record",
-            "data-focus-deferred": focus_deferred,
-            "aria-labelledby": "{anchor}-title",
-            h3 { id: "{anchor}-title", class: "type-heading", "{t.get(Msg::PendingDeletionHeading)}" }
-            p { class: "source-record__state",
-                span { "{t.get(Msg::StateLabel)}" }
-                span { class: "source-record__state-name source-record__state--unconfirmed",
-                    "{t.get(Msg::PendingDeletionState)}"
-                }
-            }
-            p { class: "source-record__row", "{t.get(Msg::PendingDeletionNote)}" }
-            if recorded {
-                FormOutcome {
-                    base: record_anchor("delete-material", &material_id),
-                    text: Msg::OutcomeMaterialDeletionRequested,
-                }
-            }
+        DeletionProgressView {
+            material_id,
+            read: read(),
+            busy: busy(),
+            notice: notice(),
+            focus_deferred,
+            recorded,
+            onretry,
         }
     }
 }
@@ -1654,6 +1885,315 @@ pub(crate) mod tests {
             // The other material is as it was.
             assert!(record(&html, 1).contains("Kept"));
         }
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct ProgressShown {
+        read: ProgressRead,
+        busy: bool,
+        notice: Option<DeletionStageWire>,
+        locale: UiLocale,
+    }
+
+    #[component]
+    fn ProgressHarness(shown: ProgressShown) -> Element {
+        use_context_provider(|| shown.locale);
+        rsx! {
+            DeletionProgressView {
+                material_id: Uuid::from_u128(7),
+                read: shown.read.clone(),
+                busy: shown.busy,
+                notice: shown.notice,
+            }
+        }
+    }
+
+    fn render_progress(
+        read: ProgressRead,
+        busy: bool,
+        notice: Option<DeletionStageWire>,
+        locale: UiLocale,
+    ) -> String {
+        let mut vdom = VirtualDom::new_with_props(
+            ProgressHarness,
+            ProgressHarnessProps {
+                shown: ProgressShown {
+                    read,
+                    busy,
+                    notice,
+                    locale,
+                },
+            },
+        );
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
+
+    fn progress(
+        stage: DeletionStageWire,
+        reasons: &[DeletionReasonWire],
+        outside_copy: bool,
+        remote_original: bool,
+    ) -> ProgressRead {
+        ProgressRead::Shown(DeletionProgressWire {
+            material_id: Uuid::from_u128(7),
+            stage,
+            reasons: reasons.to_vec(),
+            outside_copy,
+            remote_original,
+        })
+    }
+
+    #[test]
+    fn each_stage_is_told_by_a_sentence_and_only_the_confirmed_one_says_deleted() {
+        use DeletionReasonWire::*;
+        for (locale, confirmed, removing, remaining, note, retry) in [
+            (
+                UiLocale::En,
+                "Deletion confirmed",
+                "Removing, not confirmed yet",
+                "Removal confirmed, steps remain",
+                "This does not mean the text has been deleted",
+                "Check again",
+            ),
+            (
+                UiLocale::Ko,
+                "삭제 확인됨",
+                "제거 중, 아직 확인되지 않음",
+                "제거 확인됨, 남은 항목 있음",
+                "원문이 삭제되었다는 뜻은 아닙니다",
+                "다시 확인",
+            ),
+        ] {
+            let stage_removing = render_progress(
+                progress(
+                    DeletionStageWire::Removing,
+                    &[TextsNotRemoved],
+                    false,
+                    false,
+                ),
+                false,
+                None,
+                locale,
+            );
+            assert!(stage_removing.contains(removing), "{stage_removing}");
+            assert!(!stage_removing.contains(confirmed), "{stage_removing}");
+            assert!(stage_removing.contains(note), "{stage_removing}");
+            assert!(stage_removing.contains(retry), "{stage_removing}");
+            assert!(stage_removing.contains("source-record__state--unconfirmed"));
+
+            let stage_remaining = render_progress(
+                progress(
+                    DeletionStageWire::Remaining,
+                    &[TraceIncomplete, InventoryUnattested],
+                    false,
+                    false,
+                ),
+                false,
+                None,
+                locale,
+            );
+            assert!(stage_remaining.contains(remaining), "{stage_remaining}");
+            assert!(!stage_remaining.contains(confirmed), "{stage_remaining}");
+            assert!(stage_remaining.contains(note), "{stage_remaining}");
+
+            let done = render_progress(
+                progress(DeletionStageWire::Confirmed, &[], false, false),
+                false,
+                None,
+                locale,
+            );
+            assert!(done.contains(confirmed), "{done}");
+            assert!(done.contains("source-record__state--available"), "{done}");
+            assert!(!done.contains(note), "{done}");
+            assert!(!done.contains("<button"), "{done}");
+            assert!(!done.contains("<ul"), "{done}");
+        }
+    }
+
+    #[test]
+    fn the_closed_reasons_are_listed_in_the_server_order_with_no_label_or_count() {
+        use DeletionReasonWire::*;
+        let html = render_progress(
+            progress(
+                DeletionStageWire::Remaining,
+                &[
+                    TraceIncomplete,
+                    RecordNotDurable,
+                    CopyRetained,
+                    InventoryUnattested,
+                ],
+                false,
+                false,
+            ),
+            false,
+            None,
+            UiLocale::En,
+        );
+        assert_in_order(
+            &html,
+            &[
+                "Still open",
+                "Some AI outputs have no recorded source",
+                "The recovery record does not yet durably hold this deletion.",
+                "A backup or provider copy is not yet confirmed gone.",
+                "The operator has not yet stated that every backup and provider copy is listed.",
+            ],
+        );
+        assert_eq!(html.matches("<li").count(), 4, "{html}");
+        let removing = render_progress(
+            progress(
+                DeletionStageWire::Removing,
+                &[TextsNotRemoved, BlobsNotRemoved],
+                false,
+                false,
+            ),
+            false,
+            None,
+            UiLocale::Ko,
+        );
+        assert_in_order(
+            &removing,
+            &[
+                "저장된 원문의 제거를 확인하지 못했습니다.",
+                "저장된 파일의 제거를 확인하지 못했습니다.",
+            ],
+        );
+    }
+
+    #[test]
+    fn an_exported_file_and_a_remote_original_get_their_own_sentence_only_when_true() {
+        let plain = render_progress(
+            progress(
+                DeletionStageWire::Remaining,
+                &[DeletionReasonWire::CopyRetained],
+                false,
+                false,
+            ),
+            false,
+            None,
+            UiLocale::En,
+        );
+        assert!(!plain.contains("already exported"), "{plain}");
+        assert!(!plain.contains("remote original"), "{plain}");
+        let both = render_progress(
+            progress(
+                DeletionStageWire::Remaining,
+                &[DeletionReasonWire::CopyRetained],
+                true,
+                true,
+            ),
+            false,
+            None,
+            UiLocale::En,
+        );
+        assert!(
+            both.contains("IdeaPot cannot take back a file that has left it"),
+            "{both}"
+        );
+        assert!(
+            both.contains(
+                "The remote original stays as it is. Only IdeaPot&#39;s copy is deleted."
+            ) || both
+                .contains("The remote original stays as it is. Only IdeaPot's copy is deleted."),
+            "{both}"
+        );
+        let korean = render_progress(
+            progress(
+                DeletionStageWire::Remaining,
+                &[DeletionReasonWire::CopyRetained],
+                true,
+                true,
+            ),
+            false,
+            None,
+            UiLocale::Ko,
+        );
+        assert!(
+            korean.contains("원격 원본은 그대로 남아 있으며"),
+            "{korean}"
+        );
+    }
+
+    #[test]
+    fn a_check_is_told_by_a_status_or_an_alert_and_a_busy_button_cannot_run_twice() {
+        use DeletionReasonWire::TextsNotRemoved;
+        let warned = render_progress(
+            progress(
+                DeletionStageWire::Removing,
+                &[TextsNotRemoved],
+                false,
+                false,
+            ),
+            false,
+            Some(DeletionStageWire::Removing),
+            UiLocale::En,
+        );
+        let at = warned
+            .find("Checked again, but the removal is not confirmed yet.")
+            .expect("the result of the check is told");
+        let message = &warned[warned[..at].rfind("<p").unwrap()..at];
+        assert!(message.contains("role=\"alert\""), "{message}");
+        assert!(message.contains("feedback-message--warning"), "{message}");
+        let remaining = render_progress(
+            progress(
+                DeletionStageWire::Remaining,
+                &[DeletionReasonWire::InventoryUnattested],
+                false,
+                false,
+            ),
+            false,
+            Some(DeletionStageWire::Remaining),
+            UiLocale::En,
+        );
+        let at = remaining
+            .find("Checked again. The removal is confirmed; the steps below remain.")
+            .expect("told");
+        assert!(remaining[remaining[..at].rfind("<p").unwrap()..at].contains("role=\"status\""));
+        let done = render_progress(
+            progress(DeletionStageWire::Confirmed, &[], false, false),
+            false,
+            Some(DeletionStageWire::Confirmed),
+            UiLocale::En,
+        );
+        assert!(
+            done.contains("Checked again. Deletion is confirmed."),
+            "{done}"
+        );
+        assert!(done.contains("tabindex=\"-1\""), "{done}");
+
+        let busy = render_progress(
+            progress(
+                DeletionStageWire::Removing,
+                &[TextsNotRemoved],
+                false,
+                false,
+            ),
+            true,
+            None,
+            UiLocale::En,
+        );
+        let button = &busy[busy.find("<button").expect("the button stays drawn")..];
+        let button = &button[..button.find('>').unwrap()];
+        assert!(button.contains("disabled"), "{button}");
+        assert!(button.contains("aria-busy=\"true\""), "{button}");
+        assert!(busy.contains("Checking…"), "{busy}");
+    }
+
+    #[test]
+    fn an_unreadable_status_is_an_alert_with_the_same_button_and_no_stage() {
+        let html = render_progress(ProgressRead::Unreadable, false, None, UiLocale::En);
+        let at = html
+            .find("The deletion status could not be checked. Try again.")
+            .expect("told");
+        assert!(html[html[..at].rfind("<p").unwrap()..at].contains("role=\"alert\""));
+        assert!(html.contains("Check again"), "{html}");
+        assert!(html.contains("Deletion not confirmed yet"), "{html}");
+        assert!(!html.contains("Deletion confirmed"), "{html}");
+        // Never a completion before the server answers.
+        let loading = render_progress(ProgressRead::Loading, false, None, UiLocale::En);
+        assert!(!loading.contains("<button"), "{loading}");
+        assert!(!loading.contains("Deletion confirmed"), "{loading}");
     }
 
     #[test]

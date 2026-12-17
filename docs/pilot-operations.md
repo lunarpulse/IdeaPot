@@ -619,9 +619,41 @@ states nothing else. It does not recall the file, notify anyone or change the de
 completion (D82). Only exports the ledger records can be shown: a file a member copied by hand is unknown. Outside copies appear in the
 `deletion-status` output for the requester or operator only. They are not put on the shared delivery records: those are
 the same for every member, and showing them there would tell members who may not know that a deletion was requested.
-The visibility rules are 8.9's. Texts quoted in
+The visibility rules are 8.9's (see "What the requester sees (8.9)" below). Texts quoted in
 members' own records (claims, concepts, links) are not copies and are not counted. The external signed checkpoint
 (`verify-ledger`, 8.10) is a separate check and does not feed this judgment.
+
+### What the requester sees (8.9)
+
+The person who requested a deletion, and the topic's administrator who may ask about it, see the same judgment on the
+material's row in the evidence screen. The product derives it again on every read from the stores, so a reload shows the
+same stage and nothing is stored.
+
+| Stage | When | Says |
+|-------|------|------|
+| Removing | `texts-not-removed` or `blobs-not-removed` is open: the removal is under way or checking it failed | "Removing, not confirmed yet" |
+| Removal confirmed, steps remain | The stored text and files read as removed, and any other code is open | "Removal confirmed, steps remain" |
+| Deletion confirmed | No code is open | "Deletion confirmed" (the only stage that says it is done) |
+
+The row lists the open reasons as closed sentences (the codes of the table above, without copy labels, counts, times or
+store messages). It also says, only when true, that a file made from the material was already exported (it is not taken
+back and does not hold the deletion open) and that a web, Git or Slack original is left as it is (only IdeaPot's copy is
+deleted; the same is said before the request is confirmed). A person who may not ask gets what a missing material gets,
+and nothing is read or written for them.
+
+**Who removes, and when.** Nothing runs on a schedule. The server runs the removal (stored texts, then file bytes when a
+blob store is configured) **once** right after it accepts a request; that run is best effort, never changes the
+answer to the request, and a failure is shown on the next read. After that the requester's **Check again** button runs
+the same removal and reads the judgment back (it is safe to repeat or to press from two tabs). A pending backup or
+provider copy is the operator's: `Confirmed` appears only after the steps of "What the operator does" above, so a row
+that stays at "Removal confirmed, steps remain" with `inventory-unattested` is waiting for `deletion-copy attest`, not
+failing. The server reads the configured recovery record (`IDEAPOT_RECOVERY_S3_*`) again for each judgment; without it,
+or when it does not verify, the row keeps `record-not-durable` and prints no cause. A deployment with no recovery record
+configured (`IDEAPOT_RECOVERY_S3_*` unset) can therefore never reach "Deletion confirmed": its rows stay at "Removal
+confirmed, steps remain" with `record-not-durable`, whatever the operator states. The automatic removal after a request
+is bounded (20 seconds) and reads no judgment; when it fails or times out the server logs one line,
+`deletion removal after request: timeout|not-found|unavailable`, with the class only. A process whose server binary did not
+set up the deletion runtime answers the status read and the check as unavailable and skips the automatic removal.
 
 ## Secrets
 

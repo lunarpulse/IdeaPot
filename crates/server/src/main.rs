@@ -1,7 +1,7 @@
 #[cfg(not(feature = "server"))]
 use ideapot_web::app::App;
 #[cfg(feature = "server")]
-use ideapot_web::app_state::{init_app_state, AppState};
+use ideapot_web::app_state::{init_app_state, init_deletion_runtime, AppState, DeletionRuntime};
 
 #[cfg(feature = "server")]
 use async_trait::async_trait;
@@ -62,6 +62,13 @@ struct Composition {
     workbench_read: Arc<dyn WorkbenchReadPort>,
     ai_session_read: Arc<dyn ideapot_application::ports::AiSessionReadPort>,
     data_processing_read: Arc<dyn ideapot_application::DataProcessingReadPort>,
+    /// The store that removes stored texts of a requested deletion (8.5).
+    content_eraser: Arc<dyn ideapot_application::ContentEraserPort>,
+    /// The operator's backup and provider copy statements of a deletion (8.8).
+    retention: Arc<dyn ideapot_application::RetentionTrackerPort>,
+    /// The configured recovery record, read again by every deletion progress
+    /// read; `None` until `with_recovery_record` finds one.
+    recovery_record: Option<Arc<dyn ideapot_application::RecoveryRecordPort>>,
     notification_reads: Arc<dyn NotificationReadPort>,
     auth_state: ideapot_server::auth::AuthState,
     /// The pg LISTEN/NOTIFY forwarder's pool; `None` on the turso backend,
@@ -95,6 +102,9 @@ fn compose_pg(pool: sqlx::PgPool) -> Composition {
         workbench_read: topic_store.clone(),
         ai_session_read: topic_store.clone(),
         data_processing_read: topic_store.clone(),
+        content_eraser: topic_store.clone(),
+        retention: topic_store.clone(),
+        recovery_record: None,
         notification_reads: topic_store.clone(),
         auth_state: ideapot_server::auth::AuthState::new(
             accounts,
@@ -145,6 +155,9 @@ fn compose_turso(runtime: &tokio::runtime::Runtime) -> Composition {
         workbench_read: topic_store.clone(),
         ai_session_read: topic_store.clone(),
         data_processing_read: topic_store.clone(),
+        content_eraser: Arc::new(commit.clone()),
+        retention: Arc::new(commit.clone()),
+        recovery_record: None,
         notification_reads: topic_store.clone(),
         auth_state: ideapot_server::auth::AuthState::new(
             accounts,
@@ -165,11 +178,17 @@ fn with_recovery_record(
     mut composition: Composition,
     runtime: &tokio::runtime::Runtime,
 ) -> Composition {
-    composition.topic_commit = runtime
-        .block_on(ideapot_adapters::recovery_s3::recording_commit(
-            composition.topic_commit,
-        ))
-        .unwrap_or_else(|error| panic!("{error}"));
+    let record =
+        ideapot_adapters::recovery_s3::record_from_env().unwrap_or_else(|error| panic!("{error}"));
+    if let Some(record) = record {
+        composition.topic_commit = runtime
+            .block_on(ideapot_adapters::recovery_s3::recording_commit_over(
+                composition.topic_commit,
+                record.clone(),
+            ))
+            .unwrap_or_else(|error| panic!("{error}"));
+        composition.recovery_record = Some(record);
+    }
     composition
 }
 
@@ -217,9 +236,10 @@ fn main() {
         // both backends; the commit only carries their digest-bound reference.
         // `IDEAPOT_BLOB_BACKEND` selects local files or an S3 bucket, which
         // must pass the AD-12 versioning/object-lock check before startup.
-        let blob_store = runtime
-            .block_on(ideapot_adapters::blob_backend::blob_store_from_env())
+        let blob_eraser = runtime
+            .block_on(ideapot_adapters::blob_backend::blob_eraser_from_env())
             .unwrap_or_else(|error| panic!("blob store must be available: {error}"));
+        let blob_store: Arc<dyn ideapot_application::BlobStorePort> = blob_eraser.clone();
         // Epic 11: the operator's online sources; a bad config file stops startup.
         let connector = runtime
             .block_on(ideapot_server::connectors::connector_from_env())
@@ -293,6 +313,17 @@ fn main() {
             Arc::new(ideapot_adapters::extraction::DocumentExtractor::new(
                 ideapot_application::input_budget::input_budget(),
             ));
+        // 8.9: the ports that read and repeat a requested deletion's removal.
+        // A separate slot, so `AppState` and its many constructions stay as
+        // they are.
+        init_deletion_runtime(DeletionRuntime {
+            eraser: composition.content_eraser.clone(),
+            blobs: Some(blob_eraser),
+            retention: composition.retention.clone(),
+            record: composition.recovery_record.clone(),
+            ledger: composition.sse_ledger_reader.clone(),
+            approvals: composition.data_processing_read.clone(),
+        });
         init_app_state(AppState {
             ledger_writer: composition.ledger_writer,
             ledger_reader: composition.app_ledger_reader,

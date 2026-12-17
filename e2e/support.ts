@@ -4630,6 +4630,23 @@ export const formUnknown = "Outcome unknown: the result could not be confirmed. 
 /** The heading and the state of a material whose deletion is requested but not confirmed (S-05): the row names nothing else of the material. */
 export const pendingDeletionHeading = "Material awaiting deletion confirmation";
 export const pendingDeletionState = "Deletion not confirmed yet";
+/**
+ * What the row of a requested deletion says once the server's judgment is read (S-05): the state names (only `confirmed` says the deletion is done),
+ * the one "check again" button, the sentence a check that found the removal confirmed announces, and the sentence of the reason every request
+ * keeps open until an operator states the copy lists.
+ */
+export const deletionStage = {
+  en: {
+    removing: "Removing, not confirmed yet", remaining: "Removal confirmed, steps remain", confirmed: "Deletion confirmed", retry: "Check again",
+    checked: "Checked again. The removal is confirmed; the steps below remain.", open: "Still open",
+    unattested: "The operator has not yet stated that every backup and provider copy is listed.",
+  },
+  ko: {
+    removing: "제거 중, 아직 확인되지 않음", remaining: "제거 확인됨, 남은 항목 있음", confirmed: "삭제 확인됨", retry: "다시 확인",
+    checked: "다시 확인했습니다. 제거는 확인되었고, 아래 항목이 남아 있습니다.", open: "남은 항목",
+    unattested: "운영자가 모든 백업·제공자 사본을 목록에 올렸다고 아직 진술하지 않았습니다.",
+  },
+} as const;
 /** An S-02 authoring form's line when the input changed while the earlier submission is unconfirmed. */
 export const formUnconfirmedEdited = "The earlier submission is not confirmed yet. Submit it unchanged to confirm it before changing anything.";
 /** The claim form's help under the client statements it can cite. */

@@ -201,7 +201,13 @@ pub async fn submit_workbench(
 ) -> Result<WorkbenchResultWire, ServerFnError> {
     let actor = principal().await?;
     let state = crate::app_state::app_state();
-    ideapot_application::services::workbench::handle_workbench_with_adoption(
+    let requested_deletion = match &request.action {
+        WorkbenchActionWire::RequestMaterialDeletion { material_id } => {
+            Some((request.topic_id, *material_id))
+        }
+        _ => None,
+    };
+    let result = ideapot_application::services::workbench::handle_workbench_with_adoption(
         ideapot_application::WorkbenchCommandPorts {
             commit: state
                 .topic_commit
@@ -235,7 +241,121 @@ pub async fn submit_workbench(
         request,
     )
     .await
-    .map_err(workbench_failure)
+    .map_err(workbench_failure)?;
+    if let Some((topic_id, material_id)) = requested_deletion {
+        remove_after_request(&actor, topic_id, material_id).await;
+    }
+    Ok(result)
+}
+
+/// The ports of one deletion progress read or removal pass, from the app
+/// state and the deletion runtime. A deployment without the runtime has none.
+#[cfg(feature = "server")]
+fn deletion_ports<'a>(
+    state: &'a crate::app_state::AppState,
+    runtime: &'a crate::app_state::DeletionRuntime,
+) -> Result<ideapot_application::DeletionProgressPorts<'a>, ServerFnError> {
+    let unavailable = || ServerFnError::new("unavailable");
+    let replay = ideapot_application::recovery_replay::ReplayPorts {
+        commit: state.topic_commit.as_deref().ok_or_else(unavailable)?,
+        ledger: runtime.ledger.as_ref(),
+        approvals: runtime.approvals.as_ref(),
+        ids: state.id_port.as_ref(),
+        clock: state.clock_port.as_ref(),
+    };
+    Ok(ideapot_application::DeletionProgressPorts {
+        erasure: ideapot_application::recovery_erasure::RestoredErasurePorts {
+            replay,
+            workbench: state.workbench_read.as_deref().ok_or_else(unavailable)?,
+            sessions: state.ai_session_read.as_deref().ok_or_else(unavailable)?,
+            text: runtime.eraser.as_ref(),
+            blobs: runtime.blobs.as_deref(),
+        },
+        tracker: runtime.retention.as_ref(),
+        record: runtime.record.as_deref(),
+    })
+}
+
+/// Runs the removal of a request that was just accepted, once, and nothing
+/// else: no judgment is read, so the recovery record is not touched. The answer
+/// to the request is already decided: nothing here changes it. The pass is
+/// bounded; a failure or a timeout is reported by its class alone (never an id,
+/// a message or a path) and the next progress read says what remains (8.9). A
+/// process without the deletion runtime skips it.
+#[cfg(feature = "server")]
+async fn remove_after_request(
+    actor: &ideapot_application::Principal,
+    topic_id: Uuid,
+    material_id: Uuid,
+) {
+    let Some(runtime) = crate::app_state::deletion_runtime() else {
+        return;
+    };
+    let Ok(actor_id) = Uuid::parse_str(&actor.actor.id) else {
+        return;
+    };
+    let (Ok(service), Ok(ports)) = (
+        service(),
+        deletion_ports(crate::app_state::app_state(), runtime),
+    ) else {
+        eprintln!("deletion removal after request: unavailable");
+        return;
+    };
+    let class = match tokio::time::timeout(
+        REMOVAL_AFTER_REQUEST_LIMIT,
+        ideapot_application::remove_requested(&service, ports, actor_id, topic_id, material_id),
+    )
+    .await
+    {
+        Ok(Ok(())) => return,
+        Ok(Err(ideapot_application::services::workbench::WorkbenchError::NotFound)) => "not-found",
+        Ok(Err(_)) => "unavailable",
+        Err(_) => "timeout",
+    };
+    eprintln!("deletion removal after request: {class}");
+}
+
+/// The longest the automatic removal may hold the answer to a request.
+#[cfg(feature = "server")]
+const REMOVAL_AFTER_REQUEST_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The stage and closed reasons of a requested deletion, for the people who
+/// may ask about it; everyone else gets what a missing material gets.
+#[server]
+pub async fn read_workbench_deletion_progress(
+    topic_id: String,
+    material_id: String,
+) -> Result<DeletionProgressWire, ServerFnError> {
+    let actor = principal().await?;
+    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let material_id = Uuid::parse_str(&material_id).map_err(|_| ServerFnError::new("not found"))?;
+    let runtime =
+        crate::app_state::deletion_runtime().ok_or_else(|| ServerFnError::new("unavailable"))?;
+    let ports = deletion_ports(crate::app_state::app_state(), runtime)?;
+    ideapot_application::read_progress(&service()?, ports, actor_id, topic_id, material_id)
+        .await
+        .map_err(workbench_failure)
+}
+
+/// Runs the removal of a requested deletion again, then reads the same
+/// judgment as [`read_workbench_deletion_progress`]. Repeating it is safe:
+/// the removal is idempotent.
+#[server]
+pub async fn retry_workbench_deletion(
+    topic_id: String,
+    material_id: String,
+) -> Result<DeletionProgressWire, ServerFnError> {
+    let actor = principal().await?;
+    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let material_id = Uuid::parse_str(&material_id).map_err(|_| ServerFnError::new("not found"))?;
+    let runtime =
+        crate::app_state::deletion_runtime().ok_or_else(|| ServerFnError::new("unavailable"))?;
+    let ports = deletion_ports(crate::app_state::app_state(), runtime)?;
+    ideapot_application::retry_removal(&service()?, ports, actor_id, topic_id, material_id)
+        .await
+        .map_err(workbench_failure)
 }
 
 impl crate::command::Command for WorkbenchCommandWire {

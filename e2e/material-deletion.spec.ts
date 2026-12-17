@@ -5,8 +5,8 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContext, Page } from "@playwright/test";
 import {
-  admitScopeAdmin, commit, compactViewport, form, formOutcome, loseNextResponse, materialAction, materialState, noHorizontalOverflow, openEvidence,
-  pendingDeletionHeading, pendingDeletionState, recordAnchor, scopeAdmin, seedTopicAccounts, signIn, switchToFullWork, switchToSimpleView, workbench,
+  admitScopeAdmin, commit, compactViewport, deletionStage, form, formOutcome, loseNextResponse, materialAction, materialState, noHorizontalOverflow, openEvidence,
+  pendingDeletionHeading, recordAnchor, scopeAdmin, seedTopicAccounts, signIn, switchToFullWork, switchToSimpleView, workbench,
 } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
@@ -63,8 +63,11 @@ test("a deletion request turns the record into a row that names nothing and a re
     await expect(formOutcome(owner, recordAnchor("delete-material", a))).toBeVisible();
     await expect(ownerA).toBeFocused();
     await expect(ownerA.getByRole("heading", { name: pendingDeletionHeading, exact: true })).toBeVisible();
-    await expect(materialState(ownerA)).toContainText(pendingDeletionState);
-    await expect(ownerA.getByRole("button")).toHaveCount(0);
+    // The server removed the stored text when it accepted the request; only the operator's statements are open, so the row says so and never "deleted".
+    await expect(materialState(ownerA)).toContainText(deletionStage.en.remaining);
+    await expect(ownerA.getByRole("button")).toHaveCount(1);
+    await expect(ownerA.getByRole("button", { name: deletionStage.en.retry, exact: true })).toBeVisible();
+    await expect(ownerA).not.toContainText(deletionStage.en.confirmed);
     await expect(ownerA).toContainText("AI answers and summaries made from it are withheld");
     await expect(materialsOf(owner)).not.toContainText(titleA);
     await expect(ownerB.getByRole("heading", { name: titleB, exact: true })).toBeVisible();
@@ -107,13 +110,13 @@ test("a deletion request whose answer is lost converges to the row and replaying
     await request.getByRole("button", { name: "Confirm deletion request", exact: true }).click();
     // The server recorded the request before the answer was dropped: the live read turns the record into the row without a reload.
     await expect(record.getByRole("heading", { name: pendingDeletionHeading, exact: true })).toBeVisible();
-    await expect(materialState(record)).toContainText(pendingDeletionState);
+    await expect(materialState(record)).toContainText(deletionStage.en.remaining);
     await expect(materialsOf(page)).not.toContainText(title);
-    // No receipt arrived, yet the row is the record's end state: nothing is left to retry, the work mode holds nothing unconfirmed, and the focus
-    // went to the row as a receipt would have sent it.
+    // No receipt arrived, yet the row is the record's end state: no request is left to retry (the one button checks the removal again), the work mode
+    // holds nothing unconfirmed, and the focus went to the row as a receipt would have sent it.
     await expect(record).toBeFocused();
     await expect(formOutcome(page, recordAnchor("delete-material", a))).toBeVisible();
-    await expect(record.getByRole("button")).toHaveCount(0);
+    await expect(record.getByRole("button")).toHaveCount(1);
     await expect(page.getByRole("form", { name: requestName, exact: true })).toHaveCount(0);
     await switchToSimpleView(page);
     await switchToFullWork(page);
@@ -178,7 +181,7 @@ test("an administrator who did not register a material requests deletion of its 
     await commit(admin, request, requestName);
     await expect(adminRecord).toBeFocused();
     await expect(adminRecord.getByRole("heading", { name: pendingDeletionHeading, exact: true })).toBeVisible();
-    await expect(materialState(adminRecord)).toContainText(pendingDeletionState);
+    await expect(materialState(adminRecord)).toContainText(deletionStage.en.remaining);
     await expect(materialsOf(admin)).not.toContainText(title);
 
     // The registrant did nothing and sees the same row; the observer still sees no trace of it.
@@ -187,8 +190,8 @@ test("an administrator who did not register a material requests deletion of its 
     await openEvidence(owner, seeded.topic);
     const ownerRecord = owner.locator(`#${recordAnchor("material", material)}`);
     await expect(ownerRecord.getByRole("heading", { name: pendingDeletionHeading, exact: true })).toBeVisible();
-    await expect(materialState(ownerRecord)).toContainText(pendingDeletionState);
-    await expect(ownerRecord.getByRole("button")).toHaveCount(0);
+    await expect(materialState(ownerRecord)).toContainText(deletionStage.en.remaining);
+    await expect(ownerRecord.getByRole("button")).toHaveCount(1);
     await expect(materialsOf(owner)).not.toContainText(title);
 
     await openEvidence(observer, seeded.topic);
@@ -203,14 +206,19 @@ test("an administrator who did not register a material requests deletion of its 
 });
 
 type Locale = "en" | "ko";
+/** The sentence of the reason "the recovery record does not hold this deletion" (`Msg::DeletionReasonRecordNotDurable`). */
+const notDurable = {
+  en: "The recovery record does not yet durably hold this deletion.",
+  ko: "복구용 기록에 이 삭제가 아직 안전하게 반영되지 않았습니다.",
+} as const;
 const wording = {
   en: {
-    open: requestName, confirm: "Confirm deletion request", heading: pendingDeletionHeading, state: pendingDeletionState,
+    open: requestName, confirm: "Confirm deletion request", heading: pendingDeletionHeading, state: deletionStage.en.remaining, retry: deletionStage.en.retry,
     impact: /nobody can open, share, cite or reuse this text again.*AI answers and summaries made from it can no longer be read, selected, shared or reused/,
     outcome: "Deletion requested. The original text can no longer be used; deletion is not confirmed yet.",
   },
   ko: {
-    open: "원문 삭제 요청하기", confirm: "삭제 요청 확인", heading: "삭제 확인 중인 자료", state: "삭제 확인 중",
+    open: "원문 삭제 요청하기", confirm: "삭제 요청 확인", heading: "삭제 확인 중인 자료", state: deletionStage.ko.remaining, retry: deletionStage.ko.retry,
     impact: /더 이상 열람·공유·인용·재사용할 수 없고, 이 원문으로 만든 AI 답변·요약도 열람·선택·공유·재사용할 수 없습니다/,
     outcome: "삭제를 요청했습니다. 원문은 더 이상 사용할 수 없으며, 삭제는 아직 확인되지 않았습니다.",
   },
@@ -252,7 +260,7 @@ async function confirmByKeyboard(browser: Browser, locale: Locale) {
       await expect(record).toBeFocused();
       await expect(materialState(record)).toContainText(text.state);
       await expect(formOutcome(page, recordAnchor("delete-material", id))).toHaveText(text.outcome);
-      await expect(record.getByRole("button")).toHaveCount(0);
+      await expect(record.getByRole("button")).toHaveCount(1);
       await expect(materialsOf(page, locale)).not.toContainText(title);
       await noHorizontalOverflow(materialsOf(page, locale));
     }
@@ -261,6 +269,74 @@ async function confirmByKeyboard(browser: Browser, locale: Locale) {
     rmSync(directory, { recursive: true, force: true });
   }
 }
+
+/** Checking a requested deletion again with the keyboard alone, in `locale`: the result is announced, the focus stays on the button, a reload says the same. */
+async function checkAgainByKeyboard(browser: Browser, locale: Locale) {
+  test.setTimeout(180_000);
+  const directory = mkdtempSync(join(tmpdir(), `ideapot-material-deletion-check-${locale}-`));
+  const ownerContext = await browser.newContext();
+  const observerContext = await browser.newContext();
+  try {
+    const unique = randomUUID();
+    const title = `Check again memo ${unique}`;
+    const { topic, materials: [id] } = seed(directory, unique, `check-${locale}`, [title]);
+    const text = wording[locale];
+    const stage = deletionStage[locale];
+    const page = await ownerContext.newPage();
+    await signIn(page, "tracer_owner", ownerPassword!);
+    if (locale === "ko") await ownerContext.addCookies([{ name: "ip_locale", value: "ko", url: new URL(page.url()).origin }]);
+    await openEvidence(page, topic);
+    const record = page.locator(`#${recordAnchor("material", id)}`);
+    const opener = materialAction(record, text.open, { title }, locale);
+    await opener.focus();
+    await page.keyboard.press("Enter");
+    await expect(opener).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Tab");
+    await expect(record.getByRole("button", { name: text.confirm, exact: true })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(materialState(record)).toContainText(stage.remaining);
+    // The stage is a sentence, not a colour: the reason that keeps it open is listed and nothing says the deletion is done.
+    await expect(record).toContainText(stage.open);
+    await expect(record.getByRole("listitem").filter({ hasText: stage.unattested })).toBeVisible();
+    // The recovery record is configured in this stack and holds the request: a miswired record would be one more `Remaining` reason, so its absence is asserted.
+    await expect(record.getByRole("listitem").filter({ hasText: notDurable[locale] })).toHaveCount(0);
+    await expect(record).not.toContainText(stage.confirmed);
+
+    const retry = record.getByRole("button", { name: stage.retry, exact: true });
+    await retry.focus();
+    await page.keyboard.press("Enter");
+    // The result is announced as a status, and the button that ran is still the focus.
+    await expect(record.getByRole("status").filter({ hasText: stage.checked })).toBeVisible();
+    await expect(retry).toBeFocused();
+    await expect(retry).toBeEnabled();
+    await expect(materialState(record)).toContainText(stage.remaining);
+    await noHorizontalOverflow(materialsOf(page, locale));
+
+    // The stage is read from the stores again after a reload: the same sentence, still not confirmed.
+    await openEvidence(page, topic);
+    await expect(materialState(record)).toContainText(stage.remaining);
+    await expect(record).not.toContainText(stage.confirmed);
+
+    // Someone who may not ask has no row and no button, and learns nothing about it.
+    const observer = await observerContext.newPage();
+    await signIn(observer, "tracer_observer", observerPassword!);
+    await openEvidence(observer, topic);
+    await expect(observer.locator(`#${recordAnchor("material", id)}`)).toHaveCount(0);
+    await expect(observer.getByRole("button", { name: stage.retry, exact: true })).toHaveCount(0);
+  } finally {
+    await ownerContext.close();
+    await observerContext.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+test("checking a requested deletion again by keyboard announces the result and keeps the focus in English", async ({ browser }) => {
+  await checkAgainByKeyboard(browser, "en");
+});
+
+test("checking a requested deletion again by keyboard announces the result and keeps the focus in Korean", async ({ browser }) => {
+  await checkAgainByKeyboard(browser, "ko");
+});
 
 test("confirming a deletion request by keyboard lands on the row at every contracted width in English", async ({ browser }) => {
   await confirmByKeyboard(browser, "en");

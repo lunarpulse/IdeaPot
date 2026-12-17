@@ -67,6 +67,41 @@ pub fn app_state() -> &'static Arc<AppState> {
         .expect("app_state must be initialized before serving")
 }
 
+/// The ports a requested deletion's progress read and removal retry need
+/// beyond [`AppState`] (8.9). A slot of its own so `AppState` keeps its shape;
+/// a process that never initializes it answers those two reads `unavailable`
+/// and skips the removal after a request.
+#[cfg(feature = "server")]
+pub struct DeletionRuntime {
+    /// Removes the stored texts of a request.
+    pub eraser: Arc<dyn ideapot_application::ContentEraserPort>,
+    /// Removes the stored file bytes of a request, when a blob store exists.
+    pub blobs: Option<Arc<dyn ideapot_application::BlobEraserPort>>,
+    /// The operator's backup and provider copy statements.
+    pub retention: Arc<dyn ideapot_application::RetentionTrackerPort>,
+    /// The configured recovery record; `None` when none is configured.
+    pub record: Option<Arc<dyn ideapot_application::RecoveryRecordPort>>,
+    pub ledger: Arc<dyn LedgerReaderPort>,
+    pub approvals: Arc<dyn ideapot_application::DataProcessingReadPort>,
+}
+
+#[cfg(feature = "server")]
+static DELETION_RUNTIME: OnceLock<Arc<DeletionRuntime>> = OnceLock::new();
+
+/// The deletion runtime, when the server binary initialized one.
+#[cfg(feature = "server")]
+pub fn deletion_runtime() -> Option<&'static Arc<DeletionRuntime>> {
+    DELETION_RUNTIME.get()
+}
+
+/// Initialize the deletion runtime. Must be called at most once.
+#[cfg(feature = "server")]
+pub fn init_deletion_runtime(runtime: DeletionRuntime) {
+    if DELETION_RUNTIME.set(Arc::new(runtime)).is_err() {
+        eprintln!("warning: init_deletion_runtime called more than once; second runtime discarded");
+    }
+}
+
 /// Initialize the application state. Must be called exactly once.
 #[cfg(feature = "server")]
 pub fn init_app_state(state: AppState) {

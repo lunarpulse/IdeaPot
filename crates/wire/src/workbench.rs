@@ -527,6 +527,45 @@ pub enum MaterialReadWire {
     Available(Box<MaterialDetailWire>),
     Pending { material_id: Uuid },
 }
+/// Where a requested deletion stands, derived by the server on every read
+/// and never stored. `Confirmed` is the only stage that says the deletion is
+/// done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DeletionStageWire {
+    /// The removal of the stored text or files is not confirmed by reading:
+    /// it is under way or it failed.
+    Removing,
+    /// The removal is confirmed; something else is still open.
+    Remaining,
+    /// Nothing is open.
+    Confirmed,
+}
+/// Why a requested deletion is not confirmed. A closed list: never a copy's
+/// label, a count, a time or a storage message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DeletionReasonWire {
+    TextsNotRemoved,
+    BlobsNotRemoved,
+    TraceIncomplete,
+    RecordNotDurable,
+    CopyRetained,
+    InventoryUnattested,
+}
+/// The requester's view of one requested deletion: ids, closed codes and
+/// flags only. No title, text, digest, copy label, export or delivery number.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeletionProgressWire {
+    pub material_id: Uuid,
+    pub stage: DeletionStageWire,
+    /// Without repeats, in the declaration order of [`DeletionReasonWire`].
+    pub reasons: Vec<DeletionReasonWire>,
+    /// A file made from this material was already exported. It is not taken
+    /// back and does not hold the deletion open.
+    pub outside_copy: bool,
+    /// The material was imported from a remote source; only IdeaPot's copy
+    /// is deleted.
+    pub remote_original: bool,
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaimWire {
     pub claim_id: Uuid,

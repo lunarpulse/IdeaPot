@@ -258,7 +258,7 @@ test("an administrator's request leaves no trace of a member's Only-me copy for 
       const known = new Set(before[index].evidence);
       const added = lines(evidence).filter(line => !known.has(line));
       if (page === third) expect(added).toEqual([]);
-      else expect(added.filter(line => line !== pendingDeletionHeading && !/deletion|Deletion|earlier versions cannot be opened/.test(line))).toEqual([]);
+      else expect(added.filter(line => line !== pendingDeletionHeading && !/deletion|Deletion|earlier versions cannot be opened|Removal confirmed, steps remain|Still open|Check again|The operator has not yet stated/.test(line))).toEqual([]);
       for (const trace of traces) expect(evidence).not.toContain(trace);
       await openTopic(page, seeded.topic);
       expect(await attentionText(page)).toBe(before[index].attention);

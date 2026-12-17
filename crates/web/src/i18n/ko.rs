@@ -2713,6 +2713,31 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::StaleSourceDeletionRequested => "삭제가 요청된 원문으로 만든 결과입니다".into(),
         Msg::StaleSourceDeletionNote => "이 결과의 본문은 열람할 수 없습니다. 맥락으로 쓰거나 고르거나 공유할 수 없습니다. 삭제되었다는 뜻은 아닙니다.".into(),
         // </8.3>
+        // <8.9>
+        Msg::DeletionStageRemoving => "제거 중, 아직 확인되지 않음".into(),
+        Msg::DeletionStageRemaining => "제거 확인됨, 남은 항목 있음".into(),
+        Msg::DeletionStageConfirmed => "삭제 확인됨".into(),
+        Msg::DeletionNoteRemoving => "저장된 원문 또는 파일의 제거를 아직 확인하지 못했습니다. 제거가 진행 중이거나 확인에 실패했을 수 있습니다. 다시 확인하면 제거를 다시 실행하고 확인합니다.".into(),
+        Msg::DeletionNoteRemaining => "저장된 원문과 파일의 제거는 확인되었습니다. 아래 항목이 끝나기 전에는 삭제가 확인된 것이 아닙니다.".into(),
+        Msg::DeletionNoteConfirmed => "저장된 원문과 파일이 제거되었고, 운영자가 목록에 올린 모든 백업·제공자 사본의 소멸이 확인되었습니다.".into(),
+        Msg::DeletionReasonTextsNotRemoved => "저장된 원문의 제거를 확인하지 못했습니다.".into(),
+        Msg::DeletionReasonBlobsNotRemoved => "저장된 파일의 제거를 확인하지 못했습니다.".into(),
+        Msg::DeletionReasonTraceIncomplete => "출처가 기록되지 않은 AI 결과가 있어 이 원문에 의존하는지 알 수 없습니다.".into(),
+        Msg::DeletionReasonRecordNotDurable => "복구용 기록에 이 삭제가 아직 안전하게 반영되지 않았습니다.".into(),
+        Msg::DeletionReasonCopyRetained => "백업 또는 제공자 사본의 소멸이 아직 확인되지 않았습니다.".into(),
+        Msg::DeletionReasonInventoryUnattested => "운영자가 모든 백업·제공자 사본을 목록에 올렸다고 아직 진술하지 않았습니다.".into(),
+        Msg::DeletionReasonsHeading => "남은 항목".into(),
+        Msg::DeletionOutsideCopy => "이 원문으로 만든 파일이 이미 내보내졌습니다. 이미 나간 파일은 IdeaPot에서 회수할 수 없으며, 이 때문에 삭제 확인이 보류되지는 않습니다.".into(),
+        Msg::DeletionRemoteOriginalBefore => "원격 원본은 그대로 남아 있으며 IdeaPot의 사본만 지워집니다.".into(),
+        Msg::DeletionRemoteOriginalRow => "원격 원본은 그대로 남아 있으며 IdeaPot의 사본만 지워집니다.".into(),
+        Msg::DeletionRetryAction => "다시 확인".into(),
+        Msg::DeletionRetryBusy => "확인하는 중…".into(),
+        Msg::DeletionRetryStillRemoving => "다시 확인했지만 아직 제거를 확인하지 못했습니다.".into(),
+        Msg::DeletionRetryNowRemaining => "다시 확인했습니다. 제거는 확인되었고, 아래 항목이 남아 있습니다.".into(),
+        Msg::DeletionRetryNowConfirmed => "다시 확인했습니다. 삭제가 확인되었습니다.".into(),
+        Msg::DeletionProgressUnreadable => "삭제 상태를 확인하지 못했습니다. 다시 시도해 주세요.".into(),
+        Msg::DeletionConfirmedHeading => "삭제가 확인된 자료".into(),
+        // </8.9>
     }
 }
 

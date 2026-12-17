@@ -2735,6 +2735,31 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::StaleSourceDeletionRequested => "Made from an original whose deletion was requested".into(),
         Msg::StaleSourceDeletionNote => "The text of this output is withheld. It cannot be read, used as context, selected or shared. This does not mean it has been deleted.".into(),
         // </8.3>
+        // <8.9>
+        Msg::DeletionStageRemoving => "Removing, not confirmed yet".into(),
+        Msg::DeletionStageRemaining => "Removal confirmed, steps remain".into(),
+        Msg::DeletionStageConfirmed => "Deletion confirmed".into(),
+        Msg::DeletionNoteRemoving => "The stored original text or files are not yet confirmed removed. The removal may still be running, or checking it failed. Checking again repeats the removal and checks it.".into(),
+        Msg::DeletionNoteRemaining => "The stored original text and files are confirmed removed. Deletion is not confirmed until the steps below are done.".into(),
+        Msg::DeletionNoteConfirmed => "The stored original text and files are removed, and every backup and provider copy the operator listed is confirmed gone.".into(),
+        Msg::DeletionReasonTextsNotRemoved => "The stored original text is not confirmed removed.".into(),
+        Msg::DeletionReasonBlobsNotRemoved => "The stored files are not confirmed removed.".into(),
+        Msg::DeletionReasonTraceIncomplete => "Some AI outputs have no recorded source, so it is unknown whether they rest on this text.".into(),
+        Msg::DeletionReasonRecordNotDurable => "The recovery record does not yet durably hold this deletion.".into(),
+        Msg::DeletionReasonCopyRetained => "A backup or provider copy is not yet confirmed gone.".into(),
+        Msg::DeletionReasonInventoryUnattested => "The operator has not yet stated that every backup and provider copy is listed.".into(),
+        Msg::DeletionReasonsHeading => "Still open".into(),
+        Msg::DeletionOutsideCopy => "A file made from this text was already exported. IdeaPot cannot take back a file that has left it, and this does not hold the deletion open.".into(),
+        Msg::DeletionRemoteOriginalBefore => "The remote original stays as it is. Only IdeaPot's copy is deleted.".into(),
+        Msg::DeletionRemoteOriginalRow => "The remote original stays as it is. Only IdeaPot's copy is deleted.".into(),
+        Msg::DeletionRetryAction => "Check again".into(),
+        Msg::DeletionRetryBusy => "Checking…".into(),
+        Msg::DeletionRetryStillRemoving => "Checked again, but the removal is not confirmed yet.".into(),
+        Msg::DeletionRetryNowRemaining => "Checked again. The removal is confirmed; the steps below remain.".into(),
+        Msg::DeletionRetryNowConfirmed => "Checked again. Deletion is confirmed.".into(),
+        Msg::DeletionProgressUnreadable => "The deletion status could not be checked. Try again.".into(),
+        Msg::DeletionConfirmedHeading => "Material whose deletion is confirmed".into(),
+        // </8.9>
     }
 }
 

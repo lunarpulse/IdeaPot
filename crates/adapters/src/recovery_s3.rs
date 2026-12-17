@@ -545,11 +545,22 @@ impl RecoveryRecordPort for S3RecoveryRecord {
 pub async fn recording_commit(
     commit: Arc<dyn ideapot_application::ports::CommitPort>,
 ) -> Result<Arc<dyn ideapot_application::ports::CommitPort>, String> {
-    let Some(config) = RecoveryS3Config::from_env()? else {
+    let Some(record) = record_from_env()? else {
         return Ok(commit);
     };
-    let record: Arc<dyn RecoveryRecordPort> = Arc::new(S3RecoveryRecord::connect(config)?);
     recording_commit_over(commit, record).await
+}
+
+/// The recovery record `IDEAPOT_RECOVERY_S3_*` configures, connected but not
+/// yet proven; `None` when the endpoint is unset. The server keeps this handle
+/// for reading too: a deletion's durability is judged against the record on
+/// every read (8.9).
+pub fn record_from_env() -> Result<Option<Arc<dyn RecoveryRecordPort>>, String> {
+    let Some(config) = RecoveryS3Config::from_env()? else {
+        return Ok(None);
+    };
+    let record: Arc<dyn RecoveryRecordPort> = Arc::new(S3RecoveryRecord::connect(config)?);
+    Ok(Some(record))
 }
 
 /// [`recording_commit`] over an already connected record: reads every segment

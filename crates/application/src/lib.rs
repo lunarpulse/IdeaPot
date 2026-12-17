@@ -310,6 +310,9 @@ pub use services::deletion_completion::{
     assess, attest_inventory, confirm_copy_gone, ensure_request, register_copy, AssessError,
     Blocker, CopyError, CopyStatus, DeletionStatus, OutsideCopy, RecordState, Remaining,
 };
+pub use services::deletion_progress::{
+    read_progress, remove_requested, retry_removal, DeletionProgressPorts,
+};
 pub use services::deletion_targets::{
     Derivatives, RemovalKind, RemovalTarget, RemovalTargets, TraceStatus,
 };

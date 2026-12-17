@@ -2173,9 +2173,19 @@ pub(crate) fn DeletionRequestFormView(
     base: String,
     status: Option<FormStatus>,
     busy: bool,
+    /// The material was imported from a remote source: the notice says the
+    /// remote original is left as it is. Never said of any other material.
+    #[props(default)]
+    remote_original: bool,
     #[props(default)] onsubmit: EventHandler<()>,
 ) -> Element {
     let t = use_text();
+    let impact = t.get(Msg::DeleteMaterialImpact);
+    let note = if remote_original {
+        format!("{impact} {}", t.get(Msg::DeletionRemoteOriginalBefore))
+    } else {
+        impact.into_owned()
+    };
     rsx! {
         FormShell {
             base: base.clone(),
@@ -2186,9 +2196,21 @@ pub(crate) fn DeletionRequestFormView(
             status,
             onsubmit,
             kind: ActionKind::Danger,
-            submit_note: t.get(Msg::DeleteMaterialImpact).into_owned(),
+            submit_note: note,
         }
     }
+}
+
+/// Whether a material was imported from a remote source (web, Git or Slack),
+/// by the channel every reader of the material gets. The `online` field is
+/// the registrant's alone, so it cannot decide this for an administrator.
+fn is_remote_original(channel: &str) -> bool {
+    matches!(
+        channel,
+        crate::machine_text::CHANNEL_ONLINE
+            | crate::machine_text::CHANNEL_GIT
+            | crate::machine_text::CHANNEL_CONVERSATION
+    )
 }
 
 /// One material's deletion request, offered where the read allows it. Its
@@ -2231,6 +2253,7 @@ pub(crate) fn DeleteRequestForm(
                 base,
                 status,
                 busy,
+                remote_original: is_remote_original(&material.channel),
                 onsubmit: move |_| submitting.submit(&id),
             }
         }
@@ -3336,6 +3359,82 @@ pub(crate) mod tests {
         );
         vdom.rebuild_in_place();
         dioxus_ssr::render(&vdom)
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct DeleteShown {
+        remote_original: bool,
+        locale: UiLocale,
+    }
+
+    #[component]
+    fn DeleteHarness(shown: DeleteShown) -> Element {
+        use_context_provider(|| shown.locale);
+        rsx! {
+            DeletionRequestFormView {
+                base: "delete-material-5",
+                status: None,
+                busy: false,
+                remote_original: shown.remote_original,
+            }
+        }
+    }
+
+    fn render_delete(remote_original: bool, locale: UiLocale) -> String {
+        let mut vdom = VirtualDom::new_with_props(
+            DeleteHarness,
+            DeleteHarnessProps {
+                shown: DeleteShown {
+                    remote_original,
+                    locale,
+                },
+            },
+        );
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
+
+    #[test]
+    fn the_remote_original_sentence_is_said_before_the_request_only_for_a_remote_material() {
+        for (locale, sentence, impact) in [
+            (
+                UiLocale::En,
+                "The remote original stays as it is. Only IdeaPot&#39;s copy is deleted.",
+                "nobody can open, share, cite or reuse this text again",
+            ),
+            (
+                UiLocale::Ko,
+                "원격 원본은 그대로 남아 있으며 IdeaPot의 사본만 지워집니다.",
+                "더 이상 열람·공유·인용·재사용할 수 없고",
+            ),
+        ] {
+            let remote = render_delete(true, locale);
+            assert!(remote.contains(impact), "{remote}");
+            assert!(remote.contains(sentence), "{remote}");
+            let local = render_delete(false, locale);
+            assert!(local.contains(impact), "{local}");
+            assert!(!local.contains(sentence), "{local}");
+        }
+    }
+
+    #[test]
+    fn a_material_is_remote_by_its_channel_whatever_the_online_field_says() {
+        // An administrator who did not register the material reads no `online`
+        // field; the channel is what every reader gets.
+        for channel in ["Online material", "Git document", "Slack conversation"] {
+            let mut material = crate::form::tests::fixtures::material(1, "Spec", 1);
+            material.channel = channel.into();
+            material.online = None;
+            assert!(is_remote_original(&material.channel), "{channel}");
+            let html = render_delete(is_remote_original(&material.channel), UiLocale::En);
+            assert!(
+                html.contains("The remote original stays as it is"),
+                "{html}"
+            );
+        }
+        for channel in ["Markdown", "PDF", "DOCX", "Image", "Offline record"] {
+            assert!(!is_remote_original(channel), "{channel}");
+        }
     }
 
     fn issue<F>(field: F, text: &str) -> Issue<F> {

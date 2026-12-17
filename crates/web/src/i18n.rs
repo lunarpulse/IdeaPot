@@ -4424,6 +4424,40 @@ pub(crate) enum Msg {
     /// What that withholding means for the output.
     StaleSourceDeletionNote,
     // </8.3>
+    // <8.9>
+    /// The three stages of a requested deletion, as a state name.
+    DeletionStageRemoving,
+    DeletionStageRemaining,
+    DeletionStageConfirmed,
+    /// What each stage means. Only the last says the deletion is done.
+    DeletionNoteRemoving,
+    DeletionNoteRemaining,
+    DeletionNoteConfirmed,
+    /// The closed reasons a deletion is not confirmed.
+    DeletionReasonTextsNotRemoved,
+    DeletionReasonBlobsNotRemoved,
+    DeletionReasonTraceIncomplete,
+    DeletionReasonRecordNotDurable,
+    DeletionReasonCopyRetained,
+    DeletionReasonInventoryUnattested,
+    /// The head of the list of reasons.
+    DeletionReasonsHeading,
+    /// A file made from the text was exported before; it is not taken back.
+    DeletionOutsideCopy,
+    /// The remote original is untouched: before the request, and on the row.
+    DeletionRemoteOriginalBefore,
+    DeletionRemoteOriginalRow,
+    DeletionRetryAction,
+    DeletionRetryBusy,
+    /// What checking again found, by stage.
+    DeletionRetryStillRemoving,
+    DeletionRetryNowRemaining,
+    DeletionRetryNowConfirmed,
+    /// The status could not be read.
+    DeletionProgressUnreadable,
+    /// The row's heading once the deletion is confirmed.
+    DeletionConfirmedHeading,
+    // </8.9>
 }
 
 impl Msg {
@@ -8349,6 +8383,31 @@ impl Msg {
         Msg::StaleSourceDeletionRequested,
         Msg::StaleSourceDeletionNote,
         // </8.3>
+        // <8.9>
+        Msg::DeletionStageRemoving,
+        Msg::DeletionStageRemaining,
+        Msg::DeletionStageConfirmed,
+        Msg::DeletionNoteRemoving,
+        Msg::DeletionNoteRemaining,
+        Msg::DeletionNoteConfirmed,
+        Msg::DeletionReasonTextsNotRemoved,
+        Msg::DeletionReasonBlobsNotRemoved,
+        Msg::DeletionReasonTraceIncomplete,
+        Msg::DeletionReasonRecordNotDurable,
+        Msg::DeletionReasonCopyRetained,
+        Msg::DeletionReasonInventoryUnattested,
+        Msg::DeletionReasonsHeading,
+        Msg::DeletionOutsideCopy,
+        Msg::DeletionRemoteOriginalBefore,
+        Msg::DeletionRemoteOriginalRow,
+        Msg::DeletionRetryAction,
+        Msg::DeletionRetryBusy,
+        Msg::DeletionRetryStillRemoving,
+        Msg::DeletionRetryNowRemaining,
+        Msg::DeletionRetryNowConfirmed,
+        Msg::DeletionProgressUnreadable,
+        Msg::DeletionConfirmedHeading,
+        // </8.9>
     ];
 }
 
@@ -11002,6 +11061,31 @@ fn example_index(msg: &Msg) -> usize {
         Msg::StaleSourceDeletionRequested => 2527,
         Msg::StaleSourceDeletionNote => 2528,
         // </8.3>
+        // <8.9>
+        Msg::DeletionStageRemoving => 2529,
+        Msg::DeletionStageRemaining => 2530,
+        Msg::DeletionStageConfirmed => 2531,
+        Msg::DeletionNoteRemoving => 2532,
+        Msg::DeletionNoteRemaining => 2533,
+        Msg::DeletionNoteConfirmed => 2534,
+        Msg::DeletionReasonTextsNotRemoved => 2535,
+        Msg::DeletionReasonBlobsNotRemoved => 2536,
+        Msg::DeletionReasonTraceIncomplete => 2537,
+        Msg::DeletionReasonRecordNotDurable => 2538,
+        Msg::DeletionReasonCopyRetained => 2539,
+        Msg::DeletionReasonInventoryUnattested => 2540,
+        Msg::DeletionReasonsHeading => 2541,
+        Msg::DeletionOutsideCopy => 2542,
+        Msg::DeletionRemoteOriginalBefore => 2543,
+        Msg::DeletionRemoteOriginalRow => 2544,
+        Msg::DeletionRetryAction => 2545,
+        Msg::DeletionRetryBusy => 2546,
+        Msg::DeletionRetryStillRemoving => 2547,
+        Msg::DeletionRetryNowRemaining => 2548,
+        Msg::DeletionRetryNowConfirmed => 2549,
+        Msg::DeletionProgressUnreadable => 2550,
+        Msg::DeletionConfirmedHeading => 2551,
+        // </8.9>
     }
 }
 
