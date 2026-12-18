@@ -151,3 +151,80 @@ covers = ["AD-4", "OQ-7"]
 after = [12]
 hitl = false
 risk = "high"
+
+[[entry]]
+id = 15
+type = "story"
+title = "접수 여부가 입증되지 않은 삭제 요청이 있으면 백업을 거부한다"
+description = "백업은 recovery-check --with-db에서 unproven이 0보다 크면 덤프 전에 멈추며, 운영 절차는 백업 전 recovery-resolve 실행과 운영자가 명시적으로 거부를 해제하는 방법을 안내한다."
+verify = "백업 셸 시험에서 미입증 기록은 실패하고 정상 기록은 성공하며, 객체 저장소에 직접 만든 기록으로 CLI의 검사·적용·해결 종료 코드와 성공 줄을 확인하고 두 팩토리의 결과 기록 시점을 결정적으로 구별한다."
+covers = ["AD-4", "OQ-7"]
+after = [14]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 16
+type = "story"
+title = "첨부 key마다 객체 버전과 보존 여부를 확인한다"
+description = "삭제한 S3 key마다 모든 버전·삭제 표지와 지원되는 객체별 보존·legal hold를 조사하는 부재 확인을 제공하고, 어느 개정의 key라도 확인할 수 없으면 닫힌 미확인 사유를 돌려준다."
+verify = "라이브 RustFS의 --ignored 시험에서 대상 버전이나 legal hold가 남으면 미확인이고 모두 없으면 확인되며, 응용 장애 주입 시험에서 조회 실패는 제거·복구·완료 판정 어디서도 성공이 아니다."
+covers = ["AD-4", "AD-12", "OQ-7"]
+after = [14]
+hitl = false
+risk = "high"
+
+[[entry]]
+id = 17
+type = "story"
+title = "삭제 요청과 겹친 개정 업로드와 connector 쓰기를 차단한다"
+description = "요청 전에 예약한 개정은 요청 뒤 커밋을 막고 늦은 쓰기가 끝난 뒤 예약 key에도 8.16의 부재 확인을 적용하며, 요청과 겹친 관찰 버전 채택·다시 가져오기는 새 본문을 남기지 않는다."
+verify = "응용·conformance 시험에서 예약 뒤 요청을 끼우면 개정 커밋이 거절되고 다른 첨부는 남으며, 8.6 blob 시험과 8.16의 key별 확인으로 예약 바이트의 부재를 증명하고 채택·다시 가져오기 각각에서 Conflict와 본문 무기록을 확인한다."
+covers = ["AD-4", "AD-12", "OQ-7"]
+after = [14, 16]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 18
+type = "story"
+title = "복구 뒤 재요청하면 이미 접수된 삭제 진행 상태를 돌려준다"
+description = "복구가 재생한 요청에 사람의 원래 영수증이 없어도 권한 있는 사람의 재요청은 새 커밋이나 재시도 오류 없이 기존 요청으로 처리한다."
+verify = "메모리·Turso·PG에서 같은 복구→재요청 사례를 실행해 커밋이 늘지 않고 진행 행이 기존 요청과 같은 단계를 보이며, 요청 권한이 없는 사람에게는 진행 상태가 보이지 않음을 확인한다."
+covers = ["AD-4", "AD-12", "OQ-7", "UX-1"]
+after = [14]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 19
+type = "story"
+title = "운영자 CLI에서도 삭제 요청 접수 뒤 제거를 한 번 실행한다"
+description = "admin workbench는 삭제 요청 커밋 뒤 서버와 같은 범위의 제거를 한 번 시도하고 실패해도 요청 성공을 유지하며, 출력에는 판정한 단계를 닫힌 코드로 표시한다."
+verify = "CLI·응용 시험에서 정상 접수 뒤 제거가 한 번 실행되고 제거 실패 때도 요청은 성공하되 완료로 표시되지 않으며, 삭제·감사 e2e는 새 단계와 미제거 상태에서의 운영자 진술 거절을 각각 확인한다."
+covers = ["AD-4", "OQ-7"]
+after = [14]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 20
+type = "story"
+title = "S-05 자료 목록이 갱신돼도 다시 확인 중인 행과 초점을 유지한다"
+description = "목록에 삭제 요청이 반영돼도 진행 행의 ‘다시 확인’은 중단되거나 재시작되지 않고, 키보드 초점과 기존 결과 안내를 유지한다."
+verify = "웹 시험과 PG·Turso e2e에서 확인 도중 목록을 갱신해도 초점이 버튼에 남고 결과가 한 번만 낭독되며 삭제 화면이 경험 게이트를 통과한다."
+covers = ["UX-1"]
+after = [14]
+hitl = false
+risk = "low"
+
+[[entry]]
+id = 21
+type = "story"
+title = "삭제 회귀 시험을 보강하고 남은 중복을 정리한다"
+description = "지운 자동 질문·단계 출력과 공유된 세션 요약의 읽기, CLI 요청 검사와 자료 조회 인자 순서를 시험하고, 문구·저장소 검사·e2e 상수 중복과 쓰이지 않는 서버 함수를 정리한다."
+verify = "대상 출력을 읽어도 본문이 없고 다른 토픽의 요청이나 뒤바뀐 자료 ID가 통과하지 않으며, 해당 보호를 빼면 새 시험이 실패하고 정리 전후 기존 삭제 conformance·e2e transcript가 바이트 단위로 같다."
+covers = ["AD-4", "AD-12", "UX-1"]
+after = [14, 15, 16, 17, 18, 19, 20]
+hitl = false
+risk = "low"
