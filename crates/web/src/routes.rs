@@ -300,19 +300,19 @@ pub(crate) async fn session_payload(
             .iter()
             .find(|source| source.summary_id.to_string() == summary.summary_id)
         {
-            if !ideapot_application::AccessService::<dyn ideapot_application::AccessReadPort>::summary_inputs_visible(
-                viewer, &snapshot, view.state.owner_id, &source.materials,
-            ) {
-                summary.available = false;
-                summary.answer = None;
-                summary.inputs.clear();
-                summary.stale.clear();
-            } else if summary.available {
-                summary.stale = impact.shown_stale(source.output.content_id);
-                if let Some(answer) = &mut summary.answer {
-                    answer.stale = summary.stale.clone();
-                }
-            }
+            let inputs_visible = ideapot_application::AccessService::<
+                dyn ideapot_application::AccessReadPort,
+            >::summary_inputs_visible(
+                viewer, &snapshot, view.state.owner_id, &source.materials
+            );
+            crate::sharing::present_summary(
+                summary,
+                crate::sharing::SummaryReading {
+                    inputs_visible,
+                    withheld: impact.withholds(source.output.content_id),
+                    stale: impact.shown_stale(source.output.content_id),
+                },
+            );
         }
     }
     let breadth_depth_checks =

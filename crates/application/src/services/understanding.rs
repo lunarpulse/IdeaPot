@@ -253,56 +253,62 @@ impl TopicUnderstandingService {
                             meaning_unclear: answer.meaning_unclear,
                         });
                     }
-                    let invalidation = if let Some(invalidated) =
-                        invalidations.get(&event.alignment_id)
-                    {
-                        if invalidated.cause.as_ref().is_some_and(|cause| {
-                            !super::context_reason::valid_cause(
-                                principal,
-                                &snapshot,
-                                &premise_changes,
-                                cause,
-                                invalidated.material_id,
-                                invalidated.material_version,
-                            )
-                        }) {
-                            None
-                        } else if let (Some(material_id), Some(version)) =
-                            (invalidated.material_id, invalidated.material_version)
-                        {
-                            if let Some(material) = materials.get(&material_id).filter(|material| {
-                                AccessService::<dyn AccessReadPort>::material_visible(
-                                    principal, &snapshot, material,
+                    let invalidation =
+                        if let Some(invalidated) = invalidations.get(&event.alignment_id) {
+                            if invalidated.cause.as_ref().is_some_and(|cause| {
+                                !super::context_reason::valid_cause(
+                                    principal,
+                                    &snapshot,
+                                    &premise_changes,
+                                    cause,
+                                    invalidated.material_id,
+                                    invalidated.material_version,
                                 )
                             }) {
-                                let reason = super::workbench::source_change_reason(
-                                    &snapshot,
-                                    invalidated.cause.as_ref(),
-                                    material_id,
-                                    version,
-                                )
-                                .ok_or(WorkbenchError::Unavailable)?;
-                                Some(AlignmentInvalidationWire {
-                                    topic_version: invalidated.topic_version,
-                                    material_id,
-                                    material_title: self.body(&material.title).await?,
-                                    previous_version: version.saturating_sub(1),
-                                    version,
-                                    reason: self.body(reason).await?,
-                                    cause: invalidated
-                                        .cause
-                                        .as_ref()
-                                        .map(super::workbench::cause_wire),
-                                })
+                                None
+                            } else if let (Some(material_id), Some(version)) =
+                                (invalidated.material_id, invalidated.material_version)
+                            {
+                                // A material whose deletion was requested is named
+                                // to nobody, whatever the carrier (typed cause or
+                                // none).
+                                if super::sharing::deletion_requested(&snapshot, material_id) {
+                                    None
+                                } else if let Some(material) =
+                                    materials.get(&material_id).filter(|material| {
+                                        AccessService::<dyn AccessReadPort>::material_visible(
+                                            principal, &snapshot, material,
+                                        )
+                                    })
+                                {
+                                    let reason = super::workbench::source_change_reason(
+                                        &snapshot,
+                                        invalidated.cause.as_ref(),
+                                        material_id,
+                                        version,
+                                    )
+                                    .ok_or(WorkbenchError::Unavailable)?;
+                                    Some(AlignmentInvalidationWire {
+                                        topic_version: invalidated.topic_version,
+                                        material_id,
+                                        material_title: self.body(&material.title).await?,
+                                        previous_version: version.saturating_sub(1),
+                                        version,
+                                        reason: self.body(reason).await?,
+                                        cause: invalidated
+                                            .cause
+                                            .as_ref()
+                                            .map(super::workbench::cause_wire),
+                                    })
+                                } else {
+                                    None
+                                }
                             } else {
                                 None
                             }
                         } else {
                             None
-                        }
-                    } else {
-                        None
-                    };
+                        };
                     let causes = super::context_reason::causes_since(
                         principal,
                         &snapshot,

@@ -328,6 +328,11 @@ impl TopicAgreementService {
                     }) {
                         continue;
                     }
+                    // A material whose deletion was requested is named to
+                    // nobody, whatever the carrier (typed cause or none).
+                    if super::sharing::deletion_requested(&snapshot, material_id) {
+                        continue;
+                    }
                     let Some(material) = fold.materials.get(&material_id) else {
                         continue;
                     };

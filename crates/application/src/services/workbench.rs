@@ -1941,24 +1941,42 @@ impl TopicWorkbenchService {
             })
             .map(|(id, _)| PendingDeletionWire { material_id: *id })
             .collect();
+        // A reader who may not ask about a deletion is told nothing of the
+        // blocked material: no id, no version and no count of the citation.
+        let blocked_from_reader: BTreeSet<Uuid> = current_fold
+            .materials
+            .iter()
+            .filter(|(_, refs)| {
+                refs.text_blocked() && !refs.deletion_requestable_by(principal, &administrators)
+            })
+            .map(|(id, _)| *id)
+            .collect();
         for claim in &mut view.claims {
             for objection in &mut claim.objections {
-                if objection
+                let cited = objection
                     .cited_evidence
                     .as_ref()
-                    .is_some_and(|citation| !still_allowed.contains(&citation.material_id))
-                {
-                    objection.cited_evidence = None;
-                    objection.inaccessible_evidence_count = 1;
+                    .map(|citation| citation.material_id);
+                if let Some(material_id) = cited {
+                    if !still_allowed.contains(&material_id) {
+                        objection.cited_evidence = None;
+                        objection.inaccessible_evidence_count = 1;
+                    } else if blocked_from_reader.contains(&material_id) {
+                        objection.cited_evidence = None;
+                    }
                 }
             }
             let previous = claim.evidence.len();
+            let mut blocked = 0;
             claim.evidence.retain(|citation| {
-                if still_allowed.contains(&citation.material_id) {
-                    true
-                } else {
+                if !still_allowed.contains(&citation.material_id) {
                     denied.insert(citation.material_id);
                     false
+                } else if blocked_from_reader.contains(&citation.material_id) {
+                    blocked += 1;
+                    false
+                } else {
+                    true
                 }
             });
             claim.private_material_revisions.retain(|revision| {
@@ -1967,9 +1985,9 @@ impl TopicWorkbenchService {
                 };
                 still_allowed.contains(&id)
             });
-            claim.inaccessible_evidence_count = claim
-                .inaccessible_evidence_count
-                .saturating_add(u32::try_from(previous - claim.evidence.len()).unwrap_or(u32::MAX));
+            claim.inaccessible_evidence_count = claim.inaccessible_evidence_count.saturating_add(
+                u32::try_from(previous - claim.evidence.len() - blocked).unwrap_or(u32::MAX),
+            );
             claim.evidence_unavailable_count = u32::try_from(
                 claim
                     .evidence

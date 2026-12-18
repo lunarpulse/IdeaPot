@@ -6,8 +6,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use async_trait::async_trait;
+use ideapot_application::services::agreement::{handle_agreement, TopicAgreementService};
 use ideapot_application::services::sharing_policy::{
     designate_sharing_admin, SharingPolicyCommandPorts,
+};
+use ideapot_application::services::understanding::{
+    handle_understanding, TopicUnderstandingService, UnderstandingReads,
 };
 use ideapot_application::testkit::{
     blob_memory::MemoryBlobStore,
@@ -17,7 +21,11 @@ use ideapot_application::testkit::{
     recovery_memory::MemoryRecoveryRecord,
 };
 use ideapot_application::*;
+use ideapot_wire::agreement::{AgreementActionWire, AgreementCommandWire, TopicAgreementWire};
 use ideapot_wire::sharing::{ShareSelectionWire, SharingPreviewRequestWire};
+use ideapot_wire::understanding::{
+    TopicUnderstandingWire, UnderstandingActionWire, UnderstandingCommandWire,
+};
 use ideapot_wire::workbench::*;
 use std::sync::Arc;
 
@@ -174,13 +182,72 @@ impl World {
     }
 
     async fn register(&self, who: u128, audience: &str) -> Uuid {
+        self.register_titled(who, audience, "Memo").await
+    }
+
+    /// A command with a fresh command id, for the cases that send many.
+    async fn act(
+        &self,
+        who: u128,
+        action: WorkbenchActionWire,
+    ) -> Result<WorkbenchResultWire, WorkbenchError> {
+        self.send_through(
+            self.store.clone(),
+            &person(id(who)),
+            self.ids.next_uuid(),
+            action,
+        )
+        .await
+    }
+
+    async fn revise(&self, who: u128, material: Uuid, version: u64, reason: &str) {
+        self.act(
+            who,
+            WorkbenchActionWire::ReviseMaterial {
+                material_id: material,
+                version,
+                filename: "memo.md".into(),
+                body: "Revised body".into(),
+                reason: reason.into(),
+                attachment: None,
+                interpretation: None,
+                position: None,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn snapshot(&self) -> WorkbenchSnapshot {
+        self.store
+            .workbench_snapshot(self.topic)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    /// The event that asked for the deletion of `material`.
+    fn request_event(&self, material: Uuid) -> Uuid {
+        self.store
+            .events()
+            .into_iter()
+            .find(|recorded| {
+                recorded.header.stream_id == material
+                    && matches!(recorded.event, DomainEvent::MaterialDeletionRequested(_))
+            })
+            .unwrap()
+            .header
+            .event_id
+    }
+
+    async fn register_titled(&self, who: u128, audience: &str, title: &str) -> Uuid {
         self.send_through(
             self.store.clone(),
             &person(id(who)),
             self.ids.next_uuid(),
             WorkbenchActionWire::RegisterMaterial {
                 filename: "memo.md".into(),
-                title: "Memo".into(),
+                title: title.into(),
                 body: "# Memo\nA body".into(),
                 audience: audience.into(),
                 original_location: None,
@@ -685,5 +752,499 @@ async fn a_deleted_material_is_no_withdrawal_and_cannot_be_cited_or_objected_wit
         )
         .await,
         Err(WorkbenchError::NotFound)
+    );
+}
+
+const TITLE_B: &str = "FINAL_PROJECTION_TITLE_B";
+const TITLE_K: &str = "FINAL_PROJECTION_TITLE_K";
+const REASON_B: &str = "FINAL_PROJECTION_REASON_B";
+const REASON_K: &str = "FINAL_PROJECTION_REASON_K";
+
+/// A read port that always answers with one fixed snapshot.
+struct FixedSnapshot(WorkbenchSnapshot);
+
+#[async_trait]
+impl WorkbenchReadPort for FixedSnapshot {
+    async fn workbench_snapshot(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<WorkbenchSnapshot>, PortError> {
+        Ok((self.0.access.facts.topic_id == topic_id).then(|| self.0.clone()))
+    }
+}
+
+/// The snapshot as a store written before changes carried a cause would
+/// give it: every revision carrier names its material and version only.
+fn causeless(mut snapshot: WorkbenchSnapshot) -> WorkbenchSnapshot {
+    for recorded in &mut snapshot.events {
+        match &mut recorded.event {
+            DomainEvent::TopicContextAdvanced(event) => event.cause = None,
+            DomainEvent::AlignmentInvalidated(event) => event.cause = None,
+            _ => {}
+        }
+    }
+    snapshot
+}
+
+fn agreement_service(w: &World) -> TopicAgreementService {
+    TopicAgreementService::new(w.store.clone(), w.store.clone(), w.store.clone(), clock())
+}
+
+fn understanding_service(w: &World) -> TopicUnderstandingService {
+    TopicUnderstandingService::new(
+        w.store.clone(),
+        w.store.clone(),
+        w.store.clone(),
+        clock(),
+        None,
+    )
+}
+
+async fn agree(w: &World, who: u128, action: AgreementActionWire) {
+    handle_agreement(
+        w.store.as_ref(),
+        w.store.clone(),
+        w.store.clone(),
+        &w.ids,
+        &w.clock,
+        &person(id(who)),
+        AgreementCommandWire {
+            command_id: w.ids.next_uuid(),
+            topic_id: w.topic,
+            action,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+async fn understand(w: &World, who: u128, action: UnderstandingActionWire) {
+    handle_understanding(
+        w.store.as_ref(),
+        UnderstandingReads {
+            reads: w.store.clone(),
+            access: w.store.clone(),
+            sessions: None,
+        },
+        &w.ids,
+        &w.clock,
+        &person(id(who)),
+        UnderstandingCommandWire {
+            command_id: w.ids.next_uuid(),
+            topic_id: w.topic,
+            action,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// Every member records an understanding check at the topic head.
+async fn align_everyone(w: &World, reason: &str) {
+    for who in [OWNER, MEMBER] {
+        let head = understanding_service(w)
+            .read(id(who), w.topic)
+            .await
+            .unwrap()
+            .topic_version;
+        understand(
+            w,
+            who,
+            UnderstandingActionWire::RecordAlignment {
+                topic_version: head,
+                answers: Vec::new(),
+                reason: format!("{reason} of {who}"),
+                personal: None,
+            },
+        )
+        .await;
+    }
+}
+
+/// Erases the stored texts of the requested deletion of `material`.
+async fn erase_texts_of(w: &World, snapshot: &WorkbenchSnapshot, material: Uuid) {
+    let trace = RemovalTargets::trace(snapshot, w.store.as_ref(), w.request_event(material))
+        .await
+        .unwrap()
+        .unwrap();
+    let report = erase_requested(w.store.as_ref(), &trace).await;
+    assert!(report.texts_removed(), "{report:?}");
+}
+
+fn assert_names_no_blocked_material(json: &str, blocked: Uuid, surface: &str, when: &str) {
+    for (needle, what) in [
+        (TITLE_B.to_string(), "title"),
+        (REASON_B.to_string(), "revision reason"),
+        (blocked.to_string(), "id"),
+    ] {
+        assert!(
+            !json.contains(&needle),
+            "{surface} {when} leaked the blocked material's {what}: {json}"
+        );
+    }
+}
+
+async fn read_agreement(w: &World, snapshot: &WorkbenchSnapshot, who: u128) -> TopicAgreementWire {
+    TopicAgreementService::new(
+        Arc::new(FixedSnapshot(snapshot.clone())),
+        w.store.clone(),
+        w.store.clone(),
+        clock(),
+    )
+    .read(id(who), w.topic)
+    .await
+    .unwrap_or_else(|error| panic!("the agreement read of {who} must succeed: {error:?}"))
+}
+
+async fn read_understanding(
+    w: &World,
+    snapshot: &WorkbenchSnapshot,
+    who: u128,
+) -> TopicUnderstandingWire {
+    TopicUnderstandingService::new(
+        Arc::new(FixedSnapshot(snapshot.clone())),
+        w.store.clone(),
+        w.store.clone(),
+        clock(),
+        None,
+    )
+    .read(id(who), w.topic)
+    .await
+    .unwrap_or_else(|error| panic!("the understanding read of {who} must succeed: {error:?}"))
+}
+
+#[tokio::test]
+async fn final_projection_agreement_names_no_blocked_material_without_a_cause() {
+    let w = World::new().await;
+    for (member, reason) in [
+        (OWNER, "Product perspective"),
+        (MEMBER, "Delivery perspective"),
+    ] {
+        w.membership(
+            w.topic,
+            OWNER,
+            member,
+            MembershipAction::Relate {
+                reason: reason.into(),
+            },
+        )
+        .await;
+    }
+    let b = w.register_titled(OWNER, "Topic members", TITLE_B).await;
+    let k = w.register_titled(OWNER, "Topic members", TITLE_K).await;
+    let head = agreement_service(&w)
+        .read(id(OWNER), w.topic)
+        .await
+        .unwrap()
+        .topic_version;
+    agree(
+        &w,
+        OWNER,
+        AgreementActionWire::ProposeDecision {
+            topic_version: head,
+            wording: "Ship the pilot".into(),
+            conditions: "After review".into(),
+            uncertainty: String::new(),
+            premises: Vec::new(),
+        },
+    )
+    .await;
+    let since = agreement_service(&w)
+        .read(id(OWNER), w.topic)
+        .await
+        .unwrap()
+        .topic_version;
+    agree(
+        &w,
+        MEMBER,
+        AgreementActionWire::RecordDecisionStatement {
+            topic_version: since,
+            wording_version: 1,
+            position: "Hold".into(),
+            reason: "Review".into(),
+            audience: "Holder".into(),
+        },
+    )
+    .await;
+    // Both revisions land after the statement, as context carriers.
+    w.revise(OWNER, b, 1, REASON_B).await;
+    w.revise(OWNER, k, 1, REASON_K).await;
+    w.act(OWNER, delete(b)).await.unwrap();
+
+    let original = w.snapshot().await;
+    let snapshot = causeless(original.clone());
+    for erased in [false, true] {
+        if erased {
+            erase_texts_of(&w, &original, b).await;
+        }
+        let when = if erased {
+            "after the stored texts were erased"
+        } else {
+            "right after the request"
+        };
+        for (who, reader) in [(OWNER, "the registrant"), (MEMBER, "an ordinary member")] {
+            let view = read_agreement(&w, &snapshot, who).await;
+            let surface = format!("the agreement read for {reader}");
+            let json = serde_json::to_string(&view).unwrap();
+            assert_names_no_blocked_material(&json, b, &surface, when);
+            let context = view.context_change.as_ref().unwrap_or_else(|| {
+                panic!("{surface} {when} dropped the whole context change: {json}")
+            });
+            assert!(
+                context.changes.iter().all(|change| change.material_id != b),
+                "{surface} {when} lists a change of the blocked material: {json}"
+            );
+            assert!(
+                context.changes.iter().any(|change| change.material_id == k
+                    && change.material_title == TITLE_K
+                    && change.reason == REASON_K),
+                "{surface} {when} dropped the unrelated material's change: {json}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn final_projection_understanding_names_no_blocked_material_without_a_cause() {
+    let w = World::new().await;
+    let b = w.register_titled(OWNER, "Topic members", TITLE_B).await;
+    let k = w.register_titled(OWNER, "Topic members", TITLE_K).await;
+    understand(
+        &w,
+        OWNER,
+        UnderstandingActionWire::PoseKeyQuestion {
+            question: "What does this change?".into(),
+        },
+    )
+    .await;
+    // The first check of each member is invalidated by the blocked material's
+    // revision, the second by the unrelated one's.
+    align_everyone(&w, "FINAL_PROJECTION_FIRST_CHECK").await;
+    w.revise(OWNER, b, 1, REASON_B).await;
+    align_everyone(&w, "FINAL_PROJECTION_SECOND_CHECK").await;
+    w.revise(OWNER, k, 1, REASON_K).await;
+    w.act(OWNER, delete(b)).await.unwrap();
+
+    let original = w.snapshot().await;
+    let snapshot = causeless(original.clone());
+    for erased in [false, true] {
+        if erased {
+            erase_texts_of(&w, &original, b).await;
+        }
+        let when = if erased {
+            "after the stored texts were erased"
+        } else {
+            "right after the request"
+        };
+        for (who, reader) in [(OWNER, "the registrant"), (MEMBER, "an ordinary member")] {
+            let view = read_understanding(&w, &snapshot, who).await;
+            let surface = format!("the understanding read for {reader}");
+            let json = serde_json::to_string(&view).unwrap();
+            assert_names_no_blocked_material(&json, b, &surface, when);
+            assert_eq!(
+                view.my_checks.len(),
+                2,
+                "{surface} {when} lost a check from the history: {json}"
+            );
+            assert!(
+                view.my_checks
+                    .iter()
+                    .filter_map(|check| check.invalidation.as_ref())
+                    .all(|invalidation| invalidation.material_id != b),
+                "{surface} {when} carries an invalidation by the blocked material: {json}"
+            );
+            assert!(
+                view.my_checks
+                    .iter()
+                    .filter_map(|check| check.invalidation.as_ref())
+                    .any(|invalidation| invalidation.material_id == k
+                        && invalidation.material_title == TITLE_K
+                        && invalidation.reason == REASON_K),
+                "{surface} {when} dropped the unrelated material's invalidation: {json}"
+            );
+        }
+    }
+}
+
+fn cite(material: Uuid) -> MaterialCitationWire {
+    MaterialCitationWire {
+        material_id: material,
+        version: 1,
+    }
+}
+
+#[tokio::test]
+async fn final_projection_workbench_claims_and_objections_cite_no_blocked_material_to_an_ordinary_reader(
+) {
+    let w = World::new().await;
+    let b = w.register_titled(OWNER, "Topic members", TITLE_B).await;
+    let k = w.register_titled(OWNER, "Topic members", TITLE_K).await;
+    let record =
+        |body: &str, evidence: Vec<MaterialCitationWire>| WorkbenchActionWire::RecordClaim {
+            body: body.into(),
+            form: "Claim".into(),
+            state: "Uncertainty".into(),
+            evidence,
+            condition: None,
+            scope: None,
+            review_result: None,
+            interprets: Vec::new(),
+        };
+    let object = |claim_id: Uuid, cited: Uuid, reason: &str| WorkbenchActionWire::RaiseObjection {
+        claim_id,
+        version: 1,
+        cited_evidence: Some(cite(cited)),
+        reason: reason.into(),
+    };
+    let both = w
+        .act(
+            OWNER,
+            record("FINAL_PROJECTION_CLAIM_BOTH", vec![cite(b), cite(k)]),
+        )
+        .await
+        .unwrap()
+        .target_id;
+    let only_b = w
+        .act(
+            OWNER,
+            record("FINAL_PROJECTION_CLAIM_ONLY_B", vec![cite(b)]),
+        )
+        .await
+        .unwrap()
+        .target_id;
+    let objects_to_b = w
+        .act(
+            MEMBER,
+            object(both, b, "FINAL_PROJECTION_OBJECTION_CITING_B"),
+        )
+        .await
+        .unwrap()
+        .target_id;
+    let objects_to_k = w
+        .act(
+            MEMBER,
+            object(both, k, "FINAL_PROJECTION_OBJECTION_CITING_K"),
+        )
+        .await
+        .unwrap()
+        .target_id;
+    w.act(OWNER, delete(b)).await.unwrap();
+
+    let service =
+        TopicWorkbenchService::new(w.store.clone(), w.store.clone(), w.store.clone(), clock());
+    let view = service.read(id(MEMBER), w.topic).await.unwrap();
+    let json = serde_json::to_string(&view).unwrap();
+    assert!(
+        !json.contains(&b.to_string()),
+        "the ordinary member's workbench serialized the blocked material's id: {json}"
+    );
+    let both_claim = view
+        .claims
+        .iter()
+        .find(|claim| claim.claim_id == both)
+        .expect("the claim that also cites an unrelated material must stay");
+    let only_b_claim = view
+        .claims
+        .iter()
+        .find(|claim| claim.claim_id == only_b)
+        .expect("the independently authored claim must stay");
+    for claim in &view.claims {
+        assert!(
+            claim
+                .evidence
+                .iter()
+                .all(|citation| citation.material_id != b),
+            "claim evidence names the blocked material: {:?}",
+            claim.evidence
+        );
+        assert!(
+            claim.private_material_revisions.iter().all(|revision| {
+                !matches!(revision.cause.target, ChangeTargetWire::Material { id: target } if target == b)
+            }),
+            "a private revision names the blocked material: {:?}",
+            claim.private_material_revisions
+        );
+        assert_eq!(
+            claim.inaccessible_evidence_count, 0,
+            "the claim counts a citation of the blocked material as inaccessible"
+        );
+        assert_eq!(
+            claim.evidence_unavailable_count, 0,
+            "the claim counts a citation of the blocked material as unavailable"
+        );
+    }
+    assert!(
+        both_claim
+            .evidence
+            .iter()
+            .any(|citation| citation.material_id == k && citation.version == 1),
+        "the unrelated citation was dropped with the blocked one: {:?}",
+        both_claim.evidence
+    );
+    assert!(only_b_claim.evidence.is_empty());
+    let cited_by = |claim: &ClaimWire, objection: Uuid| {
+        claim
+            .objections
+            .iter()
+            .find(|raised| raised.objection_id == objection)
+            .cloned()
+    };
+    let to_b = cited_by(both_claim, objects_to_b)
+        .expect("the objection that cited the blocked material must stay");
+    let to_k = cited_by(both_claim, objects_to_k)
+        .expect("the objection that cited the unrelated material must stay");
+    assert_eq!(
+        to_b.cited_evidence, None,
+        "the objection still cites the blocked material"
+    );
+    assert_eq!(
+        to_k.cited_evidence,
+        Some(cite(k)),
+        "the unrelated objection's citation was dropped"
+    );
+    for objection in [&to_b, &to_k] {
+        assert_eq!(
+            objection.inaccessible_evidence_count, 0,
+            "an objection counts a citation of the blocked material as inaccessible"
+        );
+    }
+    assert_eq!(
+        view.inaccessible_evidence_count, 0,
+        "the view counts a citation of the blocked material as inaccessible"
+    );
+    assert!(
+        view.pending_deletions.is_empty(),
+        "{:?}",
+        view.pending_deletions
+    );
+
+    // Control: the registrant may ask about the deletion and still sees it.
+    let registrant = service.read(id(OWNER), w.topic).await.unwrap();
+    assert_eq!(
+        registrant.pending_deletions,
+        vec![PendingDeletionWire { material_id: b }],
+        "the registrant's pending deletion changed"
+    );
+    for claim in [both, only_b] {
+        let shown = registrant
+            .claims
+            .iter()
+            .find(|shown| shown.claim_id == claim)
+            .unwrap();
+        assert!(
+            shown.evidence.contains(&cite(b)),
+            "the registrant lost the citation of the blocked material: {:?}",
+            shown.evidence
+        );
+    }
+    let registrant_both = registrant
+        .claims
+        .iter()
+        .find(|claim| claim.claim_id == both)
+        .unwrap();
+    assert_eq!(
+        cited_by(registrant_both, objects_to_b).map(|raised| raised.cited_evidence),
+        Some(Some(cite(b))),
+        "the registrant lost the objection's citation of the blocked material"
     );
 }

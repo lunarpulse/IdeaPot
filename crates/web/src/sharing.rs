@@ -391,30 +391,62 @@ pub(crate) async fn session_sharing_content(
     .await
     .map_err(|_| ServerFnError::new("unavailable"))?;
     for (summary, wire) in view.summaries.iter().zip(&mut summaries) {
-        if !AccessService::<dyn AccessReadPort>::summary_inputs_visible(
+        let inputs_visible = AccessService::<dyn AccessReadPort>::summary_inputs_visible(
             principal,
             &current,
             view.state.owner_id,
             &summary.materials,
-        ) {
-            wire.available = false;
-            wire.answer = None;
-            wire.inputs.clear();
-        }
-        if wire.available {
-            wire.stale = impact.shown_stale(summary.output.content_id);
-            if let Some(answer) = &mut wire.answer {
-                answer.stale = wire.stale.clone();
-            }
-            // Made from an original whose deletion was requested: no text of
-            // the summary and none of the inputs it names, for any reader.
-            if impact.withholds(summary.output.content_id) {
-                wire.answer = Some(ideapot_wire::AiAnswerWire::withheld(wire.stale.clone()));
-                wire.inputs.clear();
-            }
-        }
+        );
+        present_summary(
+            wire,
+            SummaryReading {
+                inputs_visible,
+                withheld: impact.withholds(summary.output.content_id),
+                stale: impact.shown_stale(summary.output.content_id),
+            },
+        );
     }
     Ok((insights, summaries))
+}
+
+/// How one reader finally sees one summary: named fields, so the two adjacent
+/// flags cannot be transposed at a call site.
+#[cfg(feature = "server")]
+pub(crate) struct SummaryReading {
+    /// The reader may see every input of the summary.
+    pub(crate) inputs_visible: bool,
+    /// The final impact withholds the summary (its original's deletion was requested).
+    pub(crate) withheld: bool,
+    /// The stale reasons this reader is shown.
+    pub(crate) stale: Vec<ideapot_wire::AiStaleReasonWire>,
+}
+
+/// What a reader's summary looks like in the final response, the one final
+/// presentation both passes use: unavailable and empty when its inputs are not
+/// visible; otherwise carrying the stale reasons that reader is shown, and, when
+/// the final impact withholds it (made from an original whose deletion was
+/// requested), the withheld answer with no inputs, for any reader.
+#[cfg(feature = "server")]
+pub(crate) fn present_summary(wire: &mut AiSummaryWire, reading: SummaryReading) {
+    let SummaryReading {
+        inputs_visible,
+        withheld,
+        stale,
+    } = reading;
+    if !inputs_visible {
+        wire.available = false;
+        wire.answer = None;
+        wire.inputs.clear();
+        wire.stale.clear();
+    } else if wire.available {
+        wire.stale = stale;
+        if withheld {
+            wire.answer = Some(ideapot_wire::AiAnswerWire::withheld(wire.stale.clone()));
+            wire.inputs.clear();
+        } else if let Some(answer) = &mut wire.answer {
+            answer.stale = wire.stale.clone();
+        }
+    }
 }
 
 /// The channel of shared material whose body carries S-05 markers (an
@@ -468,6 +500,108 @@ pub(crate) fn failure_kind(error: &ServerFnError) -> FailureKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "server")]
+    const SUMMARY_MARKER: &str = "marker-summary-text-7f3a";
+    #[cfg(feature = "server")]
+    const INPUT_TITLE: &str = "title-summary-input-9c1e";
+
+    #[cfg(feature = "server")]
+    fn summary_with_text() -> AiSummaryWire {
+        AiSummaryWire {
+            summary_id: "summary-1".into(),
+            answer: Some(AiAnswerWire {
+                evidence: vec![SUMMARY_MARKER.into()],
+                hypotheses: Vec::new(),
+                unknowns: Vec::new(),
+                inaccessible_evidence_count: 0,
+                follow_up: None,
+                partial_perspective: PartialPerspectiveWire::default(),
+                stale: Vec::new(),
+            }),
+            inputs: vec![INPUT_TITLE.into()],
+            available: true,
+            stale: Vec::new(),
+        }
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn final_projection_a_summary_withheld_at_the_final_pass_serializes_no_text_or_input_title() {
+        for (reader, stale) in [
+            (
+                "registrant",
+                vec![AiStaleReasonWire::SourceDeletionRequested],
+            ),
+            ("session owner", vec![AiStaleReasonWire::SourceWithdrawn]),
+        ] {
+            let mut wire = summary_with_text();
+            present_summary(
+                &mut wire,
+                SummaryReading {
+                    inputs_visible: true,
+                    withheld: true,
+                    stale: stale.clone(),
+                },
+            );
+            let json = serde_json::to_string(&wire).unwrap();
+            assert!(!json.contains(SUMMARY_MARKER), "{reader}: {json}");
+            assert!(!json.contains(INPUT_TITLE), "{reader}: {json}");
+            assert!(wire.inputs.is_empty(), "{reader}");
+            assert_eq!(
+                wire.answer,
+                Some(AiAnswerWire::withheld(stale.clone())),
+                "{reader}"
+            );
+            assert_eq!(wire.stale, stale, "{reader}");
+        }
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn final_projection_a_summary_not_withheld_keeps_its_text_inputs_and_reasons() {
+        let stale = vec![AiStaleReasonWire::EvidenceRevised];
+        let mut wire = summary_with_text();
+        present_summary(
+            &mut wire,
+            SummaryReading {
+                inputs_visible: true,
+                withheld: false,
+                stale: stale.clone(),
+            },
+        );
+        let json = serde_json::to_string(&wire).unwrap();
+        assert!(json.contains(SUMMARY_MARKER), "{json}");
+        assert!(json.contains(INPUT_TITLE), "{json}");
+        assert_eq!(wire.inputs, vec![INPUT_TITLE.to_string()]);
+        assert_eq!(wire.stale, stale);
+        assert_eq!(
+            wire.answer.as_ref().map(|answer| &answer.stale),
+            Some(&stale)
+        );
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn final_projection_a_summary_whose_inputs_are_hidden_is_unavailable_and_empty() {
+        let mut wire = summary_with_text();
+        wire.stale = vec![AiStaleReasonWire::EvidenceRevised];
+        present_summary(
+            &mut wire,
+            SummaryReading {
+                inputs_visible: false,
+                withheld: false,
+                stale: vec![AiStaleReasonWire::EvidenceRevised],
+            },
+        );
+        assert!(!wire.available);
+        assert!(wire.answer.is_none());
+        assert!(wire.inputs.is_empty());
+        assert!(wire.stale.is_empty());
+        let json = serde_json::to_string(&wire).unwrap();
+        assert!(!json.contains(SUMMARY_MARKER), "{json}");
+        assert!(!json.contains(INPUT_TITLE), "{json}");
+    }
 
     #[test]
     fn a_failure_is_classified_by_what_the_server_said() {

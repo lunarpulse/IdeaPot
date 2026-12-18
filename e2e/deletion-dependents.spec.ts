@@ -6,7 +6,7 @@ import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 import {
   admitScopeAdmin, aiStaleNotice, attentionText, commit, form, openEvidence, openSession, openTopic, pendingDeletionHeading, privatePanel, recordAnchor, registerMaterial,
-  requestName, scopeAdmin, seedTopicAccounts, settledTopicText, shareHistoricalBlocked, shareItem, sharingPreview, signIn,
+  requestName, scopeAdmin, seedTopicAccounts, settledTopicText, shareHistoricalBlocked, shareItem, sharingPreview, signIn, workbench,
 } from "./support";
 
 const owner = process.env.TRACER_OWNER_PASSWORD;
@@ -91,23 +91,40 @@ test("outputs made from a material whose deletion was requested lose their text 
     await signIn(ownerPage, "tracer_owner", owner!, { waitHydrated: false });
     await signIn(memberPage, "tracer_observer", observer!, { waitHydrated: false });
 
-    // Q&A 1 and summary 1 rest on the source to be deleted; Q&A 2 and summary 2 on the other one. Both summaries are shared.
+    // Q&A 1 and summary 1 (the unrelated source U) carry no dependency on the source M to be deleted. Q&A 2 is asked after a claim cites M v1 and M
+    // is revised to v2: its recorded provenance names M's revision event, so a deletion request withholds the turn itself. Summary 2 is made from
+    // Q&A 2 with M attached. Both summaries are shared.
     await openEvidence(ownerPage, seeded.topic);
     await openSession(ownerPage);
-    await ask(ownerPage, "What does the deleted source say?");
-    await ask(ownerPage, "What does the unrelated source say?");
-    await compose(ownerPage, 1, 1, titleM);
-    await compose(ownerPage, 2, 2, titleU);
+    const unrelatedQuestion = "What does the unrelated source say?";
+    const dependentQuestion = "What does the deleted source say?";
+    await ask(ownerPage, unrelatedQuestion);
+    // A summary's context carries every claim record too, so the unrelated one is also made before the claim exists.
+    await compose(ownerPage, 1, 1, titleU);
+    workbench(directory, seeded.topic, "tracer_owner", { RecordClaim: { body: "A short uncertain claim supported by the deleted source", form: "Claim", state: "Uncertainty", evidence: [{ material_id: m, version: 1 }], condition: null, scope: null, review_result: null } });
+    workbench(directory, seeded.topic, "tracer_owner", { ReviseMaterial: { material_id: m, version: 1, filename: "source.md", body: `# ${titleM} v2`, reason: `Revised ${unique}` } });
+    await openEvidence(ownerPage, seeded.topic);
+    await openSession(ownerPage);
+    await ask(ownerPage, dependentQuestion);
+    await compose(ownerPage, 2, 2, titleM);
     await share(ownerPage, "Share summary 1", "tracer_observer");
     await share(ownerPage, "Share summary 2", "tracer_observer");
-    const writtenM = [...(await paragraphs(summary(ownerPage, 1))), ...(await paragraphs(answer(ownerPage, "What does the deleted source say?")))];
+    // The asker's own question stays readable on a withheld turn; only what the model wrote is gone.
+    const writtenM = [...(await paragraphs(summary(ownerPage, 2))), ...(await paragraphs(answer(ownerPage, dependentQuestion))).filter(text => text !== dependentQuestion)];
     expect(writtenM.length).toBeGreaterThan(0);
-    // A shared summary is told apart by the marker its model call wrote (it hashes the call's data).
-    const markerOf = (texts: string[]) => texts.find(text => text.startsWith("Synthetic answer marker"))!;
-    const keptMarker = markerOf(await paragraphs(summary(ownerPage, 2)));
-    expect(keptMarker).toBeTruthy();
-    const keptSummary = withoutShareStatus(await everyText(summary(ownerPage, 2)));
-    const keptAnswer = withoutShareStatus(await everyText(answer(ownerPage, "What does the unrelated source say?")));
+    // An output is told apart by the marker paragraph(s) its model call wrote (it hashes the call's data), read from the output's own card.
+    const markersOf = async (target: Locator) => (await paragraphs(target)).filter(text => text.startsWith("Synthetic answer marker"));
+    const dependentAnswerMarkers = await markersOf(answer(ownerPage, dependentQuestion));
+    const dependentSummaryMarkers = await markersOf(summary(ownerPage, 2));
+    const keptAnswerMarkers = await markersOf(answer(ownerPage, unrelatedQuestion));
+    const keptSummaryMarkers = await markersOf(summary(ownerPage, 1));
+    for (const markers of [dependentAnswerMarkers, dependentSummaryMarkers, keptAnswerMarkers, keptSummaryMarkers]) expect(markers.length).toBeGreaterThan(0);
+    const [dependentAnswerMarker, dependentSummaryMarker, keptAnswerMarker, keptSummaryMarker] = [dependentAnswerMarkers, dependentSummaryMarkers, keptAnswerMarkers, keptSummaryMarkers].map(markers => markers.join("\n"));
+    expect(new Set([dependentAnswerMarker, dependentSummaryMarker, keptAnswerMarker]).size).toBe(3);
+    expect(new Set([dependentAnswerMarker, dependentSummaryMarker, keptSummaryMarker]).size).toBe(3);
+    const keptMarker = keptSummaryMarkers[0];
+    const keptSummary = withoutShareStatus(await everyText(summary(ownerPage, 1)));
+    const keptAnswer = withoutShareStatus(await everyText(answer(ownerPage, unrelatedQuestion)));
 
     await openEvidence(memberPage, seeded.topic);
     const received = memberPage.getByRole("region", { name: "Shared with you", exact: true });
@@ -124,26 +141,42 @@ test("outputs made from a material whose deletion was requested lose their text 
     const check = async (owners: Page, recipient: Page) => {
       await openEvidence(owners, seeded.topic);
       await openSession(owners);
+      const composing = await summaryForm(owners);
+      // The Q&A whose recorded provenance names the source: the turn itself is withheld (its own card, not the summary's); the question stays.
+      const withheldAnswer = answer(owners, dependentQuestion);
+      await expect(withheldAnswer).toBeVisible();
+      await expect(withheldAnswer).toContainText(reason.en);
+      await expect(withheldAnswer).toContainText(note.en);
+      for (const other of evidenceReasons) await expect(withheldAnswer).not.toContainText(other);
+      const heldAnswer = await everyText(withheldAnswer);
+      for (const marker of [...dependentAnswerMarkers, ...dependentSummaryMarkers]) expect(heldAnswer).not.toContain(marker);
+      for (const text of writtenM) expect(heldAnswer).not.toContain(text);
+      await expect(shareItem(privatePanel(owners), "Share Q&A 2")).toHaveAttribute("aria-disabled", "true");
+      await expect(shareItem(privatePanel(owners), "Share Q&A 2")).toHaveAccessibleDescription(shareHistoricalBlocked);
+      // A withheld turn's box stays in the form, disabled and unchecked (`assistant_forms.rs`: `disabled: stale`).
+      await expect(composing.getByRole("checkbox", { name: "Include Q&A 2", exact: true })).toBeDisabled();
+      await expect(composing.getByRole("checkbox", { name: "Include Q&A 2", exact: true })).not.toBeChecked();
       // The summary made from the requested source: no text, one reason, no way to use it again.
-      const withheld = summary(owners, 1);
+      const withheld = summary(owners, 2);
       await expect(withheld).toContainText(reason.en);
       await expect(withheld).toContainText(note.en);
       for (const other of evidenceReasons) await expect(withheld).not.toContainText(other);
       const held = await everyText(withheld);
+      for (const marker of [...dependentSummaryMarkers, ...dependentAnswerMarkers]) expect(held).not.toContain(marker);
       for (const text of writtenM) expect(held).not.toContain(text);
-      await expect(shareItem(privatePanel(owners), "Share summary 1")).toHaveAttribute("aria-disabled", "true");
-      await expect(shareItem(privatePanel(owners), "Share summary 1")).toHaveAccessibleDescription(shareHistoricalBlocked);
-      // The material is no longer offered to attach, and the unrelated summary is untouched.
-      const composing = await summaryForm(owners);
+      await expect(shareItem(privatePanel(owners), "Share summary 2")).toHaveAttribute("aria-disabled", "true");
+      await expect(shareItem(privatePanel(owners), "Share summary 2")).toHaveAccessibleDescription(shareHistoricalBlocked);
+      // The material is no longer offered to attach, and the unrelated Q&A and summary are untouched and usable.
       await expect(composing.getByRole("checkbox", { name: `Attach material: ${titleM}`, exact: true })).toHaveCount(0);
       await expect(composing.getByRole("checkbox", { name: `Attach material: ${titleU}`, exact: true })).toBeVisible();
-      const kept = summary(owners, 2);
+      const kept = summary(owners, 1);
       await expect(kept).not.toContainText(reason.en);
       expect(withoutShareStatus(await everyText(kept))).toBe(keptSummary);
-      expect(withoutShareStatus(await everyText(answer(owners, "What does the unrelated source say?")))).toBe(keptAnswer);
-      await expect(composing.getByRole("checkbox", { name: "Include Q&A 2", exact: true })).toBeEnabled();
-      await expect(shareItem(privatePanel(owners), "Share summary 2")).not.toHaveAttribute("aria-disabled");
-      await expect(shareItem(privatePanel(owners), "Share Q&A 2")).not.toHaveAttribute("aria-disabled");
+      await expect(answer(owners, unrelatedQuestion)).not.toContainText(reason.en);
+      expect(withoutShareStatus(await everyText(answer(owners, unrelatedQuestion)))).toBe(keptAnswer);
+      await expect(composing.getByRole("checkbox", { name: "Include Q&A 1", exact: true })).toBeEnabled();
+      await expect(shareItem(privatePanel(owners), "Share summary 1")).not.toHaveAttribute("aria-disabled");
+      await expect(shareItem(privatePanel(owners), "Share Q&A 1")).not.toHaveAttribute("aria-disabled");
 
       // The recipient may not ask about the deletion: no text and the reason of a withdrawn source for the withheld one, never the deletion request; the kept one as it was.
       await openEvidence(recipient, seeded.topic);
