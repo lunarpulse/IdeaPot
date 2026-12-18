@@ -85,6 +85,30 @@ fn deletion_effect(topic: Uuid, material: Uuid, cause: Uuid) -> RecoveryEffect {
     }
 }
 
+/// A verified record that holds each batch of `batches` in its own segment.
+async fn record_of(installation: u128, batches: &[Vec<RecoveryEffect>]) -> VerifiedRecord {
+    let record = MemoryRecoveryRecord::default();
+    record.init(id(installation)).await.unwrap();
+    for batch in batches {
+        record.append(batch).await.unwrap();
+    }
+    gate(&record, None).await.unwrap()
+}
+
+/// The sequence of the segment that holds the `RequestAccepted` of `cause`.
+fn accept_sequence(record: &VerifiedRecord, cause: Uuid) -> u64 {
+    record
+        .segments
+        .iter()
+        .find(|segment| {
+            segment.effects.iter().any(|effect| {
+                effect.kind == EffectKind::RequestAccepted && effect.cause_event_id == cause
+            })
+        })
+        .expect("the record holds the acceptance")
+        .sequence
+}
+
 /// A blob store that can keep a deleted key, cannot show its retention
 /// settings, or shows a version under a key or no readable history of it, on
 /// demand.
@@ -954,7 +978,10 @@ async fn the_recovery_record_must_hold_the_effect_and_the_ledger_must_reflect_it
     let RecordState::Durable { sequence } = durable.record else {
         panic!("the request's own record is durable: {:?}", durable.record);
     };
-    assert_eq!(sequence, real.deletion_positions()[0].sequence);
+    // The evidence is the segment that holds the acceptance, written after
+    // the segment that holds the intent.
+    assert_eq!(sequence, accept_sequence(&real, cause));
+    assert!(sequence > real.deletion_positions()[0].sequence);
     assert!(durable.complete());
 
     // No verified record was given.
@@ -970,8 +997,8 @@ async fn the_recovery_record_must_hold_the_effect_and_the_ledger_must_reflect_it
     assert_eq!(missing.record, RecordState::NotInRecord);
     assert_eq!(missing.blockers, vec![Blocker::RecordNotDurable]);
 
-    // An effect of another cause: the material is already restricted by the
-    // request the ledger holds, which is the request being judged.
+    // An effect of another cause is not the evidence of this request, even
+    // when the ledger reflects the request being judged.
     let other = MemoryRecoveryRecord::default();
     other.init(id(0x5003)).await.unwrap();
     other
@@ -979,10 +1006,9 @@ async fn the_recovery_record_must_hold_the_effect_and_the_ledger_must_reflect_it
         .await
         .unwrap();
     let other = gate(&other, None).await.unwrap();
-    assert!(matches!(
-        w.status(cause, None, Some(&other)).await.record,
-        RecordState::Durable { .. }
-    ));
+    let other = w.status(cause, None, Some(&other)).await;
+    assert_eq!(other.record, RecordState::NotInRecord);
+    assert_eq!(other.blockers, vec![Blocker::RecordNotDurable]);
 
     // An effect that names another topic is not reflected by this ledger.
     let wrong = MemoryRecoveryRecord::default();
@@ -995,6 +1021,152 @@ async fn the_recovery_record_must_hold_the_effect_and_the_ledger_must_reflect_it
     let status = w.status(cause, None, Some(&wrong)).await;
     assert_eq!(status.record, RecordState::NotReflected);
     assert_eq!(status.blockers, vec![Blocker::RecordNotDurable]);
+}
+
+/// A, B: two requests for one material. The ledger holds B's request; the
+/// record holds A's intent and A's refusal only.
+#[tokio::test]
+async fn recovery_evidence_another_requests_refusal_is_not_durability() {
+    let case = Case::text().await;
+    let (w, cause) = (&case.w, case.cause);
+    let material = id(0xA001);
+    w.remove(None).await;
+    w.at(T0);
+    w.attest_both(cause, None).await;
+
+    let refused = deletion_effect(w.topic, material, id(0xA11));
+    let record = record_of(
+        0x5010,
+        &[
+            vec![refused.clone()],
+            vec![RecoveryEffect::rejected_for(&refused)],
+        ],
+    )
+    .await;
+    let status = w.status(cause, None, Some(&record)).await;
+    assert_eq!(status.record, RecordState::NotInRecord);
+    assert_eq!(status.blockers, vec![Blocker::RecordNotDurable]);
+}
+
+/// The record holds B's intent and no acceptance (its outcome task was lost).
+#[tokio::test]
+async fn recovery_evidence_an_intent_without_its_acceptance_is_not_durable() {
+    let case = Case::text().await;
+    let (w, cause) = (&case.w, case.cause);
+    let material = id(0xA001);
+    w.remove(None).await;
+    w.at(T0);
+    w.attest_both(cause, None).await;
+
+    let record = record_of(0x5011, &[vec![deletion_effect(w.topic, material, cause)]]).await;
+    let status = w.status(cause, None, Some(&record)).await;
+    assert_eq!(status.record, RecordState::NotAccepted);
+    assert_eq!(status.blockers, vec![Blocker::RecordNotDurable]);
+}
+
+/// The record holds B's intent and B's acceptance, after A's refusal: the
+/// evidence position is the segment of B's acceptance.
+#[tokio::test]
+async fn recovery_evidence_the_accept_segment_is_the_evidence_position() {
+    let case = Case::text().await;
+    let (w, cause) = (&case.w, case.cause);
+    let material = id(0xA001);
+    w.remove(None).await;
+    w.at(T0);
+    w.attest_both(cause, None).await;
+
+    let refused = deletion_effect(w.topic, material, id(0xA11));
+    let intent = deletion_effect(w.topic, material, cause);
+    let record = record_of(
+        0x5012,
+        &[
+            vec![refused.clone()],
+            vec![RecoveryEffect::rejected_for(&refused)],
+            vec![intent.clone()],
+            vec![RecoveryEffect::accepted_for(&intent)],
+        ],
+    )
+    .await;
+    let intent_segment = record
+        .deletion_positions()
+        .iter()
+        .find(|position| position.cause_event_id == cause)
+        .unwrap()
+        .sequence;
+    let accept_segment = accept_sequence(&record, cause);
+    assert_ne!(intent_segment, accept_segment);
+
+    let status = w.status(cause, None, Some(&record)).await;
+    assert_eq!(
+        status.record,
+        RecordState::Durable {
+            sequence: accept_segment
+        }
+    );
+    assert!(status.complete());
+}
+
+/// A request the ledger holds as a replay wrote it: its own event id is fresh
+/// and its causation names `id(0xdead)`, the cause the record's effect carries.
+/// Returns the world, the material and the request event.
+async fn replayed_request() -> (World, Uuid, Uuid) {
+    let w = World::new().await;
+    let material = w.register(1, &[]).await;
+    let request = w
+        .append(
+            material,
+            DomainEvent::MaterialDeletionRequested(MaterialDeletionRequested {
+                schema_version: 1,
+                topic_id: w.topic,
+                material_id: material,
+                material_version: 1,
+                requested_by: id(OWNER),
+            }),
+            Vec::new(),
+            1,
+        )
+        .await;
+    (w, material, request)
+}
+
+/// The Replayed branch: the request's own event id is not the cause, its
+/// causation is. The cause's acceptance (in its own segment) is the evidence;
+/// the intent alone is not.
+#[tokio::test]
+async fn recovery_evidence_a_replayed_request_is_durable_on_its_causes_acceptance() {
+    let (w, material, request) = replayed_request().await;
+    let cause = id(0xdead);
+    assert_ne!(request, cause);
+    let intent = deletion_effect(w.topic, material, cause);
+    let full = record_of(
+        0x5013,
+        &[
+            vec![intent.clone()],
+            vec![RecoveryEffect::accepted_for(&intent)],
+        ],
+    )
+    .await;
+    let intent_only = record_of(0x5014, &[vec![intent.clone()]]).await;
+
+    let erased = erase_restored(w.erasure(None), &full.effects())
+        .await
+        .unwrap();
+    assert!(erased.iter().all(RestoredErasure::confirmed));
+    w.at(T0);
+    w.attest_both(request, None).await;
+
+    let durable = w.status(request, None, Some(&full)).await;
+    assert_eq!(
+        durable.record,
+        RecordState::Durable {
+            sequence: accept_sequence(&full, cause)
+        }
+    );
+    assert!(durable.complete(), "{:?}", durable.blockers);
+
+    let unaccepted = w.status(request, None, Some(&intent_only)).await;
+    assert_eq!(unaccepted.record, RecordState::NotAccepted);
+    assert_eq!(unaccepted.blockers, vec![Blocker::RecordNotDurable]);
 }
 
 #[tokio::test]

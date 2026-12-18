@@ -1165,6 +1165,37 @@ async fn an_import_directory_must_be_one_complete_valid_chain() {
 }
 
 #[tokio::test]
+async fn recovery_evidence_import_refuses_an_outcome_that_carries_a_cause_position() {
+    let installation = id(0x1329);
+    let genesis = Segment::genesis(installation);
+    let outcomes = |cause_position| {
+        [
+            RecoveryEffect::accepted_for(&scope_reduced()),
+            RecoveryEffect::rejected_for(&scope_reduced()),
+        ]
+        .map(|outcome| RecoveryEffect {
+            cause_position,
+            ..outcome
+        })
+    };
+
+    // Control: the same segments without a position import as a chain.
+    for outcome in outcomes(None) {
+        let segment = Segment::seal(installation, 1, genesis.digest, vec![outcome]);
+        let files = files_of(&[genesis.clone(), segment]);
+        assert!(chain_from_files(&files).is_ok());
+    }
+    // A position on tag 11 or 12 is refused, so nothing can be imported.
+    for outcome in outcomes(Some(1)) {
+        let segment = Segment::seal(installation, 1, genesis.digest, vec![outcome]);
+        let files = files_of(&[genesis.clone(), segment]);
+        let error = chain_from_files(&files).unwrap_err();
+        assert!(matches!(error, ImportError::Invalid(_)), "{error:?}");
+        assert_eq!(error.exit_code(), 18);
+    }
+}
+
+#[tokio::test]
 async fn a_missing_middle_segment_is_a_sequence_gap_not_corruption() {
     let record = MemoryRecoveryRecord::default();
     record.init(id(0x1318)).await.unwrap();

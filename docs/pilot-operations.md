@@ -276,27 +276,43 @@ are stopped first (the script refuses to run otherwise) and postgres stays up. T
 duration of the dump and copy; schedule it outside use. The script does not restart anything: reopen the same release
 through the release script, whose guard checks the database again.
 
-**The recovery record is checked and exported first.** Before the dump, `backup` runs `recovery-check` (no database)
-through the CLI of the current release, exactly as it reads `db-state`, then the same check against the live database
-(`recovery-check --with-db`, with the same `--expected-head` floor from the release record), and then `recovery-export
---out <set>/recovery-record/`. A failing check aborts the backup with the CLI's message and its class (nothing is kept);
-the three commands must report the same head, which goes into the manifest as `recovery_head`.
+**The recovery record is checked, settled and exported first.** Before the dump, `backup` runs `recovery-check` (no
+database) through the CLI of the current release, exactly as it reads `db-state`, with the `--expected-head` floor from
+the release record: a stale or forked record is refused here, before anything is appended to it. It then runs
+`recovery-resolve` (8.29, acceptance only: never `--writers-stopped`) against the live database, so a request whose commit
+landed but whose receipt the record never got (a lost outcome task) is accepted in the record before anything is
+exported; exit 0 and exit 16 (a request absent from the live ledger stays unresolved; the backup prints a neutral line
+for it and the `unproven` rule below judges it) continue, any other exit aborts. The settlement may have appended
+segments, so the plain check runs again and its head is the one the rest compares against. Then it runs the same check
+against the live database (`recovery-check --with-db`, same floor) and `recovery-export --out <set>/recovery-record/`. A
+failing check aborts the backup with the CLI's message and its class (nothing is kept); the post-settlement check, the
+check against the database and the export must report the same head, which goes into the manifest as `recovery_head`.
+The backup never writes `RequestRejected`: a request absent from the live ledger stays unproven. "Nothing was kept"
+is about the backup set: an acceptance that `recovery-resolve` appended to the live record stays after an aborted backup
+(it records a fact, that the commit is in the live ledger, and appending it again is idempotent).
 
 **A backup refuses while a deletion request is unproven (8.15).** The check against the database reports `unproven=<n>`:
 the number of deletion requests whose effect the record holds, that the ledger does not hold and that the record neither
 confirms nor refuses (see Recovery record). A set that holds such a request can only be restored after `recovery-resolve`
 settles it, so the backup says so now instead of at restore time: with `unproven` above 0 it exits 1 before
 `recovery-export`, the dump and the object copy, keeps nothing, and names `recovery-resolve`, the count and
-`--accept-unproven-deletions`. The steps before a backup:
+`--accept-unproven-deletions`. The backup's own `recovery-resolve` already settles every request whose commit landed, so
+only a request absent from the live ledger can still refuse it. The steps before a backup:
 
 1. Stop the writers (`scripts/pilot-release.sh compose rm -sf proxy daemon app`; postgres stays up).
-2. Run `scripts/pilot-release.sh compose run --rm --no-deps -T app /app/cli recovery-check --with-db`. With `unproven=0`
+2. Run `scripts/pilot-release.sh compose run --rm --no-deps -T app /app/cli recovery-resolve` against the live database.
+   Do not skip it because `unproven` is 0: a commit whose outcome task was lost leaves the record without its
+   acceptance while the live `unproven` counts nothing, and an older retained backup then refuses to restore from that
+   record (`unproven` on the older backup). The backup runs this step itself; running it here shows the counts first.
+3. Run `scripts/pilot-release.sh compose run --rm --no-deps -T app /app/cli recovery-check --with-db`. With `unproven=0`
    go to the backup. (The backup runs the same check with the `--expected-head` floor of the release record; this
    pre-check does not, so a record older than the floor is refused by the backup, not here.) The CLI of the current
    release must be one that prints `unproven=` (8.14 or later): the backup refuses output without it.
-3. With `unproven` above 0 run `scripts/pilot-release.sh compose run --rm --no-deps -T app /app/cli recovery-resolve
-   [--writers-stopped]` against the live database. Add `--writers-stopped` only when no commit is in flight (step 1
-   satisfies this; a server that is still running or a retry about to land does not). Then back up.
+4. With `unproven` above 0 (a request absent from the live ledger) run
+   `scripts/pilot-release.sh compose run --rm --no-deps -T app /app/cli recovery-resolve [--writers-stopped]` against
+   the live database. Add `--writers-stopped` only when no commit is in flight (step 1 satisfies this; a server that
+   is still running or a retry about to land does not); without it the absent request stays unresolved (exit 16) and
+   the backup refuses it. Then back up.
 
 **`--accept-unproven-deletions` (one backup only).** When a request cannot be settled (no window to stop the writers, or
 the live ledger is the very thing being backed up before a risky change) the operator may accept that one backup with the
@@ -329,7 +345,10 @@ accepts `http://` endpoints. The rclone container joins the Compose project's ne
 `IDEAPOT_BACKUP_DOCKER_NETWORK`), so an endpoint such as `http://rustfs:9000` resolves.
 
 `scripts/pilot-backup.sh --self-test` (no Docker: a scripted fake `docker` stands in for the CLI containers) covers the
-recovery paths of `backup`: the clean record passes with and without `--accept-unproven-deletions`, an unproven record is
+recovery paths of `backup`: `recovery-resolve` runs once, without `--writers-stopped`, after the first check (a stale
+record is refused before it) and before the check against the database and the export, even with `unproven=0`; the plain
+check runs again and its head is the one the later steps compare against; exit 16 of it continues into the `unproven`
+rule and any other exit aborts before the check against the database or the export; the clean record passes with and without `--accept-unproven-deletions`, an unproven record is
 refused with exit 1 before `recovery-export`, the option lifts only a numeric `unproven` above 0 and prints the warning,
 and it does not lift a failing check (any non-zero exit: corrupt, stale, store unavailable), `unproven=na`, a malformed line, a
 changed head or a damaged record. `cargo xtask verify` runs this self-test (it needs `node` and `flock`, not Docker, a network or a
@@ -646,9 +665,11 @@ there, `RequestRejected` is recorded only with `--writers-stopped`, which is you
 a refusal the hook wrote for a commit that landed late) is corrected on the next run: the ledger holds the request event,
 so `RequestAccepted` is recorded, and an acceptance always wins over a refusal in a restore. Without the flag an unproven
 request that is absent from the ledger stays unresolved and the command exits 16. Run it
-before taking the backup whose record you will restore with (`scripts/pilot-backup.sh backup` refuses while
+before taking the backup whose record you will restore with, **also when `recovery-check --with-db` reports `unproven=0`**
+(that count is taken against the live ledger, which holds a committed request whose receipt was lost, while an older
+retained backup does not): `scripts/pilot-backup.sh backup` runs it first itself, acceptance only, and then refuses while
 `recovery-check --with-db` reports `unproven` above 0, unless `--accept-unproven-deletions` is given for that one backup,
-see Backups), and again whenever `recovery-check --with-db` reports `unproven` above 0; a record written before this change holds deletion effects without receipts and restores as unproven
+see Backups. Run it again whenever `recovery-check --with-db` reports `unproven` above 0; a record written before this change holds deletion effects without receipts and restores as unproven
 until it is resolved. The `deletion_head` now reaches the newest segment holding a deletion effect **or a receipt**, so an
 expected head taken from it admits only a record that kept the acceptance. The receipt kinds are new record tags (11 and
 12): a build from before this change rejects a record that holds one as an unknown kind (exit 12), so do not roll the
@@ -718,7 +739,7 @@ blockers=<code>,<code>` on stdout and **exit 19**. It sums, and each missing pie
 | `texts-not-removed` | A stored text of the request is still readable, or has no erasure record, or the store could not be read. |
 | `blobs-not-removed` | A file key still reads, a version, delete marker, retention or legal hold is still listed under a file key in the S3 bucket, a key's version history cannot be read to the end, no blob store could be opened (`IDEAPOT_BLOB_BACKEND` and its settings), or the bucket's retention settings cannot be confirmed. The same holds for an upload reserved for the material that no revision committed, and its key stays open until the upload's write has ended (the reservation has expired and is no longer reserved, and no put is outstanding). An unreadable key history is the same refusal as an unreadable bucket setting; there is no separate code or exit code (still 19). |
 | `trace-incomplete:<n>` | `n` AI outputs have no recorded provenance: whether they rest on the original is unknown. |
-| `record-not-durable` | No verified recovery record holds the request's deletion effect (`record=unchecked` when no record is configured), or the ledger does not reflect it. |
+| `record-not-durable` | No verified recovery record holds the request's own deletion effect together with its `RequestAccepted` (`record=unchecked` when no record is configured; `record=not-accepted` when the effect has no acceptance yet: run `recovery-resolve`; `record=not-in-record` when the record holds only another request's effect), or the ledger does not reflect it (`record=not-reflected`). With `record=durable:<n>`, `n` is the record segment that holds the request's `RequestAccepted` (before 8.29 it was the segment of the deletion intent; the acceptance is usually the next segment). |
 | `copy-retained:<kind>:until\|elapsed\|unknown` | A registered copy is not confirmed gone: its known retention end is ahead, has passed, or is not known. |
 | `inventory-unattested:<kind>` | Nobody stated that every copy of the kind is registered, or a copy was registered after the statement. |
 

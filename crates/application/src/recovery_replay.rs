@@ -232,6 +232,22 @@ impl VerifiedRecord {
             .collect()
     }
 
+    /// The segment of the record that holds the first `RequestAccepted` of the
+    /// request `cause_event_id` names: the evidence a restore of an older
+    /// backup applies that request on (see the module docs). `None` when the
+    /// record holds no acceptance of it, whatever other effects it holds.
+    pub fn accepted_sequence(&self, cause_event_id: Uuid) -> Option<u64> {
+        self.segments
+            .iter()
+            .find(|segment| {
+                segment.effects.iter().any(|effect| {
+                    effect.kind == EffectKind::RequestAccepted
+                        && effect.cause_event_id == cause_event_id
+                })
+            })
+            .map(|segment| segment.sequence)
+    }
+
     /// The head of the newest segment that holds a deletion effect or the
     /// outcome of a deletion request, or `None` when the record holds neither.
     /// As `--expected-head` it admits only a record that reaches the effect

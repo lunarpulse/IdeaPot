@@ -25,9 +25,10 @@
 # the release script's lock); prune deletes only directories this script created (name, `.ideapot-backup` marker and a
 # manifest of the matching kind) and never the newest verified set of a kind; the S3 credentials reach the rclone
 # container as `-e NAME` without a value, so they never appear in a process list or a log. `--pull` allows one first pull
-# of the rclone image (otherwise `--pull never`). A backup refuses (exit 1, nothing kept) while the recovery record holds a
-# deletion request whose acceptance is unproven (`recovery-check --with-db`, `unproven` above 0): run `recovery-resolve`
-# first. `--accept-unproven-deletions` lifts that one refusal for one backup; it never lifts a failing or malformed check.
+# of the rclone image (otherwise `--pull never`). A backup first runs `recovery-resolve` (acceptance only) against the live
+# database, then refuses (exit 1, nothing kept) while the recovery record holds a deletion request whose acceptance is
+# still unproven (`recovery-check --with-db`, `unproven` above 0). `--accept-unproven-deletions` lifts that one refusal
+# for one backup; it never lifts a failing or malformed check.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -265,12 +266,21 @@ recovery_cli() {
   RC_OUT=$(pcompose "$image" "$config" run --rm --no-deps -T "${flags[@]}" app /app/cli "$@" 2>&1) || RC_EXIT=$?
 }
 
-# backup_recovery_step <tmp-dir>: before the dump, the record must verify (`recovery-check`, no database), then the same
-# check runs against the live database (`recovery-check --with-db`): a deletion request whose acceptance is unproven
+# backup_recovery_step <tmp-dir>: before the dump, the record must verify (`recovery-check`, no database, with the floor),
+# so a stale or forked record is refused before anything is appended to it. Then the live database settles the
+# acceptance of every deletion request whose commit landed but whose outcome the record never received
+# (`recovery-resolve`, acceptance only: never `--writers-stopped`, so a request absent from the ledger is neither
+# accepted nor refused; exit 16 means such a request is still unresolved and the `unproven` rule below judges it; any
+# other exit aborts). The plain check runs again and its head is the one every later step compares against (the
+# settlement may have appended segments). Then the same check runs against the live database (`recovery-check
+# --with-db`): a deletion request whose acceptance is unproven
 # (`unproven` above 0) refuses the backup unless ACCEPT_UNPROVEN=1 and the check was read normally (exit 0, an ok line,
 # the same head, a numeric `unproven`). Only then is the record exported into <tmp-dir>/recovery-record
-# (`recovery-export`, which verifies the chain again). The writers are stopped, so all three read the same head; any
-# difference, and any failure, aborts the backup with the CLI's message. Sets BK_RECOVERY_HEAD.
+# (`recovery-export`, which verifies the chain again). The writers are stopped, so the post-settlement check, the check
+# against the database and the export read the same head; any difference, and any failure, aborts the backup with the
+# CLI's message. "Nothing was kept" is about the backup set: an acceptance that `recovery-resolve` appended to the live
+# record stays after an aborted backup (it records that the commit is in the live ledger, and the append is idempotent).
+# Sets BK_RECOVERY_HEAD.
 BK_RECOVERY_HEAD=
 ACCEPT_UNPROVEN=0
 backup_recovery_step() {
@@ -289,6 +299,18 @@ backup_recovery_step() {
   line=$(recovery_ok_line recovery-check "$RC_OUT") && head=$(recovery_field "$line" head) && valid_head "$head" \
     || die "unexpected recovery-check output: $(last_line "$RC_OUT"); nothing was kept"
   echo "backup: $line"
+  recovery_cli "$CTX_IMAGE" "$CTX_CONFIG" -- recovery-resolve
+  case $RC_EXIT in
+    0) echo "backup: $(last_line "$RC_OUT")" ;;
+    16) echo "backup: recovery-resolve: unresolved request(s) left to the unproven rule below: $(last_line "${RC_OUT//FAIL unapplied: /}")" ;;
+    *) die "settling the deletion requests against the database failed ($(recovery_exit_class "$RC_EXIT"), exit $RC_EXIT): $(last_line "$RC_OUT"); nothing was kept (docs/pilot-operations.md, Backups)" ;;
+  esac
+  # The settlement may have appended segments: the head read now is the one the later steps must agree with.
+  recovery_cli "$CTX_IMAGE" "$CTX_CONFIG" -- "${check[@]}"
+  ((RC_EXIT == 0)) || die "the recovery record check after the settlement failed ($(recovery_exit_class "$RC_EXIT"), exit $RC_EXIT): $(last_line "$RC_OUT"); nothing was kept (docs/pilot-operations.md, Recovery record)"
+  line=$(recovery_ok_line recovery-check "$RC_OUT") && head=$(recovery_field "$line" head) && valid_head "$head" \
+    || die "unexpected recovery-check output after the settlement: $(last_line "$RC_OUT"); nothing was kept"
+  echo "backup: $line"
   recovery_cli "$CTX_IMAGE" "$CTX_CONFIG" -- "${live[@]}"
   ((RC_EXIT == 0)) || die "the recovery record check against the database failed ($(recovery_exit_class "$RC_EXIT"), exit $RC_EXIT): $(last_line "$RC_OUT"); nothing was kept (docs/pilot-operations.md, Recovery record)"
   live_line=$(recovery_ok_line recovery-check "$RC_OUT") && live_head=$(recovery_field "$live_line" head) && valid_head "$live_head" \
@@ -300,7 +322,7 @@ backup_recovery_step() {
     if ((ACCEPT_UNPROVEN == 1)); then
       echo "backup: WARNING: $((10#$unproven)) deletion request(s) in the recovery record are unproven; accepted with --accept-unproven-deletions. A restore of this backup refuses until recovery-resolve settles them" >&2
     else
-      die "$((10#$unproven)) deletion request(s) in the recovery record are unproven; run recovery-resolve against the live database first (docs/pilot-operations.md, Backups), or accept them for this one backup with --accept-unproven-deletions; nothing was kept"
+      die "$((10#$unproven)) deletion request(s) in the recovery record are unproven (the backup's own recovery-resolve left them: they are absent from the live ledger). Either settle them with recovery-resolve --writers-stopped once no commit is in flight (docs/pilot-operations.md, Backups), or accept them for this one backup with --accept-unproven-deletions; nothing was kept"
     fi
   fi
   mkdir -m 0700 "$tmp/recovery-record" || die "cannot create $tmp/recovery-record; nothing was kept"
@@ -818,6 +840,8 @@ gate_selftest() {
   docker() {
     printf '%s\n' "$*" >> "$FAKE_LOG"
     case "$*" in
+      # The backup's pre-check settlement of committed deletion requests (8.29): exit 16 is "unresolved", not a failure.
+      *"/app/cli recovery-resolve"*) printf '%s\n' "${FAKE_RESOLVE_OUT-recovery-resolve: ok accepted=0 rejected=0 unresolved=0}"; return "${FAKE_RESOLVE_RC:-0}" ;;
       *"/app/cli recovery-import"*) printf '%s\n' "${FAKE_IMPORT_OUT-recovery-import: ok head=$fake_head}"; return "${FAKE_IMPORT_RC:-0}" ;;
       *"/app/cli recovery-apply"*) printf '%s\n' "${FAKE_APPLY_OUT-recovery-apply: ok head=$fake_head applied=1 skipped=0 noop=0}"; return "${FAKE_APPLY_RC:-0}" ;;
       # Three kinds of recovery-check: the restore gate's (`--with-db --require-applied`) and the backup's first, plain call
@@ -827,7 +851,12 @@ gate_selftest() {
       # The restore gate's capability probe (8.25): the database-free check of the record (`--expected-head`, neither
       # `--with-db` nor `--require-applied`). An image built before 8.14 prints no `unproven=` field.
       *"/app/cli recovery-check"*"--expected-head"*) printf '%s\n' "${FAKE_PROBE_OUT-recovery-check: ok head=$fake_head segments=3 effects=2 pending=na unproven=na}"; return "${FAKE_PROBE_RC:-0}" ;;
-      *"/app/cli recovery-check"*) printf '%s\n' "${FAKE_CHECK_OUT-recovery-check: ok head=$fake_head segments=3 effects=2 pending=na unproven=na}"; return "${FAKE_CHECK_RC:-0}" ;;
+      # After a `recovery-resolve` the plain check may report another head (FAKE_POST_CHECK_OUT): the settlement appended.
+      *"/app/cli recovery-check"*)
+        if [[ -n ${FAKE_POST_CHECK_OUT+x} ]] && grep -q -F '/app/cli recovery-resolve' "$FAKE_LOG"; then
+          printf '%s\n' "$FAKE_POST_CHECK_OUT"; return "${FAKE_CHECK_RC:-0}"
+        fi
+        printf '%s\n' "${FAKE_CHECK_OUT-recovery-check: ok head=$fake_head segments=3 effects=2 pending=na unproven=na}"; return "${FAKE_CHECK_RC:-0}" ;;
       *"/app/cli recovery-export"*) printf '%s\n' "${FAKE_EXPORT_OUT-recovery-export: ok head=$fake_head segments=8}"; return "${FAKE_EXPORT_RC:-0}" ;;
       # The restore's migration of the isolated database with the selected image, and the read-back of its level.
       *"/app/cli migrate"*) printf '%s\n' "${FAKE_MIGRATE_OUT-}"; return "${FAKE_MIGRATE_RC:-0}" ;;
@@ -911,7 +940,7 @@ gate_selftest() {
   [[ $rc == 0 && $out == *"HEAD $head"* && -d $dir/gate/tmp/recovery-record && $out != *WARNING* ]] || return 61
   [[ $(grep -n 'recovery-check' <<< "$log" | head -n 1 | cut -d: -f1) -lt $(grep -n 'recovery-check --with-db' <<< "$log" | head -n 1 | cut -d: -f1) ]] || return 62
   [[ $(grep -n 'recovery-check --with-db' <<< "$log" | head -n 1 | cut -d: -f1) -lt $(grep -n 'recovery-export' <<< "$log" | head -n 1 | cut -d: -f1) ]] || return 62
-  [[ $(grep -c 'recovery-check' <<< "$log") == 2 && $log == *"recovery-export --out /recovery-out"* ]] || return 63
+  [[ $(grep -c 'recovery-check' <<< "$log") == 3 && $log == *"recovery-export --out /recovery-out"* ]] || return 63
   backup_scenario 0 FAKE_CHECK_RC=11 'FAKE_CHECK_OUT=recovery-check: FAIL missing: the record is not initialised'
   [[ $rc == 1 && $out == *"missing"* && $out == *"exit 11"* && $out == *"nothing was kept"* && $log != *recovery-export* && $log != *"--with-db"* ]] || return 64
   backup_scenario 0 FAKE_CHECK_RC=12 'FAKE_CHECK_OUT=recovery-check: FAIL corrupt: bad digest'
@@ -1020,6 +1049,47 @@ gate_selftest() {
   [[ $rc == 1 && $out == *INCOMPLETE* && $out != *GATE-RETURNED* && $log != *recovery-apply* && $log != *--require-applied* && -e $dir/gate/st/restore-incomplete ]] || return 122
   gate_scenario 0 FAKE_DBSTATE_OUT=garbage
   [[ $rc == 1 && $out == *INCOMPLETE* && $out != *GATE-RETURNED* && $log != *recovery-apply* && -e $dir/gate/st/restore-incomplete ]] || return 123
+  # 8.29 R4: a commit whose outcome task was lost leaves the record without its acceptance while the live `unproven` is 0,
+  # so every backup settles the committed requests against the live database (`recovery-resolve`, acceptance only: never
+  # `--writers-stopped`), once, after the first record check (a stale or forked record is refused before anything is
+  # appended to it) and before the check against the database and the export, whatever the later `unproven` says.
+  backup_scenario 0
+  [[ $rc == 0 && $log == *"/app/cli recovery-resolve"* && $log != *"--writers-stopped"* && $log == *recovery-export* ]] || return 130
+  [[ $(first_line 'recovery-check') -lt $(first_line 'recovery-resolve') && $(first_line 'recovery-resolve') -lt $(first_line '--with-db') \
+    && $(first_line 'recovery-resolve') -lt $(first_line 'recovery-export') ]] || return 131
+  [[ $(grep -c -F 'recovery-resolve' <<< "$log") == 1 ]] || return 132
+  # The plain check runs again after the settlement (one before, one plus the check against the database after it).
+  [[ $(sed -n '1,/recovery-resolve/p' <<< "$log" | grep -c -F 'recovery-check') == 1 \
+    && $(sed -n '/recovery-resolve/,$p' <<< "$log" | grep -c -F 'recovery-check') == 2 ]] || return 137
+  # The head after the settlement is the one the later steps agree with: the pre-settlement head only validates.
+  backup_scenario 0 "FAKE_POST_CHECK_OUT=recovery-check: ok head=$other segments=4 effects=3 pending=na unproven=na" \
+    "FAKE_PREFLIGHT_OUT=recovery-check: ok head=$other segments=4 effects=3 pending=0 unproven=0" "FAKE_EXPORT_OUT=recovery-export: ok head=$other segments=9"
+  [[ $rc == 0 && $out == *"HEAD $other"* && $log == *recovery-export* ]] || return 138
+  backup_scenario 0 "FAKE_POST_CHECK_OUT=recovery-check: ok head=$other segments=4 effects=3 pending=na unproven=na"
+  [[ $rc == 1 && $out == *"changed between"* && $log != *recovery-export* ]] || return 139
+  # A stale or forked record is refused by the first check, before the settlement can append to it.
+  backup_scenario 0 FAKE_CHECK_RC=14 'FAKE_CHECK_OUT=recovery-check: FAIL stale: older than the expected head'
+  [[ $rc == 1 && $out == *"exit 14"* && $log != *recovery-resolve* && $log != *recovery-export* ]] || return 140
+  # Exit 16 (a request that stays unresolved) is not a failure of the step: it continues into the `unproven` rule and the
+  # line it prints is neutral (no FAIL).
+  backup_scenario 0 FAKE_RESOLVE_RC=16 'FAKE_RESOLVE_OUT=recovery-resolve: FAIL unapplied: accepted=0 rejected=0 unresolved=1: absent from the live ledger'
+  [[ $rc == 0 && $log == *"/app/cli recovery-resolve"* && $log != *"--writers-stopped"* && $log == *recovery-export* && $out == *"HEAD $head"* \
+    && $out == *"unresolved=1"* && $out != *FAIL* ]] || return 133
+  backup_scenario 0 FAKE_RESOLVE_RC=16 'FAKE_RESOLVE_OUT=recovery-resolve: FAIL unapplied: accepted=0 rejected=0 unresolved=1: absent from the live ledger' \
+    "FAKE_PREFLIGHT_OUT=recovery-check: ok head=$head segments=3 effects=2 pending=1 unproven=1"
+  [[ $rc == 1 && $log == *"/app/cli recovery-resolve"* && $log != *"--writers-stopped"* && $out == *"1 deletion request"* \
+    && $out == *"--accept-unproven-deletions"* && $out == *"nothing was kept"* && $log != *recovery-export* && $out != *"HEAD "* ]] || return 134
+  backup_scenario 1 FAKE_RESOLVE_RC=16 'FAKE_RESOLVE_OUT=recovery-resolve: FAIL unapplied: accepted=0 rejected=0 unresolved=1: absent from the live ledger' \
+    "FAKE_PREFLIGHT_OUT=recovery-check: ok head=$head segments=3 effects=2 pending=1 unproven=1"
+  [[ $rc == 0 && $log == *"/app/cli recovery-resolve"* && $log != *"--writers-stopped"* && $out == *"WARNING: 1 deletion request"* \
+    && $log == *recovery-export* ]] || return 135
+  # Any other exit of the settlement aborts with nothing kept (of the backup set), after the one record check and before
+  # the check against the database or the export.
+  for rc_class in 1 2 11 12 13 14 15 17 18 125; do
+    backup_scenario 1 "FAKE_RESOLVE_RC=$rc_class" 'FAKE_RESOLVE_OUT=recovery-resolve: FAIL x: y'
+    [[ $rc == 1 && $out == *"exit $rc_class"* && $out == *"nothing was kept"* && $log == *"/app/cli recovery-resolve"* \
+      && $(grep -c -F 'recovery-check' <<< "$log") == 1 && $log != *"--with-db"* && $log != *recovery-export* && $out != *"HEAD "* ]] || return 136
+  done
   unset -f docker gate_scenario backup_scenario first_line
   return 0
 }

@@ -10,8 +10,9 @@
 //!    retention settings are confirmed (no blob store: not confirmed);
 //! 3. the trace of AI outputs is complete (an output with no recorded
 //!    provenance has unknown dependencies);
-//! 4. a verified recovery record holds the request's deletion effect and the
-//!    restored ledger reflects it;
+//! 4. a verified recovery record holds the request's own deletion effect and
+//!    the acceptance of that request (`RequestAccepted`, the proof a restore
+//!    of an older backup applies it on), and the ledger reflects the request;
 //! 5. every tracked backup or provider copy is confirmed gone, and for each
 //!    kind an operator's inventory statement is later than every registration
 //!    of that kind. The product cannot find those copies itself, so an
@@ -127,15 +128,21 @@ pub struct OutsideCopy {
 /// Where the request's deletion effect stands in the recovery record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordState {
-    /// The verified record holds the effect in this segment and the ledger
-    /// reflects it.
+    /// The verified record holds the request's own effect and its
+    /// `RequestAccepted`, the latter in this segment, and the ledger reflects
+    /// the request.
     Durable { sequence: u64 },
-    /// The verified record holds no deletion effect for the material.
+    /// The verified record holds no deletion effect of this request: none for
+    /// the material, or only effects of other requests.
     NotInRecord,
     /// No verified record was given.
     NotChecked,
     /// The record holds the effect but the ledger does not reflect it.
     NotReflected,
+    /// The record holds the request's own effect and no `RequestAccepted` for
+    /// it: a restore of an older backup would not apply the request until
+    /// `recovery-resolve` settles it against the live ledger.
+    NotAccepted,
 }
 
 /// The derived completion of one deletion request. Ids, flags, counts and
@@ -381,8 +388,8 @@ async fn record_state(
     let Some(record) = record else {
         return Ok(RecordState::NotChecked);
     };
-    let positions = record.deletion_positions();
-    if !positions
+    if !record
+        .deletion_positions()
         .iter()
         .any(|position| position.material_id == material_id)
     {
@@ -396,19 +403,30 @@ async fn record_state(
     let confirmations = confirm_deletions(erasure.replay, &effects)
         .await
         .map_err(|_| AssessError::Unavailable)?;
-    let reflected = confirmations.iter().find(|confirmation| {
+    // The request's own effect: the cause of the live request event
+    // (`Original`) or the cause a replayed request names in its causation
+    // (`Replayed`). An effect of another request is not evidence of this one.
+    let own = confirmations.iter().find(|confirmation| {
         confirmation.request_event_id == Some(request_event_id)
-            && confirmation.reflected.is_durable()
-            && confirmation.reflected != Reflected::TargetAbsent
+            && matches!(
+                confirmation.reflected,
+                Reflected::Original | Reflected::Replayed
+            )
     });
-    let Some(reflected) = reflected else {
-        return Ok(RecordState::NotReflected);
+    let Some(own) = own else {
+        let only_other_requests = confirmations
+            .iter()
+            .all(|confirmation| confirmation.reflected == Reflected::ByOtherRequest);
+        return Ok(if only_other_requests {
+            RecordState::NotInRecord
+        } else {
+            RecordState::NotReflected
+        });
     };
-    Ok(positions
-        .iter()
-        .find(|position| position.cause_event_id == reflected.cause_event_id)
-        .map_or(RecordState::NotInRecord, |position| RecordState::Durable {
-            sequence: position.sequence,
+    Ok(record
+        .accepted_sequence(own.cause_event_id)
+        .map_or(RecordState::NotAccepted, |sequence| RecordState::Durable {
+            sequence,
         }))
 }
 

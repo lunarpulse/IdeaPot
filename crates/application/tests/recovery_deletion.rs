@@ -23,6 +23,7 @@ use ideapot_application::recovery_replay::{
     confirm_deletions, count_pending, count_unproven, gate, replay, verify_segments, GateError,
     Reflected, ReplayError, ReplayPorts, ReplayReport, VerifiedRecord,
 };
+use ideapot_application::recovery_resolve::{resolve_unproven, Resolution};
 use ideapot_application::testkit::{
     blob_memory::MemoryBlobStore,
     commit_memory::MemoryCommitPort,
@@ -1341,6 +1342,147 @@ async fn an_acceptance_wins_over_a_refusal_of_the_same_request_in_either_order()
             "refusal first: {refusal_first}"
         );
         assert_eq!(count_pending(w.replay_ports(), &effects).await, Ok(0));
+    }
+}
+
+/// A live record store that holds each batch of `batches` in its own segment.
+async fn record_with(batches: &[Vec<RecoveryEffect>]) -> MemoryRecoveryRecord {
+    let record = MemoryRecoveryRecord::default();
+    record.init(id(0x5001)).await.unwrap();
+    for batch in batches {
+        record.append(batch).await.unwrap();
+    }
+    record
+}
+
+#[tokio::test]
+async fn recovery_evidence_another_requests_refusal_does_not_delete_until_this_one_is_accepted() {
+    // A was refused, B was accepted, both for one material; the backup was
+    // taken before either.
+    let w = World::new().await;
+    let material = w.register(1, &[]).await;
+    let refused = deletion_effect(w.topic, material, id(0xA11));
+    let intent = deletion_effect(w.topic, material, id(0xB22));
+    let none = w.erasure(w.store.as_ref(), None);
+    let events = w.total_events();
+
+    // The record ends after A's refusal.
+    let prefix = vec![refused.clone(), RecoveryEffect::rejected_for(&refused)];
+    let applied = restore_apply(w.replay_ports(), none, &prefix)
+        .await
+        .unwrap();
+    assert_eq!(
+        (applied.report.applied, applied.report.noop, applied.erased),
+        (0, 1, 0)
+    );
+    assert_eq!(w.total_events(), events, "no request event was created");
+    for text in text_refs(1, 1) {
+        assert!(w.text(text).await.is_some(), "the text stays readable");
+    }
+
+    // B's intent without its acceptance is unproven, not applied.
+    let mut with_intent = prefix.clone();
+    with_intent.push(intent.clone());
+    assert_eq!(
+        replay(w.replay_ports(), &with_intent).await,
+        Err(ReplayError::Unproven(1))
+    );
+    for text in text_refs(1, 1) {
+        assert!(w.text(text).await.is_some(), "the text stays readable");
+    }
+
+    // Once B's acceptance is in the record, the same record erases.
+    let mut full = with_intent;
+    full.push(RecoveryEffect::accepted_for(&intent));
+    let applied = restore_apply(w.replay_ports(), none, &full).await.unwrap();
+    assert_eq!(applied.report.applied, 1);
+    for text in text_refs(1, 1) {
+        assert!(w.text(text).await.is_none(), "the text is erased");
+    }
+}
+
+#[tokio::test]
+async fn recovery_evidence_a_lost_outcome_is_settled_by_resolve_before_an_older_backup_restores() {
+    // The live database holds B's request; the commit landed and its outcome
+    // task was lost, so the record holds the intent only. The older backup
+    // (a second database) was taken before the request.
+    let live = World::new().await;
+    let backup = World::new().await;
+    let material = live.register(1, &[]).await;
+    assert_eq!(backup.register(1, &[]).await, material);
+    assert_eq!(live.topic, backup.topic);
+    let cause = id(0xCA05E);
+    live.request(material, cause).await;
+    let record = record_with(&[vec![deletion_effect(live.topic, material, cause)]]).await;
+    let effects = gate(&record, None).await.unwrap().effects();
+    let none = backup.erasure(backup.store.as_ref(), None);
+
+    // The live ports see nothing unproven: the request is in the ledger.
+    assert_eq!(count_unproven(live.replay_ports(), &effects).await, Ok(0));
+    // The older backup refuses to restore from this record.
+    assert_eq!(count_unproven(backup.replay_ports(), &effects).await, Ok(1));
+    assert_eq!(
+        replay(backup.replay_ports(), &effects).await,
+        Err(ReplayError::Unproven(1))
+    );
+
+    // `recovery-resolve` without --writers-stopped writes the acceptance.
+    let resolution = resolve_unproven(&record, live.store.as_ref(), &effects, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        resolution,
+        Resolution {
+            accepted: 1,
+            rejected: 0,
+            unresolved: 0
+        }
+    );
+
+    // The same record now erases on the older backup.
+    let effects = gate(&record, None).await.unwrap().effects();
+    assert_eq!(count_unproven(backup.replay_ports(), &effects).await, Ok(0));
+    let applied = restore_apply(backup.replay_ports(), none, &effects)
+        .await
+        .unwrap();
+    assert_eq!(applied.report.applied, 1);
+    for text in text_refs(1, 1) {
+        assert!(backup.text(text).await.is_none(), "the text is erased");
+    }
+}
+
+#[tokio::test]
+async fn recovery_evidence_a_request_absent_from_the_ledger_stays_unproven_without_writers_stopped()
+{
+    // The live ledger holds the material but not the request.
+    let live = World::new().await;
+    let backup = World::new().await;
+    let material = live.register(1, &[]).await;
+    backup.register(1, &[]).await;
+    let record = record_with(&[vec![deletion_effect(live.topic, material, id(0xCA05E))]]).await;
+    let effects = gate(&record, None).await.unwrap().effects();
+    let segments = record.segments().len();
+
+    let resolution = resolve_unproven(&record, live.store.as_ref(), &effects, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        resolution,
+        Resolution {
+            accepted: 0,
+            rejected: 0,
+            unresolved: 1
+        }
+    );
+    assert_eq!(record.segments().len(), segments, "nothing was recorded");
+    let effects = gate(&record, None).await.unwrap().effects();
+    assert_eq!(count_unproven(backup.replay_ports(), &effects).await, Ok(1));
+    assert_eq!(
+        replay(backup.replay_ports(), &effects).await,
+        Err(ReplayError::Unproven(1))
+    );
+    for text in text_refs(1, 1) {
+        assert!(backup.text(text).await.is_some(), "the text stays readable");
     }
 }
 

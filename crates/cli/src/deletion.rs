@@ -221,6 +221,7 @@ fn status_line(status: &DeletionStatus) -> String {
         RecordState::NotInRecord => "not-in-record".to_owned(),
         RecordState::NotChecked => "unchecked".to_owned(),
         RecordState::NotReflected => "not-reflected".to_owned(),
+        RecordState::NotAccepted => "not-accepted".to_owned(),
     };
     let mut line = format!(
         "complete={} topic={} request={} material={} texts={} blobs={} trace={trace} \
@@ -635,6 +636,27 @@ mod tests {
         assert!(line.contains("copy-retained:backup:until"), "{line}");
         assert!(!line.contains("distinctive-label"), "{line}");
         assert!(line.contains("complete=false"), "{line}");
+    }
+
+    #[test]
+    fn the_status_line_prints_the_exact_record_token_of_every_record_state() {
+        for (record, token) in [
+            (RecordState::Durable { sequence: 7 }, "durable:7"),
+            (RecordState::NotInRecord, "not-in-record"),
+            (RecordState::NotChecked, "unchecked"),
+            (RecordState::NotReflected, "not-reflected"),
+            (RecordState::NotAccepted, "not-accepted"),
+        ] {
+            let status = DeletionStatus {
+                record,
+                ..deletion_status(Vec::new())
+            };
+            let line = status_line(&status);
+            assert!(
+                line.contains(&format!(" record={token} copies=")),
+                "{record:?}: {line}"
+            );
+        }
     }
 
     #[test]

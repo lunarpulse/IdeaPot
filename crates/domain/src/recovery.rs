@@ -245,6 +245,9 @@ impl RecoveryEffect {
             && self.provider.is_some() == s.label
             && self.purpose.is_some() == s.label
             && (s.actor_optional || self.actor_id.is_some() == s.actor)
+            // An outcome carries its cause id and stamp only; every other
+            // kind may carry the cause's ledger position.
+            && !(self.kind.is_outcome() && self.cause_position.is_some())
     }
 
     fn base(kind: EffectKind, event: &RecordedDomainEvent) -> Self {
@@ -1249,6 +1252,40 @@ mod tests {
                 assert_eq!(Segment::decode(&bytes), Err(DecodeError::BadShape));
             }
         }
+    }
+
+    #[test]
+    fn recovery_outcome_with_a_cause_position_does_not_decode() {
+        let intent = effects_of(&[deletion_requested_event(8)]).remove(0);
+        for marker in [
+            RecoveryEffect::accepted_for(&intent),
+            RecoveryEffect::rejected_for(&intent),
+        ] {
+            let positioned = RecoveryEffect {
+                cause_position: Some(1),
+                ..marker
+            };
+            assert!(!positioned.shape_ok());
+            let bytes = Segment::seal(id(1), 1, [1u8; 32], vec![positioned]).encode();
+            assert_eq!(Segment::decode(&bytes), Err(DecodeError::BadShape));
+        }
+    }
+
+    #[test]
+    fn recovery_outcome_a_deletion_effect_keeps_its_cause_position() {
+        let intent = effects_of(&[deletion_requested_event(8)]).remove(0);
+        let positioned = RecoveryEffect {
+            cause_position: Some(1),
+            ..intent
+        };
+        assert!(positioned.shape_ok());
+        let bytes = Segment::genesis(id(1))
+            .next(vec![positioned.clone()])
+            .encode();
+        assert_eq!(
+            Segment::decode(&bytes).map(|s| s.effects),
+            Ok(vec![positioned])
+        );
     }
 
     fn scope_revoked_event(n: u128) -> RecordedDomainEvent {
