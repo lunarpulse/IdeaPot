@@ -545,6 +545,10 @@ retention settings readable), so
 `--require-applied` fails with 16 until it is 0. The blob store is the one the application uses
 (`IDEAPOT_BLOB_BACKEND`, `IDEAPOT_BLOB_DIR` or `IDEAPOT_S3_*`); a CLI that cannot open it confirms no file original.
 A file that was uploaded after the backup is not in the restored ledger, so the pass does not know its key.
+When the person who may ask (the registrant or an administrator) asks again for a material whose request a replay wrote,
+the answer is the existing request's result (the same answer as a repeat of an ordinary request), not an error: nothing
+new is written and the progress they see is the same. Anyone else still gets the same "not found" as before the
+restore. If the replay's own record cannot be read, the answer stays the retryable "unavailable" error.
 
 **An upload for a revision is removed with the request.** A new version's file is uploaded before the revision command
 commits it, and a request that lands in between never names that key in the ledger. The browser therefore names the

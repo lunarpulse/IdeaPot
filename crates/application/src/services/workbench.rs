@@ -270,6 +270,10 @@ pub(crate) struct DeletionRefs {
     pub(crate) command_id: Uuid,
     /// The account that sent the first command.
     pub(crate) actor: Option<Uuid>,
+    /// Whether a recovery replay wrote the request (header actor: the
+    /// replay's system actor). Then `command_id` is the cause event id, and
+    /// the receipt is the replay's own idempotency record.
+    pub(crate) replayed: bool,
     /// The request event itself: the cause a removal target names.
     pub(crate) event_id: Uuid,
     /// The material version the request named.
@@ -689,6 +693,9 @@ impl Fold {
                             material.deletion = Some(DeletionRefs {
                                 command_id: recorded.header.causation_id,
                                 actor: recorded.header.actor.id.parse().ok(),
+                                replayed: crate::recovery_replay::is_replay_actor(
+                                    &recorded.header.actor,
+                                ),
                                 event_id: recorded.header.event_id,
                                 material_version: e.material_version,
                             });

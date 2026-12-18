@@ -676,21 +676,37 @@ fn needs_reason(kind: EffectKind) -> bool {
     )
 }
 
-fn idempotency_key(effect: &RecoveryEffect) -> IdempotencyKey {
+fn idempotency_key(cause_event_id: Uuid) -> IdempotencyKey {
     IdempotencyKey {
         principal_id: Uuid::nil(),
         command_type: REPLAY_COMMAND_TYPE.to_owned(),
-        scope_marker: format!("recovery-replay:{}", effect.cause_event_id),
-        key: effect.cause_event_id,
+        scope_marker: format!("recovery-replay:{cause_event_id}"),
+        key: cause_event_id,
     }
 }
 
-fn request_digest(effect: &RecoveryEffect) -> [u8; 32] {
+fn request_digest(kind: EffectKind, cause_event_id: Uuid) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(REPLAY_DIGEST_TAG);
-    hasher.update([effect.kind.tag()]);
-    hasher.update(effect.cause_event_id.as_bytes());
+    hasher.update([kind.tag()]);
+    hasher.update(cause_event_id.as_bytes());
     hasher.finalize().into()
+}
+
+/// The receipt a replay stored for the deletion request it wrote for `cause`:
+/// the replay event's own idempotency record (result bytes and cursor tokens),
+/// read by the same key and digest the replay committed it under. `None` when
+/// no replay of that cause committed.
+pub(crate) async fn deletion_replay_receipt(
+    commit: &dyn CommitPort,
+    cause_event_id: Uuid,
+) -> Result<Option<crate::ports::CommitReceipt>, PortError> {
+    commit
+        .lookup_idempotent(
+            &idempotency_key(cause_event_id),
+            request_digest(EffectKind::MaterialDeletionRequested, cause_event_id),
+        )
+        .await
 }
 
 /// Header actor of a replayed event: the system, except a member removal that
@@ -706,6 +722,12 @@ fn header_actor(effect: &RecoveryEffect) -> Actor {
             id: REPLAY_ACTOR_ID.to_owned(),
         },
     }
+}
+
+/// Whether `actor` is the system actor every replayed event is attributed to
+/// (a replayed member removal that keeps its remover is not).
+pub(crate) fn is_replay_actor(actor: &Actor) -> bool {
+    actor.kind == ActorKind::System && actor.id == REPLAY_ACTOR_ID
 }
 
 /// `ShareStopped` built directly. Reached only when the record names a
@@ -742,7 +764,10 @@ impl ReplayPorts<'_> {
     async fn already_replayed(&self, effect: &RecoveryEffect) -> Result<bool, ReplayError> {
         Ok(self
             .commit
-            .lookup_idempotent(&idempotency_key(effect), request_digest(effect))
+            .lookup_idempotent(
+                &idempotency_key(effect.cause_event_id),
+                request_digest(effect.kind, effect.cause_event_id),
+            )
             .await?
             .is_some())
     }
@@ -1086,8 +1111,8 @@ impl ReplayPorts<'_> {
                 attachment_writes: Vec::new(),
                 reservation_judged_at_micros: None,
                 idempotency: IdempotencyRecord {
-                    key: idempotency_key(effect),
-                    request_digest: request_digest(effect),
+                    key: idempotency_key(effect.cause_event_id),
+                    request_digest: request_digest(effect.kind, effect.cause_event_id),
                     result_bytes: Vec::new(),
                 },
             })

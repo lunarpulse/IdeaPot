@@ -31,6 +31,7 @@ use super::{
     determinism_fakes::{FakeClock, FakeId},
     extraction_stub::StubExtractionPort,
     recovery_memory::MemoryRecoveryRecord,
+    retention_memory::MemoryRetention,
 };
 use crate::ports::realtime::EventScope;
 use crate::ports::{CommandExecutionGuard, CommitReceipt, RecoveryRecordError};
@@ -43,6 +44,7 @@ use crate::recovery_replay::{
     ReplayError, ReplayPorts, ReplayReport,
 };
 use crate::recovery_resolve::{resolve_unproven, Resolution};
+use crate::services::sharing_policy::{designate_sharing_admin, SharingPolicyCommandPorts};
 use crate::*;
 
 pub const OWNER: u128 = 1;
@@ -336,6 +338,37 @@ impl Script {
         commit: &dyn CommitPort,
         action: ideapot_wire::workbench::WorkbenchActionWire,
     ) -> Result<ideapot_wire::workbench::WorkbenchResultWire, WorkbenchError> {
+        self.try_workbench_command_as(commit, OWNER, self.ids.next_uuid(), action)
+            .await
+    }
+
+    /// The request to delete `material`'s original text, sent by `who` under
+    /// the named command id, through the real service.
+    pub async fn try_deletion_request_as(
+        &self,
+        commit: &dyn CommitPort,
+        who: u128,
+        command_id: Uuid,
+        material: u128,
+    ) -> Result<ideapot_wire::workbench::WorkbenchResultWire, WorkbenchError> {
+        self.try_workbench_command_as(
+            commit,
+            who,
+            command_id,
+            ideapot_wire::workbench::WorkbenchActionWire::RequestMaterialDeletion {
+                material_id: id(material),
+            },
+        )
+        .await
+    }
+
+    async fn try_workbench_command_as(
+        &self,
+        commit: &dyn CommitPort,
+        who: u128,
+        command_id: Uuid,
+        action: ideapot_wire::workbench::WorkbenchActionWire,
+    ) -> Result<ideapot_wire::workbench::WorkbenchResultWire, WorkbenchError> {
         let blobs = MemoryBlobStore::new();
         let extraction = StubExtractionPort::new();
         handle_workbench(
@@ -349,9 +382,9 @@ impl Script {
                 ids: &self.ids,
                 clock: &self.clock,
             },
-            &principal(OWNER),
+            &principal(who),
             ideapot_wire::workbench::WorkbenchCommandWire {
-                command_id: self.ids.next_uuid(),
+                command_id,
                 topic_id: self.topic,
                 action,
             },
@@ -426,6 +459,15 @@ impl Script {
 
     /// Every event of the ledger, in order.
     pub async fn all_events(&self) -> Vec<RecordedDomainEvent> {
+        self.all_positioned()
+            .await
+            .into_iter()
+            .map(|(_, recorded)| recorded)
+            .collect()
+    }
+
+    /// Every event of the ledger, in order, with its ledger position.
+    async fn all_positioned(&self) -> Vec<(LedgerPosition, RecordedDomainEvent)> {
         let mut after = LedgerPosition::ZERO;
         let mut events = Vec::new();
         loop {
@@ -439,9 +481,25 @@ impl Script {
                 break;
             };
             after = last.cursor;
-            events.extend(batch.events.into_iter().map(|e| e.recorded));
+            events.extend(batch.events.into_iter().map(|e| (e.cursor, e.recorded)));
         }
         events
+    }
+
+    /// The ledger position of the (only) deletion request of `material`.
+    async fn deletion_request_position(&self, material: u128) -> LedgerPosition {
+        let mut requests = self
+            .all_positioned()
+            .await
+            .into_iter()
+            .filter(|(_, recorded)| {
+                recorded.header.stream_id == id(material)
+                    && matches!(recorded.event, DomainEvent::MaterialDeletionRequested(_))
+            })
+            .map(|(position, _)| position);
+        let position = requests.next().expect("the request is in the ledger");
+        assert!(requests.next().is_none(), "one request per material");
+        position
     }
 }
 
@@ -786,6 +844,320 @@ where
     assert_eq!(erased_again, erased);
     assert_eq!(count_pending(replay_ports, &effects).await.unwrap(), 0);
     assert_eq!(count_unerased(erasure, &effects).await.unwrap(), 0);
+    assert_eq!(old.all_events().await.len(), events_before + 1);
+    assert_eq!(record.segments(), record_before);
+}
+
+/// The stage `who` sees for `WITHDRAWN_MATERIAL`, read now.
+async fn progress_as(
+    old: &Script,
+    erasure: RestoredErasurePorts<'_>,
+    tracker: &MemoryRetention,
+    record: &MemoryRecoveryRecord,
+    who: u128,
+) -> Result<ideapot_wire::workbench::DeletionProgressWire, WorkbenchError> {
+    let service = TopicWorkbenchService::new(
+        old.ports.workbench.clone(),
+        old.ports.access.clone(),
+        old.ports.content.clone(),
+        Arc::new(FakeClock::new(1)),
+    );
+    read_progress(
+        &service,
+        DeletionProgressPorts {
+            erasure,
+            tracker,
+            record: Some(record as &dyn RecoveryRecordPort),
+        },
+        id(who),
+        old.topic,
+        id(WITHDRAWN_MATERIAL),
+    )
+    .await
+}
+
+/// What [`ReplayLookupFault`] does to the replay's own idempotency record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplayLookup {
+    Normal,
+    /// The record is not found.
+    Absent,
+    /// The record is found without its cursor tokens.
+    NoCursor,
+}
+
+/// A commit port that can hide the replay's idempotency record (key scope
+/// `recovery-replay:`) or strip its cursor tokens; every other call and key is
+/// the inner port's.
+struct ReplayLookupFault {
+    inner: Arc<dyn CommitPort>,
+    mode: Mutex<ReplayLookup>,
+}
+
+impl ReplayLookupFault {
+    fn new(inner: Arc<dyn CommitPort>) -> Self {
+        Self {
+            inner,
+            mode: Mutex::new(ReplayLookup::Normal),
+        }
+    }
+
+    fn set(&self, mode: ReplayLookup) {
+        *self.mode.lock() = mode;
+    }
+}
+
+#[async_trait]
+impl CommitPort for ReplayLookupFault {
+    async fn acquire_command_guard(
+        &self,
+        key: &IdempotencyKey,
+    ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
+        self.inner.acquire_command_guard(key).await
+    }
+
+    async fn lookup_idempotent(
+        &self,
+        key: &IdempotencyKey,
+        request_digest: [u8; 32],
+    ) -> Result<Option<CommitReceipt>, PortError> {
+        let mode = *self.mode.lock();
+        if !key.scope_marker.starts_with("recovery-replay:") {
+            return self.inner.lookup_idempotent(key, request_digest).await;
+        }
+        match mode {
+            ReplayLookup::Normal => self.inner.lookup_idempotent(key, request_digest).await,
+            ReplayLookup::Absent => Ok(None),
+            ReplayLookup::NoCursor => Ok(self
+                .inner
+                .lookup_idempotent(key, request_digest)
+                .await?
+                .map(|mut receipt| {
+                    receipt.cursor_tokens.clear();
+                    receipt
+                })),
+        }
+    }
+
+    async fn commit(&self, batch: CommitBatch) -> Result<CommitReceipt, PortError> {
+        self.inner.commit(batch).await
+    }
+
+    fn records_restrictions(&self) -> bool {
+        self.inner.records_restrictions()
+    }
+}
+
+/// The key a person's deletion request under `command_id` is stored under on
+/// the scenario's topic.
+fn deletion_request_key(old: &Script, who: u128, command_id: Uuid) -> IdempotencyKey {
+    IdempotencyKey {
+        principal_id: id(who),
+        command_type: "RequestMaterialDeletion".into(),
+        scope_marker: old.topic.to_string(),
+        key: command_id,
+    }
+}
+
+/// A request the backup lacks is replayed (actor: the system, causation: the
+/// cause), and the person then asks again (8.18): the answer is the existing
+/// request's result, from the replay's own idempotency record, with no new
+/// event, effect or record segment, the same stage in the requester's view,
+/// and the same answer for the same key. A member without the right and a
+/// non-member get the `NotFound` they got before the restore and nothing is
+/// written.
+///
+/// `fresh` hands out a new, empty store and its deleting role each call (the
+/// first call serves the live history, the second the old dump).
+pub async fn recovery_rerequest_scenario<F, Fut>(fresh: F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = (PersistencePorts, Arc<dyn ContentEraserPort>)>,
+{
+    let (live_ports, _) = fresh().await;
+    let mut script = Script::new(live_ports);
+    let record = Arc::new(MemoryRecoveryRecord::default());
+    record.init(id(0x1318)).await.unwrap();
+    let commit = RecordingCommitPort::new(script.ports.commit.clone(), record.clone());
+    script.stage_a(&commit).await;
+    script.request_deletion(&commit, WITHDRAWN_MATERIAL).await;
+    let topic = script.topic;
+    drop(script);
+    let effects = effects_of_record(&record).await;
+    assert_eq!(effects.len(), 2);
+    assert_eq!(effects[0].kind, EffectKind::MaterialDeletionRequested);
+    let cause = effects[0].cause_event_id;
+
+    // The restored backup lacks the request; the restore replays it.
+    let (old_ports, eraser) = fresh().await;
+    let old = dump(old_ports).await;
+    assert_eq!(old.topic, topic);
+    let replayer = Replayer::default();
+    let replay_ports = replayer.plain(&old.ports);
+    let erasure = RestoredErasurePorts {
+        replay: replay_ports,
+        workbench: old.ports.workbench.as_ref(),
+        sessions: old.ports.sessions.as_ref(),
+        text: eraser.as_ref(),
+        blobs: None,
+    };
+    let restored = restore_apply(replay_ports, erasure, &effects)
+        .await
+        .unwrap();
+    assert_eq!(restored.report.applied, 1);
+    let tracker = MemoryRetention::new();
+    let progress_before = progress_as(&old, erasure, &tracker, &record, OWNER)
+        .await
+        .expect("the registrant reads the progress");
+
+    // The replay wrote the request as the system, with the cause as causation,
+    // and committed its own idempotency record with the event's cursor tokens.
+    let position = old.deletion_request_position(WITHDRAWN_MATERIAL).await;
+    let replay_event = old
+        .all_events()
+        .await
+        .into_iter()
+        .find(|e| matches!(e.event, DomainEvent::MaterialDeletionRequested(_)))
+        .unwrap();
+    assert_eq!(replay_event.header.actor.kind, ActorKind::System);
+    assert_eq!(replay_event.header.causation_id, cause);
+    let replay_receipt =
+        crate::recovery_replay::deletion_replay_receipt(old.ports.commit.as_ref(), cause)
+            .await
+            .unwrap()
+            .expect("the replay stored its own receipt");
+    assert_eq!(replay_receipt.sequence_numbers.last(), Some(&position));
+    let replay_cursor = replay_receipt
+        .cursor_tokens
+        .last()
+        .cloned()
+        .expect("the replay receipt holds the event's cursor token");
+
+    let events_before = old.all_events().await.len();
+    let record_before = record.segments();
+
+    // The replay's own record is missing, or holds no cursor: the answer is the
+    // retryable `Unavailable`, nothing is written and the key stays unbound.
+    let faults = Arc::new(ReplayLookupFault::new(old.ports.commit.clone()));
+    let faulty = RecordingCommitPort::new(faults.clone(), record.clone());
+    for (mode, command) in [
+        (ReplayLookup::Absent, id(0xA18_0010)),
+        (ReplayLookup::NoCursor, id(0xA18_0011)),
+    ] {
+        faults.set(mode);
+        let unavailable = old
+            .try_deletion_request_as(&faulty, OWNER, command, WITHDRAWN_MATERIAL)
+            .await;
+        assert_eq!(
+            unavailable,
+            Err(WorkbenchError::Unavailable),
+            "{mode:?}: {unavailable:?}"
+        );
+        assert_eq!(old.all_events().await.len(), events_before, "{mode:?}");
+        assert_eq!(record.segments(), record_before, "{mode:?}");
+        assert_eq!(
+            old.ports
+                .commit
+                .lookup_idempotent(&deletion_request_key(&old, OWNER, command), [0; 32])
+                .await,
+            Ok(None),
+            "{mode:?}: the key is not bound"
+        );
+    }
+    faults.set(ReplayLookup::Normal);
+
+    // The registrant asks again with a NEW command id: the existing request's
+    // result, nothing written.
+    let recording = RecordingCommitPort::new(old.ports.commit.clone(), record.clone());
+    let command_id = id(0xA18_0001);
+    assert_ne!(command_id, cause);
+    let first = old
+        .try_deletion_request_as(&recording, OWNER, command_id, WITHDRAWN_MATERIAL)
+        .await
+        .expect("the repeat after a restore answers with the existing request");
+    assert_eq!(first.target_id, id(WITHDRAWN_MATERIAL));
+    assert_eq!(first.cursor, replay_cursor);
+    assert_eq!(old.all_events().await.len(), events_before);
+    assert_eq!(record.segments(), record_before);
+
+    // The same key again: the same result from the bound key.
+    let second = old
+        .try_deletion_request_as(&recording, OWNER, command_id, WITHDRAWN_MATERIAL)
+        .await
+        .expect("the bound key answers again");
+    assert_eq!(second, first);
+    assert_eq!(old.all_events().await.len(), events_before);
+    assert_eq!(record.segments(), record_before);
+
+    // The key is bound to the material it first answered for: the same command
+    // id for another material is refused and writes nothing.
+    let reused = old
+        .try_deletion_request_as(&recording, OWNER, command_id, SHARED_MATERIAL)
+        .await;
+    assert_eq!(reused, Err(WorkbenchError::Conflict), "{reused:?}");
+    assert_eq!(old.all_events().await.len(), events_before);
+    assert_eq!(record.segments(), record_before);
+
+    // The requester's view is one request: the same stage before and after.
+    let progress_after = progress_as(&old, erasure, &tracker, &record, OWNER)
+        .await
+        .expect("the registrant reads the progress");
+    assert_eq!(progress_after, progress_before);
+
+    // A member without the right and a non-member learn nothing, write nothing,
+    // neither by asking nor by reading the progress.
+    for who in [MEMBER_B, MEMBER_D] {
+        let refused = old
+            .try_deletion_request_as(&recording, who, id(0xA18_0100 + who), WITHDRAWN_MATERIAL)
+            .await;
+        assert!(
+            matches!(refused, Err(WorkbenchError::NotFound)),
+            "{who}: {refused:?}"
+        );
+        let unseen = progress_as(&old, erasure, &tracker, &record, who).await;
+        assert_eq!(unseen, Err(WorkbenchError::NotFound), "{who}: {unseen:?}");
+    }
+    assert_eq!(old.all_events().await.len(), events_before);
+    assert_eq!(record.segments(), record_before);
+
+    // Once the policy names B a sharing administrator, B's repeat is the same
+    // answer and B reads the same progress; D is still refused. The grant goes
+    // through the plain port (it restricts nothing); only its event is new.
+    let policy_ids = FakeId::new(7_000, 7_000);
+    let policy_clock = FakeClock::new(9_500);
+    designate_sharing_admin(
+        SharingPolicyCommandPorts {
+            commit: old.ports.commit.as_ref(),
+            ledger: old.ports.reader.as_ref(),
+            ids: &policy_ids,
+            clock: &policy_clock,
+        },
+        &principal(OWNER),
+        id(MEMBER_B),
+        true,
+        id(0xA18_0300),
+    )
+    .await
+    .expect("the owner designates B a sharing administrator");
+    assert_eq!(old.all_events().await.len(), events_before + 1);
+    assert_eq!(record.segments(), record_before);
+
+    let by_admin = old
+        .try_deletion_request_as(&recording, MEMBER_B, id(0xA18_0301), WITHDRAWN_MATERIAL)
+        .await
+        .expect("an administrator's repeat answers with the existing request");
+    assert_eq!(by_admin.target_id, first.target_id);
+    assert_eq!(by_admin.cursor, first.cursor);
+    let admin_progress = progress_as(&old, erasure, &tracker, &record, MEMBER_B)
+        .await
+        .expect("an administrator reads the progress");
+    assert_eq!(admin_progress, progress_after);
+    let refused = old
+        .try_deletion_request_as(&recording, MEMBER_D, id(0xA18_0302), WITHDRAWN_MATERIAL)
+        .await;
+    assert_eq!(refused, Err(WorkbenchError::NotFound), "{refused:?}");
+    let unseen = progress_as(&old, erasure, &tracker, &record, MEMBER_D).await;
+    assert_eq!(unseen, Err(WorkbenchError::NotFound), "{unseen:?}");
     assert_eq!(old.all_events().await.len(), events_before + 1);
     assert_eq!(record.segments(), record_before);
 }

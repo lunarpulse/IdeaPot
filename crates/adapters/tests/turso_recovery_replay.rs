@@ -16,7 +16,8 @@ use ideapot_application::{
     testkit::{
         conformance::persistence::PersistencePorts,
         recovery_replay_scenario::{
-            recovery_deletion_scenario, recovery_replay_scenario, recovery_unaccepted_scenario,
+            recovery_deletion_scenario, recovery_replay_scenario, recovery_rerequest_scenario,
+            recovery_unaccepted_scenario,
         },
     },
     Uuid,
@@ -83,6 +84,18 @@ async fn recovery_replay_scenario_holds_on_turso() {
     recovery_replay_scenario(move || {
         let files = shared.clone();
         async move { fresh_ports(&files).await }
+    })
+    .await;
+    remove_files(&files);
+}
+
+#[tokio::test]
+async fn recovery_rerequest_scenario_holds_on_turso() {
+    let files = Arc::new(Mutex::new(Vec::new()));
+    let shared = files.clone();
+    recovery_rerequest_scenario(move || {
+        let files = shared.clone();
+        async move { fresh_with_eraser(&files).await }
     })
     .await;
     remove_files(&files);

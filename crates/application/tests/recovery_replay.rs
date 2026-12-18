@@ -22,8 +22,8 @@ use ideapot_application::testkit::{
     recovery_memory::MemoryRecoveryRecord,
     recovery_replay_scenario::{
         dump, effects_of_record, full_run, id, memory_ports, recovery_deletion_scenario,
-        recovery_replay_scenario, recovery_unaccepted_scenario, Full, Replayer, Script, MEMBER_B,
-        MEMBER_C, OWNER,
+        recovery_replay_scenario, recovery_rerequest_scenario, recovery_unaccepted_scenario, Full,
+        Replayer, Script, MEMBER_B, MEMBER_C, OWNER,
     },
 };
 use ideapot_application::*;
@@ -60,6 +60,18 @@ async fn the_shared_scenario_holds_on_the_memory_backend() {
 #[tokio::test]
 async fn the_deletion_scenario_holds_on_the_memory_backend() {
     recovery_deletion_scenario(|| async {
+        let store = Arc::new(MemoryCommitPort::default());
+        (
+            memory_ports(store.clone()),
+            store as Arc<dyn ContentEraserPort>,
+        )
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_rerequest_scenario_holds_on_the_memory_backend() {
+    recovery_rerequest_scenario(|| async {
         let store = Arc::new(MemoryCommitPort::default());
         (
             memory_ports(store.clone()),

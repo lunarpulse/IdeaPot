@@ -137,15 +137,19 @@ pub(super) async fn handle_material_deletion(
         // Already in progress: the first request's result, never a second
         // write and never the first requester's identity. This key is bound
         // to that result, so reusing it for another material is a conflict.
-        let receipt = Box::pin(first_receipt(
-            commit,
-            topic_id,
-            material_id,
-            command_type,
-            first,
-        ))
-        .await?;
-        let result = stored_result(receipt)?;
+        let result = if first.replayed {
+            replayed_result(commit, material_id, first).await?
+        } else {
+            let receipt = Box::pin(first_receipt(
+                commit,
+                topic_id,
+                material_id,
+                command_type,
+                first,
+            ))
+            .await?;
+            stored_result(receipt)?
+        };
         Box::pin(bind_key(commit, key, digest, &result)).await?;
         return Ok((result, true));
     }
@@ -296,6 +300,30 @@ async fn first_receipt(
         )
         .await?
         .ok_or(WorkbenchError::Unavailable)
+}
+
+/// The result of a request a recovery replay wrote. The replay stored no
+/// person's receipt; its own idempotency record (key `recovery-replay:<cause>`,
+/// committed with the event) holds the event's cursor tokens, and the target
+/// is the material. An absent record stays the retryable `Unavailable`.
+async fn replayed_result(
+    commit: &dyn crate::CommitPort,
+    material_id: Uuid,
+    first: &DeletionRefs,
+) -> Result<WorkbenchResultWire, WorkbenchError> {
+    let receipt = crate::recovery_replay::deletion_replay_receipt(commit, first.command_id)
+        .await?
+        .ok_or(WorkbenchError::Unavailable)?;
+    let cursor = receipt
+        .cursor_tokens
+        .into_iter()
+        .last()
+        .filter(|cursor| !cursor.is_empty())
+        .ok_or(WorkbenchError::Unavailable)?;
+    Ok(WorkbenchResultWire {
+        target_id: material_id,
+        cursor,
+    })
 }
 
 /// The result of a stored receipt. A receipt that carries no event (a bound
