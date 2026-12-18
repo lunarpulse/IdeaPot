@@ -561,9 +561,12 @@ absent, its version history proven empty, and the bucket's retention settings co
 not expired may still be writing, so its key is not reported removed until the reservation's expiry has passed, even
 when it reads as absent (the same refusal as an unreadable retention setting: `blobs-not-removed`, no separate code);
 run the check again after the expiry (one hour by default for an upload). An upload that names no material, another
-person's upload, and an upload for another material are never touched (only the registrant's uploads count: nobody else
-can revise the material, so another person's upload naming it can never become a revision and never holds up the
-request). An upload made after the request is listed the same way, and the next removal pass deletes it. An upload
+person's upload, and an upload for another material are never touched (only the registrant's uploads under the
+material's own topic count: nobody else can revise the material, so another person's upload naming it can never become a
+revision and never holds up the request). An upload for a revision is accepted only from the material's registrant: for
+anyone else, for a material that does not exist, is hidden, is in another topic or whose deletion was requested, the
+upload is refused with the same `404` and nothing is stored, so a refusal never tells anyone that a request exists. An
+upload that was reserved before the request is claimed by the request's own commit; one made after it is refused. An upload
 that names no material (an API client, a browser bundle from before this change) is not tied to any material and keeps the
 older behaviour: it is deleted only when its reservation is reclaimed after expiry. A reservation that cannot be read fails
 the check like any store failure (never "no uploads").

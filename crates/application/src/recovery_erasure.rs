@@ -125,15 +125,23 @@ async fn trace(
                 "the topic of a deletion request is not in the restored database".into(),
             )
         })?;
-    let targets = RemovalTargets::trace(&snapshot, ports.sessions, request.request_event_id)
+    RemovalTargets::trace(&snapshot, ports.sessions, request.request_event_id)
         .await?
         .ok_or_else(|| {
             ReplayError::Inconsistent(
                 "a deletion request of the restored ledger lists no removal target".into(),
             )
-        })?;
-    // The uploads reserved for the material and never committed are part of
-    // what the restored copy may hold: a failed read fails the trace.
+        })
+}
+
+/// Adds the uploads reserved for the material and never committed: part of
+/// what the restored copy may hold, so a failed read fails the pass. Read
+/// after [`erase_requested`] in the erasing pass, so a failure leaves the
+/// texts already erased, as the ordinary pass does.
+async fn with_uploads(
+    ports: &RestoredErasurePorts<'_>,
+    targets: RemovalTargets,
+) -> Result<RemovalTargets, ReplayError> {
     Ok(targets
         .with_reserved_uploads(ports.text, ports.replay.clock.now_micros())
         .await?)
@@ -151,8 +159,10 @@ pub async fn erase_restored(
 ) -> Result<Vec<RestoredErasure>, ReplayError> {
     let mut erased = Vec::new();
     for request in requests(&ports, effects, true).await? {
-        let targets = trace(&ports, &request).await?;
-        let text = erase_requested(ports.text, &targets).await;
+        let traced = trace(&ports, &request).await?;
+        // The texts do not depend on the reservations: they go first.
+        let text = erase_requested(ports.text, &traced).await;
+        let targets = with_uploads(&ports, traced).await?;
         let blobs_removed = if !targets.holds_blobs() {
             true
         } else if let Some(blobs) = ports.blobs {
@@ -293,7 +303,7 @@ pub async fn count_unerased(
 ) -> Result<usize, ReplayError> {
     let mut unerased = 0;
     for request in requests(&ports, effects, false).await? {
-        let targets = trace(&ports, &request).await?;
+        let targets = with_uploads(&ports, trace(&ports, &request).await?).await?;
         if !removed_by_reading(&ports, &targets).await {
             unerased += 1;
         }

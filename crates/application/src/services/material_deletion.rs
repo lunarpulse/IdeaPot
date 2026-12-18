@@ -54,6 +54,18 @@ fn cause_event_id(principal_id: Uuid, command_id: Uuid, topic_id: Uuid, material
     )
 }
 
+/// The guard that serializes one material's deletion request with everything
+/// that must not interleave with it (a revision upload reserving a key for
+/// that material).
+pub(super) fn deletion_guard_key(topic_id: Uuid, material_id: Uuid) -> IdempotencyKey {
+    IdempotencyKey {
+        principal_id: Uuid::nil(),
+        command_type: "MaterialDeletionRequest".into(),
+        scope_marker: topic_id.to_string(),
+        key: material_id,
+    }
+}
+
 pub(super) async fn handle_material_deletion(
     ports: WorkbenchCommandPorts<'_>,
     principal: &Principal,
@@ -110,12 +122,7 @@ pub(super) async fn handle_material_deletion(
     // write are judged in one critical section. A second guard on the key
     // would be a nested acquisition, which starves a pool of one.
     let _material_guard = commit
-        .acquire_command_guard(&IdempotencyKey {
-            principal_id: Uuid::nil(),
-            command_type: "MaterialDeletionRequest".into(),
-            scope_marker: topic_id.to_string(),
-            key: material_id,
-        })
+        .acquire_command_guard(&deletion_guard_key(topic_id, material_id))
         .await?;
     let Authorized {
         snapshot,

@@ -763,9 +763,10 @@ impl CommitPort for PgTopicStore {
             {
                 sqlx::query(
                     "UPDATE attachment_reservation SET state = 'reclaiming' \
-                     WHERE target_material_id = $1 AND state = 'reserved'",
+                     WHERE target_material_id = $1 AND topic_id = $2 AND state = 'reserved'",
                 )
                 .bind(requested.material_id.to_string())
+                .bind(requested.topic_id.to_string())
                 .execute(&mut *tx)
                 .await
                 .map_err(database_error)?;

@@ -22,8 +22,9 @@ use ideapot_application::{
         fakes::make_in_memory_ledger,
         render_stub::StubContentRenderPort,
     },
-    ContentDigest, ContentStorePort, MembershipAction, MembershipRequest, OpenTopicRequest,
-    Principal, DOCX_MEDIA_TYPE, JPEG_MEDIA_TYPE, PDF_MEDIA_TYPE, PNG_MEDIA_TYPE, WEBP_MEDIA_TYPE,
+    ContentDigest, ContentEraserPort, ContentStorePort, MembershipAction, MembershipRequest,
+    OpenTopicRequest, Principal, RecoveryRecordPort, DOCX_MEDIA_TYPE, JPEG_MEDIA_TYPE,
+    PDF_MEDIA_TYPE, PNG_MEDIA_TYPE, WEBP_MEDIA_TYPE,
 };
 use ideapot_kernel::{
     hashchain::{Actor, ActorKind},
@@ -201,24 +202,7 @@ async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() 
     assert_eq!(uploaded.blob.digest, ContentDigest::of(PDF));
     assert_eq!(uploaded.blob.size_bytes, PDF.len() as u64);
 
-    // A revision upload names its material: the reservation records exactly
-    // that id and the plain upload records none. A malformed id is refused.
-    let revised_material = Uuid::from_u128(0x8170);
-    let (status, body) = upload_as(
-        Some(owner),
-        topic,
-        &format!("Q3%20report.pdf&material={revised_material}"),
-        PDF.to_vec(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let revision: MaterialAttachmentWire = serde_json::from_slice(&body).expect("attachment wire");
-    let linked = store
-        .reservation(&revision.blob.key)
-        .await
-        .expect("read reservation")
-        .expect("revision reservation");
-    assert_eq!(linked.target_material_id, Some(revised_material));
+    // The plain upload records no material. A malformed material id is refused.
     let plain = store
         .reservation(&uploaded.blob.key)
         .await
@@ -339,6 +323,171 @@ async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() 
     .await
     .expect("register private PDF")
     .target_id;
+
+    // A revision upload names its material: the registrant's reservation
+    // records exactly that id.
+    let (status, body) = upload_as(
+        Some(owner),
+        topic,
+        &format!("Q3%20report.pdf&material={shared}"),
+        PDF.to_vec(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let revision: MaterialAttachmentWire = serde_json::from_slice(&body).expect("attachment wire");
+    let linked = store
+        .reservation(&revision.blob.key)
+        .await
+        .expect("read reservation")
+        .expect("revision reservation");
+    assert_eq!(linked.target_material_id, Some(shared));
+    // Nobody else can revise it, and every refusal is the same one: a member
+    // who reads the material, one who cannot see it, and one naming nothing.
+    // Nothing is reserved.
+    let nothing = Uuid::from_u128(0x8170);
+    let refused: Vec<(StatusCode, Vec<u8>)> = vec![
+        upload_as(
+            Some(member),
+            topic,
+            &format!("Q3%20report.pdf&material={shared}"),
+            PDF.to_vec(),
+        )
+        .await,
+        upload_as(
+            Some(member),
+            topic,
+            &format!("Q3%20report.pdf&material={private}"),
+            PDF.to_vec(),
+        )
+        .await,
+        upload_as(
+            Some(member),
+            topic,
+            &format!("Q3%20report.pdf&material={nothing}"),
+            PDF.to_vec(),
+        )
+        .await,
+        upload_as(
+            Some(owner),
+            topic,
+            &format!("Q3%20report.pdf&material={nothing}"),
+            PDF.to_vec(),
+        )
+        .await,
+    ];
+    for answer in &refused {
+        assert_eq!(answer.0, StatusCode::NOT_FOUND);
+        assert_eq!(answer, &refused[0], "every refusal is the same answer");
+    }
+    assert_eq!(
+        store
+            .reserved_uploads(shared)
+            .await
+            .expect("list uploads")
+            .len(),
+        1,
+        "a refused upload reserves nothing: only the registrant's revision is named"
+    );
+    assert!(store
+        .reserved_uploads(private)
+        .await
+        .expect("list uploads")
+        .is_empty());
+    // A third material, whose deletion the registrant requests after a
+    // revision upload: the request claims that upload, and a revision upload
+    // after it gets the same answer as any other refusal.
+    let (status, body) = upload_as(
+        Some(owner),
+        topic,
+        "doomed.pdf",
+        b"%PDF-1.7\ndoomed original\n%%EOF\n".to_vec(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let doomed_upload: MaterialAttachmentWire =
+        serde_json::from_slice(&body).expect("doomed attachment wire");
+    let doomed = handle_workbench(
+        ideapot_application::WorkbenchCommandPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            access: store.clone(),
+            blobs: &blobs,
+            content_store: store.as_ref(),
+            extraction: &extractor,
+            ids: &ids,
+            clock: clock.as_ref(),
+        },
+        &actor(owner),
+        register("Doomed", "Topic members", doomed_upload),
+    )
+    .await
+    .expect("register doomed PDF")
+    .target_id;
+    let (status, body) = upload_as(
+        Some(owner),
+        topic,
+        &format!("doomed.pdf&material={doomed}"),
+        PDF.to_vec(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let doomed_revision: MaterialAttachmentWire =
+        serde_json::from_slice(&body).expect("doomed revision wire");
+    let recorder = ideapot_application::testkit::recovery_memory::MemoryRecoveryRecord::default();
+    recorder
+        .init(Uuid::from_u128(0x5001))
+        .await
+        .expect("recovery record");
+    let recording =
+        ideapot_application::RecordingCommitPort::new(store.clone(), Arc::new(recorder));
+    handle_workbench(
+        ideapot_application::WorkbenchCommandPorts {
+            commit: &recording,
+            reads: store.clone(),
+            access: store.clone(),
+            blobs: &blobs,
+            content_store: store.as_ref(),
+            extraction: &extractor,
+            ids: &ids,
+            clock: clock.as_ref(),
+        },
+        &actor(owner),
+        WorkbenchCommandWire {
+            command_id: Uuid::now_v7(),
+            topic_id: topic,
+            action: WorkbenchActionWire::RequestMaterialDeletion {
+                material_id: doomed,
+            },
+        },
+    )
+    .await
+    .expect("request the deletion");
+    assert_eq!(
+        store
+            .reservation(&doomed_revision.blob.key)
+            .await
+            .expect("read reservation")
+            .expect("revision reservation")
+            .state,
+        ideapot_application::ReservationState::Reclaiming
+    );
+    let after_request = upload_as(
+        Some(owner),
+        topic,
+        &format!("doomed.pdf&material={doomed}"),
+        PDF.to_vec(),
+    )
+    .await;
+    assert_eq!(after_request, refused[0]);
+    assert_eq!(
+        store
+            .reserved_uploads(doomed)
+            .await
+            .expect("list uploads")
+            .len(),
+        1,
+        "the refused upload after the request reserved nothing"
+    );
 
     // Owner and member read the shared original byte-for-byte.
     for reader in [owner, member] {

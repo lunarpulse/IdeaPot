@@ -7,10 +7,12 @@
 //! transaction; cleanup only ever deletes blobs whose reservation it moved to
 //! `Reclaiming` first, so committed or unexpired originals are never removed.
 
+use super::material_deletion::deletion_guard_key;
+use super::workbench::{allowed_materials, Fold};
 use crate::{
-    attachment_lifecycle::AttachmentLifecycle, AttachmentReservation, BlobKey, BlobRef,
-    BlobStoreError, BlobStorePort, ClockPort, ContentStorePort, IdPort, PortError,
-    ReservationState, Uuid,
+    attachment_lifecycle::AttachmentLifecycle, AccessService, AttachmentReservation, BlobKey,
+    BlobRef, BlobStoreError, BlobStorePort, ClockPort, CommitPort, ContentStorePort, IdPort,
+    PortError, ReservationState, Uuid, WorkbenchReadPort,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,7 +53,9 @@ pub struct StoreAttachmentRequest {
     /// The material this upload is a revision of, when the caller names one.
     /// Recorded on the reservation so a deletion request for that material
     /// refuses the later revision commit and names the key for removal;
-    /// `None` keeps a registration or untargeted upload as it was.
+    /// `None` keeps a registration or untargeted upload as it was. A caller
+    /// that names a material goes through [`store_revision_attachment`],
+    /// which judges and serializes the target before it is recorded.
     pub target_material_id: Option<Uuid>,
 }
 
@@ -62,19 +66,117 @@ pub async fn store_attachment(
     ports: &StoreAttachmentPorts<'_>,
     request: StoreAttachmentRequest,
 ) -> Result<BlobRef, AttachmentStoreError> {
-    let StoreAttachmentPorts {
-        content,
-        blobs,
-        ids,
-        clock,
-        lifecycle,
-    } = *ports;
     let StoreAttachmentRequest {
         principal_id,
         topic_id,
         bytes,
         target_material_id,
     } = request;
+    let key = reserve_upload(ports, principal_id, topic_id, target_material_id).await?;
+    put_upload(ports, key, bytes).await
+}
+
+/// The ports a revision upload judges its target with.
+#[derive(Clone, Copy)]
+pub struct RevisionUploadPorts<'a> {
+    pub commit: &'a dyn CommitPort,
+    pub reads: &'a dyn WorkbenchReadPort,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RevisionUploadError {
+    /// The named material cannot be revised by this person through this
+    /// topic. One answer for a material that does not exist, one hidden from
+    /// them, one registered by someone else, one of another topic and one
+    /// whose deletion was requested: nobody learns which, and nothing was
+    /// reserved or stored.
+    NotRevisable,
+    /// The target could not be judged; nothing was reserved or stored.
+    Unavailable(PortError),
+    Store(AttachmentStoreError),
+}
+
+/// Stores the bytes of a revision of `material_id` for its registrant. The
+/// target is judged and the key reserved while holding the material's
+/// deletion guard, the one the deletion request holds across its decision and
+/// commit: a reservation is therefore recorded either before the request
+/// commits (and the commit moves it to reclaiming, where every later removal
+/// pass lists it) or after it (and is refused here, because the request is
+/// then in the ledger). The bytes are put after the guard is released.
+pub async fn store_revision_attachment(
+    ports: &StoreAttachmentPorts<'_>,
+    revision: RevisionUploadPorts<'_>,
+    principal_id: Uuid,
+    topic_id: Uuid,
+    material_id: Uuid,
+    bytes: Vec<u8>,
+) -> Result<BlobRef, RevisionUploadError> {
+    let key = {
+        let _guard = revision
+            .commit
+            .acquire_command_guard(&deletion_guard_key(topic_id, material_id))
+            .await
+            .map_err(RevisionUploadError::Unavailable)?;
+        let snapshot = revision
+            .reads
+            .workbench_snapshot(topic_id)
+            .await
+            .map_err(RevisionUploadError::Unavailable)?
+            .ok_or(RevisionUploadError::NotRevisable)?;
+        if !AccessService::<dyn crate::AccessReadPort>::topic_decision(
+            principal_id,
+            &snapshot.access,
+        )
+        .allowed
+        {
+            return Err(RevisionUploadError::NotRevisable);
+        }
+        let fold = Fold::from_snapshot(&snapshot);
+        let revisable = allowed_materials(principal_id, &snapshot, &fold).contains(&material_id)
+            && fold.materials.get(&material_id).is_some_and(|refs| {
+                refs.registration.topic_id == topic_id
+                    && refs.registration.registered_by == principal_id
+                    && !refs.text_blocked()
+                    && !refs.malformed()
+            });
+        if !revisable {
+            return Err(RevisionUploadError::NotRevisable);
+        }
+        reserve_upload(ports, principal_id, topic_id, Some(material_id))
+            .await
+            .map_err(RevisionUploadError::Store)?
+    };
+    put_upload(ports, key, bytes)
+        .await
+        .map_err(RevisionUploadError::Store)
+}
+
+async fn put_upload(
+    ports: &StoreAttachmentPorts<'_>,
+    key: BlobKey,
+    bytes: Vec<u8>,
+) -> Result<BlobRef, AttachmentStoreError> {
+    ports
+        .blobs
+        .put(key, bytes)
+        .await
+        .map_err(AttachmentStoreError::Blob)
+}
+
+/// Records an expiring reservation under a fresh key.
+async fn reserve_upload(
+    ports: &StoreAttachmentPorts<'_>,
+    principal_id: Uuid,
+    topic_id: Uuid,
+    target_material_id: Option<Uuid>,
+) -> Result<BlobKey, AttachmentStoreError> {
+    let StoreAttachmentPorts {
+        content,
+        ids,
+        clock,
+        lifecycle,
+        ..
+    } = *ports;
     let reserved_at_micros = clock.now_micros();
     let expires_at_micros = lifecycle
         .reservation_ttl_micros()
@@ -97,10 +199,7 @@ pub async fn store_attachment(
         })
         .await
         .map_err(AttachmentStoreError::Reservation)?;
-    blobs
-        .put(key, bytes)
-        .await
-        .map_err(AttachmentStoreError::Blob)
+    Ok(key)
 }
 
 /// Outcome of one cleanup pass.

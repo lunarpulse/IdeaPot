@@ -610,8 +610,11 @@ async fn commit_batch(
             execute(
                 connection,
                 "UPDATE attachment_reservation SET state='reclaiming' \
-                 WHERE target_material_id=? AND state='reserved'",
-                vec![T(requested.material_id.to_string())],
+                 WHERE target_material_id=? AND topic_id=? AND state='reserved'",
+                vec![
+                    T(requested.material_id.to_string()),
+                    T(requested.topic_id.to_string()),
+                ],
             )
             .await?;
         }

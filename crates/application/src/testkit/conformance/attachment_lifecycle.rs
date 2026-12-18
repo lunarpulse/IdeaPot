@@ -792,9 +792,15 @@ async fn target<H: PersistenceHarness>(s: &Suite<'_, H>, transcript: &mut String
     let for_other = s.upload_for(start, 41, other).await;
     let untargeted = s.upload(start, 42).await;
     let misattached = s.upload_for(start, 43, material).await;
+    // The registrant's upload under another topic that names the material.
+    let other_topic = Uuid::from_u128(0xA150_0005);
+    let cross_topic = s
+        .upload_with(start, 44, s.owner, other_topic, Some(material))
+        .await;
 
     // The link round trip.
     for (blob, linked) in [
+        (cross_topic, Some(material)),
         (revision, Some(material)),
         (for_other, Some(other)),
         (untargeted, None),
@@ -815,7 +821,7 @@ async fn target<H: PersistenceHarness>(s: &Suite<'_, H>, transcript: &mut String
         keys.sort();
         keys
     };
-    let mut expected = vec![revision.key.0, misattached.key.0];
+    let mut expected = vec![revision.key.0, misattached.key.0, cross_topic.key.0];
     expected.sort();
     assert_eq!(
         listed(
@@ -860,11 +866,12 @@ async fn target<H: PersistenceHarness>(s: &Suite<'_, H>, transcript: &mut String
             "attachment_lifecycle_target: the request claims the material's uploads"
         );
     }
-    for blob in [for_other, untargeted] {
+    for blob in [for_other, untargeted, cross_topic] {
         assert_eq!(
             s.state(blob.key, "attachment_lifecycle_target").await,
             ReservationState::Reserved,
-            "attachment_lifecycle_target: no collateral reservation moves"
+            "attachment_lifecycle_target: no collateral reservation moves, \
+             not even one of another topic that names the material"
         );
     }
     assert_eq!(

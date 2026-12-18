@@ -915,11 +915,13 @@ async fn reservations_that_cannot_be_read_fail_the_trace_instead_of_listing_no_u
     let erasure = case.w.erasure(&blind, Some(case.blobs.as_ref()));
 
     assert!(count_unerased(erasure, &case.effects).await.is_err());
+    case.assert_text_state(true).await;
     assert!(erase_restored(erasure, &case.effects).await.is_err());
     assert!(
         case.blob_present(&case.first).await && case.blob_present(&case.second).await,
-        "nothing is removed from a request whose uploads cannot be listed"
+        "no blob is removed from a request whose uploads cannot be listed"
     );
+    case.assert_text_state(false).await;
 }
 
 #[tokio::test]

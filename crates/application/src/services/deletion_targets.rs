@@ -153,6 +153,9 @@ pub struct RemovalTargets {
     /// Who registered the material: the only person who can revise it, so the
     /// only one whose upload can ever become one of its revisions.
     registrant: Uuid,
+    /// The topic of the material: an upload reserved under another topic is
+    /// never an upload of this material.
+    topic_id: Uuid,
     requested_version: u64,
     targets: Vec<RemovalTarget>,
     /// Uploads reserved for the material and never committed. Not part of
@@ -344,6 +347,7 @@ impl RemovalTargets {
             targets,
             uploads: Vec::new(),
             registrant: owner,
+            topic_id: snapshot.access.facts.topic_id,
             untraced,
             derivatives,
             material_readers,
@@ -353,9 +357,10 @@ impl RemovalTargets {
     /// Adds the uploads reserved for this material that no ledger event
     /// committed (reserved, reclaiming or reclaimed): the key of each is
     /// removable too, whatever its reservation says. Only the registrant's
-    /// uploads count: another person's upload that names this material can
-    /// never be committed as its revision (the commit judges the principal),
-    /// so it neither lists nor holds up the request. A reservation counts as
+    /// uploads under the material's own topic count: another person's upload
+    /// that names this material, or the registrant's under another topic, can
+    /// never be committed as its revision (the commit judges the principal and
+    /// the topic), so it neither lists nor holds up the request. A reservation counts as
     /// `write_ended` once `now_micros` has reached its expiry. A read failure
     /// is an error, never "no uploads".
     pub async fn with_reserved_uploads(
@@ -367,7 +372,9 @@ impl RemovalTargets {
             .reserved_uploads(self.material_id)
             .await?
             .into_iter()
-            .filter(|reservation| reservation.principal_id == self.registrant)
+            .filter(|reservation| {
+                reservation.principal_id == self.registrant && reservation.topic_id == self.topic_id
+            })
             .map(|reservation| ReservedUpload {
                 key: reservation.key,
                 write_ended: reservation.expires_at_micros <= now_micros,

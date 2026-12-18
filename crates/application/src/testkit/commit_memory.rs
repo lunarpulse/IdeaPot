@@ -329,6 +329,7 @@ impl CommitPort for MemoryCommitPort {
                 for reservation in state.reservations.values_mut() {
                     if reservation.state == ReservationState::Reserved
                         && reservation.target_material_id == Some(requested.material_id)
+                        && reservation.topic_id == requested.topic_id
                     {
                         reservation.state = ReservationState::Reclaiming;
                     }

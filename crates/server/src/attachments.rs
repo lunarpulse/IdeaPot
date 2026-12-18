@@ -25,7 +25,10 @@ use ideapot_application::{
     attachment_lifecycle::attachment_lifecycle,
     input_budget::input_budget,
     original_kind,
-    services::attachments::{store_attachment, StoreAttachmentPorts, StoreAttachmentRequest},
+    services::attachments::{
+        store_attachment, store_revision_attachment, RevisionUploadError, RevisionUploadPorts,
+        StoreAttachmentPorts, StoreAttachmentRequest,
+    },
     signature_media_type, AccessService, InputChannel, Principal, TopicWorkbenchService, Uuid,
     WorkbenchError, DOCX_MEDIA_TYPE, JPEG_MEDIA_TYPE, PNG_MEDIA_TYPE, WEBP_MEDIA_TYPE,
 };
@@ -178,29 +181,60 @@ pub async fn upload(
     }
     // AD-12: the shared path reserves the key for this principal and topic
     // before the bytes are stored, so an unregistered upload is reclaimed.
-    match store_attachment(
-        &StoreAttachmentPorts {
-            content: content.as_ref(),
-            blobs: blobs.as_ref(),
-            ids: state.id_port.as_ref(),
-            clock: state.clock_port.as_ref(),
-            lifecycle,
-        },
-        StoreAttachmentRequest {
-            principal_id: principal,
-            topic_id,
-            bytes: bytes.to_vec(),
-            target_material_id,
-        },
-    )
-    .await
-    {
+    let ports = StoreAttachmentPorts {
+        content: content.as_ref(),
+        blobs: blobs.as_ref(),
+        ids: state.id_port.as_ref(),
+        clock: state.clock_port.as_ref(),
+        lifecycle,
+    };
+    // A revision upload is judged and reserved under the material's deletion
+    // guard; a person who cannot revise the material gets the same answer as
+    // for a material that does not exist.
+    let stored = match target_material_id {
+        Some(material_id) => {
+            let (Some(commit), Some(reads)) =
+                (state.topic_commit.clone(), state.workbench_read.clone())
+            else {
+                return unavailable();
+            };
+            match store_revision_attachment(
+                &ports,
+                RevisionUploadPorts {
+                    commit: commit.as_ref(),
+                    reads: reads.as_ref(),
+                },
+                principal,
+                topic_id,
+                material_id,
+                bytes.to_vec(),
+            )
+            .await
+            {
+                Ok(blob) => Ok(blob),
+                Err(RevisionUploadError::NotRevisable) => return not_found(),
+                Err(_) => Err(()),
+            }
+        }
+        None => store_attachment(
+            &ports,
+            StoreAttachmentRequest {
+                principal_id: principal,
+                topic_id,
+                bytes: bytes.to_vec(),
+                target_material_id: None,
+            },
+        )
+        .await
+        .map_err(|_| ()),
+    };
+    match stored {
         Ok(blob) => Json(MaterialAttachmentWire {
             blob,
             media_type: media_type.to_owned(),
         })
         .into_response(),
-        Err(_) => unavailable(),
+        Err(()) => unavailable(),
     }
 }
 
