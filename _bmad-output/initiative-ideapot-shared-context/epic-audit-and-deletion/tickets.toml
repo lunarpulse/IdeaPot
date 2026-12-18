@@ -250,3 +250,172 @@ covers = ["AD-4", "OQ-7"]
 after = [21]
 hitl = false
 risk = "low"
+
+[[entry]]
+id = 24
+type = "story"
+title = "AI 명령 영수증에 답변과 요약 본문을 남기지 않는다"
+description = "새 영수증에는 출력 참조만 남기고 기존 본문 포함 영수증도 전환하며, 명령 재실행은 현재 독자의 권한으로 출력을 읽는다."
+verify = """
+1. DEL-01/S1/A1: 실제 질문과 요약 명령으로 먼저 실패 시험을 작성한다. 재현되지 않으면 반증한 입력·결과를 기록하고 그 경로는 수정하지 않는다.
+2. PG·Turso에서 서로 다른 표식을 넣은 두 출력과 이전 형식 영수증을 검사한다. 전환 전후 같은 명령은 같은 식별자·커서를 돌려주고 모델 호출·이벤트를 늘리지 않는다. 허용된 독자는 원래 결과를, 차단된 독자는 가려진 결과만 받는다.
+3. 삭제 후 내용 행과 영수증 바이트 어느 쪽에도 표식이 없어야 한다. 남은 구형 영수증이나 확인 실패가 있으면 완료가 아니다. 무관한 영수증은 그대로다.
+4. cargo test -p ideapot-adapters --features pg --test pg_persistence_conformance ai_receipt -- --include-ignored ; cargo test -p ideapot-adapters --features turso --test turso_persistence_conformance ai_receipt"""
+covers = ["AD-4", "AD-12", "OQ-7"]
+after = [23]
+hitl = false
+risk = "high"
+
+[[entry]]
+id = 25
+type = "story"
+title = "접수를 입증할 수 있는 이미지로만 격리 복구본을 이관하고 재생한다"
+description = "복구 대상 이미지가 접수 증거를 이해하는지 읽기 전용으로 먼저 확인하고, 호환되는 덤프는 그 이미지의 스키마로 이관한 뒤 재생한다."
+verify = """
+1. R1·R2 각각 실패 시험부터 작성한다. 반증되면 대상 이미지·덤프·호출 기록과 보존된 상태를 남기고 해당 변경은 하지 않는다.
+2. 미접수 tag 10만 있는 기록과 요청 전 덤프에서 구형 이미지나 기능 확인 실패는 recovery-apply를 한 번도 호출하지 않는다. 원문과 복구 미완료 표식이 남고 서비스는 열리지 않는다.
+3. 지원 이미지로 0021 덤프를 격리 DB에 복원하고 미완료 표식 아래 0022 이상으로 이관한다. 덤프 이후 접수된 삭제와 덤프에 있던 요청 모두 재생·검증되며 확인 뒤에만 표식을 지운다. 이관 실패 시 재생·서비스 시작 없이 표식이 남고 운영 DB는 바뀌지 않는다.
+4. scripts/pilot-backup.sh --self-test ; cargo test -p ideapot-adapters --features pg --test pg_recovery_replay restore_migration -- --include-ignored"""
+covers = ["AD-4", "OQ-7"]
+after = [23]
+hitl = false
+risk = "high"
+
+[[entry]]
+id = 26
+type = "story"
+title = "내부 내보내기 사본과 과거 생성 초안까지 삭제를 확인한다"
+description = "자료를 인용한 내보내기 묶음의 저장 본문과 그 자료를 근거로 생성·재생성한 초안의 모든 해당 버전을 제거 대상에 넣는다."
+verify = """
+1. DEL-02·DEL-03 각각 실패 시험부터 작성한다. 실제 내보내기·초안 생성으로 재현되지 않으면 저장 참조와 조회 결과로 반증하고 해당 변경은 하지 않는다.
+2. 고유한 자료 제목을 담은 묶음과 근거를 거쳐 그 제목을 담은 초안 두 버전을 만든다. 삭제 완료 전에 내부 묶음과 두 버전을 직접 읽어 모두 없음을 확인한다. 하나라도 남거나 읽기 확인이 실패하면 완료가 아니다.
+3. 내려받은 외부 사본을 회수했다고 표시하지 않는다. 내보내기 이력·digest·외부 사본 안내와 초안 이력, 무관한 묶음·초안 본문은 남는다.
+4. cargo test -p ideapot-application --test deletion_dependents stored_derivative ; cargo test -p ideapot-adapters --features pg --test pg_persistence_conformance stored_derivative -- --include-ignored ; cargo test -p ideapot-adapters --features turso --test turso_persistence_conformance stored_derivative"""
+covers = ["AD-4", "AD-12", "OQ-7"]
+after = [23]
+hitl = false
+risk = "high"
+
+[[entry]]
+id = 27
+type = "story"
+title = "예약 업로드가 뒤늦게 첨부를 되살릴 수 없을 때만 삭제를 확인한다"
+description = "개정 첨부의 예약 만료와 쓰기 종료를 구별하고, 삭제 뒤 같은 key에 바이트가 나타날 수 있는 동안에는 완료하지 않는다."
+verify = """
+1. S3/DEL-04: 예약한 개정의 실제 put을 멈추는 실패 시험부터 작성한다. 반증되면 쓰기·판정 순서와 최종 저장 상태를 기록하고 수정하지 않는다.
+2. put을 멈춘 채 삭제를 요청하고 시험 시계를 TTL 너머로 옮겨 최종 판정을 시도한다. 대기 중인 쓰기가 여전히 게시될 수 있다면 완료가 아니다. 쓰기를 풀면 게시가 거절되거나 늦은 바이트까지 제거·확인된 뒤에만 완료한다. 개정 커밋은 거절되고 무관한 예약의 파일은 남는다.
+3. 재시작 뒤에도 같은 보장이 유지된다. 쓰기의 영속적 종료 기록과 삭제 검사에 연동한 게시 차단 중 채택한 방식, 중단된 쓰기를 안전하게 정리하는 조건을 계획에 기록한다.
+4. cargo test -p ideapot-application --test deletion_blobs outstanding_put"""
+covers = ["AD-4", "AD-12", "OQ-7"]
+after = [23]
+hitl = false
+risk = "high"
+
+[[entry]]
+id = 28
+type = "story"
+title = "보이지 않는 원자료의 삭제도 AI 전송과 결과 저장을 막는다"
+description = "개인 질문·요약이 실제 사용한 과거 출력의 원자료까지 추적하여, 모델 호출을 허용할 때와 결과를 커밋할 때 삭제 여부를 보장한다."
+verify = """
+1. A3/DEL-05: 다른 사람의 원자료가 숨겨진 뒤에도 과거 답변이 남은 세션에서 먼저 실패 시험을 작성한다. 반증되면 각 경계의 호출·커밋 기록을 남기고 해당 경로는 수정하지 않는다.
+2. 질문과 요약 각각에 대해 전송 직전 삭제가 먼저 성립하면 공급자 호출이 없다. 모델 응답 뒤 커밋 직전에 삭제·제거가 먼저 성립하면 결과 커밋이 거절되고 본문·성공 영수증·출력 이벤트가 새로 생기지 않는다.
+3. 숨은 자료의 식별자나 삭제 사실을 권한 밖에 알리지 않는다. 실제로 쓰지 않은 비공개 자료의 변경만으로는 정상 호출·커밋이 실패하지 않는다.
+4. cargo test -p ideapot-application --test deletion_dependents hidden_root"""
+covers = ["AD-4", "AD-12"]
+after = [23]
+hitl = false
+risk = "high"
+
+[[entry]]
+id = 29
+type = "story"
+title = "실제로 재생되는 접수 기록만 삭제의 내구 증거로 삼는다"
+description = "완료 판정과 이전 백업 재생이 같은 접수 증거를 쓰며, 백업 전 결과 누락을 해소하고 잘못된 결과 태그는 가져오지 않는다."
+verify = """
+1. R3·R4·R5 각각 실패 시험부터 작성한다. 반증되면 사용한 기록과 판정·재생·가져오기 결과를 남기고 해당 변경은 하지 않는다.
+2. 같은 자료에서 A 거절 뒤 B 접수가 일어났을 때 A 거절까지만 있는 기록으로 요청 전 백업을 재생해도 삭제되지 않고, 현재 B의 상태도 record-not-durable이다. B의 접수 결과까지 내구 반영된 뒤 같은 기록으로 재생하면 삭제되며 판정의 증거 위치는 접수 segment다.
+3. 실제 커밋 뒤 결과 기록만 누락된 경우, 쓰기를 멈춘 운영 절차에서 unproven=0이어도 백업 전에 recovery-resolve를 실행한다. 그 기록으로 요청 전 백업도 삭제를 재생한다. 기존 백업 예외가 불명확한 요청을 접수로 만들지 않는다.
+4. 올바른 digest라도 결과 태그 11·12에 cause_position이 있으면 각각 BadShape로 거절하고 가져오기로 기록을 늘리지 않는다. 올바른 결과 및 위치를 허용하는 다른 종류는 유지한다.
+5. cargo test -p ideapot-application --test deletion_completion --test recovery_deletion recovery_evidence ; cargo test -p ideapot-domain recovery_outcome ; scripts/pilot-backup.sh --self-test"""
+covers = ["AD-4", "OQ-7"]
+after = [23]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 30
+type = "story"
+title = "원장에 연결한 첨부 저장소에서만 부재 증거를 받는다"
+description = "저장소를 명시적으로 연결할 때 기록한 식별자가 일치해야 운영 명령과 복구가 그 저장소의 빈 조회를 삭제 증거로 쓴다."
+verify = """
+1. S2: 두 저장소를 사용해 먼저 실패 시험을 작성한다. 반증되면 각 저장소의 표식·실제 객체·운영 판정으로 기록하고 수정하지 않는다.
+2. 실제 저장소에 파일을 둔 채 빈 디렉터리, 연결하지 않은 저장소, 다른 설치의 표식으로 각각 상태 조회와 두 종류의 사본 진술을 시도한다. 부재 확인·진술 성공·완료가 없고 원래 객체는 남는다. 확인 호출은 표식을 만들거나 바꾸지 않는다.
+3. 표식이 없거나 다른 격리 저장소로 복구하면 미완료 표식이 남고 저장소를 자동 등록하거나 서비스를 열지 않는다. 원래 연결은 재시작·정상 복구 뒤에도 유효하며 올바른 저장소에서 제거·확인하면 진행할 수 있다. 기존 설치의 연결 절차와 복구 거절 시 조치를 운영 문서에 명시한다.
+4. PG·Turso compose의 e2e 작업 디렉터리에서 각각 npx playwright test --project=existing deletion-audit-flow.spec.ts"""
+covers = ["AD-4", "AD-12", "OQ-7"]
+after = [23]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 31
+type = "story"
+title = "첨부 버전 목록과 로컬 임시 파일까지 확인해야 제거로 판정한다"
+description = "S3 목록 전체를 해석해 대상 key의 모든 버전과 삭제 표식을 확인하고, 루프백 저장소와 로컬 파일 저장소도 실제 남은 바이트를 반영한다."
+verify = """
+1. S6/DEL-06·S8·S4 각각 실패 시험부터 작성한다. 반증되면 목록 응답 또는 파일 상태와 판정을 기록하고 해당 변경은 하지 않는다.
+2. 잘린 루트·닫힌 루트 뒤 손상·불완전한 페이지는 Storage이며 빈 목록이 아니다. 유효한 XML 공백·네임스페이스를 사용한 Version·DeleteMarker도 모든 페이지에서 정확한 key와 비교한다. 하나라도 해당하면 Integrity, 다른 key만 있는 완전한 목록은 부재다.
+3. 버전 미사용 루프백에서도 put한 객체는 해당 prefix 목록에 null 버전으로 나타나며 부재 증명은 실패한다. 삭제 뒤 같은 조회와 확인은 성공한다.
+4. 로컬에 남은 같은 key의 staging hard link와 최종 파일을 모두 제거하거나 미확인으로 남긴다. 활성 쓰기와 조율하며 다른 key의 파일은 건드리지 않는다.
+5. cargo test -p ideapot-adapters --features s3,local_fs --test s3_blob_store --test local_blob_store blob_proof ; cargo test -p ideapot-cli --test workbench_deletion_removal blob_proof"""
+covers = ["AD-4", "AD-12", "OQ-7"]
+after = [23]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 32
+type = "story"
+title = "동시 커밋이 지운 본문을 되살리거나 사본 재진술을 건너뛰지 못하게 한다"
+description = "본문 삭제와 재쓰기를 PG에서 직렬화하고 사본 목록의 진술은 모든 저장소에서 실제 등록 순서에 따라 유효성을 판단한다."
+verify = """
+1. S5·S7/DEL-07 각각 실패 시험부터 작성한다. 반증되면 동기화 지점·저장 순서·최종 조회를 기록하고 해당 변경은 하지 않는다.
+2. 독립된 PG 연결에서 같은 참조의 미커밋 삭제와 재쓰기를 겹친다. 삭제가 먼저 확정되면 재쓰기는 충돌하고 본문은 없다. 반대 순서도 삭제 완료 후에는 본문이 없다.
+3. 메모리·PG·Turso에서 등록 시각을 얻은 뒤 등록을 멈추고 같은 요청·종류의 목록을 진술한다. 뒤늦은 신규 등록을 마치고 그 사본을 없애도 새 진술 전에는 InventoryUnattested다. 같은 표지의 중복 등록이나 다른 요청·종류 변경은 유효한 진술을 깨지 않는다.
+4. cargo test -p ideapot-application --test persistence_conformance store_order ; cargo test -p ideapot-adapters --features pg --test pg_persistence_conformance store_order -- --include-ignored ; cargo test -p ideapot-adapters --features turso --test turso_persistence_conformance store_order"""
+covers = ["AD-4", "AD-12", "OQ-7"]
+after = [23]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 33
+type = "story"
+title = "삭제된 근거의 본문과 인용을 최종 응답에서 가린다"
+description = "세션·합의·이해·주장·이의 응답은 독자에게 차단된 근거를 보내지 않으며 브라우저 시험은 질문과 요약을 따로 검증한다."
+verify = """
+1. A2·A4·A7·A8 각각 실패 시험부터 작성한다. A8은 질문 가림만 해제한 대조군으로 확인한다. 반증되면 응답 또는 카드별 단언 결과를 기록하고 해당 변경은 하지 않는다.
+2. 요약을 읽은 뒤 최종 세션 snapshot 전에 삭제하면 등록자와 일반 세션 소유자의 직렬화 응답에는 답변 표식과 입력 제목이 없다. 안내 사유는 독자별 기존 정책을 따른다.
+3. cause 없이 자료·버전만 가진 과거 개정 이력을 합의와 이해에 각각 둔다. 차단 직후와 실제 제거 뒤 모두 화면을 읽을 수 있고 제목·ID·개정 사유가 없다. 일반 독자의 주장 근거·이의 인용에도 차단된 ID·버전이나 이를 세는 수치가 없다. 독립적으로 작성한 주장·이의와 무관한 인용은 남는다.
+4. 실제 자료 의존성을 기록한 개인 답변과 요약에 서로 다른 비어 있지 않은 표식을 넣는다. 각각 자기 카드에서 본문과 재사용 컨트롤이 차단되고 무관한 카드는 사용 가능하다. 요약만 가리는 구현은 개인 답변 단언에서 실패한다.
+5. cargo test -p ideapot-web --features server final_projection ; cargo test -p ideapot-application --test material_deletion final_projection ; PG·Turso compose에서 각각 npx playwright test --project=existing deletion-dependents.spec.ts"""
+covers = ["AD-4", "UX-1"]
+after = [23]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 34
+type = "story"
+title = "현재 권한에 맞게 자료 명령과 삭제 진행 응답을 제한한다"
+description = "차단된 자료 명령은 없는 자료처럼 거절하고 진행 조회·재시도는 반환 시점의 권한을 확인하며 보낸 공유 목록은 독자의 언어로 이용 불가를 알린다."
+verify = """
+1. A5·A6·A9 각각 실패 시험부터 작성한다. 반증되면 명령 결과·원장·응답 또는 두 언어의 렌더링으로 기록하고 해당 변경은 하지 않는다.
+2. 접근 상실 보고와 철회 명령에서 권한 없는 독자에게 삭제 요청된 ID와 존재하지 않는 ID는 사유 유효성에 관계없이 같은 NotFound다. 이벤트가 늘지 않으며 권한 있는 정상 명령은 유지한다.
+3. 진행 조회와 제거 재시도 각각 판정 도중 등록자의 구성원 자격이나 관리 권한을 회수한다. 반환 시 권한이 없으면 없는 자료와 같은 거절이며 단계와 사유를 보내지 않는다. 계속 자격이 있는 독자는 같은 요청을 조회할 수 있다.
+4. 삭제 차단된 보낸 공유는 원문이 아니라 닫힌 이용 불가 상태로 전달한다. 한국어·영어에서 해당 언어의 안내만 보이고 원래 제목·본문은 없다. 다른 공유 발췌는 바뀌지 않는다.
+5. cargo test -p ideapot-application --test material_deletion --test deletion_progress current_entitlement ; cargo test -p ideapot-web --features server sent_share_unavailable"""
+covers = ["AD-4", "UX-1"]
+after = [23]
+hitl = false
+risk = "medium"
