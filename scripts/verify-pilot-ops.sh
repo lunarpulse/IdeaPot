@@ -82,7 +82,10 @@ eval "$(sed -e '/^cd "\$(dirname/d' -e '$d' e2e/compose-e2e.sh)"
 prepare_ci_env "$PWD" 2>&1 | tee -a "$evidence/env.log"
 export BUILDX_BAKE_ENTITLEMENTS_FS=0 IDEAPOT_DXTOOLS_CONTEXT=$DXTOOLS_CONTEXT
 export LOG_DIR=$evidence
-unset RUST_LOG DATABASE_URL NODE_EXTRA_CA_CERTS COMPOSE_FILE COMPOSE_PROFILES
+# The run-owned environment helper. The shell must hold none of the keys it manages: a shell value beats an env file in
+# Compose, so a stale one would silently win over the run-owned file.
+source scripts/pilot-run-env.sh
+unset RUST_LOG DATABASE_URL NODE_EXTRA_CA_CERTS COMPOSE_FILE COMPOSE_PROFILES "${run_env_generated[@]}" "${run_env_operator[@]}"
 [[ -d $DXTOOLS_CONTEXT ]] || run_logged prepare-dxtools prepare_dxtools
 dxtools=$worktree/$DXTOOLS_CONTEXT
 
@@ -119,30 +122,51 @@ mkdir "$run/certs" "$run/state" "$run/budget"
 chmod 0700 "$run/state"
 scripts/pilot-test-ca.sh "$run/certs" pilot.test | tee "$evidence/pilot-ca.log"
 
-# 2. Environment. Secrets come from the generated, git-ignored .env and stay in this process (never printed or committed).
-env_value() { # env_value <KEY> <default>: the value in .env, else the default.
-  local line value=
-  while IFS= read -r line || [[ -n $line ]]; do
-    [[ $line == "$1="* ]] && value=${line#*=}
-  done < .env
-  printf '%s' "${value:-$2}"
-}
+# 2. Environment. The 0600 file $run/stack.env is built by scripts/pilot-run-env.sh from the generated, git-ignored .env
+#    (which is only read): every password Compose requires that the .env lacks is generated afresh for this run, and an
+#    operator input that is missing stops the run naming the key. Values stay in this process and that file (never
+#    printed or committed); the run directory is removed at exit.
+write_run_env .env "$run/stack.env" || exit 2
+# Compose reads this file instead of .env for every call of this run (the release script included).
+export COMPOSE_ENV_FILES=$run/stack.env
 port=$(free_port)
 s3_port=$(free_port)
 export IDEAPOT_PILOT_HOST=pilot.test IDEAPOT_PILOT_CERT_DIR=$run/certs IDEAPOT_PILOT_PORT=$port IDEAPOT_PILOT_BIND=127.0.0.1
 export IDEAPOT_S3_ENDPOINT=http://rustfs:9000 IDEAPOT_S3_BUCKET=ideapot-e2e IDEAPOT_S3_ALLOW_HTTP=true
-IDEAPOT_S3_ACCESS_KEY_ID=$(env_value IDEAPOT_E2E_S3_ACCESS_KEY_ID ideapot-e2e-key)
-IDEAPOT_S3_SECRET_ACCESS_KEY=$(env_value IDEAPOT_E2E_S3_SECRET_ACCESS_KEY "")
-TRACER_OWNER_PASSWORD=$(env_value TRACER_OWNER_PASSWORD "")
-TRACER_OBSERVER_PASSWORD=$(env_value TRACER_OBSERVER_PASSWORD "")
-[[ -n $IDEAPOT_S3_SECRET_ACCESS_KEY && -n $TRACER_OWNER_PASSWORD && -n $TRACER_OBSERVER_PASSWORD ]] \
-  || { echo ".env lacks IDEAPOT_E2E_S3_SECRET_ACCESS_KEY or the TRACER passwords" >&2; exit 2; }
+IDEAPOT_S3_ACCESS_KEY_ID=$(run_env_value "$run/stack.env" IDEAPOT_E2E_S3_ACCESS_KEY_ID)
+IDEAPOT_S3_ACCESS_KEY_ID=${IDEAPOT_S3_ACCESS_KEY_ID:-ideapot-e2e-key}
+IDEAPOT_S3_SECRET_ACCESS_KEY=$(run_env_value "$run/stack.env" IDEAPOT_E2E_S3_SECRET_ACCESS_KEY)
+TRACER_OWNER_PASSWORD=$(run_env_value "$run/stack.env" TRACER_OWNER_PASSWORD)
+TRACER_OBSERVER_PASSWORD=$(run_env_value "$run/stack.env" TRACER_OBSERVER_PASSWORD)
 export IDEAPOT_S3_ACCESS_KEY_ID IDEAPOT_S3_SECRET_ACCESS_KEY TRACER_OWNER_PASSWORD TRACER_OBSERVER_PASSWORD
 # 13.18: the recovery record lives in its own bucket of the same RustFS here, with the same (e2e) key standing in for
 # the separate credentials of a real deployment.
 export IDEAPOT_RECOVERY_S3_ENDPOINT=http://rustfs:9000 IDEAPOT_RECOVERY_S3_BUCKET=ideapot-recovery IDEAPOT_RECOVERY_S3_ALLOW_HTTP=true
 export IDEAPOT_RECOVERY_S3_ACCESS_KEY_ID=$IDEAPOT_S3_ACCESS_KEY_ID IDEAPOT_RECOVERY_S3_SECRET_ACCESS_KEY=$IDEAPOT_S3_SECRET_ACCESS_KEY
 export IDEAPOT_PILOT_STATE_DIR=$run/state IDEAPOT_PILOT_EXTRA_COMPOSE_FILES=$compose_ops_file
+# The Compose-required keys this script exports itself (the helper supplies the passwords): `cargo xtask verify` compares
+# this list with the `:?` keys of the compose files, so keep it in step with the exports above (and the image and
+# configuration exports near the top of the script). IDEAPOT_PILOT_PORT is exported too but no compose file requires it.
+run_env_exported=(
+  IDEAPOT_PILOT_IMAGE
+  IDEAPOT_PILOT_CONFIG_DIR
+  IDEAPOT_PILOT_HOST
+  IDEAPOT_PILOT_CERT_DIR
+  IDEAPOT_PILOT_BIND
+  IDEAPOT_S3_ENDPOINT
+  IDEAPOT_S3_BUCKET
+  IDEAPOT_S3_ACCESS_KEY_ID
+  IDEAPOT_S3_SECRET_ACCESS_KEY
+  IDEAPOT_S3_ALLOW_HTTP
+  IDEAPOT_RECOVERY_S3_ENDPOINT
+  IDEAPOT_RECOVERY_S3_BUCKET
+  IDEAPOT_RECOVERY_S3_ACCESS_KEY_ID
+  IDEAPOT_RECOVERY_S3_SECRET_ACCESS_KEY
+)
+for exported_key in "${run_env_exported[@]}"; do
+  [[ -n ${!exported_key:-} && $(declare -p "$exported_key" 2> /dev/null) == "declare -x"* ]] \
+    || { echo "run env: $exported_key is declared in run_env_exported but is not exported" >&2; exit 2; }
+done
 # The pilot budget with pdf.max_bytes lowered: mounted over config/pilot/input-budget.json for app and daemon.
 pdf_limit=2048
 node -e '

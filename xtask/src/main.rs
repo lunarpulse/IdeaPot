@@ -2,6 +2,7 @@
 #![allow(clippy::disallowed_types)]
 #![allow(clippy::disallowed_methods)]
 
+mod compose_env;
 mod experience;
 mod gates;
 #[path = "../../crates/domain/tests/golden_support.rs"]
@@ -248,6 +249,18 @@ fn cmd_verify() -> i32 {
     run("Plan record hygiene", plan_hygiene::run_check());
     run("Pilot records sheet", run_pilot_records_check());
     run(
+        "Compose-required keys supplied by the run-owned env generators",
+        compose_env::run_check(),
+    );
+    run(
+        "Pilot run-owned env helper self-test",
+        run_pilot_run_env_self_test(),
+    );
+    run(
+        "Pilot backup rehearsal self-test",
+        run_pilot_backup_rehearsal_self_test(),
+    );
+    run(
         "Pilot backup refusal self-test",
         run_pilot_backup_self_test(),
     );
@@ -301,6 +314,10 @@ fn cmd_verify() -> i32 {
     run(
         "PC: plan record hygiene rejects planted violations",
         plan_hygiene::pc_self_test(),
+    );
+    run(
+        "PC: compose-required keys reject planted generator omissions",
+        compose_env::pc_self_test(),
     );
     run(
         "PC: gate registry rejects pending entry past epic watermark",
@@ -833,6 +850,22 @@ fn run_pilot_records_check() -> Result<(), String> {
         run_shell_script(&root, "scripts/check-pilot-records.sh", flag)?;
     }
     Ok(())
+}
+
+/// The run-owned env helper's own offline self-test: a generated password per run, the operator's values kept, a missing
+/// operator key refused by name, the source never written and the result mode 0600. Needs only bash and openssl.
+fn run_pilot_run_env_self_test() -> Result<(), String> {
+    run_shell_script(&repo_root(), "scripts/pilot-run-env.sh", "--self-test")
+}
+
+/// The backup rehearsal's own offline self-test: its helper functions (port, migration number, field and line parsing,
+/// the stage status, the BuildKit cache id rewrite). Needs only bash and node.
+fn run_pilot_backup_rehearsal_self_test() -> Result<(), String> {
+    run_shell_script(
+        &repo_root(),
+        "scripts/verify-pilot-backup.sh",
+        "--self-test",
+    )
 }
 
 /// The backup script's own offline self-test: the refusal of a backup while a deletion request is unproven (and the
@@ -1446,6 +1479,7 @@ fn run_meta_guard() -> Result<(), String> {
         "PC: gate registry rejects missing membership",
         "PC: e2e spec registration rejects planted omissions",
         "PC: plan record hygiene rejects planted violations",
+        "PC: compose-required keys reject planted generator omissions",
         "PC: gate registry rejects pending entry past epic watermark",
         "PC: gate registry rejects implemented port without mutation suite",
         "PC: gate registry rejects watermark drift",

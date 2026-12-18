@@ -471,6 +471,7 @@ scripts/pilot-release.sh --self-test
 scripts/pilot-backup.sh --self-test
 scripts/pilot-secrets.sh --self-test
 scripts/verify-pilot-backup.sh --self-test
+scripts/pilot-run-env.sh --self-test
 scripts/check-pilot-alerts.sh --self-test
 scripts/check-pilot-alerts.sh
 e2e/compose-e2e.sh --dry-run pg
@@ -1793,8 +1794,11 @@ Commands: `scripts/pilot-backup.sh backup|verify|prune|restore [--import-record]
 restore replays the record and starts no serving process), `scripts/pilot-backup.sh --self-test` (covers the refusal of a
 backup with unproven deletion requests against a fake `docker`; `cargo xtask verify` runs it), `scripts/pilot-release.sh recovery-init <tag>`,
 `scripts/pilot-secrets.sh rotate-db-password|revoke-sessions|verify-old-password|check-password`, and the rehearsal
-`scripts/verify-pilot-backup.sh <worktree> <evidence-dir> [--pull]` (production runtime image, synthetic data, three own
-Compose projects; includes the recovery drill).
+`scripts/verify-pilot-backup.sh <worktree> <evidence-dir> [--pull]` (production runtime image, synthetic data, four own
+Compose projects; includes the recovery drill). Both rehearsals run Compose against a run-owned 0600 copy of `.env` made by
+`scripts/pilot-run-env.sh` (a missing demo password is generated per run, a missing `POSTGRES_PASSWORD`, `CURSOR_KEY` or
+`IDEAPOT_E2E_S3_SECRET_ACCESS_KEY` stops the run by name; `.env` is never written), and `cargo xtask verify` checks that
+every `${NAME:?` key of the compose files is supplied by that helper or by the rehearsal's own exports.
 
 The operator's record of the backup, restore and rotation runs on the pilot host, with the canary procedure that proves a
 restore keeps a withdrawn share and a removed member denied, is [docs/pilot-records.md](docs/pilot-records.md), checked by

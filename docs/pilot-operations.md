@@ -244,6 +244,17 @@ migrations, rolling back when the ledger holds a higher event schema version, an
 all refused with everything stopped. The run directory comes from `mktemp -d` and the Compose project name is derived from
 it; the run removes only its own project, directory and tags.
 
+**The run-owned environment.** Neither rehearsal edits `.env`. `scripts/pilot-run-env.sh` copies it into a 0600 file under
+the run directory and points Compose at that file (`COMPOSE_ENV_FILES`) for every call of the run. A demo password
+Compose requires that the `.env` lacks (absent, empty or still a `replace-with-` placeholder: the `TRACER_*` and `DEMO_*`
+passwords) is generated afresh for each run in that copy; a value only the operator can give (`POSTGRES_PASSWORD`,
+`CURSOR_KEY`, `IDEAPOT_E2E_S3_SECRET_ACCESS_KEY`) is required by name (values are plain `KEY=value`, never quoted), and a missing one stops the script with exit 2
+before any Compose call (`run env: <KEY> is required in .env`, never a value). The rehearsal's shell is stripped of those
+keys first, because a shell value beats an env file in Compose. `cargo xtask verify` compares the keys
+that the helper generates or requires, plus the ones each rehearsal exports itself, with every `${NAME:?` key of
+`docker-compose.yml` and `docker-compose.pilot.yml`; a new required key that no generator supplies fails it, naming the
+script and the key. The helper's own offline check is `scripts/pilot-run-env.sh --self-test`.
+
 ## Backups
 
 `scripts/pilot-backup.sh` makes one backup set per run: a directory `<backup-root>/<UTC timestamp>-<kind>/` (mode 0700) with
@@ -874,7 +885,7 @@ means and what to do, in the restore project (its own database and `IDEAPOT_BLOB
 
 | `check` says | Meaning | Operator action |
 |---|---|---|
-| `unbound`, and the restored ledger has no binding | The backup was taken before the installation was connected | Connect the live installation (above) and take a new backup. The restore script has no step that binds: an older set is proven only by hand in the isolated project (`deletion-store bind --confirm-original-store` against its restored database and bucket, which states that the bucket copy is the original store, then `recovery-apply --expected-head <the manifest's recovery_head>` and `recovery-check --with-db --require-applied`); the script's marker stays, so the instance is not reopened through the script |
+| `unbound`, and the restored ledger has no binding | The backup was taken before the installation was connected | Connect the live installation (above) and take a new backup. The restore script has no step that binds: an older set is proven only by hand in the isolated project (`deletion-store bind --confirm-original-store` against its restored database and bucket, which states that the bucket copy is the original store, then `recovery-apply --expected-head <the manifest's recovery_head>` and `recovery-check --with-db --require-applied`); the script's marker stays, so the instance is not reopened through the script. The backup and secrets rehearsal runs exactly this path on a real dump of the previous image, whose deletion request covers a stored file: there the refused replay has already erased the accepted request's text in the isolated database and deleted the file object from the bucket (an accepted deletion is replayed and the delete passes straight through to the store; only the absence confirmations need the binding), and what the refusal withholds is the confirmation that the file is gone, so the request stays unconfirmed, the instance stays closed and `promote` refuses until the by-hand replay confirms it |
 | `unbound`, and the restored ledger is bound | The target store has no marker: the copy did not carry it (a tool that skips hidden files) or the target is not the backup's bucket | Copy the marker object from the set's `objects/` into the bucket root, or redo the restore into an empty bucket as the Restore section says. A store that holds the original objects but lost the marker can be re-marked with `deletion-store bind --confirm-original-store`, which writes the ledger's own id |
 | `mismatch` | The target store is marked with another id: the settings point at another installation's store | Point `IDEAPOT_BLOB_*` or `IDEAPOT_S3_*` at the backup's own bucket. Never adopt another store: a bound ledger refuses it (`ledger-bound`) |
 | `unreadable` | The marker is damaged (not a UUID and a line feed) or the store cannot be read | Restore the marker object from the set, or repair access to the store, then check again |
@@ -1027,27 +1038,52 @@ operator's to delete.
 
 ## Backup and secrets rehearsal
 
-`scripts/verify-pilot-backup.sh <worktree> <evidence-dir> [--pull]` (production runtime image, synthetic data, three own
+`scripts/verify-pilot-backup.sh <worktree> <evidence-dir> [--pull]` (production runtime image, synthetic data, four own
 Compose projects, e2e RustFS as the S3 endpoint, run-scoped image tags removed at exit, nothing pruned) shows, in order:
-the record is initialised and a member is admitted; a backup is refused while the writers run and refused (naming the
+the record is initialised, a member is admitted and a text material carrying a run-unique marker is registered; a backup is refused while the writers run and refused (naming the
 class) while the record cannot be read; a backup and its `verify` (the manifest carries the record's head, the exported
 record sits in the set), a tampered copy and a copy with a tampered or missing record file failing `verify`, and `prune`
-removing only a planted older copy; then, after more data was added **and the member was removed through the CLI (which
+removing only a planted older copy; then, after more data was added, **the material's deletion was requested through the
+CLI (the removal pass leaves no stored body that holds the marker) and the member was removed through the CLI (which
 moves the record's head)**, the **disaster simulation** in a new project with a fresh database volume, an empty bucket and
-the full record in its store: the restore replays the removal (events equal the backup-time count plus what was applied;
-the member is gone), brings back the first attachment with its digest, not the later one, with every session revoked and
+the full record in its store (the ledger was bound to the installation's own, still empty blob store with
+`deletion-store bind` before the first upload, as the new-installation path of "Connecting the blob store" says, so the
+backup carries the binding and the marker): the restore replays the removal (events equal the backup-time count plus what was applied;
+the member is gone) and the accepted deletion (the replay reports at least one deletion and one erasure, and no stored body of the
+restored database holds the marker), brings back the first attachment with its digest, not the later one, with every session revoked and
 nothing serving, and a second restore into that project is refused. Against that project the gate is then exercised:
-a second `recovery-apply` applies nothing; an unconfigured (10), a missing (11), an unreachable (15), a stale and a forked
+a second `recovery-apply` applies nothing and `recovery-check --with-db --require-applied` reports `pending=0 unproven=0`; an unconfigured (10), a missing (11), an unreachable (15), a stale and a forked
 (14), a corrupted (a bit flipped in a stored segment object, 12) and a truncated (last object deleted, found against the
 head seen before the loss, 14) record each refuse with that exit code and leave the ledger unchanged; and
 `--require-applied` without `--with-db` is refused (16). A restore with the old image (fewer migrations) is refused naming
 `migrations_applied_max`; after an explicit `promote` the pre-backup session cookie is refused (401), a fresh login works
 and the removed member is still removed; a further restore with `--import-record` into an empty store is refused (marker
 kept, `promote` refuses) and, redone in a fresh state with `--accept-unproven-cutoff`, replays nothing, records the
-acceptance (shown by `status`) and says that the post-backup removal is not covered; finally the PostgreSQL password is rotated (the old one is refused
+acceptance (shown by `status`) and says that the post-backup removal is not covered (the imported record does not hold the
+deletion request either, so the marker is still stored there: the residual the warning names); then **the previous image**:
+the revision just before the blob-store binding migration (the parent of the commit that added the migration file whose
+name contains `blob_store_binding`, so a later migration does not shift it; it has `recovery-resolve`, which the backup
+procedure needs) is built as a further tagged image and promoted in a fourth project with its own material and marker
+and a second material made from an uploaded file (a text-only erasure needs no blob-absence proof, so the binding is
+refused only for a request that covers a stored file), backed up, both materials' deletions are requested, its full record
+exported and the project removed (the older images are built from throwaway worktrees whose `/src/target` BuildKit cache
+mounts get their own cache id, because the default id is shared by every build on the Docker host and cargo would reuse
+another revision's newer artifacts for the checkout's own build); a restore in
+project 3 then takes that older-format dump with the current image: the restored database is migrated by the target image
+before the replay, the replay then refuses because the older ledger has no blob-store binding (exit 17, the
+`deletion-store` hint, the incomplete-restore marker kept, `promote` refusing, nothing serving; the text material's stored
+body is already erased in the isolated database and the file's key is already absent from the bucket, because the accepted
+request's text erasure and the deletion of the file object are applied, and only the confirmation that the file is gone
+is withheld: the request stays unconfirmed), and the
+by-hand proof of an older set (see "Connecting the blob store") then succeeds in that isolated
+project: `deletion-store check` exits 22 (`unbound`), `bind --confirm-original-store` binds, `recovery-apply` now only
+confirms and reports at least one deletion (its erased count may be 0, since text and file were already erased),
+`recovery-check --with-db --require-applied` reports `pending=0 unproven=0`, no
+stored body holds the marker and the file's key is still absent from the bucket, with the marker file still in place; finally the PostgreSQL password is rotated (the old one is refused
 from a separate container, the stack works with the new one) and a revoked session token is refused; a hand-placed
 incomplete-restore marker makes promote and rollback refuse; and a final audit of the whole evidence directory finds no
-database password and no session token. The access check is on the membership projection the access rules read, not a
+database password, no other password of the run-owned environment file (the generated ones included), no session
+token and no marker text. The access check is on the membership projection the access rules read, not a
 browser session: the rehearsal drives the CLI and the database, not the web UI. The corrupt, stale and truncated cases
 use a bit flip and a deletion made with the rehearsal's own S3 client on its own bucket; the interrupted-write cases
 (a crash between the record write and the commit) are covered by the application's service tests, not by this script.

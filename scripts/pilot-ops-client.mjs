@@ -12,7 +12,8 @@
 //       The same listing with the key as prefix; exit 0 and "present" only when an object named exactly <key> exists.
 //   node scripts/pilot-ops-client.mjs upload ... within <pdf-max-bytes> [label]
 //       With a label the PDF's text is the label, so two uploads differ in content; "SHA256 <hex>" (of the uploaded bytes) is
-//       printed after the key.
+//       printed after the key, then "ATTACHMENT <json>": the accepted answer's JSON body on one line, the object a
+//       `RegisterMaterial` command takes as its `attachment`.
 //   node scripts/pilot-ops-client.mjs login <port> <root-ca.pem> <host> <handle> <password-env-var> <cookie-file>
 //       Logs in and writes the session cookie to <cookie-file> (mode 0600); prints only "login ok".
 //   node scripts/pilot-ops-client.mjs status <port> <root-ca.pem> <host> <cookie-file|-> <path>
@@ -117,11 +118,13 @@ async function upload([port, ca, host, topic, which, maxBytes, label = "within t
   if (small.length > Number(maxBytes)) throw new Error(`the test PDF (${small.length} bytes) does not fit the limit ${maxBytes}`);
   const ok = await send("within-limit.pdf", small);
   if (ok.status !== 200) throw new Error(`the PDF within the limit was answered ${ok.status}: ${ok.text.trim()}`);
-  const key = JSON.parse(ok.text)?.blob?.key;
+  const answer = JSON.parse(ok.text);
+  const key = answer?.blob?.key;
   if (!key) throw new Error("the accepted upload answered no blob key");
   console.log(`within the limit (${small.length} bytes): 200`);
   console.log(`KEY ${key}`);
   console.log(`SHA256 ${createHash("sha256").update(small).digest("hex")}`);
+  console.log(`ATTACHMENT ${JSON.stringify(answer)}`);
 }
 
 const sha256 = data => createHash("sha256").update(data).digest("hex");
