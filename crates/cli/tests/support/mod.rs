@@ -2,7 +2,10 @@
 //! Shared by the CLI process tests that need a configured recovery record: a
 //! loopback S3 stub started by the test, the record initialised in it through
 //! `S3RecoveryRecord`, and the `IDEAPOT_RECOVERY_S3_*` environment that points
-//! the binary at both. No Docker or network beyond 127.0.0.1 is involved.
+//! the binary at both. No Docker or network beyond 127.0.0.1 is involved. A
+//! second instance (`Stub::start_in`) serves as an S3 blob store: it answers
+//! the bucket checks of `S3BlobStore` and the removal of an object, whose
+//! answer a test controls (`Stub::set_delete`).
 // Each test binary uses a part of this module.
 #![allow(dead_code)]
 // The stub is a real loopback listener.
@@ -39,37 +42,73 @@ pub const SECRET_KEY: &str = "stub-secret-key";
 // ── Loopback S3 stub ─────────────────────────────────────────────────────────
 
 /// key -> (bytes, etag)
-type Objects = Arc<Mutex<BTreeMap<String, (Vec<u8>, String)>>>;
+type Objects = Mutex<BTreeMap<String, (Vec<u8>, String)>>;
 
-/// Just enough path-style S3 for `object_store` as `S3RecoveryRecord` uses it:
-/// create-only PUT, GET and a delimited ListObjectsV2. Requests are not
-/// authenticated. Every response closes its connection.
+/// What the stub answers to the DELETE of an object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeleteBehavior {
+    /// Removes the object (an absent one too) and answers 204.
+    Normal,
+    /// Answers 500 `InternalError` and keeps the object.
+    Refuse,
+    /// Reads the request and never answers, until the stub is dropped.
+    Hang,
+}
+
+struct State {
+    bucket: String,
+    objects: Objects,
+    delete: Mutex<DeleteBehavior>,
+    stop: AtomicBool,
+}
+
+impl State {
+    fn delete_behavior(&self) -> DeleteBehavior {
+        *self.delete.lock().expect("delete behavior")
+    }
+}
+
+/// Just enough path-style S3 for `object_store` as `S3RecoveryRecord` and
+/// `S3BlobStore` use it: create-only PUT, GET, DELETE, a delimited
+/// ListObjectsV2 and the bucket checks (`?versioning`, `?object-lock`,
+/// `?versions`: an unversioned, unlocked bucket that keeps no version).
+/// Requests are not authenticated. Every response closes its connection.
 pub struct Stub {
     port: u16,
-    stop: Arc<AtomicBool>,
+    state: Arc<State>,
     accept: Option<JoinHandle<()>>,
 }
 
 impl Stub {
+    /// A stub serving the recovery bucket ([`BUCKET`]).
     pub fn start() -> Self {
+        Self::start_in(BUCKET)
+    }
+
+    /// A stub serving the bucket `bucket`.
+    pub fn start_in(bucket: &str) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let port = listener.local_addr().expect("local address").port();
-        let stop = Arc::new(AtomicBool::new(false));
-        let objects: Objects = Arc::default();
-        let stopped = stop.clone();
+        let state = Arc::new(State {
+            bucket: bucket.to_owned(),
+            objects: Objects::default(),
+            delete: Mutex::new(DeleteBehavior::Normal),
+            stop: AtomicBool::new(false),
+        });
+        let shared = state.clone();
         let accept = std::thread::spawn(move || {
             for stream in listener.incoming() {
-                if stopped.load(Ordering::SeqCst) {
+                if shared.stop.load(Ordering::SeqCst) {
                     break;
                 }
                 let Ok(stream) = stream else { continue };
-                let objects = objects.clone();
-                std::thread::spawn(move || serve(stream, &objects));
+                let state = shared.clone();
+                std::thread::spawn(move || serve(stream, &state));
             }
         });
         Self {
             port,
-            stop,
+            state,
             accept: Some(accept),
         }
     }
@@ -77,11 +116,20 @@ impl Stub {
     pub fn endpoint(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
     }
+
+    pub fn bucket(&self) -> &str {
+        &self.state.bucket
+    }
+
+    /// Chooses the answer to the DELETE requests that arrive from now on.
+    pub fn set_delete(&self, behavior: DeleteBehavior) {
+        *self.state.delete.lock().expect("delete behavior") = behavior;
+    }
 }
 
 impl Drop for Stub {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+        self.state.stop.store(true, Ordering::SeqCst);
         // Wake the accept loop so it sees the flag.
         let _ = TcpStream::connect(("127.0.0.1", self.port));
         if let Some(accept) = self.accept.take() {
@@ -217,13 +265,14 @@ fn etag_of(bytes: &[u8]) -> String {
     format!("\"{:016x}\"", hasher.finish())
 }
 
-fn listing(request: &Request, objects: &Objects) -> Vec<u8> {
+fn listing(request: &Request, state: &State) -> Vec<u8> {
+    let bucket = &state.bucket;
     let prefix = request.param("prefix").unwrap_or("");
     let delimiter = request.param("delimiter");
     let mut contents = String::new();
     let mut prefixes = BTreeSet::new();
     let mut count = 0;
-    for (key, (bytes, etag)) in objects.lock().expect("objects").iter() {
+    for (key, (bytes, etag)) in state.objects.lock().expect("objects").iter() {
         let Some(rest) = key.strip_prefix(prefix) else {
             continue;
         };
@@ -245,7 +294,7 @@ fn listing(request: &Request, objects: &Objects) -> Vec<u8> {
         .map(|prefix| format!("<CommonPrefixes><Prefix>{prefix}</Prefix></CommonPrefixes>"))
         .collect();
     let xml = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Name>{BUCKET}</Name><Prefix>{prefix}</Prefix><KeyCount>{count}</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>{contents}{common}</ListBucketResult>"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Name>{bucket}</Name><Prefix>{prefix}</Prefix><KeyCount>{count}</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>{contents}{common}</ListBucketResult>"
     );
     response(
         "200 OK",
@@ -254,11 +303,12 @@ fn listing(request: &Request, objects: &Objects) -> Vec<u8> {
     )
 }
 
-fn answer(request: &Request, objects: &Objects) -> Vec<u8> {
+fn answer(request: &Request, state: &State) -> Vec<u8> {
+    let objects = &state.objects;
     let rest = request
         .path
         .strip_prefix('/')
-        .and_then(|path| path.strip_prefix(BUCKET))
+        .and_then(|path| path.strip_prefix(state.bucket.as_str()))
         .filter(|rest| rest.is_empty() || rest.starts_with('/'));
     let Some(rest) = rest else {
         return response("404 Not Found", &[], &error_xml("NoSuchBucket"));
@@ -266,7 +316,29 @@ fn answer(request: &Request, objects: &Objects) -> Vec<u8> {
     let key = rest.strip_prefix('/').unwrap_or("");
     match request.method.as_str() {
         "GET" if key.is_empty() && request.param("list-type") == Some("2") => {
-            listing(request, objects)
+            listing(request, state)
+        }
+        "GET" if key.is_empty() && request.param("versioning").is_some() => response(
+            "200 OK",
+            &[("Content-Type", "application/xml")],
+            b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><VersioningConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"></VersioningConfiguration>",
+        ),
+        "GET" if key.is_empty() && request.param("object-lock").is_some() => response(
+            "404 Not Found",
+            &[],
+            &error_xml("ObjectLockConfigurationNotFoundError"),
+        ),
+        "GET" if key.is_empty() && request.param("versions").is_some() => {
+            let xml = format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListVersionsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Name>{}</Name><Prefix>{}</Prefix><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated></ListVersionsResult>",
+                state.bucket,
+                request.param("prefix").unwrap_or("")
+            );
+            response(
+                "200 OK",
+                &[("Content-Type", "application/xml")],
+                xml.as_bytes(),
+            )
         }
         "GET" => {
             let found = objects.lock().expect("objects").get(key).cloned();
@@ -297,16 +369,63 @@ fn answer(request: &Request, objects: &Objects) -> Vec<u8> {
             stored.insert(key.to_owned(), (request.body.clone(), etag.clone()));
             response("200 OK", &[("ETag", etag.as_str())], &[])
         }
+        // `object_store` removes an object with the multi-object delete
+        // (`POST /<bucket>?delete`), a plain `DELETE /<key>` is the fallback.
+        "POST" if key.is_empty() && request.param("delete").is_some() => {
+            let body = String::from_utf8_lossy(&request.body);
+            let keys: Vec<&str> = body
+                .split("<Key>")
+                .skip(1)
+                .filter_map(|rest| rest.split_once("</Key>").map(|(key, _)| key))
+                .collect();
+            deleted(state, &keys, |keys| {
+                let deleted: String = keys
+                    .iter()
+                    .map(|key| format!("<Deleted><Key>{key}</Key></Deleted>"))
+                    .collect();
+                response(
+                    "200 OK",
+                    &[("Content-Type", "application/xml")],
+                    format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><DeleteResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">{deleted}</DeleteResult>").as_bytes(),
+                )
+            })
+        }
+        "DELETE" if !key.is_empty() => deleted(state, &[key], |_| response("204 No Content", &[], &[])),
         _ => response("501 Not Implemented", &[], &error_xml("NotImplemented")),
     }
 }
 
-fn serve(mut stream: TcpStream, objects: &Objects) {
+/// Applies the stub's delete behavior to the removal of `keys`: removes them
+/// and answers with `done`, refuses with a server error, or never answers.
+fn deleted(state: &State, keys: &[&str], done: impl Fn(&[&str]) -> Vec<u8>) -> Vec<u8> {
+    match state.delete_behavior() {
+        DeleteBehavior::Normal => {
+            let mut objects = state.objects.lock().expect("objects");
+            for key in keys {
+                objects.remove(*key);
+            }
+            done(keys)
+        }
+        DeleteBehavior::Refuse => response(
+            "500 Internal Server Error",
+            &[],
+            &error_xml("InternalError"),
+        ),
+        DeleteBehavior::Hang => {
+            while !state.stop.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Vec::new()
+        }
+    }
+}
+
+fn serve(mut stream: TcpStream, state: &State) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let Some(request) = read_request(&mut stream) else {
         return;
     };
-    let _ = stream.write_all(&answer(&request, objects));
+    let _ = stream.write_all(&answer(&request, state));
     let _ = stream.flush();
 }
 
