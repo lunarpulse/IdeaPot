@@ -568,6 +568,17 @@ async fn retention_tracking_conformance() {
     println!("{transcript}");
 }
 
+#[allow(clippy::disallowed_methods)]
+#[tokio::test]
+async fn store_order_conformance() {
+    let transcript = persistence::run_store_order(&TursoHarness::default()).await;
+    if let Some(path) = std::env::var_os("IDEAPOT_CONFORMANCE_REPORT") {
+        std::fs::write(persistence::store_order_report(&path), &transcript)
+            .expect("write turso store-order transcript");
+    }
+    println!("{transcript}");
+}
+
 // Regression for the review 2.5 upgrade finding: a database populated under
 // 0001 only must receive its historical stream → topic attribution when 0002
 // runs, so a stale topic guard conflicts and a later reattributed event

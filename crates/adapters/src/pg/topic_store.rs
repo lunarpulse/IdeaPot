@@ -846,6 +846,19 @@ impl ContentEraserPort for PgTopicStore {
         references: &[ContentRef],
     ) -> Result<(), PortError> {
         let mut tx = self.pool.begin().await.map_err(database_error)?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            .execute(&mut *tx)
+            .await
+            .map_err(database_error)?;
+        // An erase and a commit of one reference are serialized by the ledger
+        // barrier, so a commit that checked the tombstone cannot insert after
+        // the eraser's delete.
+        sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
+            .bind(PG_ADVISORY_LEDGER_NS)
+            .bind(PG_ADVISORY_LEDGER_BARRIER)
+            .execute(&mut *tx)
+            .await
+            .map_err(database_error)?;
         // Attributed before anything is removed: a receipt whose output
         // cannot be named fails the call with nothing changed.
         let inline = super::answer_receipts::inline_answer_receipts(&mut tx)
@@ -994,6 +1007,25 @@ fn attestation(row: &PgRow) -> Result<Attestation, PortError> {
     })
 }
 
+/// Key of the advisory lock that serializes the inventory changes of one
+/// (request, kind): a registration and an attestation never interleave.
+fn inventory_lock_key(request_event_id: Uuid, kind: CopyKind) -> String {
+    format!("deletion-inventory:{request_event_id}:{}", kind.as_str())
+}
+
+async fn lock_inventory(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    request_event_id: Uuid,
+    kind: CopyKind,
+) -> Result<(), PortError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(inventory_lock_key(request_event_id, kind))
+        .execute(&mut **tx)
+        .await
+        .map_err(database_error)?;
+    Ok(())
+}
+
 #[async_trait::async_trait]
 impl RetentionTrackerPort for PgTopicStore {
     async fn register(&self, copy: &RetainedCopy) -> Result<RetainedCopy, PortError> {
@@ -1001,7 +1033,8 @@ impl RetentionTrackerPort for PgTopicStore {
             return Err(storage_error("copy label is not valid"));
         }
         let mut tx = self.pool.begin().await.map_err(database_error)?;
-        sqlx::query(
+        lock_inventory(&mut tx, copy.request_event_id, copy.kind).await?;
+        let inserted = sqlx::query(
             "INSERT INTO deletion_retained_copy \
              (request_event_id, kind, label, registered_at, retain_until) \
              VALUES ($1, $2, $3, $4, $5) \
@@ -1014,7 +1047,21 @@ impl RetentionTrackerPort for PgTopicStore {
         .bind(copy.retain_until_micros)
         .execute(&mut *tx)
         .await
-        .map_err(database_error)?;
+        .map_err(database_error)?
+        .rows_affected();
+        if inserted == 1 {
+            // A new label ends the validity of the statement of its kind in
+            // the same transaction as the insert.
+            sqlx::query(
+                "DELETE FROM deletion_inventory_attestation \
+                 WHERE request_event_id = $1 AND kind = $2",
+            )
+            .bind(copy.request_event_id.to_string())
+            .bind(copy.kind.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(database_error)?;
+        }
         let row = sqlx::query(concat!(
             retained_copy_select!(),
             " WHERE request_event_id = $1 AND kind = $2 AND label = $3"
@@ -1073,6 +1120,8 @@ impl RetentionTrackerPort for PgTopicStore {
         kind: CopyKind,
         at_micros: i64,
     ) -> Result<(), PortError> {
+        let mut tx = self.pool.begin().await.map_err(database_error)?;
+        lock_inventory(&mut tx, request_event_id, kind).await?;
         sqlx::query(
             "INSERT INTO deletion_inventory_attestation (request_event_id, kind, attested_at) \
              VALUES ($1, $2, $3) \
@@ -1083,18 +1132,21 @@ impl RetentionTrackerPort for PgTopicStore {
         .bind(request_event_id.to_string())
         .bind(kind.as_str())
         .bind(at_micros)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(database_error)?;
+        tx.commit().await.map_err(database_error)?;
         Ok(())
     }
 
     async fn load(&self, request_event_id: Uuid) -> Result<RetentionRecords, PortError> {
         let mut tx = self.pool.begin().await.map_err(database_error)?;
-        // Attestations are read BEFORE the copies: a copy registered after the
-        // attestation read has a later registered_at and invalidates it, while
-        // the reverse order could pair a fresh attestation with a stale (empty)
-        // copy list.
+        // One snapshot for both reads, so the read order does not matter: the
+        // store invalidates a statement when it inserts a new label.
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *tx)
+            .await
+            .map_err(database_error)?;
         let attestations = sqlx::query(
             "SELECT request_event_id, kind, attested_at FROM deletion_inventory_attestation \
              WHERE request_event_id = $1 ORDER BY kind",

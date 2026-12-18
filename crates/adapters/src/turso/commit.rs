@@ -881,6 +881,11 @@ impl RetentionTrackerPort for TursoCommit {
         let mut connection = super::connect(&self.database)?;
         let transaction = begin_immediate(&mut connection).await?;
         let outcome = async {
+            if let Some(stored) =
+                select_copy(&transaction, copy.request_event_id, copy.kind, &copy.label).await?
+            {
+                return Ok(stored);
+            }
             execute(
                 &transaction,
                 "INSERT INTO deletion_retained_copy(request_event_id,kind,label,registered_at,\
@@ -892,6 +897,16 @@ impl RetentionTrackerPort for TursoCommit {
                     T(copy.label.clone()),
                     I(copy.registered_at_micros),
                     copy.retain_until_micros.map_or(Cell::Null, I),
+                ],
+            )
+            .await?;
+            // A new label ends the validity of the statement of its kind.
+            execute(
+                &transaction,
+                "DELETE FROM deletion_inventory_attestation WHERE request_event_id=? AND kind=?",
+                vec![
+                    T(copy.request_event_id.to_string()),
+                    T(copy.kind.as_str().to_owned()),
                 ],
             )
             .await?;
@@ -976,11 +991,10 @@ impl RetentionTrackerPort for TursoCommit {
     }
 
     async fn load(&self, request_event_id: Uuid) -> Result<RetentionRecords, PortError> {
+        // Under the write barrier both reads happen between writes, so the
+        // copies and the statements belong to one state of the store.
+        let _barrier = self.barrier.lock().await;
         let connection = super::connect(&self.database)?;
-        // Attestations are read BEFORE the copies: a copy registered after the
-        // attestation read has a later registered_at and invalidates it, while
-        // the reverse order could pair a fresh attestation with a stale (empty)
-        // copy list.
         let attestations = query(
             &connection,
             "SELECT kind,attested_at FROM deletion_inventory_attestation \

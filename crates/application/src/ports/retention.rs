@@ -125,11 +125,39 @@ pub struct RetentionRecords {
     pub attestations: Vec<Attestation>,
 }
 
+impl RetentionRecords {
+    /// Whether the operator's statement that every copy of `kind` is
+    /// registered still holds: a statement of the kind exists and is newer
+    /// than the latest registration of the kind. A store removes the statement
+    /// itself when it inserts a new label (see [`RetentionTrackerPort::register`]),
+    /// so a registration that lands after the statement never leaves it valid
+    /// whatever time the registration was stamped with; the time comparison
+    /// still holds for rows written before stores did that.
+    pub fn attested(&self, kind: CopyKind) -> bool {
+        let latest_registration = self
+            .copies
+            .iter()
+            .filter(|copy| copy.kind == kind)
+            .map(|copy| copy.registered_at_micros)
+            .max();
+        self.attestations
+            .iter()
+            .filter(|attestation| attestation.kind == kind)
+            .any(|attestation| {
+                latest_registration.is_none_or(|at| attestation.attested_at_micros > at)
+            })
+    }
+}
+
 #[async_trait]
 pub trait RetentionTrackerPort: Send + Sync {
     /// Records `copy` for its request. The same (request, kind, label) again
     /// keeps the first row unchanged and returns it. `copy.gone` is not
     /// stored: a copy is registered as retained and confirmed gone later.
+    ///
+    /// The first insertion of a (request, kind, label) removes the request's
+    /// attestation of that kind, atomically with the insert, whatever
+    /// `registered_at_micros` says; a duplicate removes nothing.
     async fn register(&self, copy: &RetainedCopy) -> Result<RetainedCopy, PortError>;
 
     /// Records that a registered copy is gone. `None` when no such copy is
@@ -144,7 +172,8 @@ pub trait RetentionTrackerPort: Send + Sync {
     ) -> Result<Option<RetainedCopy>, PortError>;
 
     /// Records the statement that every copy of `kind` is registered. Only a
-    /// later time than the stored one replaces it.
+    /// later time than the stored one replaces it. After a registration
+    /// removed the statement, this writes a fresh row.
     async fn attest(
         &self,
         request_event_id: Uuid,

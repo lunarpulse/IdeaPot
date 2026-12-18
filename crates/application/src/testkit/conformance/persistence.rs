@@ -53,6 +53,7 @@ mod notification_policy;
 mod officialization;
 mod online_material;
 mod scope_objection;
+mod store_order;
 mod stored_derivative;
 
 use artifact_attention::artifact_attention;
@@ -86,6 +87,7 @@ use officialization::{
 };
 use online_material::online_material;
 use scope_objection::participation_scope_objection;
+use store_order::store_order;
 
 pub use ai_receipt::run_ai_receipt;
 pub use stored_derivative::run_stored_derivative;
@@ -359,6 +361,21 @@ pub async fn run_retention_tracking(h: &impl PersistenceHarness) -> String {
 /// `cargo xtask conformance` compares this sibling across backends.
 pub fn retention_tracking_report(suite_report: &std::ffi::OsStr) -> std::path::PathBuf {
     sibling_report(suite_report, "retention-tracking.txt")
+}
+
+/// Independently runnable store-order contract (8.32): the order of an
+/// inventory registration and statement, and of an erase and a commit of one
+/// content reference, is kept by the store.
+pub async fn run_store_order(h: &impl PersistenceHarness) -> String {
+    let mut transcript = String::new();
+    Box::pin(store_order(h, &mut transcript)).await;
+    transcript
+}
+
+/// Where [`run_store_order`] writes its transcript beside the suite's;
+/// `cargo xtask conformance` compares this sibling across backends.
+pub fn store_order_report(suite_report: &std::ffi::OsStr) -> std::path::PathBuf {
+    sibling_report(suite_report, "store-order.txt")
 }
 
 /// Executes every scenario against fresh stores and returns deterministic evidence.

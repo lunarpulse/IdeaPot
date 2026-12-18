@@ -1,9 +1,11 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! In-memory [`RetentionTrackerPort`] with the same answers as the PostgreSQL
 //! and Turso tables (8.8): the first registration of a (request, kind, label)
-//! wins, the first gone confirmation wins, an attestation keeps its latest
-//! time, and one request's rows are never read for another.
+//! wins (and removes the request's attestation of that kind), the first gone
+//! confirmation wins, an attestation keeps its latest time, and one request's
+//! rows are never read for another.
 
+use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -47,11 +49,22 @@ impl RetentionTrackerPort for MemoryRetention {
         }
         let mut rows = self.rows()?;
         let key = (copy.request_event_id, copy.kind, copy.label.clone());
-        let stored = rows.copies.entry(key).or_insert_with(|| RetainedCopy {
-            gone: None,
-            ..copy.clone()
-        });
-        Ok(stored.clone())
+        let stored = match rows.copies.entry(key) {
+            Entry::Occupied(occupied) => occupied.into_mut().clone(),
+            Entry::Vacant(vacant) => {
+                let stored = vacant
+                    .insert(RetainedCopy {
+                        gone: None,
+                        ..copy.clone()
+                    })
+                    .clone();
+                // A new label ends the validity of the statement of its kind.
+                rows.attestations
+                    .remove(&(copy.request_event_id, copy.kind));
+                stored
+            }
+        };
+        Ok(stored)
     }
 
     async fn mark_gone(

@@ -18,7 +18,8 @@ use ideapot_application::{
     testkit::conformance::persistence::{
         material_deletion_report, model_admission_report, retention_tracking_report, run,
         run_ai_receipt, run_material_deletion, run_model_admission, run_retention_tracking,
-        run_stored_derivative, CommitHold, CommitStage, PersistenceHarness, PersistencePorts,
+        run_store_order, run_stored_derivative, store_order_report, CommitHold, CommitStage,
+        PersistenceHarness, PersistencePorts,
     },
     CommentAdded, CommentVisibility, CommitBatch, CommitReceipt, ContentEraserPort, ContentRef,
     DomainEvent, IdempotencyKey, RecordedDomainEvent, RetentionTrackerPort,
@@ -887,6 +888,210 @@ async fn pg_content_erasure(harness: &PgHarness) {
     );
 }
 
+/// The literal order of an erase and a commit of one reference: the erase has
+/// deleted the body and waits for its tombstone insert (another transaction
+/// holds an uncommitted record of the same reference), and a commit rewriting
+/// the reference is held behind it. Once the record commits, the commit is a
+/// conflict and the body is absent.
+async fn store_order_uncommitted_erase_blocks_rewrite(harness: &PgHarness) {
+    let scenario = "pg_store_order_uncommitted_erase_blocks_rewrite";
+    let ports = harness.fresh().await;
+    let pool = active_pool(harness, scenario).await;
+    let eraser = harness.content_eraser().await;
+    let owner = harness.fixture_principals()[0];
+    let reference = ContentRef {
+        content_id: Uuid::from_u128(0x32d001),
+        version: 1,
+    };
+    let first_cause = Uuid::from_u128(0x32d002);
+    let eraser_cause = Uuid::from_u128(0x32d003);
+
+    let mut seed = denied_commit_batch(owner);
+    seed.content_writes = vec![ContentWrite {
+        reference: reference.clone(),
+        body: "first".into(),
+    }];
+    ports.commit.commit(seed).await.expect(scenario);
+    assert_eq!(
+        ports.content.get(&reference).await.expect(scenario),
+        Some("first".to_owned()),
+        "{scenario}: the first body is stored"
+    );
+
+    // A second session inserts the erasure record and leaves it uncommitted.
+    let mut raw = pool.acquire().await.expect(scenario).detach();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "BEGIN; INSERT INTO content_erasure(content_id, version, cause_event_id) \
+         VALUES ('{}', {}, '{}');",
+        reference.content_id, reference.version, first_cause
+    )))
+    .execute(&mut raw)
+    .await
+    .expect(scenario);
+
+    let lock_waiters = |pool: PgPool| async move {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM pg_stat_activity \
+             WHERE wait_event_type = 'Lock' AND datname = current_database()",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("observe lock waiters")
+    };
+    let wait_for_waiters = |count: i64| {
+        let pool = pool.clone();
+        async move {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while lock_waiters(pool.clone()).await < count {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{scenario}: {count} backend(s) must wait on a lock"));
+        }
+    };
+
+    let erasing = Arc::clone(&eraser);
+    let erase_ref = reference.clone();
+    let erase = tokio::spawn(async move {
+        erasing
+            .erase(eraser_cause, std::slice::from_ref(&erase_ref))
+            .await
+    });
+    wait_for_waiters(1).await;
+
+    let mut rewrite = denied_commit_batch(owner);
+    rewrite.content_writes = vec![ContentWrite {
+        reference: reference.clone(),
+        body: "second".into(),
+    }];
+    rewrite.expected_versions[0].version = 1;
+    rewrite.events[0].header.event_id = Uuid::from_u128(2);
+    rewrite.idempotency.key.key = Uuid::from_u128(0x32d004);
+    let commit = Arc::clone(&ports.commit);
+    let rewriting = tokio::spawn(async move { commit.commit(rewrite).await });
+    wait_for_waiters(2).await;
+    assert!(
+        !erase.is_finished() && !rewriting.is_finished(),
+        "{scenario}: both must still wait on the open record"
+    );
+
+    sqlx::raw_sql("COMMIT")
+        .execute(&mut raw)
+        .await
+        .expect(scenario);
+    let erased = erase.await.expect(scenario);
+    let rewritten = rewriting.await.expect(scenario);
+    erased.expect(scenario);
+
+    assert!(
+        matches!(rewritten, Err(PortError::Conflict)),
+        "{scenario}: the rewrite of an erased reference is a conflict, got {rewritten:?}"
+    );
+    assert_eq!(
+        ports.content.get(&reference).await.expect(scenario),
+        None,
+        "{scenario}: the body is absent"
+    );
+    let records = eraser
+        .erased(std::slice::from_ref(&reference))
+        .await
+        .expect(scenario);
+    assert_eq!(records.len(), 1, "{scenario}: one erasure record");
+    assert_eq!(records[0].reference, reference, "{scenario}");
+}
+
+/// A registration that has inserted its copy and removed the statement but not
+/// yet committed, and an attestation of the same kind started meanwhile: the
+/// attestation waits for the registration, so its row is written after the
+/// copy and survives, instead of being written into the gap and outliving a
+/// copy it never covered.
+async fn store_order_registration_blocks_attestation(harness: &PgHarness) {
+    let scenario = "pg_store_order_registration_blocks_attestation";
+    let _ports = harness.fresh().await;
+    let pool = active_pool(harness, scenario).await;
+    let tracker = harness.retention_tracker().await;
+    let request = Uuid::from_u128(0x32e001);
+    let kind = ideapot_application::CopyKind::Backup;
+
+    // A second session holds the lock a statement trigger of the removal asks
+    // for, which keeps the registration's transaction open after its delete.
+    let mut hold = pool.acquire().await.expect(scenario).detach();
+    sqlx::query("SELECT pg_advisory_lock(1440002, 1)")
+        .execute(&mut hold)
+        .await
+        .expect(scenario);
+    sqlx::raw_sql(
+        "CREATE FUNCTION store_order_pause() RETURNS trigger LANGUAGE plpgsql AS $pause$ \
+         BEGIN PERFORM pg_advisory_xact_lock(1440002, 1); RETURN NULL; END; $pause$; \
+         CREATE TRIGGER store_order_pause AFTER DELETE ON deletion_inventory_attestation \
+         FOR EACH STATEMENT EXECUTE FUNCTION store_order_pause();",
+    )
+    .execute(&pool)
+    .await
+    .expect(scenario);
+
+    let lock_waiters = |pool: PgPool| async move {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM pg_stat_activity \
+             WHERE wait_event_type = 'Lock' AND datname = current_database()",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("observe lock waiters")
+    };
+    let wait_for_waiters = |count: i64| {
+        let pool = pool.clone();
+        async move {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while lock_waiters(pool.clone()).await < count {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{scenario}: {count} backend(s) must wait on a lock"));
+        }
+    };
+
+    let registering = Arc::clone(&tracker);
+    let register = tokio::spawn(async move {
+        registering
+            .register(&ideapot_application::RetainedCopy {
+                request_event_id: request,
+                kind,
+                label: "late-1".to_owned(),
+                registered_at_micros: 10,
+                retain_until_micros: None,
+                gone: None,
+            })
+            .await
+    });
+    wait_for_waiters(1).await;
+    let attesting = Arc::clone(&tracker);
+    let attest = tokio::spawn(async move { attesting.attest(request, kind, 20).await });
+    wait_for_waiters(2).await;
+    assert!(
+        !register.is_finished() && !attest.is_finished(),
+        "{scenario}: the attestation must wait behind the open registration"
+    );
+
+    sqlx::query("SELECT pg_advisory_unlock(1440002, 1)")
+        .execute(&mut hold)
+        .await
+        .expect(scenario);
+    register.await.expect(scenario).expect(scenario);
+    attest.await.expect(scenario).expect(scenario);
+
+    let records = tracker.load(request).await.expect(scenario);
+    assert_eq!(records.copies.len(), 1, "{scenario}: the copy is stored");
+    assert_eq!(
+        records.attestations.len(),
+        1,
+        "{scenario}: the statement made after the registration stands"
+    );
+    assert!(records.attested(kind), "{scenario}: the kind is attested");
+}
+
 async fn pg_permission_denials(harness: &PgHarness) {
     // The content trigger fails on the second write; the idempotency trigger
     // fails after all content and events. Both must roll back the whole batch.
@@ -1250,4 +1455,53 @@ async fn retention_tracking_conformance() {
             .expect("write PostgreSQL retention-tracking transcript");
     }
     println!("{transcript}");
+}
+
+#[allow(clippy::disallowed_methods)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires PostgreSQL 18.6 via DATABASE_URL or Docker"]
+async fn store_order_conformance() {
+    let harness = Arc::new(PgHarness::start().await);
+    let suite_harness = Arc::clone(&harness);
+    let result = tokio::spawn(async move { run_store_order(suite_harness.as_ref()).await }).await;
+    harness.finish().await;
+    let transcript = match result {
+        Ok(transcript) => transcript,
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    };
+    if let Some(path) = std::env::var_os("IDEAPOT_CONFORMANCE_REPORT") {
+        std::fs::write(store_order_report(&path), &transcript)
+            .expect("write PostgreSQL store-order transcript");
+    }
+    println!("{transcript}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires PostgreSQL 18.6 via DATABASE_URL or Docker"]
+async fn pg_store_order_registration_blocks_attestation() {
+    let harness = Arc::new(PgHarness::start().await);
+    let suite_harness = Arc::clone(&harness);
+    let result = tokio::spawn(async move {
+        store_order_registration_blocks_attestation(suite_harness.as_ref()).await;
+    })
+    .await;
+    harness.finish().await;
+    if let Err(error) = result {
+        std::panic::resume_unwind(error.into_panic());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires PostgreSQL 18.6 via DATABASE_URL or Docker"]
+async fn pg_store_order_uncommitted_erase_blocks_rewrite() {
+    let harness = Arc::new(PgHarness::start().await);
+    let suite_harness = Arc::clone(&harness);
+    let result = tokio::spawn(async move {
+        store_order_uncommitted_erase_blocks_rewrite(suite_harness.as_ref()).await;
+    })
+    .await;
+    harness.finish().await;
+    if let Err(error) = result {
+        std::panic::resume_unwind(error.into_panic());
+    }
 }

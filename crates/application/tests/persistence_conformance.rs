@@ -63,3 +63,14 @@ async fn retention_tracking_conformance() {
     }
     println!("{transcript}");
 }
+
+#[allow(clippy::disallowed_methods)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn store_order_conformance() {
+    let transcript = persistence::run_store_order(&MemoryPersistenceHarness::default()).await;
+    if let Some(path) = std::env::var_os("IDEAPOT_CONFORMANCE_REPORT") {
+        std::fs::write(persistence::store_order_report(&path), &transcript)
+            .expect("write memory store-order transcript");
+    }
+    println!("{transcript}");
+}

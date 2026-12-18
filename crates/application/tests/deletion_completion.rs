@@ -675,6 +675,47 @@ async fn the_request_is_complete_only_after_every_required_confirmation() {
     );
 }
 
+/// A registration that took its time before the operator's statement and
+/// reached the store after it is a new copy the statement never covered: the
+/// kind is unattested until a new statement, whatever time the row carries.
+#[tokio::test]
+async fn store_order_a_late_registration_ends_the_statement_it_was_stamped_before() {
+    let case = Case::text().await;
+    let (w, cause) = (&case.w, case.cause);
+    let record = w.record().await;
+    w.remove(None).await;
+    w.at(T0);
+    let stamped = w.now();
+    w.at(T0 + 1_000);
+    w.attest_both(cause, None).await;
+    w.tracker
+        .register(&RetainedCopy {
+            request_event_id: cause,
+            kind: CopyKind::Backup,
+            label: "late-1".to_owned(),
+            registered_at_micros: stamped,
+            retain_until_micros: None,
+            gone: None,
+        })
+        .await
+        .unwrap();
+    w.gone(
+        cause,
+        CopyKind::Backup,
+        "late-1",
+        GoneEvidence::RemovedByOperator,
+    )
+    .await
+    .unwrap();
+    let late = w.status(cause, None, Some(&record)).await;
+    assert_eq!(late.blockers, vec![unattested(CopyKind::Backup)]);
+
+    w.at(T0 + 2_000);
+    w.attest(cause, CopyKind::Backup, None).await.unwrap();
+    let again = w.status(cause, None, Some(&record)).await;
+    assert!(again.blockers.is_empty(), "{:?}", again.blockers);
+}
+
 #[tokio::test]
 async fn the_remaining_retention_is_until_elapsed_or_unknown_and_elapsed_needs_a_passed_end() {
     let case = Case::text().await;

@@ -14,9 +14,11 @@
 //!    the acceptance of that request (`RequestAccepted`, the proof a restore
 //!    of an older backup applies it on), and the ledger reflects the request;
 //! 5. every tracked backup or provider copy is confirmed gone, and for each
-//!    kind an operator's inventory statement is later than every registration
-//!    of that kind. The product cannot find those copies itself, so an
-//!    inventory nobody attested is never read as an empty one.
+//!    kind an operator's inventory statement stands: the store removes it
+//!    when a new label of that kind is registered, and it must also be later
+//!    than every registration of that kind. The product cannot find those
+//!    copies itself, so an inventory nobody attested is never read as an
+//!    empty one.
 //!
 //! Anything missing, wrong or unreadable is a [`Blocker`]; the set of
 //! blockers is the closed list of what remains, and an empty list is the only
@@ -346,20 +348,7 @@ pub async fn assess(
         }
     }
     for kind in CopyKind::ALL {
-        let latest_registration = records
-            .copies
-            .iter()
-            .filter(|copy| copy.kind == kind)
-            .map(|copy| copy.registered_at_micros)
-            .max();
-        let attested = records
-            .attestations
-            .iter()
-            .filter(|attestation| attestation.kind == kind)
-            .any(|attestation| {
-                latest_registration.is_none_or(|at| attestation.attested_at_micros > at)
-            });
-        if !attested {
+        if !records.attested(kind) {
             blockers.push(Blocker::InventoryUnattested { kind });
         }
     }
@@ -474,9 +463,11 @@ pub async fn ensure_request(
 
 /// Registers a backup or provider copy of the request's material. The first
 /// registration of the same (request, kind, label) stays and is returned
-/// again. Registering a copy ends the validity of an earlier inventory
-/// statement of its kind. The request is not looked up here: callers that
-/// take an id from an operator call [`ensure_request`] first.
+/// again. The store ends the validity of an earlier inventory statement of
+/// the kind on the first insertion of the label, whatever the registration's
+/// timestamp; a duplicate label leaves it. The request is not looked up
+/// here: callers that take an id from an operator call [`ensure_request`]
+/// first.
 pub async fn register_copy(
     tracker: &dyn RetentionTrackerPort,
     clock: &dyn ClockPort,
