@@ -28,7 +28,7 @@ pub(super) const TOPIC: Uuid = Uuid::from_u128(0x7A000);
 const OTHER_TOPIC: Uuid = Uuid::from_u128(0x7A001);
 const OWNER_AGREE: Uuid = Uuid::from_u128(0x7A010);
 const MEMBER_AGREE: Uuid = Uuid::from_u128(0x7A011);
-const MATERIAL: Uuid = Uuid::from_u128(0x7A012);
+pub(super) const MATERIAL: Uuid = Uuid::from_u128(0x7A012);
 const PREMISE_P: Uuid = Uuid::from_u128(0x7A013);
 const PREMISE_Q: Uuid = Uuid::from_u128(0x7A014);
 const OBJECTION: Uuid = Uuid::from_u128(0x7A015);
@@ -37,7 +37,7 @@ const MEMBER_HANDLE: &str = "artifact_member";
 const WORDING: &str = "Adopt the written-decision pilot";
 const CONDITIONS: &str = "Only reversible steps";
 const UNCERTAINTY: &str = "Demand is unknown";
-const MATERIAL_TITLE: &str = "Pilot log";
+pub(super) const MATERIAL_TITLE: &str = "Pilot log";
 const P_TEXT: &str = "Most decisions are written down";
 const P_CONDITION: &str = "Confirm with the decision log audit";
 const Q_TEXT: &str = "Teams keep meeting notes";
@@ -439,14 +439,14 @@ async fn seed(p: &PersistencePorts, owner: Uuid, member: Uuid) {
 
 /// A competing commit after the judged snapshot.
 #[derive(Debug, Clone, Copy)]
-enum Competing {
+pub(super) enum Competing {
     NewObjection,
     Reofficialization,
     MemberRemoval,
     MaterialWithdrawal,
 }
 
-async fn compete(p: &PersistencePorts, owner: Uuid, member: Uuid, competing: Competing) {
+pub(super) async fn compete(p: &PersistencePorts, owner: Uuid, member: Uuid, competing: Competing) {
     let official = official_stream_id(TOPIC);
     let (mut candidate, event, write_reason) = match competing {
         Competing::NewObjection => (

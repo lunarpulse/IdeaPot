@@ -1389,6 +1389,70 @@ async fn an_export_of_an_unrelated_material_is_not_marked() {
     assert!(status.outside_copies.is_empty());
 }
 
+/// A generated PRD draft written as a stored event, its lineage naming
+/// `material` (with the title text `title`) as evidence; returns its event id.
+async fn draft(w: &World, version: u64, material: Uuid, title: u128) -> Uuid {
+    w.append(
+        generated_artifact_stream_id(w.topic),
+        DomainEvent::GeneratedArtifact(GeneratedArtifactEvent::DraftGenerated(DraftGenerated {
+            topic_id: w.topic,
+            version,
+            kind: GeneratedArtifactKind::Prd,
+            generated_by: id(OWNER),
+            generated_topic_version: 1,
+            official_event_id: id(0xD0EE),
+            official_version: 1,
+            wording_version: 1,
+            official_topic_version: 1,
+            body: reference(0xD000 + u128::from(version)),
+            lineage: vec![LineageEntry {
+                section: DraftSection::PremisesAndEvidence,
+                source: LineageSource::Evidence,
+                event_id: id(0xD0FF),
+                content: Some(reference(title)),
+                source_id: Some(material),
+                related_id: None,
+                version: Some(1),
+                state: None,
+                member: None,
+                statement: None,
+            }],
+        })),
+        vec![],
+        3 * DAY + 1,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn stored_derivative_an_export_of_a_draft_that_names_the_material_is_an_outside_copy() {
+    let case = Case::text().await;
+    let (w, cause) = (&case.w, case.cause);
+    let record = w.record().await;
+    // Draft 1 names M as its evidence, draft 2 the unrelated material; each
+    // is exported alone, and no export input comes from M.
+    let affected = draft(w, 1, id(0xA001), 0xA100 + 10 + 1).await;
+    let unrelated = draft(w, 2, id(0xA002), 0xA100 + 20 + 1).await;
+    let item = |version: u64, draft_event_id: Uuid| {
+        vec![ExportedItem::ArtifactDraft {
+            kind: GeneratedArtifactKind::Prd,
+            version,
+            draft_event_id,
+        }]
+    };
+    export(w, 1, item(1, affected), event_input(id(0xAAA1))).await;
+    export(w, 2, item(2, unrelated), event_input(id(0xAAA2))).await;
+    let status = w.status(cause, None, Some(&record)).await;
+    assert_eq!(
+        status.outside_copies,
+        vec![OutsideCopy {
+            export: 1,
+            delivery: None
+        }],
+        "only the export of the draft that names M is an outside copy"
+    );
+}
+
 #[tokio::test]
 async fn a_label_outside_the_allowed_set_is_refused_and_leaves_no_row() {
     let case = Case::text().await;

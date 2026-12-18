@@ -27,8 +27,6 @@
 //! it never writes to the delivery stream, notifies anyone, or says a bundle
 //! was taken back (D82), and an outside copy does not block completion.
 
-use std::collections::BTreeSet;
-
 use crate::ports::retention::{
     validate_label, CopyKind, Gone, GoneEvidence, RetainedCopy, RetentionTrackerPort,
 };
@@ -36,12 +34,10 @@ use crate::recovery_erasure::{
     blobs_read_removed, removed_by_reading, texts_read_removed, RestoredErasurePorts,
 };
 use crate::recovery_replay::{confirm_deletions, Reflected, VerifiedRecord};
-use crate::services::concept::fold_concepts;
-use crate::services::deletion_targets::{RemovalTargets, TraceStatus};
-use crate::services::delivery::fold_delivery;
-use crate::{
-    ClockPort, ConceptSource, ConceptState, DomainEvent, ExportedItem, Uuid, WorkbenchSnapshot,
+use crate::services::deletion_targets::{
+    drafts_naming, exports_carrying, RemovalTargets, TraceStatus,
 };
+use crate::{ClockPort, Uuid, WorkbenchSnapshot};
 
 /// How long a tracked copy is still retained.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -412,87 +408,33 @@ async fn record_state(
         }))
 }
 
-/// The exports whose recorded inputs come from the material (its registration
-/// or revision events, or a text on the removal list) or whose concept or
-/// relation items cite it. Read only.
+/// The exports that carry the material, judged by the predicate that also
+/// lists their stored bundles for removal (`exports_carrying`): inputs from
+/// the material or a text on the removal list, concept or relation items
+/// citing it, or a draft whose lineage names it. The stored bundle is erased
+/// like any listed text; the downloaded file stays outside the product and is
+/// never reported recovered. Read only.
 fn outside_copies(
     snapshot: &WorkbenchSnapshot,
     targets: &RemovalTargets,
 ) -> Result<Vec<OutsideCopy>, AssessError> {
     let material_id = targets.material_id();
-    let events: BTreeSet<Uuid> = snapshot
-        .events
-        .iter()
-        .filter(|recorded| match &recorded.event {
-            DomainEvent::MaterialRegistered(event) => event.material_id == material_id,
-            DomainEvent::MaterialRevised(event) => event.material_id == material_id,
-            _ => false,
-        })
-        .map(|recorded| recorded.header.event_id)
-        .collect();
-    let listed: BTreeSet<(Uuid, u64)> = targets
-        .targets()
-        .iter()
-        .flat_map(|target| target.content.iter())
-        .map(|reference| (reference.content_id, reference.version))
-        .collect();
-    let delivery = fold_delivery(snapshot).map_err(|_| AssessError::Unavailable)?;
-    if delivery.exports.is_empty() {
-        return Ok(Vec::new());
-    }
-    let concepts = fold_concepts(snapshot).map_err(|_| AssessError::Unavailable)?;
-    Ok(delivery
-        .exports
-        .iter()
-        .filter(|record| {
-            record.exported.inputs.iter().any(|input| {
-                events.contains(&input.event_id)
-                    || input.content.as_ref().is_some_and(|content| {
-                        listed.contains(&(content.content_id, content.version))
-                    })
-            }) || record
-                .exported
-                .items
-                .iter()
-                .any(|item| cites_material(&concepts, item, material_id))
-        })
-        .map(|record| OutsideCopy {
-            export: record.exported.export,
-            delivery: record
-                .delivery
-                .as_ref()
-                .map(|delivery| delivery.confirmed.delivery),
-        })
-        .collect())
-}
-
-/// Whether an exported concept or relation, at the version the bundle
-/// carried, names the material among its sources.
-fn cites_material(concepts: &ConceptState, item: &ExportedItem, material_id: Uuid) -> bool {
-    let from_material = |sources: &[ConceptSource]| {
-        sources.iter().any(|source| {
-            matches!(source, ConceptSource::Material { material_id: cited, .. } if *cited == material_id)
-        })
-    };
-    match item {
-        ExportedItem::OfficialRecord { .. } | ExportedItem::ArtifactDraft { .. } => false,
-        ExportedItem::Concept { concept, meanings } => meanings.iter().any(|carried| {
-            concepts
-                .meaning(*concept, carried.meaning)
-                .is_some_and(|record| {
-                    record
-                        .versions()
-                        .any(|v| v.version == carried.version && from_material(&v.sources))
-                })
-        }),
-        ExportedItem::Relation { relation, version } => {
-            concepts.relation(*relation).is_some_and(|record| {
-                record
-                    .versions()
-                    .any(|v| v.version == *version && from_material(&v.sources))
+    let listed = targets.listed_texts();
+    let draft_events: std::collections::BTreeSet<Uuid> =
+        drafts_naming(snapshot, material_id, &listed)
+            .into_iter()
+            .map(|draft| draft.event_id)
+            .collect();
+    Ok(
+        exports_carrying(snapshot, material_id, &listed, &draft_events)
+            .map_err(|_| AssessError::Unavailable)?
+            .into_iter()
+            .map(|export| OutsideCopy {
+                export: export.export,
+                delivery: export.delivery,
             })
-        }
-    }
+            .collect(),
+    )
 }
 
 /// Whether the topic holds the deletion request. Read only. The copy

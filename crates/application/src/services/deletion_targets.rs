@@ -13,6 +13,16 @@
 //! [`AiImpact`] withholds, taken from the same judgment, so the list and the
 //! blocking cannot differ.
 //!
+//! Two more stored copies of the original's text are listed: the body of
+//! every generated draft version (generated or regenerated, historical ones
+//! included) whose lineage names the material as evidence or carries a text
+//! already on the list ([`RemovalKind::GeneratedDraftBody`]), and the stored
+//! bundle of every export that carries the material
+//! ([`RemovalKind::ExportBundleCopy`], judged by `exports_carrying`, the
+//! predicate the completion's outside-copy notice shares). The export event,
+//! its digest and items and the draft events stay in the ledger: only the
+//! stored text goes.
+//!
 //! The list is derived on each read from the ledger and the sessions; nothing
 //! here is stored. A listed target is *to be removed*, never *removed*: this
 //! module has no notion of a confirmed removal, because confirming one is the
@@ -30,11 +40,15 @@ use ideapot_domain::sharing::SharedItem;
 use ideapot_kernel::blob::{BlobKey, BlobRef};
 
 use super::ai_impact::AiImpact;
+use super::concept::fold_concepts;
 use super::connector_lineage::ConnectorLineage;
-use super::workbench::{connector_marks, Fold};
+use super::delivery::fold_delivery;
+use super::workbench::{connector_marks, Fold, WorkbenchError};
 use crate::{
-    AccessReadPort, AccessService, AiSessionReadPort, AiSessionView, ContentEraserPort, ContentRef,
-    InputChannel, PortError, Uuid, WorkbenchSnapshot,
+    generated_artifact_stream_id, AccessReadPort, AccessService, AiSessionReadPort, AiSessionView,
+    ConceptSource, ConceptState, ContentEraserPort, ContentRef, DomainEvent, ExportedItem,
+    GeneratedArtifactEvent, InputChannel, LineageEntry, LineageSource, PortError, Uuid,
+    WorkbenchSnapshot,
 };
 
 /// The kind of copy a removal target is. Closed on purpose.
@@ -60,6 +74,15 @@ pub enum RemovalKind {
     ObservedUpstreamText,
     /// An AI answer or summary made from the original's text.
     AiOutput,
+    /// The stored bundle of an export that carries the original: a concept or
+    /// relation sourced from it, a text on the list, or a draft that is
+    /// itself listed. The export event, its digest and items stay; the
+    /// downloaded file is outside the product and is never claimed recovered.
+    ExportBundleCopy,
+    /// The stored body of a generated draft version (generated or
+    /// regenerated, any version) whose lineage names the original as
+    /// evidence or carries a text on the list. The draft event stays.
+    GeneratedDraftBody,
 }
 
 /// One copy to remove for one request.
@@ -340,6 +363,40 @@ impl RemovalTargets {
                 });
             }
         }
+        // The stored copies the ledger keeps outside the original's own
+        // events: judged from the texts listed so far, drafts first because an
+        // export of an affected draft carries the material too.
+        let listed = listed_texts(&targets);
+        let drafts = drafts_naming(snapshot, material_id, &listed);
+        let draft_events: BTreeSet<Uuid> = drafts.iter().map(|draft| draft.event_id).collect();
+        let exports =
+            exports_carrying(snapshot, material_id, &listed, &draft_events).map_err(|_| {
+                PortError::Unavailable("delivery or concept state is unreadable".into())
+            })?;
+        let stored_copy = |kind, content: ContentRef, member: Uuid| RemovalTarget {
+            kind,
+            material_id,
+            material_version: request.material_version,
+            content: vec![content],
+            blob: None,
+            owner: member,
+            cause_event_id,
+            readers: material_readers.clone(),
+        };
+        for draft in drafts {
+            targets.push(stored_copy(
+                RemovalKind::GeneratedDraftBody,
+                draft.body,
+                draft.member,
+            ));
+        }
+        for export in exports {
+            targets.push(stored_copy(
+                RemovalKind::ExportBundleCopy,
+                export.bundle,
+                export.exported_by,
+            ));
+        }
         Ok(Some(Self {
             cause_event_id,
             material_id,
@@ -413,6 +470,14 @@ impl RemovalTargets {
         &self.targets
     }
 
+    /// The texts of the original and of its AI outputs on the list, as
+    /// `(content id, version)`: what an export or a draft must carry to be
+    /// judged as carrying the material by text. The stored copies this list
+    /// itself adds are not part of it.
+    pub(crate) fn listed_texts(&self) -> BTreeSet<(Uuid, u64)> {
+        listed_texts(&self.targets)
+    }
+
     /// Complete only when every output of every session was tied to the
     /// request or to nothing by a recorded input.
     pub fn trace_status(&self) -> TraceStatus {
@@ -448,6 +513,190 @@ impl RemovalTargets {
             .iter()
             .filter(|target| target.readers.contains(&viewer))
             .collect()
+    }
+}
+
+/// The texts on a list of targets, without the two stored-copy kinds that are
+/// judged from them.
+fn listed_texts(targets: &[RemovalTarget]) -> BTreeSet<(Uuid, u64)> {
+    targets
+        .iter()
+        .filter(|target| {
+            !matches!(
+                target.kind,
+                RemovalKind::ExportBundleCopy | RemovalKind::GeneratedDraftBody
+            )
+        })
+        .flat_map(|target| target.content.iter())
+        .map(|reference| (reference.content_id, reference.version))
+        .collect()
+}
+
+/// A generated draft version whose stored body carries the material.
+pub(crate) struct AffectedDraft {
+    /// The header event id of the `DraftGenerated` or `DraftPartsRegenerated`.
+    pub event_id: Uuid,
+    pub body: ContentRef,
+    /// The member who generated or regenerated it.
+    pub member: Uuid,
+}
+
+/// Every draft version on the topic's generated stream, of every kind and
+/// every number, with any lineage entry (of a regenerated draft: of any part,
+/// copied ones included) that names `material_id` as evidence or carries a
+/// text in `listed`.
+pub(crate) fn drafts_naming(
+    snapshot: &WorkbenchSnapshot,
+    material_id: Uuid,
+    listed: &BTreeSet<(Uuid, u64)>,
+) -> Vec<AffectedDraft> {
+    let topic_id = snapshot.access.facts.topic_id;
+    let stream_id = generated_artifact_stream_id(topic_id);
+    let names = |lineage: &[LineageEntry]| {
+        lineage.iter().any(|entry| {
+            (entry.source == LineageSource::Evidence && entry.source_id == Some(material_id))
+                || entry
+                    .content
+                    .as_ref()
+                    .is_some_and(|content| listed.contains(&(content.content_id, content.version)))
+        })
+    };
+    snapshot
+        .events
+        .iter()
+        .filter(|recorded| recorded.header.stream_id == stream_id)
+        .filter_map(|recorded| {
+            let DomainEvent::GeneratedArtifact(event) = &recorded.event else {
+                return None;
+            };
+            let (body, member) = match event {
+                GeneratedArtifactEvent::DraftGenerated(draft)
+                    if draft.topic_id == topic_id && names(&draft.lineage) =>
+                {
+                    (&draft.body, draft.generated_by)
+                }
+                GeneratedArtifactEvent::DraftPartsRegenerated(draft)
+                    if draft.topic_id == topic_id
+                        && draft.parts.iter().any(|part| names(&part.lineage)) =>
+                {
+                    (&draft.body, draft.regenerated_by)
+                }
+                _ => return None,
+            };
+            Some(AffectedDraft {
+                event_id: recorded.header.event_id,
+                body: body.clone(),
+                member,
+            })
+        })
+        .collect()
+}
+
+/// An export that carries the material, with what its stored bundle and its
+/// outside-copy notice need.
+pub(crate) struct CarryingExport {
+    pub export: u64,
+    pub bundle: ContentRef,
+    pub exported_by: Uuid,
+    /// The number of the delivery statement about it, if a member made one.
+    pub delivery: Option<u64>,
+}
+
+/// The exports whose recorded inputs come from the material (its
+/// registration or revision events, or a text in `listed`), whose concept or
+/// relation items cite it, or that carry a draft in `draft_events`. The one
+/// predicate of the stored bundles to remove and of the outside-copy notice.
+/// A delivery or concept state that cannot be folded is an error, never "no
+/// exports"; a topic with no delivery event at all (no export and no draft
+/// export) folds nothing, and one without exports folds no concepts.
+pub(crate) fn exports_carrying(
+    snapshot: &WorkbenchSnapshot,
+    material_id: Uuid,
+    listed: &BTreeSet<(Uuid, u64)>,
+    draft_events: &BTreeSet<Uuid>,
+) -> Result<Vec<CarryingExport>, WorkbenchError> {
+    if !snapshot
+        .events
+        .iter()
+        .any(|recorded| matches!(recorded.event, DomainEvent::Delivery(_)))
+    {
+        return Ok(Vec::new());
+    }
+    let delivery = fold_delivery(snapshot)?;
+    if delivery.exports.is_empty() {
+        return Ok(Vec::new());
+    }
+    let concepts = fold_concepts(snapshot)?;
+    let events: BTreeSet<Uuid> = snapshot
+        .events
+        .iter()
+        .filter(|recorded| match &recorded.event {
+            DomainEvent::MaterialRegistered(event) => event.material_id == material_id,
+            DomainEvent::MaterialRevised(event) => event.material_id == material_id,
+            _ => false,
+        })
+        .map(|recorded| recorded.header.event_id)
+        .collect();
+    Ok(delivery
+        .exports
+        .iter()
+        .filter(|record| {
+            record.exported.inputs.iter().any(|input| {
+                events.contains(&input.event_id)
+                    || input.content.as_ref().is_some_and(|content| {
+                        listed.contains(&(content.content_id, content.version))
+                    })
+            }) || record
+                .exported
+                .items
+                .iter()
+                .any(|item| carries_material(&concepts, draft_events, item, material_id))
+        })
+        .map(|record| CarryingExport {
+            export: record.exported.export,
+            bundle: record.exported.bundle.clone(),
+            exported_by: record.exported.exported_by,
+            delivery: record
+                .delivery
+                .as_ref()
+                .map(|delivery| delivery.confirmed.delivery),
+        })
+        .collect())
+}
+
+/// Whether an exported item names the material: a concept or relation, at the
+/// version the bundle carried, among whose sources it is, or a draft that is
+/// itself affected.
+fn carries_material(
+    concepts: &ConceptState,
+    draft_events: &BTreeSet<Uuid>,
+    item: &ExportedItem,
+    material_id: Uuid,
+) -> bool {
+    let from_material = |sources: &[ConceptSource]| {
+        sources.iter().any(|source| {
+            matches!(source, ConceptSource::Material { material_id: cited, .. } if *cited == material_id)
+        })
+    };
+    match item {
+        ExportedItem::OfficialRecord { .. } => false,
+        ExportedItem::ArtifactDraft { draft_event_id, .. } => draft_events.contains(draft_event_id),
+        ExportedItem::Concept { concept, meanings } => meanings.iter().any(|carried| {
+            concepts
+                .meaning(*concept, carried.meaning)
+                .is_some_and(|record| {
+                    record
+                        .versions()
+                        .any(|v| v.version == carried.version && from_material(&v.sources))
+                })
+        }),
+        ExportedItem::Relation { relation, version } => {
+            concepts.relation(*relation).is_some_and(|record| {
+                record
+                    .versions()
+                    .any(|v| v.version == *version && from_material(&v.sources))
+            })
+        }
     }
 }
 

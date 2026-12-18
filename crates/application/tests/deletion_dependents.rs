@@ -23,7 +23,7 @@ use ideapot_wire::sharing::{ShareSelectionWire, SharingPreviewRequestWire};
 use ideapot_wire::workbench::*;
 use ideapot_wire::AiStaleReasonWire;
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use deletion_common::contents::reference;
@@ -2469,5 +2469,657 @@ async fn a_request_that_lands_between_selection_and_confirmation_wins_over_the_s
             .iter()
             .any(|recorded| matches!(recorded.event, DomainEvent::ItemShared(_))),
         "nothing was shared"
+    );
+}
+
+// ── Stored copies that are neither the original nor an AI output: an export
+// bundle that carries the original and every generated draft version whose
+// lineage names it ───────────────────────────────────────────────────────
+
+/// The two kinds of stored copy, named as rows so each test states what a
+/// request must list.
+const BUNDLE_KIND: &str = "ExportBundleCopy";
+const DRAFT_KIND: &str = "GeneratedDraftBody";
+
+fn kind_name(kind: RemovalKind) -> String {
+    format!("{kind:?}")
+}
+
+fn is_stored_copy(kind: RemovalKind) -> bool {
+    matches!(
+        kind,
+        RemovalKind::ExportBundleCopy | RemovalKind::GeneratedDraftBody
+    )
+}
+
+/// The listed stored copies as `(kind name, content id, version)`, one row per
+/// listed reference.
+fn listed_copies(targets: &RemovalTargets) -> BTreeSet<(String, Uuid, u64)> {
+    targets
+        .targets()
+        .iter()
+        .filter(|target| is_stored_copy(target.kind))
+        .flat_map(|target| {
+            target
+                .content
+                .iter()
+                .map(move |content| (kind_name(target.kind), content.content_id, content.version))
+        })
+        .collect()
+}
+
+fn row(kind: &str, reference: &ContentRef) -> (String, Uuid, u64) {
+    (kind.to_owned(), reference.content_id, reference.version)
+}
+
+fn text(reference: &ContentRef, body: &str) -> ContentWrite {
+    ContentWrite {
+        reference: reference.clone(),
+        body: body.into(),
+    }
+}
+
+fn lineage_entry(
+    source: LineageSource,
+    content: Option<ContentRef>,
+    source_id: Option<Uuid>,
+) -> LineageEntry {
+    LineageEntry {
+        section: DraftSection::PremisesAndEvidence,
+        source,
+        event_id: id(0xD0FF),
+        content,
+        source_id,
+        related_id: None,
+        version: Some(1),
+        state: None,
+        member: None,
+        statement: None,
+    }
+}
+
+/// A lineage entry that names `material` as evidence, with its title.
+fn cites(material: Uuid, title: &ContentRef) -> LineageEntry {
+    lineage_entry(LineageSource::Evidence, Some(title.clone()), Some(material))
+}
+
+/// A lineage entry that names no material but carries a stored text.
+fn names(content: ContentRef) -> LineageEntry {
+    lineage_entry(LineageSource::OfficialWording, Some(content), None)
+}
+
+fn draft_event(
+    w: &World,
+    version: u64,
+    body: &ContentRef,
+    lineage: Vec<LineageEntry>,
+) -> DomainEvent {
+    DomainEvent::GeneratedArtifact(GeneratedArtifactEvent::DraftGenerated(DraftGenerated {
+        topic_id: w.topic,
+        version,
+        kind: GeneratedArtifactKind::Prd,
+        generated_by: id(OWNER),
+        generated_topic_version: 1,
+        official_event_id: id(0xD0EE),
+        official_version: 1,
+        wording_version: 1,
+        official_topic_version: 1,
+        body: body.clone(),
+        lineage,
+    }))
+}
+
+/// A regenerated version: each part as `(section, the draft number that
+/// rendered it, its lineage)`.
+fn regenerated_event(
+    w: &World,
+    version: u64,
+    body: &ContentRef,
+    parts: Vec<(DraftSection, u64, Vec<LineageEntry>)>,
+) -> DomainEvent {
+    DomainEvent::GeneratedArtifact(GeneratedArtifactEvent::DraftPartsRegenerated(
+        DraftPartsRegenerated {
+            topic_id: w.topic,
+            version,
+            base_version: version - 1,
+            kind: GeneratedArtifactKind::Prd,
+            regenerated_by: id(OWNER),
+            generated_topic_version: 1,
+            body: body.clone(),
+            parts: parts
+                .into_iter()
+                .map(|(section, rendered_version, lineage)| DraftPart {
+                    section,
+                    basis: PartBasis {
+                        rendered_version,
+                        topic_version: 1,
+                        official_event_id: id(0xD0EE),
+                        official_version: 1,
+                        wording_version: 1,
+                        official_topic_version: 1,
+                    },
+                    lineage,
+                })
+                .collect(),
+            causes: Vec::new(),
+        },
+    ))
+}
+
+fn concept_item(concept: u64) -> ExportedItem {
+    ExportedItem::Concept {
+        concept,
+        meanings: vec![ExportedMeaning {
+            meaning: concept,
+            version: 1,
+        }],
+    }
+}
+
+fn concept_event(w: &World, concept: u64, sources: Vec<ConceptSource>) -> DomainEvent {
+    DomainEvent::Concept(ConceptEvent::ConceptCreated(ConceptCreated {
+        topic_id: w.topic,
+        topic_version: 1,
+        concept,
+        meaning: concept,
+        version: 1,
+        term: reference(0xD200 + u128::from(concept)),
+        text: reference(0xD300 + u128::from(concept)),
+        author: id(OWNER),
+        sources,
+    }))
+}
+
+fn export_event(
+    w: &World,
+    number: u64,
+    items: Vec<ExportedItem>,
+    bundle: &ContentRef,
+) -> DomainEvent {
+    let base = 0xD400 + u128::from(number) * 10;
+    DomainEvent::Delivery(DeliveryEvent::HandoffExported(HandoffExported {
+        export: number,
+        topic_id: w.topic,
+        exported_by: id(OWNER),
+        topic_version: 1,
+        schema_version: 1,
+        bundle_sha256: "ab".repeat(32),
+        bundle: bundle.clone(),
+        target: reference(base + 2),
+        purpose: reference(base + 3),
+        items,
+        inputs: vec![ExportInput {
+            event_id: id(0xAAA0 + u128::from(number)),
+            content: None,
+        }],
+    }))
+}
+
+impl World {
+    fn stream_len(&self, stream: Uuid) -> u64 {
+        self.store
+            .events()
+            .iter()
+            .filter(|recorded| recorded.header.stream_id == stream)
+            .count() as u64
+    }
+
+    /// Appends one fixture event at the stream's current version.
+    async fn append_next(
+        &self,
+        stream: Uuid,
+        event: DomainEvent,
+        writes: Vec<ContentWrite>,
+    ) -> Uuid {
+        self.append(stream, self.stream_len(stream), OWNER, event, writes)
+            .await
+    }
+}
+
+/// The ledger of one topic with a material M and an unrelated material, and
+/// every stored copy of M's text the request must list or leave alone.
+struct Copies {
+    w: World,
+    m: Uuid,
+    cause: Uuid,
+    /// The bundles: of the concept citing M, of a concept citing nothing, of
+    /// the first draft (M is its evidence) and of a draft that is not about M.
+    citing: ContentRef,
+    plain: ContentRef,
+    of_draft: ContentRef,
+    of_other_draft: ContentRef,
+    /// The draft bodies: generated (evidence M), regenerated (M only in a
+    /// part it copied), generated (a lineage text on M's list), and two
+    /// drafts that name another material.
+    generated: ContentRef,
+    regenerated: ContentRef,
+    by_text: ContentRef,
+    other_generated: ContentRef,
+    other_regenerated: ContentRef,
+}
+
+const CITING_BUNDLE: &str = "Bundle of the concept citing Original M text title";
+const PLAIN_BUNDLE: &str = "Bundle of a concept with no source";
+const OTHER_DRAFT_BUNDLE: &str = "Bundle of another draft";
+const OTHER_GENERATED_BODY: &str = "Draft four about Unrelated U text title";
+const OTHER_REGENERATED_BODY: &str = "Draft five about Unrelated U text title";
+
+async fn copies() -> Copies {
+    let w = World::new().await;
+    let m = w.register(OWNER, "Topic members", "Original M text").await;
+    let u = w.register(OWNER, "Topic members", "Unrelated U text").await;
+    let (title_m, title_u) = (w.title(m), w.title(u));
+    let drafts = generated_artifact_stream_id(w.topic);
+
+    let generated = reference(0xD001);
+    let first = w
+        .append_next(
+            drafts,
+            draft_event(&w, 1, &generated, vec![cites(m, &title_m)]),
+            vec![text(&generated, "Draft one carries Original M text title")],
+        )
+        .await;
+    let regenerated = reference(0xD002);
+    w.append_next(
+        drafts,
+        regenerated_event(
+            &w,
+            2,
+            &regenerated,
+            vec![
+                (
+                    DraftSection::OfficialDecision,
+                    2,
+                    vec![names(reference(0xD0A0))],
+                ),
+                (
+                    DraftSection::PremisesAndEvidence,
+                    1,
+                    vec![cites(m, &title_m)],
+                ),
+            ],
+        ),
+        vec![text(
+            &regenerated,
+            "Draft two carries Original M text title",
+        )],
+    )
+    .await;
+    let by_text = reference(0xD003);
+    w.append_next(
+        drafts,
+        draft_event(&w, 3, &by_text, vec![names(w.body(m, 1))]),
+        vec![text(&by_text, "Draft three carries the body of M")],
+    )
+    .await;
+    let other_generated = reference(0xD004);
+    let other = w
+        .append_next(
+            drafts,
+            draft_event(&w, 4, &other_generated, vec![cites(u, &title_u)]),
+            vec![text(&other_generated, OTHER_GENERATED_BODY)],
+        )
+        .await;
+    let other_regenerated = reference(0xD005);
+    w.append_next(
+        drafts,
+        regenerated_event(
+            &w,
+            5,
+            &other_regenerated,
+            vec![
+                (
+                    DraftSection::OfficialDecision,
+                    5,
+                    vec![names(reference(0xD0A0))],
+                ),
+                (
+                    DraftSection::PremisesAndEvidence,
+                    4,
+                    vec![cites(u, &title_u)],
+                ),
+            ],
+        ),
+        vec![text(&other_regenerated, OTHER_REGENERATED_BODY)],
+    )
+    .await;
+
+    let concepts = concept_stream_id(w.topic);
+    w.append_next(
+        concepts,
+        concept_event(
+            &w,
+            1,
+            vec![ConceptSource::Material {
+                material_id: m,
+                version: 1,
+            }],
+        ),
+        vec![],
+    )
+    .await;
+    w.append_next(concepts, concept_event(&w, 2, vec![]), vec![])
+        .await;
+
+    let delivery = delivery_stream_id(w.topic);
+    let bundle = |number: u128| reference(0xD400 + number * 10 + 1);
+    let draft_item = |version: u64, draft_event_id: Uuid| ExportedItem::ArtifactDraft {
+        kind: GeneratedArtifactKind::Prd,
+        version,
+        draft_event_id,
+    };
+    for (number, items, body) in [
+        (1u64, vec![concept_item(1)], CITING_BUNDLE),
+        (2, vec![concept_item(2)], PLAIN_BUNDLE),
+        (3, vec![draft_item(1, first)], "Bundle of the first draft"),
+        (4, vec![draft_item(4, other)], OTHER_DRAFT_BUNDLE),
+    ] {
+        let stored = bundle(u128::from(number));
+        w.append_next(
+            delivery,
+            export_event(&w, number, items, &stored),
+            vec![text(&stored, body)],
+        )
+        .await;
+    }
+
+    w.send(OWNER, 0x7101, delete(m)).await.unwrap();
+    let cause = w.request_event(m);
+    Copies {
+        w,
+        m,
+        cause,
+        citing: bundle(1),
+        plain: bundle(2),
+        of_draft: bundle(3),
+        of_other_draft: bundle(4),
+        generated,
+        regenerated,
+        by_text,
+        other_generated,
+        other_regenerated,
+    }
+}
+
+impl Copies {
+    async fn trace(&self) -> RemovalTargets {
+        RemovalTargets::trace(&self.w.snapshot().await, self.w.store.as_ref(), self.cause)
+            .await
+            .unwrap()
+            .expect("the request is in the ledger")
+    }
+}
+
+#[tokio::test]
+async fn stored_derivative_the_bundles_and_every_draft_version_that_carry_the_original_are_listed()
+{
+    let c = copies().await;
+    let targets = c.trace().await;
+    assert_eq!(
+        listed_copies(&targets),
+        BTreeSet::from([
+            row(BUNDLE_KIND, &c.citing),
+            row(BUNDLE_KIND, &c.of_draft),
+            row(DRAFT_KIND, &c.generated),
+            row(DRAFT_KIND, &c.regenerated),
+            row(DRAFT_KIND, &c.by_text),
+        ]),
+        "the export of a concept citing M, the export of an affected draft, the generated \
+         and regenerated versions naming M and the version carrying a listed text; no \
+         unrelated export or draft"
+    );
+    for target in targets
+        .targets()
+        .iter()
+        .filter(|target| is_stored_copy(target.kind))
+    {
+        assert_eq!(target.content.len(), 1, "one stored reference per copy");
+        assert_eq!(
+            (
+                target.material_id,
+                target.material_version,
+                target.cause_event_id,
+                target.owner
+            ),
+            (c.m, targets.requested_version(), c.cause, id(OWNER))
+        );
+        assert!(target.blob.is_none());
+    }
+    let seen = |viewer: u128| {
+        targets
+            .visible_to(id(viewer))
+            .into_iter()
+            .filter(|target| is_stored_copy(target.kind))
+            .count()
+    };
+    assert_eq!(
+        (seen(OWNER), seen(MEMBER), seen(0xbeef)),
+        (5, 5, 0),
+        "the readers of the original see them, a stranger sees none"
+    );
+}
+
+#[tokio::test]
+async fn stored_derivative_an_unrelated_export_and_draft_keep_their_bodies_when_the_rest_is_erased()
+{
+    let c = copies().await;
+    let targets = c.trace().await;
+    let report = erase_requested(c.w.store.as_ref(), &targets).await;
+    assert!(report.texts_removed());
+    let removed = [
+        c.citing.clone(),
+        c.of_draft.clone(),
+        c.generated.clone(),
+        c.regenerated.clone(),
+        c.by_text.clone(),
+    ];
+    for reference in &removed {
+        assert_eq!(
+            c.w.store.get(reference).await.unwrap(),
+            None,
+            "{reference:?} is still stored"
+        );
+    }
+    let records = c.w.store.erased(&removed).await.unwrap();
+    assert_eq!(records.len(), removed.len());
+    assert!(records
+        .iter()
+        .all(|record| record.cause_event_id == c.cause));
+    for (reference, body) in [
+        (&c.plain, PLAIN_BUNDLE),
+        (&c.of_other_draft, OTHER_DRAFT_BUNDLE),
+        (&c.other_generated, OTHER_GENERATED_BODY),
+        (&c.other_regenerated, OTHER_REGENERATED_BODY),
+    ] {
+        assert_eq!(
+            c.w.store.get(reference).await.unwrap().as_deref(),
+            Some(body),
+            "{reference:?} changed"
+        );
+    }
+    // The ledger keeps every export and draft event.
+    let events = c.w.store.events();
+    for (stream, count) in [
+        (delivery_stream_id(c.w.topic), 4),
+        (generated_artifact_stream_id(c.w.topic), 5),
+    ] {
+        assert_eq!(
+            events
+                .iter()
+                .filter(|recorded| recorded.header.stream_id == stream)
+                .count(),
+            count
+        );
+    }
+}
+
+/// A content store that cannot remove one reference while `fail` is set.
+struct FailsFor {
+    inner: Arc<MemoryCommitPort>,
+    failing: ContentRef,
+    fail: AtomicBool,
+}
+
+#[async_trait]
+impl ContentStorePort for FailsFor {
+    async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
+        self.inner.get(reference).await
+    }
+    async fn attachment(
+        &self,
+        material_id: Uuid,
+        version: u64,
+    ) -> Result<Option<MaterialAttachment>, PortError> {
+        self.inner.attachment(material_id, version).await
+    }
+    async fn reserve_attachment(
+        &self,
+        reservation: &AttachmentReservation,
+    ) -> Result<(), PortError> {
+        self.inner.reserve_attachment(reservation).await
+    }
+    async fn claim_expired_reservations(
+        &self,
+        now_micros: i64,
+        limit: u32,
+    ) -> Result<Vec<AttachmentReservation>, PortError> {
+        self.inner
+            .claim_expired_reservations(now_micros, limit)
+            .await
+    }
+    async fn finish_reclaim(&self, key: &BlobKey) -> Result<(), PortError> {
+        self.inner.finish_reclaim(key).await
+    }
+    async fn reservation(&self, key: &BlobKey) -> Result<Option<AttachmentReservation>, PortError> {
+        self.inner.reservation(key).await
+    }
+}
+
+#[async_trait]
+impl ContentEraserPort for FailsFor {
+    async fn erase(
+        &self,
+        cause_event_id: Uuid,
+        references: &[ContentRef],
+    ) -> Result<(), PortError> {
+        if self.fail.load(Ordering::SeqCst) && references.contains(&self.failing) {
+            return Err(PortError::Unavailable("injected erase failure".into()));
+        }
+        self.inner.erase(cause_event_id, references).await
+    }
+    async fn answer_receipt_bodies(
+        &self,
+        references: &[ContentRef],
+    ) -> Result<Vec<ContentRef>, PortError> {
+        self.inner.answer_receipt_bodies(references).await
+    }
+    async fn erased(&self, references: &[ContentRef]) -> Result<Vec<ErasedContent>, PortError> {
+        self.inner.erased(references).await
+    }
+    async fn reserved_uploads(
+        &self,
+        material_id: Uuid,
+    ) -> Result<Vec<AttachmentReservation>, PortError> {
+        self.inner.reserved_uploads(material_id).await
+    }
+}
+
+#[tokio::test]
+async fn stored_derivative_a_failed_erase_stays_unconfirmed_and_the_retry_converges() {
+    let c = copies().await;
+    let targets = c.trace().await;
+    let store = FailsFor {
+        inner: c.w.store.clone(),
+        failing: c.citing.clone(),
+        fail: AtomicBool::new(true),
+    };
+    let report = erase_requested(&store, &targets).await;
+    let unconfirmed: Vec<_> = report
+        .targets
+        .iter()
+        .filter(|target| target.state != TargetState::Removed)
+        .map(|target| (kind_name(target.kind), target.state))
+        .collect();
+    assert_eq!(
+        unconfirmed,
+        vec![(
+            BUNDLE_KIND.to_owned(),
+            TargetState::Unconfirmed(Unconfirmed::EraseFailed)
+        )],
+        "only the bundle that could not be removed is unconfirmed"
+    );
+    assert!(!report.texts_removed());
+    assert!(c.w.store.get(&c.citing).await.unwrap().is_some());
+
+    store.fail.store(false, Ordering::SeqCst);
+    let retried = erase_requested(&store, &c.trace().await).await;
+    assert!(retried.texts_removed(), "the retry converges");
+    assert_eq!(c.w.store.get(&c.citing).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn stored_derivative_a_topic_without_exports_or_drafts_lists_no_stored_copy() {
+    let w = World::new().await;
+    let m = w.register(OWNER, "Topic members", "Original M text").await;
+    w.send(OWNER, 0x7102, delete(m)).await.unwrap();
+    let targets = RemovalTargets::trace(&w.snapshot().await, w.store.as_ref(), w.request_event(m))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(listed_copies(&targets).is_empty());
+    assert_eq!(
+        targets
+            .targets()
+            .iter()
+            .map(|target| target.kind)
+            .collect::<Vec<_>>(),
+        vec![RemovalKind::OriginalText]
+    );
+}
+
+#[tokio::test]
+async fn stored_derivative_a_delivery_state_that_cannot_be_folded_is_an_error_not_no_exports() {
+    let w = World::new().await;
+    let m = w.register(OWNER, "Topic members", "Original M text").await;
+    w.send(OWNER, 0x7103, delete(m)).await.unwrap();
+    // An export on a stream that is not the topic's delivery stream: a
+    // storage fault the fold refuses.
+    let bundle = reference(0xD501);
+    w.append(
+        id(0xD5F0),
+        0,
+        OWNER,
+        export_event(&w, 1, vec![concept_item(1)], &bundle),
+        vec![text(&bundle, "Bundle")],
+    )
+    .await;
+    let result =
+        RemovalTargets::trace(&w.snapshot().await, w.store.as_ref(), w.request_event(m)).await;
+    assert!(
+        result.is_err(),
+        "a delivery state that cannot be read is not 'no exports'"
+    );
+}
+
+#[tokio::test]
+async fn stored_derivative_a_concept_state_that_cannot_be_folded_is_an_error_not_no_exports() {
+    let w = World::new().await;
+    let m = w.register(OWNER, "Topic members", "Original M text").await;
+    w.send(OWNER, 0x7104, delete(m)).await.unwrap();
+    let bundle = reference(0xD601);
+    w.append_next(
+        delivery_stream_id(w.topic),
+        export_event(&w, 1, vec![concept_item(1)], &bundle),
+        vec![text(&bundle, "Bundle")],
+    )
+    .await;
+    // A concept event on a stream that is not the topic's concept stream.
+    w.append(id(0xD6F0), 0, OWNER, concept_event(&w, 1, vec![]), vec![])
+        .await;
+    let result =
+        RemovalTargets::trace(&w.snapshot().await, w.store.as_ref(), w.request_event(m)).await;
+    assert!(
+        result.is_err(),
+        "a concept state that cannot be read is not 'no exports'"
     );
 }

@@ -552,6 +552,13 @@ async fn ai_receipt_conformance() {
 
 #[allow(clippy::disallowed_methods)]
 #[tokio::test]
+async fn stored_derivative_conformance() {
+    let transcript = persistence::run_stored_derivative(&TursoHarness::default()).await;
+    println!("{transcript}");
+}
+
+#[allow(clippy::disallowed_methods)]
+#[tokio::test]
 async fn retention_tracking_conformance() {
     let transcript = persistence::run_retention_tracking(&TursoHarness::default()).await;
     if let Some(path) = std::env::var_os("IDEAPOT_CONFORMANCE_REPORT") {

@@ -747,9 +747,12 @@ says `record=unchecked` and the request stays incomplete.
 
 **What is not tracked.** The product does not find backup sets or provider copies itself and does not check an operator's
 statement. A file already exported or handed over is a copy outside the product: `deletion-status` counts the exports
-whose recorded inputs come from the material (or whose concept or relation items cite it) as `outside_copies=<n>` and
-states nothing else. It does not recall the file, notify anyone or change the delivery record, and it does not block the
-completion (D82). Only exports the ledger records can be shown: a file a member copied by hand is unknown. Outside copies appear in the
+whose recorded inputs come from the material (or whose concept or relation items cite it, or that carry a generated draft
+whose lineage names it) as `outside_copies=<n>` and states nothing else. It does not recall the file, notify anyone or
+change the delivery record, and it does not block the completion (D82). The copy the product itself stores is removed:
+the stored bundle text of each such export and the stored body of every generated draft version (earlier versions
+included) whose lineage names the material are listed for removal and must be read back as gone before the request is
+complete; the export and draft events, digests and delivery statements stay in the ledger. Only exports the ledger records can be shown: a file a member copied by hand is unknown. Outside copies appear in the
 `deletion-status` output for the requester or operator only. They are not put on the shared delivery records: those are
 the same for every member, and showing them there would tell members who may not know that a deletion was requested.
 The visibility rules are 8.9's (see "What the requester sees (8.9)" below). Texts quoted in

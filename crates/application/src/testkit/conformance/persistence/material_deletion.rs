@@ -139,6 +139,17 @@ impl Rig {
         command: u128,
         action: WorkbenchActionWire,
     ) -> Result<WorkbenchResultWire, WorkbenchError> {
+        self.send_in(TOPIC, who, command, action).await
+    }
+
+    /// The same command on another topic of the same store.
+    pub(super) async fn send_in(
+        &self,
+        topic: Uuid,
+        who: Uuid,
+        command: u128,
+        action: WorkbenchActionWire,
+    ) -> Result<WorkbenchResultWire, WorkbenchError> {
         let recording = RecordingCommitPort::new(self.commit.clone(), self.recorder.clone());
         Box::pin(crate::handle_workbench(
             crate::WorkbenchCommandPorts {
@@ -154,7 +165,7 @@ impl Rig {
             &human(who),
             WorkbenchCommandWire {
                 command_id: fixture_uuid(command),
-                topic_id: TOPIC,
+                topic_id: topic,
                 action,
             },
         ))

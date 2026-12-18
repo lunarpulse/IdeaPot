@@ -18,7 +18,7 @@ use ideapot_application::{
     testkit::conformance::persistence::{
         material_deletion_report, model_admission_report, retention_tracking_report, run,
         run_ai_receipt, run_material_deletion, run_model_admission, run_retention_tracking,
-        CommitHold, CommitStage, PersistenceHarness, PersistencePorts,
+        run_stored_derivative, CommitHold, CommitStage, PersistenceHarness, PersistencePorts,
     },
     CommentAdded, CommentVisibility, CommitBatch, CommitReceipt, ContentEraserPort, ContentRef,
     DomainEvent, IdempotencyKey, RecordedDomainEvent, RetentionTrackerPort,
@@ -1208,6 +1208,22 @@ async fn ai_receipt_conformance() {
     let harness = Arc::new(PgHarness::start().await);
     let suite_harness = Arc::clone(&harness);
     let result = tokio::spawn(async move { run_ai_receipt(suite_harness.as_ref()).await }).await;
+    harness.finish().await;
+    let transcript = match result {
+        Ok(transcript) => transcript,
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    };
+    println!("{transcript}");
+}
+
+#[allow(clippy::disallowed_methods)]
+#[tokio::test]
+#[ignore = "requires PostgreSQL 18.6 via DATABASE_URL or Docker"]
+async fn stored_derivative_conformance() {
+    let harness = Arc::new(PgHarness::start().await);
+    let suite_harness = Arc::clone(&harness);
+    let result =
+        tokio::spawn(async move { run_stored_derivative(suite_harness.as_ref()).await }).await;
     harness.finish().await;
     let transcript = match result {
         Ok(transcript) => transcript,

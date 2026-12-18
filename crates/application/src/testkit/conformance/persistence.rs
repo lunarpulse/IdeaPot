@@ -53,6 +53,7 @@ mod notification_policy;
 mod officialization;
 mod online_material;
 mod scope_objection;
+mod stored_derivative;
 
 use artifact_attention::artifact_attention;
 use artifact_generated::{
@@ -87,6 +88,7 @@ use online_material::online_material;
 use scope_objection::participation_scope_objection;
 
 pub use ai_receipt::run_ai_receipt;
+pub use stored_derivative::run_stored_derivative;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommitStage {
