@@ -1120,6 +1120,38 @@ impl RetentionTrackerPort for PgTopicStore {
                 .collect::<Result<_, _>>()?,
         })
     }
+
+    async fn blob_store_binding(&self) -> Result<Option<Uuid>, PortError> {
+        let stored = sqlx::query_scalar::<_, String>(
+            "SELECT store_id FROM blob_store_binding WHERE singleton",
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(database_error)?;
+        stored
+            .map(|raw| super::ledger::parse_canonical_uuid("store_id", &raw))
+            .transpose()
+    }
+
+    async fn bind_blob_store(&self, store_id: Uuid) -> Result<Uuid, PortError> {
+        let mut tx = self.pool.begin().await.map_err(database_error)?;
+        sqlx::query(
+            "INSERT INTO blob_store_binding (singleton, store_id) VALUES (TRUE, $1) \
+             ON CONFLICT (singleton) DO NOTHING",
+        )
+        .bind(store_id.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(database_error)?;
+        let stored = sqlx::query_scalar::<_, String>(
+            "SELECT store_id FROM blob_store_binding WHERE singleton",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(database_error)?;
+        tx.commit().await.map_err(database_error)?;
+        super::ledger::parse_canonical_uuid("store_id", &stored)
+    }
 }
 
 #[async_trait::async_trait]

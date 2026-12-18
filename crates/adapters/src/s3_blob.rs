@@ -24,7 +24,12 @@ use std::future::Future;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use ideapot_application::{BlobEraserPort, BlobKey, BlobRef, BlobStoreError, BlobStorePort};
+use futures_util::StreamExt;
+use ideapot_application::ports::blob_store::{decode_store_id, encode_store_id};
+use ideapot_application::{
+    BlobEraserPort, BlobKey, BlobRef, BlobStoreError, BlobStoreIdentityPort, BlobStorePort, Uuid,
+    STORE_ID_NAME,
+};
 use object_store::{
     aws::{AmazonS3, AmazonS3Builder, AwsAuthorizer, AwsCredential},
     client::{HttpClient, HttpConnector, HttpRequest, HttpRequestBody, ReqwestConnector},
@@ -655,6 +660,12 @@ fn location(key: &BlobKey) -> Path {
     Path::from(key.to_string())
 }
 
+/// The identity marker at the bucket root. A key is a hyphenated UUID, so no
+/// attachment names it.
+fn marker_location() -> Path {
+    Path::from(STORE_ID_NAME)
+}
+
 #[async_trait]
 impl BlobStorePort for S3BlobStore {
     async fn put(&self, key: BlobKey, bytes: Vec<u8>) -> Result<BlobRef, BlobStoreError> {
@@ -721,6 +732,54 @@ impl BlobEraserPort for S3BlobStore {
     /// [`inspect_key`].
     async fn confirm_key_unretained(&self, key: &BlobKey) -> Result<(), BlobStoreError> {
         inspect_key(&self.settings, key).await
+    }
+}
+
+/// The marker is the object `.ideapot-store-id` at the bucket root.
+#[async_trait]
+impl BlobStoreIdentityPort for S3BlobStore {
+    async fn read_identity(&self) -> Result<Option<Uuid>, BlobStoreError> {
+        match self.store.get(&marker_location()).await {
+            Ok(result) => match result.bytes().await {
+                Ok(bytes) => decode_store_id(&bytes).map(Some),
+                Err(object_store::Error::NotFound { .. }) => Ok(None),
+                Err(error) => Err(self.storage(error)),
+            },
+            Err(object_store::Error::NotFound { .. }) => Ok(None),
+            Err(error) => Err(self.storage(error)),
+        }
+    }
+
+    /// A conditional create (`If-None-Match: *`): an existing marker is never
+    /// replaced.
+    async fn write_identity(&self, id: Uuid) -> Result<(), BlobStoreError> {
+        let created = self
+            .store
+            .put_opts(
+                &marker_location(),
+                PutPayload::from(encode_store_id(id)),
+                PutMode::Create.into(),
+            )
+            .await;
+        match created {
+            Ok(_) => Ok(()),
+            Err(object_store::Error::AlreadyExists { .. }) => Err(BlobStoreError::Integrity(
+                "the store identity marker exists already".into(),
+            )),
+            Err(error) => Err(self.storage(error)),
+        }
+    }
+
+    /// Lists the bucket until the first entry that is not the marker.
+    async fn holds_objects(&self) -> Result<bool, BlobStoreError> {
+        let mut listing = self.store.list(None);
+        while let Some(entry) = listing.next().await {
+            let meta = entry.map_err(|error| self.storage(error))?;
+            if meta.location.as_ref() != STORE_ID_NAME {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 

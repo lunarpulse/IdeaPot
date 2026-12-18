@@ -252,7 +252,7 @@ it; the run removes only its own project, directory and tags.
 |---|---|
 | `.ideapot-backup` | Marker: only directories that carry it (and a manifest) are ever pruned. |
 | `db.dump` | `pg_dump -Fc` of the database, taken inside the postgres service (mode 0600). |
-| `objects/` | A full copy of the S3 bucket (key paths preserved), made by the pinned `rclone` image. |
+| `objects/` | A full copy of the S3 bucket (key paths preserved), made by the pinned `rclone` image. It includes the blob store's identity marker `.ideapot-store-id` (8.30, see Connecting the blob store): the marker is an object in the bucket root, so a copy of the bucket carries it and a restore into an empty bucket brings it back. The binding of the ledger is in `db.dump`. |
 | `recovery-record/` | The recovery record at backup time: one file `<20-digit sequence>.seg` per segment, exactly the stored objects, exported after the chain was verified (mode 0700 directory, 0600 files). It travels with every backup and is covered by the manifest digests. |
 | `manifest.json` | Version 2. Size and sha256 of the dump, of every object and of every recovery record file (computed on the host over the copied files), the creation time, the kind, a copy of the current release's record entry (tag, image id, embedded numbers), the database state (`cli db-state`) at backup time and `recovery_head` (`<sequence>:<hex>`, the record's head at backup time: the cutoff a restore must reach). A version 1 manifest (taken before the recovery record existed) still verifies but has no `recovery_head`, so `restore` refuses it: take a new backup. |
 
@@ -575,12 +575,16 @@ requests only, no store message or key) and the marker stays. The message counts
 failed. First check the blob store settings (`IDEAPOT_BLOB_BACKEND` and its variables, the bucket's versioning, lock and
 default retention) and that the restored objects are present, then run `recovery-apply` again: it is repeatable and
 reaches the same final state. When the blob store could not be opened at all, the message adds a fixed hint to check
-`IDEAPOT_BLOB_BACKEND` and its settings (no error text, key, path or endpoint).
+`IDEAPOT_BLOB_BACKEND` and its settings (no error text, key, path or endpoint). When it opened but is not the store the
+ledger is bound to (8.30), the message adds a second fixed hint that names `deletion-store check` and `deletion-store bind`
+(see Connecting the blob store: it says what each refusal means and what to do).
 `recovery-check --with-db` counts an unconfirmed request in `pending` (reading only: no stored text for any listed
 reference, an erasure record for each, every listed key missing with no version or delete marker under it, and the
 retention settings readable), so
 `--require-applied` fails with 16 until it is 0. The blob store is the one the application uses
-(`IDEAPOT_BLOB_BACKEND`, `IDEAPOT_BLOB_DIR` or `IDEAPOT_S3_*`); a CLI that cannot open it confirms no file original.
+(`IDEAPOT_BLOB_BACKEND`, `IDEAPOT_BLOB_DIR` or `IDEAPOT_S3_*`) and it counts only when it is also the one the ledger is
+bound to (8.30): a CLI that cannot open it, or that opens another store (an empty directory, another installation's bucket,
+a copy that lost its marker), confirms no file original, and neither command registers a store.
 A file that was uploaded after the backup is not in the restored ledger, so the pass does not know its key.
 When the person who may ask (the registrant or an administrator) asks again for a material whose request a replay wrote,
 the answer is the existing request's result (the same answer as a repeat of an ordinary request), not an error: nothing
@@ -737,7 +741,7 @@ blockers=<code>,<code>` on stdout and **exit 19**. It sums, and each missing pie
 | Code | Means |
 |------|-------|
 | `texts-not-removed` | A stored text of the request is still readable, or has no erasure record, or the store could not be read. |
-| `blobs-not-removed` | A file key still reads, a version, delete marker, retention or legal hold is still listed under a file key in the S3 bucket, a key's version history cannot be read to the end, no blob store could be opened (`IDEAPOT_BLOB_BACKEND` and its settings), or the bucket's retention settings cannot be confirmed. The same holds for an upload reserved for the material that no revision committed, and its key stays open until the upload's write has ended (the reservation has expired and is no longer reserved, and no put is outstanding). An unreadable key history is the same refusal as an unreadable bucket setting; there is no separate code or exit code (still 19). |
+| `blobs-not-removed` | A file key still reads, a version, delete marker, retention or legal hold is still listed under a file key in the S3 bucket, a key's version history cannot be read to the end, no blob store could be opened (`IDEAPOT_BLOB_BACKEND` and its settings), or the bucket's retention settings cannot be confirmed. The same holds when the blob store that was opened is not the one the ledger is bound to (the ledger has no binding, the store has no marker or another installation's: 8.30, `deletion-store check`), because an absence read there proves nothing; the line then says `blobs=present`. The same holds for an upload reserved for the material that no revision committed, and its key stays open until the upload's write has ended (the reservation has expired and is no longer reserved, and no put is outstanding). An unreadable key history is the same refusal as an unreadable bucket setting; there is no separate code or exit code (still 19). |
 | `trace-incomplete:<n>` | `n` AI outputs have no recorded provenance: whether they rest on the original is unknown. |
 | `record-not-durable` | No verified recovery record holds the request's own deletion effect together with its `RequestAccepted` (`record=unchecked` when no record is configured; `record=not-accepted` when the effect has no acceptance yet: run `recovery-resolve`; `record=not-in-record` when the record holds only another request's effect), or the ledger does not reflect it (`record=not-reflected`). With `record=durable:<n>`, `n` is the record segment that holds the request's `RequestAccepted` (before 8.29 it was the segment of the deletion intent; the acceptance is usually the next segment). |
 | `copy-retained:<kind>:until\|elapsed\|unknown` | A registered copy is not confirmed gone: its known retention end is ahead, has passed, or is not known. |
@@ -748,8 +752,9 @@ the recovery record's configuration or gate, which prints the recovery commands'
 `recovery-check` does. `register`, `gone` and `attest` all take `--topic` and read that the topic holds the request
 before they write, so a mistyped request id never creates a row. Exit codes: 2 usage, 11 no such request or copy
 (shared with the gate's `missing`; the class field says `no-such-request` or `no-such-copy` rather than `missing`),
-15 a store could not be read or written, 19 incomplete; a configured recovery record that fails the gate keeps the
-gate's codes (10, 12-14).
+15 a store could not be read or written, 19 incomplete, 20 a retention-elapsed statement refused, 21 an inventory statement
+refused, 22 `deletion-store` refused (see Connecting the blob store); a configured recovery record that fails the gate keeps
+the gate's codes (10, 12-14).
 
 `deletion-status` can complete only where the recovery record store is configured and verifies. Without it the line
 says `record=unchecked` and the request stays incomplete.
@@ -767,7 +772,8 @@ says `record=unchecked` and the request stays incomplete.
    and close the wrong one with `--evidence operator-removed`, a statement the product does not check.
 3. State that the list is complete with `deletion-copy attest --kind backup` and `--kind provider`, for each kind, **after
    the last registration**. It is refused (exit 21) while the request's texts or files are not confirmed removed by
-   reading: a backup made after the removal holds no body. A copy registered later makes the statement of its kind
+   reading (a file counts only when it is read as absent from the blob store the ledger is bound to, 8.30): a backup made
+   after the removal holds no body. A copy registered later makes the statement of its kind
    invalid; state it again. With no copy at all the statement is still required: the product cannot find copies itself, so
    an unattested list is never read as an empty one.
 4. The last required step makes `deletion-status` exit 0.
@@ -786,6 +792,97 @@ The visibility rules are 8.9's (see "What the requester sees (8.9)" below). Text
 members' own records (claims, concepts, links) are not copies and are not counted. The external signed checkpoint
 (`verify-ledger`, 8.10) is a separate check and does not feed this judgment.
 
+### Connecting the blob store (8.30)
+
+A file original counts as removed only when its key reads as absent, and "absent" means something only from the store the
+installation really uses: a CLI pointed at an empty directory, a store left over from a test or another installation's
+bucket would read every key as gone. The ledger is therefore **bound to one blob store**, and an absence read counts only
+from that store.
+
+- **The identity** is one opaque UUID. The ledger keeps it in one row (`blob_store_binding`, so it is in every database
+  dump); the store keeps the same UUID in one object named `.ideapot-store-id` at its root (the blob directory, or the
+  bucket root: no prefix), whose text is the hyphenated UUID and a line feed. An attachment key is a hyphenated UUID, so no
+  attachment can name, list or delete the marker. No path, URL, bucket or prefix is the identity: moving a store keeps it,
+  an empty replacement loses it.
+- **What it gates** is the proof of absence only: a key that reads as missing, the bucket's retention check and a key's
+  version-history check, in `deletion-status`, `deletion-copy attest`, the removal pass that `admin workbench` runs after a
+  deletion request, `recovery-apply` and `recovery-check --with-db`. Each such read first reads the marker of **that** store
+  and compares it with the ledger's id, every time. A missing, different or unreadable marker, or a ledger without a
+  binding, makes the read unconfirmed (`blobs-not-removed`, `attest` exit 21, `recovery-check --require-applied` exit 16,
+  `recovery-apply` exit 17). An object that is present is present in any store, and writes and deletes are unchanged. The
+  server and the daemon keep the store they are configured with.
+- **Nothing registers a store by itself.** No status, statement, removal pass, check or restore writes a binding or a
+  marker. Only `deletion-store bind` does.
+
+```bash
+cli deletion-store bind [--confirm-original-store]
+cli deletion-store check
+```
+
+`bind` prints `deletion-store: ok bind store=<uuid>`; `check` prints `deletion-store: ok check state=bound` and exit 0 only for
+the store the ledger is bound to (it is read-only). A refusal prints `deletion-store: FAIL <class>: <detail>` on stderr and
+exits **22**, and writes nothing (the marker, the ledger and the objects are as they were). Both commands read the
+environment of the application (`IDEAPOT_BLOB_BACKEND` and its settings, the database); a store that cannot be opened, or a
+ledger or store that cannot be read or written, is exit 15 `unavailable`.
+
+| Ledger | Store | `bind` |
+|---|---|---|
+| no binding | no marker, no objects | binds: the marker is written first (create-only) with a fresh id, then the ledger takes the same id |
+| no binding | no marker, holds objects | `needs-confirmation` (22); with `--confirm-original-store` it binds |
+| no binding | marked with another id | `foreign-marker` (22); with `--confirm-original-store` the ledger adopts that id and the marker is not touched |
+| bound | marker equal | ok, nothing written (a second run is idempotent) |
+| bound | marked with another id | `ledger-bound` (22), whatever the flag: a bound ledger never takes a different id |
+| bound | no marker, no objects | `empty-store` (22), whatever the flag: an empty store is not the original of a bound ledger |
+| bound | no marker, holds objects | `needs-confirmation` (22); with `--confirm-original-store` the store is marked with the ledger's id |
+
+A marker that is not exactly a hyphenated UUID and a line feed counts as unreadable: `bind` ends with exit 15 and writes
+nothing, and the product never replaces a marker: after you have checked that the object is only a damaged marker, remove it
+by hand and bind again. A `bind` that was interrupted after it wrote the marker but before the ledger took the id leaves a
+store with a marker and a ledger without a binding (`foreign-marker`): run `bind --confirm-original-store` again and the
+ledger adopts the marker's id. `check` has the classes `unbound` (the ledger has no binding, or the store has no marker), `mismatch` (the store is
+marked with another id) and `unreadable` (the marker or the store could not be read), all exit 22.
+
+**A new installation.** After `cli migrate` and, on S3, `cli blob-bucket create`, with the same `IDEAPOT_BLOB_*` or
+`IDEAPOT_S3_*` settings as the application:
+
+```bash
+scripts/pilot-release.sh compose run --rm --no-deps -T app /app/cli deletion-store bind
+scripts/pilot-release.sh compose run --rm --no-deps -T app /app/cli deletion-store check
+```
+
+**An existing installation** has no binding and a store that already holds objects. Check that the settings the command
+reads are the ones the application serves from (the endpoint and bucket of `.env`), because the product cannot tell: the
+flag is your statement that this is the original store.
+
+```bash
+scripts/pilot-release.sh compose run --rm --no-deps -T app /app/cli deletion-store bind --confirm-original-store
+scripts/pilot-release.sh compose run --rm --no-deps -T app /app/cli deletion-store check
+```
+
+Until this runs, no file original reads as removed (`deletion-status` says `blobs=present`) and `attest` is refused. Take a new backup
+afterwards: a backup carries the binding in the dump and the marker in the bucket copy, so only a backup taken after the
+connection restores a bound installation.
+
+**A restore that is refused for the binding.** A normal restore needs nothing: the dump brings the binding, the object copy
+brings the marker (the restore requires an empty target bucket and copies the backup's objects into it). The replay reads a
+file store only when the record holds a deletion, and then it refuses, exactly as it refuses any unconfirmed removal:
+`recovery-apply` exits 17 (`replay-failed`), `recovery-check --with-db --require-applied` exits 16, the failing step's
+message ends with the fixed hint that names `deletion-store`, **nothing is registered or written** (the ledger's binding and
+the store are untouched), no service was started and the incomplete-restore marker stays: never reopen the instance. What it
+means and what to do, in the restore project (its own database and `IDEAPOT_BLOB_*` or `IDEAPOT_S3_*` settings), where
+`deletion-store check` is the read-only probe that names the reason:
+
+| `check` says | Meaning | Operator action |
+|---|---|---|
+| `unbound`, and the restored ledger has no binding | The backup was taken before the installation was connected | Connect the live installation (above) and take a new backup. The restore script has no step that binds: an older set is proven only by hand in the isolated project (`deletion-store bind --confirm-original-store` against its restored database and bucket, which states that the bucket copy is the original store, then `recovery-apply --expected-head <the manifest's recovery_head>` and `recovery-check --with-db --require-applied`); the script's marker stays, so the instance is not reopened through the script |
+| `unbound`, and the restored ledger is bound | The target store has no marker: the copy did not carry it (a tool that skips hidden files) or the target is not the backup's bucket | Copy the marker object from the set's `objects/` into the bucket root, or redo the restore into an empty bucket as the Restore section says. A store that holds the original objects but lost the marker can be re-marked with `deletion-store bind --confirm-original-store`, which writes the ledger's own id |
+| `mismatch` | The target store is marked with another id: the settings point at another installation's store | Point `IDEAPOT_BLOB_*` or `IDEAPOT_S3_*` at the backup's own bucket. Never adopt another store: a bound ledger refuses it (`ledger-bound`) |
+| `unreadable` | The marker is damaged (not a UUID and a line feed) or the store cannot be read | Restore the marker object from the set, or repair access to the store, then check again |
+| `check` exits 15, or the hint says the blob store could not be opened | `IDEAPOT_BLOB_BACKEND` or its settings are wrong or incomplete | Correct the settings; the message names the variables to check, never a value |
+
+After the cause is fixed, `recovery-apply` is repeatable and reaches the same final state; the restore script redoes the whole
+restore from an empty database and bucket.
+
 ### Integration check (8.12)
 
 `e2e/deletion-audit-flow.spec.ts` drives one **synthetic** deletion end to end, and the signed-checkpoint check on a scratch ledger,
@@ -799,12 +896,17 @@ is never described as one.
   (`deletion-removal: stage=remaining reasons=inventory-unattested`, no `record-not-durable`) and the requester's row is read in the
   browser at each step: `Remaining` with only the inventory reason right after the request (the stored text is already removed;
   **Check again** repeats the same stage), the copy reason while a registered backup is retained, and "Deletion confirmed" only
-  after the operator's `gone` and both `attest` statements. The operator's refusals need a request whose removal is really not
-  confirmed, so the spec registers a small PDF original and requests its deletion through a CLI whose `IDEAPOT_BLOB_BACKEND=local`
-  and empty `IDEAPOT_BLOB_DIR` apply to that command only: the key stays in the stack's object store, `deletion-status` says
-  `blobs=present` and `blobs-not-removed`, and `attest` before the removal is read is refused (exit 21) and changes nothing; the
-  requester's **Check again** then removes the key through the server. `gone --evidence retention-elapsed` before the end is refused
-  (exit 20) and changes nothing.
+  after the operator's `gone` and both `attest` statements. The spec first connects the stack's ledger to the stack's own store
+  (`deletion-store bind --confirm-original-store`, idempotent, as an operator does for an existing installation) and checks it
+  with `deletion-store check`. The operator's refusals need a request whose removal is really not confirmed, so the spec
+  registers a small PDF original and requests its deletion through a CLI whose `IDEAPOT_BLOB_BACKEND=local` and an empty
+  `IDEAPOT_BLOB_DIR` apply to that command only. The empty directory, an unconnected one that holds a file and no marker, and
+  one marked with another UUID are then driven through `deletion-status`, both `attest` kinds and `deletion-store check`: none
+  reads the key as removed (`blobs=present` and `blobs-not-removed`, `attest` exit 21, `check` exit 22 with `unbound` or
+  `mismatch`) and the three directories are byte-identical afterwards. The operator's default environment (the stack's store)
+  still reads the key present, `attest` before the removal is read is refused (exit 21) and changes nothing; the
+  requester's **Check again** then removes the key through the server and the stack's store reads it removed.
+  `gone --evidence retention-elapsed` before the end is refused (exit 20) and changes nothing.
   `recovery-check --with-db` and the idempotent `recovery-apply --expected-head` run on the live stack. The row never shows a copy's
   label, kind or date, and the experience floor passes at 1440×900 and 390×844 at each stage (in Korean at the copy-retained stage).
 - **Checkpoint verification.** On a scratch ledger of the stack's own backend: the signed prefix passes, an append after the cutoff

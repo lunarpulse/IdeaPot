@@ -40,17 +40,17 @@ async fn main() {
             cmd @ ("recovery-init" | "recovery-check" | "recovery-apply" | "recovery-resolve"
             | "recovery-export" | "recovery-import"),
         ) => std::process::exit(recovery::run(cmd, &args[2..]).await),
-        Some(cmd @ ("deletion-status" | "deletion-copy")) => {
+        Some(cmd @ ("deletion-status" | "deletion-copy" | "deletion-store")) => {
             std::process::exit(deletion::run(cmd, &args[2..]).await)
         }
         Some(cmd) => {
             eprintln!("ideapot-cli: unknown subcommand '{cmd}'");
-            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing|connector-scope · blob-bucket create · checkpoint prepare|sign|public-key|verify|verify-ledger|publish · connectors check · db-state [--embedded] · deletion-status · deletion-copy register|gone|attest · migrate · recovery-init|check|apply|resolve|export|import · seed");
+            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing|connector-scope · blob-bucket create · checkpoint prepare|sign|public-key|verify|verify-ledger|publish · connectors check · db-state [--embedded] · deletion-status · deletion-copy register|gone|attest · deletion-store bind|check · migrate · recovery-init|check|apply|resolve|export|import · seed");
             std::process::exit(1);
         }
         None => {
             eprintln!("ideapot-cli: subcommand required");
-            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing|connector-scope · blob-bucket create · checkpoint prepare|sign|public-key|verify|verify-ledger|publish · connectors check · db-state [--embedded] · deletion-status · deletion-copy register|gone|attest · migrate · recovery-init|check|apply|resolve|export|import · seed");
+            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing|connector-scope · blob-bucket create · checkpoint prepare|sign|public-key|verify|verify-ledger|publish · connectors check · db-state [--embedded] · deletion-status · deletion-copy register|gone|attest · deletion-store bind|check · migrate · recovery-init|check|apply|resolve|export|import · seed");
             std::process::exit(1);
         }
     };
@@ -1469,8 +1469,8 @@ async fn admin_workbench(args: &[String]) -> Result<(), Box<dyn std::error::Erro
         .ok_or("workbench request failed")?;
     // The deleting role also serves the command, so a store that cannot be
     // opened still stops it before it commits.
-    let eraser = ideapot_adapters::blob_backend::blob_eraser_from_env().await?;
-    let blobs: Arc<dyn ideapot_application::BlobStorePort> = eraser.clone();
+    let identity = ideapot_adapters::blob_backend::blob_identity_store_from_env().await?;
+    let blobs: Arc<dyn ideapot_application::BlobStorePort> = identity.clone();
     let result = ideapot_application::services::workbench::handle_workbench(
         ideapot_application::WorkbenchCommandPorts {
             commit: backend.commit.as_ref(),
@@ -1491,9 +1491,12 @@ async fn admin_workbench(args: &[String]) -> Result<(), Box<dyn std::error::Erro
     .map_err(|_| "workbench request failed")?;
     println!("{}", serde_json::to_string(&result)?);
     if let Some((topic_id, material_id)) = requested_deletion {
+        // The command's writes went through the plain store; the removal pass
+        // reads absence only from the store the ledger is bound to (8.30).
+        let bound = deletion::bound_eraser(&backend, identity).await;
         let line = deletion::removal_after_request(
             &backend,
-            Some(eraser.as_ref()),
+            Some(&bound),
             principal_id,
             topic_id,
             material_id,

@@ -14,6 +14,7 @@ pub mod attention;
 pub mod authorization_filter;
 pub mod automatic_questions;
 pub mod automation_policy;
+pub mod blob_binding;
 pub mod blob_erasure;
 pub mod breadth_depth;
 pub mod claim_drafts;

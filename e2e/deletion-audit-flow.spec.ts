@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -64,6 +64,11 @@ function expectExit(outcome: Outcome, code: number, what: string) {
   expect(outcome.code, `${what}: ${outcome.stderr}`).toBe(code);
 }
 
+/** Every file of a local blob directory with its bytes (hex), so a spec can prove that a command left the directory exactly as it was. */
+function directoryContents(directory: string): Record<string, string> {
+  return Object.fromEntries(readdirSync(directory).sort().map((name) => [name, readFileSync(join(directory, name)).toString("hex")]));
+}
+
 /**
  * Runs one workbench command through the CLI as `as` like `support.workbench`, but returns the exit code and both streams: a deletion request prints its
  * result JSON on stdout and, after the removal pass the CLI runs once (8.19), one `deletion-removal: stage=...` line on stderr.
@@ -115,6 +120,16 @@ test("a deletion is confirmed to the requester only after every operator step, a
     const copyDate = "2099-12-31";
     const en = sentences.en;
     const stage = deletionStage.en;
+
+    // S0a: the operator connects this installation to its blob store (8.30), the step an existing installation takes once: the stack's ledger is bound to the
+    // stack's own store (the CLI's default environment is the stack's, `process.env`), which already holds objects of the other specs, so the operator states
+    // that it is the original store. The command is idempotent, so a stack that was bound before keeps its id. From here on only that store's absence counts.
+    const bound = cliOutcome(["deletion-store", "bind", "--confirm-original-store"], env);
+    expectExit(bound, 0, "deletion-store bind of the stack's own store");
+    expect(bound.stdout).toMatch(/^deletion-store: ok bind store=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/m);
+    const probedOwn = cliOutcome(["deletion-store", "check"], env);
+    expectExit(probedOwn, 0, "deletion-store check of the stack's own store");
+    expect(probedOwn.stdout).toContain("check state=bound");
 
     // S0: a topic with an owner and an observer, two text materials A and B, and a small PDF original C. A's deletion is requested through the operator CLI
     // (the recovery record configured, so the request is recorded); the CLI removes A's stored text once right after it commits and prints the stage it read.
@@ -202,19 +217,46 @@ test("a deletion is confirmed to the requester only after every operator step, a
     expect(unattested.stdout).not.toContain("record-not-durable");
     expect(unattested.stdout).not.toContain("texts-not-removed");
 
-    // S2b: the operator's refusals need a request whose removal is really not confirmed, which a CLI request no longer leaves. C is a file material:
-    // its deletion is requested through a CLI whose blob settings point at an empty local directory (this command's environment only). The CLI removes
-    // the texts and finds the key absent in the store it was pointed at, while the stack's object store still holds it.
-    const emptyBlobDirectory = mkdtempSync(join(directory, "empty-blobs-"));
+    // S2b: the operator's refusals need a request whose removal is really not confirmed. C is a file material: its object sits in the stack's store, the one
+    // bound at S0a. Three other directories stand for a CLI pointed at the wrong store (this command's environment only): an empty one, an unconnected one that
+    // holds a file and no marker, and one marked by another installation. No absence read there may count: the request of C through the first one removes the
+    // texts and cannot confirm the key, and status and both inventory statements through any of the three stay unconfirmed while the real object remains.
+    const wrongStores = {
+      empty: mkdtempSync(join(directory, "empty-blobs-")),
+      unconnected: mkdtempSync(join(directory, "unconnected-blobs-")),
+      foreign: mkdtempSync(join(directory, "foreign-blobs-")),
+    };
+    writeFileSync(join(wrongStores.unconnected, randomUUID()), `an original of another installation ${unique}`);
+    writeFileSync(join(wrongStores.foreign, ".ideapot-store-id"), `${randomUUID()}\n`);
+    const wrongEnv = (blobDirectory: string): NodeJS.ProcessEnv => ({ ...env, IDEAPOT_BLOB_BACKEND: "local", IDEAPOT_BLOB_DIR: blobDirectory });
+    const untouched = Object.fromEntries(Object.entries(wrongStores).map(([name, blobDirectory]) => [name, directoryContents(blobDirectory)]));
     const commandIdC = randomUUID();
-    const requestedC = workbenchOutcome(directory, topic, "tracer_owner", { RequestMaterialDeletion: { material_id: c } },
-      { ...env, IDEAPOT_BLOB_BACKEND: "local", IDEAPOT_BLOB_DIR: emptyBlobDirectory }, commandIdC);
-    expectExit(requestedC, 0, "request C's deletion with the blob settings pointed away");
+    const requestedC = workbenchOutcome(directory, topic, "tracer_owner", { RequestMaterialDeletion: { material_id: c } }, wrongEnv(wrongStores.empty), commandIdC);
+    expectExit(requestedC, 0, "request C's deletion with the blob settings pointed at an empty directory");
     expect(JSON.parse(requestedC.stdout).target_id, "stdout is the result JSON").toBe(c);
-    expect(requestedC.stderr).toMatch(/^deletion-removal: stage=remaining reasons=inventory-unattested$/m);
+    // The removal pass could not read the key as absent in a store that is not the ledger's: the file is still open and the stage says so.
+    expect(requestedC.stderr).toMatch(/^deletion-removal: stage=removing reasons=blobs-not-removed,inventory-unattested$/m);
     const requestC = uuidV5(causeNamespace, `${seeded.accountId("tracer_owner")}:${commandIdC}:${topic}:${c}`);
     const statusOfC = () => operator(["deletion-status", "--topic", topic, "--request", requestC]);
-    // The operator's own default environment reads the key still present: the judgment is not complete and says why.
+    for (const [name, blobDirectory] of Object.entries(wrongStores)) {
+      const through = (args: string[]) => cliOutcome(args, wrongEnv(blobDirectory));
+      const wrongStatus = through(["deletion-status", "--topic", topic, "--request", requestC]);
+      expectExit(wrongStatus, 19, `deletion-status of C read through the ${name} directory`);
+      expect(wrongStatus.stdout, `the ${name} directory`).toContain("texts=removed");
+      expect(wrongStatus.stdout, `the ${name} directory`).toContain("blobs=present");
+      expect(wrongStatus.stdout, `the ${name} directory`).toContain("blobs-not-removed");
+      expect(wrongStatus.stdout, `the ${name} directory`).not.toContain("blobs=removed");
+      expect(wrongStatus.stdout, `the ${name} directory`).toContain("complete=false");
+      for (const kind of ["backup", "provider"]) {
+        expectExit(through(["deletion-copy", "attest", "--topic", topic, "--request", requestC, "--kind", kind]), 21, `attest ${kind} of C through the ${name} directory`);
+      }
+      const probe = through(["deletion-store", "check"]);
+      expectExit(probe, 22, `deletion-store check through the ${name} directory`);
+      expect(probe.stderr).toContain(`deletion-store: FAIL ${name === "foreign" ? "mismatch" : "unbound"}: `);
+    }
+    // No command created, changed or removed anything in a directory it was pointed at: no marker, no object, the foreign marker's bytes untouched.
+    for (const [name, blobDirectory] of Object.entries(wrongStores)) expect(directoryContents(blobDirectory), `the ${name} directory`).toEqual(untouched[name]);
+    // The operator's own default environment (the stack's store) still holds C's bytes: it reads the key present, the judgment is not complete and says why.
     const unremoved = statusOfC();
     expectExit(unremoved, 19, "deletion-status of C with its key still in the object store");
     expect(unremoved.stdout).toContain("texts=removed");
@@ -224,6 +266,7 @@ test("a deletion is confirmed to the requester only after every operator step, a
     // The operator's inventory statement is refused while the removal is not read as done, and it writes nothing.
     const refused = operator(["deletion-copy", "attest", "--topic", topic, "--request", requestC, "--kind", "backup"]);
     expectExit(refused, 21, "attest before the removal is read");
+    expectExit(operator(["deletion-copy", "attest", "--topic", topic, "--request", requestC, "--kind", "provider"]), 21, "attest of the provider inventory before the removal is read");
     const afterRefusal = statusOfC();
     expectExit(afterRefusal, 19, "deletion-status of C after the refused attest");
     expect(afterRefusal.stdout).toBe(unremoved.stdout);

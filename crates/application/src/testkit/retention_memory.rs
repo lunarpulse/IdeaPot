@@ -19,6 +19,7 @@ use crate::{PortError, Uuid};
 struct Rows {
     copies: BTreeMap<(Uuid, CopyKind, String), RetainedCopy>,
     attestations: BTreeMap<(Uuid, CopyKind), i64>,
+    blob_store: Option<Uuid>,
 }
 
 #[derive(Default)]
@@ -117,5 +118,15 @@ impl RetentionTrackerPort for MemoryRetention {
             copies,
             attestations,
         })
+    }
+
+    async fn blob_store_binding(&self) -> Result<Option<Uuid>, PortError> {
+        let rows = self.rows()?;
+        Ok(rows.blob_store)
+    }
+
+    async fn bind_blob_store(&self, store_id: Uuid) -> Result<Uuid, PortError> {
+        let mut rows = self.rows()?;
+        Ok(*rows.blob_store.get_or_insert(store_id))
     }
 }

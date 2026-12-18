@@ -1005,6 +1005,44 @@ impl RetentionTrackerPort for TursoCommit {
             attestations,
         })
     }
+
+    async fn blob_store_binding(&self) -> Result<Option<Uuid>, PortError> {
+        let connection = super::connect(&self.database)?;
+        select_binding(&connection).await
+    }
+
+    async fn bind_blob_store(&self, store_id: Uuid) -> Result<Uuid, PortError> {
+        let _barrier = self.barrier.lock().await;
+        let mut connection = super::connect(&self.database)?;
+        let transaction = begin_immediate(&mut connection).await?;
+        let outcome = async {
+            execute(
+                &transaction,
+                "INSERT INTO blob_store_binding(singleton,store_id) \
+                 SELECT 1,? WHERE NOT EXISTS (SELECT 1 FROM blob_store_binding)",
+                vec![T(store_id.to_string())],
+            )
+            .await?;
+            select_binding(&transaction)
+                .await?
+                .ok_or_else(|| storage_error("blob store binding is not readable"))
+        }
+        .await;
+        settle(transaction, outcome).await
+    }
+}
+
+/// The id of the blob store the ledger is bound to, if any.
+async fn select_binding(connection: &::turso::Connection) -> Result<Option<Uuid>, PortError> {
+    let rows = query(
+        connection,
+        "SELECT store_id FROM blob_store_binding WHERE singleton=1",
+        vec![],
+    )
+    .await?;
+    rows.first()
+        .map(|row| super::topic_store::canonical_uuid("store_id", &row.text(0)?))
+        .transpose()
 }
 
 #[async_trait::async_trait]

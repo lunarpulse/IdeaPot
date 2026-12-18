@@ -18,6 +18,13 @@
 //! pass outlive the shared 20 s limit (`unreadable`, the test waits the real
 //! limit out). Either way the command exits 0 with the same JSON and the
 //! request stands.
+//!
+//! The `blob_binding_*` tests (8.30) point the same binary at a blob store that
+//! is not the one the file original lives in (an empty directory, a directory
+//! of unrelated files, a directory marked by another installation) and expect
+//! that no absence read there confirms anything: no removal, no attestation,
+//! no applied restore. The control runs the same calls against the real store
+//! after `deletion-store bind`.
 // The sandbox is a real temporary directory managed with std::fs.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 #![allow(clippy::expect_used)]
@@ -37,8 +44,9 @@ use ideapot_adapters::{
     turso::{migrate, open_dev_database, TursoCommit},
 };
 use ideapot_application::{
-    AttachmentReservation, BlobKey, BlobStorePort, ContentRef, ContentStorePort, DomainEvent,
-    LedgerReaderPort, ReservationState,
+    AttachmentReservation, BlobKey, BlobRef, BlobStoreError, BlobStoreIdentityPort, BlobStorePort,
+    ContentRef, ContentStorePort, DomainEvent, LedgerReaderPort, ReservationState,
+    RetentionTrackerPort,
 };
 use ideapot_kernel::Uuid;
 
@@ -116,6 +124,26 @@ fn blob_settings(blobs: &Stub) -> S3Settings {
 /// [`cli`] with the blob store of `blobs` (S3) instead of the local directory
 /// when given.
 fn cli_with(sandbox: &Sandbox, stub: &Stub, blobs: Option<&Stub>, args: &[&str]) -> Outcome {
+    cli_on(sandbox, stub, blobs.map_or(Store::Default, Store::S3), args)
+}
+
+/// The blob store a process of the binary is pointed at.
+#[derive(Clone, Copy)]
+enum Store<'a> {
+    /// The local directory `blobs` of the sandbox.
+    Default,
+    /// The S3 blob store of a stub.
+    S3(&'a Stub),
+    /// Another local directory.
+    Dir(&'a str),
+}
+
+/// [`cli`] on the blob store `store`.
+fn cli_on(sandbox: &Sandbox, stub: &Stub, store: Store<'_>, args: &[&str]) -> Outcome {
+    let blob_dir = match store {
+        Store::Dir(dir) => dir.to_owned(),
+        Store::Default | Store::S3(_) => sandbox.text("blobs"),
+    };
     let mut command = Command::new(env!("CARGO_BIN_EXE_ideapot-cli"));
     command
         .args(args)
@@ -125,11 +153,11 @@ fn cli_with(sandbox: &Sandbox, stub: &Stub, blobs: Option<&Stub>, args: &[&str])
         .env("IDEAPOT_BACKEND", "turso")
         .env("IDEAPOT_TURSO_DB_PATH", sandbox.text("ledger.db"))
         .env("CURSOR_KEY", "11".repeat(32))
-        .env("IDEAPOT_BLOB_DIR", sandbox.text("blobs"))
+        .env("IDEAPOT_BLOB_DIR", blob_dir)
         .env("REMOVAL_OWNER_PASSWORD", "removal-owner-password")
         .env("REMOVAL_SECOND_PASSWORD", "removal-second-password");
     recovery_env(&mut command, stub);
-    if let Some(blobs) = blobs {
+    if let Store::S3(blobs) = store {
         blob_env(&mut command, blobs);
     }
     let output = command.output().expect("run ideapot-cli");
@@ -237,10 +265,20 @@ fn workbench_with(
     blobs: Option<&Stub>,
     command_path: &str,
 ) -> Outcome {
-    cli_with(
+    workbench_on(
         sandbox,
         stub,
-        blobs,
+        blobs.map_or(Store::Default, Store::S3),
+        command_path,
+    )
+}
+
+/// [`workbench`] on the blob store `store`.
+fn workbench_on(sandbox: &Sandbox, stub: &Stub, store: Store<'_>, command_path: &str) -> Outcome {
+    cli_on(
+        sandbox,
+        stub,
+        store,
         &[
             "admin",
             "workbench",
@@ -294,8 +332,28 @@ fn removal_lines(outcome: &Outcome) -> Vec<&str> {
 /// A topic whose one material is a file: the object is written into `blobs`,
 /// its key is reserved for the owner in the ledger (no target material) and
 /// the material is registered through `admin workbench` on the S3 blob store.
+/// The installation is then connected to its original store the way an
+/// operator does it (`deletion-store bind --confirm-original-store`, 8.30), so
+/// the removal and the status that follow read absence from a bound store.
 /// Returns the topic and the material.
 async fn file_material(sandbox: &Sandbox, record: &Stub, blobs: &Stub) -> (Uuid, Uuid) {
+    let (topic_id, material_id, _) = file_material_blob(sandbox, record, blobs).await;
+    let bound = bind_store(sandbox, record, blobs);
+    assert_eq!(
+        bound.code, 0,
+        "bind stdout: {} stderr: {}",
+        bound.stdout, bound.stderr
+    );
+    (topic_id, material_id)
+}
+
+/// [`file_material`] that also returns the reference of the original written
+/// into `blobs`.
+async fn file_material_blob(
+    sandbox: &Sandbox,
+    record: &Stub,
+    blobs: &Stub,
+) -> (Uuid, Uuid, BlobRef) {
     let output = seed_output(sandbox, record);
     let topic_id = uuid_of(&output["topics"][0]["topic_id"]);
     let owner_id = output["people"]
@@ -353,7 +411,7 @@ async fn file_material(sandbox: &Sandbox, record: &Stub, blobs: &Stub) -> (Uuid,
     assert_eq!(registered.code, 0, "stderr: {}", registered.stderr);
     let result: ideapot_wire::WorkbenchResultWire =
         serde_json::from_str(&registered.stdout).expect("stdout is the result JSON");
-    (topic_id, result.target_id)
+    (topic_id, result.target_id, blob)
 }
 
 /// The `deletion-status` process for the request of `material_id`, read after
@@ -439,13 +497,25 @@ fn request_deletion(
     topic_id: Uuid,
     material_id: Uuid,
 ) -> Outcome {
+    request_deletion_on(sandbox, record, Store::S3(blobs), topic_id, material_id)
+}
+
+/// The deletion request of `material_id` as a process run on the blob store
+/// `store`.
+fn request_deletion_on(
+    sandbox: &Sandbox,
+    record: &Stub,
+    store: Store<'_>,
+    topic_id: Uuid,
+    material_id: Uuid,
+) -> Outcome {
     let command = serde_json::json!({
         "command_id": Uuid::now_v7(),
         "topic_id": topic_id,
         "action": { "RequestMaterialDeletion": { "material_id": material_id } }
     });
     let command_path = command_file(sandbox, "request-file.json", &command);
-    workbench_with(sandbox, record, Some(blobs), &command_path)
+    workbench_on(sandbox, record, store, &command_path)
 }
 
 async fn migrated_sandbox() -> Sandbox {
@@ -761,4 +831,719 @@ async fn a_copy_command_needs_the_topic_that_holds_the_request_and_registers_not
         "{}",
         known.stdout
     );
+}
+
+// ── 8.30: absence is evidence only from the store the ledger is bound to ─────
+
+/// Exit 0 and the `<command>: ok ...` line of stdout.
+fn ok_line(outcome: &Outcome, command: &str) -> String {
+    assert_eq!(
+        outcome.code, 0,
+        "{command} stdout: {} stderr: {}",
+        outcome.stdout, outcome.stderr
+    );
+    let prefix = format!("{command}: ok ");
+    outcome
+        .stdout
+        .lines()
+        .find(|line| line.starts_with(&prefix))
+        .unwrap_or_else(|| panic!("no `{prefix}` line in stdout: {}", outcome.stdout))
+        .to_owned()
+}
+
+/// The exit code and the `<command>: FAIL <class>: ...` line of stderr.
+fn fail_line(outcome: &Outcome, command: &str, code: i32, class: &str) -> String {
+    assert_eq!(
+        outcome.code, code,
+        "{command} stdout: {} stderr: {}",
+        outcome.stdout, outcome.stderr
+    );
+    let prefix = format!("{command}: FAIL {class}: ");
+    outcome
+        .stderr
+        .lines()
+        .find(|line| line.starts_with(&prefix))
+        .unwrap_or_else(|| panic!("no `{prefix}` line in stderr: {}", outcome.stderr))
+        .to_owned()
+}
+
+fn field(line: &str, key: &str) -> String {
+    let prefix = format!("{key}=");
+    line.split_whitespace()
+        .find_map(|token| token.strip_prefix(prefix.as_str()))
+        .unwrap_or_else(|| panic!("no `{key}` in: {line}"))
+        .to_owned()
+}
+
+/// Every file of a local store directory with its bytes.
+fn snapshot(dir: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    std::fs::read_dir(dir)
+        .expect("read the store directory")
+        .map(|entry| {
+            let entry = entry.expect("a directory entry");
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                std::fs::read(entry.path()).expect("read a store file"),
+            )
+        })
+        .collect()
+}
+
+/// `deletion-store bind --confirm-original-store` for the S3 store of `blobs`:
+/// the operator states that this is the store the installation has always used.
+fn bind_store(sandbox: &Sandbox, record: &Stub, blobs: &Stub) -> Outcome {
+    cli_on(
+        sandbox,
+        record,
+        Store::S3(blobs),
+        &["deletion-store", "bind", "--confirm-original-store"],
+    )
+}
+
+/// What the operator's commands answer for one deletion request on one store.
+struct BindingCalls {
+    status: Outcome,
+    backup: Outcome,
+    provider: Outcome,
+    check: Outcome,
+    apply: Outcome,
+}
+
+/// `deletion-status`, both kinds of `attest`, `recovery-check --with-db
+/// --require-applied` and `recovery-apply` (at the head of a plain
+/// `recovery-check`), each as a process on `store`.
+fn binding_calls(
+    sandbox: &Sandbox,
+    record: &Stub,
+    store: Store<'_>,
+    topic_id: Uuid,
+    request_event: Uuid,
+) -> BindingCalls {
+    let topic = topic_id.to_string();
+    let request = request_event.to_string();
+    let run = |args: &[&str]| cli_on(sandbox, record, store, args);
+    let attest = |kind: &str| {
+        run(&[
+            "deletion-copy",
+            "attest",
+            "--topic",
+            &topic,
+            "--request",
+            &request,
+            "--kind",
+            kind,
+        ])
+    };
+    let status = run(&["deletion-status", "--topic", &topic, "--request", &request]);
+    let backup = attest("backup");
+    let provider = attest("provider");
+    let head = field(
+        &ok_line(&run(&["recovery-check"]), "recovery-check"),
+        "head",
+    );
+    let check = run(&["recovery-check", "--with-db", "--require-applied"]);
+    let apply = run(&["recovery-apply", "--expected-head", &head]);
+    BindingCalls {
+        status,
+        backup,
+        provider,
+        check,
+        apply,
+    }
+}
+
+/// The deletion request of the file material is requested through a CLI that
+/// is pointed at a store that is not the original's, with `prepare` putting
+/// that store's directory into its state. Afterwards nothing may read as
+/// removed: status names the blobs as present, both attestations are refused,
+/// the restore is not applied, the real original is still readable and the
+/// other directory is byte for byte what `prepare` left. The ledger stays
+/// unbound.
+async fn assert_wrong_store_confirms_nothing(prepare: fn(&std::path::Path)) {
+    assert_wrong_store(prepare, false).await;
+}
+
+/// [`assert_wrong_store_confirms_nothing`] for an installation the operator
+/// connected to its real store (`bound`) or not: the other directory is no
+/// better evidence in either case, and the ledger's binding and the real
+/// store's marker are what they were.
+async fn assert_wrong_store(prepare: fn(&std::path::Path), bound: bool) {
+    let sandbox = migrated_sandbox().await;
+    let record = Stub::start();
+    make_record(&record, &[]).await;
+    let real = Stub::start_in(BLOB_BUCKET);
+    let (topic_id, material_id, blob) = file_material_blob(&sandbox, &record, &real).await;
+    if bound {
+        let connected = bind_store(&sandbox, &record, &real);
+        assert_eq!(
+            connected.code, 0,
+            "bind stdout: {} stderr: {}",
+            connected.stdout, connected.stderr
+        );
+    }
+    let binding = ledger_binding(&sandbox).await;
+    assert_eq!(
+        binding.is_some(),
+        bound,
+        "the ledger is bound only if bound"
+    );
+    let reader = S3BlobStore::connect(blob_settings(&real))
+        .await
+        .expect("connect the real store");
+    let real_marker = reader.read_identity().await.expect("read the real marker");
+    assert_eq!(real_marker, binding, "the real store is marked as bound");
+
+    let other = sandbox.0.join("other-store");
+    std::fs::create_dir_all(&other).expect("create the other store");
+    prepare(&other);
+    let before = snapshot(&other);
+    let other_text = sandbox.text("other-store");
+    let store = Store::Dir(&other_text);
+
+    let requested = request_deletion_on(&sandbox, &record, store, topic_id, material_id);
+    assert_eq!(
+        requested.code, 0,
+        "the request stands: stdout: {} stderr: {}",
+        requested.stdout, requested.stderr
+    );
+    // The removal pass deleted the key in the other store, could not read it as
+    // absent there, and says that the file is still open.
+    assert_eq!(
+        removal_lines(&requested),
+        [REMOVING_LINE],
+        "{}",
+        requested.stderr
+    );
+    let (_, request_event, _) = material_state(&sandbox, material_id).await;
+    let request_event = request_event.expect("the request stands in the ledger");
+
+    let calls = binding_calls(&sandbox, &record, store, topic_id, request_event);
+    assert_eq!(
+        calls.status.code, 19,
+        "stdout: {} stderr: {}",
+        calls.status.stdout, calls.status.stderr
+    );
+    assert!(
+        calls.status.stdout.contains("complete=false")
+            && calls.status.stdout.contains("blobs=present")
+            && calls.status.stdout.contains("blobs-not-removed")
+            && !calls.status.stdout.contains("blobs=removed"),
+        "{}",
+        calls.status.stdout
+    );
+    // The restore refuses and its message points at the binding.
+    let check = fail_line(&calls.check, "recovery-check", 16, "unapplied");
+    assert!(check.contains("deletion-store check"), "{check}");
+    let apply = fail_line(&calls.apply, "recovery-apply", 17, "replay-failed");
+    assert!(apply.contains("deletion-store check"), "{apply}");
+    for attest in [&calls.backup, &calls.provider] {
+        let line = fail_line(attest, "deletion-copy", 21, "not-removed");
+        assert!(line.contains("deletion-store check"), "{line}");
+    }
+
+    reader
+        .get(&blob)
+        .await
+        .expect("the original is still in the real store");
+    assert_eq!(
+        snapshot(&other),
+        before,
+        "no marker or object was written, changed or removed in the other store"
+    );
+    assert_eq!(
+        ledger_binding(&sandbox).await,
+        binding,
+        "no command registered, changed or dropped the ledger's binding"
+    );
+    assert_eq!(
+        reader.read_identity().await.expect("read the real marker"),
+        real_marker,
+        "the real store's marker is untouched"
+    );
+}
+
+#[tokio::test]
+async fn blob_binding_an_empty_directory_confirms_no_removal() {
+    assert_wrong_store_confirms_nothing(|_| {}).await;
+}
+
+#[tokio::test]
+async fn blob_binding_an_unconnected_store_confirms_no_removal() {
+    assert_wrong_store_confirms_nothing(|dir| {
+        std::fs::write(
+            dir.join(Uuid::new_v4().to_string()),
+            b"an original of another installation",
+        )
+        .expect("write an unrelated object");
+        std::fs::write(dir.join("notes.txt"), b"not an attachment").expect("write a stray file");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn blob_binding_another_installations_marker_confirms_no_removal() {
+    assert_wrong_store_confirms_nothing(|dir| {
+        std::fs::write(
+            dir.join(".ideapot-store-id"),
+            format!("{}\n", Uuid::new_v4()),
+        )
+        .expect("write the marker of another installation");
+    })
+    .await;
+}
+
+/// The control of the three tests above: the same calls against the real
+/// store, after the operator bound it (`deletion-store bind`, the only step
+/// that does not exist before 8.30), confirm the removal: the file original is
+/// gone, status names the blobs as removed, both attestations succeed and the
+/// restore applies.
+#[tokio::test]
+async fn blob_binding_the_real_store_confirms_the_removal_after_binding() {
+    let sandbox = migrated_sandbox().await;
+    let record = Stub::start();
+    make_record(&record, &[]).await;
+    let real = Stub::start_in(BLOB_BUCKET);
+    let (topic_id, material_id, blob) = file_material_blob(&sandbox, &record, &real).await;
+
+    let bound = bind_store(&sandbox, &record, &real);
+    assert_eq!(
+        bound.code, 0,
+        "bind stdout: {} stderr: {}",
+        bound.stdout, bound.stderr
+    );
+
+    let requested = request_deletion(&sandbox, &record, &real, topic_id, material_id);
+    assert_eq!(requested.code, 0, "stderr: {}", requested.stderr);
+    assert_eq!(
+        removal_lines(&requested),
+        [REMOVAL_LINE],
+        "{}",
+        requested.stderr
+    );
+    let (_, request_event, _) = material_state(&sandbox, material_id).await;
+    let request_event = request_event.expect("the request stands in the ledger");
+
+    let calls = binding_calls(&sandbox, &record, Store::S3(&real), topic_id, request_event);
+    assert_eq!(
+        calls.status.code, 19,
+        "stdout: {} stderr: {}",
+        calls.status.stdout, calls.status.stderr
+    );
+    assert!(
+        calls.status.stdout.contains("texts=removed")
+            && calls.status.stdout.contains("blobs=removed")
+            && !calls.status.stdout.contains("blobs-not-removed"),
+        "{}",
+        calls.status.stdout
+    );
+    ok_line(&calls.backup, "deletion-copy");
+    ok_line(&calls.provider, "deletion-copy");
+    ok_line(&calls.check, "recovery-check");
+    ok_line(&calls.apply, "recovery-apply");
+
+    let reader = S3BlobStore::connect(blob_settings(&real))
+        .await
+        .expect("connect the real store");
+    assert!(
+        matches!(reader.get(&blob).await, Err(BlobStoreError::Missing(_))),
+        "the original was removed from the real store"
+    );
+}
+
+// ── 8.30 part B: the bound path through the binary ───────────────────────────
+
+const MARKER_FILE: &str = ".ideapot-store-id";
+
+/// A directory marker that holds an id that is not any ledger's.
+fn plant_foreign_marker(dir: &std::path::Path) {
+    std::fs::write(dir.join(MARKER_FILE), format!("{}\n", Uuid::new_v4()))
+        .expect("write the marker of another installation");
+}
+
+/// Objects of another installation and a stray file, no marker.
+fn plant_unrelated_objects(dir: &std::path::Path) {
+    std::fs::write(
+        dir.join(Uuid::new_v4().to_string()),
+        b"an original of another installation",
+    )
+    .expect("write an unrelated object");
+    std::fs::write(dir.join("notes.txt"), b"not an attachment").expect("write a stray file");
+}
+
+/// A marker that is not a UUID and a line feed.
+fn plant_unreadable_marker(dir: &std::path::Path) {
+    std::fs::write(dir.join(MARKER_FILE), b"not an identity").expect("write a broken marker");
+}
+
+/// The id the ledger file is bound to.
+async fn ledger_binding(sandbox: &Sandbox) -> Option<Uuid> {
+    let database = open_dev_database(&sandbox.text("ledger.db"))
+        .await
+        .expect("open ledger");
+    TursoCommit::new(database)
+        .blob_store_binding()
+        .await
+        .expect("read the binding")
+}
+
+/// A new local store directory of the sandbox, `prepare`d, as the text a
+/// [`Store::Dir`] takes.
+fn local_store(sandbox: &Sandbox, name: &str, prepare: fn(&std::path::Path)) -> String {
+    std::fs::create_dir_all(sandbox.0.join(name)).expect("create the store directory");
+    prepare(&sandbox.0.join(name));
+    sandbox.text(name)
+}
+
+/// What a local store directory holds.
+fn files_of(dir: &str) -> std::collections::BTreeMap<String, Vec<u8>> {
+    snapshot(std::path::Path::new(dir))
+}
+
+/// The text of the marker of a local store directory.
+fn marker_of(dir: &str) -> Option<String> {
+    std::fs::read_to_string(std::path::Path::new(dir).join(MARKER_FILE)).ok()
+}
+
+/// `deletion-store bind` on the local directory `dir`.
+fn bind_on(sandbox: &Sandbox, record: &Stub, dir: &str, confirm: bool) -> Outcome {
+    let mut args = vec!["deletion-store", "bind"];
+    if confirm {
+        args.push("--confirm-original-store");
+    }
+    cli_on(sandbox, record, Store::Dir(dir), &args)
+}
+
+/// `deletion-store check` on `store`.
+fn check_on(sandbox: &Sandbox, record: &Stub, store: Store<'_>) -> Outcome {
+    cli_on(sandbox, record, store, &["deletion-store", "check"])
+}
+
+/// A migrated ledger and a recovery record, nothing else.
+async fn bare_installation() -> (Sandbox, Stub) {
+    let sandbox = migrated_sandbox().await;
+    let record = Stub::start();
+    make_record(&record, &[]).await;
+    (sandbox, record)
+}
+
+/// A `deletion-store bind` that is refused with exit `code` and `class`, and
+/// leaves the store directory and the ledger's binding exactly as they were.
+async fn assert_bind_refused(
+    sandbox: &Sandbox,
+    record: &Stub,
+    dir: &str,
+    confirm: bool,
+    code: i32,
+    class: &str,
+) {
+    let files = files_of(dir);
+    let binding = ledger_binding(sandbox).await;
+    let refused = bind_on(sandbox, record, dir, confirm);
+    fail_line(&refused, "deletion-store", code, class);
+    assert!(refused.stdout.is_empty(), "{}", refused.stdout);
+    assert_eq!(files_of(dir), files, "{class}: the store was written");
+    assert_eq!(
+        ledger_binding(sandbox).await,
+        binding,
+        "{class}: the ledger's binding changed"
+    );
+}
+
+/// An installation bound to a fresh empty local store; returns its id and the
+/// store directory.
+async fn bound_to_a_local_store(sandbox: &Sandbox, record: &Stub, name: &str) -> (String, String) {
+    let dir = local_store(sandbox, name, |_| {});
+    let bound = ok_line(&bind_on(sandbox, record, &dir, false), "deletion-store");
+    let id = field(&bound, "store");
+    assert_eq!(
+        ledger_binding(sandbox).await.map(|bound| bound.to_string()),
+        Some(id.clone()),
+        "the ledger took the id the command printed"
+    );
+    assert_eq!(
+        marker_of(&dir),
+        Some(format!("{id}\n")),
+        "the marker holds it"
+    );
+    (id, dir)
+}
+
+/// An installation that was bound to its real store is not satisfied by a
+/// directory with no marker, whatever it holds, nor by another id's marker:
+/// nothing reads as removed, the real object stays, and neither the ledger's
+/// binding nor either store's marker changes.
+#[tokio::test]
+async fn blob_binding_a_bound_ledger_refuses_an_empty_store_without_a_marker() {
+    assert_wrong_store(|_| {}, true).await;
+}
+
+#[tokio::test]
+async fn blob_binding_a_bound_ledger_refuses_a_store_without_a_marker_that_holds_files() {
+    assert_wrong_store(plant_unrelated_objects, true).await;
+}
+
+#[tokio::test]
+async fn blob_binding_a_bound_ledger_refuses_a_store_marked_by_another_id() {
+    assert_wrong_store(plant_foreign_marker, true).await;
+}
+
+/// The binding is the ledger's and the marker the store's: a second process
+/// sees both, the removal and every statement proceed against the right store,
+/// and the restore (`recovery-apply`) leaves the binding valid.
+#[tokio::test]
+async fn blob_binding_stays_valid_in_a_second_process_and_after_recovery_apply() {
+    let sandbox = migrated_sandbox().await;
+    let record = Stub::start();
+    make_record(&record, &[]).await;
+    let real = Stub::start_in(BLOB_BUCKET);
+    let (topic_id, material_id) = file_material(&sandbox, &record, &real).await;
+    let id = ledger_binding(&sandbox)
+        .await
+        .expect("the harness bound the ledger");
+    let reader = S3BlobStore::connect(blob_settings(&real))
+        .await
+        .expect("connect the real store");
+    assert_eq!(reader.read_identity().await, Ok(Some(id)));
+
+    let probed = ok_line(
+        &check_on(&sandbox, &record, Store::S3(&real)),
+        "deletion-store",
+    );
+    assert_eq!(field(&probed, "state"), "bound", "{probed}");
+
+    let requested = request_deletion(&sandbox, &record, &real, topic_id, material_id);
+    assert_eq!(requested.code, 0, "stderr: {}", requested.stderr);
+    assert_eq!(
+        removal_lines(&requested),
+        [REMOVAL_LINE],
+        "{}",
+        requested.stderr
+    );
+    let (_, request_event, _) = material_state(&sandbox, material_id).await;
+    let request_event = request_event.expect("the request stands in the ledger");
+    let calls = binding_calls(&sandbox, &record, Store::S3(&real), topic_id, request_event);
+    assert!(
+        calls.status.stdout.contains("blobs=removed"),
+        "{}",
+        calls.status.stdout
+    );
+    ok_line(&calls.backup, "deletion-copy");
+    ok_line(&calls.provider, "deletion-copy");
+    ok_line(&calls.check, "recovery-check");
+    ok_line(&calls.apply, "recovery-apply");
+
+    // After the restore: the same binding, the same marker, the same verdict.
+    let probed = ok_line(
+        &check_on(&sandbox, &record, Store::S3(&real)),
+        "deletion-store",
+    );
+    assert_eq!(field(&probed, "state"), "bound", "{probed}");
+    assert_eq!(ledger_binding(&sandbox).await, Some(id));
+    assert_eq!(reader.read_identity().await, Ok(Some(id)));
+    let status = cli_on(
+        &sandbox,
+        &record,
+        Store::S3(&real),
+        &[
+            "deletion-status",
+            "--topic",
+            &topic_id.to_string(),
+            "--request",
+            &request_event.to_string(),
+        ],
+    );
+    assert!(
+        status.stdout.contains("texts=removed")
+            && status.stdout.contains("blobs=removed")
+            && !status.stdout.contains("blobs-not-removed"),
+        "stdout: {} stderr: {}",
+        status.stdout,
+        status.stderr
+    );
+}
+
+/// A fresh ledger and an empty store are bound with one id on both sides; the
+/// second bind, with or without the confirmation, is idempotent.
+#[tokio::test]
+async fn blob_binding_bind_writes_both_sides_and_a_second_bind_changes_nothing() {
+    let (sandbox, record) = bare_installation().await;
+    assert_eq!(ledger_binding(&sandbox).await, None);
+    let (id, dir) = bound_to_a_local_store(&sandbox, &record, "store-a").await;
+
+    let files = files_of(&dir);
+    assert_eq!(files.len(), 1, "the marker is the only file: {files:?}");
+    for confirm in [false, true] {
+        let again = ok_line(&bind_on(&sandbox, &record, &dir, confirm), "deletion-store");
+        assert_eq!(field(&again, "store"), id, "confirm={confirm}");
+        assert_eq!(files_of(&dir), files, "confirm={confirm}");
+        assert_eq!(
+            ledger_binding(&sandbox)
+                .await
+                .map(|bound| bound.to_string()),
+            Some(id.clone()),
+            "confirm={confirm}"
+        );
+    }
+    let probed = ok_line(
+        &check_on(&sandbox, &record, Store::Dir(&dir)),
+        "deletion-store",
+    );
+    assert_eq!(field(&probed, "state"), "bound", "{probed}");
+}
+
+/// Objects without a marker are the operator's to vouch for: refused without
+/// `--confirm-original-store`, bound with it, the objects untouched.
+#[tokio::test]
+async fn blob_binding_bind_needs_the_confirmation_for_a_store_that_holds_objects() {
+    let (sandbox, record) = bare_installation().await;
+    let dir = local_store(&sandbox, "store-a", plant_unrelated_objects);
+    assert_bind_refused(&sandbox, &record, &dir, false, 22, "needs-confirmation").await;
+    assert_eq!(marker_of(&dir), None);
+
+    let objects = files_of(&dir);
+    let bound = ok_line(&bind_on(&sandbox, &record, &dir, true), "deletion-store");
+    let id = field(&bound, "store");
+    assert_eq!(marker_of(&dir), Some(format!("{id}\n")));
+    let mut expected = objects;
+    expected.insert(MARKER_FILE.to_owned(), format!("{id}\n").into_bytes());
+    assert_eq!(files_of(&dir), expected, "only the marker was added");
+    assert_eq!(
+        ledger_binding(&sandbox)
+            .await
+            .map(|bound| bound.to_string()),
+        Some(id)
+    );
+}
+
+/// A store marked by another installation is refused for an unbound ledger,
+/// unless the operator confirms, which adopts that id (marker bytes untouched).
+#[tokio::test]
+async fn blob_binding_bind_refuses_a_foreign_marker_unless_the_operator_adopts_it() {
+    let (sandbox, record) = bare_installation().await;
+    let dir = local_store(&sandbox, "store-a", plant_foreign_marker);
+    assert_bind_refused(&sandbox, &record, &dir, false, 22, "foreign-marker").await;
+
+    let marker = marker_of(&dir).expect("the foreign marker");
+    let files = files_of(&dir);
+    let bound = ok_line(&bind_on(&sandbox, &record, &dir, true), "deletion-store");
+    assert_eq!(format!("{}\n", field(&bound, "store")), marker);
+    assert_eq!(files_of(&dir), files, "the store was not written");
+    assert_eq!(
+        ledger_binding(&sandbox)
+            .await
+            .map(|bound| format!("{bound}\n")),
+        Some(marker),
+        "the ledger adopted the id of the marker"
+    );
+}
+
+/// A bound ledger never takes a different id: a store marked by another id is
+/// refused with or without the confirmation, and neither side changes.
+#[tokio::test]
+async fn blob_binding_bind_never_gives_a_bound_ledger_another_id() {
+    let (sandbox, record) = bare_installation().await;
+    let (id, first) = bound_to_a_local_store(&sandbox, &record, "store-a").await;
+    let second = local_store(&sandbox, "store-b", plant_foreign_marker);
+    for confirm in [false, true] {
+        assert_bind_refused(&sandbox, &record, &second, confirm, 22, "ledger-bound").await;
+    }
+    assert_eq!(marker_of(&first), Some(format!("{id}\n")));
+    assert_eq!(
+        ledger_binding(&sandbox)
+            .await
+            .map(|bound| bound.to_string()),
+        Some(id)
+    );
+}
+
+/// An empty store is never the original store of a bound ledger, whatever the
+/// operator states; it gains no marker.
+#[tokio::test]
+async fn blob_binding_bind_refuses_an_empty_store_for_a_bound_ledger() {
+    let (sandbox, record) = bare_installation().await;
+    bound_to_a_local_store(&sandbox, &record, "store-a").await;
+    let empty = local_store(&sandbox, "store-b", |_| {});
+    for confirm in [false, true] {
+        assert_bind_refused(&sandbox, &record, &empty, confirm, 22, "empty-store").await;
+    }
+    assert!(files_of(&empty).is_empty(), "the empty store stays empty");
+}
+
+/// A bound ledger and a store that holds objects without a marker (a restored
+/// bucket copy that lost it): re-marked with the ledger's id, and only with
+/// the confirmation.
+#[tokio::test]
+async fn blob_binding_bind_re_marks_the_original_store_of_a_bound_ledger_only_when_confirmed() {
+    let (sandbox, record) = bare_installation().await;
+    let (id, _) = bound_to_a_local_store(&sandbox, &record, "store-a").await;
+    let copy = local_store(&sandbox, "store-b", plant_unrelated_objects);
+    assert_bind_refused(&sandbox, &record, &copy, false, 22, "needs-confirmation").await;
+
+    let objects = files_of(&copy);
+    let bound = ok_line(&bind_on(&sandbox, &record, &copy, true), "deletion-store");
+    assert_eq!(field(&bound, "store"), id, "the ledger's id, not a new one");
+    assert_eq!(marker_of(&copy), Some(format!("{id}\n")));
+    let mut expected = objects;
+    expected.insert(MARKER_FILE.to_owned(), format!("{id}\n").into_bytes());
+    assert_eq!(files_of(&copy), expected);
+}
+
+/// A marker nobody can vouch for is not an identity: the bind cannot tell the
+/// store's state, so it is `unavailable` (exit 15), not one of the exit 22
+/// classes, and writes nothing.
+#[tokio::test]
+async fn blob_binding_bind_with_a_broken_marker_writes_nothing() {
+    let (sandbox, record) = bare_installation().await;
+    let dir = local_store(&sandbox, "store-a", plant_unreadable_marker);
+    for confirm in [false, true] {
+        assert_bind_refused(&sandbox, &record, &dir, confirm, 15, "unavailable").await;
+    }
+}
+
+/// `deletion-store check` is the read-only probe: `ok` only for the store the
+/// ledger is bound to, a closed class and exit 22 for the others, and no
+/// state of any of them creates or changes a marker or the binding.
+#[tokio::test]
+async fn blob_binding_check_names_each_state_and_writes_nothing() {
+    let (sandbox, record) = bare_installation().await;
+    let marked = local_store(&sandbox, "marked", plant_foreign_marker);
+    let empty = local_store(&sandbox, "empty", |_| {});
+    let broken = local_store(&sandbox, "broken", plant_unreadable_marker);
+    let others = [&marked, &empty, &broken];
+    let before: Vec<_> = others.iter().map(|dir| files_of(dir)).collect();
+
+    // An unbound ledger vouches for no store, one marked by another id included.
+    for dir in [&marked, &empty] {
+        let outcome = check_on(&sandbox, &record, Store::Dir(dir));
+        fail_line(&outcome, "deletion-store", 22, "unbound");
+    }
+    assert_eq!(ledger_binding(&sandbox).await, None, "check binds nothing");
+
+    let (_, bound) = bound_to_a_local_store(&sandbox, &record, "bound").await;
+    let probed = ok_line(
+        &check_on(&sandbox, &record, Store::Dir(&bound)),
+        "deletion-store",
+    );
+    assert_eq!(field(&probed, "state"), "bound", "{probed}");
+
+    fail_line(
+        &check_on(&sandbox, &record, Store::Dir(&marked)),
+        "deletion-store",
+        22,
+        "mismatch",
+    );
+    fail_line(
+        &check_on(&sandbox, &record, Store::Dir(&empty)),
+        "deletion-store",
+        22,
+        "unbound",
+    );
+    fail_line(
+        &check_on(&sandbox, &record, Store::Dir(&broken)),
+        "deletion-store",
+        22,
+        "unreadable",
+    );
+    let after: Vec<_> = others.iter().map(|dir| files_of(dir)).collect();
+    assert_eq!(after, before, "check wrote nothing into any store");
 }

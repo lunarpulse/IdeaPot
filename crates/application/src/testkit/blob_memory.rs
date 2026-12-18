@@ -5,13 +5,18 @@ use std::{collections::HashMap, sync::Arc};
 
 use async_trait::async_trait;
 use ideapot_kernel::blob::{BlobKey, BlobRef};
+use ideapot_kernel::Uuid;
 use parking_lot::Mutex;
 
-use crate::ports::blob_store::{BlobEraserPort, BlobStoreError, BlobStorePort};
+use crate::ports::blob_store::{
+    BlobEraserPort, BlobStoreError, BlobStoreIdentityPort, BlobStorePort,
+};
 
 #[derive(Clone, Default)]
 pub struct MemoryBlobStore {
     entries: Arc<Mutex<HashMap<BlobKey, Vec<u8>>>>,
+    /// The identity marker, kept apart from the objects: no key names it.
+    identity: Arc<Mutex<Option<Uuid>>>,
 }
 
 impl MemoryBlobStore {
@@ -69,5 +74,27 @@ impl BlobEraserPort for MemoryBlobStore {
     /// A removed map entry keeps no history.
     async fn confirm_key_unretained(&self, _key: &BlobKey) -> Result<(), BlobStoreError> {
         Ok(())
+    }
+}
+
+#[async_trait]
+impl BlobStoreIdentityPort for MemoryBlobStore {
+    async fn read_identity(&self) -> Result<Option<Uuid>, BlobStoreError> {
+        Ok(*self.identity.lock())
+    }
+
+    async fn write_identity(&self, id: Uuid) -> Result<(), BlobStoreError> {
+        let mut identity = self.identity.lock();
+        if identity.is_some() {
+            return Err(BlobStoreError::Integrity(
+                "the store identity marker exists already".into(),
+            ));
+        }
+        *identity = Some(id);
+        Ok(())
+    }
+
+    async fn holds_objects(&self) -> Result<bool, BlobStoreError> {
+        Ok(!self.entries.lock().is_empty())
     }
 }

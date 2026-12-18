@@ -48,7 +48,9 @@ pub use ai_session::{
 pub use ai_session::{DataProcessingKeys, DataProcessingReadPort};
 pub use anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort};
 pub use authorization_filter::{AuthorizationFilterError, AuthorizationFilterPort};
-pub use blob_store::{BlobEraserPort, BlobStoreError, BlobStorePort};
+pub use blob_store::{
+    BlobEraserPort, BlobStoreError, BlobStoreIdentityPort, BlobStorePort, STORE_ID_NAME,
+};
 pub use change_feed::{ChangeDoorbell, ChangeFeedError, ChangeFeedPort};
 pub use constitution_store::{ConstitutionStoreError, ConstitutionStorePort};
 pub use delivery_fault::{DeliveryAttempt, DeliveryFault, DeliveryFaultPort};

@@ -18,27 +18,38 @@
 //! check that the topic holds the request before they write, so a mistyped
 //! request id never creates a row.
 //!
+//! `deletion-store bind [--confirm-original-store]` is the only command that
+//! writes the binding of the ledger to one blob store (8.30); `deletion-store
+//! check` is its read-only probe. Every other command here reads "key absent"
+//! only from the store whose marker equals the ledger's binding, and creates
+//! or changes no marker: `<command>: ok bind store=<uuid>`,
+//! `<command>: ok check state=bound`, or a refusal with the closed classes
+//! `needs-confirmation`, `foreign-marker`, `ledger-bound` and `empty-store`
+//! (bind) or `unbound`, `mismatch` and `unreadable` (check), all exit 22.
+//!
 //! Exit codes: 2 usage; 11 no such request or copy (shared with the recovery
 //! gate's "missing"; the class field tells `no-such-request` and
 //! `no-such-copy` from `missing`); 15 a store could not be read or written;
 //! 19 incomplete; 20 a retention-elapsed statement refused (end not known or
 //! not yet passed); 21 an inventory statement refused (the request's text or
-//! files are not confirmed removed). Gate failures of the recovery record keep
-//! their codes (10, 12-14).
+//! files are not confirmed removed); 22 `deletion-store` refused (the bind is
+//! refused, or the store is not the one the ledger is bound to). Gate failures
+//! of the recovery record keep their codes (10, 12-14).
 
 use std::future::Future;
 use std::sync::Arc;
 
-use ideapot_adapters::blob_backend::blob_eraser_from_env;
-use ideapot_adapters::determinism::SystemClock;
+use ideapot_adapters::blob_backend::blob_identity_store_from_env;
+use ideapot_adapters::determinism::{SystemClock, UuidV7Id};
 use ideapot_adapters::recovery_s3::{record_from_env, RecoveryS3Config, S3RecoveryRecord};
 use ideapot_application::recovery::RecordHead;
 use ideapot_application::recovery_erasure::RestoredErasurePorts;
 use ideapot_application::recovery_replay::{gate, VerifiedRecord};
 use ideapot_application::{
-    assess, attest_inventory, confirm_copy_gone, ensure_request, register_copy, retry_removal,
-    AssessError, BlobEraserPort, Blocker, CopyError, CopyKind, DeletionProgressPorts,
-    DeletionStatus, GoneEvidence, RecordState, Remaining, TopicWorkbenchService, TraceStatus,
+    assess, attest_inventory, bind_blob_store, confirm_copy_gone, ensure_request, register_copy,
+    retry_removal, AssessError, BindError, BindingState, BlobEraserPort, BlobStoreIdentityPort,
+    Blocker, BoundBlobEraser, CopyError, CopyKind, DeletionProgressPorts, DeletionStatus,
+    GoneEvidence, IdPort, RecordState, Remaining, TopicWorkbenchService, TraceStatus,
     WorkbenchError, REMOVAL_PASS_LIMIT,
 };
 use ideapot_kernel::Uuid;
@@ -76,11 +87,15 @@ impl Done {
 
 const INCOMPLETE_EXIT: i32 = 19;
 
+/// The exit code of a `deletion-store` refusal.
+const STORE_REFUSED_EXIT: i32 = 22;
+
 /// Runs one `deletion-*` command and returns its exit code.
 pub async fn run(command: &str, args: &[String]) -> i32 {
     let outcome = match command {
         "deletion-status" => status(args).await,
         "deletion-copy" => copy(args).await.map(Done::Ok),
+        "deletion-store" => store_command(args).await.map(Done::Ok),
         _ => Err(Fail::usage("unknown deletion command")),
     };
     match outcome {
@@ -146,7 +161,7 @@ fn copy_fail(error: CopyError) -> Fail {
         CopyError::NotRemoved => Fail::new(
             21,
             "not-removed",
-            "the request's text or files are not confirmed removed by reading",
+            "the request's text or files are not confirmed removed by reading (a blob store that is not the one the ledger is bound to confirms nothing: deletion-store check)",
         ),
         CopyError::Unavailable => {
             Fail::new(15, "unavailable", "a store could not be read or written")
@@ -165,10 +180,25 @@ fn assess_fail(error: AssessError) -> Fail {
     }
 }
 
-/// The blob store in its deleting role, when it can be opened. Without it a
-/// file original cannot be confirmed removed, which the judgment reports.
-async fn blob_store() -> Option<Arc<dyn BlobEraserPort>> {
-    blob_eraser_from_env().await.ok()
+/// The blob store of the environment behind the ledger's binding (8.30): an
+/// absence read from it counts only when its marker equals the binding, so a
+/// store that is not the ledger's own confirms nothing. A binding that cannot
+/// be read counts as no binding.
+pub(crate) async fn bound_eraser(
+    backend: &Backend,
+    store: Arc<dyn BlobStoreIdentityPort>,
+) -> BoundBlobEraser {
+    let binding = backend.retention.blob_store_binding().await.ok().flatten();
+    BoundBlobEraser::new(store, binding)
+}
+
+/// The blob store in its deleting role behind the ledger's binding, when it
+/// can be opened. Without it a file original cannot be confirmed removed,
+/// which the judgment reports.
+async fn bound_blob_store(backend: &Backend) -> Option<Arc<dyn BlobEraserPort>> {
+    let store = blob_identity_store_from_env().await.ok()?;
+    let bound: Arc<dyn BlobEraserPort> = Arc::new(bound_eraser(backend, store).await);
+    Some(bound)
 }
 
 /// The verified recovery record, or `None` when none is configured. A
@@ -253,8 +283,8 @@ async fn status(args: &[String]) -> Result<Done, Fail> {
     let request_event_id = uuid_flag(&flags, "--request")?;
     let expected = flags.value("--expected-head").map(parse_head).transpose()?;
     let record = read_record(expected.as_ref()).await?;
-    let blobs = blob_store().await;
     let backend = Backend::open_undecorated().await.map_err(db_fail)?;
+    let blobs = bound_blob_store(&backend).await;
     let clock = SystemClock::default();
     let ports = replay_ports(&backend, &clock);
     let erasure = erasure_ports(&backend, ports, blobs.as_deref());
@@ -550,8 +580,8 @@ async fn attest(args: &[String]) -> Result<String, Fail> {
     let topic_id = uuid_flag(&flags, "--topic")?;
     let request_event_id = uuid_flag(&flags, "--request")?;
     let kind = kind_flag(&flags)?;
-    let blobs = blob_store().await;
     let backend = Backend::open_undecorated().await.map_err(db_fail)?;
+    let blobs = bound_blob_store(&backend).await;
     let clock = SystemClock::default();
     let ports: RestoredErasurePorts<'_> =
         erasure_ports(&backend, replay_ports(&backend, &clock), blobs.as_deref());
@@ -569,6 +599,84 @@ async fn attest(args: &[String]) -> Result<String, Fail> {
         "attest request={request_event_id} kind={}",
         kind.as_str()
     ))
+}
+
+async fn store_command(args: &[String]) -> Result<String, Fail> {
+    const USAGE: &str = "expected: deletion-store bind [--confirm-original-store] | check";
+    let Some((action, rest)) = args.split_first() else {
+        return Err(Fail::usage(USAGE));
+    };
+    match action.as_str() {
+        "bind" => bind(rest).await,
+        "check" => check(rest).await,
+        _ => Err(Fail::usage(USAGE)),
+    }
+}
+
+fn bind_fail(error: BindError) -> Fail {
+    let code = match error {
+        BindError::Unavailable => 15,
+        BindError::NeedsConfirmation
+        | BindError::ForeignMarker
+        | BindError::LedgerBound
+        | BindError::EmptyStore => STORE_REFUSED_EXIT,
+    };
+    Fail::new(code, error.class(), error.detail())
+}
+
+/// The configured blob store with its marker. The setting's own error text is
+/// never printed: it may name an endpoint.
+async fn open_identity_store() -> Result<Arc<dyn BlobStoreIdentityPort>, Fail> {
+    blob_identity_store_from_env().await.map_err(|_| {
+        Fail::new(
+            15,
+            "unavailable",
+            "the blob store could not be opened; check IDEAPOT_BLOB_BACKEND and its settings",
+        )
+    })
+}
+
+/// Binds the ledger and the configured store to one id (see
+/// [`bind_blob_store`]); the only write of the binding.
+async fn bind(args: &[String]) -> Result<String, Fail> {
+    let flags = Flags::parse(args, &[], &["--confirm-original-store"])?;
+    let confirm = flags.switch("--confirm-original-store");
+    let store = open_identity_store().await?;
+    let backend = Backend::open_undecorated().await.map_err(db_fail)?;
+    let bound = bind_blob_store(
+        backend.retention.as_ref(),
+        store.as_ref(),
+        confirm,
+        IdPort::next_uuid(&UuidV7Id),
+    )
+    .await;
+    let _ = backend.finish().await;
+    let id = bound.map_err(bind_fail)?;
+    Ok(format!("bind store={id}"))
+}
+
+/// The read-only probe of the verdict every absence read gets: `ok` only when
+/// the configured store's marker equals the ledger's binding.
+async fn check(args: &[String]) -> Result<String, Fail> {
+    Flags::parse(args, &[], &[])?;
+    let store = open_identity_store().await?;
+    let backend = Backend::open_undecorated().await.map_err(db_fail)?;
+    // A ledger that cannot be read is not "unbound": telling the operator to
+    // bind then would be wrong, so it is a failure of the read itself.
+    let binding = backend.retention.blob_store_binding().await;
+    let _ = backend.finish().await;
+    let binding = binding
+        .map_err(|_| Fail::new(15, "unavailable", "the ledger's binding could not be read"))?;
+    let state = BoundBlobEraser::new(store, binding).state().await;
+    let detail = match state {
+        BindingState::Bound => return Ok("check state=bound".to_owned()),
+        BindingState::Unbound => {
+            "the ledger or the store has no binding; connect them with deletion-store bind"
+        }
+        BindingState::Mismatch => "the store is bound to another ledger",
+        BindingState::Unreadable => "the identity of the store could not be read",
+    };
+    Err(Fail::new(STORE_REFUSED_EXIT, state.as_str(), detail))
 }
 
 #[cfg(test)]

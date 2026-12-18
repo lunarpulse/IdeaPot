@@ -12,6 +12,8 @@ use std::fmt::Write as _;
 const REQUEST_A: Uuid = Uuid::from_u128(0x88a);
 const REQUEST_B: Uuid = Uuid::from_u128(0x88b);
 const REQUEST_C: Uuid = Uuid::from_u128(0x88c);
+const STORE_A: Uuid = Uuid::from_u128(0x30a);
+const STORE_B: Uuid = Uuid::from_u128(0x30b);
 
 fn copy(
     request: Uuid,
@@ -282,5 +284,41 @@ pub(super) async fn retention_tracking(h: &impl PersistenceHarness, transcript: 
         tracker.load(REQUEST_A).await.expect(scenario),
         loaded_a,
         "{scenario}: a refused label changes nothing"
+    );
+
+    // The ledger's binding to one blob store (8.30): unbound at first, the
+    // first id wins and is returned again, a different id keeps the first,
+    // and the binding reads back the same.
+    let unbound = tracker.blob_store_binding().await.expect(scenario);
+    writeln!(
+        transcript,
+        "retention binding unbound={}",
+        unbound.is_none()
+    )
+    .expect("write transcript");
+    assert_eq!(unbound, None, "{scenario}: a fresh ledger is unbound");
+    let bound = tracker.bind_blob_store(STORE_A).await.expect(scenario);
+    let bound_again = tracker.bind_blob_store(STORE_A).await.expect(scenario);
+    let bound_other = tracker.bind_blob_store(STORE_B).await.expect(scenario);
+    let read_back = tracker.blob_store_binding().await.expect(scenario);
+    writeln!(
+        transcript,
+        "retention binding first={bound} again={bound_again} other={bound_other} read={}",
+        read_back.map_or_else(|| "none".to_owned(), |id| id.to_string())
+    )
+    .expect("write transcript");
+    assert_eq!(bound, STORE_A, "{scenario}: the first binding is returned");
+    assert_eq!(
+        bound_again, STORE_A,
+        "{scenario}: binding again is idempotent"
+    );
+    assert_eq!(
+        bound_other, STORE_A,
+        "{scenario}: a different id never replaces the first"
+    );
+    assert_eq!(
+        read_back,
+        Some(STORE_A),
+        "{scenario}: the binding reads back"
     );
 }

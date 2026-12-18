@@ -860,7 +860,7 @@ gate_selftest() {
       *"/app/cli recovery-export"*) printf '%s\n' "${FAKE_EXPORT_OUT-recovery-export: ok head=$fake_head segments=8}"; return "${FAKE_EXPORT_RC:-0}" ;;
       # The restore's migration of the isolated database with the selected image, and the read-back of its level.
       *"/app/cli migrate"*) printf '%s\n' "${FAKE_MIGRATE_OUT-}"; return "${FAKE_MIGRATE_RC:-0}" ;;
-      *"/app/cli db-state"*) printf '%s\n' "${FAKE_DBSTATE_OUT-{\"backend\":\"pg\",\"migrations_applied_max\":${FAKE_APPLIED_AFTER:-22},\"migrations_applied_count\":22,\"ledger_event_schema_max\":2\}}"; return "${FAKE_DBSTATE_RC:-0}" ;;
+      *"/app/cli db-state"*) printf '%s\n' "${FAKE_DBSTATE_OUT-{\"backend\":\"pg\",\"migrations_applied_max\":${FAKE_APPLIED_AFTER:-23},\"migrations_applied_count\":23,\"ledger_event_schema_max\":2\}}"; return "${FAKE_DBSTATE_RC:-0}" ;;
     esac
     return 0
   }
@@ -876,7 +876,7 @@ gate_selftest() {
         CTX_IMAGE=sha256:img CTX_CONFIG=$dir/gate/cfg
         rm -rf -- "$IDEAPOT_PILOT_STATE_DIR"
         restore_marker_begin "$dir/gate/bk" || exit 90
-        restore_recovery_gate "$dir/gate/bk" "$head" "$import" diag-image 22
+        restore_recovery_gate "$dir/gate/bk" "$head" "$import" diag-image 23
         [[ -e $(restore_marker_path) ]] || exit 91
         echo GATE-RETURNED
       ) 2>&1
@@ -1037,13 +1037,13 @@ gate_selftest() {
   gate_scenario 0 FAKE_MIGRATE_RC=1 'FAKE_MIGRATE_OUT=migrate: connection refused'
   [[ $rc == 1 && $out == *INCOMPLETE* && $out != *GATE-RETURNED* && -e $dir/gate/st/restore-incomplete ]] || return 116
   [[ $log == *"/app/cli migrate"* && $log != *recovery-apply* && $log != *--require-applied* && $log != *recovery-import* ]] || return 117
-  # The level read back after the migration must be the image's (22 here); another level, or none readable, stops the restore.
+  # The level read back after the migration must be the image's (23 here); another level, or none readable, stops the restore.
   gate_scenario 0 FAKE_APPLIED_AFTER=21
   [[ $rc == 1 && $out == *INCOMPLETE* && $out != *GATE-RETURNED* && -e $dir/gate/st/restore-incomplete ]] || return 118
   [[ $log == *"/app/cli db-state"* && $log != *recovery-apply* && $log != *--require-applied* ]] || return 119
-  gate_scenario 0 FAKE_APPLIED_AFTER=23
+  gate_scenario 0 FAKE_APPLIED_AFTER=24
   [[ $rc == 1 && $out != *GATE-RETURNED* && $log != *recovery-apply* && -e $dir/gate/st/restore-incomplete ]] || return 120
-  gate_scenario 0 'FAKE_APPLIED_AFTER="22"'
+  gate_scenario 0 'FAKE_APPLIED_AFTER="23"'
   [[ $rc == 1 && $out == *INCOMPLETE* && $out != *GATE-RETURNED* && $log != *recovery-apply* && -e $dir/gate/st/restore-incomplete ]] || return 121
   gate_scenario 0 FAKE_DBSTATE_RC=1 'FAKE_DBSTATE_OUT=db-state: connection refused'
   [[ $rc == 1 && $out == *INCOMPLETE* && $out != *GATE-RETURNED* && $log != *recovery-apply* && $log != *--require-applied* && -e $dir/gate/st/restore-incomplete ]] || return 122

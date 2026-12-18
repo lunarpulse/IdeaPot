@@ -154,6 +154,16 @@ pub trait RetentionTrackerPort: Send + Sync {
 
     /// The rows of one request, and no other request's.
     async fn load(&self, request_event_id: Uuid) -> Result<RetentionRecords, PortError>;
+
+    /// The id of the blob store the ledger is bound to (8.30); `None` while
+    /// the ledger is unbound. Absence read from a blob store counts only when
+    /// that store's marker holds this id.
+    async fn blob_store_binding(&self) -> Result<Option<Uuid>, PortError>;
+
+    /// Binds the ledger to the blob store `store_id`. The first binding wins
+    /// and is returned again: a different id given later keeps the first and
+    /// returns it.
+    async fn bind_blob_store(&self, store_id: Uuid) -> Result<Uuid, PortError>;
 }
 
 #[cfg(test)]

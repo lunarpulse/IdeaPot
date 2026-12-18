@@ -82,6 +82,12 @@ pub async fn migrate(database: &::turso::Database) -> Result<(), PortError> {
         ))
         .await
         .map_err(commit::storage_error)?;
+    connect(database)?
+        .execute_batch(include_str!(
+            "../../../../migrations-turso/0012_blob_store_binding.sql"
+        ))
+        .await
+        .map_err(commit::storage_error)?;
     reservation_target(database).await?;
     seed_data_processing_keys(database).await?;
     version_material_attachment(database).await?;

@@ -17,6 +17,7 @@ use ideapot_adapters::s3_blob::{
 };
 use ideapot_application::{
     erase_blobs,
+    ports::blob_store::encode_store_id,
     testkit::{
         blob_memory::MemoryBlobStore,
         commit_memory::MemoryPersistenceHarness,
@@ -25,7 +26,8 @@ use ideapot_application::{
             blob_store::{blob_eraser_conformance_suite, blob_store_conformance_suite},
         },
     },
-    BlobEraserPort, BlobKey, BlobState, BlobStoreError, BlobStorePort, BlobUnconfirmed, Uuid,
+    BlobEraserPort, BlobKey, BlobRef, BlobState, BlobStoreError, BlobStoreIdentityPort,
+    BlobStorePort, BlobUnconfirmed, Uuid, STORE_ID_NAME,
 };
 use object_store::{aws::AmazonS3Builder, path::Path, ObjectStore, ObjectStoreExt, PutPayload};
 
@@ -1202,6 +1204,159 @@ async fn erase_blobs_over_s3_is_removed_in_a_plain_bucket_and_unconfirmed_in_a_v
             "the key reads as missing but its version history still holds it"
         );
         assert!(!report.blobs_removed());
+    })
+    .await;
+}
+
+// ── 8.30: the identity marker at the bucket root ─────────────────────────────
+
+fn is_integrity<T: std::fmt::Debug>(result: Result<T, BlobStoreError>) -> bool {
+    matches!(result, Err(BlobStoreError::Integrity(_)))
+}
+
+/// Create-only write: a second write, of the same or another id, is refused
+/// and the stored marker stays what the first one wrote.
+#[tokio::test]
+#[ignore = "needs a RustFS endpoint (IDEAPOT_S3_TEST_ENDPOINT)"]
+async fn s3_marker_is_written_create_only_and_read_back() {
+    with_bucket(plain_bucket, |settings| async move {
+        let store = connect(settings.clone()).await;
+        assert_eq!(store.read_identity().await, Ok(None));
+
+        let first = Uuid::from_u128(0x30);
+        store.write_identity(first).await.expect("write the marker");
+        assert_eq!(store.read_identity().await, Ok(Some(first)));
+        let raw = raw_store(&settings)
+            .get(&Path::from(STORE_ID_NAME))
+            .await
+            .expect("raw read of the marker")
+            .bytes()
+            .await
+            .expect("marker bytes");
+        assert_eq!(
+            raw.as_ref(),
+            encode_store_id(first).as_slice(),
+            "the marker is the hyphenated UUID and a line feed"
+        );
+
+        for id in [Uuid::from_u128(0x31), first] {
+            assert!(is_integrity(store.write_identity(id).await), "{id}");
+            assert_eq!(store.read_identity().await, Ok(Some(first)));
+        }
+        // A second store over the same bucket reads the same marker.
+        assert_eq!(
+            connect(settings).await.read_identity().await,
+            Ok(Some(first))
+        );
+    })
+    .await;
+}
+
+/// A marker that is not exactly the hyphenated UUID and a line feed is
+/// `Integrity`, and is never replaced.
+#[tokio::test]
+#[ignore = "needs a RustFS endpoint (IDEAPOT_S3_TEST_ENDPOINT)"]
+async fn s3_marker_that_is_not_exactly_a_uuid_and_a_line_feed_is_integrity() {
+    with_bucket(plain_bucket, |settings| async move {
+        let store = connect(settings.clone()).await;
+        let id = Uuid::from_u128(0x32);
+        let hyphenated = id.hyphenated().to_string();
+        let invalid: Vec<(&str, Vec<u8>)> = vec![
+            ("empty", Vec::new()),
+            ("no line feed", hyphenated.clone().into_bytes()),
+            ("carriage return", format!("{hyphenated}\r\n").into_bytes()),
+            (
+                "upper case",
+                format!("{}\n", hyphenated.to_uppercase()).into_bytes(),
+            ),
+            ("not a uuid", b"not-a-uuid\n".to_vec()),
+            ("not utf-8", vec![0xff, 0xfe, b'\n']),
+        ];
+        let raw = raw_store(&settings);
+        for (name, bytes) in invalid {
+            raw.put(&Path::from(STORE_ID_NAME), PutPayload::from(bytes.clone()))
+                .await
+                .expect("plant the marker");
+            assert!(is_integrity(store.read_identity().await), "{name}");
+            assert!(is_integrity(store.write_identity(id).await), "{name}");
+            let kept = raw
+                .get(&Path::from(STORE_ID_NAME))
+                .await
+                .expect("raw read of the marker")
+                .bytes()
+                .await
+                .expect("marker bytes");
+            assert_eq!(kept.as_ref(), bytes.as_slice(), "{name}: untouched");
+        }
+    })
+    .await;
+}
+
+/// `holds_objects` ignores the marker and sees any other object.
+#[tokio::test]
+#[ignore = "needs a RustFS endpoint (IDEAPOT_S3_TEST_ENDPOINT)"]
+async fn s3_holds_objects_ignores_the_marker() {
+    with_bucket(plain_bucket, |settings| async move {
+        let store = connect(settings).await;
+        assert_eq!(store.holds_objects().await, Ok(false), "an empty bucket");
+        store
+            .write_identity(Uuid::from_u128(0x33))
+            .await
+            .expect("write the marker");
+        assert_eq!(store.holds_objects().await, Ok(false), "the marker only");
+
+        let key = BlobKey(Uuid::from_u128(0x34));
+        store.put(key, PDF_BYTES.to_vec()).await.expect("put");
+        assert_eq!(store.holds_objects().await, Ok(true), "a stored object");
+
+        store.delete(&key).await.expect("delete it again");
+        assert_eq!(
+            store.holds_objects().await,
+            Ok(false),
+            "only the marker remains"
+        );
+    })
+    .await;
+}
+
+/// No attachment key reads as the marker, and no put, get or delete of a key
+/// changes it.
+#[tokio::test]
+#[ignore = "needs a RustFS endpoint (IDEAPOT_S3_TEST_ENDPOINT)"]
+async fn s3_marker_is_not_reachable_through_an_attachment_key() {
+    with_bucket(plain_bucket, |settings| async move {
+        let store = connect(settings).await;
+        let id = Uuid::from_u128(0x36);
+        store.write_identity(id).await.expect("write the marker");
+        let marker = encode_store_id(id);
+
+        let keys = [
+            Uuid::nil(),
+            Uuid::from_u128(u128::MAX),
+            id,
+            Uuid::from_u128(0x37),
+            Uuid::new_v4(),
+        ]
+        .map(BlobKey);
+        for key in keys {
+            assert_eq!(
+                store.get(&BlobRef::of(key, &marker)).await,
+                Err(BlobStoreError::Missing(key)),
+                "{key}"
+            );
+            store.delete(&key).await.expect("delete an absent key");
+        }
+        for (index, key) in keys.into_iter().enumerate() {
+            let bytes = format!("%PDF-1.4\nobject {index}\n%%EOF\n").into_bytes();
+            let reference = store.put(key, bytes.clone()).await.expect("put");
+            assert_eq!(store.get(&reference).await, Ok(bytes));
+            store.delete(&key).await.expect("delete");
+            assert_eq!(
+                store.get(&reference).await,
+                Err(BlobStoreError::Missing(key))
+            );
+        }
+        assert_eq!(store.read_identity().await, Ok(Some(id)));
     })
     .await;
 }

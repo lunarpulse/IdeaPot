@@ -11,7 +11,11 @@ use std::{
 };
 
 use async_trait::async_trait;
-use ideapot_application::{BlobEraserPort, BlobKey, BlobRef, BlobStoreError, BlobStorePort, Uuid};
+use ideapot_application::ports::blob_store::{decode_store_id, encode_store_id};
+use ideapot_application::{
+    BlobEraserPort, BlobKey, BlobRef, BlobStoreError, BlobStoreIdentityPort, BlobStorePort, Uuid,
+    STORE_ID_NAME,
+};
 
 /// Environment variable naming the blob root directory.
 pub const BLOB_DIR_ENV: &str = "IDEAPOT_BLOB_DIR";
@@ -41,6 +45,10 @@ impl LocalBlobStore {
 
     fn path(&self, key: &BlobKey) -> PathBuf {
         self.root.join(key.to_string())
+    }
+
+    fn marker_path(&self) -> PathBuf {
+        self.root.join(STORE_ID_NAME)
     }
 }
 
@@ -130,5 +138,60 @@ impl BlobEraserPort for LocalBlobStore {
     /// A removed file keeps no bytes and no history under its key.
     async fn confirm_key_unretained(&self, _key: &BlobKey) -> Result<(), BlobStoreError> {
         Ok(())
+    }
+}
+
+/// The marker is the file `<root>/.ideapot-store-id`. An attachment key is a
+/// hyphenated UUID, so no attachment names it.
+#[async_trait]
+impl BlobStoreIdentityPort for LocalBlobStore {
+    async fn read_identity(&self) -> Result<Option<Uuid>, BlobStoreError> {
+        match read_existing(&self.marker_path()).await? {
+            Some(bytes) => decode_store_id(&bytes).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Writes the marker to a temporary file and publishes it with a hard link,
+    /// which fails when a marker exists: a reader never sees a partial marker
+    /// and an existing one is never replaced.
+    async fn write_identity(&self, id: Uuid) -> Result<(), BlobStoreError> {
+        tokio::fs::create_dir_all(&self.root)
+            .await
+            .map_err(storage)?;
+        let temporary = self
+            .root
+            .join(format!(".{STORE_ID_NAME}.{}.tmp", Uuid::new_v4().simple()));
+        if let Err(error) = tokio::fs::write(&temporary, encode_store_id(id)).await {
+            let _ = tokio::fs::remove_file(&temporary).await;
+            return Err(storage(error));
+        }
+        let published = tokio::fs::hard_link(&temporary, self.marker_path()).await;
+        let _ = tokio::fs::remove_file(&temporary).await;
+        match published {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => Err(
+                BlobStoreError::Integrity("the store identity marker exists already".into()),
+            ),
+            Err(error) => Err(storage(error)),
+        }
+    }
+
+    /// Any entry but the marker and the `.*.tmp` staging files of a write.
+    async fn holds_objects(&self) -> Result<bool, BlobStoreError> {
+        let mut entries = match tokio::fs::read_dir(&self.root).await {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(storage(error)),
+        };
+        while let Some(entry) = entries.next_entry().await.map_err(storage)? {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let staging = name.starts_with('.') && name.ends_with(".tmp");
+            if name != STORE_ID_NAME && !staging {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }

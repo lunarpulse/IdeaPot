@@ -7,6 +7,31 @@
 
 use async_trait::async_trait;
 use ideapot_kernel::blob::{BlobKey, BlobRef};
+use ideapot_kernel::Uuid;
+
+/// The reserved name of the store's identity marker: an object (a file) at the
+/// store root. An attachment key is a hyphenated UUID, so no attachment can
+/// name, list or delete it.
+pub const STORE_ID_NAME: &str = ".ideapot-store-id";
+
+/// The marker text of `id`: the hyphenated UUID and a line feed.
+pub fn encode_store_id(id: Uuid) -> Vec<u8> {
+    format!("{}\n", id.hyphenated()).into_bytes()
+}
+
+/// The id a marker holds. Anything but exactly what [`encode_store_id`]
+/// writes is `Integrity`: a marker nobody can vouch for is never an identity.
+pub fn decode_store_id(bytes: &[u8]) -> Result<Uuid, BlobStoreError> {
+    let invalid = || BlobStoreError::Integrity("the store identity marker is not valid".into());
+    let text = std::str::from_utf8(bytes).map_err(|_| invalid())?;
+    let id =
+        Uuid::parse_str(text.strip_suffix('\n').ok_or_else(invalid)?).map_err(|_| invalid())?;
+    if encode_store_id(id) == bytes {
+        Ok(id)
+    } else {
+        Err(invalid())
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BlobStoreError {
@@ -69,4 +94,25 @@ pub trait BlobEraserPort: BlobStorePort {
     /// included, while the S3 store refuses a stored key. The shared
     /// conformance suite therefore asks it of deleted keys only.
     async fn confirm_key_unretained(&self, key: &BlobKey) -> Result<(), BlobStoreError>;
+}
+
+/// A blob store that keeps one opaque identity next to its bytes (8.30): the
+/// marker named [`STORE_ID_NAME`] at the store root. The ledger records the id
+/// of the store it is bound to; an absence read counts only from a store whose
+/// marker equals it (`services::blob_binding`). Only the operator's explicit
+/// bind writes a marker; no read creates or changes one.
+#[async_trait]
+pub trait BlobStoreIdentityPort: BlobEraserPort {
+    /// The id in the store's marker; `None` when there is no marker.
+    /// `Integrity` for a marker that is not exactly the hyphenated UUID and a
+    /// line feed, `Storage` when the marker could not be read.
+    async fn read_identity(&self) -> Result<Option<Uuid>, BlobStoreError>;
+
+    /// Writes the marker, create-only: `Integrity` when a marker exists
+    /// already (whatever it holds); it is never replaced.
+    async fn write_identity(&self, id: Uuid) -> Result<(), BlobStoreError>;
+
+    /// Whether the store holds any object other than its marker and the
+    /// temporary files of a write in progress. An absent root holds none.
+    async fn holds_objects(&self) -> Result<bool, BlobStoreError>;
 }

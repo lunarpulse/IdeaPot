@@ -8,7 +8,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use ideapot_adapters::blob_backend::blob_eraser_from_env;
+use ideapot_adapters::blob_backend::blob_identity_store_from_env;
 use ideapot_adapters::determinism::{SystemClock, UuidV7Id};
 use ideapot_adapters::recovery_s3::{RecoveryS3Config, S3RecoveryRecord};
 use ideapot_application::ports::{RecoveryRecordError, RecoveryRecordPort};
@@ -19,9 +19,10 @@ use ideapot_application::recovery_replay::{
     ImportError, ReplayError, ReplayPorts, VerifiedRecord,
 };
 use ideapot_application::recovery_resolve::{resolve_unproven, Resolution, ResolveError};
-use ideapot_application::BlobEraserPort;
+use ideapot_application::{BindingState, BlobEraserPort};
 
 use crate::bytes::hex;
+use crate::deletion::bound_eraser;
 use crate::Backend;
 
 pub(crate) struct Fail {
@@ -164,7 +165,7 @@ impl Flags {
             .map(|(_, v)| v.as_str())
     }
 
-    fn switch(&self, name: &str) -> bool {
+    pub(crate) fn switch(&self, name: &str) -> bool {
         self.switches.contains(&name)
     }
 }
@@ -202,29 +203,42 @@ pub(crate) fn db_fail(error: impl std::fmt::Display) -> Fail {
     Fail::new(15, "unavailable", "the database could not be opened")
 }
 
-/// The blob store of the installation in its deleting role, tried only when
-/// the record holds a deletion effect. A store that cannot be opened is
-/// `None`: no file original is then confirmed removed. The second value is the
-/// fixed hint a failure appends when the store was needed and failed to open
+/// The blob store of the installation in its deleting role behind the ledger's
+/// binding (8.30), tried only when the record holds a deletion effect. A store
+/// that cannot be opened is `None`: no file original is then confirmed
+/// removed; a store that is not the one the ledger is bound to is opened but
+/// confirms no absence. The second value is the fixed hint a failure appends
+/// when the store was needed and failed to open or is not the bound one
 /// (empty otherwise); it carries no error text, key, path or endpoint.
 async fn blob_eraser_for(
+    backend: &Backend,
     effects: &[RecoveryEffect],
 ) -> (Option<Arc<dyn BlobEraserPort>>, &'static str) {
-    if effects
+    if !effects
         .iter()
         .any(|effect| effect.kind == EffectKind::MaterialDeletionRequested)
     {
-        match blob_eraser_from_env().await {
-            Ok(store) => (Some(store), ""),
-            Err(_) => (None, BLOB_OPEN_HINT),
+        return (None, "");
+    }
+    match blob_identity_store_from_env().await {
+        Ok(store) => {
+            let bound = bound_eraser(backend, store).await;
+            let hint = if bound.state().await == BindingState::Bound {
+                ""
+            } else {
+                BLOB_UNBOUND_HINT
+            };
+            let eraser: Arc<dyn BlobEraserPort> = Arc::new(bound);
+            (Some(eraser), hint)
         }
-    } else {
-        (None, "")
+        Err(_) => (None, BLOB_OPEN_HINT),
     }
 }
 
 const BLOB_OPEN_HINT: &str =
     " (the blob store could not be opened; check IDEAPOT_BLOB_BACKEND and its settings)";
+
+const BLOB_UNBOUND_HINT: &str = " (the blob store is not the one this ledger is bound to: no removal is confirmed; check it with deletion-store check, or bind the original store with deletion-store bind --confirm-original-store)";
 
 pub(crate) fn replay_ports<'a>(backend: &'a Backend, clock: &'a SystemClock) -> ReplayPorts<'a> {
     ReplayPorts {
@@ -255,8 +269,8 @@ pub(crate) fn erasure_ports<'a>(
 /// included) plus the restored deletion requests whose removal reading does
 /// not confirm. The second count is the unproven deletion requests alone.
 async fn pending_of(effects: &[RecoveryEffect]) -> Result<(usize, usize, &'static str), Fail> {
-    let (blob_store, blob_hint) = blob_eraser_for(effects).await;
     let backend = Backend::open_undecorated().await.map_err(db_fail)?;
+    let (blob_store, blob_hint) = blob_eraser_for(&backend, effects).await;
     let clock = SystemClock::default();
     let ports = replay_ports(&backend, &clock);
     let erasure = erasure_ports(&backend, ports, blob_store.as_deref());
@@ -335,10 +349,10 @@ async fn apply(args: &[String]) -> Result<String, Fail> {
     let record = open_record()?;
     let verified = gate(&record, Some(&expected)).await?;
     let effects = verified.effects();
-    let (blob_store, blob_hint) = blob_eraser_for(&effects).await;
     // Replay writes through the undecorated commit port: replayed events are
     // consequences of effects the record already holds.
     let backend = Backend::open_undecorated().await.map_err(db_fail)?;
+    let (blob_store, blob_hint) = blob_eraser_for(&backend, &effects).await;
     let clock = SystemClock::default();
     let ports = replay_ports(&backend, &clock);
     let erasure = erasure_ports(&backend, ports, blob_store.as_deref());
