@@ -332,7 +332,9 @@ accepts `http://` endpoints. The rclone container joins the Compose project's ne
 recovery paths of `backup`: the clean record passes with and without `--accept-unproven-deletions`, an unproven record is
 refused with exit 1 before `recovery-export`, the option lifts only a numeric `unproven` above 0 and prints the warning,
 and it does not lift a failing check (any non-zero exit: corrupt, stale, store unavailable), `unproven=na`, a malformed line, a
-changed head or a damaged record.
+changed head or a damaged record. `cargo xtask verify` runs this self-test (it needs `node` and `flock`, not Docker, a network or a
+running stack) and fails with the self-test's output when a step fails, so a changed refusal rule cannot pass the default
+verification.
 
 `backup` ends by comparing the copy with the bucket listing, recomputing every digest and verifying the set (below); a set
 that fails any of these is deleted and the command fails. `verify <dir>` requires a real directory (the set may contain no

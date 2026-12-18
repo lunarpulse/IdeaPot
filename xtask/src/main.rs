@@ -247,6 +247,14 @@ fn cmd_verify() -> i32 {
     run("E2E spec registration", registration::run_check());
     run("Plan record hygiene", plan_hygiene::run_check());
     run("Pilot records sheet", run_pilot_records_check());
+    run(
+        "Pilot backup refusal self-test",
+        run_pilot_backup_self_test(),
+    );
+    run(
+        "PC: backup self-test rejects a loosened unproven-deletion refusal",
+        pc_pilot_backup_loosened_refusal(),
+    );
 
     // --- meta-guard: positive-control files exist with expected markers ---
 
@@ -820,26 +828,98 @@ fn cmd_check_license_headers(paths: &[String]) -> i32 {
 /// its own offline self-test (which builds a valid sheet and one mutation per rule). The self-test is the checker's own
 /// positive control, so no fixture crate is added.
 fn run_pilot_records_check() -> Result<(), String> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let script = root.join("scripts/check-pilot-records.sh");
+    let root = repo_root();
     for flag in ["--template", "--self-test"] {
-        let output = Command::new("bash")
-            .current_dir(&root)
-            .arg(&script)
-            .arg(flag)
-            .output()
-            .map_err(|error| {
-                format!("failed to run scripts/check-pilot-records.sh {flag}: {error}")
-            })?;
-        if !output.status.success() {
-            return Err(format!(
-                "scripts/check-pilot-records.sh {flag} failed: {}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            ));
-        }
+        run_shell_script(&root, "scripts/check-pilot-records.sh", flag)?;
     }
     Ok(())
+}
+
+/// The backup script's own offline self-test: the refusal of a backup while a deletion request is unproven (and the
+/// limits of `--accept-unproven-deletions`), the restore gate and the manifest, all against a scripted fake `docker`.
+/// It needs no Docker, network or running stack, so the default verification exercises the refusal rule.
+fn run_pilot_backup_self_test() -> Result<(), String> {
+    run_shell_script(&repo_root(), "scripts/pilot-backup.sh", "--self-test")
+}
+
+/// The refusal rule of `backup_recovery_step`: a backup is refused while `unproven` is above 0.
+const BACKUP_REFUSAL_RULE: &str = "if ((10#$unproven > 0)); then";
+
+/// PC: the self-test must reject a backup script whose refusal rule tolerates two unproven deletion requests. The check
+/// runs a copy of `scripts/` with the rule loosened, so the real script is never touched, and demands the failure at the
+/// self-test's step 81 (the refusal scenario) rather than at any other step.
+fn pc_pilot_backup_loosened_refusal() -> Result<(), String> {
+    let root = repo_root();
+    let copy = std::env::temp_dir().join(format!("xtask-backup-mutant-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&copy);
+    let result = run_loosened_backup_self_test(&root, &copy);
+    let _ = std::fs::remove_dir_all(&copy);
+    result
+}
+
+fn run_loosened_backup_self_test(root: &Path, copy: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(copy).map_err(|error| format!("create {}: {error}", copy.display()))?;
+    let copied = Command::new("cp")
+        .arg("-r")
+        .arg(root.join("scripts"))
+        .arg(copy.join("scripts"))
+        .status()
+        .map_err(|error| format!("failed to copy scripts/: {error}"))?;
+    if !copied.success() {
+        return Err("copying scripts/ for the mutant failed".to_string());
+    }
+    // The self-test reads the postgres image from the checkout's compose file.
+    std::fs::copy(
+        root.join("docker-compose.yml"),
+        copy.join("docker-compose.yml"),
+    )
+    .map_err(|error| format!("failed to copy docker-compose.yml for the mutant: {error}"))?;
+    let script = copy.join("scripts/pilot-backup.sh");
+    let text = std::fs::read_to_string(&script)
+        .map_err(|error| format!("read {}: {error}", script.display()))?;
+    if text.matches(BACKUP_REFUSAL_RULE).count() != 1 {
+        return Err(format!(
+            "scripts/pilot-backup.sh must hold the refusal rule `{BACKUP_REFUSAL_RULE}` exactly once"
+        ));
+    }
+    std::fs::write(
+        &script,
+        text.replace(BACKUP_REFUSAL_RULE, "if ((10#$unproven > 2)); then"),
+    )
+    .map_err(|error| format!("write {}: {error}", script.display()))?;
+    match run_shell_script(copy, "scripts/pilot-backup.sh", "--self-test") {
+        Ok(()) => Err(
+            "the backup self-test accepted a refusal rule that tolerates two unproven requests"
+                .to_string(),
+        ),
+        Err(error) if error.contains("recovery gate step 81") => Ok(()),
+        Err(error) => Err(format!(
+            "the loosened rule failed the self-test at the wrong step: {error}"
+        )),
+    }
+}
+
+fn repo_root() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+/// Runs `bash <root>/<script> <flag>` from `root`. A non-zero exit fails with the script's own standard output and
+/// standard error, so the failing step is visible in the verification output.
+fn run_shell_script(root: &Path, script: &str, flag: &str) -> Result<(), String> {
+    let output = Command::new("bash")
+        .current_dir(root)
+        .arg(root.join(script))
+        .arg(flag)
+        .output()
+        .map_err(|error| format!("failed to run {script} {flag}: {error}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "{script} {flag} failed: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    ))
 }
 
 fn run_license_header_check() -> Result<(), String> {
@@ -2356,5 +2436,35 @@ fn pc_constitution_cas_miss_panics() -> Result<(), String> {
             Err("resolve_constitution CAS miss did NOT panic — silent drift possible".to_string())
         }
         Err(_) => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::run_shell_script;
+
+    fn script_dir(name: &str, body: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("xtask-shell-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create script dir");
+        std::fs::write(dir.join("check.sh"), body).expect("write script");
+        dir
+    }
+
+    #[test]
+    fn a_failing_shell_check_shows_both_streams_and_fails() {
+        let dir = script_dir("fail", "echo 'on stdout'; echo 'on stderr' >&2; exit 3\n");
+        let error = run_shell_script(&dir, "check.sh", "--self-test").expect_err("must fail");
+        assert!(error.contains("check.sh --self-test failed"), "{error}");
+        assert!(error.contains("on stdout"), "{error}");
+        assert!(error.contains("on stderr"), "{error}");
+        std::fs::remove_dir_all(&dir).expect("remove script dir");
+    }
+
+    #[test]
+    fn a_passing_shell_check_passes_its_flag_through() {
+        let dir = script_dir("pass", "[[ $1 == --self-test ]]\n");
+        run_shell_script(&dir, "check.sh", "--self-test").expect("must pass");
+        assert!(run_shell_script(&dir, "check.sh", "--other").is_err());
+        std::fs::remove_dir_all(&dir).expect("remove script dir");
     }
 }

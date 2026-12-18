@@ -1790,7 +1790,8 @@ Restore, Recovery record and Secrets sections of [docs/pilot-operations.md](docs
 The pilot profile requires `IDEAPOT_RECOVERY_S3_ENDPOINT`, `_BUCKET`, `_ACCESS_KEY_ID` and `_SECRET_ACCESS_KEY` (a bucket
 and key separate from the attachments); initialise once with `scripts/pilot-release.sh recovery-init <tag>`.
 Commands: `scripts/pilot-backup.sh backup|verify|prune|restore [--import-record]` (pinned `rclone` and postgres images; a
-restore replays the record and starts no serving process), `scripts/pilot-release.sh recovery-init <tag>`,
+restore replays the record and starts no serving process), `scripts/pilot-backup.sh --self-test` (covers the refusal of a
+backup with unproven deletion requests against a fake `docker`; `cargo xtask verify` runs it), `scripts/pilot-release.sh recovery-init <tag>`,
 `scripts/pilot-secrets.sh rotate-db-password|revoke-sessions|verify-old-password|check-password`, and the rehearsal
 `scripts/verify-pilot-backup.sh <worktree> <evidence-dir> [--pull]` (production runtime image, synthetic data, three own
 Compose projects; includes the recovery drill).
