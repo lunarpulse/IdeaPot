@@ -395,16 +395,26 @@ In order, `restore` (it holds the release lock throughout):
 7. revokes **every** restored session in SQL (`auth_sessions.revoked_at`), because a restored dump can resurrect a session
    that was revoked after the backup was taken. Everyone logs in again;
 8. **the recovery gate**: with `--import-record`, first `recovery-import` of the backup's exported record into the empty
-   store; then `recovery-apply --expected-head <the manifest's recovery_head>` (chain proof, head not older than the
-   backup's, replay) and `recovery-check --with-db --require-applied --expected-head <the head recovery-apply reported>` (nothing pending; the head it confirms is printed as `confirmed head`). Any
-   failure keeps the marker, prints the CLI's failure with its class and exit code, and exits non-zero;
+   store; then the **acceptance-proof capability check**, the read-only, database-free `recovery-check --expected-head
+   <the manifest's recovery_head>` run with the selected image, whose `ok` line must carry an `unproven=` value (`na` or
+   digits; an image built before 8.14 prints none, would read a request whose acceptance was never proven as accepted,
+   and is refused: restore with a current image); then **the migration of the restored database with that image**
+   (`app /app/cli migrate`, idempotent for a current database) followed by a `db-state` read that must report the
+   target's `migrations_embedded_max` (the image's own number; for a legacy image the operator's assertion) as
+   `migrations_applied_max` (a dump taken before the newest migrations is brought to the image's schema, which the
+   replay needs); only then `recovery-apply --expected-head <the manifest's
+   recovery_head>` (chain proof, head not older than the backup's, replay) and `recovery-check --with-db
+   --require-applied --expected-head <the head recovery-apply reported>` (nothing pending; the head it confirms is
+   printed as `confirmed head`). Any failure keeps the marker, prints the failure with its class and exit code, and exits
+   non-zero; a refused capability check or a failed or unconfirmed migration never reaches `recovery-apply`;
 9. removes the marker. Only a restore that passed all of the above removes it.
 
 **The incomplete-restore marker.** While `restore-incomplete` exists, `scripts/pilot-release.sh promote`, `rollback` and
 every service-starting `compose` subcommand (`up`, `start`, `restart`, `run`, `create`) refuse (nothing is started or
 changed), and a restore of another Compose project is refused. It is left by a restore that failed after its first
-mutation (dump load, object copy, listing or byte check, compatibility, session invalidation, **recovery import, replay
-or final check**). Recovery: drop that project's database with `docker compose down -v` (that project only), **empty or
+mutation (dump load, object copy, listing or byte check, compatibility, session invalidation, **recovery import,
+acceptance-proof capability check, migration, replay or final check**). Recovery: drop that project's database with
+`docker compose down -v` (that project only), **empty or
 replace the target bucket by hand** (external object storage keeps the partially restored objects; `down -v` does not
 touch it), then run `restore` again in the same project name; the successful run removes the marker. Refusals that happen
 before the first mutation (a non-empty target, a newer database, a running service, a backup without `recovery_head`)
@@ -505,14 +515,18 @@ still restorable. Prune deletes only backup sets; each set carries its own copy 
 for a restore to see what came after the newest backup. Back the key up with the other secrets.
 
 **Restore with replay.** `scripts/pilot-backup.sh restore` takes the `recovery_head` of the backup's manifest as the
-cutoff to reach. After the dump, the objects and the session revocation, and **before** the marker is removed, it runs
-`recovery-apply --expected-head <manifest head>` against the restored database and then `recovery-check --with-db
+cutoff to reach. After the dump, the objects and the session revocation, and **before** the marker is removed, it
+(optionally imports the record, then) checks that the selected image reports acceptance proofs (`recovery-check
+--expected-head <manifest head>`, read-only, no database; no `unproven=` value means the image is refused), migrates the
+restored database with that image (`migrate`, then `db-state` must report the target's level), and only then runs
+`recovery-apply --expected-head <manifest head>` against the restored database and `recovery-check --with-db
 --require-applied --expected-head <manifest head>`. The replay appends, for every effect whose cause event is not yet in
 the restored ledger, the same restricting event (with the original actor, a recovery marker and a deterministic
 idempotency key) and folds it into the projections; an effect whose target does not exist in the restored data is a no-op
 and creates nothing; a second run applies nothing. If any step exits non-zero the **marker stays**, the CLI's message,
-the class and the exit code are printed, the restore exits non-zero and nothing may be reopened. A restore of a version 1
-backup is refused before anything is touched.
+the class and the exit code are printed, the restore exits non-zero and nothing may be reopened. A failed migration may
+leave the restored database partly migrated: drop it, empty the target bucket and redo the restore; nothing was replayed
+and no service started. A restore of a version 1 backup is refused before anything is touched.
 
 **A connector scope revocation is replayed; a grant never is.** For each recorded revocation of a connector scope the
 replay reads the topic's scope events and, when the cause event is not there and the named grant is still active in the

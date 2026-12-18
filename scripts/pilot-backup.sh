@@ -2,8 +2,10 @@
 # Pilot backup, verify, prune and restore. A backup set is one directory: a `pg_dump -Fc` of the database, a full copy of
 # the S3 bucket (pinned `rclone` image), an export of the recovery record (13.18) and a manifest with sizes and sha256
 # digests. The restore goes into a fresh, isolated Compose project, never starts app, daemon or proxy, invalidates every
-# restored session and replays the recovery record before it removes its incomplete-restore marker. Procedure, what is and
-# is not in the set: docs/pilot-operations.md (Backups, Restore, Recovery record).
+# restored session and replays the recovery record before it removes its incomplete-restore marker. Before the replay the
+# selected image must prove that it reports acceptance proofs (`unproven=` of a read-only `recovery-check`), and the
+# restored database is migrated with that image (`migrate`, its level read back). Procedure, what is and is not in the
+# set: docs/pilot-operations.md (Backups, Restore, Recovery record).
 #
 # usage: scripts/pilot-backup.sh backup <backup-root> [--kind scheduled|pre-promotion] [--accept-unproven-deletions] [--pull]
 #        scripts/pilot-backup.sh verify <backup-dir>
@@ -602,7 +604,7 @@ $verdict"
   echo "restore: invalidated $(last_line "$out" | cut -d' ' -f2) restored session(s)"
   # The gate: the recovery record is proven (chain, and a head not older than the backup's) and replayed onto the restored
   # database BEFORE the marker is cleared; any failure keeps the marker and exits non-zero.
-  restore_recovery_gate "$dir" "$expected_head" "$import"
+  restore_recovery_gate "$dir" "$expected_head" "$import" "$diag" "$target_migrations"
   # An imported record proves nothing about restrictions after the backup: refused unless explicitly accepted.
   restore_cutoff_decision "$import" "$accept" "$expected_head"
   restore_marker_clear || die "the restore succeeded but the incomplete-restore marker $(restore_marker_path) could not be removed; remove it by hand"
@@ -636,6 +638,7 @@ restore_recovery_fail() {
   local step=$1 detail=${2:-} hint
   echo "pilot-backup: $step FAILED: $(recovery_exit_class "$RC_EXIT") (exit $RC_EXIT): ${detail:-$(last_line "$RC_OUT")}" >&2
   case $RC_EXIT in
+    0) hint="the command exited 0 but its answer is not one this restore can rely on; an image built before the acceptance proofs of 8.14 is not accepted: restore with a current image" ;;
     10) hint="the recovery record is not configured here: set the IDEAPOT_RECOVERY_S3_* variables of the record store" ;;
     11) hint="the record store holds no initialised record; if the store was lost, redo the restore in a fresh project with --import-record (it covers only what the backup exported)" ;;
     12 | 13) hint="the record in the store is damaged or discontinuous; do not reopen (docs/pilot-operations.md, Recovery record)" ;;
@@ -649,13 +652,32 @@ restore_recovery_fail() {
   exit 1
 }
 
-# restore_recovery_gate <backup-dir> <expected-head> <import 0|1>: with the restored database in place and the marker
-# still present: optionally import the backup's record into the empty store, replay it (`recovery-apply`, which checks the
-# chain and the head first) and require nothing pending with a second read-only check. Any failure exits through
-# restore_recovery_fail. Sets GATE_HEAD, GATE_APPLY and GATE_CHECK.
+# restore_migrate <target-migrations> <diagnostic-image>: migrates the isolated restored database with the selected image
+# (`app /app/cli migrate`, idempotent for a current database) and reads the level back: it must be the image's own
+# (`migrations_applied_max` equal to <target-migrations>). Any failure exits through restore_fail (the marker stays; the
+# database may be partly migrated, so it is dropped and the restore redone).
+restore_migrate() {
+  local target=$1 diag=$2 state applied
+  echo "restore: migrating the restored database with the target image"
+  pcompose "$CTX_IMAGE" "$CTX_CONFIG" run --rm --no-deps -T app /app/cli migrate \
+    || restore_fail "the migration of the restored database with the target image failed; the database may be partly migrated: drop it and redo the restore. Nothing was replayed and no service was started"
+  state=$(live_db_state "$diag") || restore_fail "could not read the restored database state after the migration with $diag; nothing was replayed"
+  applied=$(json_int "$state" migrations_applied_max) || restore_fail "unexpected db-state output after the migration: $state; nothing was replayed"
+  ((10#$applied == 10#$target)) || restore_fail "after the migration the restored database is at migration $applied, not at the target image's $target; nothing was replayed"
+  echo "restore: migrated the restored database to migration $applied with the target image"
+}
+
+# restore_recovery_gate <backup-dir> <expected-head> <import 0|1> <diagnostic-image> <target-migrations>: with the
+# restored database in place and the marker still present: optionally import the backup's record into the empty store;
+# prove with the read-only, database-free `recovery-check --expected-head` that the selected image reports acceptance
+# proofs (its ok line carries `unproven=`; an image built before 8.14 prints none and would apply an unaccepted request
+# as accepted); migrate the restored database with that image (restore_migrate: the replay needs the current schema);
+# only then replay (`recovery-apply`, which checks the chain and the head first) and require nothing pending with a
+# second read-only check. Any failure exits through restore_recovery_fail or restore_fail, never reaching
+# `recovery-apply` after a failed proof or migration. Sets GATE_HEAD, GATE_APPLY and GATE_CHECK.
 GATE_HEAD= GATE_APPLY= GATE_CHECK= GATE_CONFIRMED=
 restore_recovery_gate() {
-  local dir=$1 head=$2 import=$3 line
+  local dir=$1 head=$2 import=$3 diag=$4 target=$5 line proof
   if ((import)); then
     echo "restore: importing the backup's recovery record into the empty record store"
     recovery_cli "$CTX_IMAGE" "$CTX_CONFIG" -v "$dir/recovery-record:/recovery-in:ro" -- recovery-import --from /recovery-in
@@ -663,6 +685,13 @@ restore_recovery_gate() {
     line=$(recovery_ok_line recovery-import "$RC_OUT") || restore_recovery_fail recovery-import "unexpected output: $(last_line "$RC_OUT")"
     echo "restore: $line"
   fi
+  echo "restore: checking that the selected image reports acceptance proofs (read-only, no database)"
+  recovery_cli "$CTX_IMAGE" "$CTX_CONFIG" -- recovery-check --expected-head "$head"
+  ((RC_EXIT == 0)) || restore_recovery_fail recovery-check
+  line=$(recovery_ok_line recovery-check "$RC_OUT") || restore_recovery_fail recovery-check "unexpected output: $(last_line "$RC_OUT")"
+  proof=$(recovery_field "$line" unproven) && [[ $proof =~ ^([0-9]+|na)$ ]] \
+    || restore_recovery_fail recovery-check "the selected image does not report acceptance proofs (no \`unproven\` value in: $line); images built before 8.14 treat an unaccepted deletion request as accepted: restore with a current image"
+  restore_migrate "$target" "$diag"
   echo "restore: replaying the recovery record up to its head (expected at least $head)"
   recovery_cli "$CTX_IMAGE" "$CTX_CONFIG" -- recovery-apply --expected-head "$head"
   ((RC_EXIT == 0)) || restore_recovery_fail recovery-apply
@@ -795,8 +824,14 @@ gate_selftest() {
       # share FAKE_CHECK_*; the backup's `--with-db` call reads FAKE_PREFLIGHT_*. Without a database the CLI prints `na`.
       *"/app/cli recovery-check"*"--require-applied"*) printf '%s\n' "${FAKE_CHECK_OUT-recovery-check: ok head=$fake_head segments=3 effects=2 pending=0 unproven=0}"; return "${FAKE_CHECK_RC:-0}" ;;
       *"/app/cli recovery-check"*"--with-db"*) printf '%s\n' "${FAKE_PREFLIGHT_OUT-recovery-check: ok head=$fake_head segments=3 effects=2 pending=0 unproven=0}"; return "${FAKE_PREFLIGHT_RC:-0}" ;;
+      # The restore gate's capability probe (8.25): the database-free check of the record (`--expected-head`, neither
+      # `--with-db` nor `--require-applied`). An image built before 8.14 prints no `unproven=` field.
+      *"/app/cli recovery-check"*"--expected-head"*) printf '%s\n' "${FAKE_PROBE_OUT-recovery-check: ok head=$fake_head segments=3 effects=2 pending=na unproven=na}"; return "${FAKE_PROBE_RC:-0}" ;;
       *"/app/cli recovery-check"*) printf '%s\n' "${FAKE_CHECK_OUT-recovery-check: ok head=$fake_head segments=3 effects=2 pending=na unproven=na}"; return "${FAKE_CHECK_RC:-0}" ;;
       *"/app/cli recovery-export"*) printf '%s\n' "${FAKE_EXPORT_OUT-recovery-export: ok head=$fake_head segments=8}"; return "${FAKE_EXPORT_RC:-0}" ;;
+      # The restore's migration of the isolated database with the selected image, and the read-back of its level.
+      *"/app/cli migrate"*) printf '%s\n' "${FAKE_MIGRATE_OUT-}"; return "${FAKE_MIGRATE_RC:-0}" ;;
+      *"/app/cli db-state"*) printf '%s\n' "${FAKE_DBSTATE_OUT-{\"backend\":\"pg\",\"migrations_applied_max\":${FAKE_APPLIED_AFTER:-22},\"migrations_applied_count\":22,\"ledger_event_schema_max\":2\}}"; return "${FAKE_DBSTATE_RC:-0}" ;;
     esac
     return 0
   }
@@ -812,12 +847,19 @@ gate_selftest() {
         CTX_IMAGE=sha256:img CTX_CONFIG=$dir/gate/cfg
         rm -rf -- "$IDEAPOT_PILOT_STATE_DIR"
         restore_marker_begin "$dir/gate/bk" || exit 90
-        restore_recovery_gate "$dir/gate/bk" "$head" "$import"
+        restore_recovery_gate "$dir/gate/bk" "$head" "$import" diag-image 22
         [[ -e $(restore_marker_path) ]] || exit 91
         echo GATE-RETURNED
       ) 2>&1
     ) || rc=$?
     log=$(cat "$FAKE_LOG")
+  }
+  # first_line <pattern>: the number of the first line of the call log that contains the fixed string.
+  # A call that never happened gives a number no real line reaches, so an order check that needs it cannot pass.
+  first_line() {
+    local n
+    n=$(grep -n -F -m 1 -- "$1" <<< "$log" | cut -d: -f1)
+    printf '%s' "${n:-999999}"
   }
   # backup_scenario <accept 0|1> [VAR=value...]: the backup's checks and export; sets out, rc and log.
   backup_scenario() {
@@ -842,10 +884,10 @@ gate_selftest() {
   gate_scenario 0
   [[ $rc == 0 && $out == *GATE-RETURNED* && $log != *recovery-import* ]] || return 41
   [[ $log == *"recovery-apply --expected-head $head"* && $log == *"recovery-check --with-db --require-applied --expected-head $head"* ]] || return 42
-  [[ $(grep -n 'recovery-apply' <<< "$log" | head -n 1 | cut -d: -f1) -lt $(grep -n 'recovery-check' <<< "$log" | head -n 1 | cut -d: -f1) ]] || return 43
+  [[ $(grep -n 'recovery-apply' <<< "$log" | head -n 1 | cut -d: -f1) -lt $(grep -n -e '--require-applied' <<< "$log" | head -n 1 | cut -d: -f1) ]] || return 43
   # A failing replay (stale record) keeps the marker, names the class and the exit code, and never reaches the final check.
   gate_scenario 0 FAKE_APPLY_RC=14 'FAKE_APPLY_OUT=recovery-apply: FAIL stale: store head is older than expected'
-  [[ $rc == 1 && $out == *"stale-or-forked"* && $out == *"exit 14"* && $out == *"INCOMPLETE"* && $out != *GATE-RETURNED* && $log != *recovery-check* ]] || return 44
+  [[ $rc == 1 && $out == *"stale-or-forked"* && $out == *"exit 14"* && $out == *"INCOMPLETE"* && $out != *GATE-RETURNED* && $log != *--require-applied* ]] || return 44
   [[ -e $dir/gate/st/restore-incomplete ]] || return 45
   # Every other class is named, and a failure of the final check (pending effects) refuses too.
   gate_scenario 0 FAKE_APPLY_RC=12 'FAKE_APPLY_OUT=recovery-apply: FAIL corrupt: digest'
@@ -926,7 +968,59 @@ gate_selftest() {
   backup_scenario 0
   [[ $rc == 1 && $out == *"recovery_floor"* && $log != *recovery-export* ]] || return 74
   rm -f "$dir/gate/st/releases.json"
-  unset -f docker gate_scenario backup_scenario
+  # Restore (8.25): before anything is replayed the selected image proves that it reports acceptance proofs (`unproven=`
+  # in the read-only probe), then the restored database is migrated with that image and its level is read back.
+  # The order of a proof-aware image, a current dump: probe, migrate, db-state, apply, final check; the marker is the caller's.
+  gate_scenario 0
+  [[ $rc == 0 && $out == *GATE-RETURNED* && $log == *"recovery-check --expected-head $head"* && $log == *"/app/cli migrate"* && $log == *"/app/cli db-state"* ]] || return 101
+  [[ $(first_line 'recovery-check --expected-head') -lt $(first_line '/app/cli migrate') \
+    && $(first_line '/app/cli migrate') -lt $(first_line '/app/cli db-state') \
+    && $(first_line '/app/cli db-state') -lt $(first_line 'recovery-apply') \
+    && $(first_line 'recovery-apply') -lt $(first_line '--require-applied') ]] || return 102
+  [[ $(grep -c -F 'recovery-check --expected-head' <<< "$log") == 1 && $(grep -c -F '/app/cli migrate' <<< "$log") == 1 && $(grep -c -F 'recovery-apply' <<< "$log") == 1 \
+    && $(grep -c -F -e '--require-applied' <<< "$log") == 1 ]] || return 103
+  gate_scenario 1
+  [[ $rc == 0 && $out == *GATE-RETURNED* && $log == *recovery-import* && $log == *recovery-apply* ]] || return 104
+  [[ $(first_line 'recovery-import') -lt $(first_line 'recovery-check --expected-head') \
+    && $(first_line 'recovery-check --expected-head') -lt $(first_line '/app/cli migrate') \
+    && $(first_line '/app/cli migrate') -lt $(first_line '/app/cli db-state') \
+    && $(first_line '/app/cli db-state') -lt $(first_line 'recovery-apply') ]] || return 105
+  # R1: an image that predates acceptance proofs prints no `unproven=`: an unaccepted request would be applied as accepted.
+  # The restore is refused with the marker kept, before any migration or replay.
+  gate_scenario 0 "FAKE_PROBE_OUT=recovery-check: ok head=$head segments=3 effects=1 pending=na"
+  [[ $rc == 1 && $out == *INCOMPLETE* && $out == *unproven* && $out != *GATE-RETURNED* && -e $dir/gate/st/restore-incomplete ]] || return 106
+  [[ $log == *"recovery-check --expected-head $head"* && $log != *recovery-apply* && $log != *"/app/cli migrate"* && $log != *--require-applied* ]] || return 107
+  gate_scenario 0 FAKE_PROBE_RC=12 'FAKE_PROBE_OUT=recovery-check: FAIL corrupt: bad digest'
+  [[ $rc == 1 && $out == *"corrupt (exit 12)"* && $out == *INCOMPLETE* && $out != *GATE-RETURNED* && -e $dir/gate/st/restore-incomplete ]] || return 108
+  [[ $log != *recovery-apply* && $log != *"/app/cli migrate"* && $log != *"/app/cli db-state"* ]] || return 109
+  gate_scenario 0 FAKE_PROBE_OUT=garbage
+  [[ $rc == 1 && $out == *INCOMPLETE* && $out != *GATE-RETURNED* && -e $dir/gate/st/restore-incomplete ]] || return 110
+  [[ $log != *recovery-apply* && $log != *"/app/cli migrate"* ]] || return 111
+  # The field must be a value (`na` or digits), not merely a key.
+  gate_scenario 0 "FAKE_PROBE_OUT=recovery-check: ok head=$head segments=3 effects=2 pending=na unproven="
+  [[ $rc == 1 && $out != *GATE-RETURNED* && $log != *recovery-apply* && $log != *"/app/cli migrate"* && -e $dir/gate/st/restore-incomplete ]] || return 112
+  # With --import-record the import still comes first (it needs no proof of the image), and apply is still never reached.
+  gate_scenario 1 "FAKE_PROBE_OUT=recovery-check: ok head=$head segments=3 effects=1 pending=na"
+  [[ $rc == 1 && $out == *INCOMPLETE* && $out == *unproven* && $out != *GATE-RETURNED* && -e $dir/gate/st/restore-incomplete ]] || return 113
+  [[ $log == *"recovery-import --from /recovery-in"* && $log != *recovery-apply* && $log != *"/app/cli migrate"* ]] || return 114
+  [[ $(first_line 'recovery-import') -lt $(first_line 'recovery-check --expected-head') ]] || return 115
+  # R2: a failed migration keeps the marker and nothing is replayed or confirmed.
+  gate_scenario 0 FAKE_MIGRATE_RC=1 'FAKE_MIGRATE_OUT=migrate: connection refused'
+  [[ $rc == 1 && $out == *INCOMPLETE* && $out != *GATE-RETURNED* && -e $dir/gate/st/restore-incomplete ]] || return 116
+  [[ $log == *"/app/cli migrate"* && $log != *recovery-apply* && $log != *--require-applied* && $log != *recovery-import* ]] || return 117
+  # The level read back after the migration must be the image's (22 here); another level, or none readable, stops the restore.
+  gate_scenario 0 FAKE_APPLIED_AFTER=21
+  [[ $rc == 1 && $out == *INCOMPLETE* && $out != *GATE-RETURNED* && -e $dir/gate/st/restore-incomplete ]] || return 118
+  [[ $log == *"/app/cli db-state"* && $log != *recovery-apply* && $log != *--require-applied* ]] || return 119
+  gate_scenario 0 FAKE_APPLIED_AFTER=23
+  [[ $rc == 1 && $out != *GATE-RETURNED* && $log != *recovery-apply* && -e $dir/gate/st/restore-incomplete ]] || return 120
+  gate_scenario 0 'FAKE_APPLIED_AFTER="22"'
+  [[ $rc == 1 && $out == *INCOMPLETE* && $out != *GATE-RETURNED* && $log != *recovery-apply* && -e $dir/gate/st/restore-incomplete ]] || return 121
+  gate_scenario 0 FAKE_DBSTATE_RC=1 'FAKE_DBSTATE_OUT=db-state: connection refused'
+  [[ $rc == 1 && $out == *INCOMPLETE* && $out != *GATE-RETURNED* && $log != *recovery-apply* && $log != *--require-applied* && -e $dir/gate/st/restore-incomplete ]] || return 122
+  gate_scenario 0 FAKE_DBSTATE_OUT=garbage
+  [[ $rc == 1 && $out == *INCOMPLETE* && $out != *GATE-RETURNED* && $log != *recovery-apply* && -e $dir/gate/st/restore-incomplete ]] || return 123
+  unset -f docker gate_scenario backup_scenario first_line
   return 0
 }
 
