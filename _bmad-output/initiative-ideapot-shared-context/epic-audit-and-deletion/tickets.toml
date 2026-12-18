@@ -228,3 +228,25 @@ covers = ["AD-4", "AD-12", "UX-1"]
 after = [14, 15, 16, 17, 18, 19, 20]
 hitl = false
 risk = "low"
+
+[[entry]]
+id = 22
+type = "story"
+title = "백업 거부 규칙의 자체 시험을 기본 검증에 포함한다"
+description = "cargo xtask verify는 Docker·네트워크·실행 중인 스택 없이 백업 자체 시험을 실행하고, 실패하면 시험의 표준 출력과 표준 오류를 보여 주고 실패로 종료한다."
+verify = "현재 트리에서 검증은 통과하고, 미입증 요청 두 건을 허용하도록 거부 기준을 바꾸면 같은 검증은 자체 시험의 81단계 오류를 표시하고 실패한다."
+covers = ["AD-4", "OQ-7"]
+after = [21]
+hitl = false
+risk = "low"
+
+[[entry]]
+id = 23
+type = "story"
+title = "운영자 CLI에서 삭제 중과 단계 조회 불가를 프로세스 시험으로 구별한다"
+description = "admin workbench로 삭제를 요청하는 두 프로세스 시험은 첨부 제거를 확인하지 못한 경우와 접수 뒤 제거 단계를 읽지 못한 경우를 구별한다."
+verify = "두 시험은 stderr의 삭제 단계 한 줄(각각 deletion-removal: stage=removing reasons=에 blobs-not-removed 포함, deletion-removal: stage=unreadable만 출력), 종료 코드 0, 기존 결과 JSON 하나뿐인 stdout, 원장에 남은 요청을 확인하며 단계 매핑을 바꾸거나 제거 실패를 명령 실패로 전파하면 해당 시험이 실패한다."
+covers = ["AD-4", "OQ-7"]
+after = [21]
+hitl = false
+risk = "low"
