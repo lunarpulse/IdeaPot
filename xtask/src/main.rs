@@ -845,19 +845,46 @@ fn run_pilot_backup_self_test() -> Result<(), String> {
 /// The refusal rule of `backup_recovery_step`: a backup is refused while `unproven` is above 0.
 const BACKUP_REFUSAL_RULE: &str = "if ((10#$unproven > 0)); then";
 
-/// PC: the self-test must reject a backup script whose refusal rule tolerates two unproven deletion requests. The check
-/// runs a copy of `scripts/` with the rule loosened, so the real script is never touched, and demands the failure at the
-/// self-test's step 81 (the refusal scenario) rather than at any other step.
+/// A loosened refusal rule and the self-test step that must catch it: `> 1` tolerates a single unproven request (the
+/// boundary scenario, step 91), `> 2` tolerates two (the refusal scenario, step 81).
+const LOOSENED_REFUSAL_RULES: [(&str, &str, &str); 2] = [
+    (
+        "if ((10#$unproven > 1)); then",
+        "recovery gate step 91",
+        "one unproven request",
+    ),
+    (
+        "if ((10#$unproven > 2)); then",
+        "recovery gate step 81",
+        "two unproven requests",
+    ),
+];
+
+/// PC: the self-test must reject a backup script whose refusal rule tolerates one or two unproven deletion requests.
+/// Each check runs a copy of `scripts/` with the rule loosened, so the real script is never touched, and demands the
+/// failure at the self-test step of that scenario rather than at any other step.
 fn pc_pilot_backup_loosened_refusal() -> Result<(), String> {
     let root = repo_root();
-    let copy = std::env::temp_dir().join(format!("xtask-backup-mutant-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&copy);
-    let result = run_loosened_backup_self_test(&root, &copy);
-    let _ = std::fs::remove_dir_all(&copy);
-    result
+    for (index, (loosened, step, tolerated)) in LOOSENED_REFUSAL_RULES.iter().enumerate() {
+        let copy = std::env::temp_dir().join(format!(
+            "xtask-backup-mutant-{}-{index}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&copy);
+        let result = run_loosened_backup_self_test(&root, &copy, loosened, step, tolerated);
+        let _ = std::fs::remove_dir_all(&copy);
+        result?;
+    }
+    Ok(())
 }
 
-fn run_loosened_backup_self_test(root: &Path, copy: &Path) -> Result<(), String> {
+fn run_loosened_backup_self_test(
+    root: &Path,
+    copy: &Path,
+    loosened: &str,
+    step: &str,
+    tolerated: &str,
+) -> Result<(), String> {
     std::fs::create_dir_all(copy).map_err(|error| format!("create {}: {error}", copy.display()))?;
     let copied = Command::new("cp")
         .arg("-r")
@@ -882,19 +909,19 @@ fn run_loosened_backup_self_test(root: &Path, copy: &Path) -> Result<(), String>
             "scripts/pilot-backup.sh must hold the refusal rule `{BACKUP_REFUSAL_RULE}` exactly once"
         ));
     }
-    std::fs::write(
-        &script,
-        text.replace(BACKUP_REFUSAL_RULE, "if ((10#$unproven > 2)); then"),
-    )
-    .map_err(|error| format!("write {}: {error}", script.display()))?;
+    // `cp -r` keeps a symbolic link as a link, and a write through it would change its target (the real script):
+    // the mutant is written to a newly created regular file instead.
+    std::fs::remove_file(&script)
+        .map_err(|error| format!("remove {}: {error}", script.display()))?;
+    std::fs::write(&script, text.replace(BACKUP_REFUSAL_RULE, loosened))
+        .map_err(|error| format!("write {}: {error}", script.display()))?;
     match run_shell_script(copy, "scripts/pilot-backup.sh", "--self-test") {
-        Ok(()) => Err(
-            "the backup self-test accepted a refusal rule that tolerates two unproven requests"
-                .to_string(),
-        ),
-        Err(error) if error.contains("recovery gate step 81") => Ok(()),
+        Ok(()) => Err(format!(
+            "the backup self-test accepted a refusal rule that tolerates {tolerated}"
+        )),
+        Err(error) if error.contains(step) => Ok(()),
         Err(error) => Err(format!(
-            "the loosened rule failed the self-test at the wrong step: {error}"
+            "the rule tolerating {tolerated} failed the self-test at the wrong step (wanted `{step}`): {error}"
         )),
     }
 }
@@ -2441,7 +2468,7 @@ fn pc_constitution_cas_miss_panics() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::run_shell_script;
+    use super::{run_loosened_backup_self_test, run_shell_script, BACKUP_REFUSAL_RULE};
 
     fn script_dir(name: &str, body: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("xtask-shell-{}-{name}", std::process::id()));
@@ -2458,6 +2485,42 @@ mod tests {
         assert!(error.contains("on stdout"), "{error}");
         assert!(error.contains("on stderr"), "{error}");
         std::fs::remove_dir_all(&dir).expect("remove script dir");
+    }
+
+    #[test]
+    fn the_mutant_is_never_written_through_a_symlinked_script() {
+        let base = std::env::temp_dir().join(format!("xtask-shell-{}-link", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("root");
+        std::fs::create_dir_all(root.join("scripts")).expect("create scripts");
+        std::fs::write(root.join("docker-compose.yml"), "services: {}\n").expect("write compose");
+        let target = base.join("real-script.sh");
+        let original = format!("echo start\n{BACKUP_REFUSAL_RULE}\n:\nfi\n");
+        std::fs::write(&target, &original).expect("write target");
+        std::os::unix::fs::symlink(&target, root.join("scripts/pilot-backup.sh"))
+            .expect("symlink script");
+        let copy = base.join("copy");
+        let _ = run_loosened_backup_self_test(
+            &root,
+            &copy,
+            "if ((10#$unproven > 2)); then",
+            "step",
+            "x",
+        );
+        assert_eq!(
+            std::fs::read_to_string(&target).expect("read target"),
+            original,
+            "the real script was written through the link"
+        );
+        let mutant = copy.join("scripts/pilot-backup.sh");
+        assert!(!std::fs::symlink_metadata(&mutant)
+            .expect("mutant exists")
+            .file_type()
+            .is_symlink());
+        assert!(std::fs::read_to_string(&mutant)
+            .expect("read mutant")
+            .contains("> 2"));
+        std::fs::remove_dir_all(&base).expect("remove temp dirs");
     }
 
     #[test]

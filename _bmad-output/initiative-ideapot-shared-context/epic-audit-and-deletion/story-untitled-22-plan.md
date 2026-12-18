@@ -75,3 +75,14 @@ Oneshot: 한 파일(`xtask/src/main.rs`)의 작은 변경과 문서 문장 갱�
 - `cargo xtask verify` -- exit 0, 출력에 백업 자체 시험 줄이 `PASS`로 있다
 - `scripts/pilot-backup.sh`의 거부 기준(`unproven > 0`)을 `> 2`로 바꾸면 `cargo xtask verify`가 자체 시험의 81단계 오류를 보이며 실패한다 (적용 뒤 되돌림)
 - `uv run _bmad/method/scripts/tickets.py --project-root . status epic-audit-and-deletion` -- `problems` 없음
+
+## Follow-up Review (2026-12-18)
+
+A read-only review of commit 9ae65e4 returned four findings; each was checked against the code.
+
+- **F1 (medium) caller `FAKE_*` env changes the self-test: confirmed, fixed.** The fake `docker` reads `FAKE_*` variables with defaults, and the first scenario set none, so an inherited `FAKE_APPLY_RC=12` changed it. `gate_selftest` in `scripts/pilot-backup.sh` now unsets every `FAKE_*` variable first (fixing direct `--self-test` runs too, not only xtask). `FAKE_APPLY_RC=12 cargo xtask verify` and `FAKE_APPLY_RC=12 FAKE_PREFLIGHT_OUT=x scripts/pilot-backup.sh --self-test` pass.
+- **F2 (medium) positive control writes through a symlinked script: confirmed, fixed.** `cp -r` keeps a symlink, and `fs::write` follows it. The control now removes the copied entry and writes the mutant to a newly created regular file. New unit test `the_mutant_is_never_written_through_a_symlinked_script` (root with a symlinked script; the target is unchanged, the mutant is a regular file with the loosened rule).
+- **F3 (low) missing `flock` leaves a temp dir: confirmed, fixed.** `node` and `flock` are now checked at the top of `self_test`, before `mktemp`, and still fail loudly (`die`).
+- **F4 (low) doc claim broader than the test: confirmed, fixed.** Added the boundary scenario `unproven=1` must be refused (self-test step 91) and a second positive control (rule `> 1` must fail at step 91; `> 2` at step 81). The doc now states exactly what is covered and that rules tolerating three or more are not.
+
+**Verification:** `cargo fmt --all -- --check`, `cargo clippy -p xtask --all-targets -- -D warnings`, `cargo test -p xtask` exit 0; `scripts/pilot-backup.sh --self-test` exit 0; `FAKE_APPLY_RC=12 cargo xtask verify` exit 0; manual mutation of the real script rule to `> 1` made `cargo xtask verify` exit 1 (self-test step 91), to `> 2` exit 1 (step 81), both reverted; final `cargo xtask verify` exit 0 (see the commit).

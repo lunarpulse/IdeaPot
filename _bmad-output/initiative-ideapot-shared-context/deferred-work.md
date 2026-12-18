@@ -996,6 +996,7 @@
 
 - 해소 기록: 8.15 검토가 넘긴 "`scripts/pilot-backup.sh --self-test`가 `cargo xtask verify`와 CI에서 돌지 않는다". `xtask/src/main.rs`의 `run_pilot_backup_self_test`가 `cargo xtask verify`의 "Pilot backup refusal self-test" 줄에서 그 시험을 돌린다. 시험은 가짜 docker 함수만 쓰므로 Docker·네트워크·실행 중인 스택이 필요 없다(`node`와 `flock`은 필요하다). 실패하면 시험의 표준 출력과 표준 오류를 보여 주고 검증이 실패로 끝난다. 양성 대조 "PC: backup self-test rejects a loosened unproven-deletion refusal"은 `scripts/`의 사본에서 거부 기준을 `unproven > 2`로 느슨하게 바꿔 자체 시험이 81단계에서 실패하는지 확인한다(실제 스크립트는 건드리지 않는다). `determinism.yml`의 `positive-controls`가 이미 `cargo xtask verify`를 돌리므로 워크플로는 바꾸지 않았다.
 - 남는 것: 이 시험은 가짜 docker에 대한 셸 판정이다. 실제 CLI·스택 쪽은 `crates/cli/tests/recovery_unproven.rs`(8.15)와 `scripts/verify-pilot-backup.sh`가 본다.
+- 후속 검토 (2026-12-18, 계획서 "Follow-up Review"): F1 호출자의 `FAKE_*` 환경이 첫 장면을 바꾼다 — 확인, 자체 시험이 `FAKE_*`를 먼저 지운다. F2 양성 대조의 `cp -r`이 심볼릭 링크 스크립트를 따라 실제 파일을 덮어쓸 수 있다 — 확인, 복사본의 링크를 지우고 새 일반 파일에 쓴다(시험 추가). F3 `flock` 없을 때 임시 디렉터리가 남는다 — 확인, `node`·`flock` 검사를 `mktemp` 앞으로 옮겼다. F4 "바뀐 거부 규칙은 통과할 수 없다"가 시험보다 넓다 — 확인, `unproven=1` 경계 장면(91단계)과 `> 1` 변이 대조를 더했고 문서 주장을 좁혔다. 남는 것: `> 3` 이상으로 느슨한 규칙은 시험하지 않는다.
 
 ## 8.23 운영자 CLI의 삭제 중과 단계 조회 불가를 프로세스 시험으로 구별한다 (2026-12-18)
 

@@ -778,10 +778,12 @@ manifest_selftest() {
 gate_selftest() {
   # The fake docker reads fake_head, never `head`: bash scoping is dynamic, so the `local head` of the functions under test
   # (backup_recovery_step, restore_recovery_gate) would shadow it.
-  local dir=$1 head other out rc log fake_head rc_class
+  local dir=$1 head other out rc log fake_head rc_class v
   head=7:$(printf 'b%.0s' {1..64})
   fake_head=$head
   other=7:$(printf 'c%.0s' {1..64})
+  # The fixture variables are this function's own: a caller's FAKE_* must not change a scenario.
+  for v in $(compgen -v FAKE_); do unset "$v"; done
   mkdir -p "$dir/gate/bk/recovery-record" "$dir/gate/tmp" || return 1
   FAKE_LOG=$dir/gate/fake.log
   docker() {
@@ -883,6 +885,10 @@ gate_selftest() {
   backup_scenario 0 "FAKE_PREFLIGHT_OUT=recovery-check: ok head=$head segments=3 effects=2 pending=2 unproven=2"
   [[ $rc == 1 && $out == *"recovery-resolve"* && $out == *"2 deletion request"* && $out == *"--accept-unproven-deletions"* \
     && $out == *"nothing was kept"* && $log != *recovery-export* && $out != *"HEAD "* ]] || return 81
+  # The boundary: a single unproven request is refused as well (a rule that tolerates one must not pass).
+  backup_scenario 0 "FAKE_PREFLIGHT_OUT=recovery-check: ok head=$head segments=3 effects=2 pending=1 unproven=1"
+  [[ $rc == 1 && $out == *"recovery-resolve"* && $out == *"1 deletion request"* && $out == *"--accept-unproven-deletions"* \
+    && $log != *recovery-export* && $out != *"HEAD "* ]] || return 91
   backup_scenario 1
   [[ $rc == 0 && $out == *"HEAD $head"* && $out != *WARNING* && $log == *"recovery-export --out /recovery-out"* ]] || return 82
   # The option lifts only a normally read unproven count: it continues with a warning that names the count and the restore.
@@ -926,6 +932,9 @@ gate_selftest() {
 
 self_test() {
   local dir rc image args
+  # The prerequisites first, so that a missing one fails loudly before any temporary file exists.
+  command -v node > /dev/null || die "node is required (manifest and release record)"
+  command -v flock > /dev/null || die "flock is required"
   is_backup_name 20261213T101500Z-scheduled scheduled && is_backup_name 20261213T101500Z-pre-promotion \
     && ! is_backup_name 20261213T101500Z-scheduled pre-promotion && ! is_backup_name ../x && ! is_backup_name 20261213-scheduled \
     && ! is_backup_name 20261213T101500Z-scheduled.bad || { echo "self-test: is_backup_name" >&2; return 1; }

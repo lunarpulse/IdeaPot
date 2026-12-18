@@ -333,8 +333,10 @@ recovery paths of `backup`: the clean record passes with and without `--accept-u
 refused with exit 1 before `recovery-export`, the option lifts only a numeric `unproven` above 0 and prints the warning,
 and it does not lift a failing check (any non-zero exit: corrupt, stale, store unavailable), `unproven=na`, a malformed line, a
 changed head or a damaged record. `cargo xtask verify` runs this self-test (it needs `node` and `flock`, not Docker, a network or a
-running stack) and fails with the self-test's output when a step fails, so a changed refusal rule cannot pass the default
-verification.
+running stack) and fails with the self-test's output when a step fails. The refusal rule is pinned at both ends: a
+single unproven request (`unproven=1`) and two (`unproven=2`) must be refused, and the verification also runs the self-test
+on copies of the script whose rule tolerates one or two unproven requests and demands that each fails at its own step. A
+rule that tolerates three or more is not covered. The self-test ignores any `FAKE_*` variable of the caller's environment.
 
 `backup` ends by comparing the copy with the bucket listing, recomputing every digest and verifying the set (below); a set
 that fails any of these is deleted and the command fails. `verify <dir>` requires a real directory (the set may contain no
