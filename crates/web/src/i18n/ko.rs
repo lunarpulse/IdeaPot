@@ -2737,6 +2737,9 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::DeletionProgressUnreadable => "삭제 상태를 확인하지 못했습니다. 다시 시도해 주세요.".into(),
         Msg::DeletionConfirmedHeading => "삭제가 확인된 자료".into(),
         // </8.9>
+        // <8.34>
+        Msg::OwnShareMaterialUnavailable => "이 자료의 원문은 더 이상 이용할 수 없습니다.".into(),
+        // </8.34>
     }
 }
 

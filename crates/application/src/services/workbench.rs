@@ -3403,6 +3403,13 @@ async fn handle_workbench_inner(
             if fold
                 .materials
                 .get(&material_id)
+                .is_some_and(MaterialRefs::text_blocked)
+            {
+                return Err(WorkbenchError::NotFound);
+            }
+            if fold
+                .materials
+                .get(&material_id)
                 .is_some_and(MaterialRefs::malformed)
             {
                 return Err(WorkbenchError::Unavailable);

@@ -1007,13 +1007,13 @@ impl SharingService {
             if let Some(share) = &state.share {
                 if share.sharer == principal && !state.stopped {
                     // Revocable shares remain listed without inaccessible derivative content.
-                    let content = if text_blocked(&fold, &share.item) {
+                    let blocked = text_blocked(&fold, &share.item);
+                    let content = if blocked {
                         SharingContentWire {
                             kind: "Material".into(),
-                            title: "Unavailable material".into(),
+                            title: String::new(),
                             author: handle(&snapshot, principal),
-                            body: "The original text of this material is no longer available."
-                                .into(),
+                            body: String::new(),
                             question: None,
                             answer: None,
                             inputs: Vec::new(),
@@ -1032,6 +1032,7 @@ impl SharingService {
                     result.push(OwnShareWire {
                         share_id: share.share_id,
                         content,
+                        unavailable: blocked.then_some(OwnShareUnavailableWire::MaterialText),
                         recipients: share
                             .recipients
                             .iter()

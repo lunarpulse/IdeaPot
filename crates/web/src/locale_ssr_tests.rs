@@ -44,6 +44,9 @@ enum Screen {
     /// Loaded shares of every kind the server names, received and the
     /// member's own.
     Shares,
+    /// The sent-shares list with the placeholder the server delivers for a
+    /// material whose deletion was requested, beside ordinary own shares.
+    SentShareUnavailable,
     /// The context header of a topic screen.
     Header,
     /// The expert requests, the breadth and depth check, the key question
@@ -132,6 +135,7 @@ fn Harness(locale: UiLocale, screen: Screen) -> Element {
         Screen::PreviewTitles => rsx! { PreviewScreen { blocked: false, titles: true } },
         Screen::Received => rsx! { ReceivedScreen {} },
         Screen::Shares => rsx! { SharesScreen {} },
+        Screen::SentShareUnavailable => rsx! { SentShareUnavailableScreen {} },
         Screen::Header => rsx! { HeaderScreen {} },
         Screen::ExpertSurfaces => rsx! { ExpertSurfacesScreen {} },
     }
@@ -446,6 +450,7 @@ fn SharesScreen() -> Element {
             principal_id: ideapot_kernel::Uuid::from_u128(3),
             handle: "observer".into(),
         }],
+        unavailable: None,
     });
     rsx! {
         for (index, content) in received.into_iter().enumerate() {
@@ -459,6 +464,54 @@ fn SharesScreen() -> Element {
                 onfollow: |_: String| {},
             }
         }
+        for (index, share) in own.iter().enumerate() {
+            p { key: "{index}", "{crate::sharing_preview::own_share_line(t, share)}" }
+        }
+    }
+}
+
+#[component]
+fn SentShareUnavailableScreen() -> Element {
+    use ideapot_wire::{OwnShareWire, SharingContentWire, SharingRecipientWire};
+    let t = crate::i18n::use_text();
+    let content = |kind: &str, title: &str, body: &str| SharingContentWire {
+        kind: kind.into(),
+        title: title.into(),
+        author: "tracer_owner".into(),
+        body: body.into(),
+        question: None,
+        answer: None,
+        inputs: Vec::new(),
+        material_metadata: None,
+        stale: Vec::new(),
+    };
+    let own = [
+        // Exactly what the server delivers for a text-blocked material: an
+        // empty material and the closed unavailable state.
+        (
+            content("Material", "", ""),
+            Some(ideapot_wire::OwnShareUnavailableWire::MaterialText),
+        ),
+        // Ordinary own shares of an insight, in each language's words.
+        (
+            content("Insight", "Insight", "비용 담당자가 비어 있음"),
+            None,
+        ),
+        (
+            content("Insight", "Insight", "The cost owner is open"),
+            None,
+        ),
+    ];
+    let own = own.map(|(content, unavailable)| OwnShareWire {
+        share_id: ideapot_kernel::Uuid::from_u128(9),
+        content,
+        recipients: vec![SharingRecipientWire {
+            principal_id: ideapot_kernel::Uuid::from_u128(3),
+            handle: "observer".into(),
+        }],
+        unavailable,
+    });
+    rsx! {
         for (index, share) in own.iter().enumerate() {
             p { key: "{index}", "{crate::sharing_preview::own_share_line(t, share)}" }
         }
@@ -2240,6 +2293,42 @@ fn loaded_shares_name_their_kind_and_generated_title_in_korean() {
         "Insight: The cost owner is open — shared with observer",
     ] {
         assert!(en.contains(text), "{text}: {en}");
+    }
+}
+
+/// A sent share of a material whose deletion was requested arrives as a
+/// closed unavailable state; each language shows the catalog's sentence.
+#[test]
+fn sent_share_unavailable_is_the_catalogs_sentence_in_each_language() {
+    let ko = render(UiLocale::Ko, Screen::SentShareUnavailable);
+    for english in [
+        "The original text",
+        "no longer available",
+        "Unavailable material",
+        "Material:",
+    ] {
+        assert!(!ko.contains(english), "{english}: {ko}");
+    }
+    let unavailable = "자료: 이 자료의 원문은 더 이상 이용할 수 없습니다. — observer와 공유함";
+    assert!(ko.contains(unavailable), "{unavailable}: {ko}");
+    // The ordinary shares' excerpts are unchanged.
+    for text in [
+        "통찰: 비용 담당자가 비어 있음 — observer와 공유함",
+        "통찰: The cost owner is open — observer와 공유함",
+    ] {
+        assert!(ko.contains(text), "{text}: {ko}");
+    }
+    // Positive control: English.
+    let en = render(UiLocale::En, Screen::SentShareUnavailable);
+    for text in [
+        "Material: The original text of this material is no longer available. — shared with observer",
+        "Insight: 비용 담당자가 비어 있음 — shared with observer",
+        "Insight: The cost owner is open — shared with observer",
+    ] {
+        assert!(en.contains(text), "{text}: {en}");
+    }
+    for korean in ["이 자료의 원문", "자료:"] {
+        assert!(!en.contains(korean), "{korean}: {en}");
     }
 }
 

@@ -4457,6 +4457,10 @@ pub(crate) enum Msg {
     /// The row's heading once the deletion is confirmed.
     DeletionConfirmedHeading,
     // </8.9>
+    // <8.34>
+    /// A sent share whose material's text was blocked (deletion requested).
+    OwnShareMaterialUnavailable,
+    // </8.34>
 }
 
 impl Msg {
@@ -8406,6 +8410,9 @@ impl Msg {
         Msg::DeletionProgressUnreadable,
         Msg::DeletionConfirmedHeading,
         // </8.9>
+        // <8.34>
+        Msg::OwnShareMaterialUnavailable,
+        // </8.34>
     ];
 }
 
@@ -11083,6 +11090,9 @@ fn example_index(msg: &Msg) -> usize {
         Msg::DeletionProgressUnreadable => 2549,
         Msg::DeletionConfirmedHeading => 2550,
         // </8.9>
+        // <8.34>
+        Msg::OwnShareMaterialUnavailable => 2551,
+        // </8.34>
     }
 }
 

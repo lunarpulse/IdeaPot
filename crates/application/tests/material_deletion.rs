@@ -22,7 +22,9 @@ use ideapot_application::testkit::{
 };
 use ideapot_application::*;
 use ideapot_wire::agreement::{AgreementActionWire, AgreementCommandWire, TopicAgreementWire};
-use ideapot_wire::sharing::{ShareSelectionWire, SharingPreviewRequestWire};
+use ideapot_wire::sharing::{
+    OwnShareUnavailableWire, ShareSelectionWire, SharingPreviewRequestWire,
+};
 use ideapot_wire::understanding::{
     TopicUnderstandingWire, UnderstandingActionWire, UnderstandingCommandWire,
 };
@@ -752,6 +754,182 @@ async fn a_deleted_material_is_no_withdrawal_and_cannot_be_cited_or_objected_wit
         )
         .await,
         Err(WorkbenchError::NotFound)
+    );
+}
+
+/// Shares `material` (registered by OWNER with audience "Only me") to MEMBER.
+async fn share_to_member(w: &World, sharing: &SharingService, material: Uuid) {
+    let items = vec![ShareSelectionWire::Material {
+        material_id: material,
+    }];
+    let preview = sharing
+        .preview(
+            id(OWNER),
+            SharingPreviewRequestWire {
+                topic_id: w.topic,
+                items: items.clone(),
+                recipients: vec![id(MEMBER)],
+            },
+        )
+        .await
+        .unwrap();
+    handle_share_items(
+        ShareItemsPorts {
+            commit: w.store.as_ref(),
+            reads: w.store.clone(),
+            sessions: w.store.clone(),
+            content: w.store.clone(),
+            ids: &w.ids,
+            clock: &w.clock,
+        },
+        &person(id(OWNER)),
+        ideapot_wire::sharing::ShareItemsWire {
+            command_id: w.ids.next_uuid(),
+            topic_id: w.topic,
+            items,
+            recipients: vec![id(MEMBER)],
+            expected_versions: preview.expected_versions,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn current_entitlement_material_commands_on_a_requested_material_answer_as_an_unknown_id() {
+    let w = World::new().await;
+    let requested = w.register(OWNER, "Topic members").await;
+    w.send(OWNER, 0x900, delete(requested)).await.unwrap();
+    let unknown = id(0xDEAD);
+
+    let report = |material: Uuid, reason: &str| WorkbenchActionWire::ReportMaterialAccessLost {
+        material_id: material,
+        reason: reason.into(),
+    };
+    let withdraw = |material: Uuid, reason: &str| WorkbenchActionWire::WithdrawMaterial {
+        material_id: material,
+        reason: reason.into(),
+    };
+    type Make<'a> = &'a dyn Fn(Uuid, &str) -> WorkbenchActionWire;
+    let commands: [(&str, Make); 2] = [("report", &report), ("withdraw", &withdraw)];
+
+    let mut command = 0x910_u128;
+    for (name, make) in commands {
+        for reason in ["The file no longer opens for me", ""] {
+            let before = w.store.events().len();
+            command += 1;
+            let for_unknown = w.send(MEMBER, command, make(unknown, reason)).await;
+            command += 1;
+            let for_requested = w.send(MEMBER, command, make(requested, reason)).await;
+            assert_eq!(
+                for_unknown,
+                Err(WorkbenchError::NotFound),
+                "{name} with reason {reason:?} on an unknown id"
+            );
+            assert_eq!(
+                for_requested, for_unknown,
+                "{name} with reason {reason:?} by a member on a requested material"
+            );
+            assert_eq!(
+                w.store.events().len(),
+                before,
+                "{name} with reason {reason:?} appended an event"
+            );
+
+            // The registrant is treated as the existing revise/cite refusals do.
+            command += 1;
+            assert_eq!(
+                w.send(OWNER, command, make(requested, reason)).await,
+                Err(WorkbenchError::NotFound),
+                "{name} with reason {reason:?} by the registrant"
+            );
+            assert_eq!(
+                w.store.events().len(),
+                before,
+                "{name} with reason {reason:?} by the registrant appended an event"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn current_entitlement_report_access_lost_on_a_usable_material_is_kept() {
+    let w = World::new().await;
+    let usable = w.register(OWNER, "Topic members").await;
+    let report = |reason: &str| WorkbenchActionWire::ReportMaterialAccessLost {
+        material_id: usable,
+        reason: reason.into(),
+    };
+    let before = w.store.events().len();
+    assert!(w
+        .send(MEMBER, 0x9A0, report("The file no longer opens for me"))
+        .await
+        .is_ok());
+    assert!(w.store.events().len() > before);
+    assert!(matches!(
+        w.send(MEMBER, 0x9A1, report("")).await,
+        Err(WorkbenchError::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn current_entitlement_a_requested_private_share_puts_no_title_body_or_english_copy_on_the_list(
+) {
+    let w = World::new().await;
+    let secret_title = "CURRENT_ENTITLEMENT_UNIQUE_TITLE";
+    let blocked = w.register_titled(OWNER, "Only me", secret_title).await;
+    let other_title = "CURRENT_ENTITLEMENT_OTHER_TITLE";
+    let other = w.register_titled(OWNER, "Only me", other_title).await;
+    let sharing = SharingService::new(w.store.clone(), w.store.clone(), w.store.clone());
+    share_to_member(&w, &sharing, blocked).await;
+    share_to_member(&w, &sharing, other).await;
+
+    let before = sharing.own_shares(id(OWNER), w.topic).await.unwrap();
+    assert_eq!(before.len(), 2);
+    let untouched: Vec<_> = before
+        .iter()
+        .filter(|share| share.content.title == other_title)
+        .cloned()
+        .collect();
+    assert_eq!(untouched.len(), 1, "the unrelated share is listed");
+
+    w.send(OWNER, 0x9B0, delete(blocked)).await.unwrap();
+    assert_eq!(w.requests(), 1);
+
+    let after = sharing.own_shares(id(OWNER), w.topic).await.unwrap();
+    assert_eq!(after.len(), 2, "the share is still listed");
+    let blocked_share: Vec<_> = after
+        .iter()
+        .filter(|share| share.share_id != untouched[0].share_id)
+        .collect();
+    assert_eq!(blocked_share.len(), 1);
+    let text = serde_json::to_string(&blocked_share).unwrap();
+    for forbidden in [
+        secret_title,
+        "# Memo",
+        "A body",
+        "Unavailable material",
+        "no longer available",
+    ] {
+        assert!(
+            !text.contains(forbidden),
+            "the sent-share list names {forbidden:?}: {text}"
+        );
+    }
+    assert_eq!(
+        blocked_share[0].unavailable,
+        Some(OwnShareUnavailableWire::MaterialText),
+        "the sent share is a closed unavailable state"
+    );
+    assert!(untouched[0].unavailable.is_none());
+    let unrelated: Vec<_> = after
+        .iter()
+        .filter(|share| share.share_id == untouched[0].share_id)
+        .collect();
+    assert_eq!(
+        unrelated,
+        vec![&untouched[0]],
+        "the other share keeps its title and body"
     );
 }
 

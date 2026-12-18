@@ -991,9 +991,15 @@ fn item_label(t: Text, label: &str) -> String {
 /// The line of one of the member's own shares: its kind, the start of what it
 /// holds and who it is shared with.
 pub(crate) fn own_share_line(t: Text, share: &OwnShareWire) -> String {
+    // A text-blocked material shows the catalog's sentence, never its content.
+    let excerpt = if share.unavailable.is_some() {
+        t.get(Msg::OwnShareMaterialUnavailable).into_owned()
+    } else {
+        excerpt(&share.content)
+    };
     t.get(Msg::OwnShareLine {
         kind: kind_label(t, &share.content.kind),
-        excerpt: excerpt(&share.content),
+        excerpt,
         handles: handles_of(&share.recipients),
     })
     .into_owned()

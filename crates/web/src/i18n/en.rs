@@ -2759,6 +2759,9 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::DeletionProgressUnreadable => "The deletion status could not be checked. Try again.".into(),
         Msg::DeletionConfirmedHeading => "Material whose deletion is confirmed".into(),
         // </8.9>
+        // <8.34>
+        Msg::OwnShareMaterialUnavailable => "The original text of this material is no longer available.".into(),
+        // </8.34>
     }
 }
 

@@ -9,7 +9,9 @@
 //! else: the gate is [`TopicWorkbenchService::material_read`] answering
 //! `Pending`, so a reader, a non-member, a removed member, a hidden material, a
 //! material with no request and another topic's material all get `NotFound`
-//! and nothing is read or written for them.
+//! and nothing is read or written for them; the gate is checked again after the
+//! judgment, so a reader whose entitlement was revoked meanwhile gets `NotFound`
+//! instead of the judgment.
 //!
 //! The answer is ids, closed codes and flags. A copy's label, a count, a time,
 //! a title, a digest, an export or delivery number and a storage message are
@@ -113,8 +115,27 @@ fn progress_of(
     }
 }
 
+/// Whether `principal` may ask about the deletion of `material_id`
+/// (`material_read` answers `Pending`). Every other case is `NotFound`.
+async fn gate_passes(
+    workbench: &TopicWorkbenchService,
+    principal: Uuid,
+    topic_id: Uuid,
+    material_id: Uuid,
+) -> Result<(), WorkbenchError> {
+    match workbench
+        .material_read(principal, topic_id, material_id, None)
+        .await?
+    {
+        MaterialReadWire::Pending {
+            material_id: pending,
+        } if pending == material_id => Ok(()),
+        _ => Err(WorkbenchError::NotFound),
+    }
+}
+
 /// The deletion request of `material_id`, only when `principal` may ask about
-/// it (`material_read` answers `Pending`). Every other case is `NotFound`.
+/// it (see [`gate_passes`]). Every other case is `NotFound`.
 async fn request_of(
     workbench: &TopicWorkbenchService,
     ports: &DeletionProgressPorts<'_>,
@@ -122,15 +143,7 @@ async fn request_of(
     topic_id: Uuid,
     material_id: Uuid,
 ) -> Result<Request, WorkbenchError> {
-    match workbench
-        .material_read(principal, topic_id, material_id, None)
-        .await?
-    {
-        MaterialReadWire::Pending {
-            material_id: pending,
-        } if pending == material_id => {}
-        _ => return Err(WorkbenchError::NotFound),
-    }
+    gate_passes(workbench, principal, topic_id, material_id).await?;
     let snapshot = ports
         .erasure
         .workbench
@@ -199,7 +212,9 @@ pub async fn read_progress(
     material_id: Uuid,
 ) -> Result<DeletionProgressWire, WorkbenchError> {
     let request = request_of(workbench, &ports, principal, topic_id, material_id).await?;
-    judge(&ports, topic_id, material_id, &request).await
+    let judgment = judge(&ports, topic_id, material_id, &request).await;
+    gate_passes(workbench, principal, topic_id, material_id).await?;
+    judgment
 }
 
 /// Runs the removal of the request (stored texts, then file keys when a blob
@@ -261,7 +276,9 @@ pub async fn retry_removal(
 ) -> Result<DeletionProgressWire, WorkbenchError> {
     let request = request_of(workbench, &ports, principal, topic_id, material_id).await?;
     remove(&ports, &request).await?;
-    judge(&ports, topic_id, material_id, &request).await
+    let judgment = judge(&ports, topic_id, material_id, &request).await;
+    gate_passes(workbench, principal, topic_id, material_id).await?;
+    judgment
 }
 
 #[cfg(test)]

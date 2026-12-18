@@ -139,6 +139,17 @@ pub struct OwnShareWire {
     pub share_id: Uuid,
     pub content: SharingContentWire,
     pub recipients: Vec<SharingRecipientWire>,
+    /// Why the content is not delivered, when it is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<OwnShareUnavailableWire>,
+}
+/// Why a sent share carries no content. A closed state: the screen picks its
+/// own sentence in the reader's language; it is never English copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OwnShareUnavailableWire {
+    /// The original text of the shared material was removed.
+    MaterialText,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AiInsightWire {

@@ -1134,3 +1134,205 @@ async fn the_removal_deletes_an_upload_reserved_for_the_material_and_only_that_o
         assert!(blobs.inner.get(kept).await.is_ok(), "{}", kept.key);
     }
 }
+
+/// What the revoking tracker takes away from someone during the judgment.
+#[derive(Clone, Copy)]
+enum Revoke {
+    Membership(u128),
+    Admin(u128),
+}
+
+/// A retention tracker that delegates to the world's real one; its first
+/// `load` (the judgment's read) first takes an entitlement away.
+struct RevokingTracker {
+    world: Arc<World>,
+    revoke: std::sync::Mutex<Option<Revoke>>,
+}
+
+impl RevokingTracker {
+    fn new(world: &Arc<World>, revoke: Option<Revoke>) -> Self {
+        Self {
+            world: world.clone(),
+            revoke: std::sync::Mutex::new(revoke),
+        }
+    }
+
+    /// Whether no revocation is waiting: it ran during a `load`.
+    fn spent(&self) -> bool {
+        self.revoke.lock().unwrap().is_none()
+    }
+}
+
+#[async_trait]
+impl RetentionTrackerPort for RevokingTracker {
+    async fn register(&self, copy: &RetainedCopy) -> Result<RetainedCopy, PortError> {
+        self.world.tracker.register(copy).await
+    }
+    async fn mark_gone(
+        &self,
+        request_event_id: Uuid,
+        kind: CopyKind,
+        label: &str,
+        at_micros: i64,
+        evidence: GoneEvidence,
+    ) -> Result<Option<RetainedCopy>, PortError> {
+        self.world
+            .tracker
+            .mark_gone(request_event_id, kind, label, at_micros, evidence)
+            .await
+    }
+    async fn attest(
+        &self,
+        request_event_id: Uuid,
+        kind: CopyKind,
+        at_micros: i64,
+    ) -> Result<(), PortError> {
+        self.world
+            .tracker
+            .attest(request_event_id, kind, at_micros)
+            .await
+    }
+    async fn load(&self, request_event_id: Uuid) -> Result<RetentionRecords, PortError> {
+        let revoke = self.revoke.lock().unwrap().take();
+        match revoke {
+            Some(Revoke::Membership(who)) => {
+                self.world
+                    .membership(self.world.topic, who, MembershipAction::Remove)
+                    .await;
+            }
+            Some(Revoke::Admin(who)) => self.world.revoke(who).await,
+            None => {}
+        }
+        self.world.tracker.load(request_event_id).await
+    }
+    async fn blob_store_binding(&self) -> Result<Option<Uuid>, PortError> {
+        self.world.tracker.blob_store_binding().await
+    }
+    async fn bind_blob_store(&self, store_id: Uuid) -> Result<Uuid, PortError> {
+        self.world.tracker.bind_blob_store(store_id).await
+    }
+}
+
+impl World {
+    /// Takes the sharing-administrator grant of `account` away.
+    async fn revoke(&self, account: u128) {
+        designate_sharing_admin(
+            SharingPolicyCommandPorts {
+                commit: self.store.as_ref(),
+                ledger: self.store.as_ref(),
+                ids: &self.ids,
+                clock: self.clock.as_ref(),
+            },
+            &person(OWNER),
+            id(account),
+            false,
+            self.ids.next_uuid(),
+        )
+        .await
+        .unwrap();
+    }
+}
+
+/// A world with `ADMIN` designated and a material of `MEMBER` whose deletion
+/// `MEMBER` requested.
+async fn requested_world() -> (Arc<World>, Uuid) {
+    let world = World::new().await;
+    world.designate(ADMIN).await;
+    let material = world.register(MEMBER).await;
+    world.request(MEMBER, material).await;
+    (Arc::new(world), material)
+}
+
+/// `read_progress` (or `retry_removal`) by `who` on a failing store, with
+/// `revoke` taking effect during the judgment's retention read.
+async fn judged(
+    world: &Arc<World>,
+    revoke: Option<Revoke>,
+    who: u128,
+    material: Uuid,
+    retry: bool,
+) -> Result<DeletionProgressWire, WorkbenchError> {
+    let eraser = Faulty::new(world.store.clone(), true);
+    let tracker = RevokingTracker::new(world, revoke);
+    let record = Some(world.recorder.as_ref() as &dyn RecoveryRecordPort);
+    let ports = DeletionProgressPorts {
+        tracker: &tracker,
+        ..world.ports(&eraser, record)
+    };
+    let answer = if retry {
+        retry_removal(&world.service(), ports, id(who), world.topic, material).await
+    } else {
+        read_progress(&world.service(), ports, id(who), world.topic, material).await
+    };
+    assert!(
+        tracker.spent(),
+        "the revocation ran while the judgment was read"
+    );
+    answer
+}
+
+async fn registrants_membership_removed_during_the_judgment(retry: bool) {
+    let (w, material) = requested_world().await;
+    assert_eq!(
+        judged(
+            &w,
+            Some(Revoke::Membership(MEMBER)),
+            MEMBER,
+            material,
+            retry
+        )
+        .await,
+        Err(WorkbenchError::NotFound),
+        "the registrant lost the membership while the judgment was read"
+    );
+
+    // The administrator stays entitled: nothing is revoked, the judgment is returned.
+    let (w, material) = requested_world().await;
+    let kept = judged(&w, None, ADMIN, material, retry).await.unwrap();
+    assert_eq!(kept.stage, DeletionStageWire::Removing);
+}
+
+#[tokio::test]
+async fn current_entitlement_read_progress_after_the_registrants_membership_is_removed_during_the_judgment(
+) {
+    registrants_membership_removed_during_the_judgment(false).await;
+}
+
+#[tokio::test]
+async fn current_entitlement_retry_removal_after_the_registrants_membership_is_removed_during_the_judgment(
+) {
+    registrants_membership_removed_during_the_judgment(true).await;
+}
+
+#[tokio::test]
+async fn current_entitlement_read_progress_and_retry_removal_after_the_administrator_grant_revoked_during_the_judgment(
+) {
+    for retry in [false, true] {
+        let (w, material) = requested_world().await;
+        assert_eq!(
+            judged(&w, Some(Revoke::Admin(ADMIN)), ADMIN, material, retry).await,
+            Err(WorkbenchError::NotFound),
+            "the grant was revoked while the judgment was read (retry: {retry})"
+        );
+
+        // With the grant revoked in advance the registrant is still a member
+        // and still gets the judgment.
+        let (w, material) = requested_world().await;
+        w.revoke(ADMIN).await;
+        let kept = judged(&w, None, MEMBER, material, retry).await.unwrap();
+        assert_eq!(kept.stage, DeletionStageWire::Removing);
+    }
+}
+
+#[tokio::test]
+async fn current_entitlement_a_continuing_administrator_keeps_the_answer_when_the_registrants_membership_is_removed(
+) {
+    for retry in [false, true] {
+        let (w, material) = requested_world().await;
+        let kept = judged(&w, Some(Revoke::Membership(MEMBER)), ADMIN, material, retry)
+            .await
+            .unwrap();
+        assert_eq!(kept.stage, DeletionStageWire::Removing);
+        assert!(kept.reasons.contains(&DeletionReasonWire::TextsNotRemoved));
+    }
+}
