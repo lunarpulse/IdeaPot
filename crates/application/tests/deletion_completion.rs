@@ -85,13 +85,18 @@ fn deletion_effect(topic: Uuid, material: Uuid, cause: Uuid) -> RecoveryEffect {
     }
 }
 
-/// A blob store that can keep a deleted key, or cannot show its retention
-/// settings, on demand.
+/// A blob store that can keep a deleted key, cannot show its retention
+/// settings, or shows a version under a key or no readable history of it, on
+/// demand.
 #[derive(Default)]
 struct Faulty {
     inner: MemoryBlobStore,
     noop_delete: Mutex<Vec<BlobKey>>,
     retention_unreadable: AtomicBool,
+    /// Every key's history shows a version or delete marker.
+    key_retained: AtomicBool,
+    /// Every key's history cannot be read to the end.
+    key_history_unreadable: AtomicBool,
 }
 
 #[async_trait]
@@ -114,6 +119,18 @@ impl BlobStorePort for Faulty {
 
 #[async_trait]
 impl BlobEraserPort for Faulty {
+    async fn confirm_key_unretained(&self, _key: &BlobKey) -> Result<(), BlobStoreError> {
+        if self.key_history_unreadable.load(Ordering::SeqCst) {
+            return Err(BlobStoreError::Storage("injected history failure".into()));
+        }
+        if self.key_retained.load(Ordering::SeqCst) {
+            return Err(BlobStoreError::Integrity(
+                "injected version under the key".into(),
+            ));
+        }
+        Ok(())
+    }
+
     async fn confirm_unretained(&self) -> Result<(), BlobStoreError> {
         if self.retention_unreadable.load(Ordering::SeqCst) {
             return Err(BlobStoreError::Storage("injected retention failure".into()));
@@ -1030,6 +1047,54 @@ async fn a_missing_blob_store_a_kept_key_and_unreadable_retention_settings_are_n
         .await;
     assert!(readable.blobs_removed);
     assert!(!readable.blockers.contains(&Blocker::BlobsNotRemoved));
+    w.at(T0 + 1_000);
+    w.attest_both(cause, Some(files.blobs.as_ref())).await;
+    assert!(w
+        .status(cause, Some(files.blobs.as_ref()), Some(&record))
+        .await
+        .complete());
+}
+
+#[tokio::test]
+async fn a_key_with_a_version_or_an_unreadable_history_is_not_removal_until_it_is_proven() {
+    let files = FileCase::new().await;
+    let (w, cause) = (&files.w, files.cause);
+    let record = w.record().await;
+    w.at(T0);
+
+    // The keys are gone but their history cannot be read to the end.
+    files
+        .blobs
+        .key_history_unreadable
+        .store(true, Ordering::SeqCst);
+    w.remove(Some(files.blobs.as_ref())).await;
+    assert!(files.blobs.inner.get(&files.first).await.is_err());
+    assert!(files.blobs.inner.get(&files.second).await.is_err());
+    let unreadable = w
+        .status(cause, Some(files.blobs.as_ref()), Some(&record))
+        .await;
+    assert!(!unreadable.blobs_removed);
+    assert!(unreadable.blockers.contains(&Blocker::BlobsNotRemoved));
+    files
+        .blobs
+        .key_history_unreadable
+        .store(false, Ordering::SeqCst);
+
+    // A version or delete marker is listed under the keys.
+    files.blobs.key_retained.store(true, Ordering::SeqCst);
+    let versioned = w
+        .status(cause, Some(files.blobs.as_ref()), Some(&record))
+        .await;
+    assert!(!versioned.blobs_removed);
+    assert!(versioned.blockers.contains(&Blocker::BlobsNotRemoved));
+    files.blobs.key_retained.store(false, Ordering::SeqCst);
+
+    // Proven again: the blobs no longer block and the request completes.
+    let proven = w
+        .status(cause, Some(files.blobs.as_ref()), Some(&record))
+        .await;
+    assert!(proven.blobs_removed);
+    assert!(!proven.blockers.contains(&Blocker::BlobsNotRemoved));
     w.at(T0 + 1_000);
     w.attest_both(cause, Some(files.blobs.as_ref())).await;
     assert!(w

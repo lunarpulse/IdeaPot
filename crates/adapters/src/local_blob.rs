@@ -126,4 +126,9 @@ impl BlobEraserPort for LocalBlobStore {
     async fn confirm_unretained(&self) -> Result<(), BlobStoreError> {
         Ok(())
     }
+
+    /// A removed file keeps no bytes and no history under its key.
+    async fn confirm_key_unretained(&self, _key: &BlobKey) -> Result<(), BlobStoreError> {
+        Ok(())
+    }
 }

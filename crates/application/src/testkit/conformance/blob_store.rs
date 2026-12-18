@@ -10,7 +10,8 @@
 //!
 //! [`blob_eraser_conformance_suite`] adds the deleting role: deleted keys are
 //! `Missing`, an unrelated key is untouched, deleting again succeeds, and
-//! `confirm_unretained` succeeds on a store that keeps no versions.
+//! `confirm_unretained` and `confirm_key_unretained` of each deleted key
+//! succeed on a store that keeps no versions.
 
 use ideapot_kernel::blob::{BlobKey, BlobRef, ContentDigest};
 use ideapot_kernel::Uuid;
@@ -193,6 +194,14 @@ where
             .delete(&reference.key)
             .await
             .expect("deleting a deleted key must succeed");
+    }
+    // Says nothing about a stored key: the S3 store refuses one, the memory
+    // and local stores keep no history and answer `Ok`.
+    for reference in [&first, &second] {
+        store
+            .confirm_key_unretained(&reference.key)
+            .await
+            .expect("a deleted key of a store that keeps no versions must confirm");
     }
     store
         .confirm_unretained()

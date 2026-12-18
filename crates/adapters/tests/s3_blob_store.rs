@@ -11,8 +11,12 @@
 
 use std::future::Future;
 
-use ideapot_adapters::s3_blob::{bucket_request, create_bucket, S3BlobStore, S3Settings};
+use ideapot_adapters::s3_blob::{
+    bucket_request, create_bucket, inspect_key, inspect_key_paged, object_request, BucketResponse,
+    S3BlobStore, S3Settings,
+};
 use ideapot_application::{
+    erase_blobs,
     testkit::{
         blob_memory::MemoryBlobStore,
         commit_memory::MemoryPersistenceHarness,
@@ -21,7 +25,7 @@ use ideapot_application::{
             blob_store::{blob_eraser_conformance_suite, blob_store_conformance_suite},
         },
     },
-    BlobEraserPort, BlobKey, BlobStoreError, BlobStorePort, Uuid,
+    BlobEraserPort, BlobKey, BlobState, BlobStoreError, BlobStorePort, BlobUnconfirmed, Uuid,
 };
 use object_store::{aws::AmazonS3Builder, path::Path, ObjectStore, ObjectStoreExt, PutPayload};
 
@@ -73,8 +77,131 @@ async fn expect_ok(
     );
 }
 
-/// Removes every object, then the bucket itself.
+const LEGAL_HOLD_OFF: &str = r#"<LegalHold xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Status>OFF</Status></LegalHold>"#;
+
+/// The text of the first `<tag>…</tag>` of `text`.
+fn element<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let start = text.find(&open)? + open.len();
+    let end = text[start..].find(&format!("</{tag}>"))? + start;
+    Some(&text[start..end])
+}
+
+/// `(key, version id)` of every `<tag>` entry (`Version` or `DeleteMarker`) of
+/// a `?versions` listing.
+fn entries_of(body: &str, tag: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for rest in body.split(format!("<{tag}>").as_str()).skip(1) {
+        let Some(end) = rest.find(&format!("</{tag}>")) else {
+            continue;
+        };
+        let entry = &rest[..end];
+        if let (Some(entry_key), Some(version)) =
+            (element(entry, "Key"), element(entry, "VersionId"))
+        {
+            found.push((entry_key.to_owned(), version.to_owned()));
+        }
+    }
+    found
+}
+
+/// A signed object-level request that must succeed; reports the exact status
+/// and S3 error code otherwise.
+async fn expect_object(
+    settings: &S3Settings,
+    method: &str,
+    key: &str,
+    query: Option<&str>,
+    headers: &[(&'static str, &str)],
+    body: &str,
+) -> BucketResponse {
+    let response = object_request(
+        settings,
+        method,
+        key,
+        query,
+        headers,
+        body.as_bytes().to_vec(),
+    )
+    .await
+    .expect("object request reaches RustFS");
+    assert!(
+        (200..300).contains(&response.status),
+        "{method} {key} {query:?} failed: HTTP {} {:?}",
+        response.status,
+        response.error_code()
+    );
+    response
+}
+
+/// Releases the legal hold of, and removes with the governance bypass, every
+/// object version and delete marker of the bucket (or of `only_key`). Returns
+/// what could not be removed, with the exact status.
+async fn purge_versions(settings: &S3Settings, only_key: Option<&str>) -> Vec<String> {
+    let mut failures = Vec::new();
+    for _ in 0..20 {
+        failures.clear();
+        let listing = match bucket_request(settings, "GET", Some("versions"), &[], Vec::new()).await
+        {
+            Ok(listing) if (200..300).contains(&listing.status) => listing,
+            Ok(listing) => {
+                failures.push(format!("GET ?versions: HTTP {}", listing.status));
+                return failures;
+            }
+            Err(error) => {
+                failures.push(error);
+                return failures;
+            }
+        };
+        let entries: Vec<(String, String)> = [
+            entries_of(&listing.body, "Version"),
+            entries_of(&listing.body, "DeleteMarker"),
+        ]
+        .concat()
+        .into_iter()
+        .filter(|(entry_key, _)| only_key.is_none() || only_key == Some(entry_key.as_str()))
+        .collect();
+        if entries.is_empty() {
+            return Vec::new();
+        }
+        for (entry_key, version) in entries {
+            let version_query = format!("versionId={version}");
+            let _ = object_request(
+                settings,
+                "PUT",
+                &entry_key,
+                Some(&format!("legal-hold&{version_query}")),
+                &[],
+                LEGAL_HOLD_OFF.as_bytes().to_vec(),
+            )
+            .await;
+            match object_request(
+                settings,
+                "DELETE",
+                &entry_key,
+                Some(&version_query),
+                &[("x-amz-bypass-governance-retention", "true")],
+                Vec::new(),
+            )
+            .await
+            {
+                Ok(response) if (200..300).contains(&response.status) => {}
+                Ok(response) => failures.push(format!(
+                    "DELETE {entry_key} {version}: HTTP {} {:?}",
+                    response.status,
+                    response.error_code()
+                )),
+                Err(error) => failures.push(error),
+            }
+        }
+    }
+    failures
+}
+
+/// Removes every object version, delete marker and hold, then every object,
+/// then the bucket itself: a versioned or locked test bucket is removed too.
 async fn remove_bucket(settings: &S3Settings) {
+    let _ = purge_versions(settings, None).await;
     let raw = raw_store(settings);
     if let Ok(listing) = raw.list_with_delimiter(None).await {
         for object in listing.objects {
@@ -373,4 +500,563 @@ async fn s3_blob_store_refuses_wrong_credentials() {
 #[ignore = "needs a RustFS endpoint (IDEAPOT_S3_TEST_ENDPOINT)"]
 async fn s3_blob_store_refuses_a_missing_bucket_and_names_the_create_command() {
     refused(fresh_settings(), "ideapot-cli blob-bucket create").await;
+}
+
+const PDF_BYTES: &[u8] = b"%PDF-1.4\n%%EOF\n";
+
+/// The key proof must say the key still holds something.
+async fn assert_retained(settings: &S3Settings, key: &BlobKey) {
+    match inspect_key(settings, key).await {
+        Err(BlobStoreError::Integrity(_)) => {}
+        outcome => panic!("key {key} must be retained (Integrity), got {outcome:?}"),
+    }
+}
+
+/// The key proof must say nothing is held under the key.
+async fn assert_clear(settings: &S3Settings, key: &BlobKey) {
+    let outcome = inspect_key(settings, key).await;
+    assert_eq!(outcome, Ok(()), "key {key} must hold nothing");
+}
+
+/// 8.16 positive control: a stored key is refused by the per-key proof, a
+/// deleted one in a plain bucket is not, and an unrelated stored key is not
+/// touched by either.
+#[tokio::test]
+#[ignore = "needs a RustFS endpoint (IDEAPOT_S3_TEST_ENDPOINT)"]
+async fn s3_key_proof_refuses_a_stored_key_and_confirms_a_deleted_one() {
+    with_bucket(plain_bucket, |settings| async move {
+        let store = connect(settings.clone()).await;
+        let subject = BlobKey(Uuid::from_u128(0x1601));
+        let neighbour = BlobKey(Uuid::from_u128(0x1602));
+        store
+            .put(subject, PDF_BYTES.to_vec())
+            .await
+            .expect("put the subject");
+        let neighbour_ref = store
+            .put(neighbour, PDF_BYTES.to_vec())
+            .await
+            .expect("put the neighbour");
+
+        match store.confirm_key_unretained(&subject).await {
+            Err(BlobStoreError::Integrity(_)) => {}
+            outcome => panic!("a stored key must be Integrity, got {outcome:?}"),
+        }
+
+        store.delete(&subject).await.expect("delete the subject");
+        store
+            .confirm_key_unretained(&subject)
+            .await
+            .expect("a deleted key of a plain bucket holds nothing");
+        // A key that was never stored holds nothing either.
+        store
+            .confirm_key_unretained(&BlobKey(Uuid::from_u128(0x1603)))
+            .await
+            .expect("an empty key holds nothing");
+
+        // The neighbour is untouched: still stored, still refused by the proof.
+        store.get(&neighbour_ref).await.expect("neighbour survives");
+        match store.confirm_key_unretained(&neighbour).await {
+            Err(BlobStoreError::Integrity(_)) => {}
+            outcome => panic!("a stored neighbour must be Integrity, got {outcome:?}"),
+        }
+    })
+    .await;
+}
+
+/// 8.16: versioning enabled after connect (the bucket check at connect time
+/// no longer holds): a deleted key leaves versions and a delete marker, and
+/// an untouched empty key is still clear.
+#[tokio::test]
+#[ignore = "needs a RustFS endpoint (IDEAPOT_S3_TEST_ENDPOINT)"]
+async fn s3_key_proof_sees_the_versions_a_bucket_versioned_after_connect_keeps() {
+    with_bucket(plain_bucket, |settings| async move {
+        let store = connect(settings.clone()).await;
+        let deleted = BlobKey(Uuid::from_u128(0x1611));
+        let empty = BlobKey(Uuid::from_u128(0x1612));
+        store
+            .put(deleted, PDF_BYTES.to_vec())
+            .await
+            .expect("put before versioning");
+        expect_ok(
+            &settings,
+            "PUT",
+            Some("versioning"),
+            &[],
+            &VERSIONING.replace("STATUS", "Enabled"),
+        )
+        .await;
+        store
+            .delete(&deleted)
+            .await
+            .expect("delete after versioning");
+
+        match store.confirm_key_unretained(&deleted).await {
+            Err(BlobStoreError::Integrity(_)) => {}
+            outcome => panic!("a key kept as versions must be Integrity, got {outcome:?}"),
+        }
+        store
+            .confirm_key_unretained(&empty)
+            .await
+            .expect("an untouched key stays clear");
+        assert!(
+            store.confirm_unretained().await.is_err(),
+            "the bucket check agrees that the bucket now keeps versions"
+        );
+    })
+    .await;
+}
+
+async fn lock_bucket(settings: S3Settings) {
+    expect_ok(
+        &settings,
+        "PUT",
+        None,
+        &[("x-amz-bucket-object-lock-enabled", "true")],
+        "",
+    )
+    .await;
+}
+
+/// 8.16: an object under a legal hold or under retention stays in the version
+/// listing after a delete, cannot be removed, and is refused by the proof; it
+/// is clear only after the hold is released and the versions are removed.
+#[tokio::test]
+#[ignore = "needs a RustFS endpoint (IDEAPOT_S3_TEST_ENDPOINT)"]
+async fn s3_key_proof_sees_a_legal_hold_and_a_retention_until_they_are_released() {
+    with_bucket(lock_bucket, |settings| async move {
+        let held = BlobKey(Uuid::from_u128(0x1631));
+        let retained = BlobKey(Uuid::from_u128(0x1632));
+        let names = [held.to_string(), retained.to_string()];
+        expect_object(
+            &settings,
+            "PUT",
+            &names[0],
+            None,
+            &[("x-amz-object-lock-legal-hold", "ON")],
+            "%PDF-1.4\n%%EOF\n",
+        )
+        .await;
+        expect_object(
+            &settings,
+            "PUT",
+            &names[1],
+            None,
+            &[
+                ("x-amz-object-lock-mode", "GOVERNANCE"),
+                (
+                    "x-amz-object-lock-retain-until-date",
+                    "2099-01-01T00:00:00Z",
+                ),
+            ],
+            "%PDF-1.4\n%%EOF\n",
+        )
+        .await;
+        // Positive control: both stored keys are refused.
+        assert_retained(&settings, &held).await;
+        assert_retained(&settings, &retained).await;
+
+        // The key's own delete only adds a delete marker.
+        for name in &names {
+            expect_object(&settings, "DELETE", name, None, &[], "").await;
+        }
+        assert_retained(&settings, &held).await;
+        assert_retained(&settings, &retained).await;
+
+        // The held and retained versions themselves cannot be removed.
+        let listing = bucket_request(&settings, "GET", Some("versions"), &[], Vec::new())
+            .await
+            .expect("version listing reaches RustFS");
+        assert!(
+            (200..300).contains(&listing.status),
+            "GET ?versions failed: HTTP {} {:?}",
+            listing.status,
+            listing.error_code()
+        );
+        let versions = entries_of(&listing.body, "Version");
+        for name in &names {
+            let version = versions
+                .iter()
+                .find(|(version_key, _)| version_key == name)
+                .map(|(_, version)| version.clone())
+                .unwrap_or_else(|| panic!("the listing must keep a version of {name}"));
+            let attempt = object_request(
+                &settings,
+                "DELETE",
+                name,
+                Some(&format!("versionId={version}")),
+                &[],
+                Vec::new(),
+            )
+            .await
+            .expect("version delete reaches RustFS");
+            assert!(
+                !(200..300).contains(&attempt.status),
+                "RustFS removed a version of {name} that is held or retained: HTTP {}",
+                attempt.status
+            );
+        }
+        assert_retained(&settings, &held).await;
+        assert_retained(&settings, &retained).await;
+
+        // Release the hold, then remove the versions with the bypass header.
+        let held_version = versions
+            .iter()
+            .find(|(version_key, _)| version_key == &names[0])
+            .map(|(_, version)| version.clone())
+            .expect("the held version is listed");
+        expect_object(
+            &settings,
+            "PUT",
+            &names[0],
+            Some(&format!("legal-hold&versionId={held_version}")),
+            &[],
+            LEGAL_HOLD_OFF,
+        )
+        .await;
+        for name in &names {
+            let failures = purge_versions(&settings, Some(name)).await;
+            assert!(failures.is_empty(), "removing {name}: {failures:?}");
+        }
+        assert_clear(&settings, &held).await;
+        assert_clear(&settings, &retained).await;
+    })
+    .await;
+}
+
+/// 8.16 every page: with a page size of one, a key with three versions is
+/// found, and a key whose prefix is shared by three other objects but which
+/// has no entry of its own is walked to the last page and is clear.
+#[tokio::test]
+#[ignore = "needs a RustFS endpoint (IDEAPOT_S3_TEST_ENDPOINT)"]
+async fn s3_key_proof_reads_every_page_of_the_listing() {
+    with_bucket(
+        |settings| async move {
+            plain_bucket(settings.clone()).await;
+            expect_ok(
+                &settings,
+                "PUT",
+                Some("versioning"),
+                &[],
+                &VERSIONING.replace("STATUS", "Enabled"),
+            )
+            .await;
+        },
+        |settings| async move {
+            let raw = raw_store(&settings);
+            let versioned = BlobKey(Uuid::from_u128(0x1641));
+            for round in 0..3 {
+                raw.put(
+                    &Path::from(versioned.to_string()),
+                    PutPayload::from(format!("%PDF-1.4\nversion {round}\n").into_bytes()),
+                )
+                .await
+                .expect("raw put of one more version");
+            }
+            assert!(
+                matches!(
+                    inspect_key_paged(&settings, &versioned, 1).await,
+                    Err(BlobStoreError::Integrity(_))
+                ),
+                "a key with three versions is found with a page size of one"
+            );
+
+            let shared = BlobKey(Uuid::from_u128(0x1642));
+            for suffix in ["a", "b", "c"] {
+                raw.put(
+                    &Path::from(format!("{shared}/{suffix}")),
+                    PutPayload::from(PDF_BYTES.to_vec()),
+                )
+                .await
+                .expect("raw put of a prefix sibling");
+            }
+            // Positive control: the listing under the shared prefix really is
+            // paged with a page size of one.
+            let first_page = bucket_request(
+                &settings,
+                "GET",
+                Some(&format!("versions&prefix={shared}&max-keys=1")),
+                &[],
+                Vec::new(),
+            )
+            .await
+            .expect("version listing reaches RustFS");
+            assert!(
+                first_page.body.contains("<IsTruncated>true</IsTruncated>"),
+                "three siblings must not fit one page of size one: {}",
+                first_page.body
+            );
+            assert_eq!(
+                inspect_key_paged(&settings, &shared, 1).await,
+                Ok(()),
+                "siblings of the prefix are ignored once every page is read"
+            );
+            assert_eq!(inspect_key(&settings, &shared).await, Ok(()));
+        },
+    )
+    .await;
+}
+
+/// 8.16 closed on failure: a listing that cannot be read is `Storage`, never
+/// success, and its message never carries the secret.
+#[tokio::test]
+#[ignore = "needs a RustFS endpoint (IDEAPOT_S3_TEST_ENDPOINT)"]
+async fn s3_key_proof_is_unproven_when_the_listing_cannot_be_read() {
+    with_bucket(plain_bucket, |settings| async move {
+        let key = BlobKey(Uuid::from_u128(0x1651));
+        let secret = format!("wrong-{}", Uuid::new_v4().simple());
+        let wrong = S3Settings {
+            secret_access_key: secret.clone(),
+            ..settings
+        };
+        match inspect_key(&wrong, &key).await {
+            Err(BlobStoreError::Storage(message)) => {
+                assert!(
+                    !message.contains(&secret),
+                    "the message must not echo the secret: {message}"
+                );
+            }
+            outcome => panic!("a refused listing must be Storage, got {outcome:?}"),
+        }
+    })
+    .await;
+
+    let missing = fresh_settings();
+    let secret = missing.secret_access_key.clone();
+    match inspect_key(&missing, &BlobKey(Uuid::from_u128(0x1652))).await {
+        Err(BlobStoreError::Storage(message)) => {
+            assert!(
+                !message.contains(&secret),
+                "the message must not echo the secret: {message}"
+            );
+        }
+        outcome => panic!("a missing bucket must be Storage, got {outcome:?}"),
+    }
+}
+
+/// A removal list the way a deletion request derives it, for one file
+/// original stored as `blob`.
+mod deletion_world {
+    use std::sync::Arc;
+
+    use ideapot_application::testkit::{
+        blob_memory::MemoryBlobStore,
+        commit_memory::MemoryCommitPort,
+        determinism_fakes::{FakeClock, FakeId},
+        extraction_stub::StubExtractionPort,
+        recovery_memory::MemoryRecoveryRecord,
+    };
+    use ideapot_application::*;
+    use ideapot_wire::workbench::*;
+
+    const OWNER: u128 = 1;
+
+    fn id(n: u128) -> Uuid {
+        Uuid::from_u128(n)
+    }
+
+    fn owner() -> Principal {
+        Principal {
+            actor: Actor {
+                kind: ActorKind::Human,
+                id: id(OWNER).to_string(),
+            },
+        }
+    }
+
+    fn reference(content: u128) -> ContentRef {
+        ContentRef {
+            content_id: id(content),
+            version: 1,
+        }
+    }
+
+    pub async fn targets_for(blob: BlobRef) -> RemovalTargets {
+        let store = Arc::new(MemoryCommitPort::default());
+        let recorder = Arc::new(MemoryRecoveryRecord::default());
+        recorder
+            .init(id(0x5001))
+            .await
+            .expect("init the recovery record");
+        let ids = FakeId::new(1, 1);
+        let clock = FakeClock::new(1_000);
+        let topic = handle_open_topic(
+            store.as_ref(),
+            &ids,
+            &clock,
+            &owner(),
+            OpenTopicRequest {
+                command_id: ids.next_uuid(),
+                title: "Topic".into(),
+                purpose: "Purpose".into(),
+            },
+        )
+        .await
+        .expect("open a topic")
+        .topic_id;
+        let material = id(0xA001);
+        let event = DomainEvent::MaterialRegistered(MaterialRegistered {
+            schema_version: 1,
+            material_id: material,
+            topic_id: topic,
+            title: reference(0xA101),
+            body: reference(0xA102),
+            original_location: None,
+            source_revision: None,
+            authored_at_micros: None,
+            audience: MaterialAudience::TopicMembers,
+            registered_by: id(OWNER),
+            attachment: Some(MaterialAttachment {
+                channel: InputChannel::Pdf,
+                blob,
+                media_type: PDF_MEDIA_TYPE.into(),
+                extraction: ExtractionState::Extracted,
+                extraction_issue: None,
+            }),
+            offline: None,
+            connector: None,
+        });
+        store
+            .commit(CommitBatch {
+                topic_guard: None,
+                expected_versions: vec![ExpectedStreamVersion {
+                    stream_id: material,
+                    version: 0,
+                }],
+                events: vec![RecordedDomainEvent {
+                    header: ideapot_kernel::hashchain::EventHeader {
+                        schema_version: 1,
+                        event_id: id(0xE000_0000),
+                        causation_id: id(0xdead),
+                        correlation_id: id(0xdead),
+                        actor: owner().actor,
+                        recorded_at: 1,
+                        stream_id: material,
+                        payload: canonicalize(&event),
+                    },
+                    event,
+                }],
+                content_writes: vec![
+                    ContentWrite {
+                        reference: reference(0xA101),
+                        body: "Title".into(),
+                    },
+                    ContentWrite {
+                        reference: reference(0xA102),
+                        body: "Text".into(),
+                    },
+                ],
+                attachment_writes: Vec::new(),
+                reservation_judged_at_micros: None,
+                idempotency: IdempotencyRecord {
+                    key: IdempotencyKey {
+                        principal_id: id(OWNER),
+                        command_type: "Fixture".into(),
+                        scope_marker: material.to_string(),
+                        key: id(0xF000_0000),
+                    },
+                    request_digest: [0; 32],
+                    result_bytes: vec![],
+                },
+            })
+            .await
+            .expect("commit the registration");
+        let recording = RecordingCommitPort::new(store.clone(), recorder.clone());
+        handle_workbench(
+            WorkbenchCommandPorts {
+                commit: &recording,
+                reads: store.clone(),
+                access: store.clone(),
+                blobs: &MemoryBlobStore::new(),
+                content_store: store.as_ref(),
+                extraction: &StubExtractionPort::new(),
+                ids: &ids,
+                clock: &clock,
+            },
+            &owner(),
+            WorkbenchCommandWire {
+                command_id: id(0x7001),
+                topic_id: topic,
+                action: WorkbenchActionWire::RequestMaterialDeletion {
+                    material_id: material,
+                },
+            },
+        )
+        .await
+        .expect("the registrant's request is accepted");
+        let cause = store
+            .events()
+            .into_iter()
+            .find(|recorded| {
+                recorded.header.stream_id == material
+                    && matches!(recorded.event, DomainEvent::MaterialDeletionRequested(_))
+            })
+            .expect("the request event is recorded")
+            .header
+            .event_id;
+        let snapshot = store
+            .workbench_snapshot(topic)
+            .await
+            .expect("read the snapshot")
+            .expect("the topic exists");
+        RemovalTargets::trace(&snapshot, store.as_ref(), cause)
+            .await
+            .expect("trace the request")
+            .expect("the request lists its targets")
+    }
+}
+
+/// 8.16 end to end: `erase_blobs` over the live store reports `Removed` for a
+/// plain bucket, and `Unconfirmed` (never `Removed`) for a bucket whose
+/// versioning was enabled after connect.
+#[tokio::test]
+#[ignore = "needs a RustFS endpoint (IDEAPOT_S3_TEST_ENDPOINT)"]
+async fn erase_blobs_over_s3_is_removed_in_a_plain_bucket_and_unconfirmed_in_a_versioned_one() {
+    with_bucket(plain_bucket, |settings| async move {
+        let store = connect(settings).await;
+        let blob = store
+            .put(BlobKey(Uuid::from_u128(0x1661)), PDF_BYTES.to_vec())
+            .await
+            .expect("put");
+        let targets = deletion_world::targets_for(blob).await;
+        let report = erase_blobs(&store, &targets).await;
+        assert_eq!(
+            report
+                .blobs
+                .iter()
+                .map(|erased| (erased.blob, erased.state))
+                .collect::<Vec<_>>(),
+            vec![(blob, BlobState::Removed)]
+        );
+        assert!(report.blobs_removed());
+    })
+    .await;
+
+    with_bucket(plain_bucket, |settings| async move {
+        let store = connect(settings.clone()).await;
+        let blob = store
+            .put(BlobKey(Uuid::from_u128(0x1662)), PDF_BYTES.to_vec())
+            .await
+            .expect("put");
+        expect_ok(
+            &settings,
+            "PUT",
+            Some("versioning"),
+            &[],
+            &VERSIONING.replace("STATUS", "Enabled"),
+        )
+        .await;
+        let targets = deletion_world::targets_for(blob).await;
+        let report = erase_blobs(&store, &targets).await;
+        assert_eq!(
+            report
+                .blobs
+                .iter()
+                .map(|erased| (erased.blob, erased.state))
+                .collect::<Vec<_>>(),
+            vec![(blob, BlobState::Unconfirmed(BlobUnconfirmed::StillStored))],
+            "the key reads as missing but its version history still holds it"
+        );
+        assert!(!report.blobs_removed());
+    })
+    .await;
 }

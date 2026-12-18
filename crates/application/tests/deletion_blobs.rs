@@ -2,7 +2,8 @@
 //! The bytes of every revision of a file original: a deletion request lists
 //! one blob per revision (each uploaded under its own key), and `erase_blobs`
 //! removes each key, reads the store again, and only then, after the store's
-//! retention settings were confirmed in the same pass, reports it removed.
+//! retention settings were confirmed in the same pass and the key's own
+//! version history was proven empty, reports it removed.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::BTreeSet;
@@ -35,16 +36,33 @@ mod deletion_common {
 
 const OWNER: u128 = 1;
 
-/// A blob store that fails, does nothing, or cannot be read on demand, and
-/// counts how often the retention settings were asked for.
+/// What a pass asked the store to prove, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Asked {
+    /// The version history of one key.
+    Key(BlobKey),
+    /// The bucket's retention settings.
+    Bucket,
+}
+
+/// A blob store that fails, does nothing, or cannot be read on demand, holds a
+/// key's history on demand, and counts how often the retention settings were
+/// asked for.
 #[derive(Default)]
 struct Faulty {
     inner: MemoryBlobStore,
     fail_delete: Mutex<BTreeSet<BlobKey>>,
     noop_delete: Mutex<BTreeSet<BlobKey>>,
     fail_get: Mutex<BTreeSet<BlobKey>>,
+    /// Keys whose history shows a version or delete marker (`Integrity`).
+    retained: Mutex<BTreeSet<BlobKey>>,
+    /// Keys whose history cannot be read to the end (`Storage`).
+    unreadable: Mutex<BTreeSet<BlobKey>>,
     retention_unreadable: AtomicBool,
     confirmations: AtomicUsize,
+    asked: Mutex<Vec<Asked>>,
+    /// The watched keys still stored when their key proof ran.
+    stored_at_key_proof: Mutex<Vec<BlobKey>>,
     /// Blobs a retention check is asked about; each one still stored when
     /// the check runs is recorded, so the check's place in the pass is pinned.
     watched: Mutex<Vec<BlobRef>>,
@@ -61,11 +79,34 @@ impl Faulty {
         self.present_at_confirmation.lock().clone()
     }
 
+    /// Everything a pass asked the store to prove, in order.
+    fn asked(&self) -> Vec<Asked> {
+        self.asked.lock().clone()
+    }
+
+    /// The keys a pass asked a history proof for, in order.
+    fn key_proofs(&self) -> Vec<BlobKey> {
+        self.asked()
+            .into_iter()
+            .filter_map(|asked| match asked {
+                Asked::Key(key) => Some(key),
+                Asked::Bucket => None,
+            })
+            .collect()
+    }
+
+    /// The watched keys that were still stored when their key proof ran.
+    fn stored_at_key_proof(&self) -> Vec<BlobKey> {
+        self.stored_at_key_proof.lock().clone()
+    }
+
     /// Clears every injected fault.
     fn heal(&self) {
         self.fail_delete.lock().clear();
         self.noop_delete.lock().clear();
         self.fail_get.lock().clear();
+        self.retained.lock().clear();
+        self.unreadable.lock().clear();
         self.retention_unreadable.store(false, Ordering::SeqCst);
     }
 
@@ -100,7 +141,27 @@ impl BlobStorePort for Faulty {
 
 #[async_trait]
 impl BlobEraserPort for Faulty {
+    async fn confirm_key_unretained(&self, key: &BlobKey) -> Result<(), BlobStoreError> {
+        self.asked.lock().push(Asked::Key(*key));
+        let watched = self.watched.lock().clone();
+        for blob in watched.iter().filter(|blob| blob.key == *key) {
+            if self.inner.get(blob).await.is_ok() {
+                self.stored_at_key_proof.lock().push(*key);
+            }
+        }
+        if self.unreadable.lock().contains(key) {
+            return Err(BlobStoreError::Storage("injected history failure".into()));
+        }
+        if self.retained.lock().contains(key) {
+            return Err(BlobStoreError::Integrity(
+                "injected version under the key".into(),
+            ));
+        }
+        Ok(())
+    }
+
     async fn confirm_unretained(&self) -> Result<(), BlobStoreError> {
+        self.asked.lock().push(Asked::Bucket);
         self.confirmations.fetch_add(1, Ordering::SeqCst);
         let watched = self.watched.lock().clone();
         for blob in watched {
@@ -437,6 +498,114 @@ async fn every_revisions_key_is_removed_and_an_unrelated_attachment_is_kept() {
         Vec::<BlobKey>::new(),
         "the retention settings are confirmed after every key was deleted"
     );
+    assert_eq!(
+        case.blobs.stored_at_key_proof(),
+        Vec::<BlobKey>::new(),
+        "a key's history is proven only after the key reads as missing"
+    );
+    assert_eq!(
+        case.blobs.asked(),
+        vec![
+            Asked::Key(case.first.key),
+            Asked::Key(case.second.key),
+            Asked::Bucket
+        ],
+        "every key is proven, then the bucket is confirmed once"
+    );
+}
+
+#[tokio::test]
+async fn a_key_with_a_version_under_it_is_still_stored_and_the_other_key_is_removed() {
+    let case = Case::new().await;
+    case.blobs.retained.lock().insert(case.first.key);
+
+    let report = case.pass().await;
+
+    assert_eq!(
+        states(&report),
+        vec![
+            (
+                case.first,
+                BlobState::Unconfirmed(BlobUnconfirmed::StillStored)
+            ),
+            (case.second, BlobState::Removed)
+        ]
+    );
+    assert!(!report.blobs_removed());
+    // The key reads as absent, which alone proves nothing.
+    case.assert_missing(&case.first).await;
+    case.assert_missing(&case.second).await;
+    case.assert_unrelated_kept().await;
+    assert_eq!(
+        case.blobs.key_proofs(),
+        vec![case.first.key, case.second.key],
+        "one key's failure does not stop the next key's proof"
+    );
+    assert_eq!(case.blobs.confirmations(), 1);
+
+    case.blobs.heal();
+    assert!(case.pass().await.blobs_removed());
+}
+
+#[tokio::test]
+async fn a_key_whose_history_cannot_be_read_is_unverified_and_the_other_key_is_removed() {
+    let case = Case::new().await;
+    case.blobs.unreadable.lock().insert(case.second.key);
+
+    let report = case.pass().await;
+
+    assert_eq!(
+        states(&report),
+        vec![
+            (case.first, BlobState::Removed),
+            (
+                case.second,
+                BlobState::Unconfirmed(BlobUnconfirmed::RetentionUnverified)
+            )
+        ]
+    );
+    assert!(
+        !report.blobs_removed(),
+        "an unproven history is never reported removed"
+    );
+    case.assert_missing(&case.first).await;
+    case.assert_missing(&case.second).await;
+    case.assert_unrelated_kept().await;
+
+    case.blobs.heal();
+    let retried = case.pass().await;
+    assert!(retried.blobs_removed());
+    assert_eq!(retried, case.pass().await);
+}
+
+#[tokio::test]
+async fn a_key_proof_that_fails_and_a_bucket_check_that_fails_leave_every_key_unconfirmed() {
+    let case = Case::new().await;
+    case.blobs.retained.lock().insert(case.first.key);
+    case.blobs
+        .retention_unreadable
+        .store(true, Ordering::SeqCst);
+
+    let report = case.pass().await;
+
+    assert_eq!(
+        states(&report),
+        vec![
+            (
+                case.first,
+                BlobState::Unconfirmed(BlobUnconfirmed::StillStored)
+            ),
+            (
+                case.second,
+                BlobState::Unconfirmed(BlobUnconfirmed::RetentionUnverified)
+            )
+        ]
+    );
+    assert!(!report.blobs_removed());
+    assert_eq!(case.blobs.confirmations(), 1);
+
+    case.blobs.heal();
+    assert!(case.pass().await.blobs_removed());
 }
 
 #[tokio::test]
@@ -531,6 +700,11 @@ async fn one_failed_delete_leaves_only_that_key_unconfirmed_and_a_retry_complete
         "the newest key being gone does not complete the removal"
     );
     assert_eq!(
+        case.blobs.key_proofs(),
+        vec![case.second.key],
+        "a key whose delete failed is not asked for its history"
+    );
+    assert_eq!(
         report
             .unconfirmed()
             .map(|blob| blob.blob)
@@ -584,6 +758,11 @@ async fn a_delete_that_did_nothing_or_an_unreadable_check_is_not_removed() {
         case.blobs.confirmations(),
         0,
         "nothing was confirmed absent, so no retention check is claimed"
+    );
+    assert_eq!(
+        case.blobs.key_proofs(),
+        Vec::<BlobKey>::new(),
+        "a key that does not read as missing is not asked for its history"
     );
 
     case.blobs.heal();

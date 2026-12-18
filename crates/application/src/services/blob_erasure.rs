@@ -6,11 +6,14 @@
 //! deletes the key of every target that carries a [`BlobRef`]: each revision
 //! of a file was uploaded under its own key, so each is its own target. A
 //! target counts as [`BlobState::Removed`] only when, in the same pass, its
-//! `delete` succeeded, a following `get` answered `Missing`, and
-//! [`BlobEraserPort::confirm_unretained`] then succeeded. The last check is
-//! what makes `Missing` mean that no object version holds the bytes: in a
-//! bucket that keeps versions or locks objects, a deleted key can still have
-//! its bytes. The report never says removed because a call returned.
+//! `delete` succeeded, a following `get` answered `Missing`,
+//! [`BlobEraserPort::confirm_key_unretained`] proved the key's own version
+//! history empty, and [`BlobEraserPort::confirm_unretained`] then succeeded.
+//! The last two checks are what make `Missing` mean that no object version
+//! holds the bytes: in a bucket that keeps versions or locks objects, a deleted
+//! key can still have its bytes, and the key's history shows it even when the
+//! bucket's settings changed after the last look. The report never says
+//! removed because a call returned.
 //!
 //! Any failure leaves the target [`BlobState::Unconfirmed`] with a closed
 //! reason; nothing in the report is text, so a failed pass cannot leak what it
@@ -34,12 +37,14 @@ pub enum BlobUnconfirmed {
     /// The store failed the deletion of the key.
     DeleteFailed,
     /// The store still returns bytes under the key (a delete that did
-    /// nothing, or bytes that no longer match the reference).
+    /// nothing, or bytes that no longer match the reference), or the key's
+    /// version history still holds a version or delete marker.
     StillStored,
     /// The store could not be read to check the deletion.
     Unreadable,
-    /// The key is gone but the store's retention settings could not be shown
-    /// to keep no object versions, locks or default retention.
+    /// The key is gone but the key's version history or the store's retention
+    /// settings could not be shown to keep no object versions, locks or
+    /// default retention.
     RetentionUnverified,
 }
 
@@ -132,15 +137,29 @@ async fn delete_and_read_again(
     if blobs.delete(&blob.key).await.is_err() {
         return Err(BlobUnconfirmed::DeleteFailed);
     }
-    read_missing(blobs, blob).await
+    confirm_removed(blobs, blob).await
 }
 
-/// Reads the key again: `Ok` only when the store answers `Missing`. Shared
-/// with the recovery path, which confirms by reading alone.
-pub(crate) async fn read_missing(
+/// Confirms a key by reading alone: it reads as `Missing`, and then its
+/// version history shows nothing held under it (`Integrity` is `StillStored`,
+/// a history that could not be read is `RetentionUnverified`). Shared with the
+/// recovery path, which confirms without deleting.
+pub(crate) async fn confirm_removed(
     blobs: &dyn BlobEraserPort,
     blob: &BlobRef,
 ) -> Result<(), BlobUnconfirmed> {
+    read_missing(blobs, blob).await?;
+    match blobs.confirm_key_unretained(&blob.key).await {
+        Ok(()) => Ok(()),
+        Err(BlobStoreError::Integrity(_)) => Err(BlobUnconfirmed::StillStored),
+        Err(BlobStoreError::Missing(_) | BlobStoreError::Storage(_)) => {
+            Err(BlobUnconfirmed::RetentionUnverified)
+        }
+    }
+}
+
+/// Reads the key again: `Ok` only when the store answers `Missing`.
+async fn read_missing(blobs: &dyn BlobEraserPort, blob: &BlobRef) -> Result<(), BlobUnconfirmed> {
     match blobs.get(blob).await {
         Err(BlobStoreError::Missing(_)) => Ok(()),
         Ok(_) | Err(BlobStoreError::Integrity(_)) => Err(BlobUnconfirmed::StillStored),

@@ -42,14 +42,31 @@ pub trait BlobStorePort: Send + Sync {
     async fn delete(&self, key: &BlobKey) -> Result<(), BlobStoreError>;
 }
 
-/// The deleting role of a blob store: [`BlobStorePort`] plus a check that a
-/// deleted key left no bytes behind as an object version or a retained copy.
-/// Kept apart so only the erasure pass needs it and other implementations of
-/// the read/write port stay unchanged.
+/// The deleting role of a blob store: [`BlobStorePort`] plus two checks that a
+/// deleted key left no bytes behind as an object version or a retained copy:
+/// one over the store's settings and one over the key's own history. Kept
+/// apart so only the erasure pass needs them and other implementations of the
+/// read/write port stay unchanged.
 #[async_trait]
 pub trait BlobEraserPort: BlobStorePort {
     /// Reads the store's retention settings again and succeeds only when a
     /// deleted key no longer holds its bytes anywhere: no version history, no
     /// lock, no default retention. Fails when the settings cannot be read.
     async fn confirm_unretained(&self) -> Result<(), BlobStoreError>;
+
+    /// Proves that nothing is held under `key` anywhere: no object version,
+    /// no delete marker, nothing kept by a retention or a legal hold. There is
+    /// no default body: a default `Ok` would claim a proof nobody made.
+    ///
+    /// - `Ok`: the key's whole history was read and holds nothing.
+    /// - `Integrity`: a version or delete marker (one under retention or hold
+    ///   included) still exists under the key.
+    /// - `Storage`: the history could not be read to the end, so nothing is
+    ///   proven.
+    ///
+    /// Only meaningful after the key read as `Missing`: a store without
+    /// history (memory, local files) answers `Ok` for any key, a stored one
+    /// included, while the S3 store refuses a stored key. The shared
+    /// conformance suite therefore asks it of deleted keys only.
+    async fn confirm_key_unretained(&self, key: &BlobKey) -> Result<(), BlobStoreError>;
 }

@@ -152,6 +152,10 @@ impl BlobStorePort for FaultyBlobs {
 
 #[async_trait]
 impl BlobEraserPort for FaultyBlobs {
+    async fn confirm_key_unretained(&self, _key: &BlobKey) -> Result<(), BlobStoreError> {
+        Ok(())
+    }
+
     async fn confirm_unretained(&self) -> Result<(), BlobStoreError> {
         Ok(())
     }

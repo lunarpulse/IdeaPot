@@ -11,7 +11,7 @@
 //! erases anything.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -309,14 +309,22 @@ impl World {
     }
 }
 
-/// A blob store that fails a delete or a read, or cannot show its retention
-/// settings, on demand.
+/// A blob store that fails a delete or a read, cannot show its retention
+/// settings, or shows a version under a key or no readable history of it, on
+/// demand.
 #[derive(Default)]
 struct Faulty {
     inner: MemoryBlobStore,
     fail_delete: AtomicBool,
     fail_get: AtomicBool,
     retention_unreadable: AtomicBool,
+    /// Every key's history shows a version or delete marker.
+    key_retained: AtomicBool,
+    /// Every key's history cannot be read to the end.
+    key_history_unreadable: AtomicBool,
+    /// The next this many key proofs succeed, then the two flags above apply
+    /// again: the removal pass proves its keys, a later read does not.
+    key_proofs_ok: AtomicUsize,
     /// The next retention check succeeds once, then `retention_unreadable`
     /// applies again: the removal pass confirms, a later read does not.
     retention_ok_once: AtomicBool,
@@ -328,6 +336,9 @@ impl Faulty {
         self.fail_get.store(false, Ordering::SeqCst);
         self.retention_unreadable.store(false, Ordering::SeqCst);
         self.retention_ok_once.store(false, Ordering::SeqCst);
+        self.key_retained.store(false, Ordering::SeqCst);
+        self.key_history_unreadable.store(false, Ordering::SeqCst);
+        self.key_proofs_ok.store(0, Ordering::SeqCst);
     }
 }
 
@@ -354,6 +365,27 @@ impl BlobStorePort for Faulty {
 
 #[async_trait]
 impl BlobEraserPort for Faulty {
+    async fn confirm_key_unretained(&self, _key: &BlobKey) -> Result<(), BlobStoreError> {
+        let proven_once = self
+            .key_proofs_ok
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok();
+        if proven_once {
+            return Ok(());
+        }
+        if self.key_history_unreadable.load(Ordering::SeqCst) {
+            return Err(BlobStoreError::Storage("injected history failure".into()));
+        }
+        if self.key_retained.load(Ordering::SeqCst) {
+            return Err(BlobStoreError::Integrity(
+                "injected version under the key".into(),
+            ));
+        }
+        Ok(())
+    }
+
     async fn confirm_unretained(&self) -> Result<(), BlobStoreError> {
         if self.retention_ok_once.swap(false, Ordering::SeqCst) {
             return Ok(());
@@ -672,6 +704,82 @@ async fn restore_apply_refuses_unreadable_retention_settings_until_they_are_read
         .retention_unreadable
         .store(true, Ordering::SeqCst);
     assert_refused(&case, erasure, UNCONFIRMED).await;
+    case.blobs.heal();
+    assert_completed(&case, erasure).await;
+}
+
+#[tokio::test]
+async fn a_key_with_a_version_or_an_unreadable_history_is_not_confirmed_by_the_pass_or_by_reading()
+{
+    let case = Case::new().await.replayed().await;
+    let erasure = case
+        .w
+        .erasure(case.w.store.as_ref(), Some(case.blobs.as_ref()));
+
+    // A version is listed under the keys: they read as missing, the request
+    // is still not confirmed, by the pass and by reading alone.
+    case.blobs.key_retained.store(true, Ordering::SeqCst);
+    let erased = erase_restored(erasure, &case.effects).await.unwrap();
+    assert!(erased[0].texts_removed && !erased[0].blobs_removed);
+    assert!(!erased[0].confirmed());
+    assert!(!case.blob_present(&case.first).await && !case.blob_present(&case.second).await);
+    assert_eq!(count_unerased(erasure, &case.effects).await.unwrap(), 1);
+
+    // A history that cannot be read to the end proves nothing either.
+    case.blobs.heal();
+    case.blobs
+        .key_history_unreadable
+        .store(true, Ordering::SeqCst);
+    let erased = erase_restored(erasure, &case.effects).await.unwrap();
+    assert!(!erased[0].confirmed());
+    assert_eq!(count_unerased(erasure, &case.effects).await.unwrap(), 1);
+
+    // Healed, the same request is confirmed by reading alone and by the pass.
+    case.blobs.heal();
+    assert_eq!(count_unerased(erasure, &case.effects).await.unwrap(), 0);
+    let erased = erase_restored(erasure, &case.effects).await.unwrap();
+    assert!(erased[0].confirmed());
+}
+
+#[tokio::test]
+async fn restore_apply_refuses_a_key_with_a_version_until_its_history_is_empty() {
+    let case = Case::new().await;
+    let erasure = case
+        .w
+        .erasure(case.w.store.as_ref(), Some(case.blobs.as_ref()));
+    case.blobs.key_retained.store(true, Ordering::SeqCst);
+    assert_refused(&case, erasure, UNCONFIRMED).await;
+    case.blobs.heal();
+    assert_completed(&case, erasure).await;
+}
+
+#[tokio::test]
+async fn restore_apply_refuses_an_unreadable_key_history_until_it_is_readable() {
+    let case = Case::new().await;
+    let erasure = case
+        .w
+        .erasure(case.w.store.as_ref(), Some(case.blobs.as_ref()));
+    case.blobs
+        .key_history_unreadable
+        .store(true, Ordering::SeqCst);
+    assert_refused(&case, erasure, UNCONFIRMED).await;
+    case.blobs.heal();
+    assert_completed(&case, erasure).await;
+}
+
+#[tokio::test]
+async fn restore_apply_recounts_key_histories_after_the_pass_and_refuses_what_reading_does_not_prove(
+) {
+    let case = Case::new().await;
+    let erasure = case
+        .w
+        .erasure(case.w.store.as_ref(), Some(case.blobs.as_ref()));
+    // The removal pass proves both keys; the read that follows cannot.
+    case.blobs
+        .key_history_unreadable
+        .store(true, Ordering::SeqCst);
+    case.blobs.key_proofs_ok.store(2, Ordering::SeqCst);
+    assert_refused(&case, erasure, STILL_PENDING).await;
     case.blobs.heal();
     assert_completed(&case, erasure).await;
 }

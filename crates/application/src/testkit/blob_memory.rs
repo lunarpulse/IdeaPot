@@ -65,4 +65,9 @@ impl BlobEraserPort for MemoryBlobStore {
     async fn confirm_unretained(&self) -> Result<(), BlobStoreError> {
         Ok(())
     }
+
+    /// A removed map entry keeps no history.
+    async fn confirm_key_unretained(&self, _key: &BlobKey) -> Result<(), BlobStoreError> {
+        Ok(())
+    }
 }

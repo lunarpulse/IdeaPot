@@ -25,7 +25,7 @@ use crate::recovery::RecoveryEffect;
 use crate::recovery_replay::{
     confirm_deletions, count_pending, replay, Reflected, ReplayError, ReplayPorts, ReplayReport,
 };
-use crate::services::blob_erasure::{erase_blobs, read_missing};
+use crate::services::blob_erasure::{confirm_removed, erase_blobs};
 use crate::services::content_erasure::{erase_requested, read_back};
 use crate::services::deletion_targets::{RemovalTargets, TraceStatus};
 use crate::{AiSessionReadPort, BlobEraserPort, ContentEraserPort, Uuid, WorkbenchReadPort};
@@ -194,8 +194,10 @@ pub(crate) async fn texts_read_removed(
     true
 }
 
-/// Whether reading alone shows every listed key missing from a blob store
-/// whose retention settings are confirmed (`true` when no file is listed).
+/// Whether reading alone shows every listed key missing and without any
+/// version or delete marker under it, in a blob store whose retention settings
+/// are confirmed too (`true` when no file is listed). A key whose history
+/// cannot be read is not confirmed.
 pub(crate) async fn blobs_read_removed(
     ports: &RestoredErasurePorts<'_>,
     targets: &RemovalTargets,
@@ -206,7 +208,7 @@ pub(crate) async fn blobs_read_removed(
             let Some(store) = ports.blobs else {
                 return false;
             };
-            if read_missing(store, blob).await.is_err() {
+            if confirm_removed(store, blob).await.is_err() {
                 return false;
             }
             holds_blob = true;

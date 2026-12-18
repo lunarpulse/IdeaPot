@@ -525,16 +525,23 @@ database, the cause is not in its ledger, no earlier replay wrote it, no other r
 the record proves the request was accepted (see **A deletion request is applied only on proof** below); a material the
 restored database does not have is a no-op; (2) for every request the restored ledger then holds, removes
 the stored texts (including the title, the extracted text and the interpretation of every revision) and the file bytes
-of **every revision's key**, reading each store again, and the blobs only when the bucket's retention settings are
-confirmed in the same pass. A request that is not confirmed (no readable blob store, a failing delete or read, an
-unreadable retention check, a failing text store) ends `recovery-apply` with exit 17 (`replay-failed`, the number of
+of **every revision's key**, reading each store again, and the blobs only when, in the same pass, every key's own object
+version history shows nothing under it and the bucket's retention settings are confirmed. On an S3 store the history
+check lists every page of the bucket's object versions and delete markers under the key: a version, a delete marker, or
+an object kept by retention or a legal hold under that key is "still stored", and a listing that cannot be read to the
+end (unreachable store, refused request, a response that is not a version listing) is the same refusal as an unreadable
+retention setting. The product only reads this history: it never deletes object versions, delete markers or holds, so
+what remains must be removed in the store itself (or the bucket made unversioned) before the next run. A request that is
+not confirmed (no readable blob store, a failing delete or read, an unreadable key history or retention check, a failing
+text store) ends `recovery-apply` with exit 17 (`replay-failed`, the number of
 requests only, no store message or key) and the marker stays. The message counts requests; it does not say which store
 failed. First check the blob store settings (`IDEAPOT_BLOB_BACKEND` and its variables, the bucket's versioning, lock and
 default retention) and that the restored objects are present, then run `recovery-apply` again: it is repeatable and
 reaches the same final state. When the blob store could not be opened at all, the message adds a fixed hint to check
 `IDEAPOT_BLOB_BACKEND` and its settings (no error text, key, path or endpoint).
 `recovery-check --with-db` counts an unconfirmed request in `pending` (reading only: no stored text for any listed
-reference, an erasure record for each, every listed key missing and the retention settings readable), so
+reference, an erasure record for each, every listed key missing with no version or delete marker under it, and the
+retention settings readable), so
 `--require-applied` fails with 16 until it is 0. The blob store is the one the application uses
 (`IDEAPOT_BLOB_BACKEND`, `IDEAPOT_BLOB_DIR` or `IDEAPOT_S3_*`); a CLI that cannot open it confirms no file original.
 A file that was uploaded after the backup is not in the restored ledger, so the pass does not know its key.
@@ -546,9 +553,16 @@ the commit (the segment missing, exit 14), a record with a missing middle segmen
 (12) and an older export (14) are refused before the replay or any removal starts. Keep the `deletion_head` the last
 `recovery-check` printed with the other off-store heads, and give it to `--expected-head` for the next restore: it is
 the cutoff you restore against.
-`recovery-check --with-db` also reads the blob bucket's retention settings (read only) when the record holds a
-deletion. What it proves is limited to what the record holds: a request whose effect never reached the record is not in
-it.
+`recovery-check --with-db` also reads the blob bucket's retention settings and the version history of every listed
+key (read only) when the record holds a deletion. What it proves is limited to what the record holds: a request whose
+effect never reached the record is not in it.
+
+The key history is one signed `GET ?versions` listing per listed key (sequential, one request when the key's prefix is
+unshared), repeated by every pass, check and status read. The blob credentials therefore need the permission to list
+object versions (`s3:ListBucketVersions` on AWS-compatible policies); without it, or on an S3-compatible service that
+does not implement `ListObjectVersions`, every key stays unconfirmed under the same refusal as an unreadable bucket
+setting, and no deletion completes. A delete marker alone holds no bytes, but it is refused too: it shows the key was
+versioned (the bucket check refuses a versioned bucket anyway).
 
 **A deletion request is applied only on proof.** The record is written before the database commit, so a deletion effect
 can be in the record for a request nobody accepted: a version conflict, a failed commit, a server function cancelled
@@ -653,7 +667,7 @@ blockers=<code>,<code>` on stdout and **exit 19**. It sums, and each missing pie
 | Code | Means |
 |------|-------|
 | `texts-not-removed` | A stored text of the request is still readable, or has no erasure record, or the store could not be read. |
-| `blobs-not-removed` | A file key still reads, no blob store could be opened (`IDEAPOT_BLOB_BACKEND` and its settings), or the bucket's retention settings cannot be confirmed. |
+| `blobs-not-removed` | A file key still reads, a version, delete marker, retention or legal hold is still listed under a file key in the S3 bucket, a key's version history cannot be read to the end, no blob store could be opened (`IDEAPOT_BLOB_BACKEND` and its settings), or the bucket's retention settings cannot be confirmed. An unreadable key history is the same refusal as an unreadable bucket setting; there is no separate code or exit code (still 19). |
 | `trace-incomplete:<n>` | `n` AI outputs have no recorded provenance: whether they rest on the original is unknown. |
 | `record-not-durable` | No verified recovery record holds the request's deletion effect (`record=unchecked` when no record is configured), or the ledger does not reflect it. |
 | `copy-retained:<kind>:until\|elapsed\|unknown` | A registered copy is not confirmed gone: its known retention end is ahead, has passed, or is not known. |
