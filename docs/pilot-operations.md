@@ -277,14 +277,45 @@ duration of the dump and copy; schedule it outside use. The script does not rest
 through the release script, whose guard checks the database again.
 
 **The recovery record is checked and exported first.** Before the dump, `backup` runs `recovery-check` (no database)
-through the CLI of the current release, exactly as it reads `db-state`, and then `recovery-export --out
-<set>/recovery-record/`. A failing check aborts the backup with the CLI's message and its class (nothing is kept); the
-two commands must report the same head, which goes into the manifest as `recovery_head`.
+through the CLI of the current release, exactly as it reads `db-state`, then the same check against the live database
+(`recovery-check --with-db`, with the same `--expected-head` floor from the release record), and then `recovery-export
+--out <set>/recovery-record/`. A failing check aborts the backup with the CLI's message and its class (nothing is kept);
+the three commands must report the same head, which goes into the manifest as `recovery_head`.
+
+**A backup refuses while a deletion request is unproven (8.15).** The check against the database reports `unproven=<n>`:
+the number of deletion requests whose effect the record holds, that the ledger does not hold and that the record neither
+confirms nor refuses (see Recovery record). A set that holds such a request can only be restored after `recovery-resolve`
+settles it, so the backup says so now instead of at restore time: with `unproven` above 0 it exits 1 before
+`recovery-export`, the dump and the object copy, keeps nothing, and names `recovery-resolve`, the count and
+`--accept-unproven-deletions`. The steps before a backup:
+
+1. Stop the writers (`scripts/pilot-release.sh compose rm -sf proxy daemon app`; postgres stays up).
+2. Run `scripts/pilot-release.sh compose run --rm --no-deps -T app /app/cli recovery-check --with-db`. With `unproven=0`
+   go to the backup. (The backup runs the same check with the `--expected-head` floor of the release record; this
+   pre-check does not, so a record older than the floor is refused by the backup, not here.) The CLI of the current
+   release must be one that prints `unproven=` (8.14 or later): the backup refuses output without it.
+3. With `unproven` above 0 run `scripts/pilot-release.sh compose run --rm --no-deps -T app /app/cli recovery-resolve
+   [--writers-stopped]` against the live database. Add `--writers-stopped` only when no commit is in flight (step 1
+   satisfies this; a server that is still running or a retry about to land does not). Then back up.
+
+**`--accept-unproven-deletions` (one backup only).** When a request cannot be settled (no window to stop the writers, or
+the live ledger is the very thing being backed up before a risky change) the operator may accept that one backup with the
+unproven requests in it: `scripts/pilot-backup.sh backup <root> --accept-unproven-deletions`. The backup then continues
+with a warning that names the count. The option is per invocation: it is not a default, not an environment variable and
+not part of the manifest, so the next backup refuses again. **It lifts only a normally read `unproven` above 0**: the
+check against the database exited 0, printed a `recovery-check: ok` line with a valid head equal to the first check's head
+and a numeric `unproven`. A failing check (any non-zero exit: corrupt, stale or forked, store unavailable), a
+malformed line (a missing or non-numeric `unproven`, such as `unproven=na`), a head that differs from the first check's and
+a damaged record are refused even with the option, and it never bypasses the first check, the floor or the export. With
+`unproven=0` the option changes nothing and prints nothing extra. **A restore of a set taken with it refuses**
+(`recovery-apply` exits 17 before any write or removal) until `recovery-resolve` settles the requests against the live
+database; nothing is erased or opened on the way, so the set is better than no backup, but it is not restorable by itself.
+Never use it to get past a failing check.
 
 ```bash
 export IDEAPOT_S3_ENDPOINT=... IDEAPOT_S3_BUCKET=... IDEAPOT_S3_ACCESS_KEY_ID=... IDEAPOT_S3_SECRET_ACCESS_KEY=...   # as in .env (and the IDEAPOT_RECOVERY_S3_* variables, which the CLI containers read)
 scripts/pilot-release.sh compose rm -sf proxy daemon app
-scripts/pilot-backup.sh backup /srv/ideapot-backups --kind scheduled [--pull]
+scripts/pilot-backup.sh backup /srv/ideapot-backups --kind scheduled [--accept-unproven-deletions] [--pull]
 scripts/pilot-backup.sh verify /srv/ideapot-backups/<timestamp>-scheduled
 scripts/pilot-release.sh promote <current-tag>
 scripts/pilot-backup.sh prune /srv/ideapot-backups --keep-scheduled 12 --keep-pre-promotion 5            # dry run
@@ -296,6 +327,12 @@ explicit first pull of the pinned rclone image (otherwise `--pull never`); the S
 name only (`-e NAME`), never as a value in a command line. A plain-HTTP endpoint (`IDEAPOT_S3_ALLOW_HTTP=true`) works: rclone
 accepts `http://` endpoints. The rclone container joins the Compose project's network (override with
 `IDEAPOT_BACKUP_DOCKER_NETWORK`), so an endpoint such as `http://rustfs:9000` resolves.
+
+`scripts/pilot-backup.sh --self-test` (no Docker: a scripted fake `docker` stands in for the CLI containers) covers the
+recovery paths of `backup`: the clean record passes with and without `--accept-unproven-deletions`, an unproven record is
+refused with exit 1 before `recovery-export`, the option lifts only a numeric `unproven` above 0 and prints the warning,
+and it does not lift a failing check (any non-zero exit: corrupt, stale, store unavailable), `unproven=na`, a malformed line, a
+changed head or a damaged record.
 
 `backup` ends by comparing the copy with the bucket listing, recomputing every digest and verifying the set (below); a set
 that fails any of these is deleted and the command fails. `verify <dir>` requires a real directory (the set may contain no
@@ -546,8 +583,9 @@ there, `RequestRejected` is recorded only with `--writers-stopped`, which is you
 a refusal the hook wrote for a commit that landed late) is corrected on the next run: the ledger holds the request event,
 so `RequestAccepted` is recorded, and an acceptance always wins over a refusal in a restore. Without the flag an unproven
 request that is absent from the ledger stays unresolved and the command exits 16. Run it
-before taking the backup whose record you will restore with, and again whenever `recovery-check --with-db` reports
-`unproven` above 0; a record written before this change holds deletion effects without receipts and restores as unproven
+before taking the backup whose record you will restore with (`scripts/pilot-backup.sh backup` refuses while
+`recovery-check --with-db` reports `unproven` above 0, unless `--accept-unproven-deletions` is given for that one backup,
+see Backups), and again whenever `recovery-check --with-db` reports `unproven` above 0; a record written before this change holds deletion effects without receipts and restores as unproven
 until it is resolved. The `deletion_head` now reaches the newest segment holding a deletion effect **or a receipt**, so an
 expected head taken from it admits only a record that kept the acceptance. The receipt kinds are new record tags (11 and
 12): a build from before this change rejects a record that holds one as an unknown kind (exit 12), so do not roll the

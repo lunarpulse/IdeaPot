@@ -71,7 +71,7 @@ quick-xml = { version = "0.41", optional = true }
 [dev-dependencies]
 # No ideapot-domain here — Guard A forbids adapters from depending on domain.
 # Domain types are accessed via ideapot-application re-exports.
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "process"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "process", "sync"] }
 tracing = { workspace = true }
 # BoxStream for the recovery_s3 fake object store (already in the lockfile via object_store)
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
@@ -86,6 +86,11 @@ testcontainers-modules = { version = "0.11", features = ["postgres"] }
 [[test]]
 name = "s3_blob_store"
 path = "tests/s3_blob_store.rs"
+required-features = ["s3"]
+
+[[test]]
+name = "recording_commit_factories"
+path = "tests/recording_commit_factories.rs"
 required-features = ["s3"]
 
 [[test]]

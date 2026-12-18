@@ -542,12 +542,26 @@ impl RecoveryRecordPort for S3RecoveryRecord {
 /// whose WHOLE chain does not verify is an error (the caller refuses to start
 /// or to run the command). With the endpoint unset `commit` is returned
 /// unchanged. The error text names the failure class and never a credential.
+///
+/// For a short lived command (the CLI): the outcome of a deletion request is
+/// written before `commit` returns, see [`recording_commit_inline_over`].
 pub async fn recording_commit(
     commit: Arc<dyn ideapot_application::ports::CommitPort>,
 ) -> Result<Arc<dyn ideapot_application::ports::CommitPort>, String> {
     let Some(record) = record_from_env()? else {
         return Ok(commit);
     };
+    recording_commit_inline_over(commit, record).await
+}
+
+/// [`recording_commit`] over an already connected record, with the outcome of
+/// a deletion request written INLINE: `commit` returns only after the outcome
+/// append finished (or failed). The counterpart of [`recording_commit_over`],
+/// which hands the outcome to a task of its own.
+pub async fn recording_commit_inline_over(
+    commit: Arc<dyn ideapot_application::ports::CommitPort>,
+    record: Arc<dyn RecoveryRecordPort>,
+) -> Result<Arc<dyn ideapot_application::ports::CommitPort>, String> {
     gated_recording_commit(commit, record, false).await
 }
 

@@ -5,7 +5,7 @@
 # restored session and replays the recovery record before it removes its incomplete-restore marker. Procedure, what is and
 # is not in the set: docs/pilot-operations.md (Backups, Restore, Recovery record).
 #
-# usage: scripts/pilot-backup.sh backup <backup-root> [--kind scheduled|pre-promotion] [--pull]
+# usage: scripts/pilot-backup.sh backup <backup-root> [--kind scheduled|pre-promotion] [--accept-unproven-deletions] [--pull]
 #        scripts/pilot-backup.sh verify <backup-dir>
 #        scripts/pilot-backup.sh prune <backup-root> [--keep-scheduled 12] [--keep-pre-promotion 5] [--apply]
 #        scripts/pilot-backup.sh restore <backup-dir> --image <image> [--assert-embedded <migrations_max> <event_schema_max>] [--import-record] [--pull]
@@ -23,7 +23,9 @@
 # the release script's lock); prune deletes only directories this script created (name, `.ideapot-backup` marker and a
 # manifest of the matching kind) and never the newest verified set of a kind; the S3 credentials reach the rclone
 # container as `-e NAME` without a value, so they never appear in a process list or a log. `--pull` allows one first pull
-# of the rclone image (otherwise `--pull never`).
+# of the rclone image (otherwise `--pull never`). A backup refuses (exit 1, nothing kept) while the recovery record holds a
+# deletion request whose acceptance is unproven (`recovery-check --with-db`, `unproven` above 0): run `recovery-resolve`
+# first. `--accept-unproven-deletions` lifts that one refusal for one backup; it never lifts a failing or malformed check.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -261,25 +263,44 @@ recovery_cli() {
   RC_OUT=$(pcompose "$image" "$config" run --rm --no-deps -T "${flags[@]}" app /app/cli "$@" 2>&1) || RC_EXIT=$?
 }
 
-# backup_recovery_step <tmp-dir>: before the dump, the record must verify (`recovery-check`, no database) and is exported
-# into <tmp-dir>/recovery-record (`recovery-export`, which verifies the chain again). The writers are stopped, so both read
-# the same head; any difference, and any failure, aborts the backup with the CLI's message. Sets BK_RECOVERY_HEAD.
+# backup_recovery_step <tmp-dir>: before the dump, the record must verify (`recovery-check`, no database), then the same
+# check runs against the live database (`recovery-check --with-db`): a deletion request whose acceptance is unproven
+# (`unproven` above 0) refuses the backup unless ACCEPT_UNPROVEN=1 and the check was read normally (exit 0, an ok line,
+# the same head, a numeric `unproven`). Only then is the record exported into <tmp-dir>/recovery-record
+# (`recovery-export`, which verifies the chain again). The writers are stopped, so all three read the same head; any
+# difference, and any failure, aborts the backup with the CLI's message. Sets BK_RECOVERY_HEAD.
 BK_RECOVERY_HEAD=
+ACCEPT_UNPROVEN=0
 backup_recovery_step() {
-  local tmp=$1 line head export_line export_head floor
-  local -a check=(recovery-check)
+  local tmp=$1 line head export_line export_head floor live_line live_head unproven
+  local -a check=(recovery-check) live=(recovery-check --with-db)
   # The last confirmed head of this installation (the release record's floor): a record older than it, or forked from it,
   # is refused. None recorded means a first promotion has not happened yet.
   floor=$(record_query recovery_floor)
   if [[ -n $floor ]]; then
     valid_head "$floor" || die "recovery_floor in the release record is malformed ('$floor'); nothing was kept"
     check+=(--expected-head "$floor")
+    live+=(--expected-head "$floor")
   fi
   recovery_cli "$CTX_IMAGE" "$CTX_CONFIG" -- "${check[@]}"
   ((RC_EXIT == 0)) || die "the recovery record check failed ($(recovery_exit_class "$RC_EXIT"), exit $RC_EXIT): $(last_line "$RC_OUT"); nothing was kept (docs/pilot-operations.md, Recovery record)"
   line=$(recovery_ok_line recovery-check "$RC_OUT") && head=$(recovery_field "$line" head) && valid_head "$head" \
     || die "unexpected recovery-check output: $(last_line "$RC_OUT"); nothing was kept"
   echo "backup: $line"
+  recovery_cli "$CTX_IMAGE" "$CTX_CONFIG" -- "${live[@]}"
+  ((RC_EXIT == 0)) || die "the recovery record check against the database failed ($(recovery_exit_class "$RC_EXIT"), exit $RC_EXIT): $(last_line "$RC_OUT"); nothing was kept (docs/pilot-operations.md, Recovery record)"
+  live_line=$(recovery_ok_line recovery-check "$RC_OUT") && live_head=$(recovery_field "$live_line" head) && valid_head "$live_head" \
+    && unproven=$(recovery_field "$live_line" unproven) && [[ $unproven =~ ^[0-9]{1,15}$ ]] \
+    || die "unexpected recovery-check --with-db output: $(last_line "$RC_OUT"); nothing was kept"
+  [[ $live_head == "$head" ]] || die "the recovery record changed between the check ($head) and the check against the database ($live_head); nothing was kept"
+  echo "backup: $live_line"
+  if ((10#$unproven > 0)); then
+    if ((ACCEPT_UNPROVEN == 1)); then
+      echo "backup: WARNING: $((10#$unproven)) deletion request(s) in the recovery record are unproven; accepted with --accept-unproven-deletions. A restore of this backup refuses until recovery-resolve settles them" >&2
+    else
+      die "$((10#$unproven)) deletion request(s) in the recovery record are unproven; run recovery-resolve against the live database first (docs/pilot-operations.md, Backups), or accept them for this one backup with --accept-unproven-deletions; nothing was kept"
+    fi
+  fi
   mkdir -m 0700 "$tmp/recovery-record" || die "cannot create $tmp/recovery-record; nothing was kept"
   recovery_cli "$CTX_IMAGE" "$CTX_CONFIG" -v "$tmp/recovery-record:/recovery-out" -- recovery-export --out /recovery-out
   ((RC_EXIT == 0)) || die "exporting the recovery record failed ($(recovery_exit_class "$RC_EXIT"), exit $RC_EXIT): $(last_line "$RC_OUT"); nothing was kept"
@@ -360,6 +381,7 @@ cmd_backup() {
   while (($#)); do
     case $1 in
       --kind) (($# >= 2)) || usage; kind=$2; shift 2 ;;
+      --accept-unproven-deletions) ACCEPT_UNPROVEN=1; shift ;;
       --pull) PULL_POLICY=missing; shift ;;
       -*) usage ;;
       *) [[ -z $root ]] || usage; root=$1; shift ;;
@@ -386,7 +408,7 @@ cmd_backup() {
   trap cleanup_tmp EXIT
   chmod 0700 "$BACKUP_TMP"
   : > "$BACKUP_TMP/$MARKER"
-  echo "backup $name: checking and exporting the recovery record"
+  echo "backup $name: checking the recovery record against the database and exporting it"
   backup_recovery_step "$BACKUP_TMP"
   echo "backup $name: dumping the database"
   (umask 077; dc exec -T postgres sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' > "$BACKUP_TMP/db.dump") || die "pg_dump failed; nothing was kept"
@@ -756,7 +778,7 @@ manifest_selftest() {
 gate_selftest() {
   # The fake docker reads fake_head, never `head`: bash scoping is dynamic, so the `local head` of the functions under test
   # (backup_recovery_step, restore_recovery_gate) would shadow it.
-  local dir=$1 head other out rc log fake_head
+  local dir=$1 head other out rc log fake_head rc_class
   head=7:$(printf 'b%.0s' {1..64})
   fake_head=$head
   other=7:$(printf 'c%.0s' {1..64})
@@ -767,7 +789,11 @@ gate_selftest() {
     case "$*" in
       *"/app/cli recovery-import"*) printf '%s\n' "${FAKE_IMPORT_OUT-recovery-import: ok head=$fake_head}"; return "${FAKE_IMPORT_RC:-0}" ;;
       *"/app/cli recovery-apply"*) printf '%s\n' "${FAKE_APPLY_OUT-recovery-apply: ok head=$fake_head applied=1 skipped=0 noop=0}"; return "${FAKE_APPLY_RC:-0}" ;;
-      *"/app/cli recovery-check"*) printf '%s\n' "${FAKE_CHECK_OUT-recovery-check: ok head=$fake_head segments=3 effects=2 pending=0}"; return "${FAKE_CHECK_RC:-0}" ;;
+      # Three kinds of recovery-check: the restore gate's (`--with-db --require-applied`) and the backup's first, plain call
+      # share FAKE_CHECK_*; the backup's `--with-db` call reads FAKE_PREFLIGHT_*. Without a database the CLI prints `na`.
+      *"/app/cli recovery-check"*"--require-applied"*) printf '%s\n' "${FAKE_CHECK_OUT-recovery-check: ok head=$fake_head segments=3 effects=2 pending=0 unproven=0}"; return "${FAKE_CHECK_RC:-0}" ;;
+      *"/app/cli recovery-check"*"--with-db"*) printf '%s\n' "${FAKE_PREFLIGHT_OUT-recovery-check: ok head=$fake_head segments=3 effects=2 pending=0 unproven=0}"; return "${FAKE_PREFLIGHT_RC:-0}" ;;
+      *"/app/cli recovery-check"*) printf '%s\n' "${FAKE_CHECK_OUT-recovery-check: ok head=$fake_head segments=3 effects=2 pending=na unproven=na}"; return "${FAKE_CHECK_RC:-0}" ;;
       *"/app/cli recovery-export"*) printf '%s\n' "${FAKE_EXPORT_OUT-recovery-export: ok head=$fake_head segments=8}"; return "${FAKE_EXPORT_RC:-0}" ;;
     esac
     return 0
@@ -791,14 +817,17 @@ gate_selftest() {
     ) || rc=$?
     log=$(cat "$FAKE_LOG")
   }
-  # backup_scenario [VAR=value...]: the backup's check and export; sets out, rc and log.
+  # backup_scenario <accept 0|1> [VAR=value...]: the backup's checks and export; sets out, rc and log.
   backup_scenario() {
+    local accept=$1
+    shift
     : > "$FAKE_LOG"
     rm -rf -- "$dir/gate/tmp/recovery-record"
     rc=0
     out=$(
       (
         export IDEAPOT_PILOT_STATE_DIR=$dir/gate/st "$@"
+        ACCEPT_UNPROVEN=$accept
         CTX_IMAGE=sha256:img CTX_CONFIG=$dir/gate/cfg
         backup_recovery_step "$dir/gate/tmp"
         echo "HEAD $BK_RECOVERY_HEAD"
@@ -832,21 +861,52 @@ gate_selftest() {
   gate_scenario 1 FAKE_IMPORT_RC=18 'FAKE_IMPORT_OUT=recovery-import: FAIL import-rejected: the record store is not empty'
   [[ $rc == 1 && $out == *"import-rejected (exit 18)"* && $log != *recovery-apply* && -e $dir/gate/st/restore-incomplete ]] || return 52
 
-  # Backup: the check comes first, then the export; both must agree on the head, and any failure aborts.
-  backup_scenario
-  [[ $rc == 0 && $out == *"HEAD $head"* && -d $dir/gate/tmp/recovery-record ]] || return 61
-  [[ $(grep -n 'recovery-check' <<< "$log" | head -n 1 | cut -d: -f1) -lt $(grep -n 'recovery-export' <<< "$log" | head -n 1 | cut -d: -f1) ]] || return 62
-  [[ $log != *"--with-db"* && $log == *"recovery-export --out /recovery-out"* ]] || return 63
-  backup_scenario FAKE_CHECK_RC=11 'FAKE_CHECK_OUT=recovery-check: FAIL missing: the record is not initialised'
-  [[ $rc == 1 && $out == *"missing"* && $out == *"exit 11"* && $out == *"nothing was kept"* && $log != *recovery-export* ]] || return 64
-  backup_scenario FAKE_CHECK_RC=12 'FAKE_CHECK_OUT=recovery-check: FAIL corrupt: bad digest'
+  # Backup: the plain check comes first, then the check against the database, then the export; all must agree on the head,
+  # and any failure aborts.
+  backup_scenario 0
+  [[ $rc == 0 && $out == *"HEAD $head"* && -d $dir/gate/tmp/recovery-record && $out != *WARNING* ]] || return 61
+  [[ $(grep -n 'recovery-check' <<< "$log" | head -n 1 | cut -d: -f1) -lt $(grep -n 'recovery-check --with-db' <<< "$log" | head -n 1 | cut -d: -f1) ]] || return 62
+  [[ $(grep -n 'recovery-check --with-db' <<< "$log" | head -n 1 | cut -d: -f1) -lt $(grep -n 'recovery-export' <<< "$log" | head -n 1 | cut -d: -f1) ]] || return 62
+  [[ $(grep -c 'recovery-check' <<< "$log") == 2 && $log == *"recovery-export --out /recovery-out"* ]] || return 63
+  backup_scenario 0 FAKE_CHECK_RC=11 'FAKE_CHECK_OUT=recovery-check: FAIL missing: the record is not initialised'
+  [[ $rc == 1 && $out == *"missing"* && $out == *"exit 11"* && $out == *"nothing was kept"* && $log != *recovery-export* && $log != *"--with-db"* ]] || return 64
+  backup_scenario 0 FAKE_CHECK_RC=12 'FAKE_CHECK_OUT=recovery-check: FAIL corrupt: bad digest'
   [[ $rc == 1 && $out == *"corrupt"* && $log != *recovery-export* ]] || return 65
-  backup_scenario "FAKE_EXPORT_OUT=recovery-export: ok head=$other segments=8"
+  backup_scenario 0 "FAKE_EXPORT_OUT=recovery-export: ok head=$other segments=8"
   [[ $rc == 1 && $out == *"changed between"* ]] || return 66
-  backup_scenario FAKE_EXPORT_RC=15 'FAKE_EXPORT_OUT=recovery-export: FAIL store-unavailable: timeout'
+  backup_scenario 0 FAKE_EXPORT_RC=15 'FAKE_EXPORT_OUT=recovery-export: FAIL store-unavailable: timeout'
   [[ $rc == 1 && $out == *"store-unavailable"* ]] || return 67
-  backup_scenario FAKE_CHECK_OUT=garbage
+  backup_scenario 0 FAKE_CHECK_OUT=garbage
   [[ $rc == 1 && $out == *"unexpected recovery-check output"* ]] || return 68
+  # Unproven deletion requests (8.15): the backup is refused before the export, naming recovery-resolve, the count and the
+  # option; the clean record passes with and without the option, the option adds no output then.
+  backup_scenario 0 "FAKE_PREFLIGHT_OUT=recovery-check: ok head=$head segments=3 effects=2 pending=2 unproven=2"
+  [[ $rc == 1 && $out == *"recovery-resolve"* && $out == *"2 deletion request"* && $out == *"--accept-unproven-deletions"* \
+    && $out == *"nothing was kept"* && $log != *recovery-export* && $out != *"HEAD "* ]] || return 81
+  backup_scenario 1
+  [[ $rc == 0 && $out == *"HEAD $head"* && $out != *WARNING* && $log == *"recovery-export --out /recovery-out"* ]] || return 82
+  # The option lifts only a normally read unproven count: it continues with a warning that names the count and the restore.
+  backup_scenario 1 "FAKE_PREFLIGHT_OUT=recovery-check: ok head=$head segments=3 effects=2 pending=2 unproven=2"
+  [[ $rc == 0 && $out == *"WARNING: 2 deletion request"* && $out == *"recovery-resolve"* && $out == *"HEAD $head"* \
+    && $log == *"recovery-export --out /recovery-out"* ]] || return 83
+  # It never lifts a failing check (any class), a malformed or non-numeric line, a head that differs or a damaged record.
+  for rc_class in 1 2 11 12 13 14 15 16 17 18 125; do
+    backup_scenario 1 "FAKE_PREFLIGHT_RC=$rc_class" "FAKE_PREFLIGHT_OUT=recovery-check: FAIL x: unproven=2"
+    [[ $rc == 1 && $out == *"exit $rc_class"* && $out == *"nothing was kept"* && $log != *recovery-export* && $out != *"HEAD "* ]] || return 84
+  done
+  backup_scenario 1 "FAKE_PREFLIGHT_OUT=recovery-check: ok head=$head segments=3 effects=2 pending=na unproven=na"
+  [[ $rc == 1 && $out == *"unexpected recovery-check --with-db output"* && $log != *recovery-export* ]] || return 85
+  backup_scenario 1 "FAKE_PREFLIGHT_OUT=recovery-check: ok head=$head segments=3 effects=2 pending=2 unproven=-1"
+  [[ $rc == 1 && $out == *"unexpected recovery-check --with-db output"* && $log != *recovery-export* ]] || return 86
+  backup_scenario 1 "FAKE_PREFLIGHT_OUT=recovery-check: ok head=$head segments=3 effects=2 pending=2"
+  [[ $rc == 1 && $out == *"unexpected recovery-check --with-db output"* && $log != *recovery-export* ]] || return 87
+  backup_scenario 1 "FAKE_PREFLIGHT_OUT=recovery-check: ok head=$other segments=3 effects=2 pending=2 unproven=2"
+  [[ $rc == 1 && $out == *"changed between"* && $log != *recovery-export* ]] || return 88
+  backup_scenario 1 FAKE_PREFLIGHT_OUT=garbage
+  [[ $rc == 1 && $out == *"unexpected recovery-check --with-db output"* && $log != *recovery-export* ]] || return 89
+  # The option does not bypass the first check (a damaged record stops there, before the database is read).
+  backup_scenario 1 FAKE_CHECK_RC=12 'FAKE_CHECK_OUT=recovery-check: FAIL corrupt: bad digest'
+  [[ $rc == 1 && $out == *"corrupt"* && $log != *"--with-db"* && $log != *recovery-export* ]] || return 90
   # The final check runs against the head recovery-apply reported, and the head it confirms is reported.
   gate_scenario 0 "FAKE_APPLY_OUT=recovery-apply: ok head=$other applied=1 skipped=0 noop=0" "FAKE_CHECK_OUT=recovery-check: ok head=$other segments=3 effects=2 pending=0"
   [[ $rc == 0 && $log == *"recovery-check --with-db --require-applied --expected-head $other"* && $out == *"confirmed head $other"* ]] || return 71
@@ -854,10 +914,10 @@ gate_selftest() {
   [[ $rc == 1 && $out == *"differs"* && $out != *GATE-RETURNED* ]] || return 72
   # The recorded floor (release record) is passed to the backup's check; a malformed one aborts.
   mkdir -p "$dir/gate/st" && printf '{"current":"r1","releases":{"r1":{}},"recovery_floor":"%s"}' "$head" > "$dir/gate/st/releases.json" || return 1
-  backup_scenario
-  [[ $rc == 0 && $log == *"recovery-check --expected-head $head"* ]] || return 73
+  backup_scenario 0
+  [[ $rc == 0 && $log == *"recovery-check --expected-head $head"* && $log == *"recovery-check --with-db --expected-head $head"* ]] || return 73
   printf '{"current":"r1","releases":{"r1":{}},"recovery_floor":"junk"}' > "$dir/gate/st/releases.json" || return 1
-  backup_scenario
+  backup_scenario 0
   [[ $rc == 1 && $out == *"recovery_floor"* && $log != *recovery-export* ]] || return 74
   rm -f "$dir/gate/st/releases.json"
   unset -f docker gate_scenario backup_scenario
@@ -954,7 +1014,7 @@ self_test() {
 
 usage() {
   cat >&2 << EOF
-usage: $0 backup <backup-root> [--kind scheduled|pre-promotion] [--pull]
+usage: $0 backup <backup-root> [--kind scheduled|pre-promotion] [--accept-unproven-deletions] [--pull]
        $0 verify <backup-dir>
        $0 prune <backup-root> [--keep-scheduled 12] [--keep-pre-promotion 5] [--apply]
        $0 restore <backup-dir> --image <image> [--assert-embedded <migrations_max> <event_schema_max>] [--import-record [--accept-unproven-cutoff]] [--pull]
