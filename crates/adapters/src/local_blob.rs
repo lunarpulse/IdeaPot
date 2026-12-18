@@ -3,7 +3,10 @@
 //! profiles. Each blob is one file named by its key under the root directory;
 //! writes go to a unique temporary file first and are then published under the
 //! key without clobbering, so a reader never sees a partially written blob and
-//! a key never silently changes bytes.
+//! a key never silently changes bytes. The temporary file is `.<key>.<32 hex>.tmp`
+//! and is unlinked best-effort after publishing; `delete` removes every such
+//! staging link of the key together with the key's file, and the per-key proof
+//! of erasure refuses while either exists.
 
 use std::{
     io::ErrorKind,
@@ -50,10 +53,46 @@ impl LocalBlobStore {
     fn marker_path(&self) -> PathBuf {
         self.root.join(STORE_ID_NAME)
     }
+
+    /// The staging files `put` left for `key` (`.<key>.<32 hex>.tmp`), and
+    /// only those: another key's files and staging files never match. A
+    /// missing root holds none; a root that cannot be read is `Storage`.
+    async fn staging_links(&self, key: &BlobKey) -> Result<Vec<PathBuf>, BlobStoreError> {
+        let mut entries = match tokio::fs::read_dir(&self.root).await {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(storage(error)),
+        };
+        let prefix = format!(".{key}.");
+        let mut links = Vec::new();
+        while let Some(entry) = entries.next_entry().await.map_err(storage)? {
+            let name = entry.file_name();
+            if name
+                .to_str()
+                .is_some_and(|name| is_staging_name(name, &prefix))
+            {
+                links.push(entry.path());
+            }
+        }
+        Ok(links)
+    }
 }
 
 fn storage(error: std::io::Error) -> BlobStoreError {
     BlobStoreError::Storage(error.to_string())
+}
+
+/// The name `put` stages the bytes of `key` under: `.<key>.<32 hex>.tmp`.
+fn staging_name(key: &BlobKey, id: Uuid) -> String {
+    format!(".{key}.{}.tmp", id.simple())
+}
+
+/// Whether `name` is `<prefix><32 hex>.tmp`, the staging name `put` gives a
+/// key (`prefix` is `.<key>.`).
+fn is_staging_name(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .and_then(|rest| rest.strip_suffix(".tmp"))
+        .is_some_and(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 async fn read_existing(path: &Path) -> Result<Option<Vec<u8>>, BlobStoreError> {
@@ -81,9 +120,7 @@ impl BlobStorePort for LocalBlobStore {
         tokio::fs::create_dir_all(&self.root)
             .await
             .map_err(storage)?;
-        let temporary = self
-            .root
-            .join(format!(".{key}.{}.tmp", Uuid::new_v4().simple()));
+        let temporary = self.root.join(staging_name(&key, Uuid::new_v4()));
         if let Err(error) = tokio::fs::write(&temporary, &bytes).await {
             let _ = tokio::fs::remove_file(&temporary).await;
             return Err(storage(error));
@@ -119,7 +156,17 @@ impl BlobStorePort for LocalBlobStore {
         }
     }
 
+    /// Removes the key's staging links first, then its file: the bytes are
+    /// gone from every name `put` could have given them.
     async fn delete(&self, key: &BlobKey) -> Result<(), BlobStoreError> {
+        for link in self.staging_links(key).await? {
+            match tokio::fs::remove_file(&link).await {
+                Ok(()) => {}
+                // `put` unlinked it meanwhile.
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(storage(error)),
+            }
+        }
         match tokio::fs::remove_file(self.path(key)).await {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
@@ -128,15 +175,32 @@ impl BlobStorePort for LocalBlobStore {
     }
 }
 
-/// A removed file keeps no bytes anywhere, so there is nothing to confirm.
+/// The store keeps no history: a key's bytes live only in its file and in
+/// the staging links of `put`, so bucket-level there is nothing to confirm.
 #[async_trait]
 impl BlobEraserPort for LocalBlobStore {
     async fn confirm_unretained(&self) -> Result<(), BlobStoreError> {
         Ok(())
     }
 
-    /// A removed file keeps no bytes and no history under its key.
-    async fn confirm_key_unretained(&self, _key: &BlobKey) -> Result<(), BlobStoreError> {
+    /// Per-key proof: `Integrity` while the key's file or one of its staging
+    /// links (`.<key>.<32 hex>.tmp`, which `put` unlinks only best-effort)
+    /// exists, `Storage` when the root cannot be read. A missing root holds
+    /// nothing.
+    async fn confirm_key_unretained(&self, key: &BlobKey) -> Result<(), BlobStoreError> {
+        if !self.staging_links(key).await?.is_empty() {
+            return Err(BlobStoreError::Integrity(format!(
+                "a staging file of key {key} still exists"
+            )));
+        }
+        if tokio::fs::try_exists(self.path(key))
+            .await
+            .map_err(storage)?
+        {
+            return Err(BlobStoreError::Integrity(format!(
+                "key {key} still holds a file"
+            )));
+        }
         Ok(())
     }
 }
@@ -193,5 +257,20 @@ impl BlobStoreIdentityPort for LocalBlobStore {
             }
         }
         Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `delete` and the per-key proof find the names `put` stages under.
+    #[test]
+    fn the_name_put_stages_under_is_the_name_the_proof_looks_for() {
+        let key = BlobKey(Uuid::from_u128(0x3106));
+        let name = staging_name(&key, Uuid::new_v4());
+        assert!(is_staging_name(&name, &format!(".{key}.")), "{name}");
+        let other = BlobKey(Uuid::from_u128(0x3107));
+        assert!(!is_staging_name(&name, &format!(".{other}.")), "{name}");
     }
 }

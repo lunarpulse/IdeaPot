@@ -44,8 +44,8 @@ use ideapot_adapters::{
     turso::{migrate, open_dev_database, TursoCommit},
 };
 use ideapot_application::{
-    AttachmentReservation, BlobKey, BlobRef, BlobStoreError, BlobStoreIdentityPort, BlobStorePort,
-    ContentRef, ContentStorePort, DomainEvent, LedgerReaderPort, ReservationState,
+    AttachmentReservation, BlobEraserPort, BlobKey, BlobRef, BlobStoreError, BlobStoreIdentityPort,
+    BlobStorePort, ContentRef, ContentStorePort, DomainEvent, LedgerReaderPort, ReservationState,
     RetentionTrackerPort,
 };
 use ideapot_kernel::Uuid;
@@ -1147,6 +1147,49 @@ async fn blob_binding_the_real_store_confirms_the_removal_after_binding() {
     assert!(
         matches!(reader.get(&blob).await, Err(BlobStoreError::Missing(_))),
         "the original was removed from the real store"
+    );
+}
+
+/// 8.31 (S8): the loopback store lists what it holds in its version listing,
+/// so the per-key proof the live plain-bucket store gives (`Integrity` while
+/// the key is stored) is the one the stub gives too, and an unrelated key stays
+/// clear.
+#[tokio::test]
+async fn blob_proof_the_loopback_store_vouches_for_a_key_only_after_its_delete() {
+    let blobs = Stub::start_in(BLOB_BUCKET);
+    let store = S3BlobStore::connect(blob_settings(&blobs))
+        .await
+        .expect("connect the loopback store");
+    let key = BlobKey(Uuid::new_v4());
+    let unrelated = BlobKey(Uuid::new_v4());
+    assert_eq!(
+        store.confirm_key_unretained(&key).await,
+        Ok(()),
+        "nothing stored yet"
+    );
+
+    store
+        .put(key, b"%PDF-1.4\nthe stored original\n%%EOF\n".to_vec())
+        .await
+        .expect("put");
+    assert!(
+        matches!(
+            store.confirm_key_unretained(&key).await,
+            Err(BlobStoreError::Integrity(_))
+        ),
+        "the stub holds the key, so it must not prove it absent"
+    );
+    assert_eq!(
+        store.confirm_key_unretained(&unrelated).await,
+        Ok(()),
+        "a key the stub does not hold stays clear"
+    );
+
+    store.delete(&key).await.expect("delete");
+    assert_eq!(
+        store.confirm_key_unretained(&key).await,
+        Ok(()),
+        "after the delete the same proof is Ok"
     );
 }
 

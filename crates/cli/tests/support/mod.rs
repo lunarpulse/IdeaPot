@@ -5,7 +5,10 @@
 //! the binary at both. No Docker or network beyond 127.0.0.1 is involved. A
 //! second instance (`Stub::start_in`) serves as an S3 blob store: it answers
 //! the bucket checks of `S3BlobStore` and the removal of an object, whose
-//! answer a test controls (`Stub::set_delete`).
+//! answer a test controls (`Stub::set_delete`). Its `?versions` listing names
+//! the objects it holds (as unversioned, `null`-version entries), so the
+//! per-key proof of erasure sees a stored object and is satisfied only after
+//! its removal.
 // Each test binary uses a part of this module.
 #![allow(dead_code)]
 // The stub is a real loopback listener.
@@ -71,7 +74,8 @@ impl State {
 /// Just enough path-style S3 for `object_store` as `S3RecoveryRecord` and
 /// `S3BlobStore` use it: create-only PUT, GET, DELETE, a delimited
 /// ListObjectsV2 and the bucket checks (`?versioning`, `?object-lock`,
-/// `?versions`: an unversioned, unlocked bucket that keeps no version).
+/// `?versions`: an unversioned, unlocked bucket whose version listing shows
+/// each stored object as its one current `null` version, nothing else).
 /// Requests are not authenticated. Every response closes its connection.
 pub struct Stub {
     port: u16,
@@ -329,10 +333,22 @@ fn answer(request: &Request, state: &State) -> Vec<u8> {
             &error_xml("ObjectLockConfigurationNotFoundError"),
         ),
         "GET" if key.is_empty() && request.param("versions").is_some() => {
+            let prefix = request.param("prefix").unwrap_or("");
+            let entries: String = objects
+                .lock()
+                .expect("objects")
+                .iter()
+                .filter(|(key, _)| key.starts_with(prefix))
+                .map(|(key, (bytes, etag))| {
+                    format!(
+                        "<Version><Key>{key}</Key><VersionId>null</VersionId><IsLatest>true</IsLatest><LastModified>2026-01-01T00:00:00.000Z</LastModified><ETag>{etag}</ETag><Size>{}</Size><StorageClass>STANDARD</StorageClass></Version>",
+                        bytes.len()
+                    )
+                })
+                .collect();
             let xml = format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListVersionsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Name>{}</Name><Prefix>{}</Prefix><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated></ListVersionsResult>",
-                state.bucket,
-                request.param("prefix").unwrap_or("")
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListVersionsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Name>{}</Name><Prefix>{prefix}</Prefix><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>{entries}</ListVersionsResult>",
+                state.bucket
             );
             response(
                 "200 OK",

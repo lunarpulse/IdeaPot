@@ -14,7 +14,9 @@
 //!   page of the object versions and delete markers under the key and
 //!   succeeds only when none exists. A version under retention or a legal hold
 //!   cannot be removed, so it stays in the listing and is caught; a listing
-//!   that cannot be read to the end proves nothing and is `Storage`.
+//!   that cannot be read to the end proves nothing and is `Storage`. A page is
+//!   read as a whole XML document (names by local element name), so a cut-off
+//!   or altered answer is never taken for an empty listing.
 //! - The bucket is never created here; [`create_bucket`] is the explicit
 //!   development and e2e command.
 //! - Credentials come from the environment and never appear in errors.
@@ -37,6 +39,8 @@ use object_store::{
     BackoffConfig, ClientOptions, HeaderValue, ObjectStore, ObjectStoreExt, PutMode, PutPayload,
     RetryConfig,
 };
+use quick_xml::events::{BytesRef, Event};
+use quick_xml::Reader;
 
 pub const S3_ENDPOINT_ENV: &str = "IDEAPOT_S3_ENDPOINT";
 pub const S3_BUCKET_ENV: &str = "IDEAPOT_S3_BUCKET";
@@ -408,64 +412,244 @@ struct VersionPage {
     next: Option<Markers>,
 }
 
-fn xml_unescape(text: &str) -> String {
-    text.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
+/// XML whitespace (the only characters allowed around the root element).
+fn is_xml_space(character: char) -> bool {
+    matches!(character, ' ' | '\t' | '\r' | '\n')
 }
 
-/// Reads one page of a `?versions` listing. A body that is not a version
-/// listing, does not say whether it is complete, has a cut-off entry or an
-/// entry without a key, or is truncated without a usable next position is an
-/// error: nothing may be concluded from it.
-fn parse_version_page(body: &str, key: &str) -> Result<VersionPage, &'static str> {
-    if !body.contains("<ListVersionsResult") {
-        return Err("the response is not a version listing");
-    }
-    let truncated = match xml_text(body, "IsTruncated") {
-        Some("true") => true,
-        Some("false") => false,
-        _ => return Err("the listing does not say whether it is complete"),
-    };
-    let mut names_key = false;
-    for tag in ["Version", "DeleteMarker"] {
-        // An entry opened in any other form (attributes, a self-closing
-        // element) would be skipped below and read as no entry.
-        if body.contains(&format!("<{tag} ")) || body.contains(&format!("<{tag}/>")) {
-            return Err("a listing entry has an unexpected form");
+/// The child of the listing (or of an entry) whose text is being collected.
+#[derive(Debug, Clone, Copy)]
+enum Slot {
+    Key,
+    IsTruncated,
+    NextKeyMarker,
+    NextVersionIdMarker,
+}
+
+/// State of the walk over one `?versions` document. `depth` counts the open
+/// elements, the root included: the root is depth 1, its children (entries and
+/// page fields) depth 2, an entry's fields depth 3.
+#[derive(Default)]
+struct PageWalk {
+    depth: usize,
+    root_seen: bool,
+    root_closed: bool,
+    in_entry: bool,
+    entry_key: Option<String>,
+    names_key: bool,
+    capture: Option<(Slot, String)>,
+    truncated: Option<String>,
+    next_key: Option<String>,
+    next_version_id: Option<String>,
+}
+
+impl PageWalk {
+    /// An element opens. Names are local names: a prefix or a default
+    /// namespace does not change what the element is.
+    fn start(&mut self, name: &[u8]) -> Result<(), &'static str> {
+        if self.root_closed {
+            return Err("content follows the end of the listing");
         }
-        let open = format!("<{tag}>");
-        let close = format!("</{tag}>");
-        for rest in body.split(open.as_str()).skip(1) {
-            let end = rest.find(&close).ok_or("a listing entry is cut off")?;
-            let entry = xml_text(&rest[..end], "Key").ok_or("a listing entry names no key")?;
-            if entry.contains("&#") {
-                return Err("a listing key uses a character reference");
+        if self.capture.is_some() {
+            return Err("a listing value holds markup");
+        }
+        self.depth += 1;
+        match self.depth {
+            1 => {
+                if name != b"ListVersionsResult" {
+                    return Err("the response is not a version listing");
+                }
+                self.root_seen = true;
             }
-            if xml_unescape(entry) == key {
-                names_key = true;
+            2 => {
+                let slot = match name {
+                    b"Version" | b"DeleteMarker" => {
+                        self.in_entry = true;
+                        None
+                    }
+                    b"IsTruncated" => Some(Slot::IsTruncated),
+                    b"NextKeyMarker" => Some(Slot::NextKeyMarker),
+                    b"NextVersionIdMarker" => Some(Slot::NextVersionIdMarker),
+                    _ => None,
+                };
+                if let Some(slot) = slot {
+                    self.capture = Some((slot, String::new()));
+                }
+            }
+            3 if self.in_entry && name == b"Key" => {
+                self.capture = Some((Slot::Key, String::new()));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The innermost open element closes.
+    fn end(&mut self, key: &str) -> Result<(), &'static str> {
+        // A capturing element has no children, so this end closes it.
+        if let Some((slot, text)) = self.capture.take() {
+            let target = match slot {
+                Slot::Key => &mut self.entry_key,
+                Slot::IsTruncated => &mut self.truncated,
+                Slot::NextKeyMarker => &mut self.next_key,
+                Slot::NextVersionIdMarker => &mut self.next_version_id,
+            };
+            if target.replace(text).is_some() {
+                return Err("a listing element is repeated");
             }
         }
+        if self.depth == 2 && self.in_entry {
+            let entry = self
+                .entry_key
+                .take()
+                .ok_or("a listing entry names no key")?;
+            if entry == key {
+                self.names_key = true;
+            }
+            self.in_entry = false;
+        }
+        self.depth = self
+            .depth
+            .checked_sub(1)
+            .ok_or("the listing closes an element it did not open")?;
+        self.root_closed = self.root_seen && self.depth == 0;
+        Ok(())
     }
-    let next = if truncated {
-        let next_key = xml_text(body, "NextKeyMarker")
-            .filter(|marker| !marker.is_empty())
-            .ok_or("a truncated listing names no next key marker")?;
-        let next_version_id = xml_text(body, "NextVersionIdMarker").unwrap_or("");
-        Some(Markers {
-            key: xml_unescape(next_key),
-            version_id: xml_unescape(next_version_id),
+
+    /// Character data (`cdata` when it came from a CDATA section).
+    fn text(&mut self, text: &str, cdata: bool) -> Result<(), &'static str> {
+        match &mut self.capture {
+            Some((_, collected)) => collected.push_str(text),
+            None if self.depth == 0 && (cdata || !text.chars().all(is_xml_space)) => {
+                return Err("content outside the listing");
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    /// An entity or character reference. Only the five predefined entities
+    /// are read, and only inside a collected value; a character reference
+    /// there is refused rather than guessed at.
+    fn reference(&mut self, reference: &BytesRef<'_>) -> Result<(), &'static str> {
+        if self.depth == 0 {
+            return Err("content outside the listing");
+        }
+        let Some((_, collected)) = &mut self.capture else {
+            return Ok(());
+        };
+        let character = reference
+            .resolve_char_ref()
+            .map_err(|_| "a listing value has an unreadable reference")?;
+        if character.is_some() {
+            return Err("a listing value uses a character reference");
+        }
+        let name = reference
+            .decode()
+            .map_err(|_| "a listing value has an unreadable reference")?;
+        let resolved = quick_xml::escape::resolve_predefined_entity(&name)
+            .ok_or("a listing value uses an unknown entity")?;
+        collected.push_str(resolved);
+        Ok(())
+    }
+
+    /// The document ended: it is a page only when the root was read to its
+    /// closing tag and says whether the listing is complete.
+    fn finish(self) -> Result<VersionPage, &'static str> {
+        if !self.root_seen {
+            return Err("the response is not a version listing");
+        }
+        if !self.root_closed {
+            return Err("the listing is cut off before its end");
+        }
+        let truncated = match self
+            .truncated
+            .as_deref()
+            .map(|flag| flag.trim_matches(is_xml_space))
+        {
+            Some("true") => true,
+            Some("false") => false,
+            _ => return Err("the listing does not say whether it is complete"),
+        };
+        let next = if truncated {
+            let key = self
+                .next_key
+                .filter(|marker| !marker.is_empty())
+                .ok_or("a truncated listing names no next key marker")?;
+            Some(Markers {
+                key,
+                version_id: self.next_version_id.unwrap_or_default(),
+            })
+        } else {
+            None
+        };
+        Ok(VersionPage {
+            names_key: self.names_key,
+            truncated,
+            next,
         })
-    } else {
-        None
-    };
-    Ok(VersionPage {
-        names_key,
-        truncated,
-        next,
-    })
+    }
+}
+
+/// Reads one page of a `?versions` listing as an XML document. The page is
+/// usable only when the root `ListVersionsResult` is read to its closing tag
+/// with nothing but whitespace, comments and processing instructions after
+/// it, says whether it is complete, and every `Version`/`DeleteMarker` child
+/// of the root has a `Key`. Anything else (cut off, not XML, another root, a
+/// document type declaration, an entry without a key, a character reference,
+/// a truncated page without a next key marker) is an error: nothing may be
+/// concluded from it.
+fn parse_version_page(body: &str, key: &str) -> Result<VersionPage, &'static str> {
+    let mut reader = Reader::from_str(body);
+    reader.config_mut().check_end_names = true;
+    let mut walk = PageWalk::default();
+    loop {
+        let event = reader
+            .read_event()
+            .map_err(|_| "the listing is not well-formed XML")?;
+        match event {
+            Event::Start(element) => {
+                check_attributes(&element)?;
+                walk.start(element.local_name().as_ref())?;
+            }
+            Event::Empty(element) => {
+                check_attributes(&element)?;
+                walk.start(element.local_name().as_ref())?;
+                walk.end(key)?;
+            }
+            Event::End(_) => walk.end(key)?,
+            Event::Text(text) => {
+                let text = text
+                    .xml10_content()
+                    .map_err(|_| "the listing text is unreadable")?;
+                walk.text(&text, false)?;
+            }
+            Event::CData(text) => {
+                let text = text
+                    .decode()
+                    .map_err(|_| "the listing text is unreadable")?;
+                walk.text(&text, true)?;
+            }
+            Event::GeneralRef(reference) => walk.reference(&reference)?,
+            Event::DocType(_) => return Err("the listing has a document type declaration"),
+            // The declaration is part of the prolog only.
+            Event::Decl(_) if walk.root_seen || walk.depth > 0 => {
+                return Err("the listing has a declaration after its start");
+            }
+            Event::Decl(_) | Event::Comment(_) | Event::PI(_) => {}
+            Event::Eof => break,
+        }
+    }
+    walk.finish()
+}
+
+/// An element's attributes must be well-formed too: a page that is not valid
+/// XML proves nothing, whatever its element names say.
+fn check_attributes(element: &quick_xml::events::BytesStart<'_>) -> Result<(), &'static str> {
+    for attribute in element.attributes() {
+        attribute.map_err(|_| "a listing element has a malformed attribute")?;
+    }
+    Ok(())
 }
 
 /// Walks the version listing under `key` page by page. `fetch` returns the
@@ -1011,12 +1195,234 @@ mod tests {
     #[test]
     fn an_entry_in_an_unexpected_form_or_a_character_reference_proves_nothing() {
         for body in [
-            format!("<ListVersionsResult {NS}><IsTruncated>false</IsTruncated><Version xmlns=\"x\"><Key>{KEY}</Key></Version></ListVersionsResult>"),
             format!("<ListVersionsResult {NS}><IsTruncated>false</IsTruncated><DeleteMarker/></ListVersionsResult>"),
             format!("<ListVersionsResult {NS}><IsTruncated>false</IsTruncated><Version><Key>&#48;f8fad5b</Key></Version></ListVersionsResult>"),
         ] {
             assert!(parse_version_page(&body, KEY).is_err(), "{body}");
         }
+    }
+
+    // ── 8.31: a listing is proof only when the whole document was read ───────
+
+    /// A complete one-page listing whose entries are the raw XML `entries`.
+    fn listing_of(entries: &str) -> String {
+        format!(
+            "<?xml version=\"1.0\"?><ListVersionsResult {NS}><Name>b</Name><IsTruncated>false</IsTruncated>{entries}</ListVersionsResult>"
+        )
+    }
+
+    fn proof_is_storage(result: &Result<(), BlobStoreError>) -> bool {
+        matches!(result, Err(BlobStoreError::Storage(_)))
+    }
+
+    fn proof_is_integrity(result: &Result<(), BlobStoreError>) -> bool {
+        matches!(result, Err(BlobStoreError::Integrity(_)))
+    }
+
+    /// Entries that name `KEY`, each in a form that is valid XML but not the
+    /// bare `<Version><Key>` the old substring scan understood.
+    fn entries_naming_the_key() -> Vec<String> {
+        vec![
+            format!("<Version\n><Key>{KEY}</Key></Version>"),
+            format!("<Version ><Key>{KEY}</Key></Version>"),
+            format!("<Version\t\r\n  ><Key>{KEY}</Key></Version\n>"),
+            format!("<Version xmlns=\"x\"><Key>{KEY}</Key></Version>"),
+            format!("<Version a=\"1\" b='2'><Key>{KEY}</Key></Version>"),
+            format!("<Version><Key >{KEY}</Key ></Version>"),
+            format!("<Version><VersionId>v</VersionId><Key\n>{KEY}</Key></Version>"),
+            format!("<DeleteMarker\n><Key>{KEY}</Key></DeleteMarker>"),
+            format!("<DeleteMarker x=\"y\"><Key>{KEY}</Key></DeleteMarker>"),
+            format!(
+                "<s3:Version xmlns:s3=\"http://s3.amazonaws.com/doc/2006-03-01/\"><s3:Key>{KEY}</s3:Key></s3:Version>"
+            ),
+            format!(
+                "<s3:DeleteMarker xmlns:s3=\"http://s3.amazonaws.com/doc/2006-03-01/\"><s3:Key>{KEY}</s3:Key></s3:DeleteMarker>"
+            ),
+        ]
+    }
+
+    #[tokio::test]
+    async fn blob_proof_a_last_page_without_the_closing_root_is_storage() {
+        let sibling = format!("{KEY}/a");
+        let cut_off = format!(
+            "<?xml version=\"1.0\"?><ListVersionsResult {NS}><Name>b</Name><IsTruncated>false</IsTruncated>"
+        );
+        let entries_then_cut =
+            page(&[("Version", sibling.as_str())], None).replace("</ListVersionsResult>", "");
+        assert!(!entries_then_cut.contains("</ListVersionsResult>"));
+        for body in [cut_off.clone(), entries_then_cut] {
+            let (result, _) = walk(KEY, vec![Ok(body.clone())]).await;
+            assert!(proof_is_storage(&result), "{body}: {result:?}");
+        }
+        // The same cut-off on the last page after a clean first page.
+        let first = page(&[], Some((sibling.as_str(), "v1")));
+        let (result, asked) = walk(KEY, vec![Ok(first), Ok(cut_off)]).await;
+        assert!(proof_is_storage(&result), "{result:?}");
+        assert_eq!(asked.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn blob_proof_content_after_a_closed_root_is_storage() {
+        for tail in [
+            "garbage",
+            "<Unclosed>",
+            "<Version><Key>x</Key></Version>",
+            "</ListVersionsResult>",
+        ] {
+            let body = format!("{}{tail}", page(&[], None));
+            let (result, _) = walk(KEY, vec![Ok(body.clone())]).await;
+            assert!(proof_is_storage(&result), "{body}: {result:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn blob_proof_a_doctype_is_storage() {
+        let body = format!(
+            "<?xml version=\"1.0\"?><!DOCTYPE ListVersionsResult [<!ENTITY k \"{KEY}\">]><ListVersionsResult {NS}><IsTruncated>false</IsTruncated></ListVersionsResult>"
+        );
+        let (result, _) = walk(KEY, vec![Ok(body.clone())]).await;
+        assert!(proof_is_storage(&result), "{body}: {result:?}");
+    }
+
+    #[tokio::test]
+    async fn blob_proof_an_entry_naming_the_key_is_found_in_any_xml_form() {
+        for entry in entries_naming_the_key() {
+            let body = listing_of(&entry);
+            let (result, _) = walk(KEY, vec![Ok(body.clone())]).await;
+            assert!(proof_is_integrity(&result), "{body}: {result:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn blob_proof_an_entry_in_any_xml_form_is_found_on_a_later_page() {
+        let sibling = format!("{KEY}/a");
+        for entry in entries_naming_the_key() {
+            let first = page(
+                &[("Version", sibling.as_str())],
+                Some((sibling.as_str(), "v1")),
+            );
+            let second = listing_of(&entry);
+            let (result, asked) = walk(KEY, vec![Ok(first), Ok(second.clone())]).await;
+            assert!(proof_is_integrity(&result), "{second}: {result:?}");
+            assert_eq!(asked.len(), 2, "{second}");
+        }
+    }
+
+    #[tokio::test]
+    async fn blob_proof_a_prefixed_document_is_read_by_local_element_names() {
+        let ns = "http://s3.amazonaws.com/doc/2006-03-01/";
+        let sibling = format!("{KEY}/a");
+        let first = format!(
+            "<s3:ListVersionsResult xmlns:s3=\"{ns}\"><s3:Name>b</s3:Name><s3:NextKeyMarker>{sibling}</s3:NextKeyMarker><s3:NextVersionIdMarker>v1</s3:NextVersionIdMarker><s3:IsTruncated>true</s3:IsTruncated><s3:Version><s3:Key>{sibling}</s3:Key></s3:Version></s3:ListVersionsResult>"
+        );
+        let second = format!(
+            "<s3:ListVersionsResult xmlns:s3=\"{ns}\"><s3:IsTruncated>false</s3:IsTruncated><s3:DeleteMarker><s3:Key>{KEY}</s3:Key></s3:DeleteMarker></s3:ListVersionsResult>"
+        );
+        let (result, asked) = walk(KEY, vec![Ok(first), Ok(second)]).await;
+        assert!(proof_is_integrity(&result), "{result:?}");
+        assert_eq!(
+            asked.get(1),
+            Some(&Some(Markers {
+                key: sibling,
+                version_id: "v1".to_owned()
+            }))
+        );
+    }
+
+    #[tokio::test]
+    async fn blob_proof_an_entry_without_a_key_is_storage_in_any_xml_form() {
+        for entry in [
+            "<Version\n></Version>".to_owned(),
+            "<Version ><VersionId>v</VersionId></Version>".to_owned(),
+            "<s3:Version xmlns:s3=\"x\"><s3:VersionId>v</s3:VersionId></s3:Version>".to_owned(),
+            "<DeleteMarker\n><IsLatest>true</IsLatest></DeleteMarker>".to_owned(),
+        ] {
+            let body = listing_of(&entry);
+            let (result, _) = walk(KEY, vec![Ok(body.clone())]).await;
+            assert!(proof_is_storage(&result), "{body}: {result:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn blob_proof_complete_pages_of_other_keys_prove_absence() {
+        let longer = format!("{KEY}0");
+        let child = format!("{KEY}/a");
+        let first = format!(
+            "<?xml version=\"1.0\"?><ListVersionsResult {NS}><NextKeyMarker>{longer}</NextKeyMarker><NextVersionIdMarker>v1</NextVersionIdMarker><IsTruncated>true</IsTruncated><Version\n><Key>{longer}</Key></Version\n></ListVersionsResult>"
+        );
+        let second = listing_of(&format!(
+            "<s3:DeleteMarker xmlns:s3=\"x\"><s3:Key>{child}</s3:Key></s3:DeleteMarker><Version a=\"1\"><Key>{child}</Key></Version>"
+        ));
+        let (result, asked) = walk(KEY, vec![Ok(first), Ok(second)]).await;
+        assert_eq!(result, Ok(()));
+        assert_eq!(asked.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn blob_proof_repeated_cdata_nested_and_misplaced_values_are_read_exactly() {
+        // A repeated Key or IsTruncated is a page nothing may be concluded from.
+        for body in [
+            listing_of(&format!(
+                "<Version><Key>{KEY}0</Key><Key>{KEY}</Key></Version>"
+            )),
+            listing_of(&format!(
+                "<Version><Key>{KEY}</Key><Key>{KEY}0</Key></Version>"
+            )),
+            format!(
+                "<ListVersionsResult {NS}><IsTruncated>false</IsTruncated><IsTruncated>false</IsTruncated></ListVersionsResult>"
+            ),
+            // Markup inside a collected value, text before the root, a
+            // malformed attribute and a declaration after the root.
+            listing_of(&format!("<Version><Key>{KEY}<b/></Key></Version>")),
+            format!("text{}", listing_of("")),
+            listing_of(&format!("<Version a=b><Key>{KEY}</Key></Version>")),
+            listing_of(&format!("<Version a=\"1\" a=\"2\"><Key>{KEY}</Key></Version>")),
+            format!("{}<?xml version=\"1.0\"?>", listing_of("")),
+        ] {
+            let (result, _) = walk(KEY, vec![Ok(body.clone())]).await;
+            assert!(proof_is_storage(&result), "{body}: {result:?}");
+        }
+        // A CDATA key and the predefined entities are the key's own text.
+        let (result, _) = walk(
+            KEY,
+            vec![Ok(listing_of(&format!(
+                "<Version><Key><![CDATA[{KEY}]]></Key></Version>"
+            )))],
+        )
+        .await;
+        assert!(proof_is_integrity(&result), "{result:?}");
+        let (result, _) = walk(
+            "a&b<c",
+            vec![Ok(listing_of("<Version><Key>a&amp;b&lt;c</Key></Version>"))],
+        )
+        .await;
+        assert!(proof_is_integrity(&result), "{result:?}");
+        let (result, _) = walk(
+            "a&b<c",
+            vec![Ok(listing_of(
+                "<Version><Key>a&amp;b&lt;cd</Key></Version>",
+            ))],
+        )
+        .await;
+        assert_eq!(result, Ok(()));
+        // An unknown entity and a reference in a next marker are Storage.
+        for body in [
+            listing_of("<Version><Key>&nope;</Key></Version>"),
+            format!(
+                "<ListVersionsResult {NS}><NextKeyMarker>a&#98;</NextKeyMarker><IsTruncated>true</IsTruncated></ListVersionsResult>"
+            ),
+        ] {
+            let (result, _) = walk(KEY, vec![Ok(body.clone())]).await;
+            assert!(proof_is_storage(&result), "{body}: {result:?}");
+        }
+        // A Key that is not the entry's own child does not name the entry,
+        // and comments, processing instructions and whitespace around the
+        // root are fine.
+        let body = format!(
+            "<?xml version=\"1.0\"?>\n<!-- c --><ListVersionsResult {NS}><IsTruncated>false</IsTruncated><Version><Owner><Key>{KEY}</Key></Owner><Key>{KEY}0</Key></Version></ListVersionsResult>\n<!-- end --><?pi x?>\n"
+        );
+        let (result, _) = walk(KEY, vec![Ok(body.clone())]).await;
+        assert_eq!(result, Ok(()), "{body}");
     }
 
     #[test]

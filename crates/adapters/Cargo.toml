@@ -17,7 +17,7 @@ render = ["dep:pulldown-cmark", "dep:ammonia", "dep:syntect", "dep:merman", "dep
 # Local filesystem acquisition adapter (Story 1.8): feature-gated, server-only (Pattern 5).
 local_fs = ["dep:yaml-rust2", "dep:tokio"]
 # S3 (RustFS) blob store (AD-12): object_store over signed HTTP, no AWS SDK.
-s3 = ["dep:object_store", "dep:tokio", "tokio/time", "dep:futures-util"]
+s3 = ["dep:object_store", "dep:tokio", "tokio/time", "dep:futures-util", "dep:quick-xml"]
 # PDF·DOCX text extraction (entry 5): pure Rust, untrusted input behind limits.
 extract = ["dep:pdf-extract", "dep:zip", "dep:quick-xml", "dep:tokio", "tokio/time", "tokio/sync", "tokio/rt"]
 # Online-material fetcher (epic 11): reqwest behind a guard resolver and manual redirects.

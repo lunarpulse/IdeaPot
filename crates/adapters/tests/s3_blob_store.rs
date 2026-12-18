@@ -9,7 +9,10 @@
 #![allow(clippy::expect_used)]
 #![allow(clippy::panic)]
 
-use std::future::Future;
+use std::{
+    future::Future,
+    sync::{Arc, Mutex},
+};
 
 use ideapot_adapters::s3_blob::{
     bucket_request, create_bucket, inspect_key, inspect_key_paged, object_request, BucketResponse,
@@ -30,6 +33,10 @@ use ideapot_application::{
     BlobStorePort, BlobUnconfirmed, Uuid, STORE_ID_NAME,
 };
 use object_store::{aws::AmazonS3Builder, path::Path, ObjectStore, ObjectStoreExt, PutPayload};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+};
 
 fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("{name} must be set to run the RustFS tests"))
@@ -833,6 +840,208 @@ async fn s3_key_proof_is_unproven_when_the_listing_cannot_be_read() {
         }
         outcome => panic!("a missing bucket must be Storage, got {outcome:?}"),
     }
+}
+
+// ── 8.31: the per-key proof against canned `?versions` answers ───────────────
+//
+// An in-process responder stands in for the store: it reads one request head
+// per connection and answers HTTP 200 with the next canned body, then closes
+// the connection. No RustFS is involved.
+
+struct Responder {
+    settings: S3Settings,
+    heads: Arc<Mutex<Vec<String>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Responder {
+    /// The request heads read so far, in order.
+    fn heads(&self) -> Vec<String> {
+        let heads = self.heads.lock().expect("request heads");
+        heads.clone()
+    }
+}
+
+impl Drop for Responder {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn respond_with(bodies: Vec<String>) -> Responder {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind the responder");
+    let port = listener.local_addr().expect("responder address").port();
+    let heads = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&heads);
+    let task = tokio::spawn(async move {
+        for body in bodies {
+            let (mut stream, _) = listener.accept().await.expect("accept a request");
+            let mut head = Vec::new();
+            let mut chunk = [0_u8; 2048];
+            while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = stream
+                    .read(&mut chunk)
+                    .await
+                    .expect("read the request head");
+                if read == 0 {
+                    break;
+                }
+                head.extend_from_slice(&chunk[..read]);
+            }
+            seen.lock()
+                .expect("request heads")
+                .push(String::from_utf8_lossy(&head).into_owned());
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(answer.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+    Responder {
+        settings: S3Settings {
+            endpoint: format!("http://127.0.0.1:{port}"),
+            bucket: "blob-proof".to_owned(),
+            region: "us-east-1".to_owned(),
+            access_key_id: "AKIDEXAMPLE".to_owned(),
+            secret_access_key: "secret-example".to_owned(),
+            allow_http: true,
+        },
+        heads,
+        task,
+    }
+}
+
+const LISTING_NS: &str = "http://s3.amazonaws.com/doc/2006-03-01/";
+
+/// A `?versions` answer: `entries` is raw XML, `next` the markers of a
+/// truncated page, `closed` whether the root element is closed.
+fn listing_body(entries: &str, next: Option<(&str, &str)>, closed: bool) -> String {
+    let mut body = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListVersionsResult xmlns=\"{LISTING_NS}\"><Name>blob-proof</Name>"
+    );
+    match next {
+        Some((marker_key, version_id)) => body.push_str(&format!(
+            "<NextKeyMarker>{marker_key}</NextKeyMarker><NextVersionIdMarker>{version_id}</NextVersionIdMarker><IsTruncated>true</IsTruncated>"
+        )),
+        None => body.push_str("<IsTruncated>false</IsTruncated>"),
+    }
+    body.push_str(entries);
+    if closed {
+        body.push_str("</ListVersionsResult>");
+    }
+    body
+}
+
+fn version_entry(entry_key: &str) -> String {
+    format!(
+        "<Version><Key>{entry_key}</Key><VersionId>null</VersionId><IsLatest>true</IsLatest></Version>"
+    )
+}
+
+#[tokio::test]
+async fn blob_proof_a_listing_cut_off_before_the_closing_root_is_storage_over_http() {
+    let key = BlobKey(Uuid::from_u128(0x3101));
+    let name = key.to_string();
+    for body in [
+        listing_body("", None, false),
+        listing_body(&version_entry(&format!("{name}0")), None, false),
+    ] {
+        let responder = respond_with(vec![body.clone()]).await;
+        let result = inspect_key(&responder.settings, &key).await;
+        assert!(
+            matches!(result, Err(BlobStoreError::Storage(_))),
+            "{body}: {result:?}"
+        );
+        assert_eq!(responder.heads().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn blob_proof_a_cut_off_last_page_after_a_clean_first_page_is_storage_over_http() {
+    let key = BlobKey(Uuid::from_u128(0x3102));
+    let sibling = format!("{key}/a");
+    let responder = respond_with(vec![
+        listing_body(
+            &version_entry(&sibling),
+            Some((sibling.as_str(), "null")),
+            true,
+        ),
+        listing_body("", None, false),
+    ])
+    .await;
+    let result = inspect_key_paged(&responder.settings, &key, 1).await;
+    assert!(
+        matches!(result, Err(BlobStoreError::Storage(_))),
+        "{result:?}"
+    );
+    assert_eq!(responder.heads().len(), 2);
+}
+
+#[tokio::test]
+async fn blob_proof_a_version_opened_across_a_line_break_on_a_later_page_is_integrity_over_http() {
+    let key = BlobKey(Uuid::from_u128(0x3103));
+    let name = key.to_string();
+    let sibling = format!("{name}/a");
+    let responder = respond_with(vec![
+        listing_body(
+            &version_entry(&sibling),
+            Some((sibling.as_str(), "null")),
+            true,
+        ),
+        listing_body(
+            &format!("<Version\n><Key>{name}</Key><VersionId>null</VersionId></Version>"),
+            None,
+            true,
+        ),
+    ])
+    .await;
+    let result = inspect_key_paged(&responder.settings, &key, 1).await;
+    assert!(
+        matches!(result, Err(BlobStoreError::Integrity(_))),
+        "{result:?}"
+    );
+    let heads = responder.heads();
+    assert_eq!(heads.len(), 2);
+    assert!(heads[1].contains("key-marker="), "{}", heads[1]);
+}
+
+#[tokio::test]
+async fn blob_proof_a_prefixed_attributed_entry_naming_the_key_is_integrity_over_http() {
+    let key = BlobKey(Uuid::from_u128(0x3104));
+    let name = key.to_string();
+    let entry = format!(
+        "<s3:DeleteMarker xmlns:s3=\"{LISTING_NS}\" flag=\"1\"><s3:Key>{name}</s3:Key></s3:DeleteMarker>"
+    );
+    let responder = respond_with(vec![listing_body(&entry, None, true)]).await;
+    let result = inspect_key(&responder.settings, &key).await;
+    assert!(
+        matches!(result, Err(BlobStoreError::Integrity(_))),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn blob_proof_complete_pages_of_other_keys_prove_absence_over_http() {
+    let key = BlobKey(Uuid::from_u128(0x3105));
+    let name = key.to_string();
+    let longer = format!("{name}0");
+    let child = format!("{name}/a");
+    let responder = respond_with(vec![
+        listing_body(
+            &version_entry(&longer),
+            Some((longer.as_str(), "null")),
+            true,
+        ),
+        listing_body(&version_entry(&child), None, true),
+    ])
+    .await;
+    let result = inspect_key_paged(&responder.settings, &key, 1).await;
+    assert_eq!(result, Ok(()));
+    assert_eq!(responder.heads().len(), 2);
 }
 
 /// A removal list the way a deletion request derives it, for one file
