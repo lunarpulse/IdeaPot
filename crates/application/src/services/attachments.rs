@@ -12,7 +12,7 @@ use super::workbench::{allowed_materials, Fold};
 use crate::{
     attachment_lifecycle::AttachmentLifecycle, AccessService, AttachmentReservation, BlobKey,
     BlobRef, BlobStoreError, BlobStorePort, ClockPort, CommitPort, ContentStorePort, IdPort,
-    PortError, ReservationState, Uuid, WorkbenchReadPort,
+    IdempotencyKey, PortError, ReservationState, Uuid, WorkbenchReadPort,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,7 +102,15 @@ pub enum RevisionUploadError {
 /// commit: a reservation is therefore recorded either before the request
 /// commits (and the commit moves it to reclaiming, where every later removal
 /// pass lists it) or after it (and is refused here, because the request is
-/// then in the ledger). The bytes are put after the guard is released.
+/// then in the ledger). The bytes are put after that guard is released, under
+/// the key's own write guard ([`upload_write_guard_key`]) and only while the
+/// reservation is still `Reserved`: a deletion request that committed in
+/// between has moved it to `Reclaiming`, and the upload is then refused with
+/// the same `NotRevisable`. The reservation is read again after the put, and
+/// a writer that finds it no longer `Reserved` deletes its own bytes and is
+/// refused, so a put that was outstanding while the request was decided never
+/// leaves bytes behind. The removal pass treats the key's write as ended only
+/// when it can take this guard.
 pub async fn store_revision_attachment(
     ports: &StoreAttachmentPorts<'_>,
     revision: RevisionUploadPorts<'_>,
@@ -146,9 +154,68 @@ pub async fn store_revision_attachment(
             .await
             .map_err(RevisionUploadError::Store)?
     };
-    put_upload(ports, key, bytes)
+    publish_revision_upload(ports, revision, key, bytes).await
+}
+
+/// The guard that serializes the put of one upload key with the removal pass
+/// that decides whether the key's write has ended. It is held by a process
+/// or session, so it dies with a writer that crashes.
+pub(crate) fn upload_write_guard_key(key: BlobKey) -> IdempotencyKey {
+    IdempotencyKey {
+        principal_id: Uuid::nil(),
+        command_type: "AttachmentUploadWrite".into(),
+        scope_marker: "attachment-upload".into(),
+        key: key.0,
+    }
+}
+
+/// Whether the reservation of `key` is still `Reserved`: the only state in
+/// which a revision upload may put its bytes and keep them.
+async fn reservation_is_open(
+    content: &dyn ContentStorePort,
+    key: &BlobKey,
+) -> Result<bool, RevisionUploadError> {
+    let reservation = content
+        .reservation(key)
         .await
-        .map_err(RevisionUploadError::Store)
+        .map_err(RevisionUploadError::Unavailable)?;
+    Ok(reservation.is_some_and(|reservation| reservation.state == ReservationState::Reserved))
+}
+
+/// Puts the bytes of a reserved revision upload under the key's write guard.
+async fn publish_revision_upload(
+    ports: &StoreAttachmentPorts<'_>,
+    revision: RevisionUploadPorts<'_>,
+    key: BlobKey,
+    bytes: Vec<u8>,
+) -> Result<BlobRef, RevisionUploadError> {
+    let _write = revision
+        .commit
+        .acquire_command_guard(&upload_write_guard_key(key))
+        .await
+        .map_err(RevisionUploadError::Unavailable)?;
+    if !reservation_is_open(ports.content, &key).await? {
+        return Err(RevisionUploadError::NotRevisable);
+    }
+    let blob = put_upload(ports, key, bytes)
+        .await
+        .map_err(RevisionUploadError::Store)?;
+    let still_open = match reservation_is_open(ports.content, &key).await {
+        Ok(open) => open,
+        Err(error) => {
+            let _ = ports.blobs.delete(&key).await;
+            return Err(error);
+        }
+    };
+    if !still_open {
+        ports
+            .blobs
+            .delete(&key)
+            .await
+            .map_err(|error| RevisionUploadError::Store(AttachmentStoreError::Blob(error)))?;
+        return Err(RevisionUploadError::NotRevisable);
+    }
+    Ok(blob)
 }
 
 async fn put_upload(

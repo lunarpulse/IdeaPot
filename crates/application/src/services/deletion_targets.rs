@@ -35,21 +35,28 @@
 //! [`TraceStatus::Incomplete`].
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use ideapot_domain::sharing::SharedItem;
 use ideapot_kernel::blob::{BlobKey, BlobRef};
 
 use super::ai_impact::AiImpact;
+use super::attachments::upload_write_guard_key;
 use super::concept::fold_concepts;
 use super::connector_lineage::ConnectorLineage;
 use super::delivery::fold_delivery;
 use super::workbench::{connector_marks, Fold, WorkbenchError};
 use crate::{
     generated_artifact_stream_id, AccessReadPort, AccessService, AiSessionReadPort, AiSessionView,
-    ConceptSource, ConceptState, ContentEraserPort, ContentRef, DomainEvent, ExportedItem,
-    GeneratedArtifactEvent, InputChannel, LineageEntry, LineageSource, PortError, Uuid,
-    WorkbenchSnapshot,
+    CommitPort, ConceptSource, ConceptState, ContentEraserPort, ContentRef, DomainEvent,
+    ExportedItem, GeneratedArtifactEvent, InputChannel, LineageEntry, LineageSource, PortError,
+    ReservationState, Uuid, WorkbenchSnapshot,
 };
+
+/// The longest a removal pass waits for the write guard of one upload key. A
+/// wait that ends without the guard cannot be told from a write that is still
+/// outstanding, so it counts as one.
+const WRITE_GUARD_WAIT: Duration = Duration::from_millis(200);
 
 /// The kind of copy a removal target is. Closed on purpose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -163,8 +170,12 @@ pub enum TraceStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReservedUpload {
     pub key: BlobKey,
-    /// The reservation has expired, so no upload that started under it can
-    /// still be writing: only then can the key's absence be final.
+    /// No put under this key can still be outstanding or start: the
+    /// reservation has expired, it is no longer `Reserved` (a revision upload
+    /// only starts its put while it is), and the key's write guard could be
+    /// taken (a put that began earlier holds it until it has finished and
+    /// re-read the reservation). Expiry alone does not end a write: it only
+    /// ends the right to commit. Only then can the key's absence be final.
     pub write_ended: bool,
 }
 
@@ -418,25 +429,33 @@ impl RemovalTargets {
     /// that names this material, or the registrant's under another topic, can
     /// never be committed as its revision (the commit judges the principal and
     /// the topic), so it neither lists nor holds up the request. A reservation counts as
-    /// `write_ended` once `now_micros` has reached its expiry. A read failure
-    /// is an error, never "no uploads".
+    /// `write_ended` only when `now_micros` has reached its expiry, it is no
+    /// longer `Reserved`, and the key's write guard (`commit`) can be taken
+    /// within a bounded wait; a guard that is held, or whose wait fails or
+    /// times out, keeps the write outstanding. The guard is released at once.
+    /// A read failure is an error, never "no uploads".
     pub async fn with_reserved_uploads(
         mut self,
         content: &dyn ContentEraserPort,
+        commit: &dyn CommitPort,
         now_micros: i64,
     ) -> Result<Self, PortError> {
-        self.uploads = content
-            .reserved_uploads(self.material_id)
-            .await?
-            .into_iter()
-            .filter(|reservation| {
-                reservation.principal_id == self.registrant && reservation.topic_id == self.topic_id
-            })
-            .map(|reservation| ReservedUpload {
+        let reserved = content.reserved_uploads(self.material_id).await?;
+        let mut uploads = Vec::new();
+        for reservation in reserved {
+            if reservation.principal_id != self.registrant || reservation.topic_id != self.topic_id
+            {
+                continue;
+            }
+            let write_ended = reservation.expires_at_micros <= now_micros
+                && reservation.state != ReservationState::Reserved
+                && write_guard_free(commit, reservation.key).await;
+            uploads.push(ReservedUpload {
                 key: reservation.key,
-                write_ended: reservation.expires_at_micros <= now_micros,
-            })
-            .collect();
+                write_ended,
+            });
+        }
+        self.uploads = uploads;
         Ok(self)
     }
 
@@ -514,6 +533,21 @@ impl RemovalTargets {
             .filter(|target| target.readers.contains(&viewer))
             .collect()
     }
+}
+
+/// Whether the write guard of upload `key` can be taken within
+/// [`WRITE_GUARD_WAIT`]: a put that is still outstanding holds it. A timeout
+/// or a guard error is "not free". The guard is dropped at once. The
+/// conformance suite calls it.
+pub(crate) async fn write_guard_free(commit: &dyn CommitPort, key: BlobKey) -> bool {
+    let acquired = tokio::time::timeout(
+        WRITE_GUARD_WAIT,
+        commit.acquire_command_guard(&upload_write_guard_key(key)),
+    )
+    .await;
+    let free = matches!(acquired, Ok(Ok(_)));
+    drop(acquired);
+    free
 }
 
 /// The texts on a list of targets, without the two stored-copy kinds that are

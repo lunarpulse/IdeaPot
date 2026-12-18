@@ -1033,7 +1033,7 @@ mod deletion_world {
             .expect("the request lists its targets");
         match upload {
             Some((_, _, now_micros)) => targets
-                .with_reserved_uploads(store.as_ref(), now_micros)
+                .with_reserved_uploads(store.as_ref(), store.as_ref(), now_micros)
                 .await
                 .expect("list the reserved uploads"),
             None => targets,

@@ -26,9 +26,12 @@
 //! ledger event committed ([`RemovalTargets::uploads`]): such a key is in no
 //! ledger entry, so only the reservation names it. Its digest is unknown, so it
 //! is read with the digest of no bytes: any answer but `Missing` is a stored
-//! object. An upload whose reservation has not expired may still be writing,
-//! so a key that reads absent is not `Removed` until the reservation's expiry
-//! has passed ([`BlobUnconfirmed::RetentionUnverified`] until then).
+//! object. An upload may still be writing: expiry only ends the right to
+//! commit it, not a put that began earlier. A key that reads absent is not
+//! `Removed` until the upload's write has ended
+//! ([`BlobUnconfirmed::RetentionUnverified`] until then): its reservation has
+//! expired and is no longer `Reserved`, so no revision upload can start a put,
+//! and the key's write guard can be taken, so none is outstanding.
 //!
 //! The `material_attachment` rows (key, digest, size) are not touched: they
 //! are how a retry finds the keys. Only the stored bytes are this pass's
@@ -52,8 +55,9 @@ pub enum BlobUnconfirmed {
     Unreadable,
     /// The key is gone but the key's version history or the store's retention
     /// settings could not be shown to keep no object versions, locks or
-    /// default retention, or the key belongs to an upload whose reservation
-    /// has not expired, so a write that began under it may still land.
+    /// default retention, or the key belongs to an upload whose write has not
+    /// ended (reservation unexpired or still `Reserved`, or its write guard
+    /// held), so a write that began under it may still land.
     RetentionUnverified,
 }
 
@@ -155,8 +159,8 @@ pub async fn erase_blobs(
         let state = match delete_and_read_again(blobs, &probe).await {
             Ok(()) => {
                 absent_uploads.push(uploads.len());
-                // A write that began under an unexpired reservation may still
-                // land after this read: the absence is not final yet.
+                // A write that has not ended (see `ReservedUpload::write_ended`)
+                // may still land after this read: the absence is not final yet.
                 if upload.write_ended {
                     BlobState::Removed
                 } else {
@@ -217,8 +221,8 @@ pub(crate) async fn confirm_removed(
 }
 
 /// Whether the upload `upload` read by `blobs` alone (no delete) is absent for
-/// good: the key reads as `Missing`, its version history is empty, and the
-/// reservation has expired. The recovery path judges with this.
+/// good: the key reads as `Missing`, its version history is empty, and its
+/// write has ended (`write_ended`). The recovery path judges with this.
 pub(crate) async fn upload_read_removed(
     blobs: &dyn BlobEraserPort,
     upload: &crate::services::deletion_targets::ReservedUpload,

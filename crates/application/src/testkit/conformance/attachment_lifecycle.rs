@@ -19,8 +19,12 @@ use crate::{
     attachment_lifecycle::AttachmentLifecycle,
     canonicalize,
     ports::*,
-    services::attachments::{
-        reclaim_expired, store_attachment, StoreAttachmentPorts, StoreAttachmentRequest,
+    services::{
+        attachments::{
+            reclaim_expired, store_attachment, upload_write_guard_key, StoreAttachmentPorts,
+            StoreAttachmentRequest,
+        },
+        deletion_targets::write_guard_free,
     },
     testkit::determinism_fakes::{FakeClock, FakeId},
     BlobRef, DomainEvent, ExtractionState, InputChannel, MaterialAttachment, PDF_MEDIA_TYPE,
@@ -345,7 +349,33 @@ pub async fn run(h: &impl PersistenceHarness, blobs: &dyn BlobStorePort) -> Stri
     crash(&suite, &mut transcript).await;
     commit_faults(&suite, &mut transcript).await;
     target(&suite, &mut transcript).await;
+    upload_write_guard(&suite, &mut transcript).await;
     transcript
+}
+
+/// The write guard of an upload key blocks the removal pass's probe while a
+/// writer holds it and is free again once the writer drops it, however often
+/// a probe timed out in between: a timed-out probe leaves no lock behind.
+async fn upload_write_guard<H: PersistenceHarness>(s: &Suite<'_, H>, transcript: &mut String) {
+    let key = BlobKey(Uuid::from_u128(0xA160_0001));
+    for round in 0..2 {
+        let writer =
+            s.p.commit
+                .acquire_command_guard(&upload_write_guard_key(key))
+                .await
+                .expect("attachment_lifecycle_upload_write_guard: the writer takes the guard");
+        assert!(
+            !write_guard_free(s.p.commit.as_ref(), key).await,
+            "attachment_lifecycle_upload_write_guard: a held guard blocks the probe (round {round})"
+        );
+        drop(writer);
+        assert!(
+            write_guard_free(s.p.commit.as_ref(), key).await,
+            "attachment_lifecycle_upload_write_guard: a released guard is free, \
+             a timed-out probe left no lock behind (round {round})"
+        );
+    }
+    transcript.push_str("attachment_lifecycle_upload_write_guard: held_blocks released_frees\n");
 }
 
 /// Before expiry cleanup deletes nothing.

@@ -575,10 +575,16 @@ malformed id is refused with 422) and the reservation records it. The commit of 
 moves its uploads that are still reserved to reclaiming, so the later revision commit is refused (a conflict); the
 removal list also names every upload reserved for the material that no ledger event committed, and the removal pass,
 `recovery-apply`, `recovery-check --with-db` and `deletion-status` treat each key like a file key: deleted, read as
-absent, its version history proven empty, and the bucket's retention settings confirmed. An upload whose reservation has
-not expired may still be writing, so its key is not reported removed until the reservation's expiry has passed, even
-when it reads as absent (the same refusal as an unreadable retention setting: `blobs-not-removed`, no separate code);
-run the check again after the expiry (one hour by default for an upload). An upload that names no material, another
+absent, its version history proven empty, and the bucket's retention settings confirmed. Expiry only ends the right to
+commit an upload, not a put that began earlier, so an upload's key is not reported removed, even when it reads as absent,
+until its write has ended: the reservation has expired and is no longer reserved (the deletion request moved it to
+reclaiming, so no revision upload can start a put) and no put is outstanding (the upload holds the key's write guard for
+its whole put; a guard held, or not obtainable within 200 ms, keeps the key open). An upload that was still putting when
+the request committed deletes its own bytes and is refused with the same `404`. The key stays open with the same refusal
+as an unreadable retention setting (`blobs-not-removed`, no separate code); run the check again once the reservation
+has expired (one hour by default for an upload) and the upload has ended; a key whose write guard stays held (a stuck
+writer process) stays open until that process ends. A put that a dead writer had already sent completely may still be
+applied by the store afterwards; no check in the product can see it. An upload that names no material, another
 person's upload, and an upload for another material are never touched (only the registrant's uploads under the
 material's own topic count: nobody else can revise the material, so another person's upload naming it can never become a
 revision and never holds up the request). An upload for a revision is accepted only from the material's registrant: for
@@ -710,7 +716,7 @@ blockers=<code>,<code>` on stdout and **exit 19**. It sums, and each missing pie
 | Code | Means |
 |------|-------|
 | `texts-not-removed` | A stored text of the request is still readable, or has no erasure record, or the store could not be read. |
-| `blobs-not-removed` | A file key still reads, a version, delete marker, retention or legal hold is still listed under a file key in the S3 bucket, a key's version history cannot be read to the end, no blob store could be opened (`IDEAPOT_BLOB_BACKEND` and its settings), or the bucket's retention settings cannot be confirmed. The same holds for an upload reserved for the material that no revision committed, and its key stays open until the reservation's expiry has passed. An unreadable key history is the same refusal as an unreadable bucket setting; there is no separate code or exit code (still 19). |
+| `blobs-not-removed` | A file key still reads, a version, delete marker, retention or legal hold is still listed under a file key in the S3 bucket, a key's version history cannot be read to the end, no blob store could be opened (`IDEAPOT_BLOB_BACKEND` and its settings), or the bucket's retention settings cannot be confirmed. The same holds for an upload reserved for the material that no revision committed, and its key stays open until the upload's write has ended (the reservation has expired and is no longer reserved, and no put is outstanding). An unreadable key history is the same refusal as an unreadable bucket setting; there is no separate code or exit code (still 19). |
 | `trace-incomplete:<n>` | `n` AI outputs have no recorded provenance: whether they rest on the original is unknown. |
 | `record-not-durable` | No verified recovery record holds the request's deletion effect (`record=unchecked` when no record is configured), or the ledger does not reflect it. |
 | `copy-retained:<kind>:until\|elapsed\|unknown` | A registered copy is not confirmed gone: its known retention end is ahead, has passed, or is not known. |

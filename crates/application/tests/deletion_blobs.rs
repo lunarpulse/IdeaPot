@@ -11,6 +11,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use ideapot_application::attachment_lifecycle::AttachmentLifecycle;
+use ideapot_application::services::attachments::{
+    store_revision_attachment, RevisionUploadError, RevisionUploadPorts, StoreAttachmentPorts,
+};
 use ideapot_application::testkit::{
     blob_memory::MemoryBlobStore,
     commit_memory::MemoryCommitPort,
@@ -864,7 +868,7 @@ impl UploadCase {
             .w
             .targets(self.cause)
             .await
-            .with_reserved_uploads(self.w.store.as_ref(), now_micros)
+            .with_reserved_uploads(self.w.store.as_ref(), self.w.store.as_ref(), now_micros)
             .await
             .unwrap();
         erase_blobs(self.blobs.as_ref(), &targets).await
@@ -1104,4 +1108,383 @@ async fn a_material_without_a_file_has_nothing_to_remove_and_asks_nothing_of_the
     assert!(report.blobs.is_empty());
     assert!(report.blobs_removed());
     assert_eq!(blobs.confirmations(), 0);
+}
+
+/// The key the one revision upload of an `outstanding_put_` test reserves:
+/// the first `next_uuid` of the case's own id source.
+const WATCHED_SEED: u64 = 9000;
+
+/// A blob store whose `put` of the watched key reports that it started and
+/// then waits until it is released; every other call goes to `Faulty`.
+struct Gated {
+    inner: Faulty,
+    watched: BlobKey,
+    started: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    /// How often the watched key's `put` was entered.
+    puts: AtomicUsize,
+}
+
+impl Gated {
+    fn new(watched: BlobKey) -> Self {
+        Self {
+            inner: Faulty::default(),
+            watched,
+            started: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+            puts: AtomicUsize::new(0),
+        }
+    }
+}
+
+#[async_trait]
+impl BlobStorePort for Gated {
+    async fn put(&self, blob_key: BlobKey, bytes: Vec<u8>) -> Result<BlobRef, BlobStoreError> {
+        if blob_key == self.watched {
+            self.puts.fetch_add(1, Ordering::SeqCst);
+            self.started.notify_one();
+            self.release.notified().await;
+        }
+        self.inner.put(blob_key, bytes).await
+    }
+
+    async fn get(&self, reference: &BlobRef) -> Result<Vec<u8>, BlobStoreError> {
+        self.inner.get(reference).await
+    }
+
+    async fn delete(&self, blob_key: &BlobKey) -> Result<(), BlobStoreError> {
+        self.inner.delete(blob_key).await
+    }
+}
+
+#[async_trait]
+impl BlobEraserPort for Gated {
+    async fn confirm_key_unretained(&self, blob_key: &BlobKey) -> Result<(), BlobStoreError> {
+        self.inner.confirm_key_unretained(blob_key).await
+    }
+
+    async fn confirm_unretained(&self) -> Result<(), BlobStoreError> {
+        self.inner.confirm_unretained().await
+    }
+}
+
+/// Material M and an unrelated material U (both registered text materials of
+/// the registrant), one reservation of U with stored bytes, and a revision
+/// upload of M that the gated store can hold inside its `put`. The clock
+/// starts at 1 s and the reservation TTL is 2 s, so the reservation expires
+/// at 3 s.
+struct PutCase {
+    w: World,
+    gated: Gated,
+    ids: FakeId,
+    lifecycle: AttachmentLifecycle,
+    material: Uuid,
+    watched: BlobKey,
+    bystander: BlobRef,
+}
+
+impl PutCase {
+    async fn new() -> Self {
+        let w = World::new().await;
+        let watched = BlobKey(id(u128::from(WATCHED_SEED)));
+        let gated = Gated::new(watched);
+        let material = w.register(1, &[]).await;
+        let other = w.register(2, &[]).await;
+        w.store
+            .reserve_attachment(&AttachmentReservation {
+                key: key(20),
+                principal_id: id(OWNER),
+                topic_id: w.topic,
+                state: ReservationState::Reserved,
+                reserved_at_micros: 1,
+                expires_at_micros: 60_000_000,
+                target_material_id: Some(other),
+            })
+            .await
+            .unwrap();
+        let bystander = gated.put(key(20), payload("bystander")).await.unwrap();
+        Self {
+            w,
+            gated,
+            ids: FakeId::new(900, WATCHED_SEED),
+            lifecycle: AttachmentLifecycle::parse(
+                r#"{"version":1,"reservation_ttl_seconds":2,"cleanup_interval_seconds":1,"cleanup_batch_size":10}"#,
+            )
+            .unwrap(),
+            material,
+            watched,
+            bystander,
+        }
+    }
+
+    /// The real revision upload of M by its registrant.
+    async fn upload(&self) -> Result<BlobRef, RevisionUploadError> {
+        store_revision_attachment(
+            &StoreAttachmentPorts {
+                content: self.w.store.as_ref(),
+                blobs: &self.gated,
+                ids: &self.ids,
+                clock: &self.w.clock,
+                lifecycle: &self.lifecycle,
+            },
+            RevisionUploadPorts {
+                commit: self.w.store.as_ref(),
+                reads: self.w.store.as_ref(),
+            },
+            id(OWNER),
+            self.w.topic,
+            self.material,
+            payload("late revision"),
+        )
+        .await
+    }
+
+    /// The upload key as a store probe: no bytes, only the key.
+    fn probe(&self) -> BlobRef {
+        BlobRef::of(self.watched, &[])
+    }
+
+    async fn reservation_state(&self, blob_key: &BlobKey) -> ReservationState {
+        self.w
+            .store
+            .reservation(blob_key)
+            .await
+            .unwrap()
+            .unwrap()
+            .state
+    }
+
+    /// One pass as a retry runs it, judged at the clock's current time.
+    async fn pass(&self, cause: Uuid) -> BlobErasureReport {
+        let targets = self
+            .w
+            .targets(cause)
+            .await
+            .with_reserved_uploads(
+                self.w.store.as_ref(),
+                self.w.store.as_ref(),
+                self.w.clock.now_micros(),
+            )
+            .await
+            .unwrap();
+        erase_blobs(&self.gated, &targets).await
+    }
+
+    async fn assert_bystander_untouched(&self) {
+        self.gated
+            .inner
+            .stored(&self.bystander)
+            .await
+            .expect("the unrelated reservation's bytes are not touched");
+        assert_eq!(
+            self.reservation_state(&self.bystander.key).await,
+            ReservationState::Reserved,
+            "the unrelated reservation is not touched"
+        );
+    }
+}
+
+#[tokio::test]
+async fn outstanding_put_keeps_an_expired_upload_unconfirmed_and_a_released_put_is_refused() {
+    let case = PutCase::new().await;
+    let upload_key = case.watched;
+
+    let writer = case.upload();
+    let controller = async {
+        case.gated.started.notified().await;
+        assert_eq!(
+            case.reservation_state(&upload_key).await,
+            ReservationState::Reserved,
+            "the put began under a live reservation"
+        );
+        let cause = case.w.request(0x7001, case.material).await;
+        assert_eq!(
+            case.reservation_state(&upload_key).await,
+            ReservationState::Reclaiming,
+            "the request moved the upload reserved for its material"
+        );
+
+        // Past the TTL: expiry alone does not end a write that is still in `put`.
+        case.w.clock.set_time(10_000);
+        let paused = case.pass(cause).await;
+        assert_eq!(
+            UploadCase::upload_states(&paused),
+            vec![(
+                upload_key,
+                BlobState::Unconfirmed(BlobUnconfirmed::RetentionUnverified)
+            )],
+            "an outstanding put keeps the expired upload unverified"
+        );
+        assert!(!paused.blobs_removed());
+        case.assert_bystander_untouched().await;
+
+        case.gated.release.notify_one();
+        cause
+    };
+    let (uploaded, cause) = tokio::join!(writer, controller);
+
+    assert_eq!(
+        uploaded,
+        Err(RevisionUploadError::NotRevisable),
+        "a put that lost the race to the request is refused"
+    );
+    assert_ne!(
+        case.reservation_state(&upload_key).await,
+        ReservationState::Reserved,
+        "the reservation stays fenced, so no revision can commit it"
+    );
+    assert_eq!(
+        case.gated.inner.stored(&case.probe()).await,
+        Err(BlobStoreError::Missing(upload_key)),
+        "the writer removed its own late bytes"
+    );
+
+    let confirmed = case.pass(cause).await;
+    assert_eq!(
+        UploadCase::upload_states(&confirmed),
+        vec![(upload_key, BlobState::Removed)]
+    );
+    assert!(confirmed.blobs_removed());
+    assert_eq!(confirmed, case.pass(cause).await);
+    assert_eq!(
+        case.gated.inner.stored(&case.probe()).await,
+        Err(BlobStoreError::Missing(upload_key))
+    );
+    case.assert_bystander_untouched().await;
+}
+
+#[tokio::test]
+async fn outstanding_put_is_never_started_once_the_request_committed() {
+    let case = PutCase::new().await;
+    let upload_key = case.watched;
+
+    // The test holds the key's write guard, as an earlier writer would.
+    let write_guard = case
+        .w
+        .store
+        .acquire_command_guard(&IdempotencyKey {
+            principal_id: Uuid::nil(),
+            command_type: "AttachmentUploadWrite".into(),
+            scope_marker: "attachment-upload".into(),
+            key: upload_key.0,
+        })
+        .await
+        .unwrap();
+
+    let writer = case.upload();
+    let controller = async {
+        let mut reserved = false;
+        for _ in 0..1_000 {
+            if case
+                .w
+                .store
+                .reservation(&upload_key)
+                .await
+                .unwrap()
+                .is_some()
+            {
+                reserved = true;
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            reserved,
+            "the upload reserved its key and waits for the guard"
+        );
+        case.w.request(0x7001, case.material).await;
+        assert_eq!(
+            case.reservation_state(&upload_key).await,
+            ReservationState::Reclaiming,
+            "the request moved the upload reserved for its material"
+        );
+        drop(write_guard);
+        // A put that starts anyway must finish, so a regression fails the
+        // assertions below instead of hanging the test.
+        case.gated.release.notify_one();
+    };
+    let (uploaded, ()) = tokio::join!(writer, controller);
+
+    assert_eq!(uploaded, Err(RevisionUploadError::NotRevisable));
+    assert_eq!(
+        case.gated.puts.load(Ordering::SeqCst),
+        0,
+        "no put starts under a reservation the request fenced"
+    );
+    assert_eq!(
+        case.gated.inner.stored(&case.probe()).await,
+        Err(BlobStoreError::Missing(upload_key))
+    );
+    case.assert_bystander_untouched().await;
+}
+
+#[tokio::test]
+async fn outstanding_put_expired_reservation_that_is_still_reserved_is_not_ended() {
+    let case = PutCase::new().await;
+    let cause = case.w.request(0x7001, case.material).await;
+    // Reserved after the request committed, so no commit moved it to
+    // `Reclaiming`: a writer may still start under it.
+    let late = key(30);
+    case.w
+        .store
+        .reserve_attachment(&AttachmentReservation {
+            key: late,
+            principal_id: id(OWNER),
+            topic_id: case.w.topic,
+            state: ReservationState::Reserved,
+            reserved_at_micros: 1,
+            expires_at_micros: 3_000_000,
+            target_material_id: Some(case.material),
+        })
+        .await
+        .unwrap();
+    case.gated.put(late, payload("late bytes")).await.unwrap();
+    case.w.clock.set_time(10_000);
+
+    let report = case.pass(cause).await;
+
+    assert_eq!(
+        UploadCase::upload_states(&report),
+        vec![(
+            late,
+            BlobState::Unconfirmed(BlobUnconfirmed::RetentionUnverified)
+        )],
+        "an expired reservation that is still reserved is never a write that ended"
+    );
+    assert!(!report.blobs_removed());
+    case.assert_bystander_untouched().await;
+}
+
+#[tokio::test]
+async fn outstanding_put_of_a_writer_that_is_gone_does_not_hold_back_the_expired_upload() {
+    let case = PutCase::new().await;
+    let upload_key = case.watched;
+
+    let mut writer = Box::pin(case.upload());
+    tokio::select! {
+        done = &mut writer => panic!("the put is gated, yet the upload ended: {done:?}"),
+        () = case.gated.started.notified() => {}
+    }
+    let cause = case.w.request(0x7001, case.material).await;
+    assert_eq!(
+        case.reservation_state(&upload_key).await,
+        ReservationState::Reclaiming
+    );
+
+    // The writer dies with its put outstanding.
+    drop(writer);
+    case.w.clock.set_time(10_000);
+    let report = case.pass(cause).await;
+
+    assert_eq!(
+        UploadCase::upload_states(&report),
+        vec![(upload_key, BlobState::Removed)],
+        "nothing can publish any more: the expired upload is confirmed"
+    );
+    assert!(report.blobs_removed());
+    assert_eq!(
+        case.gated.inner.stored(&case.probe()).await,
+        Err(BlobStoreError::Missing(upload_key))
+    );
+    case.assert_bystander_untouched().await;
 }

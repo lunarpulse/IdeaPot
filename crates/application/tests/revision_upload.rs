@@ -356,7 +356,7 @@ async fn the_removal_list_names_only_the_registrants_uploads_under_the_materials
     let targets = w
         .targets(cause)
         .await
-        .with_reserved_uploads(w.store.as_ref(), 0)
+        .with_reserved_uploads(w.store.as_ref(), w.store.as_ref(), 0)
         .await
         .unwrap();
 

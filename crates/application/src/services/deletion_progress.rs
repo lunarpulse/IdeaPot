@@ -222,7 +222,11 @@ async fn remove(
     // reservation read that fails leaves the texts removed.
     let _ = erase_requested(ports.erasure.text, &traced).await;
     let targets = traced
-        .with_reserved_uploads(ports.erasure.text, ports.erasure.replay.clock.now_micros())
+        .with_reserved_uploads(
+            ports.erasure.text,
+            ports.erasure.replay.commit,
+            ports.erasure.replay.clock.now_micros(),
+        )
         .await?;
     if let Some(blobs) = ports.erasure.blobs {
         if targets.holds_blobs() {

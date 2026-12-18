@@ -143,7 +143,11 @@ async fn with_uploads(
     targets: RemovalTargets,
 ) -> Result<RemovalTargets, ReplayError> {
     Ok(targets
-        .with_reserved_uploads(ports.text, ports.replay.clock.now_micros())
+        .with_reserved_uploads(
+            ports.text,
+            ports.replay.commit,
+            ports.replay.clock.now_micros(),
+        )
         .await?)
 }
 
