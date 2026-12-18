@@ -814,6 +814,11 @@ impl ContentEraserPort for PgTopicStore {
         references: &[ContentRef],
     ) -> Result<(), PortError> {
         let mut tx = self.pool.begin().await.map_err(database_error)?;
+        // Attributed before anything is removed: a receipt whose output
+        // cannot be named fails the call with nothing changed.
+        let inline = super::answer_receipts::inline_answer_receipts(&mut tx)
+            .await
+            .map_err(PortError::Unavailable)?;
         for reference in references {
             let version = i64::try_from(reference.version).map_err(storage_error)?;
             sqlx::query("DELETE FROM topic_content WHERE content_id = $1 AND version = $2")
@@ -833,7 +838,33 @@ impl ContentEraserPort for PgTopicStore {
             .await
             .map_err(database_error)?;
         }
+        // The receipts that still hold the text of an erased output become
+        // their reference-only form in the same transaction.
+        for receipt in inline
+            .iter()
+            .filter(|receipt| references.contains(&receipt.output))
+        {
+            receipt
+                .rewrite(&mut tx)
+                .await
+                .map_err(PortError::Unavailable)?;
+        }
         tx.commit().await.map_err(database_error)
+    }
+
+    async fn answer_receipt_bodies(
+        &self,
+        references: &[ContentRef],
+    ) -> Result<Vec<ContentRef>, PortError> {
+        let mut connection = self.pool.acquire().await.map_err(database_error)?;
+        let inline = super::answer_receipts::inline_answer_receipts(&mut connection)
+            .await
+            .map_err(PortError::Unavailable)?;
+        Ok(references
+            .iter()
+            .filter(|reference| inline.iter().any(|receipt| &receipt.output == *reference))
+            .cloned()
+            .collect())
     }
 
     async fn erased(&self, references: &[ContentRef]) -> Result<Vec<ErasedContent>, PortError> {

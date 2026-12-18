@@ -34,7 +34,12 @@ pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
     let result = MIGRATOR.run(&mut *connection).await;
     if result.is_ok() {
         // One-shot durable-identity backfill (story 2.2) under the same lock.
-        let backfill = migrate_durable_identity(&mut connection).await;
+        let backfill = match migrate_durable_identity(&mut connection).await {
+            // Then the receipts of private questions and share summaries that
+            // an earlier release stored with their answer inline (8.24).
+            Ok(()) => migrate_answer_receipts(&mut connection).await,
+            failed => failed,
+        };
         if let Err(error) = backfill {
             let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
                 .bind(MIGRATION_LOCK)
@@ -316,6 +321,32 @@ async fn migrate_durable_identity(
         .await
         .map_err(sqlx::migrate::MigrateError::Execute)?;
 
+    tx.commit()
+        .await
+        .map_err(sqlx::migrate::MigrateError::Execute)?;
+    Ok(())
+}
+
+/// Rewrites every `AskQuestion` and `ComposeSummary` receipt that holds its
+/// answer inline into the reference-only form a new command writes, in one
+/// transaction: the output reference comes from the one `QuestionAnswered` or
+/// `SummaryComposed` event the receipt committed, and a receipt for which that
+/// is not exactly one event fails the migration, naming its command type, scope
+/// and key. Receipts already in the new form are not selected, so a rerun, and
+/// a database without any inline receipt, change nothing.
+async fn migrate_answer_receipts(
+    connection: &mut sqlx::PgConnection,
+) -> Result<(), sqlx::migrate::MigrateError> {
+    let mut tx = connection
+        .begin()
+        .await
+        .map_err(sqlx::migrate::MigrateError::Execute)?;
+    let receipts = super::answer_receipts::inline_answer_receipts(&mut tx)
+        .await
+        .map_err(migration_error)?;
+    for receipt in &receipts {
+        receipt.rewrite(&mut tx).await.map_err(migration_error)?;
+    }
     tx.commit()
         .await
         .map_err(sqlx::migrate::MigrateError::Execute)?;

@@ -18,6 +18,14 @@
 //! reported as still held ([`TargetErasure::blob`]) until
 //! [`super::blob_erasure::erase_blobs`] removes them; the ledger keeps only
 //! ids, hashes and references and is never rewritten.
+//!
+//! A stored text is not only a content row. The receipt of a private question
+//! or a share summary that an earlier release stored holds the answer inline,
+//! so the store is also asked ([`ContentEraserPort::answer_receipt_bodies`])
+//! whether a receipt still holds the body of a listed reference; one that does
+//! is `StillStored`, and one the store cannot attribute or read is
+//! `Unreadable`. [`ContentEraserPort::erase`] rewrites such receipts into
+//! their reference-only form in the transaction that removes the body.
 
 use ideapot_kernel::blob::BlobRef;
 
@@ -135,7 +143,8 @@ async fn erase_one(
 }
 
 /// Reads the store again for a non-empty reference list: no stored body for
-/// any reference, then an erasure record for each. Shared with the recovery
+/// any reference, an erasure record for each, and no stored receipt that
+/// still holds one of them as an inline answer. Shared with the recovery
 /// path, which confirms by reading alone.
 pub(crate) async fn read_back(
     store: &dyn ContentEraserPort,
@@ -152,11 +161,13 @@ pub(crate) async fn read_back(
         Ok(records)
             if references
                 .iter()
-                .all(|reference| records.iter().any(|record| &record.reference == reference)) =>
-        {
-            Ok(())
-        }
-        Ok(_) => Err(Unconfirmed::NoErasureRecord),
+                .all(|reference| records.iter().any(|record| &record.reference == reference)) => {}
+        Ok(_) => return Err(Unconfirmed::NoErasureRecord),
+        Err(_) => return Err(Unconfirmed::Unreadable),
+    }
+    match store.answer_receipt_bodies(references).await {
+        Ok(held) if held.is_empty() => Ok(()),
+        Ok(_) => Err(Unconfirmed::StillStored),
         Err(_) => Err(Unconfirmed::Unreadable),
     }
 }

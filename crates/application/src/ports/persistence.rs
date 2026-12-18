@@ -341,8 +341,26 @@ pub trait ContentEraserPort: ContentStorePort {
     /// of them are gone or none is. A reference that is already erased or was
     /// never stored succeeds (the earlier record keeps its cause), so a retry
     /// after any failure reaches the same state.
+    ///
+    /// The same transaction also rewrites every stored `AskQuestion` or
+    /// `ComposeSummary` receipt that still holds the body of one of these
+    /// references as an inline answer (a receipt of an earlier release) into
+    /// its reference-only form, so no stored receipt keeps the text. A
+    /// receipt that holds an answer whose output cannot be attributed to
+    /// exactly one committed output fails the call and changes nothing; every
+    /// other receipt keeps its bytes.
     async fn erase(&self, cause_event_id: Uuid, references: &[ContentRef])
         -> Result<(), PortError>;
+
+    /// The subset of `references` that a stored `AskQuestion` or
+    /// `ComposeSummary` receipt still holds as an inline answer body. Read
+    /// only. `Err(PortError::Unavailable(_))` when some inline-answer receipt
+    /// exists whose output cannot be attributed to exactly one committed
+    /// output: nothing can then be said about any reference.
+    async fn answer_receipt_bodies(
+        &self,
+        references: &[ContentRef],
+    ) -> Result<Vec<ContentRef>, PortError>;
 
     /// The subset of `references` that carries an erasure record.
     async fn erased(&self, references: &[ContentRef]) -> Result<Vec<ErasedContent>, PortError>;

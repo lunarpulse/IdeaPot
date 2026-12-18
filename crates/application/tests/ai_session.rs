@@ -784,14 +784,14 @@ impl ContentStorePort for Content {
         ))
     }
     async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
-        Ok(Some(
-            if reference.content_id == Uuid::from_u128(4) {
-                "private title"
-            } else {
-                "private purpose"
-            }
-            .to_owned(),
-        ))
+        // The topic's title and purpose are the fixture's; every other
+        // reference is a body a command wrote, and the commands that answer
+        // read their own output back, so it is an answer.
+        Ok(Some(match reference.content_id.as_u128() {
+            4 => "private title".to_owned(),
+            5 => "private purpose".to_owned(),
+            _ => r#"{"evidence":["evidence"],"hypotheses":[],"unknowns":[]}"#.to_owned(),
+        }))
     }
 }
 

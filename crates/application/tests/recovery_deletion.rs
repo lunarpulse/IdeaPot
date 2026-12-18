@@ -456,6 +456,13 @@ impl ContentEraserPort for FlakyText {
         self.inner.erase(cause_event_id, references).await
     }
 
+    async fn answer_receipt_bodies(
+        &self,
+        references: &[ContentRef],
+    ) -> Result<Vec<ContentRef>, PortError> {
+        self.inner.answer_receipt_bodies(references).await
+    }
+
     async fn erased(&self, references: &[ContentRef]) -> Result<Vec<ErasedContent>, PortError> {
         self.inner.erased(references).await
     }
@@ -521,6 +528,13 @@ impl ContentEraserPort for BlindUploads {
         references: &[ContentRef],
     ) -> Result<(), PortError> {
         self.inner.erase(cause_event_id, references).await
+    }
+
+    async fn answer_receipt_bodies(
+        &self,
+        references: &[ContentRef],
+    ) -> Result<Vec<ContentRef>, PortError> {
+        self.inner.answer_receipt_bodies(references).await
     }
 
     async fn erased(&self, references: &[ContentRef]) -> Result<Vec<ErasedContent>, PortError> {

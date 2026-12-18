@@ -40,6 +40,13 @@ async fn material_deletion_conformance() {
 
 #[allow(clippy::disallowed_methods)]
 #[tokio::test]
+async fn ai_receipt_conformance() {
+    let transcript = persistence::run_ai_receipt(&MemoryPersistenceHarness::default()).await;
+    println!("{transcript}");
+}
+
+#[allow(clippy::disallowed_methods)]
+#[tokio::test]
 async fn retention_tracking_conformance() {
     let transcript =
         persistence::run_retention_tracking(&MemoryPersistenceHarness::default()).await;

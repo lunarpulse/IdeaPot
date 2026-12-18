@@ -17,8 +17,8 @@ use ideapot_application::{
     },
     testkit::conformance::persistence::{
         material_deletion_report, model_admission_report, retention_tracking_report, run,
-        run_material_deletion, run_model_admission, run_retention_tracking, CommitHold,
-        CommitStage, PersistenceHarness, PersistencePorts,
+        run_ai_receipt, run_material_deletion, run_model_admission, run_retention_tracking,
+        CommitHold, CommitStage, PersistenceHarness, PersistencePorts,
     },
     CommentAdded, CommentVisibility, CommitBatch, CommitReceipt, ContentEraserPort, ContentRef,
     DomainEvent, IdempotencyKey, RecordedDomainEvent, RetentionTrackerPort,
@@ -129,6 +129,19 @@ impl PgHarness {
             failures.join("; ")
         );
     }
+}
+
+/// The pool of the database of the latest `fresh()`.
+async fn active_pool(harness: &PgHarness, what: &str) -> PgPool {
+    harness
+        .databases
+        .lock()
+        .await
+        .active
+        .as_ref()
+        .unwrap_or_else(|| panic!("fresh database before {what}"))
+        .pool
+        .clone()
 }
 
 #[async_trait]
@@ -328,6 +341,107 @@ impl PersistenceHarness for PgHarness {
         .expect("rewrite stored link")
         .rows_affected();
         assert_eq!(changed, 1, "one stored event changes");
+    }
+    async fn answer_receipts(&self) -> Vec<(Uuid, String, Vec<u8>)> {
+        let pool = active_pool(self, "reading receipts").await;
+        let rows: Vec<(String, String, Vec<u8>)> = sqlx::query_as(
+            "SELECT idempotency_key, command_type, result_bytes FROM command_idempotency \
+             WHERE command_type IN ('AskQuestion', 'ComposeSummary') \
+             ORDER BY idempotency_key, command_type",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("read stored receipts");
+        rows.into_iter()
+            .map(|(key, command_type, bytes)| {
+                (
+                    Uuid::parse_str(&key).expect("receipt key is a uuid"),
+                    command_type,
+                    bytes,
+                )
+            })
+            .collect()
+    }
+    async fn overwrite_receipt(&self, command: Uuid, bytes: Vec<u8>) {
+        let pool = active_pool(self, "overwriting a receipt").await;
+        let changed = sqlx::query(
+            "UPDATE command_idempotency SET result_bytes = $1 \
+             WHERE idempotency_key = $2 AND command_type IN ('AskQuestion', 'ComposeSummary')",
+        )
+        .bind(bytes)
+        .bind(command.to_string())
+        .execute(&pool)
+        .await
+        .expect("overwrite stored receipt")
+        .rows_affected();
+        assert_eq!(changed, 1, "one stored receipt changes");
+    }
+    async fn holders_of(&self, needle: &str) -> Vec<String> {
+        let scenario = "pg holders_of";
+        let pool = active_pool(self, "scanning columns").await;
+        let columns: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT table_name::text, column_name::text, data_type::text \
+             FROM information_schema.columns WHERE table_schema = 'public' \
+               AND data_type IN ('text', 'character varying', 'json', 'jsonb', 'bytea') \
+             ORDER BY table_name, column_name",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect(scenario);
+        assert!(columns.len() > 30, "{scenario}: the schema was read");
+        let mut found = Vec::new();
+        for (table, column, data_type) in &columns {
+            let sql = if data_type == "bytea" {
+                format!(
+                    "SELECT COUNT(*) FROM \"{table}\" \
+                     WHERE position(convert_to($1, 'UTF8') in \"{column}\") > 0"
+                )
+            } else {
+                format!("SELECT COUNT(*) FROM \"{table}\" WHERE strpos(\"{column}\"::text, $1) > 0")
+            };
+            let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+                .bind(needle)
+                .fetch_one(&pool)
+                .await
+                .expect(scenario);
+            if count > 0 {
+                found.push(format!("{table}.{column}"));
+            }
+        }
+        found
+    }
+    async fn upgrade_stored_receipts(&self) {
+        let name = {
+            let state = self.databases.lock().await;
+            assert!(state.active.is_some(), "fresh database before upgrading");
+            state.created.last().expect("a database").name.clone()
+        };
+        let options = self.options.clone().database(&name);
+        // `migrate`'s future is not provably `Send` across an `async_trait`
+        // boundary, so it runs to completion on a thread of its own, with a
+        // pool of its own (a pool belongs to the runtime that opened it).
+        let (done, finished) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let outcome = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("migration runtime")
+                .block_on(async {
+                    let pool = PgPoolOptions::new()
+                        .max_connections(2)
+                        .connect_with(options)
+                        .await
+                        .expect("migration pool");
+                    let outcome = ideapot_adapters::pg::migrate::migrate(&pool).await;
+                    pool.close().await;
+                    outcome
+                });
+            let _ = done.send(outcome);
+        });
+        finished
+            .await
+            .expect("migration thread")
+            .expect("startup migration of the stored receipts");
     }
     fn fixture_principals(&self) -> Vec<Uuid> {
         vec![
@@ -1084,6 +1198,21 @@ async fn material_deletion_conformance() {
         std::fs::write(material_deletion_report(&path), &transcript)
             .expect("write PostgreSQL material-deletion transcript");
     }
+    println!("{transcript}");
+}
+
+#[allow(clippy::disallowed_methods)]
+#[tokio::test]
+#[ignore = "requires PostgreSQL 18.6 via DATABASE_URL or Docker"]
+async fn ai_receipt_conformance() {
+    let harness = Arc::new(PgHarness::start().await);
+    let suite_harness = Arc::clone(&harness);
+    let result = tokio::spawn(async move { run_ai_receipt(suite_harness.as_ref()).await }).await;
+    harness.finish().await;
+    let transcript = match result {
+        Ok(transcript) => transcript,
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    };
     println!("{transcript}");
 }
 

@@ -242,6 +242,10 @@ pub use services::ai_session::{
     AiSessionCommandError, AiSessionCommandPorts, AiSessionModelPorts, AiSessionResult,
     AskQuestionRequest, ComposeSummaryRequest, RaiseQuestionLimitRequest, RecordInsightRequest,
 };
+pub use services::answer_receipt::{
+    committed_output, holds_answer_body, into_reference, is_answer_command, AnswerReceipt,
+    ANSWER_COMMANDS,
+};
 pub use services::artifact_generated::{
     generate_artifact, mark_artifact_official, update_artifact, ArtifactPorts, ArtifactService,
     GenerateArtifactReceipt, GenerateArtifactRequest, MarkArtifactReceipt, MarkArtifactRequest,

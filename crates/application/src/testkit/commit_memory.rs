@@ -16,6 +16,7 @@ use super::conformance::persistence::{
 };
 use super::retention_memory::MemoryRetention;
 use crate::{
+    committed_output, holds_answer_body, into_reference, is_answer_command,
     ports::ai_session::{erased_turn_text, TurnSlot},
     ports::realtime::{EventScope, ReplayBatch, SequencedEvent},
     ports::{
@@ -26,6 +27,71 @@ use crate::{
     },
     ContentRef, MaterialAttachment, RecordedDomainEvent,
 };
+
+/// The answer receipts that hold their answer inline, each with the output
+/// its commit recorded. A receipt that cannot be read or whose output the
+/// events do not name exactly once makes the whole answer unavailable.
+fn inline_answers(state: &State) -> Result<Vec<(IdempotencyKey, ContentRef)>, PortError> {
+    let mut found = Vec::new();
+    for (key, (_, receipt)) in &state.idempotency {
+        if !is_answer_command(&key.command_type) {
+            continue;
+        }
+        let inline = holds_answer_body(&receipt.result_bytes).map_err(|_| {
+            PortError::Unavailable(format!("unreadable {} receipt", key.command_type))
+        })?;
+        if !inline {
+            continue;
+        }
+        let output = committed_output(
+            state
+                .events
+                .iter()
+                .filter(|(position, _)| receipt.sequence_numbers.contains(position))
+                .map(|(_, recorded)| &recorded.event),
+        )
+        .ok_or_else(|| {
+            PortError::Unavailable(format!(
+                "{} receipt {}/{} commits no single output",
+                key.command_type, key.scope_marker, key.key
+            ))
+        })?;
+        found.push((key.clone(), output));
+    }
+    Ok(found)
+}
+
+/// The reference-only bytes of the inline receipts `wanted` selects by
+/// output, computed before anything is written.
+fn answer_rewrites(
+    state: &State,
+    wanted: impl Fn(&ContentRef) -> bool,
+) -> Result<Vec<(IdempotencyKey, Vec<u8>)>, PortError> {
+    let mut rewrites = Vec::new();
+    for (key, output) in inline_answers(state)? {
+        if !wanted(&output) {
+            continue;
+        }
+        let bytes = state
+            .idempotency
+            .get(&key)
+            .map(|(_, receipt)| receipt.result_bytes.as_slice())
+            .unwrap_or_default();
+        let rewritten = into_reference(bytes, &output).map_err(|_| {
+            PortError::Unavailable(format!("unreadable {} receipt", key.command_type))
+        })?;
+        rewrites.push((key, rewritten));
+    }
+    Ok(rewrites)
+}
+
+fn apply_rewrites(state: &mut State, rewrites: Vec<(IdempotencyKey, Vec<u8>)>) {
+    for (key, bytes) in rewrites {
+        if let Some((_, receipt)) = state.idempotency.get_mut(&key) {
+            receipt.result_bytes = bytes;
+        }
+    }
+}
 
 #[derive(Default)]
 struct State {
@@ -102,6 +168,68 @@ impl MemoryCommitPort {
 
     pub fn event_count(&self) -> usize {
         self.state.lock().events.len()
+    }
+
+    /// The stored receipts of the AI commands that answer in a session
+    /// (`AskQuestion`, `ComposeSummary`): command key id, command type and
+    /// the receipt's stored bytes.
+    pub fn answer_receipts(&self) -> Vec<(Uuid, String, Vec<u8>)> {
+        let state = self.state.lock();
+        let mut found: Vec<_> = state
+            .idempotency
+            .iter()
+            .filter(|(key, _)| is_answer_command(&key.command_type))
+            .map(|(key, (_, receipt))| {
+                (
+                    key.key,
+                    key.command_type.clone(),
+                    receipt.result_bytes.clone(),
+                )
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    /// The startup conversion of stored data: every receipt that holds its
+    /// answer inline becomes its reference-only form. Nothing changes when one
+    /// cannot be attributed to its output.
+    pub fn convert_answer_receipts(&self) -> Result<(), PortError> {
+        let mut state = self.state.lock();
+        let rewrites = answer_rewrites(&state, |_| true)?;
+        apply_rewrites(&mut state, rewrites);
+        Ok(())
+    }
+
+    /// Replaces the stored bytes of the answer command receipt keyed `command`.
+    pub fn overwrite_receipt(&self, command: Uuid, bytes: Vec<u8>) {
+        let mut state = self.state.lock();
+        let mut changed = 0;
+        for (key, (_, receipt)) in state.idempotency.iter_mut() {
+            if key.key == command && is_answer_command(&key.command_type) {
+                receipt.result_bytes = bytes.clone();
+                changed += 1;
+            }
+        }
+        assert_eq!(changed, 1, "one stored receipt changes");
+    }
+
+    /// The stored places that hold `needle`: a content body or a receipt's
+    /// bytes. Memory holds nothing else that carries text.
+    pub fn holders_of(&self, needle: &str) -> Vec<String> {
+        let state = self.state.lock();
+        let mut found = Vec::new();
+        if state.content.values().any(|body| body.contains(needle)) {
+            found.push("topic_content.body".to_owned());
+        }
+        if state
+            .idempotency
+            .values()
+            .any(|(_, receipt)| String::from_utf8_lossy(&receipt.result_bytes).contains(needle))
+        {
+            found.push("command_idempotency.result_bytes".to_owned());
+        }
+        found
     }
 
     pub fn fail_next_commit_at(&self, stage: CommitStage) {
@@ -391,12 +519,27 @@ impl ContentEraserPort for MemoryCommitPort {
         references: &[ContentRef],
     ) -> Result<(), PortError> {
         let mut state = self.state.lock();
+        let rewrites = answer_rewrites(&state, |output| references.contains(output))?;
         for reference in references {
             let key = (reference.content_id, reference.version);
             state.content.remove(&key);
             state.erased.entry(key).or_insert(cause_event_id);
         }
+        apply_rewrites(&mut state, rewrites);
         Ok(())
+    }
+
+    async fn answer_receipt_bodies(
+        &self,
+        references: &[ContentRef],
+    ) -> Result<Vec<ContentRef>, PortError> {
+        let state = self.state.lock();
+        let held = inline_answers(&state)?;
+        Ok(references
+            .iter()
+            .filter(|reference| held.iter().any(|(_, output)| output == *reference))
+            .cloned()
+            .collect())
     }
 
     async fn erased(&self, references: &[ContentRef]) -> Result<Vec<ErasedContent>, PortError> {
@@ -1374,5 +1517,20 @@ impl PersistenceHarness for MemoryPersistenceHarness {
     }
     fn fixture_principals(&self) -> Vec<Uuid> {
         vec![Uuid::from_u128(1)]
+    }
+    async fn answer_receipts(&self) -> Vec<(Uuid, String, Vec<u8>)> {
+        self.active().answer_receipts()
+    }
+    async fn overwrite_receipt(&self, command: Uuid, bytes: Vec<u8>) {
+        self.active().overwrite_receipt(command, bytes);
+    }
+    async fn holders_of(&self, needle: &str) -> Vec<String> {
+        self.active().holders_of(needle)
+    }
+    /// The conversion a database performs when it opens.
+    async fn upgrade_stored_receipts(&self) {
+        self.active()
+            .convert_answer_receipts()
+            .expect("startup conversion of the stored receipts");
     }
 }

@@ -22,6 +22,7 @@ use std::{
     sync::Arc,
 };
 
+mod ai_receipt;
 mod artifact_attention;
 mod artifact_generated;
 mod client_relay;
@@ -85,6 +86,8 @@ use officialization::{
 use online_material::online_material;
 use scope_objection::participation_scope_objection;
 
+pub use ai_receipt::run_ai_receipt;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommitStage {
     ContentWrite,
@@ -147,6 +150,28 @@ pub trait PersistenceHarness: Send + Sync {
     /// at `position`, leaving everything else as written.
     async fn rewrite_stored_link(&self, _position: u64, _prev_hash: [u8; 32], _hash: [u8; 32]) {
         panic!("this backend exposes no stored ledger rows");
+    }
+    /// The stored idempotency receipts of the latest `fresh()` database whose
+    /// command type is `AskQuestion` or `ComposeSummary`: the command's key id,
+    /// its command type and the receipt's stored bytes.
+    async fn answer_receipts(&self) -> Vec<(Uuid, String, Vec<u8>)> {
+        panic!("this backend exposes no stored receipts");
+    }
+    /// Replaces the stored bytes of the `AskQuestion` or `ComposeSummary`
+    /// receipt whose command key id is `command`, leaving every other column
+    /// of the row as written.
+    async fn overwrite_receipt(&self, _command: Uuid, _bytes: Vec<u8>) {
+        panic!("this backend exposes no stored receipts");
+    }
+    /// Every `table.column` of the latest `fresh()` database (text, JSON and
+    /// byte columns alike) whose stored value contains `needle`.
+    async fn holders_of(&self, _needle: &str) -> Vec<String> {
+        panic!("this backend exposes no stored columns");
+    }
+    /// Runs the startup conversion of stored data the backend performs when
+    /// it opens an existing database, on the latest `fresh()` database.
+    async fn upgrade_stored_receipts(&self) {
+        panic!("this backend exposes no startup conversion");
     }
 }
 

@@ -113,6 +113,12 @@ impl ContentEraserPort for Faulty {
         }
         self.inner.erase(cause_event_id, references).await
     }
+    async fn answer_receipt_bodies(
+        &self,
+        references: &[ContentRef],
+    ) -> Result<Vec<ContentRef>, PortError> {
+        self.inner.answer_receipt_bodies(references).await
+    }
     async fn erased(&self, references: &[ContentRef]) -> Result<Vec<ErasedContent>, PortError> {
         self.inner.erased(references).await
     }

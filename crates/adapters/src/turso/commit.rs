@@ -694,6 +694,9 @@ impl ContentEraserPort for TursoCommit {
         let mut connection = super::connect(&self.database)?;
         let transaction = begin_immediate(&mut connection).await?;
         let outcome = async {
+            // Attributed before anything is removed: a receipt whose output
+            // cannot be named fails the call with nothing changed.
+            let inline = super::answer_receipts::inline_answer_receipts(&transaction).await?;
             for reference in references {
                 let version = i64::try_from(reference.version).map_err(storage_error)?;
                 execute(
@@ -714,10 +717,32 @@ impl ContentEraserPort for TursoCommit {
                 )
                 .await?;
             }
+            // The receipts that still hold the text of an erased output become
+            // their reference-only form in the same transaction.
+            for receipt in inline
+                .iter()
+                .filter(|receipt| references.contains(&receipt.output))
+            {
+                receipt.rewrite(&transaction).await?;
+            }
             Ok(())
         }
         .await;
         settle(transaction, outcome).await
+    }
+
+    async fn answer_receipt_bodies(
+        &self,
+        references: &[ContentRef],
+    ) -> Result<Vec<ContentRef>, PortError> {
+        let _barrier = self.barrier.lock().await;
+        let connection = super::connect(&self.database)?;
+        let inline = super::answer_receipts::inline_answer_receipts(&connection).await?;
+        Ok(references
+            .iter()
+            .filter(|reference| inline.iter().any(|receipt| &receipt.output == *reference))
+            .cloned()
+            .collect())
     }
 
     async fn erased(&self, references: &[ContentRef]) -> Result<Vec<ErasedContent>, PortError> {

@@ -26,6 +26,9 @@ enum Fault {
     HideRecords,
     /// Bodies are removed but the store cannot be read to confirm it.
     FailReads,
+    /// Bodies and records read back fine; only the scan for receipts that
+    /// still hold an answer fails.
+    FailReceiptScan,
 }
 
 struct Faulty {
@@ -97,6 +100,15 @@ impl ContentEraserPort for Faulty {
             Fault::KeepBodies => Ok(()),
             _ => self.inner.erase(cause_event_id, references).await,
         }
+    }
+    async fn answer_receipt_bodies(
+        &self,
+        references: &[ContentRef],
+    ) -> Result<Vec<ContentRef>, PortError> {
+        if matches!(self.fault, Fault::FailReads | Fault::FailReceiptScan) {
+            return Err(PortError::Unavailable("injected read failure".into()));
+        }
+        self.inner.answer_receipt_bodies(references).await
     }
     async fn erased(&self, references: &[ContentRef]) -> Result<Vec<ErasedContent>, PortError> {
         if matches!(self.fault, Fault::HideRecords) {
@@ -329,6 +341,18 @@ pub(super) async fn erase_dependent_copies(
         .all(|target| target.state == TargetState::Unconfirmed(Unconfirmed::NoErasureRecord)));
     let (unreadable, _) = pass(p, &Faulty::new(eraser.clone(), Fault::FailReads), cause).await;
     assert!(unreadable
+        .targets
+        .iter()
+        .all(|target| target.state == TargetState::Unconfirmed(Unconfirmed::Unreadable)));
+    // Only the scan of the receipts fails: the bodies and records read back
+    // fine, yet nothing can be said about a receipt that may hold the text.
+    let (scan_failed, _) = pass(
+        p,
+        &Faulty::new(eraser.clone(), Fault::FailReceiptScan),
+        cause,
+    )
+    .await;
+    assert!(scan_failed
         .targets
         .iter()
         .all(|target| target.state == TargetState::Unconfirmed(Unconfirmed::Unreadable)));

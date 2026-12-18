@@ -1,6 +1,7 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Private AI session command handlers.
 
+use super::answer_receipt::AnswerReceipt;
 use super::data_processing::{MODEL_PROVIDER, MODEL_PURPOSE};
 use super::model_admission::{call_model, charged, ensure_not_admitted, ModelCallSlot};
 use crate::{
@@ -343,11 +344,11 @@ pub async fn ask_question_with_progress(
         .await
         .map_err(map_commit)?
     {
-        let result = decode_result(
+        let receipt = decode_answer_receipt(
             receipt.result_bytes,
             receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
         )?;
-        return present_result(reader, workbench, owner, command_id, result).await;
+        return present_result(reader, workbench, content, owner, command_id, receipt).await;
     }
     let input_budget = input_budget
         .filter(|budget| *budget > 0)
@@ -775,13 +776,16 @@ pub async fn ask_question_with_progress(
                 }
             })
             .collect();
-        let result = AiSessionResult {
+        // The receipt names the output; the answer text is stored once, as
+        // the content row written below.
+        let result = AnswerReceipt {
             session_id,
             topic_id: view.state.topic_id,
             remaining: fresh_state
                 .question_limit
                 .saturating_sub(fresh_state.questions_used),
-            answer: Some(answer),
+            answer: None,
+            output: Some(answer_ref.clone()),
             facilitation_mode,
             cursor: String::new(),
         };
@@ -820,12 +824,12 @@ pub async fn ask_question_with_progress(
     }
     .await
     .map_err(charged)?;
-    let result = decode_result(
+    let receipt = decode_answer_receipt(
         receipt.result_bytes,
         receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
     )
     .map_err(committed)?;
-    present_result(reader, workbench, owner, command_id, result)
+    present_result(reader, workbench, content, owner, command_id, receipt)
         .await
         .map_err(committed)
 }
@@ -1017,11 +1021,11 @@ pub async fn compose_summary_with_progress(
         .await
         .map_err(map_commit)?
     {
-        let result = decode_result(
+        let receipt = decode_answer_receipt(
             receipt.result_bytes,
             receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
         )?;
-        return present_result(reader, workbench, owner, command_id, result).await;
+        return present_result(reader, workbench, content, owner, command_id, receipt).await;
     }
     if turn_ids.is_empty() {
         return Err(AiSessionCommandError::Denied);
@@ -1402,13 +1406,16 @@ pub async fn compose_summary_with_progress(
             stream_id: session_id,
             version: fresh_version,
         });
-        let result = AiSessionResult {
+        // The receipt names the output; the summary text is stored once, as
+        // the content row written below.
+        let result = AnswerReceipt {
             session_id,
             topic_id: state.topic_id,
             remaining: fresh_state
                 .question_limit
                 .saturating_sub(fresh_state.questions_used),
-            answer: Some(answer.clone()),
+            answer: None,
+            output: Some(output.clone()),
             facilitation_mode: None,
             cursor: String::new(),
         };
@@ -1453,12 +1460,12 @@ pub async fn compose_summary_with_progress(
     }
     .await
     .map_err(charged)?;
-    let result = decode_result(
+    let receipt = decode_answer_receipt(
         receipt.result_bytes,
         receipt.cursor_tokens.into_iter().next().unwrap_or_default(),
     )
     .map_err(committed)?;
-    present_result(reader, workbench, owner, command_id, result)
+    present_result(reader, workbench, content, owner, command_id, receipt)
         .await
         .map_err(committed)
 }
@@ -1725,16 +1732,52 @@ pub(super) fn decode_result(
     Ok(result)
 }
 
+/// Decodes the receipt of a private question or a share summary; the cursor
+/// is the one the commit returned for it.
+fn decode_answer_receipt(
+    bytes: Vec<u8>,
+    cursor: String,
+) -> Result<AnswerReceipt, AiSessionCommandError> {
+    let mut receipt: AnswerReceipt =
+        serde_json::from_slice(&bytes).map_err(|_| AiSessionCommandError::Storage)?;
+    receipt.cursor = cursor;
+    Ok(receipt)
+}
+
 /// Receipts are immutable, but authorization and freshness are not. Replays
 /// never invoke inference, and identical answer bodies from different commands
 /// are distinguished by the recorded EvidenceUsed envelope's causation id.
+///
+/// A receipt names the output it committed and the answer is read from the
+/// content store with the reader's current rights: an output made from an
+/// original whose deletion was requested is withheld without reading its
+/// body. A receipt of an earlier release holds the answer inline and is
+/// presented as it always was.
 async fn present_result(
     reader: &dyn AiSessionReadPort,
     workbench: &dyn crate::WorkbenchReadPort,
+    content: &dyn ContentStorePort,
     viewer: Uuid,
     command_id: Uuid,
-    mut result: AiSessionResult,
+    receipt: AnswerReceipt,
 ) -> Result<AiSessionResult, AiSessionCommandError> {
+    let AnswerReceipt {
+        session_id,
+        topic_id,
+        remaining,
+        answer,
+        output,
+        facilitation_mode,
+        cursor,
+    } = receipt;
+    let mut result = AiSessionResult {
+        session_id,
+        topic_id,
+        remaining,
+        answer,
+        facilitation_mode,
+        cursor,
+    };
     let (state, _) = reader
         .session_facts(result.session_id)
         .await
@@ -1783,6 +1826,25 @@ async fn present_result(
                 .filter_map(|summary| summary.provenance.as_ref()),
         )
         .find(|provenance| provenance.command_id == command_id);
+    if let Some(output) = output {
+        let impact =
+            super::ai_impact::AiImpact::evaluate_for_reader(viewer, &snapshot, &view, workbench)
+                .await
+                .map_err(map_commit)?;
+        let mut answer = if impact.withholds(output.content_id) {
+            ModelAnswer::withheld()
+        } else {
+            let body = content
+                .get(&output)
+                .await
+                .map_err(map_commit)?
+                .ok_or(AiSessionCommandError::Storage)?;
+            serde_json::from_str(&body).map_err(|_| AiSessionCommandError::Storage)?
+        };
+        impact.present(output.content_id, &mut answer);
+        result.answer = Some(answer);
+        return Ok(result);
+    }
     if let Some(answer) = &mut result.answer {
         match provenance {
             Some(provenance) => {

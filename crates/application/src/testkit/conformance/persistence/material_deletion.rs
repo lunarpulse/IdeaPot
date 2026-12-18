@@ -27,7 +27,7 @@ use ideapot_wire::workbench::{
     WorkbenchResultWire,
 };
 
-const TOPIC: Uuid = Uuid::from_u128(0x81000);
+pub(super) const TOPIC: Uuid = Uuid::from_u128(0x81000);
 /// Two versions; the request is made on it.
 const FIRST: Uuid = Uuid::from_u128(0x81010);
 /// Unrelated to every request: must stay usable throughout.
@@ -43,7 +43,7 @@ const CITED: Uuid = Uuid::from_u128(0x81060);
 /// Asked about while the recovery record or the commit fails.
 const FAILING: Uuid = Uuid::from_u128(0x81070);
 
-fn human(account: Uuid) -> crate::Principal {
+pub(super) fn human(account: Uuid) -> crate::Principal {
     crate::Principal {
         actor: Actor {
             kind: ActorKind::Human,
@@ -52,14 +52,14 @@ fn human(account: Uuid) -> crate::Principal {
     }
 }
 
-fn reference(content: u128, version: u64) -> ContentRef {
+pub(super) fn reference(content: u128, version: u64) -> ContentRef {
     ContentRef {
         content_id: Uuid::from_u128(content),
         version,
     }
 }
 
-async fn append(
+pub(super) async fn append(
     p: &PersistencePorts,
     owner: Uuid,
     identity: u128,
@@ -77,7 +77,7 @@ async fn append(
         .expect("material_deletion: fixture");
 }
 
-async fn register(
+pub(super) async fn register(
     p: &PersistencePorts,
     owner: Uuid,
     identity: u128,
@@ -123,17 +123,17 @@ async fn register(
 /// The commands and the recovery record of one run, cloneable into a read
 /// that fires a request from inside it.
 #[derive(Clone)]
-struct Rig {
-    commit: Arc<dyn CommitPort>,
-    workbench: Arc<dyn WorkbenchReadPort>,
-    access: Arc<dyn AccessReadPort>,
-    content: Arc<dyn ContentStorePort>,
-    recorder: Arc<MemoryRecoveryRecord>,
-    ids: Arc<FakeId>,
+pub(super) struct Rig {
+    pub(super) commit: Arc<dyn CommitPort>,
+    pub(super) workbench: Arc<dyn WorkbenchReadPort>,
+    pub(super) access: Arc<dyn AccessReadPort>,
+    pub(super) content: Arc<dyn ContentStorePort>,
+    pub(super) recorder: Arc<MemoryRecoveryRecord>,
+    pub(super) ids: Arc<FakeId>,
 }
 
 impl Rig {
-    async fn send(
+    pub(super) async fn send(
         &self,
         who: Uuid,
         command: u128,
@@ -171,7 +171,7 @@ impl Rig {
     }
 }
 
-fn delete(material: Uuid) -> WorkbenchActionWire {
+pub(super) fn delete(material: Uuid) -> WorkbenchActionWire {
     WorkbenchActionWire::RequestMaterialDeletion {
         material_id: material,
     }
@@ -209,7 +209,7 @@ async fn total(p: &PersistencePorts) -> usize {
 }
 
 /// The event id of the deletion request on `material`, if it has one.
-async fn request_event(p: &PersistencePorts, material: Uuid) -> Option<(Uuid, Uuid)> {
+pub(super) async fn request_event(p: &PersistencePorts, material: Uuid) -> Option<(Uuid, Uuid)> {
     p.reader
         .load_events(material)
         .await
@@ -974,14 +974,14 @@ const OWNER_SESSION: Uuid = Uuid::from_u128(0x82100);
 const READER_SESSION: Uuid = Uuid::from_u128(0x82200);
 const CLAIM: Uuid = Uuid::from_u128(0x82300);
 
-fn model_answer(text: &str) -> String {
+pub(super) fn model_answer(text: &str) -> String {
     let mut answer = crate::ModelAnswer::withheld();
     answer.stale.clear();
     answer.evidence = vec![text.into()];
     serde_json::to_string(&answer).expect("material_deletion: encode answer")
 }
 
-fn evidence_used(
+pub(super) fn evidence_used(
     recipient: Uuid,
     output: ContentRef,
     used_content: Vec<ContentRef>,

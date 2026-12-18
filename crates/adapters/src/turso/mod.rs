@@ -1,6 +1,7 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Local development backend; runtime composition supports shared-file processes.
 mod accounts;
+mod answer_receipts;
 mod commit;
 mod ledger;
 mod ledger_writer;
@@ -88,6 +89,10 @@ pub async fn migrate(database: &::turso::Database) -> Result<(), PortError> {
     // ids and the old payload/hash encoding; upgrade them atomically before
     // the attribution backfill reads `events` through the current codec.
     legacy_upgrade::upgrade(database).await?;
+    // Receipts of private questions and share summaries that an earlier
+    // release stored with their answer inline (8.24); they name their output
+    // from the events the upgrade above has just made readable.
+    answer_receipts::convert(database).await?;
     backfill_topic_attribution(database).await?;
     Ok(())
 }

@@ -2784,12 +2784,18 @@ async fn clarification_persists_in_evidence_receipt_and_replay_without_another_d
         .await
         .unwrap()
         .unwrap();
-    let persisted: AiSessionResult = serde_json::from_slice(&receipt.result_bytes).unwrap();
+    let persisted: ideapot_application::AnswerReceipt =
+        serde_json::from_slice(&receipt.result_bytes).unwrap();
     assert_eq!(
         persisted.facilitation_mode.as_deref(),
         Some("clarification")
     );
-    assert_eq!(persisted.answer, first.answer);
+    // The receipt names the output; the answer text is only the content row.
+    assert_eq!(persisted.answer, None);
+    assert_eq!(
+        persisted.output.as_ref(),
+        Some(&f.view(session).await.turns[0].answer_ref)
+    );
     let events = f.store.events();
     let replay = f
         .ask_mode(&model, session, command, None, Some("clarification"))

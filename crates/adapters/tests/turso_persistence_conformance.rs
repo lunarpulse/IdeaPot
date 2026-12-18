@@ -297,6 +297,120 @@ impl PersistenceHarness for TursoHarness {
             .await
             .expect("rewrite stored link");
     }
+    async fn answer_receipts(&self) -> Vec<(Uuid, String, Vec<u8>)> {
+        let backend = self
+            .active
+            .lock()
+            .await
+            .clone()
+            .expect("fresh database before reading receipts");
+        let connection = connect(&backend.database).expect("receipt read connection");
+        let mut rows = connection
+            .query(
+                "SELECT idempotency_key, command_type, result_bytes FROM command_idempotency \
+                 WHERE command_type IN ('AskQuestion', 'ComposeSummary') \
+                 ORDER BY idempotency_key, command_type",
+                (),
+            )
+            .await
+            .expect("read stored receipts");
+        let mut found = Vec::new();
+        while let Some(row) = rows.next().await.expect("receipt row") {
+            found.push((
+                Uuid::parse_str(&row.get::<String>(0).expect("receipt key"))
+                    .expect("receipt key is a uuid"),
+                row.get::<String>(1).expect("receipt command type"),
+                row.get::<Vec<u8>>(2).expect("receipt result_bytes"),
+            ));
+        }
+        found
+    }
+    async fn overwrite_receipt(&self, command: Uuid, bytes: Vec<u8>) {
+        let backend = self
+            .active
+            .lock()
+            .await
+            .clone()
+            .expect("fresh database before overwriting a receipt");
+        let changed = connect(&backend.database)
+            .expect("receipt write connection")
+            .execute(
+                "UPDATE command_idempotency SET result_bytes = ? \
+                 WHERE idempotency_key = ? AND command_type IN ('AskQuestion', 'ComposeSummary')",
+                vec![
+                    turso::Value::Blob(bytes),
+                    turso::Value::Text(command.to_string()),
+                ],
+            )
+            .await
+            .expect("overwrite stored receipt");
+        assert_eq!(changed, 1, "one stored receipt changes");
+    }
+    async fn holders_of(&self, needle: &str) -> Vec<String> {
+        let backend = self
+            .active
+            .lock()
+            .await
+            .clone()
+            .expect("fresh database before scanning columns");
+        let connection = connect(&backend.database).expect("column scan connection");
+        let mut tables = Vec::new();
+        let mut rows = connection
+            .query(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+                (),
+            )
+            .await
+            .expect("table names");
+        while let Some(row) = rows.next().await.expect("table row") {
+            tables.push(row.get::<String>(0).expect("table name"));
+        }
+        let mut found = Vec::new();
+        for table in &tables {
+            let mut columns = Vec::new();
+            let mut rows = connection
+                .query(&format!("PRAGMA table_info({table})"), ())
+                .await
+                .expect("column names");
+            while let Some(row) = rows.next().await.expect("column row") {
+                columns.push(row.get::<String>(1).expect("column name"));
+            }
+            for column in columns {
+                let mut rows = connection
+                    .query(
+                        &format!(
+                            "SELECT COUNT(*) FROM {table} \
+                             WHERE instr(CAST({column} AS TEXT), ?) > 0"
+                        ),
+                        vec![turso::Value::Text(needle.to_owned())],
+                    )
+                    .await
+                    .expect("column scan");
+                let count = rows
+                    .next()
+                    .await
+                    .expect("column scan row")
+                    .expect("column scan count")
+                    .get::<i64>(0)
+                    .expect("column scan value");
+                if count > 0 {
+                    found.push(format!("{table}.{column}"));
+                }
+            }
+        }
+        found
+    }
+    async fn upgrade_stored_receipts(&self) {
+        let backend = self
+            .active
+            .lock()
+            .await
+            .clone()
+            .expect("fresh database before upgrading stored receipts");
+        migrate(&backend.database)
+            .await
+            .expect("startup migration of the stored receipts");
+    }
     fn fixture_principals(&self) -> Vec<Uuid> {
         vec![Uuid::from_u128(1)]
     }
@@ -426,6 +540,13 @@ async fn material_deletion_conformance() {
         std::fs::write(persistence::material_deletion_report(&path), &transcript)
             .expect("write turso material-deletion transcript");
     }
+    println!("{transcript}");
+}
+
+#[allow(clippy::disallowed_methods)]
+#[tokio::test]
+async fn ai_receipt_conformance() {
+    let transcript = persistence::run_ai_receipt(&TursoHarness::default()).await;
     println!("{transcript}");
 }
 

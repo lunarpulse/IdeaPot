@@ -6,6 +6,7 @@ pub mod agreement;
 pub mod ai_impact;
 pub mod ai_session;
 pub mod anchoring;
+pub mod answer_receipt;
 pub mod artifact_generated;
 pub mod artifact_handler;
 pub mod attachments;
