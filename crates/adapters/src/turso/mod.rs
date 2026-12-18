@@ -99,10 +99,7 @@ pub async fn migrate(database: &::turso::Database) -> Result<(), PortError> {
 /// or keyed approvals exist, and rerunning never touches them.
 async fn seed_data_processing_keys(database: &::turso::Database) -> Result<(), PortError> {
     let mut connection = connect(database)?;
-    let transaction = connection
-        .transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate)
-        .await
-        .map_err(commit::storage_error)?;
+    let transaction = commit::begin_immediate(&mut connection).await?;
     let outcome = async {
         if !commit::query(
             &transaction,
@@ -170,10 +167,7 @@ async fn seed_data_processing_keys(database: &::turso::Database) -> Result<(), P
 /// failure leaves the 0005 table and its rows unchanged.
 async fn version_material_attachment(database: &::turso::Database) -> Result<(), PortError> {
     let mut connection = connect(database)?;
-    let transaction = connection
-        .transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate)
-        .await
-        .map_err(commit::storage_error)?;
+    let transaction = commit::begin_immediate(&mut connection).await?;
     let outcome = async {
         let columns = commit::query(
             &transaction,
@@ -212,10 +206,7 @@ async fn version_material_attachment(database: &::turso::Database) -> Result<(),
 /// transaction so concurrent openers apply it exactly once.
 async fn reservation_target(database: &::turso::Database) -> Result<(), PortError> {
     let mut connection = connect(database)?;
-    let transaction = connection
-        .transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate)
-        .await
-        .map_err(commit::storage_error)?;
+    let transaction = commit::begin_immediate(&mut connection).await?;
     let outcome = async {
         let columns = commit::query(
             &transaction,

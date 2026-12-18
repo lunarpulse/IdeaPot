@@ -6,9 +6,10 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 import {
-  compactViewport, deletionStage, expectExperienceFloor, materialState, openEvidence, pendingDeletionHeading, recordAnchor, recoveryEnv, seedTopicAccounts,
-  signIn, uuids, workbench,
+  compactViewport, deletionStage, expectExperienceFloor, materialState, materialsName, openEvidence, pendingDeletionHeading, recordAnchor, recordNotDurable, recoveryEnv,
+  seedTopicAccounts, signIn, uuids, workbench,
 } from "./support";
+import type { Locale } from "./support";
 
 // 8.12 integration check. Everything here is synthetic: invented titles and bodies, a signing key of random bytes made by the spec,
 // scratch ledgers made and dropped by the spec. A run of it is not pilot evidence.
@@ -17,20 +18,18 @@ const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const observerPassword = process.env.TRACER_OBSERVER_PASSWORD;
 if (!process.env.IDEAPOT_CLI || !ownerPassword || !observerPassword) throw new Error("Set IDEAPOT_CLI and the TRACER owner and observer passwords");
 
-type Locale = "en" | "ko";
 type Outcome = { code: number; stdout: string; stderr: string };
 
 /** `CAUSE_NAMESPACE` of crates/application/src/services/material_deletion.rs: the cause id of a deletion request derives from it. */
 const causeNamespace = "3d1a7c52-9e04-4b6f-8a21-c0de81000001";
 const desktopViewport = { width: 1440, height: 900 };
-const materialsName = { en: "Materials", ko: "자료" } as const;
 const pendingHeading = { en: pendingDeletionHeading, ko: "삭제 확인 중인 자료" } as const;
 /** The sentences of the catalog (`crates/web/src/i18n/{en,ko}.rs`, 8.9) this flow reads on the requester's row. */
 const sentences = {
   en: {
     texts: "The stored original text is not confirmed removed.",
     copy: "A backup or provider copy is not yet confirmed gone.",
-    recordNotDurable: "The recovery record does not yet durably hold this deletion.",
+    recordNotDurable: recordNotDurable.en,
     confirmedNotice: "Checked again. Deletion is confirmed.",
     confirmedHeading: "Material whose deletion is confirmed",
     confirmedNeedles: ["Deletion confirmed", "Deletion is confirmed", "Material whose deletion is confirmed"],
@@ -38,7 +37,7 @@ const sentences = {
   ko: {
     texts: "저장된 원문의 제거를 확인하지 못했습니다.",
     copy: "백업 또는 제공자 사본의 소멸이 아직 확인되지 않았습니다.",
-    recordNotDurable: "복구용 기록에 이 삭제가 아직 안전하게 반영되지 않았습니다.",
+    recordNotDurable: recordNotDurable.ko,
     confirmedNotice: "다시 확인했습니다. 삭제가 확인되었습니다.",
     confirmedHeading: "삭제가 확인된 자료",
     confirmedNeedles: ["삭제 확인됨", "삭제가 확인되었습니다", "삭제가 확인된 자료"],

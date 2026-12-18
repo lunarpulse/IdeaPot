@@ -1636,7 +1636,7 @@ pub(crate) fn DeletionProgressView(
                     p { class: "source-record__row", "{t.get(Msg::DeletionOutsideCopy)}" }
                 }
                 if progress.remote_original {
-                    p { class: "source-record__row", "{t.get(Msg::DeletionRemoteOriginalRow)}" }
+                    p { class: "source-record__row", "{t.get(Msg::DeletionRemoteOriginal)}" }
                 }
             }
             if unreadable {

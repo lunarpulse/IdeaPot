@@ -1483,6 +1483,155 @@ async fn a_share_made_before_the_request_reads_back_without_text_and_an_unrelate
 }
 
 #[tokio::test]
+async fn an_erased_shared_summary_and_answer_still_read_without_text_for_each_reader() {
+    use ideapot_wire::sharing::{OwnShareWire, SharedItemWire};
+
+    let case = Case::new().await;
+    let shares = case
+        .w
+        .share(
+            case.session,
+            &[case.a.answer.clone(), case.u_turn.answer.clone()],
+            &[
+                case.s_selected.answer.content_id,
+                case.u_summary.answer.content_id,
+            ],
+        )
+        .await;
+    let (copy_turn, unrelated_turn, copy_summary, unrelated_summary) =
+        (shares[0], shares[1], shares[2], shares[3]);
+    let service = case.w.sharing();
+    let topic = case.w.topic;
+    let received_before = service.received(id(MEMBER), topic).await.unwrap();
+    let own_before = service.own_shares(id(OWNER), topic).await.unwrap();
+    let json = |content: &ideapot_wire::sharing::SharingContentWire| {
+        serde_json::to_string(content).unwrap()
+    };
+    let received_json = |items: &[SharedItemWire], share: Uuid| {
+        json(
+            &items
+                .iter()
+                .find(|item| item.share_id == share)
+                .unwrap()
+                .content,
+        )
+    };
+    let own_json = |items: &[OwnShareWire], share: Uuid| {
+        json(
+            &items
+                .iter()
+                .find(|item| item.share_id == share)
+                .unwrap()
+                .content,
+        )
+    };
+    for (share, text) in [
+        (copy_turn, "Copy of M by content"),
+        (copy_summary, "Summary selecting a copy"),
+    ] {
+        assert!(received_json(&received_before, share).contains(text));
+        assert!(own_json(&own_before, share).contains(text));
+    }
+
+    // The request, then the erasure of the stored text it lists.
+    case.request(OWNER, 0x7020).await;
+    let snapshot = case.w.snapshot().await;
+    let targets = RemovalTargets::trace(
+        &snapshot,
+        case.w.store.as_ref(),
+        case.w.request_event(case.m),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let report = erase_requested(case.w.store.as_ref(), &targets).await;
+    assert!(report.texts_removed(), "{report:?}");
+    for erased in [&case.a, &case.s_selected] {
+        assert_eq!(case.w.store.content(&erased.answer), None);
+    }
+    for kept in [&case.u_turn, &case.u_summary] {
+        assert!(case.w.store.content(&kept.answer).is_some());
+    }
+
+    // The session read keeps the summary by its output reference and the
+    // answer of the turn reads as withheld; no text of either is left.
+    let view = case.w.view(case.session).await;
+    let summary = view
+        .summaries
+        .iter()
+        .find(|stored| stored.output == case.s_selected.answer)
+        .expect("the erased summary is still in the session");
+    assert_eq!(summary.summary_id, case.s_selected.answer.content_id);
+    let turn = view
+        .turns
+        .iter()
+        .find(|turn| turn.answer_ref == case.a.answer)
+        .expect("the erased turn is still in the session");
+    assert_eq!(
+        serde_json::from_str::<ModelAnswer>(&turn.answer).unwrap(),
+        ModelAnswer::withheld()
+    );
+    assert!(!format!("{view:?}").contains("Copy of M by content"));
+    assert!(!format!("{view:?}").contains("Summary selecting a copy"));
+
+    // The shared reads still succeed, carry no text, and tell each reader
+    // the reason that reader may be told.
+    let received = service
+        .received(id(MEMBER), topic)
+        .await
+        .expect("the recipient's read survives the erasure");
+    let own = service
+        .own_shares(id(OWNER), topic)
+        .await
+        .expect("the sharer's read survives the erasure");
+    assert_eq!(received.len(), received_before.len());
+    assert_eq!(own.len(), own_before.len());
+    let withheld_reads = [
+        (
+            received
+                .iter()
+                .map(|item| (item.share_id, &item.content))
+                .collect::<Vec<_>>(),
+            AiStaleReasonWire::SourceWithdrawn,
+        ),
+        (
+            own.iter()
+                .map(|item| (item.share_id, &item.content))
+                .collect::<Vec<_>>(),
+            AiStaleReasonWire::SourceDeletionRequested,
+        ),
+    ];
+    for (items, reason) in withheld_reads {
+        for (share, kind) in [(copy_turn, "Q&A"), (copy_summary, "AI summary")] {
+            let content = items
+                .iter()
+                .find(|(listed, _)| *listed == share)
+                .map(|(_, content)| *content)
+                .expect("the share is still listed");
+            assert_eq!(content.kind, kind);
+            assert_eq!(
+                content.answer,
+                Some(ideapot_wire::AiAnswerWire::withheld(vec![reason])),
+                "{reason:?}: no text of the answer, the reader's reason only"
+            );
+            assert_eq!(content.stale, vec![reason]);
+            assert!(content.body.is_empty() && content.inputs.is_empty());
+            let text = json(content);
+            assert!(!text.contains("Copy of M by content"), "{text}");
+            assert!(!text.contains("Summary selecting a copy"), "{text}");
+        }
+    }
+    // An unrelated share is byte for byte what it was, for both readers.
+    for share in [unrelated_turn, unrelated_summary] {
+        assert_eq!(
+            received_json(&received, share),
+            received_json(&received_before, share)
+        );
+        assert_eq!(own_json(&own, share), own_json(&own_before, share));
+    }
+}
+
+#[tokio::test]
 async fn a_copy_is_neither_previewed_nor_confirmed_for_sharing_and_a_stale_preview_loses() {
     let case = Case::new().await;
     // A preview taken before the request.

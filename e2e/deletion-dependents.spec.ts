@@ -6,7 +6,7 @@ import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 import {
   admitScopeAdmin, aiStaleNotice, attentionText, commit, form, openEvidence, openSession, openTopic, pendingDeletionHeading, privatePanel, recordAnchor, registerMaterial,
-  scopeAdmin, seedTopicAccounts, settledTopicText, shareHistoricalBlocked, shareItem, sharingPreview, signIn,
+  requestName, scopeAdmin, seedTopicAccounts, settledTopicText, shareHistoricalBlocked, shareItem, sharingPreview, signIn,
 } from "./support";
 
 const owner = process.env.TRACER_OWNER_PASSWORD;
@@ -16,7 +16,6 @@ const scopeAdminPassword = process.env.TRACER_SCOPE_ADMIN_PASSWORD;
 if (!process.env.IDEAPOT_CLI || !owner || !observer || !consultant || !scopeAdminPassword) throw new Error("Set IDEAPOT_CLI and the TRACER owner, observer, consultant and scope administrator passwords");
 const expect = baseExpect.configure({ timeout: 15_000 });
 
-const requestName = "Request deletion of the original text";
 const reason = { en: "Made from an original whose deletion was requested", ko: "삭제가 요청된 원문으로 만든 결과입니다" } as const;
 const note = { en: "The text of this output is withheld. It cannot be read, used as context, selected or shared. This does not mean it has been deleted.", ko: "이 결과의 본문은 열람할 수 없습니다. 맥락으로 쓰거나 고르거나 공유할 수 없습니다. 삭제되었다는 뜻은 아닙니다." } as const;
 /** The other stale sentences: a deletion-dependent output carries its own reason alone. */

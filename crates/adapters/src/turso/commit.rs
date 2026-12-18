@@ -259,14 +259,38 @@ impl CommitPort for TursoCommit {
     async fn commit(&self, batch: CommitBatch) -> Result<CommitReceipt, PortError> {
         let _barrier = self.barrier.lock().await;
         let mut connection = super::connect(&self.database)?;
-        let transaction = connection
-            .transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate)
-            .await
-            .map_err(storage_error)?;
+        let transaction = begin_immediate(&mut connection).await?;
         let outcome = commit_batch(&transaction, batch, self.cursor.as_deref()).await;
         settle(transaction, outcome).await
     }
 }
+/// Open a write transaction that takes the database write lock at once.
+pub(crate) async fn begin_immediate(
+    connection: &mut ::turso::Connection,
+) -> Result<::turso::transaction::Transaction<'_>, PortError> {
+    connection
+        .transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate)
+        .await
+        .map_err(storage_error)
+}
+
+/// The stored body of a content reference, or `None` when there is none.
+pub(crate) async fn stored_body(
+    connection: &::turso::Connection,
+    reference: &ContentRef,
+) -> Result<Option<String>, PortError> {
+    let rows = query(
+        connection,
+        "SELECT body FROM topic_content WHERE content_id=? AND version=?",
+        vec![
+            T(reference.content_id.to_string()),
+            I(i64::try_from(reference.version).map_err(storage_error)?),
+        ],
+    )
+    .await?;
+    rows.first().map(|row| row.text(0)).transpose()
+}
+
 /// Commit a successful outcome, roll back a failed one.
 async fn settle<T>(
     transaction: ::turso::transaction::Transaction<'_>,
@@ -668,10 +692,7 @@ impl ContentEraserPort for TursoCommit {
     ) -> Result<(), PortError> {
         let _barrier = self.barrier.lock().await;
         let mut connection = super::connect(&self.database)?;
-        let transaction = connection
-            .transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate)
-            .await
-            .map_err(storage_error)?;
+        let transaction = begin_immediate(&mut connection).await?;
         let outcome = async {
             for reference in references {
                 let version = i64::try_from(reference.version).map_err(storage_error)?;
@@ -805,10 +826,7 @@ impl RetentionTrackerPort for TursoCommit {
         }
         let _barrier = self.barrier.lock().await;
         let mut connection = super::connect(&self.database)?;
-        let transaction = connection
-            .transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate)
-            .await
-            .map_err(storage_error)?;
+        let transaction = begin_immediate(&mut connection).await?;
         let outcome = async {
             execute(
                 &transaction,
@@ -845,10 +863,7 @@ impl RetentionTrackerPort for TursoCommit {
         }
         let _barrier = self.barrier.lock().await;
         let mut connection = super::connect(&self.database)?;
-        let transaction = connection
-            .transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate)
-            .await
-            .map_err(storage_error)?;
+        let transaction = begin_immediate(&mut connection).await?;
         let outcome = async {
             execute(
                 &transaction,
@@ -877,10 +892,7 @@ impl RetentionTrackerPort for TursoCommit {
     ) -> Result<(), PortError> {
         let _barrier = self.barrier.lock().await;
         let mut connection = super::connect(&self.database)?;
-        let transaction = connection
-            .transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate)
-            .await
-            .map_err(storage_error)?;
+        let transaction = begin_immediate(&mut connection).await?;
         let outcome = async {
             execute(
                 &transaction,
@@ -945,16 +957,7 @@ impl RetentionTrackerPort for TursoCommit {
 #[async_trait::async_trait]
 impl ContentStorePort for TursoCommit {
     async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
-        let rows = query(
-            &super::connect(&self.database)?,
-            "SELECT body FROM topic_content WHERE content_id=? AND version=?",
-            vec![
-                T(reference.content_id.to_string()),
-                I(i64::try_from(reference.version).map_err(storage_error)?),
-            ],
-        )
-        .await?;
-        rows.first().map(|row| row.text(0)).transpose()
+        stored_body(&super::connect(&self.database)?, reference).await
     }
 
     async fn attachment(
@@ -1002,10 +1005,7 @@ impl ContentStorePort for TursoCommit {
         }
         let _barrier = self.barrier.lock().await;
         let mut connection = super::connect(&self.database)?;
-        let transaction = connection
-            .transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate)
-            .await
-            .map_err(storage_error)?;
+        let transaction = begin_immediate(&mut connection).await?;
         let outcome = async {
             if !query(
                 &transaction,
@@ -1044,10 +1044,7 @@ impl ContentStorePort for TursoCommit {
     ) -> Result<Vec<AttachmentReservation>, PortError> {
         let _barrier = self.barrier.lock().await;
         let mut connection = super::connect(&self.database)?;
-        let transaction = connection
-            .transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate)
-            .await
-            .map_err(storage_error)?;
+        let transaction = begin_immediate(&mut connection).await?;
         let outcome = async {
             let limit = i64::from(limit);
             let mut claimed = query(
@@ -1097,10 +1094,7 @@ impl ContentStorePort for TursoCommit {
     async fn finish_reclaim(&self, key: &BlobKey) -> Result<(), PortError> {
         let _barrier = self.barrier.lock().await;
         let mut connection = super::connect(&self.database)?;
-        let transaction = connection
-            .transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate)
-            .await
-            .map_err(storage_error)?;
+        let transaction = begin_immediate(&mut connection).await?;
         let outcome = async {
             if query(
                 &transaction,

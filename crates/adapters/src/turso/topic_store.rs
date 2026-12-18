@@ -8,7 +8,7 @@
 //! read observes — the same contract the pg adapter enforces with its advisory
 //! ledger barrier.
 
-use super::commit::{execute, query, storage_error, Cell, Row, I, T};
+use super::commit::{begin_immediate, execute, query, storage_error, stored_body, Cell, Row, I, T};
 use super::projection_state::{
     advance_projection_version, ensure_projection_version_row, read_projection_version,
 };
@@ -71,10 +71,7 @@ impl TursoTopicStore {
         }
         let _barrier = self.commit.barrier.lock().await;
         let mut connection = super::connect(&self.commit.database)?;
-        let transaction = connection
-            .transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate)
-            .await
-            .map_err(storage_error)?;
+        let transaction = begin_immediate(&mut connection).await?;
         let outcome = replay_topic_projection(&transaction).await;
         match outcome {
             Ok(()) => transaction.commit().await.map_err(storage_error),
@@ -792,19 +789,9 @@ async fn snapshot_content(
     connection: &::turso::Connection,
     reference: &ContentRef,
 ) -> Result<String, PortError> {
-    query(
-        connection,
-        "SELECT body FROM topic_content WHERE content_id = ? AND version = ?",
-        vec![
-            T(reference.content_id.to_string()),
-            I(i64::try_from(reference.version).map_err(storage_error)?),
-        ],
-    )
-    .await?
-    .first()
-    .map(|row| row.text(0))
-    .transpose()?
-    .ok_or_else(|| storage_error("missing session content"))
+    stored_body(connection, reference)
+        .await?
+        .ok_or_else(|| storage_error("missing session content"))
 }
 
 /// A turn's question or answer: the stored body, or for a reference with an
@@ -816,14 +803,8 @@ async fn snapshot_turn_text(
     slot: TurnSlot,
 ) -> Result<String, PortError> {
     let version = i64::try_from(reference.version).map_err(storage_error)?;
-    let bodies = query(
-        connection,
-        "SELECT body FROM topic_content WHERE content_id = ? AND version = ?",
-        vec![T(reference.content_id.to_string()), I(version)],
-    )
-    .await?;
-    if let Some(row) = bodies.first() {
-        return row.text(0);
+    if let Some(body) = stored_body(connection, reference).await? {
+        return Ok(body);
     }
     let erased = query(
         connection,
@@ -985,18 +966,15 @@ impl TopicListPort for TursoTopicStore {
                 let title_content_id = canonical_uuid("title_content_id", &row.text(1)?)?;
                 let title_version = u64::try_from(row.integer(2)?).map_err(storage_error)?;
                 let item_position = row.integer(3)?;
-                let title = query(
+                let title = stored_body(
                     &read,
-                    "SELECT body FROM topic_content WHERE content_id = ? AND version = ?",
-                    vec![
-                        T(title_content_id.to_string()),
-                        I(i64::try_from(title_version).map_err(storage_error)?),
-                    ],
+                    &ContentRef {
+                        content_id: title_content_id,
+                        version: title_version,
+                    },
                 )
                 .await?
-                .first()
-                .ok_or_else(|| storage_error("missing topic title content"))?
-                .text(0)?;
+                .ok_or_else(|| storage_error("missing topic title content"))?;
                 let access = access_snapshot(&read, topic_id, authorization_position).await?;
                 list.push((
                     TopicListItem {

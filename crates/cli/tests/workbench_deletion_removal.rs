@@ -79,8 +79,9 @@ fn cli(sandbox: &Sandbox, stub: &Stub, args: &[&str]) -> Outcome {
     }
 }
 
-/// Seeds one topic with one text material and returns the topic and material.
-fn seed(sandbox: &Sandbox, stub: &Stub) -> (Uuid, Uuid) {
+/// Seeds one topic with one text material and a second, empty topic of the
+/// same owner. Returns the first topic, its material and the second topic.
+fn seed(sandbox: &Sandbox, stub: &Stub) -> (Uuid, Uuid, Uuid) {
     std::fs::write(sandbox.0.join("body.md"), BODY).expect("write body");
     let fixture = serde_json::json!({
         "schema_version": 4,
@@ -103,6 +104,13 @@ fn seed(sandbox: &Sandbox, stub: &Stub) -> (Uuid, Uuid) {
                 "audience": "Topic members",
                 "body_file": "body.md"
             }]
+        }, {
+            "key": "other-topic",
+            "owner": OWNER_HANDLE,
+            "title": "Other topic",
+            "purpose": "A second topic that really exists",
+            "members": [],
+            "related": []
         }],
         "data_processing": {
             "provider": "openai",
@@ -136,6 +144,7 @@ fn seed(sandbox: &Sandbox, stub: &Stub) -> (Uuid, Uuid) {
     (
         uuid(&topic["topic_id"]),
         uuid(&topic["materials"][0]["material_id"]),
+        uuid(&output["topics"][1]["topic_id"]),
     )
 }
 
@@ -213,7 +222,7 @@ async fn an_accepted_deletion_request_is_removed_once_and_the_stage_is_named_on_
     drop(database);
     let stub = Stub::start();
     make_record(&stub, &[]).await;
-    let (topic_id, material_id) = seed(&sandbox, &stub);
+    let (topic_id, material_id, _) = seed(&sandbox, &stub);
     let (_, request_before, stored_before) = material_state(&sandbox, material_id).await;
     assert_eq!(request_before, None);
     assert_eq!(stored_before.as_deref(), Some(BODY), "the text is stored");
@@ -303,7 +312,7 @@ async fn another_action_prints_no_removal_line_and_removes_nothing() {
     drop(database);
     let stub = Stub::start();
     make_record(&stub, &[]).await;
-    let (topic_id, material_id) = seed(&sandbox, &stub);
+    let (topic_id, material_id, _) = seed(&sandbox, &stub);
 
     let command = serde_json::json!({
         "command_id": Uuid::now_v7(),
@@ -327,4 +336,110 @@ async fn another_action_prints_no_removal_line_and_removes_nothing() {
     );
     let (_, _, stored) = material_state(&sandbox, material_id).await;
     assert_eq!(stored.as_deref(), Some(BODY), "no removal ran");
+}
+
+#[tokio::test]
+async fn a_copy_command_needs_the_topic_that_holds_the_request_and_registers_nothing_otherwise() {
+    let sandbox = Sandbox::new();
+    let database = open_dev_database(&sandbox.text("ledger.db"))
+        .await
+        .expect("open ledger");
+    migrate(&database).await.expect("migrate ledger");
+    drop(database);
+    let stub = Stub::start();
+    make_record(&stub, &[]).await;
+    let (topic_id, material_id, other_topic_id) = seed(&sandbox, &stub);
+    assert_ne!(topic_id, other_topic_id);
+
+    let command = serde_json::json!({
+        "command_id": Uuid::now_v7(),
+        "topic_id": topic_id,
+        "action": { "RequestMaterialDeletion": { "material_id": material_id } }
+    });
+    let command_path = command_file(&sandbox, "request.json", &command);
+    let requested = workbench(&sandbox, &stub, &command_path);
+    assert_eq!(requested.code, 0, "stderr: {}", requested.stderr);
+    let (_, request_event, _) = material_state(&sandbox, material_id).await;
+    let request = request_event.expect("the request stands in the ledger");
+
+    let topic = topic_id.to_string();
+    let other_topic = other_topic_id.to_string();
+    let request_id = request.to_string();
+    let unknown_request = Uuid::new_v4().to_string();
+    let copy = |action: &str, topic: &str, request: &str| {
+        let mut args = vec![
+            "deletion-copy",
+            action,
+            "--topic",
+            topic,
+            "--request",
+            request,
+            "--kind",
+            "backup",
+            "--label",
+            "nightly-1",
+        ];
+        if action == "gone" {
+            args.extend(["--evidence", "operator-removed"]);
+        }
+        cli(&sandbox, &stub, &args)
+    };
+
+    // The request exists, but not in the other topic; and the right topic holds
+    // no such request id: each is refused before anything is written.
+    for action in ["register", "gone"] {
+        for (topic, request, what) in [
+            (&other_topic, &request_id, "another topic's id"),
+            (&topic, &unknown_request, "an unknown request id"),
+        ] {
+            let refused = copy(action, topic, request);
+            assert_eq!(
+                refused.code, 11,
+                "{action} with {what}: stdout: {} stderr: {}",
+                refused.stdout, refused.stderr
+            );
+            assert!(
+                refused.stderr.contains("FAIL no-such-request"),
+                "{action} with {what}: {}",
+                refused.stderr
+            );
+            assert!(refused.stdout.is_empty(), "{action} with {what}");
+        }
+    }
+
+    // Nothing was registered by the refused attempts: the same label is still
+    // unknown to the request.
+    let none = copy("gone", &topic, &request_id);
+    assert_eq!(none.code, 11, "stderr: {}", none.stderr);
+    assert!(
+        none.stderr.contains("FAIL no-such-copy"),
+        "no copy exists yet: {}",
+        none.stderr
+    );
+
+    // The topic that holds the request registers the copy.
+    let registered = copy("register", &topic, &request_id);
+    assert_eq!(
+        registered.code, 0,
+        "stdout: {} stderr: {}",
+        registered.stdout, registered.stderr
+    );
+    assert!(
+        registered
+            .stdout
+            .starts_with("deletion-copy: ok register request="),
+        "{}",
+        registered.stdout
+    );
+    let known = copy("gone", &topic, &request_id);
+    assert_eq!(
+        known.code, 0,
+        "the registered copy is found: stdout: {} stderr: {}",
+        known.stdout, known.stderr
+    );
+    assert!(
+        known.stdout.starts_with("deletion-copy: ok gone request="),
+        "{}",
+        known.stdout
+    );
 }

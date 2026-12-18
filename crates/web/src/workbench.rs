@@ -59,7 +59,18 @@ async fn material_target(
     material_id: &str,
 ) -> Result<(Uuid, Uuid, Uuid), ServerFnError> {
     let actor = principal().await?;
-    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| ServerFnError::new("not found"))?;
+    parse_material_target(&actor.actor.id, topic_id, material_id)
+}
+
+/// The ids of a material call in the order (person, topic, material); an id
+/// that does not parse, in any position, is "not found".
+#[cfg(feature = "server")]
+fn parse_material_target(
+    actor_id: &str,
+    topic_id: &str,
+    material_id: &str,
+) -> Result<(Uuid, Uuid, Uuid), ServerFnError> {
+    let actor_id = Uuid::parse_str(actor_id).map_err(|_| ServerFnError::new("not found"))?;
     let topic_id = Uuid::parse_str(topic_id).map_err(|_| ServerFnError::new("not found"))?;
     let material_id = Uuid::parse_str(material_id).map_err(|_| ServerFnError::new("not found"))?;
     Ok((actor_id, topic_id, material_id))
@@ -150,24 +161,6 @@ pub async fn read_topic_workbench_reflected(
         .read_reflected(actor_id, topic_id)
         .await
         .map_err(workbench_failure)?;
-    crate::live_updates::reflected(value, position, minimum)
-}
-
-#[server]
-pub async fn read_workbench_material_reflected(
-    topic_id: String,
-    material_id: String,
-    version: Option<u64>,
-    minimum: Option<String>,
-) -> Result<ideapot_wire::ReflectedReadWire<MaterialDetailWire>, ServerFnError> {
-    let actor = principal().await?;
-    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| ServerFnError::new("not found"))?;
-    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
-    let material_id = Uuid::parse_str(&material_id).map_err(|_| ServerFnError::new("not found"))?;
-    let (value, position) = service()?
-        .material_reflected(actor_id, topic_id, material_id, version)
-        .await
-        .map_err(|error| ServerFnError::new(error.to_string()))?;
     crate::live_updates::reflected(value, position, minimum)
 }
 
@@ -1084,6 +1077,29 @@ pub(crate) fn relation_anchor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn a_material_target_keeps_the_person_topic_material_order_and_refuses_any_bad_id() {
+        let (actor, topic, material) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        let parsed = parse_material_target(
+            &actor.to_string(),
+            &topic.to_string(),
+            &material.to_string(),
+        )
+        .expect("three UUIDs parse");
+        assert_eq!(parsed, (actor, topic, material));
+
+        let not_found = ServerFnError::new("not found").to_string();
+        let (a, t, m) = (actor.to_string(), topic.to_string(), material.to_string());
+        let bad = "not-a-uuid";
+        let each_bad: [[&str; 3]; 3] = [[bad, &t, &m], [&a, bad, &m], [&a, &t, bad]];
+        for ids in each_bad {
+            let error = parse_material_target(ids[0], ids[1], ids[2])
+                .expect_err("an unparseable id is refused");
+            assert_eq!(error.to_string(), not_found);
+        }
+    }
 
     #[test]
     fn server_errors_link_only_exact_messages_to_rendered_fields() {

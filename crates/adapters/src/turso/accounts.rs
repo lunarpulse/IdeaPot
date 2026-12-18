@@ -2,7 +2,7 @@
 //! Turso account and session adapters; the same Argon2id/SHA-256 rules as the
 //! pg backend over the shared `accounts`/`auth_sessions` tables.
 
-use super::commit::{execute, query, storage_error, B, I, T};
+use super::commit::{begin_immediate, execute, query, storage_error, B, I, T};
 use crate::auth::{
     parse_account_id, password_hash, verify_password_blocking, AccountError, AccountRecord,
     AccountStore, SessionStore,
@@ -54,10 +54,7 @@ impl AccountStore for TursoAccounts {
             tokio::task::spawn_blocking(move || password_hash(&password)).await??;
         // INSERT OR IGNORE keeps the create-existing-account race resolved by
         // the re-select below, exactly like the pg adapter's ON CONFLICT path.
-        let transaction = connection
-            .transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate)
-            .await
-            .map_err(storage_error)?;
+        let transaction = begin_immediate(&mut connection).await?;
         let outcome: Result<AccountRecord, AccountError> = async {
             execute(
                 &transaction,

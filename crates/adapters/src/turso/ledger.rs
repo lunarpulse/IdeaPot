@@ -291,15 +291,17 @@ async fn verify_snapshot(
         .await
         .map_err(unreadable)?;
         // Same predicate as the checkpoint tail read.
-        match own.first() {
-            None => false,
-            Some(own) => match next.first() {
-                None => true,
-                Some(next) => {
-                    own.text(0).map_err(unreadable)? != next.text(0).map_err(unreadable)?
-                }
-            },
-        }
+        let own = own
+            .first()
+            .map(|row| row.text(0))
+            .transpose()
+            .map_err(unreadable)?;
+        let next = next
+            .first()
+            .map(|row| row.text(0))
+            .transpose()
+            .map_err(unreadable)?;
+        crate::ledger_codec::is_commit_boundary(own.as_deref(), next.as_deref())
     };
 
     let mut comparison = LedgerRowComparison::new(checkpoint);
@@ -390,16 +392,20 @@ async fn checkpoint_rows(
         .await
         .map_err(Storage)?;
         // A batch shares one command id; equal ids cannot be told apart from a
-        // batch, so the position is not proven to be a boundary.
+        // batch, so the position is not proven to be a boundary. The
+        // successor's id is decoded only for an own row, as a missing own row
+        // ends the check.
         let own = own
             .first()
-            .ok_or(NotACommitBoundary)?
-            .text(0)
+            .map(|row| row.text(0))
+            .transpose()
             .map_err(Storage)?;
-        if let Some(next) = next.first() {
-            if next.text(0).map_err(Storage)? == own {
-                return Err(NotACommitBoundary);
-            }
+        let next = match (&own, next.first()) {
+            (Some(_), Some(next)) => Some(next.text(0).map_err(Storage)?),
+            _ => None,
+        };
+        if !crate::ledger_codec::is_commit_boundary(own.as_deref(), next.as_deref()) {
+            return Err(NotACommitBoundary);
         }
     }
     let rows = query(

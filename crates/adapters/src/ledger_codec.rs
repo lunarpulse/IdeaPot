@@ -625,9 +625,32 @@ pub(crate) fn ledger_row_facts(
     });
     facts(prev, stored, computed)
 }
+
+/// Whether a ledger position is a commit boundary, given the `command_id` of
+/// the row at the position (`own`, `None` when no row is there) and of the row
+/// after it (`next`, `None` when the position is the head). A batch shares one
+/// command id, so equal ids cannot be told apart from a batch: the position is
+/// proven to be a boundary only when its row exists and the next row, if any,
+/// carries another command id.
+pub(crate) fn is_commit_boundary(own: Option<&str>, next: Option<&str>) -> bool {
+    own.is_some_and(|own| next != Some(own))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commit_boundary_needs_an_own_row_and_a_different_or_absent_next_command() {
+        // No row at the position: never a boundary, with or without a successor.
+        assert!(!is_commit_boundary(None, None));
+        assert!(!is_commit_boundary(None, Some("a")));
+        // The head: its own row has no successor.
+        assert!(is_commit_boundary(Some("a"), None));
+        // The next row belongs to another command.
+        assert!(is_commit_boundary(Some("a"), Some("b")));
+        // The next row shares the command id: a batch spans the position.
+        assert!(!is_commit_boundary(Some("a"), Some("a")));
+    }
 
     #[test]
     fn sharing_policy_payloads_round_trip_without_changing_canonical_bytes() {

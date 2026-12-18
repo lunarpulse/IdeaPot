@@ -47,10 +47,7 @@ impl TursoProjectionStateStore {
         // does: the barrier plus the write lock makes ensure+advance atomic.
         let _barrier = self.barrier.lock().await;
         let mut connection = super::connect(&self.database)?;
-        let transaction = connection
-            .transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate)
-            .await
-            .map_err(commit::storage_error)?;
+        let transaction = commit::begin_immediate(&mut connection).await?;
         let outcome = async {
             ensure_projection_version_row(&transaction, name).await?;
             advance_projection_version(&transaction, name, expected, next).await?;

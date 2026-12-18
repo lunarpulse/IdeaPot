@@ -4641,6 +4641,17 @@ export const tooManyStatements = "Cite at most 8 client statements.";
 export const duplicateStatement = "Cite each client statement only once.";
 /** An S-02 authoring form's line of a command whose response was lost (the form stays open, its inputs kept). */
 export const formUnknown = "Outcome unknown: the result could not be confirmed. Your inputs are retained; submit again to confirm (the same request is reused).";
+/** The display languages the deletion specs read. */
+export type Locale = "en" | "ko";
+/** The name of the material's deletion form and of its opener button. */
+export const requestName = "Request deletion of the original text";
+/** The accessible name of the materials region, per locale. */
+export const materialsName = { en: "Materials", ko: "자료" } as const;
+/** The sentence of the reason "the recovery record does not hold this deletion" (`Msg::DeletionReasonRecordNotDurable`), per locale. */
+export const recordNotDurable = {
+  en: "The recovery record does not yet durably hold this deletion.",
+  ko: "복구용 기록에 이 삭제가 아직 안전하게 반영되지 않았습니다.",
+} as const;
 /** The heading and the state of a material whose deletion is requested but not confirmed (S-05): the row names nothing else of the material. */
 export const pendingDeletionHeading = "Material awaiting deletion confirmation";
 export const pendingDeletionState = "Deletion not confirmed yet";

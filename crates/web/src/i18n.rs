@@ -4445,8 +4445,7 @@ pub(crate) enum Msg {
     /// A file made from the text was exported before; it is not taken back.
     DeletionOutsideCopy,
     /// The remote original is untouched: before the request, and on the row.
-    DeletionRemoteOriginalBefore,
-    DeletionRemoteOriginalRow,
+    DeletionRemoteOriginal,
     DeletionRetryAction,
     DeletionRetryBusy,
     /// What checking again found, by stage.
@@ -8398,8 +8397,7 @@ impl Msg {
         Msg::DeletionReasonInventoryUnattested,
         Msg::DeletionReasonsHeading,
         Msg::DeletionOutsideCopy,
-        Msg::DeletionRemoteOriginalBefore,
-        Msg::DeletionRemoteOriginalRow,
+        Msg::DeletionRemoteOriginal,
         Msg::DeletionRetryAction,
         Msg::DeletionRetryBusy,
         Msg::DeletionRetryStillRemoving,
@@ -11076,15 +11074,14 @@ fn example_index(msg: &Msg) -> usize {
         Msg::DeletionReasonInventoryUnattested => 2540,
         Msg::DeletionReasonsHeading => 2541,
         Msg::DeletionOutsideCopy => 2542,
-        Msg::DeletionRemoteOriginalBefore => 2543,
-        Msg::DeletionRemoteOriginalRow => 2544,
-        Msg::DeletionRetryAction => 2545,
-        Msg::DeletionRetryBusy => 2546,
-        Msg::DeletionRetryStillRemoving => 2547,
-        Msg::DeletionRetryNowRemaining => 2548,
-        Msg::DeletionRetryNowConfirmed => 2549,
-        Msg::DeletionProgressUnreadable => 2550,
-        Msg::DeletionConfirmedHeading => 2551,
+        Msg::DeletionRemoteOriginal => 2543,
+        Msg::DeletionRetryAction => 2544,
+        Msg::DeletionRetryBusy => 2545,
+        Msg::DeletionRetryStillRemoving => 2546,
+        Msg::DeletionRetryNowRemaining => 2547,
+        Msg::DeletionRetryNowConfirmed => 2548,
+        Msg::DeletionProgressUnreadable => 2549,
+        Msg::DeletionConfirmedHeading => 2550,
         // </8.9>
     }
 }

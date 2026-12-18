@@ -6,16 +6,15 @@ import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContext, Page, Route } from "@playwright/test";
 import {
   admitScopeAdmin, commit, compactViewport, deletionStage, expectExperienceFloor, form, formOutcome, holdNextResponse, loseNextResponse, materialAction, materialBody, materialState, noHorizontalOverflow, openEvidence,
-  pendingDeletionHeading, recordAnchor, recoveryEnv, scopeAdmin, seedTopicAccounts, signIn, switchToFullWork, switchToSimpleView, workbench,
+  materialsName, pendingDeletionHeading, recordAnchor, recordNotDurable, recoveryEnv, requestName, scopeAdmin, seedTopicAccounts, signIn, switchToFullWork, switchToSimpleView, workbench,
 } from "./support";
+import type { Locale } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const observerPassword = process.env.TRACER_OBSERVER_PASSWORD;
 const scopeAdminPassword = process.env.TRACER_SCOPE_ADMIN_PASSWORD;
 if (!process.env.IDEAPOT_CLI || !ownerPassword || !observerPassword || !scopeAdminPassword) throw new Error("Set IDEAPOT_CLI and the TRACER owner, observer and scope administrator passwords");
 
-const requestName = "Request deletion of the original text";
-const materialsName = { en: "Materials", ko: "자료" } as const;
 const materialsOf = (page: Page, locale: "en" | "ko" = "en") => page.getByRole("region", { name: materialsName[locale], exact: true });
 
 /** A topic of its own with `tracer_owner` (the registrant) and `tracer_observer` (a reader), and the materials the owner registers for members. */
@@ -205,12 +204,6 @@ test("an administrator who did not register a material requests deletion of its 
   }
 });
 
-type Locale = "en" | "ko";
-/** The sentence of the reason "the recovery record does not hold this deletion" (`Msg::DeletionReasonRecordNotDurable`). */
-const notDurable = {
-  en: "The recovery record does not yet durably hold this deletion.",
-  ko: "복구용 기록에 이 삭제가 아직 안전하게 반영되지 않았습니다.",
-} as const;
 const wording = {
   en: {
     open: requestName, confirm: "Confirm deletion request", heading: pendingDeletionHeading, state: deletionStage.en.remaining, retry: deletionStage.en.retry,
@@ -299,7 +292,7 @@ async function checkAgainByKeyboard(browser: Browser, locale: Locale) {
     await expect(record).toContainText(stage.open);
     await expect(record.getByRole("listitem").filter({ hasText: stage.unattested })).toBeVisible();
     // The recovery record is configured in this stack and holds the request: a miswired record would be one more `Remaining` reason, so its absence is asserted.
-    await expect(record.getByRole("listitem").filter({ hasText: notDurable[locale] })).toHaveCount(0);
+    await expect(record.getByRole("listitem").filter({ hasText: recordNotDurable[locale] })).toHaveCount(0);
     await expect(record).not.toContainText(stage.confirmed);
 
     const retry = record.getByRole("button", { name: stage.retry, exact: true });

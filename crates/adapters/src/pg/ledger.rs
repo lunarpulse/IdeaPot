@@ -675,9 +675,8 @@ impl StreamCheckpointReadPort for PgLedgerReader {
             .map_err(|e| Storage(read_database_error(e, "read checkpoint successor")))?;
             // A batch shares one command id; equal ids cannot be told apart
             // from a batch, so the position is not proven to be a boundary.
-            match own {
-                Some(own) if next.as_deref() != Some(own.as_str()) => {}
-                _ => return Err(NotACommitBoundary),
+            if !crate::ledger_codec::is_commit_boundary(own.as_deref(), next.as_deref()) {
+                return Err(NotACommitBoundary);
             }
         }
         let rows = sqlx::query(
@@ -762,7 +761,7 @@ async fn verify_snapshot(
         .await
         .map_err(unreadable)?;
         // Same predicate as the checkpoint tail read.
-        matches!(own, Some(own) if next.as_deref() != Some(own.as_str()))
+        crate::ledger_codec::is_commit_boundary(own.as_deref(), next.as_deref())
     };
 
     let mut comparison = LedgerRowComparison::new(checkpoint);

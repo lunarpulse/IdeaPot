@@ -19,7 +19,7 @@ use ideapot_kernel::{
 };
 use serde_json::Value;
 
-use super::commit::{execute, query, storage_error, B, I, T};
+use super::commit::{begin_immediate, execute, query, storage_error, B, I, T};
 use crate::legacy_identity::{
     legacy_membership_receipt_id, migrate_membership_receipt, plan_legacy_identity, LegacyEventRow,
     ReceiptEvent,
@@ -66,10 +66,7 @@ fn parse_unsigned<T: TryFrom<i64>>(
 /// already current commits an empty transaction.
 pub(super) async fn upgrade(database: &::turso::Database) -> Result<(), PortError> {
     let mut connection = super::connect(database)?;
-    let transaction = connection
-        .transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate)
-        .await
-        .map_err(storage_error)?;
+    let transaction = begin_immediate(&mut connection).await?;
     match upgrade_in(&transaction).await {
         Ok(()) => transaction.commit().await.map_err(storage_error),
         Err(error) => {

@@ -1674,16 +1674,25 @@ impl AiSessionReadPort for PgTopicStore {
     }
 }
 
-async fn snapshot_content(
+/// The stored body of a content reference, or `None` when there is none.
+async fn stored_body(
     connection: &mut PgConnection,
     reference: &ContentRef,
-) -> Result<String, PortError> {
+) -> Result<Option<String>, PortError> {
     sqlx::query_scalar("SELECT body FROM topic_content WHERE content_id = $1 AND version = $2")
         .bind(reference.content_id.to_string())
         .bind(i64::try_from(reference.version).map_err(storage_error)?)
         .fetch_optional(connection)
         .await
-        .map_err(database_error)?
+        .map_err(database_error)
+}
+
+async fn snapshot_content(
+    connection: &mut PgConnection,
+    reference: &ContentRef,
+) -> Result<String, PortError> {
+    stored_body(connection, reference)
+        .await?
         .ok_or_else(|| storage_error("missing session content"))
 }
 
@@ -1696,14 +1705,7 @@ async fn snapshot_turn_text(
     slot: TurnSlot,
 ) -> Result<String, PortError> {
     let version = i64::try_from(reference.version).map_err(storage_error)?;
-    let body = sqlx::query_scalar::<_, String>(
-        "SELECT body FROM topic_content WHERE content_id = $1 AND version = $2",
-    )
-    .bind(reference.content_id.to_string())
-    .bind(version)
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(database_error)?;
+    let body = stored_body(&mut *connection, reference).await?;
     if let Some(body) = body {
         return Ok(body);
     }

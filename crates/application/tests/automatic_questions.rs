@@ -30,11 +30,11 @@ use ideapot_application::{
     Actor, ActorKind, AiSessionCommandError as Error, AiSessionCommandPorts, AiSessionEvent,
     AiSessionModelPorts, AiSessionReadPort, AiSessionResult, AiSessionView, ApproveDataProcessing,
     AskQuestionRequest, AutomaticAnswerReview, AutomaticContextCheck, AutomaticRunView,
-    CommandExecutionGuard, CommitBatch, CommitPort, CommitReceipt, DomainEvent, IdempotencyKey,
-    MembershipAction, MembershipRequest, ModelAnswer, ModelError, ModelPort, ModelRequest,
-    NoProgress, OpenTopicRequest, PartialPerspective, PortError, Principal,
-    RaiseQuestionLimitRequest, Uuid, WorkbenchReadPort, AUTOMATIC_ANSWER_REVIEW_PREFIX,
-    AUTOMATIC_CONTEXT_CHECK_PREFIX,
+    CommandExecutionGuard, CommitBatch, CommitPort, CommitReceipt, ContentRef, DomainEvent,
+    IdempotencyKey, MembershipAction, MembershipRequest, ModelAnswer, ModelError, ModelPort,
+    ModelRequest, NoProgress, OpenTopicRequest, PartialPerspective, PortError, Principal,
+    RaiseQuestionLimitRequest, SessionTurn, Uuid, WorkbenchReadPort,
+    AUTOMATIC_ANSWER_REVIEW_PREFIX, AUTOMATIC_CONTEXT_CHECK_PREFIX,
 };
 use ideapot_domain::automatic_questions::{AutomaticRunEvent, AutomaticRunStatus, CheckStep};
 use ideapot_wire::{
@@ -1674,6 +1674,392 @@ async fn a_question_resting_on_a_withdrawn_and_unshared_source_stays_hidden() {
     assert_eq!(
         w.answer_with(w.command(), run, question, "late").await,
         Err(Error::NotFound)
+    );
+}
+
+/// OWNER's memo, readable by every topic member.
+async fn register_memo(w: &World, title: &str, body: &str) -> Uuid {
+    w.wb(
+        OWNER,
+        WorkbenchActionWire::RegisterMaterial {
+            filename: "memo.md".into(),
+            title: title.into(),
+            body: body.into(),
+            audience: "Topic members".into(),
+            original_location: None,
+            source_revision: None,
+            authored_at_micros: None,
+            attachment: None,
+            interpretation: None,
+            position: None,
+            offline: None,
+        },
+    )
+    .await
+}
+
+/// The stored body of the first version of `material`.
+fn memo_body(w: &World, material: Uuid) -> ContentRef {
+    w.store
+        .events()
+        .into_iter()
+        .find_map(|recorded| match recorded.event {
+            DomainEvent::MaterialRegistered(event) if recorded.header.stream_id == material => {
+                Some(event.body)
+            }
+            _ => None,
+        })
+        .expect("the registered material")
+}
+
+/// The question content of the `index`-th question of `run`.
+fn run_question_ref(view: &AiSessionView, run: Uuid, index: usize) -> ContentRef {
+    view.automatic_runs
+        .iter()
+        .find(|candidate| candidate.state.run_id == run)
+        .expect("the run")
+        .state
+        .questions[index]
+        .question
+        .clone()
+}
+
+/// The recorded output of the automatic question `question`.
+fn output_for<'v>(view: &'v AiSessionView, question: &ContentRef) -> &'v SessionTurn {
+    view.automatic_question_outputs
+        .iter()
+        .find(|output| output.question_ref == *question)
+        .expect("the question's output")
+}
+
+/// Appends a second `EvidenceUsed` fact for each of `outputs` that records it
+/// as also made from `body`. The prompts of an automatic call carry
+/// perspective records only (a claim that cites a material never carries the
+/// material's text), so no real automatic call rests on a material's text
+/// yet; the session read takes the latest provenance of an output, which is
+/// what a prompt that had carried the text would have recorded.
+async fn record_as_made_from(w: &World, body: &ContentRef, outputs: &[&SessionTurn]) {
+    for output in outputs {
+        let provenance = output.provenance.as_ref().expect("a recorded provenance");
+        let mut used_content = provenance.used_content.clone();
+        used_content.push(body.clone());
+        let event = DomainEvent::AiSession(AiSessionEvent::EvidenceUsed {
+            output_id: provenance.output_id.clone(),
+            purpose: provenance.purpose.clone(),
+            recipient_id: id(OWNER),
+            model_id: MODEL.into(),
+            assembly_version: "recorded-lineage".into(),
+            used_content,
+            used_event_ids: provenance.used_event_ids.clone(),
+            authorization_position: 1,
+            excluded_count: 0,
+            excluded_reason: String::new(),
+            facilitation_mode: provenance.facilitation_mode.clone(),
+        });
+        let n = w.command().as_u128();
+        let version = w.view().await.version;
+        w.store
+            .commit(CommitBatch {
+                topic_guard: None,
+                expected_versions: vec![ideapot_application::ExpectedStreamVersion {
+                    stream_id: w.session,
+                    version,
+                }],
+                events: vec![ideapot_application::RecordedDomainEvent {
+                    header: ideapot_kernel::hashchain::EventHeader {
+                        schema_version: 1,
+                        event_id: id(0xE000_0000_0000 + n),
+                        causation_id: id(0xdead),
+                        correlation_id: id(0xdead),
+                        actor: human(OWNER).actor,
+                        recorded_at: 1,
+                        stream_id: w.session,
+                        payload: ideapot_application::canonicalize(&event),
+                    },
+                    event,
+                }],
+                content_writes: Vec::new(),
+                attachment_writes: Vec::new(),
+                reservation_judged_at_micros: None,
+                idempotency: ideapot_application::IdempotencyRecord {
+                    key: IdempotencyKey {
+                        principal_id: id(OWNER),
+                        command_type: "Fixture".into(),
+                        scope_marker: w.session.to_string(),
+                        key: id(0xF000_0000_0000 + n),
+                    },
+                    request_digest: [0; 32],
+                    result_bytes: vec![],
+                },
+            })
+            .await
+            .expect("the fixture fact is recorded");
+    }
+}
+
+/// OWNER asks for the deletion of `material` and the stored text of
+/// everything the request lists is erased.
+async fn request_and_erase(w: &World, material: Uuid) {
+    use ideapot_application::RecoveryRecordPort;
+    let recorder =
+        Arc::new(ideapot_application::testkit::recovery_memory::MemoryRecoveryRecord::default());
+    recorder.init(id(0x5001)).await.unwrap();
+    let recording = ideapot_application::RecordingCommitPort::new(w.store.clone(), recorder);
+    ideapot_application::handle_workbench(
+        ideapot_application::WorkbenchCommandPorts {
+            commit: &recording,
+            reads: w.store.clone(),
+            access: w.store.clone(),
+            blobs: &w.blobs,
+            content_store: w.store.as_ref(),
+            extraction: &w.extraction,
+            ids: &w.ids,
+            clock: w.clock.as_ref(),
+        },
+        &human(OWNER),
+        WorkbenchCommandWire {
+            command_id: w.command(),
+            topic_id: w.topic,
+            action: WorkbenchActionWire::RequestMaterialDeletion {
+                material_id: material,
+            },
+        },
+    )
+    .await
+    .expect("the request is accepted");
+    let request = w
+        .store
+        .events()
+        .into_iter()
+        .find(|recorded| {
+            recorded.header.stream_id == material
+                && matches!(recorded.event, DomainEvent::MaterialDeletionRequested(_))
+        })
+        .expect("the request event")
+        .header
+        .event_id;
+    let snapshot = w
+        .store
+        .workbench_snapshot(w.topic)
+        .await
+        .unwrap()
+        .expect("topic");
+    let targets = ideapot_application::RemovalTargets::trace(&snapshot, w.store.as_ref(), request)
+        .await
+        .unwrap()
+        .expect("the request is in the ledger");
+    let report = ideapot_application::erase_requested(w.store.as_ref(), &targets).await;
+    assert!(report.texts_removed(), "{report:?}");
+}
+
+#[tokio::test]
+async fn erased_automatic_outputs_read_without_text_and_an_unrelated_run_is_unchanged() {
+    let w = World::new(true, 6).await;
+    let unrelated = register_memo(&w, "Unrelated memo", "UNRELATED-MEMO-BODY").await;
+    let erased = register_memo(&w, "Erased memo", "ERASED-MEMO-BODY").await;
+    // Run A asks one question and is stopped. Run B is asked, answered
+    // (review and scope check) and asks a second question that stays open.
+    w.start().await.expect("start run A");
+    let (run_a, ..) = w.run().await;
+    w.stop(run_a, w.command()).await.expect("stop run A");
+    w.start().await.expect("start run B");
+    let (run_b, first, _) = w.run().await;
+    let answer = format!("ERASED-ANSWER-SENTINEL {MARKER}");
+    w.answer_with(w.command(), run_b, first, &answer)
+        .await
+        .expect("answer");
+    let (_, second, status) = w.run().await;
+    assert_eq!(status, AutomaticRunStatus::WaitingForAnswer);
+    assert_eq!(
+        w.model.purposes(),
+        [
+            "automatic-question",
+            "automatic-question",
+            "automatic-answer-review",
+            "automatic-context-check",
+            "automatic-question"
+        ]
+    );
+    let view = w.view().await;
+    let a_question = run_question_ref(&view, run_a, 0);
+    let first_question = run_question_ref(&view, run_b, 0);
+    let second_question = run_question_ref(&view, run_b, 1);
+    let steps: Vec<&SessionTurn> = view.automatic_step_outputs.iter().collect();
+    assert_eq!(steps.len(), 2, "the review and the scope check");
+    // Run A rests on the unrelated memo; the first question of run B and both
+    // of its steps rest on the memo to be deleted. The second question of run
+    // B carried them and so rests on it through them.
+    record_as_made_from(
+        &w,
+        &memo_body(&w, unrelated),
+        &[output_for(&view, &a_question)],
+    )
+    .await;
+    record_as_made_from(
+        &w,
+        &memo_body(&w, erased),
+        &[output_for(&view, &first_question), steps[0], steps[1]],
+    )
+    .await;
+    let before = w.present().await;
+    assert_eq!(before.len(), 2);
+    for question in &before[1].questions {
+        assert!(question.question.is_some() && question.reason.is_some());
+    }
+    assert!(before[1].questions[0].answer.is_some());
+    assert!(before[1].questions[1].answerable);
+    let texts: Vec<String> = before[1]
+        .questions
+        .iter()
+        .flat_map(|question| [&question.question, &question.reason, &question.answer])
+        .flatten()
+        .cloned()
+        .collect();
+    assert!(texts
+        .iter()
+        .any(|text| text.contains("ERASED-ANSWER-SENTINEL")));
+    let held = w.view().await;
+    for stored in ["OPEN-SCOPE-ITEM", "SCOPE-FINDING"] {
+        assert!(
+            held.automatic_step_outputs
+                .iter()
+                .any(|step| step.answer.contains(stored)),
+            "{stored} is stored before the erasure"
+        );
+    }
+
+    request_and_erase(&w, erased).await;
+    let (calls, used) = (w.model.calls(), w.used().await);
+
+    // The session still reads and the erased outputs carry no text.
+    let after_view = w.view().await;
+    let snapshot = w
+        .store
+        .workbench_snapshot(w.topic)
+        .await
+        .unwrap()
+        .expect("topic");
+    let impact = AiImpact::evaluate(id(OWNER), &snapshot, &after_view);
+    let withheld = ModelAnswer::withheld();
+    for question in [&first_question, &second_question] {
+        let output = output_for(&after_view, question);
+        assert!(impact.withholds(output.answer_ref.content_id));
+        assert_eq!(w.store.content(&output.question_ref), None);
+        assert_eq!(w.store.content(&output.answer_ref), None);
+        assert_eq!(output.question, "");
+        assert_eq!(
+            serde_json::from_str::<ModelAnswer>(&output.answer).unwrap(),
+            withheld
+        );
+    }
+    assert_eq!(after_view.automatic_step_outputs.len(), 2);
+    for step in &after_view.automatic_step_outputs {
+        assert!(impact.withholds(step.answer_ref.content_id));
+        assert_eq!(w.store.content(&step.answer_ref), None);
+        assert_eq!(
+            serde_json::from_str::<ModelAnswer>(&step.answer).unwrap(),
+            withheld
+        );
+    }
+    // Run A rests on another memo: its text, its stored body and its
+    // judgment are what they were.
+    let (a_before, a_after) = (
+        output_for(&view, &a_question),
+        output_for(&after_view, &a_question),
+    );
+    assert_eq!(
+        (&a_after.question, &a_after.answer),
+        (&a_before.question, &a_before.answer)
+    );
+    assert!(w.store.content(&a_after.question_ref).is_some());
+    assert!(w.store.content(&a_after.answer_ref).is_some());
+    assert!(!impact.withholds(a_after.answer_ref.content_id));
+    assert!(!impact.is_stale(a_after.answer_ref.content_id));
+
+    // The owner's presentation reads, shows none of the erased text and
+    // leaves the unrelated run as it was.
+    let after = w.present().await;
+    assert_eq!(after.len(), 2);
+    assert_eq!(after[0], before[0], "the unrelated run reads as it did");
+    assert_eq!(after[1].run_id, before[1].run_id);
+    assert_eq!(after[1].status, before[1].status);
+    for (shown, was) in after[1].questions.iter().zip(&before[1].questions) {
+        assert_eq!(
+            (&shown.question, &shown.reason, &shown.answer),
+            (&None, &None, &None)
+        );
+        assert!(!shown.answerable);
+        assert_eq!(shown.steps, was.steps, "what was finished is still told");
+    }
+    let shown = format!("{:?}", after[1]);
+    for text in &texts {
+        assert!(!shown.contains(text.as_str()), "{text}");
+    }
+
+    // The erased open question is not answerable as if it were current.
+    assert_eq!(
+        w.answer_with(w.command(), run_b, second, "late").await,
+        Err(Error::NotFound)
+    );
+    assert_eq!((w.model.calls(), w.used().await), (calls, used));
+}
+
+#[tokio::test]
+async fn an_exhausted_run_whose_outputs_were_erased_is_not_continued_and_nothing_of_it_is_sent() {
+    let w = World::new(true, 3).await;
+    let erased = register_memo(&w, "Erased memo", "ERASED-MEMO-BODY").await;
+    w.start().await.expect("start");
+    let (run, question, _) = w.run().await;
+    let answer = format!("ERASED-ANSWER-SENTINEL {MARKER}");
+    w.answer_with(w.command(), run, question, &answer)
+        .await
+        .expect("answer");
+    w.assert_exhausted_at(
+        question,
+        CheckStep::NextQuestion,
+        &[CheckStep::AnswerReview, CheckStep::ContextCheck],
+    )
+    .await;
+    let view = w.view().await;
+    let mut outputs: Vec<&SessionTurn> = view.automatic_question_outputs.iter().collect();
+    outputs.extend(&view.automatic_step_outputs);
+    assert_eq!(
+        outputs.len(),
+        3,
+        "the question, the review, the scope check"
+    );
+    record_as_made_from(&w, &memo_body(&w, erased), &outputs).await;
+    let ended = w.view().await.automatic_runs[0].state.clone();
+
+    request_and_erase(&w, erased).await;
+    w.raise_and_resume(8).await;
+    let calls = w.model.calls();
+    w.start().await.expect("a new explicit start");
+
+    // The ended run is not taken over: the new run starts clean at its first
+    // question and nothing of the erased outputs or of the answer is sent.
+    assert_eq!(w.model.calls(), calls + 1);
+    let requests = w.model.requests.lock().clone();
+    assert_eq!(requests[calls].purpose, "automatic-question");
+    assert_eq!(step_of(&requests[calls].data), Some(1));
+    for request in &requests[calls..] {
+        let sent = format!("{}\n{}", request.instructions, request.data);
+        for absent in [
+            "ERASED-ANSWER-SENTINEL",
+            "OPEN-SCOPE-ITEM",
+            "SETTLED-WITH-OPEN",
+            "SCOPE-FINDING",
+            "What is unclear at step 1?",
+        ] {
+            assert!(!sent.contains(absent), "{absent}");
+        }
+    }
+    let after = w.view().await;
+    assert_eq!(after.automatic_runs.len(), 2);
+    assert!(after.automatic_runs[1].state.continued.is_none());
+    assert_eq!(
+        after.automatic_runs[0].state, ended,
+        "the ended run keeps its target"
     );
 }
 

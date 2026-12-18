@@ -2187,7 +2187,7 @@ pub(crate) fn DeletionRequestFormView(
     let t = use_text();
     let impact = t.get(Msg::DeleteMaterialImpact);
     let note = if remote_original {
-        format!("{impact} {}", t.get(Msg::DeletionRemoteOriginalBefore))
+        format!("{impact} {}", t.get(Msg::DeletionRemoteOriginal))
     } else {
         impact.into_owned()
     };
