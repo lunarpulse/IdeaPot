@@ -432,8 +432,9 @@ to new backups). Until it ran, `promote` and `backup` refuse with the class `mis
 | Command | Does | Success line |
 |---|---|---|
 | `recovery-init` | creates the genesis segment | `recovery-init: ok installation=<uuid> head=<seq>:<hex>` |
-| `recovery-check [--expected-head <seq>:<hex>] [--with-db] [--require-applied]` | reads the whole record and verifies the chain; `--expected-head` also refuses a record older than, or forked from, that head; `--with-db` counts the effects not yet applied in the database plus the deletion requests whose removal reading does not confirm; `--require-applied` fails when any is pending or `--with-db` is missing | `recovery-check: ok head=… segments=<n> effects=<n> pending=<m\|na> deletions=<n> deletion_head=<seq>:<hex>\|none` |
-| `recovery-apply --expected-head <seq>:<hex>` | check (needs the database), replay, remove again what each deletion request listed and confirm it in the stores, re-count; idempotent | `recovery-apply: ok head=… applied=<a> skipped=<s> noop=<n> deletions=<n> erased=<e> deletion_head=<seq>:<hex>\|none` |
+| `recovery-check [--expected-head <seq>:<hex>] [--with-db] [--require-applied]` | reads the whole record and verifies the chain; `--expected-head` also refuses a record older than, or forked from, that head; `--with-db` counts the effects not yet applied in the database plus the deletion requests whose removal reading does not confirm; `--require-applied` fails when any is pending or `--with-db` is missing; a deletion request that is not in the database and that the record neither confirms nor refuses is **unproven**, counts in `pending` and in `unproven` | `recovery-check: ok head=… segments=<n> effects=<n> pending=<m\|na> unproven=<u\|na> deletions=<n> deletion_head=<seq>:<hex>\|none` |
+| `recovery-apply --expected-head <seq>:<hex>` | check (needs the database), replay, remove again what each deletion request listed and confirm it in the stores, re-count; idempotent; refuses (17) before any write while a deletion request is unproven | `recovery-apply: ok head=… applied=<a> skipped=<s> noop=<n> deletions=<n> erased=<e> deletion_head=<seq>:<hex>\|none` |
+| `recovery-resolve [--writers-stopped]` | against the **live** database, settles every deletion request the record holds without an outcome: the request event is in the ledger → records `RequestAccepted`; absent and `--writers-stopped` → records `RequestRejected`; otherwise leaves it unresolved (exit 16) | `recovery-resolve: ok accepted=<a> rejected=<r> unresolved=0` |
 | `recovery-export --out <dir>` | verifies the chain, writes each segment as `<dir>/<20-digit seq>.seg` | `recovery-export: ok head=… segments=<n>` |
 | `recovery-import --from <dir>` | into an **empty** store only, after the whole directory verifies as one chain from genesis | `recovery-import: ok head=…` |
 
@@ -447,8 +448,8 @@ to new backups). Until it ran, `promote` and `backup` refuse with the class `mis
 | 13 | discontinuous | a sequence gap, a previous-digest mismatch, a change of installation, or the chain does not start at genesis |
 | 14 | stale-or-forked | older than, or not a continuation of, `--expected-head` |
 | 15 | store-unavailable | the store cannot be reached or timed out |
-| 16 | unapplied-effects | effects pending in the database, or `--require-applied` without `--with-db` |
-| 17 | replay-failed | the replay failed or left effects pending |
+| 16 | unapplied-effects | effects pending in the database, unproven deletion requests, `recovery-resolve` leaving a request unresolved, or `--require-applied` without `--with-db` |
+| 17 | replay-failed | the replay failed or left effects pending, or a deletion request is unproven (nothing was written or erased) |
 | 18 | import-rejected | the import target is not empty, or the input is invalid |
 
 A file present is not a proof: the chain from genesis to the head, every digest and the head being not older than the
@@ -483,8 +484,9 @@ grants made after the backup are gone and must be granted again through `cli adm
 deletion request had already removed: the removal is undone with the database and the bucket. For every recorded
 deletion effect `recovery-apply` (1) appends a new `MaterialDeletionRequested` for the person the record names (header
 actor the system, causation the cause; the replay does not judge who may ask) when the material exists in the restored
-database, the cause is not in its ledger, no earlier replay wrote it and no other request already restricts the material;
-a material the restored database does not have is a no-op; (2) for every request the restored ledger then holds, removes
+database, the cause is not in its ledger, no earlier replay wrote it, no other request already restricts the material and
+the record proves the request was accepted (see **A deletion request is applied only on proof** below); a material the
+restored database does not have is a no-op; (2) for every request the restored ledger then holds, removes
 the stored texts (including the title, the extracted text and the interpretation of every revision) and the file bytes
 of **every revision's key**, reading each store again, and the blobs only when the bucket's retention settings are
 confirmed in the same pass. A request that is not confirmed (no readable blob store, a failing delete or read, an
@@ -501,7 +503,7 @@ reference, an erasure record for each, every listed key missing and the retentio
 A file that was uploaded after the backup is not in the restored ledger, so the pass does not know its key.
 
 **The deletion head.** `deletions=<n>` is the number of deletion effects in the record and `deletion_head=<seq>:<hex>`
-the head of the **newest segment that holds one** (`none` when there is none). It is in the form `--expected-head` takes:
+the head of the **newest segment that holds one or the receipt of its commit** (`none` when there is none). It is in the form `--expected-head` takes:
 a record given it as `--expected-head` is accepted only if it reaches that segment, so an export interrupted right after
 the commit (the segment missing, exit 14), a record with a missing middle segment (13), a segment altered after sealing
 (12) and an older export (14) are refused before the replay or any removal starts. Keep the `deletion_head` the last
@@ -511,9 +513,45 @@ the cutoff you restore against.
 deletion. What it proves is limited to what the record holds: a request whose effect never reached the record is not in
 it.
 
-**An orphaned request is applied.** The record is written before the database commit, so a request whose commit failed
-can be in the record alone (the requester saw a failure and retries under the same cause). A restore applies it too and
-removes the text: a restriction is never withdrawn by a restore, so the error is on the over-restricting side.
+**A deletion request is applied only on proof.** The record is written before the database commit, so a deletion effect
+can be in the record for a request nobody accepted: a version conflict, a failed commit, a server function cancelled
+inside the commit. Removing the text is irreversible, so for a deletion the effect alone proves nothing. After the commit
+returns, the application also records a content-free **receipt** (the request's cause id only): `RequestAccepted` after a
+successful commit, `RequestRejected` after a definite refusal (conflict, not found, denied). After a commit error it first
+asks the ledger for the batch's idempotency receipt (written in the same transaction as the events): when the ledger holds
+it the commit landed and the receipt is `RequestAccepted` whatever the error said; a refusal is recorded only when the
+ledger holds none. It writes no receipt when the result is unknown (the store was unavailable and the ledger holds no
+receipt), when the future was dropped before the commit returned, or when the receipt itself could not be written (a
+warning with the number of requests is logged). The server writes the receipt from a task of its own right after the
+ledger commit, so the answer and the removal that follows a request wait for no record-store round trip; a short-lived
+CLI command writes it before it returns. A process that stops between the commit and that write leaves the request
+unproven (settle it with `recovery-resolve`). A deletion effect whose request the restored ledger does not hold is:
+
+- **applied** only with a `RequestAccepted` for the same cause (a `RequestRejected` never overrides it);
+- a **no-op** with only a `RequestRejected`: nothing is written, the text stays readable and `recovery-apply` exits 0;
+- **unproven** with neither: `recovery-apply` exits 17 (`replay-failed`, the number of requests only) **before any write
+  and before any removal**, `recovery-check --with-db` counts it in `pending` and `unproven`, and
+  `--require-applied` exits 16. The restore is not opened.
+
+The absence of the request event in a backup taken before the request is **not** evidence that it was not accepted, and an
+event a replay wrote is not evidence of the original commit; a request the ledger holds (the backup was taken after it,
+an earlier replay wrote it, another request already restricts the material, or the material is absent) is skipped as
+before, with or without a receipt.
+
+**Settling an unproven request: `recovery-resolve`.** Run it against the **live** database (the one that handled the
+requests; the record from `IDEAPOT_RECOVERY_S3_*`). For each unproven request it reads the material's stream: when the
+request event named by the effect is in the ledger the commit succeeded and `RequestAccepted` is recorded; when it is not
+there, `RequestRejected` is recorded only with `--writers-stopped`, which is your statement that no commit is in flight
+(stop the servers and the daemon first). A `RequestRejected` the live ledger contradicts (a wrong `--writers-stopped`, or
+a refusal the hook wrote for a commit that landed late) is corrected on the next run: the ledger holds the request event,
+so `RequestAccepted` is recorded, and an acceptance always wins over a refusal in a restore. Without the flag an unproven
+request that is absent from the ledger stays unresolved and the command exits 16. Run it
+before taking the backup whose record you will restore with, and again whenever `recovery-check --with-db` reports
+`unproven` above 0; a record written before this change holds deletion effects without receipts and restores as unproven
+until it is resolved. The `deletion_head` now reaches the newest segment holding a deletion effect **or a receipt**, so an
+expected head taken from it admits only a record that kept the acceptance. The receipt kinds are new record tags (11 and
+12): a build from before this change rejects a record that holds one as an unknown kind (exit 12), so do not roll the
+binary back once a receipt was written; the record is extended in place because no real installation's record exists yet.
 
 **When the gate passes.** The restored instance is safe to reopen only because the record of the store it used was
 proven continuous up to a head not older than the backup's and everything in it is applied. That is an authoritative

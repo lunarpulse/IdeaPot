@@ -262,9 +262,15 @@ test("a deletion is confirmed to the requester only after every operator step, a
     const head = /head=(\d+:[0-9a-f]{64})/.exec(checked.stdout)?.[1];
     expect(head, "recovery-check prints the record head").toBeTruthy();
     expect(Number(/deletions=(\d+)/.exec(checked.stdout)?.[1] ?? "0")).toBeGreaterThanOrEqual(1);
+    // The accepted request carries its commit receipt in the record, so nothing is left unproven.
+    expect(checked.stdout, "the accepted request is proven by its receipt").toMatch(/\bunproven=0\b/);
     const applied = operator(["recovery-apply", "--expected-head", head!]);
     expectExit(applied, 0, "recovery-apply");
     expect(Number(/deletions=(\d+)/.exec(applied.stdout)?.[1] ?? "0")).toBeGreaterThanOrEqual(1);
+    // Nothing to settle: every request of the record carries its receipt, so the live-database resolution changes nothing.
+    const resolved = operator(["recovery-resolve"]);
+    expectExit(resolved, 0, "recovery-resolve");
+    expect(resolved.stdout, "recovery-resolve finds every request settled").toMatch(/accepted=0 rejected=0 unresolved=0/);
     expectExit(statusOf(), 0, "deletion-status after the replay");
     await openEvidence(owner, topic);
     await expect(materialState(record)).toContainText(stage.confirmed);

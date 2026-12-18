@@ -6,9 +6,23 @@
 //! longer one (same ids): stage A is what the dump holds, stage B the
 //! restrictions applied after the backup, stage C a topic that only exists
 //! after the backup.
+//!
+//! [`recovery_unaccepted_scenario`] is the 8.14 history: deletion requests
+//! whose ledger commit was refused, failed, cancelled or accepted, and what a
+//! restore of the old dump may do with each.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::{future::Future, sync::Arc};
+use std::{
+    future::Future,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
+
+use async_trait::async_trait;
+use parking_lot::Mutex;
+use tokio::sync::Notify;
 
 use super::{
     blob_memory::MemoryBlobStore,
@@ -19,11 +33,16 @@ use super::{
     recovery_memory::MemoryRecoveryRecord,
 };
 use crate::ports::realtime::EventScope;
-use crate::recovery_erasure::{count_unerased, erase_restored, RestoredErasurePorts};
-use crate::recovery_replay::{
-    confirm_deletions, count_pending, gate, replay, Reflected, ReplayError, ReplayPorts,
-    ReplayReport,
+use crate::ports::{CommandExecutionGuard, CommitReceipt, RecoveryRecordError};
+use crate::recovery::{EffectKind, RecordHead, RecoveryEffect, Segment};
+use crate::recovery_erasure::{
+    count_unerased, erase_restored, restore_apply, RestoredErasurePorts,
 };
+use crate::recovery_replay::{
+    confirm_deletions, count_pending, count_unproven, gate, import_chain, replay, Reflected,
+    ReplayError, ReplayPorts, ReplayReport,
+};
+use crate::recovery_resolve::{resolve_unproven, Resolution};
 use crate::*;
 
 pub const OWNER: u128 = 1;
@@ -280,13 +299,24 @@ impl Script {
     /// material's original text. `commit` must be a recording port: the
     /// request is refused without a verified record.
     pub async fn request_deletion(&self, commit: &dyn CommitPort, material: u128) {
-        self.owner_workbench_command(
+        self.try_request_deletion(commit, material).await.unwrap();
+    }
+
+    /// [`Self::request_deletion`] with the service's answer, for a commit
+    /// that is made to fail.
+    pub async fn try_request_deletion(
+        &self,
+        commit: &dyn CommitPort,
+        material: u128,
+    ) -> Result<(), WorkbenchError> {
+        self.try_owner_workbench_command(
             commit,
             ideapot_wire::workbench::WorkbenchActionWire::RequestMaterialDeletion {
                 material_id: id(material),
             },
         )
-        .await;
+        .await
+        .map(|_| ())
     }
 
     /// One workbench command of the owner on the scenario's topic, through
@@ -296,6 +326,16 @@ impl Script {
         commit: &dyn CommitPort,
         action: ideapot_wire::workbench::WorkbenchActionWire,
     ) {
+        self.try_owner_workbench_command(commit, action)
+            .await
+            .unwrap();
+    }
+
+    async fn try_owner_workbench_command(
+        &self,
+        commit: &dyn CommitPort,
+        action: ideapot_wire::workbench::WorkbenchActionWire,
+    ) -> Result<ideapot_wire::workbench::WorkbenchResultWire, WorkbenchError> {
         let blobs = MemoryBlobStore::new();
         let extraction = StubExtractionPort::new();
         handle_workbench(
@@ -317,7 +357,6 @@ impl Script {
             },
         )
         .await
-        .unwrap();
     }
 
     /// A topic that only exists after the dump, with a member admitted and removed.
@@ -586,8 +625,12 @@ where
 
     let verified = gate(record.as_ref(), None).await.unwrap();
     let effects = verified.effects();
-    assert_eq!(effects.len(), 1);
+    // The request's effect, then the receipt of its accepted commit.
+    assert_eq!(effects.len(), 2);
+    assert_eq!(effects[0].kind, EffectKind::MaterialDeletionRequested);
+    assert_eq!(effects[1].kind, EffectKind::RequestAccepted);
     let cause = effects[0].cause_event_id;
+    assert_eq!(effects[1].cause_event_id, cause);
     let positions = verified.deletion_positions();
     assert_eq!(positions.len(), 1);
     assert_eq!(
@@ -598,8 +641,16 @@ where
         ),
         (cause, id(WITHDRAWN_MATERIAL), topic)
     );
-    assert_eq!(positions[0].head(), verified.head);
-    assert_eq!(verified.deletion_head(), Some(verified.head));
+    assert_ne!(
+        positions[0].head(),
+        verified.head,
+        "the receipt follows the effect in its own segment"
+    );
+    assert_eq!(
+        verified.deletion_head(),
+        Some(verified.head),
+        "the deletion head reaches the receipt"
+    );
 
     let (old_ports, eraser) = fresh().await;
     let old = dump(old_ports).await;
@@ -622,7 +673,11 @@ where
     }
     let missing = confirm_deletions(replay_ports, &effects).await.unwrap();
     assert_eq!(missing.len(), 1);
-    assert_eq!(missing[0].reflected, Reflected::Missing);
+    assert_eq!(
+        missing[0].reflected,
+        Reflected::Missing,
+        "the receipt proves the request, so the replay applies it"
+    );
     assert!(!missing[0].reflected.is_durable());
     assert_eq!(missing[0].request_event_id, None);
     assert_eq!(count_pending(replay_ports, &effects).await.unwrap(), 1);
@@ -733,4 +788,434 @@ where
     assert_eq!(count_unerased(erasure, &effects).await.unwrap(), 0);
     assert_eq!(old.all_events().await.len(), events_before + 1);
     assert_eq!(record.segments(), record_before);
+}
+
+/// What the commit port in front of the real one does with the next batch
+/// that carries a deletion request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    /// A version conflict: nothing was applied.
+    Conflict,
+    /// The result is unknown.
+    Unavailable,
+    /// The commit never returns; the caller's future is dropped instead.
+    Hang,
+}
+
+struct FaultingCommit {
+    inner: Arc<dyn CommitPort>,
+    next: Mutex<Option<Fault>>,
+    /// Notified once a batch reached a `Hang`.
+    reached: Notify,
+}
+
+impl FaultingCommit {
+    fn new(inner: Arc<dyn CommitPort>) -> Self {
+        Self {
+            inner,
+            next: Mutex::new(None),
+            reached: Notify::new(),
+        }
+    }
+
+    fn arm(&self, fault: Fault) {
+        *self.next.lock() = Some(fault);
+    }
+}
+
+#[async_trait]
+impl CommitPort for FaultingCommit {
+    async fn acquire_command_guard(
+        &self,
+        key: &IdempotencyKey,
+    ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
+        self.inner.acquire_command_guard(key).await
+    }
+
+    async fn lookup_idempotent(
+        &self,
+        key: &IdempotencyKey,
+        request_digest: [u8; 32],
+    ) -> Result<Option<CommitReceipt>, PortError> {
+        self.inner.lookup_idempotent(key, request_digest).await
+    }
+
+    async fn commit(&self, batch: CommitBatch) -> Result<CommitReceipt, PortError> {
+        let carries_request = batch
+            .events
+            .iter()
+            .any(|recorded| matches!(recorded.event, DomainEvent::MaterialDeletionRequested(_)));
+        let fault = if carries_request {
+            let mut next = self.next.lock();
+            next.take()
+        } else {
+            None
+        };
+        match fault {
+            None => self.inner.commit(batch).await,
+            Some(Fault::Conflict) => Err(PortError::Conflict),
+            Some(Fault::Unavailable) => Err(PortError::Unavailable("injected failure".into())),
+            Some(Fault::Hang) => {
+                self.reached.notify_one();
+                std::future::pending().await
+            }
+        }
+    }
+
+    fn records_restrictions(&self) -> bool {
+        self.inner.records_restrictions()
+    }
+}
+
+/// The record, able to refuse every append that holds only commit outcomes:
+/// a commit that succeeded whose receipt could not be written.
+struct FlakyOutcomes {
+    inner: Arc<MemoryRecoveryRecord>,
+    refuse_outcomes: AtomicBool,
+}
+
+#[async_trait]
+impl RecoveryRecordPort for FlakyOutcomes {
+    async fn init(&self, installation_id: Uuid) -> Result<RecordHead, RecoveryRecordError> {
+        self.inner.init(installation_id).await
+    }
+
+    async fn append(&self, effects: &[RecoveryEffect]) -> Result<RecordHead, RecoveryRecordError> {
+        if self.refuse_outcomes.load(Ordering::SeqCst)
+            && effects.iter().all(|effect| effect.kind.is_outcome())
+        {
+            return Err(RecoveryRecordError::Unavailable("injected failure".into()));
+        }
+        self.inner.append(effects).await
+    }
+
+    async fn head(&self) -> Result<Option<RecordHead>, RecoveryRecordError> {
+        self.inner.head().await
+    }
+
+    async fn read_all(&self) -> Result<Vec<Segment>, RecoveryRecordError> {
+        self.inner.read_all().await
+    }
+}
+
+/// A restore must not erase, or open, on a deletion request nobody proved
+/// (8.14). Through a real `RecordingCommitPort` over a commit port that can
+/// fail, five requests are made after the backup:
+///
+/// 1. `WITHDRAWN_MATERIAL`, refused with a version conflict (`Rejected`);
+/// 2. the same, the commit fails with an unknown result (no outcome);
+/// 3. the same, the server function is cancelled in the commit (no outcome);
+/// 4. `SHARED_MATERIAL`, accepted (`Accepted`);
+/// 5. `WITHDRAWN_MATERIAL`, committed, but its receipt could not be written
+///    (no outcome, the event is in the live ledger).
+///
+/// The old dump restored with that record is refused before anything is
+/// written or erased (3 unproven requests); the refusal alone is a noop that
+/// leaves the text readable; the accepted request is applied and its text
+/// removed; `resolve_unproven` against the live ledger settles the rest (the
+/// committed one accepted, the others refused only with the writers stopped,
+/// never by an event a replay wrote), and the resolved record restores.
+///
+/// `fresh` hands out a new, empty store and its deleting role each call (the
+/// first call serves the live history, the second the old dump).
+pub async fn recovery_unaccepted_scenario<F, Fut>(fresh: F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = (PersistencePorts, Arc<dyn ContentEraserPort>)>,
+{
+    let (live_ports, _) = fresh().await;
+    let live_reader = live_ports.reader.clone();
+    let mut script = Script::new(live_ports);
+    let memory = Arc::new(MemoryRecoveryRecord::default());
+    memory.init(id(0x1418)).await.unwrap();
+    let flaky = Arc::new(FlakyOutcomes {
+        inner: memory.clone(),
+        refuse_outcomes: AtomicBool::new(false),
+    });
+    let faulting = Arc::new(FaultingCommit::new(script.ports.commit.clone()));
+    let commit = RecordingCommitPort::new(faulting.clone(), flaky.clone());
+    script.stage_a(&commit).await;
+
+    // 1. A version conflict: nothing was applied.
+    faulting.arm(Fault::Conflict);
+    assert!(script
+        .try_request_deletion(&commit, WITHDRAWN_MATERIAL)
+        .await
+        .is_err());
+    // 2. A failed commit whose outcome is unknown.
+    faulting.arm(Fault::Unavailable);
+    assert!(script
+        .try_request_deletion(&commit, WITHDRAWN_MATERIAL)
+        .await
+        .is_err());
+    // 3. A cancelled server function: the future is dropped inside the commit.
+    faulting.arm(Fault::Hang);
+    {
+        let cancelled = script.try_request_deletion(&commit, WITHDRAWN_MATERIAL);
+        tokio::pin!(cancelled);
+        tokio::select! {
+            _ = &mut cancelled => panic!("the commit must not return"),
+            () = faulting.reached.notified() => {}
+        }
+    }
+    // 4. An accepted request on the other material.
+    script.request_deletion(&commit, SHARED_MATERIAL).await;
+    // 5. A commit that succeeded; its receipt could not be written.
+    flaky.refuse_outcomes.store(true, Ordering::SeqCst);
+    script.request_deletion(&commit, WITHDRAWN_MATERIAL).await;
+    flaky.refuse_outcomes.store(false, Ordering::SeqCst);
+    let topic = script.topic;
+
+    let verified = gate(memory.as_ref(), None).await.unwrap();
+    let effects = verified.effects();
+    assert_eq!(
+        effects.iter().map(|effect| effect.kind).collect::<Vec<_>>(),
+        [
+            EffectKind::MaterialDeletionRequested,
+            EffectKind::RequestRejected,
+            EffectKind::MaterialDeletionRequested,
+            EffectKind::MaterialDeletionRequested,
+            EffectKind::MaterialDeletionRequested,
+            EffectKind::RequestAccepted,
+            EffectKind::MaterialDeletionRequested,
+        ]
+    );
+    assert_eq!(effects[1].cause_event_id, effects[0].cause_event_id);
+    assert_eq!(effects[5].cause_event_id, effects[4].cause_event_id);
+    let causes: std::collections::BTreeSet<Uuid> =
+        effects.iter().map(|effect| effect.cause_event_id).collect();
+    assert_eq!(causes.len(), 5, "five distinct requests");
+
+    // The live ledger still knows which commit happened: settle on a copy of
+    // the record (the live store is retired once the old dump is requested).
+    let resolved_record = Arc::new(MemoryRecoveryRecord::default());
+    import_chain(resolved_record.as_ref(), &verified)
+        .await
+        .unwrap();
+    let first = resolve_unproven(
+        resolved_record.as_ref(),
+        live_reader.as_ref(),
+        &effects,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        first,
+        Resolution {
+            accepted: 1,
+            rejected: 0,
+            unresolved: 2
+        },
+        "the committed request is accepted; the other two stay open without --writers-stopped"
+    );
+    let after_first = gate(resolved_record.as_ref(), None).await.unwrap();
+    assert_eq!(after_first.segments.len(), verified.segments.len() + 1);
+    let second = resolve_unproven(
+        resolved_record.as_ref(),
+        live_reader.as_ref(),
+        &after_first.effects(),
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        second,
+        Resolution {
+            accepted: 0,
+            rejected: 2,
+            unresolved: 0
+        }
+    );
+    let resolved = gate(resolved_record.as_ref(), None).await.unwrap();
+    let resolved_effects = resolved.effects();
+    let segments_resolved = resolved_record.segments();
+    assert_eq!(
+        resolve_unproven(
+            resolved_record.as_ref(),
+            live_reader.as_ref(),
+            &resolved_effects,
+            true
+        )
+        .await
+        .unwrap(),
+        Resolution::default()
+    );
+    assert_eq!(
+        resolved_record.segments(),
+        segments_resolved,
+        "nothing is appended when nothing is left to settle"
+    );
+
+    // A refusal the live ledger contradicts (a `--writers-stopped` assertion
+    // that proved wrong) is corrected by an acceptance, which always wins in a
+    // restore; a refusal the ledger agrees with is left alone.
+    let wrong = Arc::new(MemoryRecoveryRecord::default());
+    import_chain(wrong.as_ref(), &verified).await.unwrap();
+    wrong
+        .append(&[RecoveryEffect::rejected_for(&effects[6])])
+        .await
+        .unwrap();
+    let wrong_effects = gate(wrong.as_ref(), None).await.unwrap().effects();
+    assert_eq!(
+        resolve_unproven(wrong.as_ref(), live_reader.as_ref(), &wrong_effects, false)
+            .await
+            .unwrap(),
+        Resolution {
+            accepted: 1,
+            rejected: 0,
+            unresolved: 2
+        }
+    );
+    let corrected = gate(wrong.as_ref(), None).await.unwrap().effects();
+    assert_eq!(
+        corrected.last().map(|e| e.kind),
+        Some(EffectKind::RequestAccepted)
+    );
+    assert_eq!(
+        corrected.last().map(|e| e.cause_event_id),
+        Some(effects[6].cause_event_id)
+    );
+
+    // The old dump: both materials stored and readable, no request.
+    let (old_ports, eraser) = fresh().await;
+    let old = dump(old_ports).await;
+    assert_eq!(old.topic, topic);
+    let (wd_title, wd_body) = material_refs(WITHDRAWN_MATERIAL);
+    let (sh_title, sh_body) = material_refs(SHARED_MATERIAL);
+    let replayer = Replayer::default();
+    let replay_ports = replayer.plain(&old.ports);
+    let erasure = RestoredErasurePorts {
+        replay: replay_ports,
+        workbench: old.ports.workbench.as_ref(),
+        sessions: old.ports.sessions.as_ref(),
+        text: eraser.as_ref(),
+        blobs: None,
+    };
+    let events_before = old.all_events().await.len();
+
+    // The record as it stands: three requests are unproven, so the restore
+    // writes nothing, erases nothing and says it cannot be opened.
+    assert_eq!(count_unproven(replay_ports, &effects).await.unwrap(), 3);
+    assert_eq!(count_pending(replay_ports, &effects).await.unwrap(), 4);
+    assert_eq!(
+        replay(replay_ports, &effects).await,
+        Err(ReplayError::Unproven(3))
+    );
+    assert_eq!(
+        restore_apply(replay_ports, erasure, &effects).await,
+        Err(ReplayError::Unproven(3))
+    );
+    assert_eq!(old.all_events().await.len(), events_before);
+    for reference in [&wd_title, &wd_body, &sh_title, &sh_body] {
+        assert!(eraser.get(reference).await.unwrap().is_some());
+    }
+    assert!(old.material_readable(OWNER, WITHDRAWN_MATERIAL).await);
+    assert!(old.material_readable(OWNER, SHARED_MATERIAL).await);
+
+    // The refused request alone is a noop: nothing is written, the text stays.
+    let refused = restore_apply(replay_ports, erasure, &effects[..2])
+        .await
+        .unwrap();
+    assert_eq!(
+        refused.report,
+        ReplayReport {
+            applied: 0,
+            skipped: 0,
+            noop: 1
+        }
+    );
+    assert_eq!(refused.erased, 0);
+    assert_eq!(old.all_events().await.len(), events_before);
+    assert!(old.material_readable(OWNER, WITHDRAWN_MATERIAL).await);
+    assert!(eraser.get(&wd_body).await.unwrap().is_some());
+
+    // The accepted request the backup lacks is applied and its text removed.
+    let accepted = restore_apply(replay_ports, erasure, &effects[4..6])
+        .await
+        .unwrap();
+    assert_eq!(
+        accepted.report,
+        ReplayReport {
+            applied: 1,
+            skipped: 0,
+            noop: 0
+        }
+    );
+    assert_eq!(accepted.erased, 1);
+    assert_eq!(old.all_events().await.len(), events_before + 1);
+    assert!(!old.material_readable(OWNER, SHARED_MATERIAL).await);
+    for reference in [&sh_title, &sh_body] {
+        assert_eq!(eraser.get(reference).await.unwrap(), None);
+    }
+    assert!(old.material_readable(OWNER, WITHDRAWN_MATERIAL).await);
+    for reference in [&wd_title, &wd_body] {
+        assert!(eraser.get(reference).await.unwrap().is_some());
+    }
+
+    // The whole record is still refused for the three that stay unproven.
+    assert_eq!(
+        replay(replay_ports, &effects).await,
+        Err(ReplayError::Unproven(3))
+    );
+    assert_eq!(old.all_events().await.len(), events_before + 1);
+    assert!(old.material_readable(OWNER, WITHDRAWN_MATERIAL).await);
+
+    // Resolved against the live ledger, the record restores: the committed
+    // request is applied and removed, the refused and cancelled ones are noops.
+    assert_eq!(
+        count_unproven(replay_ports, &resolved_effects)
+            .await
+            .unwrap(),
+        0
+    );
+    let restored = restore_apply(replay_ports, erasure, &resolved_effects)
+        .await
+        .unwrap();
+    assert_eq!(
+        restored.report,
+        ReplayReport {
+            applied: 1,
+            skipped: 1,
+            noop: 3
+        }
+    );
+    assert_eq!(restored.erased, 2);
+    assert_eq!(old.all_events().await.len(), events_before + 2);
+    assert!(!old.material_readable(OWNER, WITHDRAWN_MATERIAL).await);
+    assert!(!old.material_readable(OWNER, SHARED_MATERIAL).await);
+    for reference in [&wd_title, &wd_body, &sh_title, &sh_body] {
+        assert_eq!(eraser.get(reference).await.unwrap(), None);
+    }
+    assert_eq!(
+        count_pending(replay_ports, &resolved_effects)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(count_unerased(erasure, &resolved_effects).await.unwrap(), 0);
+
+    // An event a replay wrote is not evidence of the original commit: against
+    // this restored ledger the unsettled requests stay open.
+    let untouched = Arc::new(MemoryRecoveryRecord::default());
+    import_chain(untouched.as_ref(), &verified).await.unwrap();
+    assert_eq!(
+        resolve_unproven(
+            untouched.as_ref(),
+            old.ports.reader.as_ref(),
+            &effects,
+            false
+        )
+        .await
+        .unwrap(),
+        Resolution {
+            accepted: 0,
+            rejected: 0,
+            unresolved: 3
+        }
+    );
+    assert_eq!(untouched.segments().len(), verified.segments.len());
+
+    // The restores never wrote to the record.
+    assert_eq!(memory.segments(), verified.segments);
 }

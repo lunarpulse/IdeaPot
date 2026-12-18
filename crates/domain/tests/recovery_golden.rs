@@ -84,6 +84,8 @@ fn effect(kind: EffectKind) -> RecoveryEffect {
             e.grant_id = Some(id(7));
             e.actor_id = Some(id(3));
         }
+        // A commit outcome carries the cause id and the stamp only.
+        EffectKind::RequestAccepted | EffectKind::RequestRejected => {}
     }
     e
 }
@@ -153,8 +155,8 @@ fn vectors() -> Vec<(&'static str, Vec<Vec<u8>>, Expect)> {
         ),
         (
             "unknown_next_kind",
-            vec![flip(fb.clone(), FIRST_KIND, 0x0b)],
-            Expect::Decode(DecodeError::UnknownKind(11)),
+            vec![flip(fb.clone(), FIRST_KIND, 0x0d)],
+            Expect::Decode(DecodeError::UnknownKind(13)),
         ),
         (
             "truncated",
@@ -283,6 +285,58 @@ fn recovery_vectors_match_committed_files_and_fail_as_expected() {
 fn all_kinds_vector_holds_every_kind_once() {
     let kinds: Vec<u8> = full().effects.iter().map(|e| e.kind.tag()).collect();
     assert_eq!(kinds, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+}
+
+#[test]
+fn commit_outcomes_round_trip_in_a_chain_and_carry_the_cause_only() {
+    let intent = effect(EffectKind::MaterialDeletionRequested);
+    let accepted = RecoveryEffect::accepted_for(&intent);
+    let rejected = RecoveryEffect::rejected_for(&intent);
+    assert_eq!(
+        (accepted.kind.tag(), rejected.kind.tag()),
+        (11, 12),
+        "the marker tags are part of the codec"
+    );
+    for marker in [&accepted, &rejected] {
+        assert_eq!(marker.cause_event_id, intent.cause_event_id);
+        assert_eq!(marker.recorded_at, intent.recorded_at);
+        assert_eq!(marker.cause_position, None);
+        assert_eq!(
+            (
+                marker.topic_id,
+                marker.share_id,
+                marker.member_id,
+                marker.material_id,
+                marker.account_id,
+                marker.grant_id,
+                marker.actor_id
+            ),
+            (None, None, None, None, None, None, None)
+        );
+        assert_eq!((&marker.provider, &marker.purpose), (&None, &None));
+    }
+
+    let after = genesis().next(vec![intent.clone()]);
+    let outcome = after.next(vec![accepted.clone(), rejected.clone()]);
+    let bytes = outcome.encode();
+    assert_eq!(Segment::decode(&bytes), Ok(outcome.clone()));
+    assert_eq!(
+        verify_chain(&[genesis(), after, outcome.clone()]),
+        Ok(outcome.head())
+    );
+
+    // The material, topic and person of the request never reach a marker's bytes.
+    let marker_only = genesis().next(vec![accepted.clone(), rejected]).encode();
+    for secret in [id(2), id(3), id(5)] {
+        assert!(!marker_only
+            .windows(16)
+            .any(|window| window == secret.as_bytes().as_slice()));
+    }
+
+    let mut shaped = accepted;
+    shaped.material_id = Some(id(5));
+    let bytes = Segment::seal(id(INSTALLATION), 1, [1u8; 32], vec![shaped]).encode();
+    assert_eq!(Segment::decode(&bytes), Err(DecodeError::BadShape));
 }
 
 #[test]

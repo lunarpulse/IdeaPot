@@ -12,6 +12,7 @@ pub mod projections;
 pub mod recovery_commit;
 pub mod recovery_erasure;
 pub mod recovery_replay;
+pub mod recovery_resolve;
 pub use ideapot_domain::recovery;
 pub mod services;
 pub mod testkit;

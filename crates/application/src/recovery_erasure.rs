@@ -74,7 +74,10 @@ struct DeletionRequest {
 
 /// The requests of `effects` the restored ledger holds, once each. A request
 /// not in the ledger is an error when `require`, and otherwise left to the
-/// replay's pending count.
+/// replay's pending count. A request the record refused (`Unaccepted`) never
+/// happened and has nothing to remove; an unproven one is an error when
+/// `require` (the replay already refused it) and otherwise left to the
+/// pending count: nothing is removed for a request nobody proved.
 async fn requests(
     ports: &RestoredErasurePorts<'_>,
     effects: &[RecoveryEffect],
@@ -84,13 +87,14 @@ async fn requests(
     let mut found = Vec::new();
     for confirmation in confirm_deletions(ports.replay, effects).await? {
         match confirmation.reflected {
-            Reflected::TargetAbsent => continue,
+            Reflected::TargetAbsent | Reflected::Unaccepted => continue,
             Reflected::Missing if require => {
                 return Err(ReplayError::Inconsistent(
                     "a deletion request of the record is not in the restored ledger".into(),
                 ));
             }
-            Reflected::Missing => continue,
+            Reflected::Unproven if require => return Err(ReplayError::Unproven(1)),
+            Reflected::Missing | Reflected::Unproven => continue,
             Reflected::Original | Reflected::Replayed | Reflected::ByOtherRequest => {}
         }
         let request_event_id = confirmation.request_event_id.ok_or_else(|| {

@@ -10,7 +10,9 @@ mod erasure;
 use super::officialization::officialization_events;
 use super::*;
 use crate::recovery::{EffectKind, RecoveryEffect};
-use crate::recovery_replay::{count_pending, replay as replay_record, ReplayPorts, ReplayReport};
+use crate::recovery_replay::{
+    count_pending, count_unproven, replay as replay_record, ReplayError, ReplayPorts, ReplayReport,
+};
 use crate::services::sharing_policy::{designate_sharing_admin, SharingPolicyCommandPorts};
 use crate::services::workbench::{TopicWorkbenchService, WorkbenchError};
 use crate::testkit::{
@@ -482,7 +484,11 @@ pub(super) async fn material_deletion(
         .expect("material_deletion: the request is in the stream");
     assert_eq!(requested_by, owner);
     let effects = recorder.appended_effects();
-    assert_eq!(effects.len(), 1);
+    assert_eq!(
+        effects.len(),
+        2,
+        "the effect, then the receipt of the commit"
+    );
     assert_eq!(effects[0].kind, EffectKind::MaterialDeletionRequested);
     assert_eq!(effects[0].cause_event_id, cause);
     assert_eq!(
@@ -493,8 +499,19 @@ pub(super) async fn material_deletion(
         ),
         (Some(TOPIC), Some(FIRST), Some(owner))
     );
+    assert_eq!(effects[1].kind, EffectKind::RequestAccepted);
+    assert_eq!(effects[1].cause_event_id, cause);
+    assert_eq!(
+        (
+            effects[1].topic_id,
+            effects[1].material_id,
+            effects[1].actor_id
+        ),
+        (None, None, None),
+        "the receipt carries the cause only"
+    );
     transcript.push_str(
-        "material_deletion_accepted: registrant events=1 effects=1 cause=event_id version=2\n",
+        "material_deletion_accepted: registrant events=1 effects=1 receipts=1 cause=event_id version=2\n",
     );
 
     // Repeated and concurrent requests share the first result and write nothing.
@@ -522,9 +539,13 @@ pub(super) async fn material_deletion(
         "material_deletion: a refused caller cannot reuse a stored key"
     );
     assert_eq!(total(&p).await, events_after_first);
-    assert_eq!(recorder.appended_effects().len(), 1);
+    assert_eq!(
+        recorder.appended_effects().len(),
+        2,
+        "a repeated request records nothing more"
+    );
     assert_eq!(stream_len(&p, CONTROL).await, 1);
-    transcript.push_str("material_deletion_duplicates: same_key another_key administrator same_result events=1 effects=1 other_target conflict\n");
+    transcript.push_str("material_deletion_duplicates: same_key another_key administrator same_result events=1 effects=1 receipts=1 other_target conflict\n");
 
     // What each reader gets: no row and no text of the blocked material, for
     // anyone; a progress row only for those who may ask.
@@ -743,6 +764,11 @@ pub(super) async fn material_deletion(
         effects_before + 1,
         "material_deletion: the confirmed intent outlives a failed commit"
     );
+    assert_ne!(
+        recorder.appended_effects().last().map(|effect| effect.kind),
+        Some(EffectKind::RequestAccepted),
+        "material_deletion: a failed commit has no receipt"
+    );
     assert!(request_event(&p, FAILING).await.is_none());
     let retried = rig
         .send(owner, 0x81350, delete(FAILING))
@@ -753,14 +779,23 @@ pub(super) async fn material_deletion(
         .await
         .expect("material_deletion: the retry committed");
     let effects = recorder.appended_effects();
-    assert_eq!(effects.len(), effects_before + 2);
+    assert_eq!(
+        effects.len(),
+        effects_before + 3,
+        "material_deletion: the failed attempt's effect, the retry's effect and its receipt"
+    );
     assert!(
         effects[effects_before..]
             .iter()
             .all(|effect| effect.cause_event_id == cause),
         "material_deletion: a retry names the same cause"
     );
-    transcript.push_str("material_deletion_failure: record_down nothing_written commit_failed intent_kept retry same_cause\n");
+    assert_eq!(
+        effects[effects_before + 2].kind,
+        EffectKind::RequestAccepted,
+        "material_deletion: the receipt follows the successful commit"
+    );
+    transcript.push_str("material_deletion_failure: record_down nothing_written commit_failed intent_kept no_receipt retry same_cause receipt\n");
 
     // The record and the database agree: every cause is a request in the
     // ledger, so the restore check counts nothing pending. An effect of another
@@ -777,16 +812,22 @@ pub(super) async fn material_deletion(
         clock: &clock,
     };
     let effects = recorder.appended_effects();
-    assert!(effects
-        .iter()
-        .all(|effect| effect.kind == EffectKind::MaterialDeletionRequested));
+    assert!(effects.iter().all(|effect| matches!(
+        effect.kind,
+        EffectKind::MaterialDeletionRequested | EffectKind::RequestAccepted
+    )));
     assert_eq!(count_pending(ports, &effects).await, Ok(0));
+    assert_eq!(count_unproven(ports, &effects).await, Ok(0));
     let report = replay_record(ports, &effects)
         .await
         .expect("material_deletion: replay of proven requests");
+    let intents = effects
+        .iter()
+        .filter(|effect| effect.kind == EffectKind::MaterialDeletionRequested)
+        .count();
     assert_eq!(
         (report.applied, report.noop, report.skipped),
-        (0, 0, effects.len())
+        (0, 0, intents)
     );
     let orphan = RecoveryEffect {
         cause_event_id: fixture_uuid(0x81bad),
@@ -816,7 +857,59 @@ pub(super) async fn material_deletion(
         before,
         "material_deletion: a noop writes nothing"
     );
-    transcript.push_str("material_deletion_recovery: causes_in_ledger pending=0 replay_skipped orphan_noop target_absent_noop writes=0\n");
+
+    // A request the database lacks restores only on proof: the effect of a
+    // material that exists and carries no request is applied with the receipt
+    // of its accepted commit, a noop with the receipt of its refusal, and
+    // unproven (a restore refuses it before any write) with neither.
+    let intent = RecoveryEffect {
+        material_id: Some(CONTROL),
+        cause_event_id: fixture_uuid(0x81d0),
+        ..effects[0].clone()
+    };
+    let before = total(&p).await;
+    assert_eq!(
+        count_pending(ports, std::slice::from_ref(&intent)).await,
+        Ok(1)
+    );
+    assert_eq!(
+        count_unproven(ports, std::slice::from_ref(&intent)).await,
+        Ok(1)
+    );
+    assert_eq!(
+        replay_record(ports, std::slice::from_ref(&intent)).await,
+        Err(ReplayError::Unproven(1))
+    );
+    let accepted = [intent.clone(), RecoveryEffect::accepted_for(&intent)];
+    assert_eq!(count_pending(ports, &accepted).await, Ok(1));
+    assert_eq!(count_unproven(ports, &accepted).await, Ok(0));
+    let refused = [intent.clone(), RecoveryEffect::rejected_for(&intent)];
+    assert_eq!(count_pending(ports, &refused).await, Ok(0));
+    assert_eq!(count_unproven(ports, &refused).await, Ok(0));
+    assert_eq!(
+        replay_record(ports, &refused).await,
+        Ok(ReplayReport {
+            applied: 0,
+            skipped: 0,
+            noop: 1
+        })
+    );
+    let both = [
+        intent.clone(),
+        RecoveryEffect::rejected_for(&intent),
+        RecoveryEffect::accepted_for(&intent),
+    ];
+    assert_eq!(
+        count_pending(ports, &both).await,
+        Ok(1),
+        "material_deletion: an acceptance wins over a refusal"
+    );
+    assert_eq!(
+        total(&p).await,
+        before,
+        "material_deletion: unproven and refused write nothing"
+    );
+    transcript.push_str("material_deletion_recovery: causes_in_ledger pending=0 replay_skipped orphan_noop target_absent_noop writes=0 accepted_pending refused_noop unproven_refused acceptance_wins\n");
     Box::pin(dependent_copies(h, owner, reader, admin, transcript)).await;
     Box::pin(online_copies(h, owner, reader, admin, transcript)).await;
 }

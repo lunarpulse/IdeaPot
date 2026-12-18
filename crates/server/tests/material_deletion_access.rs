@@ -470,7 +470,9 @@ async fn the_request_is_judged_by_the_session_and_recorded_before_it_is_accepted
     submit(admin, Uuid::now_v7(), topic, delete(control))
         .await
         .expect("administrator request");
-    assert_eq!(recorder.appended_effects().len(), 2);
+    // Each accepted request is recorded twice: its effect before the commit
+    // and its receipt after it (the repeated key commits nothing).
+    assert_eq!(recorder.appended_effects().len(), 4);
 
     // What each session reads back.
     let owner_view =
@@ -539,7 +541,8 @@ async fn the_request_is_judged_by_the_session_and_recorded_before_it_is_accepted
     submit(owner, retry_key, topic, delete(third))
         .await
         .expect("retry once the record is back");
-    assert_eq!(recorder.appended_effects().len(), effects + 1);
+    // The effect and its receipt: the failed attempt never reached the commit.
+    assert_eq!(recorder.appended_effects().len(), effects + 2);
     // Files and offline records: the registrant and an administrator are
     // accepted, the original is then unreadable, and everyone else is refused
     // as for text.
@@ -632,7 +635,7 @@ async fn the_request_is_judged_by_the_session_and_recorded_before_it_is_accepted
     submit(admin, Uuid::now_v7(), topic, delete(offline))
         .await
         .expect("an administrator asks to delete an offline record");
-    assert_eq!(recorder.appended_effects().len(), effects + 2);
+    assert_eq!(recorder.appended_effects().len(), effects + 4);
     for who in [owner, admin, member, outsider] {
         assert_eq!(
             download(who, topic, pdf).await,
@@ -703,7 +706,7 @@ async fn the_request_is_judged_by_the_session_and_recorded_before_it_is_accepted
     submit(owner, Uuid::now_v7(), topic, delete(connector))
         .await
         .expect("the registrant asks to delete a connector material");
-    assert_eq!(recorder.appended_effects().len(), effects + 1);
+    assert_eq!(recorder.appended_effects().len(), effects + 2);
     assert_eq!(
         with_request_principal(
             Some(actor(owner)),

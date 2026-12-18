@@ -27,6 +27,8 @@
 //! | `DataProcessingApprovalReplaced` | `DataProcessingApprovalSet` | `topic_id`, `provider`, `purpose` (the approval's key), `approver_id` (actor); the model, criteria and flags are NOT copied. It says "the approval of this key was replaced": a replay revokes what is active for the key and never grants |
 //! | `ConnectorScopeRevoked` | `ConnectorScopeRevoked` | `topic_id`, `grant_id`, `revoked_by` (actor); the connection name and the scope body and hash are NOT copied (they are not even in the revocation event). A `ConnectorScopeGranted` produces no effect: a grant is not a reduction, and a replay never grants |
 //! | `ScopeReduced` | reserved: no event produces it | `topic_id`, `member_id`, actor (shape only) |
+//! | `RequestAccepted` | not an event: the confirmed outcome of a deletion request's ledger commit | the cause event id of the request and its `recorded_at` only; no topic, material, actor or any other field. It says "this request's commit succeeded" and restricts nothing by itself |
+//! | `RequestRejected` | not an event: the confirmed refusal of a deletion request's ledger commit | the same two fields. It says "this request's commit was refused and applied nothing" |
 //!
 //! Every effect also carries the cause event id (`header.event_id`), the cause
 //! ledger position when the caller knows it (`None` from [`effects_of`], which
@@ -42,9 +44,11 @@
 //! the encoding except the trailing digest.
 //!
 //! Codec v1 was extended in place for `ConnectorScopeRevoked` (kind tag 9 and
-//! the `grant_id` option after `account_id`) and for `MaterialDeletionRequested`
-//! (kind tag 10, no new field). A reader of an earlier build rejects tag 10 as
-//! an unknown kind instead of skipping it. In-place extension is valid only
+//! the `grant_id` option after `account_id`), for `MaterialDeletionRequested`
+//! (kind tag 10, no new field) and for the two commit outcomes of a deletion
+//! request (`RequestAccepted` and `RequestRejected`, kind tags 11 and 12, no
+//! new field). A reader of an earlier build rejects tags 10, 11 and 12 as an
+//! unknown kind instead of skipping it. In-place extension is valid only
 //! until a real installation's record exists; once one does, any further
 //! addition needs a new codec version.
 
@@ -84,11 +88,24 @@ pub enum EffectKind {
     /// A `MaterialDeletionRequested` stopped any use of a material's original
     /// text: an older dump would still hold the text readable.
     MaterialDeletionRequested = 10,
+    /// The ledger commit of the deletion request this effect's cause names
+    /// succeeded. Written AFTER the commit, never restricts by itself and is
+    /// the only proof that a request the restored ledger lacks was accepted.
+    RequestAccepted = 11,
+    /// The ledger commit of the deletion request this effect's cause names was
+    /// refused and applied nothing (a conflict, a missing target, a denial).
+    RequestRejected = 12,
 }
 
 impl EffectKind {
     pub const fn tag(self) -> u8 {
         self as u8
+    }
+
+    /// Whether this kind records the outcome of a commit (a receipt) instead
+    /// of a restriction.
+    pub const fn is_outcome(self) -> bool {
+        matches!(self, Self::RequestAccepted | Self::RequestRejected)
     }
 
     pub const fn from_tag(tag: u8) -> Option<Self> {
@@ -103,6 +120,8 @@ impl EffectKind {
             8 => Self::DataProcessingApprovalReplaced,
             9 => Self::ConnectorScopeRevoked,
             10 => Self::MaterialDeletionRequested,
+            11 => Self::RequestAccepted,
+            12 => Self::RequestRejected,
             _ => return None,
         })
     }
@@ -210,6 +229,7 @@ const fn shape_of(kind: EffectKind) -> Shape {
             actor: true,
             ..none
         },
+        EffectKind::RequestAccepted | EffectKind::RequestRejected => none,
     }
 }
 
@@ -228,6 +248,10 @@ impl RecoveryEffect {
     }
 
     fn base(kind: EffectKind, event: &RecordedDomainEvent) -> Self {
+        Self::bare(kind, event.header.event_id, event.header.recorded_at)
+    }
+
+    fn bare(kind: EffectKind, cause_event_id: Uuid, recorded_at: i64) -> Self {
         Self {
             kind,
             topic_id: None,
@@ -239,10 +263,31 @@ impl RecoveryEffect {
             provider: None,
             purpose: None,
             actor_id: None,
-            cause_event_id: event.header.event_id,
+            cause_event_id,
             cause_position: None,
-            recorded_at: event.header.recorded_at,
+            recorded_at,
         }
+    }
+
+    /// The receipt that the ledger commit of `intent` (a
+    /// [`EffectKind::MaterialDeletionRequested`] effect) succeeded. It copies
+    /// the cause event id and the stamp and nothing else.
+    pub fn accepted_for(intent: &RecoveryEffect) -> Self {
+        Self::bare(
+            EffectKind::RequestAccepted,
+            intent.cause_event_id,
+            intent.recorded_at,
+        )
+    }
+
+    /// The receipt that the ledger commit of `intent` was refused and applied
+    /// nothing. It copies the cause event id and the stamp and nothing else.
+    pub fn rejected_for(intent: &RecoveryEffect) -> Self {
+        Self::bare(
+            EffectKind::RequestRejected,
+            intent.cause_event_id,
+            intent.recorded_at,
+        )
     }
 }
 
@@ -994,11 +1039,11 @@ mod tests {
 
     #[test]
     fn kind_tags_are_stable() {
-        for tag in 1..=10u8 {
+        for tag in 1..=12u8 {
             assert_eq!(EffectKind::from_tag(tag).map(EffectKind::tag), Some(tag));
         }
         assert_eq!(EffectKind::from_tag(0), None);
-        assert_eq!(EffectKind::from_tag(11), None);
+        assert_eq!(EffectKind::from_tag(13), None);
     }
 
     #[test]
@@ -1112,12 +1157,98 @@ mod tests {
         let deletion = effects_of(&[deletion_requested_event(8)]).remove(0);
         assert_ne!(deletion.kind, withdrawn.kind);
         assert_eq!(EffectKind::from_tag(10), Some(deletion.kind));
-        assert_eq!(EffectKind::from_tag(11), None);
+        assert_eq!(EffectKind::from_tag(13), None);
 
         let mut shaped = deletion;
         shaped.member_id = Some(id(1));
         let bytes = Segment::seal(id(1), 1, [1u8; 32], vec![shaped]).encode();
         assert_eq!(Segment::decode(&bytes), Err(DecodeError::BadShape));
+    }
+
+    #[test]
+    fn a_commit_outcome_copies_the_cause_id_and_the_stamp_only() {
+        let intent = effects_of(&[deletion_requested_event(8)]).remove(0);
+        for (marker, kind, tag) in [
+            (
+                RecoveryEffect::accepted_for(&intent),
+                EffectKind::RequestAccepted,
+                11,
+            ),
+            (
+                RecoveryEffect::rejected_for(&intent),
+                EffectKind::RequestRejected,
+                12,
+            ),
+        ] {
+            assert_eq!(marker.kind, kind);
+            assert_eq!(marker.kind.tag(), tag);
+            assert!(marker.kind.is_outcome());
+            assert_eq!(
+                (
+                    marker.cause_event_id,
+                    marker.recorded_at,
+                    marker.cause_position
+                ),
+                (intent.cause_event_id, intent.recorded_at, None)
+            );
+            assert_eq!(
+                (
+                    marker.topic_id,
+                    marker.share_id,
+                    marker.member_id,
+                    marker.material_id
+                ),
+                (None, None, None, None)
+            );
+            assert_eq!(
+                (marker.account_id, marker.grant_id, marker.actor_id),
+                (None, None, None)
+            );
+            assert_eq!((&marker.provider, &marker.purpose), (&None, &None));
+            assert!(marker.shape_ok());
+
+            let bytes = Segment::genesis(id(1))
+                .next(vec![intent.clone(), marker.clone()])
+                .encode();
+            assert_eq!(
+                Segment::decode(&bytes).map(|s| s.effects),
+                Ok(vec![intent.clone(), marker.clone()])
+            );
+        }
+        assert!(!intent.kind.is_outcome());
+    }
+
+    #[test]
+    fn a_commit_outcome_with_any_other_field_does_not_decode() {
+        let intent = effects_of(&[deletion_requested_event(8)]).remove(0);
+        for marker in [
+            RecoveryEffect::accepted_for(&intent),
+            RecoveryEffect::rejected_for(&intent),
+        ] {
+            for shaped in [
+                RecoveryEffect {
+                    material_id: intent.material_id,
+                    ..marker.clone()
+                },
+                RecoveryEffect {
+                    topic_id: intent.topic_id,
+                    ..marker.clone()
+                },
+                RecoveryEffect {
+                    actor_id: intent.actor_id,
+                    ..marker.clone()
+                },
+                RecoveryEffect {
+                    provider: Some("provider-a".to_owned()),
+                    purpose: Some("summaries".to_owned()),
+                    ..marker.clone()
+                },
+            ] {
+                assert!(!shaped.shape_ok());
+                let bytes = Segment::seal(id(1), 1, [1u8; 32], vec![shaped]).encode();
+                assert_eq!(Segment::decode(&bytes), Err(DecodeError::BadShape));
+            }
+        }
     }
 
     fn scope_revoked_event(n: u128) -> RecordedDomainEvent {

@@ -16,7 +16,8 @@ use ideapot_application::{
     testkit::{
         conformance::persistence::PersistencePorts,
         recovery_replay_scenario::{
-            recovery_deletion_scenario, recovery_replay_scenario, scenario_principals,
+            recovery_deletion_scenario, recovery_replay_scenario, recovery_unaccepted_scenario,
+            scenario_principals,
         },
     },
     ContentEraserPort, Uuid,
@@ -175,6 +176,22 @@ async fn recovery_replay_scenario_holds_on_postgres() {
     // throwaway database before its payload is rethrown.
     let result =
         tokio::spawn(async move { recovery_replay_scenario(|| suite.fresh()).await }).await;
+    pg.finish().await;
+    if let Err(error) = result {
+        std::panic::resume_unwind(error.into_panic());
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL 18.6 via DATABASE_URL or Docker"]
+async fn recovery_unaccepted_scenario_holds_on_postgres() {
+    let pg = Arc::new(Pg::start().await);
+    let suite = Arc::clone(&pg);
+    let result =
+        tokio::spawn(
+            async move { recovery_unaccepted_scenario(|| suite.fresh_with_eraser()).await },
+        )
+        .await;
     pg.finish().await;
     if let Err(error) = result {
         std::panic::resume_unwind(error.into_panic());

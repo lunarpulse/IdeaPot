@@ -15,9 +15,10 @@ use ideapot_application::ports::{RecoveryRecordError, RecoveryRecordPort};
 use ideapot_application::recovery::{EffectKind, RecordHead, RecoveryEffect};
 use ideapot_application::recovery_erasure::{pending_total, restore_apply, RestoredErasurePorts};
 use ideapot_application::recovery_replay::{
-    chain_from_files, gate, import_chain, segment_file_name, GateError, ImportError, ReplayError,
-    ReplayPorts, VerifiedRecord,
+    chain_from_files, count_unproven, gate, import_chain, segment_file_name, GateError,
+    ImportError, ReplayError, ReplayPorts, VerifiedRecord,
 };
+use ideapot_application::recovery_resolve::{resolve_unproven, Resolution, ResolveError};
 use ideapot_application::BlobEraserPort;
 
 use crate::bytes::hex;
@@ -61,12 +62,19 @@ impl From<ReplayError> for Fail {
     }
 }
 
+impl From<ResolveError> for Fail {
+    fn from(error: ResolveError) -> Self {
+        Self::new(error.exit_code(), error.class(), error.detail())
+    }
+}
+
 /// Runs one `recovery-*` command and returns its exit code.
 pub async fn run(command: &str, args: &[String]) -> i32 {
     let outcome = match command {
         "recovery-init" => init(args).await,
         "recovery-check" => check(args).await,
         "recovery-apply" => apply(args).await,
+        "recovery-resolve" => resolve(args).await,
         "recovery-export" => export(args).await,
         "recovery-import" => import(args).await,
         _ => Err(Fail::usage("unknown recovery command")),
@@ -243,18 +251,24 @@ pub(crate) fn erasure_ports<'a>(
 }
 
 /// Counts pending effects through the UNDECORATED commit port (never written):
-/// the effects a replay would still apply plus the restored deletion requests
-/// whose removal reading does not confirm.
-async fn pending_of(effects: &[RecoveryEffect]) -> Result<(usize, &'static str), Fail> {
+/// the effects a replay would still apply (an unproven deletion request
+/// included) plus the restored deletion requests whose removal reading does
+/// not confirm. The second count is the unproven deletion requests alone.
+async fn pending_of(effects: &[RecoveryEffect]) -> Result<(usize, usize, &'static str), Fail> {
     let (blob_store, blob_hint) = blob_eraser_for(effects).await;
     let backend = Backend::open_undecorated().await.map_err(db_fail)?;
     let clock = SystemClock::default();
     let ports = replay_ports(&backend, &clock);
     let erasure = erasure_ports(&backend, ports, blob_store.as_deref());
-    let counted = pending_total(ports, erasure, effects).await;
+    let counted = match pending_total(ports, erasure, effects).await {
+        Ok(pending) => count_unproven(ports, effects)
+            .await
+            .map(|unproven| (pending, unproven)),
+        Err(error) => Err(error),
+    };
     let _ = backend.finish().await;
     counted
-        .map(|pending| (pending, blob_hint))
+        .map(|(pending, unproven)| (pending, unproven, blob_hint))
         .map_err(|error| match error {
             ReplayError::Database(_) => {
                 Fail::new(15, "unavailable", "the database could not be read")
@@ -281,21 +295,28 @@ async fn check(args: &[String]) -> Result<String, Fail> {
     let expected = flags.value("--expected-head").map(parse_head).transpose()?;
     let record = open_record()?;
     let verified = gate(&record, expected.as_ref()).await?;
-    let pending = if with_db {
-        let (pending, blob_hint) = pending_of(&verified.effects()).await?;
+    let (pending, unproven) = if with_db {
+        let (pending, unproven, blob_hint) = pending_of(&verified.effects()).await?;
         if require_applied && pending > 0 {
+            let unproven_hint = if unproven > 0 {
+                format!("; {unproven} deletion request(s) are unproven (settle them with recovery-resolve)")
+            } else {
+                String::new()
+            };
             return Err(Fail::new(
                 16,
                 "unapplied",
-                format!("{pending} effect(s) are not applied in the database{blob_hint}"),
+                format!(
+                    "{pending} effect(s) are not applied in the database{unproven_hint}{blob_hint}"
+                ),
             ));
         }
-        pending.to_string()
+        (pending.to_string(), unproven.to_string())
     } else {
-        "na".to_owned()
+        ("na".to_owned(), "na".to_owned())
     };
     Ok(format!(
-        "head={} segments={} effects={} pending={pending} deletions={} deletion_head={}",
+        "head={} segments={} effects={} pending={pending} unproven={unproven} deletions={} deletion_head={}",
         format_head(&verified.head),
         verified.segments.len(),
         verified.effect_count(),
@@ -324,7 +345,12 @@ async fn apply(args: &[String]) -> Result<String, Fail> {
     let outcome = restore_apply(ports, erasure, &effects).await;
     let _ = backend.finish().await;
     let applied = outcome.map_err(|error| {
+        let names_unproven = matches!(error, ReplayError::Unproven(_));
         let mut fail = Fail::from(error);
+        if names_unproven {
+            fail.detail
+                .push_str(" (settle them with recovery-resolve against the live database)");
+        }
         fail.detail.push_str(blob_hint);
         fail
     })?;
@@ -337,6 +363,49 @@ async fn apply(args: &[String]) -> Result<String, Fail> {
         verified.deletion_positions().len(),
         applied.erased,
         format_deletion_head(verified.deletion_head()),
+    ))
+}
+
+/// `recovery-resolve [--writers-stopped]`: settles the deletion requests the
+/// record holds without an outcome against the LIVE database (the record from
+/// the environment, the undecorated backend, read only on the database side):
+/// a request whose event is in the ledger gets `RequestAccepted`; one that is
+/// absent gets `RequestRejected` only when the operator states with
+/// `--writers-stopped` that no commit is in flight. A request left unresolved
+/// is exit 16.
+async fn resolve(args: &[String]) -> Result<String, Fail> {
+    let flags = Flags::parse(args, &[], &["--writers-stopped"])?;
+    let writers_stopped = flags.switch("--writers-stopped");
+    let record = open_record()?;
+    let verified = gate(&record, None).await?;
+    let backend = Backend::open_undecorated().await.map_err(db_fail)?;
+    let outcome = resolve_unproven(
+        &record,
+        backend.ledger_reader.as_ref(),
+        &verified.effects(),
+        writers_stopped,
+    )
+    .await;
+    let _ = backend.finish().await;
+    resolution_line(outcome?)
+}
+
+/// The ok line of a resolution, or exit 16 while a request is unresolved
+/// (the counts are in the failure detail: the run's outcomes were written).
+fn resolution_line(resolution: Resolution) -> Result<String, Fail> {
+    if resolution.unresolved > 0 {
+        return Err(Fail::new(
+            16,
+            "unapplied",
+            format!(
+                "accepted={} rejected={} unresolved={}: a request absent from the live ledger is settled as refused only with --writers-stopped (no commit may be in flight)",
+                resolution.accepted, resolution.rejected, resolution.unresolved
+            ),
+        ));
+    }
+    Ok(format!(
+        "accepted={} rejected={} unresolved={}",
+        resolution.accepted, resolution.rejected, resolution.unresolved
     ))
 }
 
@@ -411,4 +480,35 @@ async fn import(args: &[String]) -> Result<String, Fail> {
     let record = open_record()?;
     let head = import_chain(&record, &chain).await?;
     Ok(format!("head={}", format_head(&head)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_settled_resolution_prints_its_counts_and_succeeds() {
+        let line = resolution_line(Resolution {
+            accepted: 2,
+            rejected: 1,
+            unresolved: 0,
+        });
+        assert_eq!(
+            line.map_err(|fail| fail.code),
+            Ok("accepted=2 rejected=1 unresolved=0".to_owned())
+        );
+    }
+
+    #[test]
+    fn an_unresolved_request_is_exit_16_and_the_detail_names_the_counts_and_the_flag() {
+        let fail = resolution_line(Resolution {
+            accepted: 1,
+            rejected: 0,
+            unresolved: 3,
+        })
+        .expect_err("an unresolved request must not succeed");
+        assert_eq!((fail.code, fail.class), (16, "unapplied"));
+        assert!(fail.detail.contains("accepted=1 rejected=0 unresolved=3"));
+        assert!(fail.detail.contains("--writers-stopped"));
+    }
 }

@@ -3,6 +3,12 @@
 //! the request back, the removal pass takes the stored text and the file bytes
 //! of every revision out of the restored stores again, and the deletion head of
 //! the recovery record gates which records may open the copy.
+//!
+//! A request the restored ledger lacks is applied only when the record proves
+//! its ledger commit succeeded (8.14): an effect with a `RequestAccepted`
+//! receipt is applied, one with only a `RequestRejected` receipt is a noop and
+//! one with neither is unproven, which stops the restore before it writes or
+//! erases anything.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -14,8 +20,8 @@ use ideapot_application::recovery_erasure::{
     count_unerased, erase_restored, pending_total, restore_apply, RestoredErasurePorts,
 };
 use ideapot_application::recovery_replay::{
-    confirm_deletions, count_pending, gate, replay, verify_segments, GateError, Reflected,
-    ReplayError, ReplayPorts, ReplayReport, VerifiedRecord,
+    confirm_deletions, count_pending, count_unproven, gate, replay, verify_segments, GateError,
+    Reflected, ReplayError, ReplayPorts, ReplayReport, VerifiedRecord,
 };
 use ideapot_application::testkit::{
     blob_memory::MemoryBlobStore,
@@ -64,6 +70,14 @@ fn deletion_effect(topic: Uuid, material: Uuid, cause: Uuid) -> RecoveryEffect {
         cause_position: None,
         recorded_at: 1,
     }
+}
+
+/// A deletion request the record proves was accepted: its effect and the
+/// receipt of its ledger commit.
+fn accepted_deletion(topic: Uuid, material: Uuid, cause: Uuid) -> Vec<RecoveryEffect> {
+    let effect = deletion_effect(topic, material, cause);
+    let receipt = RecoveryEffect::accepted_for(&effect);
+    vec![effect, receipt]
 }
 
 fn withdrawal_effect(topic: Uuid, material: Uuid, cause: Uuid) -> RecoveryEffect {
@@ -416,8 +430,9 @@ impl ContentEraserPort for FlakyText {
 }
 
 /// Material M with two file revisions under different keys and an unrelated
-/// material U with its own file, every blob stored, and a recovery effect for
-/// M's deletion whose request the restored ledger does not hold yet.
+/// material U with its own file, every blob stored, and a recovery effect (with
+/// the receipt of its accepted commit) for M's deletion whose request the
+/// restored ledger does not hold yet.
 struct Case {
     w: World,
     blobs: Arc<Faulty>,
@@ -439,7 +454,7 @@ impl Case {
         let unrelated = blobs.put(key(3), unrelated_bytes.clone()).await.unwrap();
         let m = w.register(1, &[first, second]).await;
         w.register(2, &[unrelated]).await;
-        let effects = vec![deletion_effect(w.topic, m, id(0xCA05E))];
+        let effects = accepted_deletion(w.topic, m, id(0xCA05E));
         Self {
             w,
             blobs,
@@ -703,7 +718,7 @@ async fn restore_apply_accepts_a_record_without_deletions_and_a_text_only_deleti
     assert_eq!(pending_total(w.replay_ports(), none, &[]).await, Ok(0));
 
     let material = w.register(1, &[]).await;
-    let effects = vec![deletion_effect(w.topic, material, id(0xCA05E))];
+    let effects = accepted_deletion(w.topic, material, id(0xCA05E));
     assert_eq!(pending_total(w.replay_ports(), none, &effects).await, Ok(1));
     let applied = restore_apply(w.replay_ports(), none, &effects)
         .await
@@ -739,6 +754,26 @@ async fn a_request_the_backup_already_holds_is_original_and_nothing_is_written()
     assert!(confirmed[0].reflected.is_durable());
     assert_eq!(confirmed[0].request_event_id, Some(cause));
     assert_eq!(confirmed[0].stream_version, Some(2));
+
+    // The ledger holds the request: whatever the record says about its commit
+    // (even a refusal that contradicts the ledger) changes nothing.
+    let with_refusal = vec![
+        effects[0].clone(),
+        RecoveryEffect::rejected_for(&effects[0]),
+    ];
+    assert_eq!(
+        replay(w.replay_ports(), &with_refusal).await,
+        Ok(ReplayReport {
+            applied: 0,
+            skipped: 1,
+            noop: 0
+        })
+    );
+    assert_eq!(w.total_events(), events);
+    let confirmed = confirm_deletions(w.replay_ports(), &with_refusal)
+        .await
+        .unwrap();
+    assert_eq!(confirmed[0].reflected, Reflected::Original);
 
     // The backup holds the request but the bytes came back with the dump.
     let erasure = w.erasure(w.store.as_ref(), None);
@@ -817,12 +852,10 @@ async fn an_absent_material_creates_nothing_and_another_request_restricts_withou
 async fn a_mixed_record_judges_every_effect_on_its_own_in_record_order() {
     let w = World::new().await;
     let material = w.register(1, &[]).await;
-    let effects = vec![
-        withdrawal_effect(w.topic, material, id(0xC001)),
-        deletion_effect(w.topic, material, id(0xC002)),
-        stop_effect(w.topic, id(0x5A5A), id(0xC003)),
-        deletion_effect(w.topic, id(0xDEAD_0001), id(0xC004)),
-    ];
+    let mut effects = vec![withdrawal_effect(w.topic, material, id(0xC001))];
+    effects.extend(accepted_deletion(w.topic, material, id(0xC002)));
+    effects.push(stop_effect(w.topic, id(0x5A5A), id(0xC003)));
+    effects.push(deletion_effect(w.topic, id(0xDEAD_0001), id(0xC004)));
 
     assert_eq!(count_pending(w.replay_ports(), &effects).await, Ok(2));
     assert_eq!(
@@ -859,13 +892,15 @@ async fn a_mixed_record_judges_every_effect_on_its_own_in_record_order() {
 }
 
 #[tokio::test]
-async fn an_orphaned_request_is_applied_for_the_person_the_record_names() {
+async fn an_accepted_request_the_backup_lacks_is_applied_for_the_person_the_record_names() {
     let w = World::new().await;
     let material = w.register(1, &[]).await;
-    // The record holds the intent; no request was ever committed.
-    let effects = vec![deletion_effect(w.topic, material, id(0xCA05E))];
+    // The record holds the intent and the receipt of its commit; the backup
+    // was taken before the request.
+    let effects = accepted_deletion(w.topic, material, id(0xCA05E));
 
     assert_eq!(count_pending(w.replay_ports(), &effects).await, Ok(1));
+    assert_eq!(count_unproven(w.replay_ports(), &effects).await, Ok(0));
     assert_eq!(
         replay(w.replay_ports(), &effects).await,
         Ok(ReplayReport {
@@ -890,6 +925,164 @@ async fn an_orphaned_request_is_applied_for_the_person_the_record_names() {
 }
 
 #[tokio::test]
+async fn an_unproven_request_stops_the_restore_before_anything_is_written_or_erased() {
+    let case = Case::new().await;
+    // The record holds the intent only: nothing says its commit happened (a
+    // failed commit, or a server function cancelled before it returned).
+    let effects = vec![deletion_effect(case.w.topic, case.m, id(0xCA05E))];
+    let erasure = case
+        .w
+        .erasure(case.w.store.as_ref(), Some(case.blobs.as_ref()));
+    let events = case.w.total_events();
+
+    let confirmed = confirm_deletions(case.w.replay_ports(), &effects)
+        .await
+        .unwrap();
+    assert_eq!(confirmed[0].reflected, Reflected::Unproven);
+    assert!(!confirmed[0].reflected.is_durable());
+    assert_eq!(confirmed[0].request_event_id, None);
+    assert_eq!(count_unproven(case.w.replay_ports(), &effects).await, Ok(1));
+    assert_eq!(count_pending(case.w.replay_ports(), &effects).await, Ok(1));
+    assert_eq!(
+        pending_total(case.w.replay_ports(), erasure, &effects).await,
+        Ok(1)
+    );
+
+    assert_eq!(
+        replay(case.w.replay_ports(), &effects).await,
+        Err(ReplayError::Unproven(1))
+    );
+    assert_eq!(
+        restore_apply(case.w.replay_ports(), erasure, &effects).await,
+        Err(ReplayError::Unproven(1))
+    );
+    assert_eq!(
+        erase_restored(erasure, &effects).await,
+        Err(ReplayError::Unproven(1))
+    );
+    assert_eq!(count_unerased(erasure, &effects).await, Ok(0));
+    assert_eq!(case.w.total_events(), events, "no request was written");
+    case.assert_text_state(true).await;
+    assert!(case.blob_present(&case.first).await && case.blob_present(&case.second).await);
+}
+
+#[tokio::test]
+async fn one_unproven_request_among_proven_ones_stops_the_whole_replay_before_any_write() {
+    let w = World::new().await;
+    let proven = w.register(1, &[]).await;
+    let unproven = w.register(2, &[]).await;
+    let mut effects = accepted_deletion(w.topic, proven, id(0xC001));
+    effects.push(deletion_effect(w.topic, unproven, id(0xC002)));
+    let events = w.total_events();
+    let none = w.erasure(w.store.as_ref(), None);
+
+    assert_eq!(count_unproven(w.replay_ports(), &effects).await, Ok(1));
+    assert_eq!(count_pending(w.replay_ports(), &effects).await, Ok(2));
+    assert_eq!(
+        replay(w.replay_ports(), &effects).await,
+        Err(ReplayError::Unproven(1))
+    );
+    assert_eq!(
+        restore_apply(w.replay_ports(), none, &effects).await,
+        Err(ReplayError::Unproven(1))
+    );
+    assert_eq!(w.total_events(), events, "the proven request waited too");
+    for number in [1, 2] {
+        for text in text_refs(number, 1) {
+            assert!(w.text(text).await.is_some(), "material {number}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_receipt_proves_only_the_request_it_names() {
+    let w = World::new().await;
+    let material = w.register(1, &[]).await;
+    let asked = deletion_effect(w.topic, material, id(0xC001));
+    let other = deletion_effect(w.topic, material, id(0xC002));
+    let effects = vec![asked, RecoveryEffect::accepted_for(&other)];
+    assert_eq!(count_unproven(w.replay_ports(), &effects).await, Ok(1));
+    assert_eq!(
+        replay(w.replay_ports(), &effects).await,
+        Err(ReplayError::Unproven(1))
+    );
+}
+
+#[tokio::test]
+async fn a_request_retried_into_the_record_twice_is_counted_once() {
+    let w = World::new().await;
+    let material = w.register(1, &[]).await;
+    let effect = deletion_effect(w.topic, material, id(0xC001));
+    let effects = vec![effect.clone(), effect];
+    assert_eq!(count_unproven(w.replay_ports(), &effects).await, Ok(1));
+    assert_eq!(
+        replay(w.replay_ports(), &effects).await,
+        Err(ReplayError::Unproven(1))
+    );
+}
+
+#[tokio::test]
+async fn a_refused_request_is_a_noop_that_leaves_the_text_readable() {
+    let w = World::new().await;
+    let material = w.register(1, &[]).await;
+    let intent = deletion_effect(w.topic, material, id(0xCA05E));
+    let effects = vec![intent.clone(), RecoveryEffect::rejected_for(&intent)];
+    let none = w.erasure(w.store.as_ref(), None);
+    let events = w.total_events();
+
+    assert_eq!(count_pending(w.replay_ports(), &effects).await, Ok(0));
+    assert_eq!(count_unproven(w.replay_ports(), &effects).await, Ok(0));
+    let confirmed = confirm_deletions(w.replay_ports(), &effects).await.unwrap();
+    assert_eq!(confirmed[0].reflected, Reflected::Unaccepted);
+    assert!(confirmed[0].reflected.is_durable());
+    assert_eq!(confirmed[0].request_event_id, None);
+
+    let applied = restore_apply(w.replay_ports(), none, &effects)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            applied.report.applied,
+            applied.report.skipped,
+            applied.report.noop,
+            applied.erased
+        ),
+        (0, 0, 1, 0)
+    );
+    assert_eq!(w.total_events(), events, "no request event was created");
+    for text in text_refs(1, 1) {
+        assert!(w.text(text).await.is_some(), "the text stays readable");
+    }
+    assert_eq!(pending_total(w.replay_ports(), none, &effects).await, Ok(0));
+}
+
+#[tokio::test]
+async fn an_acceptance_wins_over_a_refusal_of_the_same_request_in_either_order() {
+    for refusal_first in [true, false] {
+        let w = World::new().await;
+        let material = w.register(1, &[]).await;
+        let intent = deletion_effect(w.topic, material, id(0xCA05E));
+        let refused = RecoveryEffect::rejected_for(&intent);
+        let accepted = RecoveryEffect::accepted_for(&intent);
+        let effects = if refusal_first {
+            vec![intent, refused, accepted]
+        } else {
+            vec![intent, accepted, refused]
+        };
+        assert_eq!(
+            replay(w.replay_ports(), &effects).await,
+            Ok(ReplayReport {
+                applied: 1,
+                skipped: 0,
+                noop: 0
+            }),
+            "refusal first: {refusal_first}"
+        );
+        assert_eq!(count_pending(w.replay_ports(), &effects).await, Ok(0));
+    }
+}
+
+#[tokio::test]
 async fn an_effect_without_an_actor_is_inconsistent_not_ignored() {
     let w = World::new().await;
     let material = w.register(1, &[]).await;
@@ -904,7 +1097,8 @@ async fn an_effect_without_an_actor_is_inconsistent_not_ignored() {
 }
 
 /// A recovery record with an installation genesis, one withdrawal, one
-/// deletion, then one share stop: the deletion is in sequence 2 of 3.
+/// deletion, the receipt of its accepted commit, then one share stop: the
+/// deletion is in sequence 2 and its receipt in sequence 3 of 4.
 struct Recorded {
     record: MemoryRecoveryRecord,
     effects: Vec<RecoveryEffect>,
@@ -913,9 +1107,11 @@ struct Recorded {
 async fn record_of(w: &World, material: Uuid) -> Recorded {
     let record = MemoryRecoveryRecord::default();
     record.init(id(0x87)).await.unwrap();
+    let deletion = deletion_effect(w.topic, material, id(0xCA05E));
     let effects = vec![
         withdrawal_effect(w.topic, id(0xDEAD_0002), id(0xC001)),
-        deletion_effect(w.topic, material, id(0xCA05E)),
+        deletion.clone(),
+        RecoveryEffect::accepted_for(&deletion),
         stop_effect(w.topic, id(0x5A5A), id(0xC003)),
     ];
     for effect in &effects {
@@ -947,13 +1143,17 @@ async fn the_deletion_head_as_expected_head_admits_only_a_record_that_reaches_th
     let material = w.register(1, &[]).await;
     let Recorded { record, effects } = record_of(&w, material).await;
     let segments = record.segments();
-    assert_eq!(segments.len(), 4);
+    assert_eq!(segments.len(), 5);
     let verified = verify_segments(segments.clone(), None).unwrap();
     let head = verified
         .deletion_head()
         .expect("the record holds a deletion");
-    assert_eq!(head, segments[2].head());
-    assert_eq!(head.sequence, 2);
+    assert_eq!(
+        head,
+        segments[3].head(),
+        "the head reaches the receipt, not only the effect"
+    );
+    assert_eq!(head.sequence, 3);
     assert_ne!(head, verified.head, "a later segment follows the deletion");
 
     // The intact record passes the gate, then the replay applies the request.
@@ -983,6 +1183,14 @@ async fn the_deletion_head_as_expected_head_admits_only_a_record_that_reaches_th
     );
     assert_eq!(exit_of(verify_segments(interrupted, Some(&head))), 14);
 
+    // The export holds the effect but lost the receipt of its commit.
+    let without_receipt = segments[..3].to_vec();
+    assert_eq!(
+        open_like_apply(&fresh, without_receipt.clone(), &head, &fresh_effects).await,
+        Err(14)
+    );
+    assert_eq!(exit_of(verify_segments(without_receipt, Some(&head))), 14);
+
     // A middle segment is missing.
     let mut gap = segments.clone();
     gap.remove(1);
@@ -1000,7 +1208,7 @@ async fn the_deletion_head_as_expected_head_admits_only_a_record_that_reaches_th
     );
 
     // An older export: complete and valid, but taken before the deletion.
-    for older in [1, 2] {
+    for older in [1, 2, 3] {
         assert_eq!(
             open_like_apply(&fresh, segments[..older].to_vec(), &head, &fresh_effects).await,
             Err(14)
@@ -1030,14 +1238,13 @@ async fn positions_name_the_segment_of_every_deletion_and_the_ledger_reflection(
     let second = w.register(2, &[]).await;
     let record = MemoryRecoveryRecord::default();
     record.init(id(0x87)).await.unwrap();
-    let effects = vec![
-        deletion_effect(w.topic, first, id(0xC001)),
-        stop_effect(w.topic, id(0x5A5A), id(0xC002)),
-        deletion_effect(w.topic, second, id(0xC003)),
-    ];
+    let mut effects = accepted_deletion(w.topic, first, id(0xC001));
+    effects.push(stop_effect(w.topic, id(0x5A5A), id(0xC002)));
+    effects.extend(accepted_deletion(w.topic, second, id(0xC003)));
     for effect in &effects {
         record.append(std::slice::from_ref(effect)).await.unwrap();
     }
+    // genesis, effect 1, receipt 1, stop, effect 2, receipt 2
     let segments = record.segments();
     let verified = gate(&record, None).await.unwrap();
 
@@ -1053,9 +1260,9 @@ async fn positions_name_the_segment_of_every_deletion_and_the_ledger_reflection(
     );
     assert_eq!(positions[0].topic_id, w.topic);
     assert_eq!(positions[0].head(), segments[1].head());
-    assert_eq!(positions[1].head(), segments[3].head());
-    assert_eq!(positions[1].segment_digest, segments[3].digest);
-    assert_eq!(verified.deletion_head(), Some(segments[3].head()));
+    assert_eq!(positions[1].head(), segments[4].head());
+    assert_eq!(positions[1].segment_digest, segments[4].digest);
+    assert_eq!(verified.deletion_head(), Some(segments[5].head()));
 
     // Before the replay neither is in the restored ledger; the position is
     // still the record's.

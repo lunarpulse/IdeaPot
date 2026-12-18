@@ -1033,7 +1033,8 @@ async fn only_the_registrant_or_an_administrator_who_can_read_it_may_ask() {
         let events = w.store.event_count();
         let first = w.send(ADMIN, w.command(), delete(m)).await.unwrap();
         assert_eq!(w.store.event_count(), events + 1);
-        assert_eq!(w.recorder.appended_effects().len(), effects + 1);
+        // The effect before the commit and its receipt after it.
+        assert_eq!(w.recorder.appended_effects().len(), effects + 2);
         assert_eq!(
             w.send(OWNER, w.command(), delete(m)).await.unwrap(),
             first,

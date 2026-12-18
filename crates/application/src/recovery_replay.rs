@@ -40,15 +40,37 @@
 //! **skipped** when the stream holds the request the effect names (the cause
 //! itself, or an earlier replay's request caused by it), a **noop** when the
 //! material is absent from the restored database or another request already
-//! restricts it, and otherwise a new `MaterialDeletionRequested` is appended
-//! for the person the record names (header actor: the system, causation: the
-//! cause). The replay does not judge who may ask: the record only states that
-//! the request was accepted, and the restriction it writes is the one the
-//! request already made. An orphaned intent (an effect whose commit never
-//! happened) is therefore applied as well, in the over-restricting direction.
-//! Removing the stored text and bytes is not the replay's business: that is
-//! [`crate::recovery_erasure::erase_restored`], and [`confirm_deletions`] says
-//! where each effect stands in the restored ledger.
+//! restricts it. For a request the restored ledger does not hold, the effect
+//! alone proves nothing: the record writes it BEFORE the ledger commit, so a
+//! conflict, a failed commit or a cancelled server function leaves an effect
+//! for a request nobody accepted, and a restore erases the text irreversibly.
+//!
+//! # The proof of acceptance
+//!
+//! The record holds a second, content-free fact per deletion request: the
+//! outcome of the ledger commit, written after it (`RequestAccepted`,
+//! `RequestRejected`; see [`crate::recovery_commit`]). A deletion effect the
+//! restored ledger does not hold is
+//!
+//! - **applied** (a new `MaterialDeletionRequested` for the person the record
+//!   names, header actor: the system, causation: the cause) only when the
+//!   record holds a `RequestAccepted` for the same cause event id. A
+//!   `RequestRejected` never overrides it: acceptance is the stronger fact;
+//! - a **noop** when the record holds only a `RequestRejected`;
+//! - **unproven** when it holds neither. [`replay`] then fails with
+//!   [`ReplayError::Unproven`] BEFORE any write, [`count_pending`] counts it
+//!   and [`count_unproven`] reports it: the restore neither erases nor opens
+//!   until `recovery-resolve` settles the request against the live ledger.
+//!
+//! The only evidence is the record: the absence of the event in a backup taken
+//! before the request is not evidence of non-acceptance, and an event a replay
+//! wrote is not evidence of the original commit (the proof names the original
+//! request's id). The replay does not judge who may ask: the record only
+//! states that the request was accepted, and the restriction it writes is the
+//! one the request already made. Removing the stored text and bytes is not
+//! the replay's business: that is [`crate::recovery_erasure::erase_restored`],
+//! and [`confirm_deletions`] says where each effect stands in the restored
+//! ledger.
 //!
 //! A `ConnectorScopeRevoked` effect reads the topic's scope stream (the cause
 //! check and the receipt check are the same as above); it is a **noop** when
@@ -62,7 +84,7 @@
 //! `MaterialAccessLost` is the fixed, content-free [`REPLAY_REASON`]: the
 //! record deliberately never held the original reason.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ideapot_domain::{
     access::{evolve_topic_access, TopicAccessFacts},
@@ -210,11 +232,21 @@ impl VerifiedRecord {
             .collect()
     }
 
-    /// The head of the newest segment that holds a deletion effect, or `None`
-    /// when the record holds none. As `--expected-head` it admits only a
-    /// record that reaches that effect.
+    /// The head of the newest segment that holds a deletion effect or the
+    /// outcome of a deletion request, or `None` when the record holds neither.
+    /// As `--expected-head` it admits only a record that reaches the effect
+    /// and its acceptance (an expected head at the effect alone would admit a
+    /// record that lost the outcome).
     pub fn deletion_head(&self) -> Option<RecordHead> {
-        self.deletion_positions().last().map(DeletionPosition::head)
+        self.segments
+            .iter()
+            .rev()
+            .find(|segment| {
+                segment.effects.iter().any(|effect| {
+                    effect.kind == EffectKind::MaterialDeletionRequested || effect.kind.is_outcome()
+                })
+            })
+            .map(Segment::head)
     }
 }
 
@@ -271,7 +303,7 @@ fn chain_error(error: ChainError) -> GateError {
     }
 }
 
-fn record_error(error: RecoveryRecordError) -> GateError {
+pub(crate) fn record_error(error: RecoveryRecordError) -> GateError {
     match error {
         RecoveryRecordError::Unavailable(d) => GateError::Unavailable(d),
         RecoveryRecordError::Corrupt(d) => GateError::Corrupt(d),
@@ -420,6 +452,10 @@ pub struct ReplayReport {
 pub enum ReplayError {
     /// A kind that cannot be applied safely (reserved).
     Unsupported(EffectKind),
+    /// This many deletion requests of the record are not in the restored
+    /// ledger and the record neither confirms nor refuses them: nothing was
+    /// written and nothing was erased.
+    Unproven(usize),
     /// The restored database could not be read or written.
     Database(PortError),
     /// The data contradicts what the record's effect says (a decision that
@@ -439,6 +475,9 @@ impl ReplayError {
     pub fn detail(&self) -> String {
         match self {
             Self::Unsupported(kind) => format!("effect kind {kind:?} cannot be replayed"),
+            Self::Unproven(count) => format!(
+                "{count} deletion request(s) of the record have no confirmed outcome: not applied, nothing erased"
+            ),
             Self::Database(error) => format!("restored database: {error}"),
             Self::Inconsistent(d) => d.clone(),
         }
@@ -487,6 +526,9 @@ struct Planned {
 enum Decision {
     Skipped,
     Noop,
+    /// A deletion request the ledger lacks and the record neither confirms nor
+    /// refuses.
+    Unproven,
     Apply(Box<Planned>),
 }
 
@@ -510,15 +552,51 @@ pub enum Reflected {
     ByOtherRequest,
     /// The material is not in the restored database: nothing to restrict.
     TargetAbsent,
-    /// The material exists and no request restricts it.
+    /// The material exists, no request restricts it and the record proves the
+    /// request was accepted: the replay applies it.
     Missing,
+    /// The material exists, no request restricts it and the record holds only
+    /// a refusal of the request (`RequestRejected`): it was never accepted, so
+    /// there is nothing to apply and nothing to remove.
+    Unaccepted,
+    /// The material exists, no request restricts it and the record holds
+    /// neither an acceptance nor a refusal: the outcome is unknown.
+    Unproven,
 }
 
 impl Reflected {
     /// Whether the restored ledger holds the effect's restriction or has
-    /// nothing it could apply to. Only `Missing` is not.
+    /// nothing it could apply to. `Missing` and `Unproven` are not durable;
+    /// `Unaccepted` is (the request never happened).
     pub const fn is_durable(self) -> bool {
-        !matches!(self, Self::Missing)
+        !matches!(self, Self::Missing | Self::Unproven)
+    }
+}
+
+/// The outcomes of deletion requests the record holds, by cause event id.
+struct Proofs {
+    accepted: BTreeSet<Uuid>,
+    rejected: BTreeSet<Uuid>,
+}
+
+impl Proofs {
+    fn of(effects: &[RecoveryEffect]) -> Self {
+        let mut proofs = Self {
+            accepted: BTreeSet::new(),
+            rejected: BTreeSet::new(),
+        };
+        for effect in effects {
+            match effect.kind {
+                EffectKind::RequestAccepted => {
+                    proofs.accepted.insert(effect.cause_event_id);
+                }
+                EffectKind::RequestRejected => {
+                    proofs.rejected.insert(effect.cause_event_id);
+                }
+                _ => {}
+            }
+        }
+        proofs
     }
 }
 
@@ -566,7 +644,12 @@ impl MaterialLedger {
         Self { state, request }
     }
 
-    fn reflected(&self, cause: Uuid, topic_id: Uuid) -> Reflected {
+    /// Where the effect of `cause` stands. Only a request the ledger lacks
+    /// consults the record's outcomes: an acceptance (it wins over a refusal)
+    /// is `Missing`, a refusal alone `Unaccepted`, neither `Unproven`. A
+    /// ledger event never proves acceptance except as `Original`, the request
+    /// event of that very cause.
+    fn reflected(&self, cause: Uuid, topic_id: Uuid, proofs: &Proofs) -> Reflected {
         if !self
             .state
             .material
@@ -579,7 +662,9 @@ impl MaterialLedger {
             Some(request) if request.event_id == cause => Reflected::Original,
             Some(request) if request.causation_id == cause => Reflected::Replayed,
             Some(_) => Reflected::ByOtherRequest,
-            None => Reflected::Missing,
+            None if proofs.accepted.contains(&cause) => Reflected::Missing,
+            None if proofs.rejected.contains(&cause) => Reflected::Unaccepted,
+            None => Reflected::Unproven,
         }
     }
 }
@@ -666,22 +751,26 @@ impl ReplayPorts<'_> {
         &self,
         effect: &RecoveryEffect,
         reason: &ContentRef,
+        proofs: &Proofs,
     ) -> Result<Decision, ReplayError> {
         let cause = effect.cause_event_id;
         match effect.kind {
             EffectKind::ScopeReduced => Err(ReplayError::Unsupported(effect.kind)),
+            // An outcome restricts nothing: it only settles a deletion effect.
+            EffectKind::RequestAccepted | EffectKind::RequestRejected => Ok(Decision::Skipped),
             EffectKind::MaterialDeletionRequested => {
                 let material_id = need(effect.material_id, "a material")?;
                 let topic_id = need(effect.topic_id, "a topic")?;
                 let actor = need(effect.actor_id, "an actor")?;
                 let events = self.ledger.load_events(material_id).await?;
                 let ledger = MaterialLedger::fold(&events);
-                match ledger.reflected(cause, topic_id) {
+                match ledger.reflected(cause, topic_id, proofs) {
                     Reflected::Original | Reflected::Replayed => return Ok(Decision::Skipped),
                     _ if self.already_replayed(effect).await? => return Ok(Decision::Skipped),
-                    Reflected::TargetAbsent | Reflected::ByOtherRequest => {
+                    Reflected::TargetAbsent | Reflected::ByOtherRequest | Reflected::Unaccepted => {
                         return Ok(Decision::Noop)
                     }
+                    Reflected::Unproven => return Ok(Decision::Unproven),
                     Reflected::Missing => {}
                 }
                 let event = source::decide_request_deletion(
@@ -1015,11 +1104,14 @@ fn reject_reserved(effects: &[RecoveryEffect]) -> Result<(), ReplayError> {
 }
 
 /// Reads every deletion effect of `effects` against the restored ledger, in
-/// order, `Missing` included. Read only: nothing is written.
+/// order, `Missing`, `Unaccepted` and `Unproven` included (the outcomes among
+/// `effects` classify a request the ledger lacks). Read only: nothing is
+/// written.
 pub async fn confirm_deletions(
     ports: ReplayPorts<'_>,
     effects: &[RecoveryEffect],
 ) -> Result<Vec<DeletionConfirmation>, ReplayError> {
+    let proofs = Proofs::of(effects);
     let mut confirmations = Vec::new();
     for effect in effects
         .iter()
@@ -1029,11 +1121,16 @@ pub async fn confirm_deletions(
         let topic_id = need(effect.topic_id, "a topic")?;
         let events = ports.ledger.load_events(material_id).await?;
         let ledger = MaterialLedger::fold(&events);
-        let reflected = ledger.reflected(effect.cause_event_id, topic_id);
-        let request = ledger
-            .request
-            .as_ref()
-            .filter(|_| !matches!(reflected, Reflected::TargetAbsent | Reflected::Missing));
+        let reflected = ledger.reflected(effect.cause_event_id, topic_id, &proofs);
+        let request = ledger.request.as_ref().filter(|_| {
+            !matches!(
+                reflected,
+                Reflected::TargetAbsent
+                    | Reflected::Missing
+                    | Reflected::Unaccepted
+                    | Reflected::Unproven
+            )
+        });
         confirmations.push(DeletionConfirmation {
             cause_event_id: effect.cause_event_id,
             material_id,
@@ -1046,15 +1143,61 @@ pub async fn confirm_deletions(
     Ok(confirmations)
 }
 
+/// The distinct deletion requests of `effects` that the restored ledger does
+/// not hold and that the record neither confirms (`RequestAccepted`) nor
+/// refuses (`RequestRejected`).
+async fn unproven_causes(
+    ports: ReplayPorts<'_>,
+    effects: &[RecoveryEffect],
+    proofs: &Proofs,
+) -> Result<BTreeSet<Uuid>, ReplayError> {
+    let unwritten = ContentRef {
+        content_id: Uuid::nil(),
+        version: 1,
+    };
+    let mut causes = BTreeSet::new();
+    for effect in effects
+        .iter()
+        .filter(|e| e.kind == EffectKind::MaterialDeletionRequested)
+    {
+        if matches!(
+            ports.plan(effect, &unwritten, proofs).await?,
+            Decision::Unproven
+        ) {
+            causes.insert(effect.cause_event_id);
+        }
+    }
+    Ok(causes)
+}
+
+/// Deletion requests of `effects` the restored ledger does not hold and the
+/// record neither confirms nor refuses, once per request. Read only: nothing
+/// is written. [`replay`] fails with [`ReplayError::Unproven`] while it is not 0.
+pub async fn count_unproven(
+    ports: ReplayPorts<'_>,
+    effects: &[RecoveryEffect],
+) -> Result<usize, ReplayError> {
+    let proofs = Proofs::of(effects);
+    Ok(unproven_causes(ports, effects, &proofs).await?.len())
+}
+
 /// Applies `effects` in order (see the module docs). Resumable and idempotent:
-/// running it again applies nothing that is already in force.
+/// running it again applies nothing that is already in force. Every effect is
+/// checked first, without writing: a deletion request the record neither
+/// confirms nor refuses fails the whole replay with [`ReplayError::Unproven`]
+/// before anything is written.
 pub async fn replay(
     ports: ReplayPorts<'_>,
     effects: &[RecoveryEffect],
 ) -> Result<ReplayReport, ReplayError> {
     reject_reserved(effects)?;
+    let proofs = Proofs::of(effects);
+    let unproven = unproven_causes(ports, effects, &proofs).await?.len();
+    if unproven > 0 {
+        return Err(ReplayError::Unproven(unproven));
+    }
     let mut report = ReplayReport::default();
-    for effect in effects {
+    for effect in effects.iter().filter(|e| !e.kind.is_outcome()) {
         let reason = ContentRef {
             content_id: if needs_reason(effect.kind) {
                 ports.ids.next_uuid()
@@ -1063,9 +1206,11 @@ pub async fn replay(
             },
             version: 1,
         };
-        match ports.plan(effect, &reason).await? {
+        match ports.plan(effect, &reason, &proofs).await? {
             Decision::Skipped => report.skipped += 1,
             Decision::Noop => report.noop += 1,
+            // The state changed under the replay since the check above.
+            Decision::Unproven => return Err(ReplayError::Unproven(1)),
             Decision::Apply(planned) => {
                 ports.apply(effect, *planned, reason).await?;
                 report.applied += 1;
@@ -1075,20 +1220,25 @@ pub async fn replay(
     Ok(report)
 }
 
-/// Effects that [`replay`] would still apply to the database right now.
-/// Read only: nothing is written.
+/// Effects that [`replay`] would still apply to the database right now, plus
+/// the deletion requests that are unproven (a restore cannot open while one
+/// exists). Read only: nothing is written.
 pub async fn count_pending(
     ports: ReplayPorts<'_>,
     effects: &[RecoveryEffect],
 ) -> Result<usize, ReplayError> {
     reject_reserved(effects)?;
+    let proofs = Proofs::of(effects);
     let unwritten = ContentRef {
         content_id: Uuid::nil(),
         version: 1,
     };
     let mut pending = 0;
-    for effect in effects {
-        if matches!(ports.plan(effect, &unwritten).await?, Decision::Apply(_)) {
+    for effect in effects.iter().filter(|e| !e.kind.is_outcome()) {
+        if matches!(
+            ports.plan(effect, &unwritten, &proofs).await?,
+            Decision::Apply(_) | Decision::Unproven
+        ) {
             pending += 1;
         }
     }

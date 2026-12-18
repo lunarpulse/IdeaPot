@@ -548,7 +548,7 @@ pub async fn recording_commit(
     let Some(record) = record_from_env()? else {
         return Ok(commit);
     };
-    recording_commit_over(commit, record).await
+    gated_recording_commit(commit, record, false).await
 }
 
 /// The recovery record `IDEAPOT_RECOVERY_S3_*` configures, connected but not
@@ -566,16 +566,33 @@ pub fn record_from_env() -> Result<Option<Arc<dyn RecoveryRecordPort>>, String> 
 /// [`recording_commit`] over an already connected record: reads every segment
 /// and proves the chain from genesis before the first restricting command may
 /// run, so a broken record refuses at startup rather than at a restore.
+///
+/// For a long running server: the outcome of a deletion request is written by
+/// a task of its own after the ledger commit (see
+/// `ideapot_application::recovery_commit`), so the record store's round trips
+/// do not stand between the commit and the answer. A short lived command uses
+/// [`recording_commit`], which writes the outcome before it returns.
 pub async fn recording_commit_over(
     commit: Arc<dyn ideapot_application::ports::CommitPort>,
     record: Arc<dyn RecoveryRecordPort>,
 ) -> Result<Arc<dyn ideapot_application::ports::CommitPort>, String> {
+    gated_recording_commit(commit, record, true).await
+}
+
+async fn gated_recording_commit(
+    commit: Arc<dyn ideapot_application::ports::CommitPort>,
+    record: Arc<dyn RecoveryRecordPort>,
+    detached_outcomes: bool,
+) -> Result<Arc<dyn ideapot_application::ports::CommitPort>, String> {
     ideapot_application::recovery_replay::gate(record.as_ref(), None)
         .await
         .map_err(|error| format!("the recovery record cannot be proven: {error}"))?;
-    Ok(Arc::new(
-        ideapot_application::recovery_commit::RecordingCommitPort::new(commit, record),
-    ))
+    let hook = ideapot_application::recovery_commit::RecordingCommitPort::new(commit, record);
+    Ok(if detached_outcomes {
+        Arc::new(hook.with_detached_outcomes())
+    } else {
+        Arc::new(hook)
+    })
 }
 
 #[cfg(test)]
