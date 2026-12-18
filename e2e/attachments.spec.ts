@@ -548,7 +548,10 @@ test("S-05 image originals: contributor interpretation beside the original, neve
     await expect(revision.getByText(`Image original: photo.jpg · ${revisedImage.length} bytes`, { exact: false })).toBeVisible();
     const revisedUpload = member.waitForResponse(response => response.request().method() === "POST" && response.url().includes(`/api/topics/${topic}/attachments`));
     await commit(member, revision, "Register new version");
-    expect((await revisedUpload).status()).toBe(200);
+    const revisedResponse = await revisedUpload;
+    expect(revisedResponse.status()).toBe(200);
+    // The revision's upload names the material it revises, so a deletion request reaches its bytes.
+    expect(new URL(revisedResponse.request().url()).searchParams.get("material")).toBe(registered.target_id);
     await expect(record).toContainText("tracer_observer · Version 2");
     await expect(record.getByText("Showing version 2 (current).", { exact: true })).toBeVisible();
     await expect(sideBySide.getByText(`Position: ${revisedPosition}`, { exact: true })).toBeVisible();

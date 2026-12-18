@@ -3065,6 +3065,7 @@ async fn material_attachment(h: &impl PersistenceHarness, owner: Uuid, transcrip
                     state: ReservationState::Reserved,
                     reserved_at_micros: RESERVATION_JUDGED_AT - 1,
                     expires_at_micros: RESERVATION_JUDGED_AT + 1,
+                    target_material_id: None,
                 })
                 .await
                 .expect("material_attachment: reserve");

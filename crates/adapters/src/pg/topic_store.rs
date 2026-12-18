@@ -640,7 +640,8 @@ impl CommitPort for PgTopicStore {
                     "UPDATE attachment_reservation \
                      SET state = 'committed', material_id = $5 \
                      WHERE blob_key = $1 AND state = 'reserved' AND expires_at_micros > $2 \
-                       AND principal_id = $3 AND topic_id = $4",
+                       AND principal_id = $3 AND topic_id = $4 \
+                       AND (target_material_id IS NULL OR target_material_id = $5)",
                 )
                 .bind(write.attachment.blob.key.0.to_string())
                 .bind(judged_at)
@@ -753,6 +754,22 @@ impl CommitPort for PgTopicStore {
             let position: i64 = row.get("sequence_number");
             LedgerPosition::try_from(position).map_err(storage_error)?;
             sequence_numbers.push(position);
+            // A deletion request refuses every later revision commit of an
+            // upload reserved for the requested material. The conditional
+            // update is mutually exclusive with the commit transition and
+            // the cleanup claim: whichever updates the row first wins.
+            if let ideapot_application::DomainEvent::MaterialDeletionRequested(requested) =
+                &event.event
+            {
+                sqlx::query(
+                    "UPDATE attachment_reservation SET state = 'reclaiming' \
+                     WHERE target_material_id = $1 AND state = 'reserved'",
+                )
+                .bind(requested.material_id.to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(database_error)?;
+            }
             apply_topic_projection(&mut tx, &event.event, stream_id, *stream_version, position)
                 .await?;
         }
@@ -837,6 +854,26 @@ impl ContentEraserPort for PgTopicStore {
             }
         }
         Ok(found)
+    }
+
+    async fn reserved_uploads(
+        &self,
+        material_id: Uuid,
+    ) -> Result<Vec<AttachmentReservation>, PortError> {
+        sqlx::query(
+            "SELECT blob_key, principal_id, topic_id, state, reserved_at_micros, \
+                    expires_at_micros, target_material_id \
+             FROM attachment_reservation \
+             WHERE target_material_id = $1 AND state <> 'committed' \
+             ORDER BY reserved_at_micros, blob_key",
+        )
+        .bind(material_id.to_string())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(database_error)?
+        .iter()
+        .map(reservation_row)
+        .collect()
     }
 }
 
@@ -1085,14 +1122,20 @@ impl ContentStorePort for PgTopicStore {
         }
         sqlx::query(
             "INSERT INTO attachment_reservation \
-             (blob_key, principal_id, topic_id, state, reserved_at_micros, expires_at_micros) \
-             VALUES ($1, $2, $3, 'reserved', $4, $5)",
+             (blob_key, principal_id, topic_id, state, reserved_at_micros, expires_at_micros, \
+              target_material_id) \
+             VALUES ($1, $2, $3, 'reserved', $4, $5, $6)",
         )
         .bind(reservation.key.0.to_string())
         .bind(reservation.principal_id.to_string())
         .bind(reservation.topic_id.to_string())
         .bind(reservation.reserved_at_micros)
         .bind(reservation.expires_at_micros)
+        .bind(
+            reservation
+                .target_material_id
+                .map(|target| target.to_string()),
+        )
         .execute(&self.pool)
         .await
         .map_err(content_insert_error)?;
@@ -1107,7 +1150,7 @@ impl ContentStorePort for PgTopicStore {
         let limit = i64::from(limit);
         let mut claimed = sqlx::query(
             "SELECT blob_key, principal_id, topic_id, state, reserved_at_micros, \
-                    expires_at_micros \
+                    expires_at_micros, target_material_id \
              FROM attachment_reservation WHERE state = 'reclaiming' \
              ORDER BY expires_at_micros, blob_key LIMIT $1",
         )
@@ -1131,7 +1174,7 @@ impl ContentStorePort for PgTopicStore {
                      FOR UPDATE SKIP LOCKED) \
                    AND state = 'reserved' AND expires_at_micros <= $1 \
                  RETURNING blob_key, principal_id, topic_id, state, reserved_at_micros, \
-                           expires_at_micros",
+                           expires_at_micros, target_material_id",
             )
             .bind(now_micros)
             .bind(remaining)
@@ -1167,7 +1210,7 @@ impl ContentStorePort for PgTopicStore {
     async fn reservation(&self, key: &BlobKey) -> Result<Option<AttachmentReservation>, PortError> {
         sqlx::query(
             "SELECT blob_key, principal_id, topic_id, state, reserved_at_micros, \
-                    expires_at_micros \
+                    expires_at_micros, target_material_id \
              FROM attachment_reservation WHERE blob_key = $1",
         )
         .bind(key.0.to_string())
@@ -2659,6 +2702,11 @@ fn reservation_row(row: &PgRow) -> Result<AttachmentReservation, PortError> {
         state: parse_reservation_state(&state)?,
         reserved_at_micros: integer("reserved_at_micros")?,
         expires_at_micros: integer("expires_at_micros")?,
+        target_material_id: row
+            .try_get::<Option<String>, _>("target_material_id")
+            .map_err(|error| storage_error(format!("target_material_id column: {error}")))?
+            .map(|raw| super::ledger::parse_canonical_uuid("target_material_id", &raw))
+            .transpose()?,
     })
 }
 

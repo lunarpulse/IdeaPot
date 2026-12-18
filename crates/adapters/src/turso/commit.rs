@@ -519,11 +519,13 @@ async fn commit_batch(
                 I(judged_at),
                 T(batch.idempotency.key.principal_id.to_string()),
                 T(write.topic_id.to_string()),
+                T(write.material_id.to_string()),
             ];
             if query(
                 connection,
                 "SELECT 1 FROM attachment_reservation WHERE blob_key=? AND state='reserved' \
-                 AND expires_at_micros>? AND principal_id=? AND topic_id=?",
+                 AND expires_at_micros>? AND principal_id=? AND topic_id=? \
+                 AND (target_material_id IS NULL OR target_material_id=?)",
                 reservation,
             )
             .await?
@@ -600,6 +602,19 @@ async fn commit_batch(
             .ok_or_else(|| storage_error("missing inserted position"))?
             .integer(0)?;
         positions.push(position);
+        // A deletion request refuses every later revision commit of an upload
+        // reserved for the requested material: the flip shares this IMMEDIATE
+        // transaction with the commit transition and the cleanup claim.
+        if let ideapot_application::DomainEvent::MaterialDeletionRequested(requested) = &event.event
+        {
+            execute(
+                connection,
+                "UPDATE attachment_reservation SET state='reclaiming' \
+                 WHERE target_material_id=? AND state='reserved'",
+                vec![T(requested.material_id.to_string())],
+            )
+            .await?;
+        }
         // Fold the topic·access·AI projection family with the same rules as
         // the pg adapter's commit path (story 2.7), including the stream →
         // workbench topic attribution: the shared helper decides membership
@@ -705,6 +720,23 @@ impl ContentEraserPort for TursoCommit {
             }
         }
         Ok(found)
+    }
+
+    async fn reserved_uploads(
+        &self,
+        material_id: Uuid,
+    ) -> Result<Vec<AttachmentReservation>, PortError> {
+        let connection = super::connect(&self.database)?;
+        let rows = query(
+            &connection,
+            "SELECT blob_key,principal_id,topic_id,state,reserved_at_micros,expires_at_micros,\
+                    target_material_id \
+             FROM attachment_reservation WHERE target_material_id=? AND state<>'committed' \
+             ORDER BY reserved_at_micros,blob_key",
+            vec![T(material_id.to_string())],
+        )
+        .await?;
+        rows.iter().map(reservation_row).collect()
     }
 }
 
@@ -984,13 +1016,16 @@ impl ContentStorePort for TursoCommit {
             }
             execute(
                 &transaction,
-                "INSERT INTO attachment_reservation(blob_key,principal_id,topic_id,state,reserved_at_micros,expires_at_micros) VALUES (?,?,?,'reserved',?,?)",
+                "INSERT INTO attachment_reservation(blob_key,principal_id,topic_id,state,reserved_at_micros,expires_at_micros,target_material_id) VALUES (?,?,?,'reserved',?,?,?)",
                 vec![
                     T(reservation.key.0.to_string()),
                     T(reservation.principal_id.to_string()),
                     T(reservation.topic_id.to_string()),
                     I(reservation.reserved_at_micros),
                     I(reservation.expires_at_micros),
+                    reservation
+                        .target_material_id
+                        .map_or(Cell::Null, |target| T(target.to_string())),
                 ],
             )
             .await
@@ -1014,7 +1049,8 @@ impl ContentStorePort for TursoCommit {
             let limit = i64::from(limit);
             let mut claimed = query(
                 &transaction,
-                "SELECT blob_key,principal_id,topic_id,state,reserved_at_micros,expires_at_micros \
+                "SELECT blob_key,principal_id,topic_id,state,reserved_at_micros,expires_at_micros,\
+                        target_material_id \
                  FROM attachment_reservation WHERE state='reclaiming' \
                  ORDER BY expires_at_micros, blob_key LIMIT ?",
                 vec![I(limit)],
@@ -1027,7 +1063,8 @@ impl ContentStorePort for TursoCommit {
             if remaining > 0 {
                 let expired = query(
                     &transaction,
-                    "SELECT blob_key,principal_id,topic_id,state,reserved_at_micros,expires_at_micros \
+                    "SELECT blob_key,principal_id,topic_id,state,reserved_at_micros,expires_at_micros,\
+                            target_material_id \
                      FROM attachment_reservation WHERE state='reserved' AND expires_at_micros<=? \
                      ORDER BY expires_at_micros, blob_key LIMIT ?",
                     vec![I(now_micros), I(remaining)],
@@ -1087,7 +1124,8 @@ impl ContentStorePort for TursoCommit {
     async fn reservation(&self, key: &BlobKey) -> Result<Option<AttachmentReservation>, PortError> {
         query(
             &super::connect(&self.database)?,
-            "SELECT blob_key,principal_id,topic_id,state,reserved_at_micros,expires_at_micros \
+            "SELECT blob_key,principal_id,topic_id,state,reserved_at_micros,expires_at_micros,\
+                    target_material_id \
              FROM attachment_reservation WHERE blob_key=?",
             vec![T(key.0.to_string())],
         )
@@ -1117,6 +1155,10 @@ fn reservation_row(row: &Row) -> Result<AttachmentReservation, PortError> {
         },
         reserved_at_micros: row.integer(4)?,
         expires_at_micros: row.integer(5)?,
+        target_material_id: row
+            .optional_text(6)?
+            .map(|raw| canonical_uuid("target_material_id", &raw))
+            .transpose()?,
     })
 }
 

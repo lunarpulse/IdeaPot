@@ -116,6 +116,12 @@ impl ContentEraserPort for Faulty {
     async fn erased(&self, references: &[ContentRef]) -> Result<Vec<ErasedContent>, PortError> {
         self.inner.erased(references).await
     }
+    async fn reserved_uploads(
+        &self,
+        material_id: Uuid,
+    ) -> Result<Vec<AttachmentReservation>, PortError> {
+        self.inner.reserved_uploads(material_id).await
+    }
 }
 
 struct World {
@@ -1043,4 +1049,82 @@ async fn the_remove_only_function_removes_without_reading_the_record_and_keeps_t
     }
     assert_eq!(eraser.calls(), calls);
     assert_eq!(record.reads.load(Ordering::SeqCst), 0);
+}
+
+/// 8.17: the requester's removal names the uploads reserved for the material
+/// even when the material has no file original in the ledger, and an upload of
+/// another person, another material or no material is left alone.
+#[tokio::test]
+async fn the_removal_deletes_an_upload_reserved_for_the_material_and_only_that_one() {
+    let w = World::new().await;
+    let eraser = Faulty::new(w.store.clone(), false);
+    let blobs = FaultyBlobs {
+        inner: MemoryBlobStore::new(),
+        keep: AtomicBool::new(false),
+    };
+    let material = w.register(MEMBER).await;
+    let other = w.register(MEMBER).await;
+    let reserve = |number: u128, who: u128, target: Option<Uuid>| {
+        let key = BlobKey(id(0xB800 + number));
+        let reservation = AttachmentReservation {
+            key,
+            principal_id: id(who),
+            topic_id: w.topic,
+            state: ReservationState::Reserved,
+            reserved_at_micros: 1_000_000,
+            expires_at_micros: 5_000_000,
+            target_material_id: target,
+        };
+        (key, reservation)
+    };
+    let bytes = b"%PDF-1.4\n% upload\n%%EOF\n".to_vec();
+    let (mine, mine_reservation) = reserve(1, MEMBER, Some(material));
+    let (untargeted, untargeted_reservation) = reserve(2, MEMBER, None);
+    let (elsewhere, elsewhere_reservation) = reserve(3, MEMBER, Some(other));
+    let (foreign, foreign_reservation) = reserve(4, READER, Some(material));
+    let mut held = Vec::new();
+    for (key, reservation) in [
+        (mine, mine_reservation),
+        (untargeted, untargeted_reservation),
+        (elsewhere, elsewhere_reservation),
+        (foreign, foreign_reservation),
+    ] {
+        w.store.reserve_attachment(&reservation).await.unwrap();
+        held.push(blobs.put(key, bytes.clone()).await.unwrap());
+    }
+    w.request(MEMBER, material).await;
+
+    let during = w
+        .retry_with(MEMBER, w.topic, material, &eraser, Some(&blobs), true)
+        .await
+        .unwrap();
+    assert_eq!(during.stage, DeletionStageWire::Removing);
+    assert!(
+        during
+            .reasons
+            .contains(&DeletionReasonWire::BlobsNotRemoved),
+        "an upload that may still be written is not removed yet"
+    );
+    assert!(
+        blobs.inner.get(&held[0]).await.is_err(),
+        "the upload reserved for the material was deleted at once"
+    );
+    for kept in &held[1..] {
+        assert!(blobs.inner.get(kept).await.is_ok(), "{}", kept.key);
+    }
+
+    w.clock.set_time(6_000);
+    let after = w
+        .retry_with(MEMBER, w.topic, material, &eraser, Some(&blobs), true)
+        .await
+        .unwrap();
+    assert_eq!(after.stage, DeletionStageWire::Remaining);
+    assert_eq!(
+        reasons(&after),
+        vec![DeletionReasonWire::InventoryUnattested],
+        "only the registrant's upload for this material held the request up"
+    );
+    for kept in &held[1..] {
+        assert!(blobs.inner.get(kept).await.is_ok(), "{}", kept.key);
+    }
 }

@@ -11,7 +11,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc,
 };
 
@@ -34,10 +34,10 @@ use ideapot_application::{
     CommitReceipt, ConnectorAdmission, ConnectorIssue, ConnectorKind, ConnectorPorts,
     ConnectorSource, ConnectorVersion, ContentRef, ContentWrite, DomainEvent,
     ExpectedStreamVersion, FetchedBody, IdPort, IdempotencyKey, IdempotencyRecord,
-    MaterialAudience, MaterialRegistered, MaterialRevised, MembershipAction, MembershipRequest,
-    OnlineFormat, OpenTopicRequest, PortError, Principal, RecordedDomainEvent, SourceBoundary,
-    TopicAccessSnapshot, TopicWorkbenchService, Uuid, WebFetchOutcome, WorkbenchError,
-    WorkbenchReadPort, WorkbenchSnapshot,
+    LedgerReaderPort, MaterialAudience, MaterialRegistered, MaterialRevised, MembershipAction,
+    MembershipRequest, OnlineFormat, OpenTopicRequest, PortError, Principal, RecordedDomainEvent,
+    SourceBoundary, TopicAccessSnapshot, TopicWorkbenchService, Uuid, WebFetchOutcome,
+    WorkbenchError, WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_wire::{
@@ -151,6 +151,12 @@ struct Recording {
     calls: AtomicUsize,
     snapshots: AtomicUsize,
     batches: Mutex<Vec<CommitBatch>>,
+    /// A batch committed straight to the store just before the next commit,
+    /// as a competing request that wins the race after the command read.
+    before_commit: Mutex<Option<CommitBatch>>,
+    /// Drops the judged batch's topic snapshot guard, so that only its
+    /// stream-version fences can refuse it.
+    without_topic_guard: AtomicBool,
 }
 
 #[async_trait]
@@ -172,8 +178,15 @@ impl CommitPort for Recording {
         self.store.lookup_idempotent(key, request_digest).await
     }
 
-    async fn commit(&self, batch: CommitBatch) -> Result<CommitReceipt, PortError> {
+    async fn commit(&self, mut batch: CommitBatch) -> Result<CommitReceipt, PortError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        let competing = self.before_commit.lock().take();
+        if let Some(competing) = competing {
+            self.store.commit(competing).await?;
+        }
+        if self.without_topic_guard.load(Ordering::SeqCst) {
+            batch.topic_guard = None;
+        }
         self.batches.lock().push(batch.clone());
         self.store.commit(batch).await
     }
@@ -276,6 +289,8 @@ impl World {
                 calls: AtomicUsize::new(0),
                 snapshots: AtomicUsize::new(0),
                 batches: Mutex::new(Vec::new()),
+                before_commit: Mutex::new(None),
+                without_topic_guard: AtomicBool::new(false),
             }),
             stub: Arc::new(StubConnectorFetch::new(
                 ConnectorsConfig::parse(CONFIG).expect("config"),
@@ -989,6 +1004,92 @@ async fn a_failed_import_again_changes_nothing_and_is_a_new_attempt_each_time() 
     let view = w.workbench().read(id(OWNER), w.topic).await.unwrap();
     assert_eq!(view.materials[0].version, 1);
     assert!(view.materials[0].online.as_ref().unwrap().can_import_again);
+}
+
+/// The request to delete `material` as a batch the store commits directly, on
+/// the material's own stream at its current version.
+async fn deletion_request(w: &World, material: Uuid, version: u64) -> CommitBatch {
+    let stream_version = w.store.load_events(material).await.unwrap().len() as u64;
+    let event =
+        DomainEvent::MaterialDeletionRequested(ideapot_application::MaterialDeletionRequested {
+            schema_version: 1,
+            topic_id: w.topic,
+            material_id: material,
+            material_version: version,
+            requested_by: id(OWNER),
+        });
+    CommitBatch {
+        topic_guard: None,
+        expected_versions: vec![ExpectedStreamVersion {
+            stream_id: material,
+            version: stream_version,
+        }],
+        events: vec![RecordedDomainEvent {
+            header: ideapot_application::EventHeader {
+                schema_version: 1,
+                event_id: id(0xDE1E_0001),
+                causation_id: material,
+                correlation_id: material,
+                actor: human(OWNER).actor,
+                recorded_at: 1,
+                stream_id: material,
+                payload: canonicalize(&event),
+            },
+            event,
+        }],
+        content_writes: Vec::new(),
+        attachment_writes: Vec::new(),
+        reservation_judged_at_micros: None,
+        idempotency: IdempotencyRecord {
+            key: IdempotencyKey {
+                principal_id: id(OWNER),
+                command_type: "RequestFixture".into(),
+                scope_marker: w.topic.to_string(),
+                key: id(0xDE1E_1000),
+            },
+            request_digest: [0; 32],
+            result_bytes: Vec::new(),
+        },
+    }
+}
+
+#[tokio::test]
+async fn a_request_that_commits_after_import_again_fetched_is_a_conflict_and_stores_no_body() {
+    let w = World::new().await;
+    w.stub.script(DOC, failed(ConnectorIssue::ProviderError));
+    let material = w.unconfirmed(OWNER, DOC).await;
+    w.stub.script(DOC, fetched(DOC, RAW_BODY, Some(ETAG)));
+    let batches = w.batches().len();
+    // The request commits after the import read the material and fetched the
+    // text, and before the import commits; only the material stream's version
+    // fence can refuse the import.
+    w.rec.without_topic_guard.store(true, Ordering::SeqCst);
+    *w.rec.before_commit.lock() = Some(deletion_request(&w, material, 1).await);
+
+    assert_eq!(
+        w.import(OWNER, w.import_request(material, 1)).await,
+        Err(WorkbenchError::Conflict)
+    );
+
+    let judged: Vec<CommitBatch> = w.batches()[batches..].to_vec();
+    assert_eq!(judged.len(), 1, "one import commit was judged");
+    assert!(
+        !judged[0].content_writes.is_empty(),
+        "the import carried the fetched text"
+    );
+    for write in &judged[0].content_writes {
+        assert_eq!(
+            w.store.content(&write.reference),
+            None,
+            "no body of the refused import is readable"
+        );
+    }
+    assert!(w.revisions().is_empty(), "the import recorded no revision");
+    assert!(w
+        .store
+        .events()
+        .iter()
+        .any(|recorded| matches!(recorded.event, DomainEvent::MaterialDeletionRequested(_))));
 }
 
 #[tokio::test]

@@ -206,16 +206,21 @@ async fn remove(
     ports: &DeletionProgressPorts<'_>,
     request: &Request,
 ) -> Result<(), WorkbenchError> {
-    let targets = RemovalTargets::trace(
+    let traced = RemovalTargets::trace(
         &request.snapshot,
         ports.erasure.sessions,
         request.request_event_id,
     )
     .await?
     .ok_or(WorkbenchError::NotFound)?;
-    let _ = erase_requested(ports.erasure.text, &targets).await;
+    // The stored texts do not depend on the reservations: they go first, so a
+    // reservation read that fails leaves the texts removed.
+    let _ = erase_requested(ports.erasure.text, &traced).await;
+    let targets = traced
+        .with_reserved_uploads(ports.erasure.text, ports.erasure.replay.clock.now_micros())
+        .await?;
     if let Some(blobs) = ports.erasure.blobs {
-        if targets.targets().iter().any(|target| target.blob.is_some()) {
+        if targets.holds_blobs() {
             let _ = erase_blobs(blobs, &targets).await;
         }
     }

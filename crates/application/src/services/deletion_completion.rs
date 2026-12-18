@@ -263,6 +263,12 @@ async fn targets_of(
         .await
         .map_err(|_| AssessError::Unavailable)?
         .ok_or(AssessError::NoSuchRequest)?;
+    // The uploads reserved for the material and never committed are removable
+    // too; a read failure is "unavailable", never "no uploads".
+    let targets = targets
+        .with_reserved_uploads(erasure.text, erasure.replay.clock.now_micros())
+        .await
+        .map_err(|_| AssessError::Unavailable)?;
     Ok((snapshot, targets))
 }
 

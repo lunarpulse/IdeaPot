@@ -104,6 +104,12 @@ impl ContentEraserPort for Faulty {
         }
         self.inner.erased(references).await
     }
+    async fn reserved_uploads(
+        &self,
+        material_id: Uuid,
+    ) -> Result<Vec<AttachmentReservation>, PortError> {
+        self.inner.reserved_uploads(material_id).await
+    }
 }
 
 /// One pass as a retry runs it: a fresh read of the snapshot and the

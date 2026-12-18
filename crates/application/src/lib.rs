@@ -253,7 +253,7 @@ pub use services::attention::{
 };
 pub use services::automation_policy::{read_automation_limit_policy, AutomationPolicyError};
 pub use services::blob_erasure::{
-    erase_blobs, BlobErasure, BlobErasureReport, BlobState, BlobUnconfirmed,
+    erase_blobs, BlobErasure, BlobErasureReport, BlobState, BlobUnconfirmed, UploadErasure,
 };
 pub use services::breadth_depth::{
     check_breadth_depth, check_breadth_depth_with_progress, present_breadth_depth_checks,
@@ -315,7 +315,7 @@ pub use services::deletion_progress::{
     read_progress, remove_requested, retry_removal, DeletionProgressPorts,
 };
 pub use services::deletion_targets::{
-    Derivatives, RemovalKind, RemovalTarget, RemovalTargets, TraceStatus,
+    Derivatives, RemovalKind, RemovalTarget, RemovalTargets, ReservedUpload, TraceStatus,
 };
 pub use services::delivery::{
     confirm_handoff_delivery, export_handoff, ConfirmHandoffDeliveryRequest, ExportHandoffRequest,

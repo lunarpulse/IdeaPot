@@ -81,6 +81,7 @@ pub async fn migrate(database: &::turso::Database) -> Result<(), PortError> {
         ))
         .await
         .map_err(commit::storage_error)?;
+    reservation_target(database).await?;
     seed_data_processing_keys(database).await?;
     version_material_attachment(database).await?;
     // Files written by the first adapter (f003219) still carry numeric event
@@ -188,6 +189,48 @@ async fn version_material_attachment(database: &::turso::Database) -> Result<(),
         transaction
             .execute_batch(include_str!(
                 "../../../../migrations-turso/0007_material_attachment_version.sql"
+            ))
+            .await
+            .map_err(commit::storage_error)
+    }
+    .await;
+    match outcome {
+        Ok(()) => transaction.commit().await.map_err(commit::storage_error),
+        Err(error) => {
+            transaction
+                .rollback()
+                .await
+                .map_err(commit::storage_error)?;
+            Err(error)
+        }
+    }
+}
+
+/// Apply 0011 (the `target_material_id` column of `attachment_reservation`)
+/// once: adding a column is not re-runnable, so it runs only while the table
+/// lacks the column, and the check and the change share one IMMEDIATE
+/// transaction so concurrent openers apply it exactly once.
+async fn reservation_target(database: &::turso::Database) -> Result<(), PortError> {
+    let mut connection = connect(database)?;
+    let transaction = connection
+        .transaction_with_behavior(::turso::transaction::TransactionBehavior::Immediate)
+        .await
+        .map_err(commit::storage_error)?;
+    let outcome = async {
+        let columns = commit::query(
+            &transaction,
+            "PRAGMA table_info(attachment_reservation)",
+            vec![],
+        )
+        .await?;
+        for column in &columns {
+            if column.text(1)? == "target_material_id" {
+                return Ok(());
+            }
+        }
+        transaction
+            .execute_batch(include_str!(
+                "../../../../migrations-turso/0011_reservation_target.sql"
             ))
             .await
             .map_err(commit::storage_error)

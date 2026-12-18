@@ -1103,6 +1103,63 @@ async fn a_key_with_a_version_or_an_unreadable_history_is_not_removal_until_it_i
         .complete());
 }
 
+#[tokio::test]
+async fn an_upload_reserved_for_the_material_is_not_removal_until_it_expired_and_is_proven_gone() {
+    let w = World::new().await;
+    let blobs = Arc::new(Faulty::default());
+    let first = blobs.put(key(1), payload("revision one")).await.unwrap();
+    let late = blobs.put(key(9), payload("late revision")).await.unwrap();
+    let m = w.register(1, &[first]).await;
+    // An upload for M that no revision commit ever names: it expires one hour
+    // after the removal below starts.
+    let expires_at_micros = T0 * 1_000 + HOUR;
+    w.store
+        .reserve_attachment(&AttachmentReservation {
+            key: late.key,
+            principal_id: id(OWNER),
+            topic_id: w.topic,
+            state: ReservationState::Reserved,
+            reserved_at_micros: 1,
+            expires_at_micros,
+            target_material_id: Some(m),
+        })
+        .await
+        .unwrap();
+    let cause = w.request(0x7001, m).await;
+    let record = w.record().await;
+    w.at(T0);
+
+    // Everything is deleted and reads as absent, but a write that began under
+    // the reservation may still land.
+    w.remove(Some(blobs.as_ref())).await;
+    assert!(blobs.inner.get(&first).await.is_err());
+    assert!(blobs.inner.get(&late).await.is_err());
+    let open = w.status(cause, Some(blobs.as_ref()), Some(&record)).await;
+    assert!(open.texts_removed);
+    assert!(
+        !open.blobs_removed,
+        "an unexpired upload keeps the request incomplete"
+    );
+    assert!(open.blockers.contains(&Blocker::BlobsNotRemoved));
+
+    // Expired: no write can follow, but a version under the key still blocks.
+    w.at(T0 + HOUR / 1_000);
+    blobs.key_retained.store(true, Ordering::SeqCst);
+    let retained = w.status(cause, Some(blobs.as_ref()), Some(&record)).await;
+    assert!(!retained.blobs_removed);
+    assert!(retained.blockers.contains(&Blocker::BlobsNotRemoved));
+    blobs.key_retained.store(false, Ordering::SeqCst);
+
+    let ended = w.status(cause, Some(blobs.as_ref()), Some(&record)).await;
+    assert!(ended.blobs_removed);
+    assert!(!ended.blockers.contains(&Blocker::BlobsNotRemoved));
+    w.attest_both(cause, Some(blobs.as_ref())).await;
+    assert!(w
+        .status(cause, Some(blobs.as_ref()), Some(&record))
+        .await
+        .complete());
+}
+
 fn sha(fill: &str) -> String {
     fill.repeat(32)
 }

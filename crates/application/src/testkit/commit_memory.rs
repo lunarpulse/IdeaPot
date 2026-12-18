@@ -277,6 +277,9 @@ impl CommitPort for MemoryCommitPort {
                         && reservation.expires_at_micros > now
                         && reservation.principal_id == batch.idempotency.key.principal_id
                         && reservation.topic_id == write.topic_id
+                        && reservation
+                            .target_material_id
+                            .is_none_or(|target| target == write.material_id)
                 });
                 if !valid {
                     return Err(PortError::Conflict);
@@ -320,6 +323,17 @@ impl CommitPort for MemoryCommitPort {
             cursor_tokens,
         };
         for event in &events {
+            // A deletion request refuses every later revision commit of an
+            // upload that was reserved for the requested material.
+            if let crate::DomainEvent::MaterialDeletionRequested(requested) = &event.1.event {
+                for reservation in state.reservations.values_mut() {
+                    if reservation.state == ReservationState::Reserved
+                        && reservation.target_material_id == Some(requested.material_id)
+                    {
+                        reservation.state = ReservationState::Reclaiming;
+                    }
+                }
+            }
             if let crate::DomainEvent::ArtifactLinkedToTopic(link) = &event.1.event {
                 state
                     .topic_streams
@@ -398,6 +412,24 @@ impl ContentEraserPort for MemoryCommitPort {
                     })
             })
             .collect())
+    }
+
+    async fn reserved_uploads(
+        &self,
+        material_id: Uuid,
+    ) -> Result<Vec<AttachmentReservation>, PortError> {
+        let state = self.state.lock();
+        let mut uploads: Vec<AttachmentReservation> = state
+            .reservations
+            .values()
+            .filter(|reservation| {
+                reservation.target_material_id == Some(material_id)
+                    && reservation.state != ReservationState::Committed
+            })
+            .cloned()
+            .collect();
+        uploads.sort_by_key(|reservation| (reservation.reserved_at_micros, reservation.key.0));
+        Ok(uploads)
     }
 }
 

@@ -22,8 +22,8 @@ use ideapot_application::{
         fakes::make_in_memory_ledger,
         render_stub::StubContentRenderPort,
     },
-    ContentDigest, MembershipAction, MembershipRequest, OpenTopicRequest, Principal,
-    DOCX_MEDIA_TYPE, JPEG_MEDIA_TYPE, PDF_MEDIA_TYPE, PNG_MEDIA_TYPE, WEBP_MEDIA_TYPE,
+    ContentDigest, ContentStorePort, MembershipAction, MembershipRequest, OpenTopicRequest,
+    Principal, DOCX_MEDIA_TYPE, JPEG_MEDIA_TYPE, PDF_MEDIA_TYPE, PNG_MEDIA_TYPE, WEBP_MEDIA_TYPE,
 };
 use ideapot_kernel::{
     hashchain::{Actor, ActorKind},
@@ -200,6 +200,43 @@ async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() 
     assert_eq!(uploaded.media_type, PDF_MEDIA_TYPE);
     assert_eq!(uploaded.blob.digest, ContentDigest::of(PDF));
     assert_eq!(uploaded.blob.size_bytes, PDF.len() as u64);
+
+    // A revision upload names its material: the reservation records exactly
+    // that id and the plain upload records none. A malformed id is refused.
+    let revised_material = Uuid::from_u128(0x8170);
+    let (status, body) = upload_as(
+        Some(owner),
+        topic,
+        &format!("Q3%20report.pdf&material={revised_material}"),
+        PDF.to_vec(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let revision: MaterialAttachmentWire = serde_json::from_slice(&body).expect("attachment wire");
+    let linked = store
+        .reservation(&revision.blob.key)
+        .await
+        .expect("read reservation")
+        .expect("revision reservation");
+    assert_eq!(linked.target_material_id, Some(revised_material));
+    let plain = store
+        .reservation(&uploaded.blob.key)
+        .await
+        .expect("read reservation")
+        .expect("plain reservation");
+    assert_eq!(plain.target_material_id, None);
+    let (status, body) = upload_as(
+        Some(owner),
+        topic,
+        "Q3%20report.pdf&material=not-a-uuid",
+        PDF.to_vec(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        body,
+        b"The material of a revision upload must be a material id"
+    );
 
     // Uploads are refused without topic access, over budget, or for non-PDFs.
     let missing_topic = Uuid::now_v7();

@@ -25,7 +25,7 @@ use crate::recovery::RecoveryEffect;
 use crate::recovery_replay::{
     confirm_deletions, count_pending, replay, Reflected, ReplayError, ReplayPorts, ReplayReport,
 };
-use crate::services::blob_erasure::{confirm_removed, erase_blobs};
+use crate::services::blob_erasure::{confirm_removed, erase_blobs, upload_read_removed};
 use crate::services::content_erasure::{erase_requested, read_back};
 use crate::services::deletion_targets::{RemovalTargets, TraceStatus};
 use crate::{AiSessionReadPort, BlobEraserPort, ContentEraserPort, Uuid, WorkbenchReadPort};
@@ -125,13 +125,18 @@ async fn trace(
                 "the topic of a deletion request is not in the restored database".into(),
             )
         })?;
-    RemovalTargets::trace(&snapshot, ports.sessions, request.request_event_id)
+    let targets = RemovalTargets::trace(&snapshot, ports.sessions, request.request_event_id)
         .await?
         .ok_or_else(|| {
             ReplayError::Inconsistent(
                 "a deletion request of the restored ledger lists no removal target".into(),
             )
-        })
+        })?;
+    // The uploads reserved for the material and never committed are part of
+    // what the restored copy may hold: a failed read fails the trace.
+    Ok(targets
+        .with_reserved_uploads(ports.text, ports.replay.clock.now_micros())
+        .await?)
 }
 
 /// Carries out every deletion request of `effects` that the restored ledger
@@ -148,7 +153,7 @@ pub async fn erase_restored(
     for request in requests(&ports, effects, true).await? {
         let targets = trace(&ports, &request).await?;
         let text = erase_requested(ports.text, &targets).await;
-        let blobs_removed = if targets.targets().iter().all(|target| target.blob.is_none()) {
+        let blobs_removed = if !targets.holds_blobs() {
             true
         } else if let Some(blobs) = ports.blobs {
             erase_blobs(blobs, &targets).await.blobs_removed()
@@ -197,7 +202,9 @@ pub(crate) async fn texts_read_removed(
 /// Whether reading alone shows every listed key missing and without any
 /// version or delete marker under it, in a blob store whose retention settings
 /// are confirmed too (`true` when no file is listed). A key whose history
-/// cannot be read is not confirmed.
+/// cannot be read is not confirmed. The same holds for every upload reserved
+/// for the material and never committed, and only once its reservation has
+/// expired: before that a late write may still land, so reading cannot confirm.
 pub(crate) async fn blobs_read_removed(
     ports: &RestoredErasurePorts<'_>,
     targets: &RemovalTargets,
@@ -213,6 +220,15 @@ pub(crate) async fn blobs_read_removed(
             }
             holds_blob = true;
         }
+    }
+    for upload in targets.uploads() {
+        let Some(store) = ports.blobs else {
+            return false;
+        };
+        if !upload_read_removed(store, upload).await {
+            return false;
+        }
+        holds_blob = true;
     }
     match (holds_blob, ports.blobs) {
         (true, Some(store)) => store.confirm_unretained().await.is_ok(),

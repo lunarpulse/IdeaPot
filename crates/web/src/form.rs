@@ -1925,6 +1925,10 @@ pub(crate) fn workbench_request(
 pub(crate) struct PendingUpload {
     pub(crate) filename: String,
     pub(crate) bytes: Rc<[u8]>,
+    /// The material the original is a new version of; `None` for a
+    /// registration. The upload names it so a deletion request for that
+    /// material reaches the stored bytes before the revision commits.
+    pub(crate) target_material_id: Option<Uuid>,
 }
 
 /// What a form kind is: its draft, its fields (declaration order is screen
@@ -2591,7 +2595,13 @@ async fn drive<S: FormSpec>(answers: Answers<S>, first: Outgoing<S>) {
                 topic_id,
                 upload,
             } => {
-                let result = upload_original(topic_id, &upload.filename, &upload.bytes).await;
+                let result = upload_original(
+                    topic_id,
+                    upload.target_material_id,
+                    &upload.filename,
+                    &upload.bytes,
+                )
+                .await;
                 let Some(slot) = answers.slots.peek().get(&key).copied() else {
                     return;
                 };
@@ -6552,6 +6562,7 @@ pub(crate) mod tests {
         PendingUpload {
             filename: "memo.pdf".into(),
             bytes: Rc::from(&b"%PDF-1.7"[..]),
+            target_material_id: None,
         }
     }
 

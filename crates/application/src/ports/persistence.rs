@@ -50,8 +50,11 @@ pub struct AttachmentWrite {
 
 /// AD-12 upload reservation lifecycle: `Reserved` → `Committed` when a
 /// registration commits it before expiry, or `Reserved` → `Reclaiming` →
-/// `Reclaimed` when cleanup claims it after expiry. Committed and reclaimed
-/// rows are kept for audit and rerun decisions.
+/// `Reclaimed` when cleanup claims it after expiry. The commit of a
+/// `MaterialDeletionRequested` also moves every `Reserved` row whose
+/// `target_material_id` is the requested material to `Reclaiming`, so a later
+/// revision commit with that key is refused. Committed and reclaimed rows are
+/// kept for audit and rerun decisions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReservationState {
     Reserved,
@@ -70,6 +73,11 @@ pub struct AttachmentReservation {
     pub state: ReservationState,
     pub reserved_at_micros: i64,
     pub expires_at_micros: i64,
+    /// The material a revision upload is for; `None` for registration
+    /// uploads and API uploads that name none. Set only from an explicit
+    /// request, never inferred from the principal or the topic. A commit that
+    /// attaches this key to another material is a `Conflict`.
+    pub target_material_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -229,8 +237,9 @@ pub struct CommitBatch {
     pub attachment_writes: Vec<AttachmentWrite>,
     /// AD-12 judgment time for `attachment_writes`: each attachment's
     /// reservation must be `Reserved`, unexpired at this instant
-    /// (`expires_at_micros > t`), and belong to the batch principal and the
-    /// write's topic; the commit turns it `Committed` in the same
+    /// (`expires_at_micros > t`), belong to the batch principal and the
+    /// write's topic, and have no `target_material_id` other than the write's
+    /// material; the commit turns it `Committed` in the same
     /// transaction, otherwise the whole batch is a `Conflict`. A batch with
     /// attachment writes and no judgment time is a `Conflict`.
     pub reservation_judged_at_micros: Option<i64>,
@@ -337,6 +346,15 @@ pub trait ContentEraserPort: ContentStorePort {
 
     /// The subset of `references` that carries an erasure record.
     async fn erased(&self, references: &[ContentRef]) -> Result<Vec<ErasedContent>, PortError>;
+
+    /// Every reservation whose `target_material_id` is `material_id` and
+    /// whose state is not `Committed` (a committed one is a ledger revision
+    /// and its key is listed from the ledger). Explicit links only: another
+    /// material's, an untargeted and a committed reservation never appear.
+    async fn reserved_uploads(
+        &self,
+        material_id: Uuid,
+    ) -> Result<Vec<AttachmentReservation>, PortError>;
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

@@ -459,6 +459,82 @@ impl ContentEraserPort for FlakyText {
     async fn erased(&self, references: &[ContentRef]) -> Result<Vec<ErasedContent>, PortError> {
         self.inner.erased(references).await
     }
+
+    async fn reserved_uploads(
+        &self,
+        material_id: Uuid,
+    ) -> Result<Vec<AttachmentReservation>, PortError> {
+        self.inner.reserved_uploads(material_id).await
+    }
+}
+
+/// A content store whose reservations cannot be read.
+struct BlindUploads {
+    inner: Arc<MemoryCommitPort>,
+}
+
+#[async_trait]
+impl ContentStorePort for BlindUploads {
+    async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
+        self.inner.get(reference).await
+    }
+
+    async fn attachment(
+        &self,
+        material_id: Uuid,
+        version: u64,
+    ) -> Result<Option<MaterialAttachment>, PortError> {
+        self.inner.attachment(material_id, version).await
+    }
+
+    async fn reserve_attachment(
+        &self,
+        reservation: &AttachmentReservation,
+    ) -> Result<(), PortError> {
+        self.inner.reserve_attachment(reservation).await
+    }
+
+    async fn claim_expired_reservations(
+        &self,
+        now_micros: i64,
+        limit: u32,
+    ) -> Result<Vec<AttachmentReservation>, PortError> {
+        self.inner
+            .claim_expired_reservations(now_micros, limit)
+            .await
+    }
+
+    async fn finish_reclaim(&self, key: &BlobKey) -> Result<(), PortError> {
+        self.inner.finish_reclaim(key).await
+    }
+
+    async fn reservation(&self, key: &BlobKey) -> Result<Option<AttachmentReservation>, PortError> {
+        self.inner.reservation(key).await
+    }
+}
+
+#[async_trait]
+impl ContentEraserPort for BlindUploads {
+    async fn erase(
+        &self,
+        cause_event_id: Uuid,
+        references: &[ContentRef],
+    ) -> Result<(), PortError> {
+        self.inner.erase(cause_event_id, references).await
+    }
+
+    async fn erased(&self, references: &[ContentRef]) -> Result<Vec<ErasedContent>, PortError> {
+        self.inner.erased(references).await
+    }
+
+    async fn reserved_uploads(
+        &self,
+        _material_id: Uuid,
+    ) -> Result<Vec<AttachmentReservation>, PortError> {
+        Err(PortError::Unavailable(
+            "injected reservation read failure".into(),
+        ))
+    }
 }
 
 /// Material M with two file revisions under different keys and an unrelated
@@ -782,6 +858,68 @@ async fn restore_apply_recounts_key_histories_after_the_pass_and_refuses_what_re
     assert_refused(&case, erasure, STILL_PENDING).await;
     case.blobs.heal();
     assert_completed(&case, erasure).await;
+}
+
+#[tokio::test]
+async fn restore_apply_refuses_an_unexpired_or_retained_upload_until_it_ended_and_is_proven_gone() {
+    let case = Case::new().await;
+    let upload = case
+        .blobs
+        .put(key(9), payload("late revision"))
+        .await
+        .unwrap();
+    // The upload for M expires at 20 s of the replay clock; the clock is at 9 s.
+    case.w
+        .store
+        .reserve_attachment(&AttachmentReservation {
+            key: upload.key,
+            principal_id: id(OWNER),
+            topic_id: case.w.topic,
+            state: ReservationState::Reserved,
+            reserved_at_micros: 1,
+            expires_at_micros: 20_000_000,
+            target_material_id: Some(case.m),
+        })
+        .await
+        .unwrap();
+    let erasure = case
+        .w
+        .erasure(case.w.store.as_ref(), Some(case.blobs.as_ref()));
+
+    // Deleted and absent, but a write under the reservation may still land.
+    assert_refused(&case, erasure, UNCONFIRMED).await;
+    assert!(!case.blob_present(&upload).await);
+    assert_eq!(count_unerased(erasure, &case.effects).await.unwrap(), 1);
+
+    // Expired, yet a version is listed under the upload's key.
+    case.w.replay_clock.set_time(20_000);
+    case.blobs.key_retained.store(true, Ordering::SeqCst);
+    assert_refused(&case, erasure, UNCONFIRMED).await;
+
+    case.blobs.heal();
+    assert_completed(&case, erasure).await;
+    assert!(!case.blob_present(&upload).await);
+    assert_eq!(
+        case.blobs.inner.get(&case.unrelated).await.unwrap(),
+        case.unrelated_bytes,
+        "an unrelated material's attachment is not touched"
+    );
+}
+
+#[tokio::test]
+async fn reservations_that_cannot_be_read_fail_the_trace_instead_of_listing_no_uploads() {
+    let case = Case::new().await.replayed().await;
+    let blind = BlindUploads {
+        inner: case.w.store.clone(),
+    };
+    let erasure = case.w.erasure(&blind, Some(case.blobs.as_ref()));
+
+    assert!(count_unerased(erasure, &case.effects).await.is_err());
+    assert!(erase_restored(erasure, &case.effects).await.is_err());
+    assert!(
+        case.blob_present(&case.first).await && case.blob_present(&case.second).await,
+        "nothing is removed from a request whose uploads cannot be listed"
+    );
 }
 
 #[tokio::test]

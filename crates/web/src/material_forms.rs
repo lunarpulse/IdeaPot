@@ -230,6 +230,7 @@ impl FilePart {
             ) => Some(PendingUpload {
                 filename: filename.clone(),
                 bytes: bytes.clone(),
+                target_material_id: None,
             }),
             _ => None,
         }
@@ -989,8 +990,12 @@ impl FormSpec for VersionSpec {
             .and_then(|name| Self::renders(draft, name))
     }
 
+    /// A new version's original names the material it revises.
     fn upload(draft: &VersionDraft) -> Option<PendingUpload> {
-        draft.file.upload()
+        draft.file.upload().map(|pending| PendingUpload {
+            target_material_id: Some(draft.material_id),
+            ..pending
+        })
     }
 
     fn upload_field(_: &VersionDraft) -> Option<VersionField> {
@@ -3057,6 +3062,11 @@ pub(crate) mod tests {
             panic!("the original is uploaded first");
         };
         assert_eq!(upload.filename, "brief.pdf");
+        assert_eq!(
+            upload.target_material_id,
+            Some(model.draft.material_id),
+            "a revision's upload names the material it revises"
+        );
         let generation = model.generation;
         let _ = model.uploaded(generation, Ok(crate::form::tests::sample_attachment()));
         let Submission::Send(request) = model.submit(TOPIC) else {

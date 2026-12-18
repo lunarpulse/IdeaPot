@@ -1687,6 +1687,7 @@ async fn store_pdf(w: &World, blobs: &MemoryBlobStore, online: bool) -> Uuid {
             state: ReservationState::Reserved,
             reserved_at_micros: 1,
             expires_at_micros: i64::MAX / 2,
+            target_material_id: None,
         })
         .await
         .unwrap();

@@ -10,7 +10,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc,
 };
 
@@ -161,6 +161,12 @@ fn bare(mut answer: RefreshOnlineMaterialWire) -> RefreshOnlineMaterialWire {
 struct Recording {
     store: Arc<MemoryCommitPort>,
     batches: Mutex<Vec<CommitBatch>>,
+    /// A batch committed straight to the store just before the next commit,
+    /// as a competing request that wins the race after the command read.
+    before_commit: Mutex<Option<CommitBatch>>,
+    /// Drops the judged batch's topic snapshot guard, so that only its
+    /// stream-version fences can refuse it.
+    without_topic_guard: AtomicBool,
 }
 
 #[async_trait]
@@ -180,7 +186,14 @@ impl CommitPort for Recording {
         self.store.lookup_idempotent(key, request_digest).await
     }
 
-    async fn commit(&self, batch: CommitBatch) -> Result<CommitReceipt, PortError> {
+    async fn commit(&self, mut batch: CommitBatch) -> Result<CommitReceipt, PortError> {
+        let competing = self.before_commit.lock().take();
+        if let Some(competing) = competing {
+            self.store.commit(competing).await?;
+        }
+        if self.without_topic_guard.load(Ordering::SeqCst) {
+            batch.topic_guard = None;
+        }
         self.batches.lock().push(batch.clone());
         self.store.commit(batch).await
     }
@@ -301,6 +314,8 @@ impl World {
             rec: Arc::new(Recording {
                 store: store.clone(),
                 batches: Mutex::new(Vec::new()),
+                before_commit: Mutex::new(None),
+                without_topic_guard: AtomicBool::new(false),
             }),
             stub: Arc::new(
                 ideapot_application::testkit::connector_stub::StubConnectorFetch::new(
@@ -697,6 +712,58 @@ async fn revoke(store: &MemoryCommitPort, topic: Uuid, grant: Uuid) {
         .expect("revoke");
 }
 
+/// The request to delete `material` as a batch the store commits directly, on
+/// the material's own stream at its current version.
+async fn deletion_request(
+    store: &MemoryCommitPort,
+    topic: Uuid,
+    material: Uuid,
+    version: u64,
+) -> CommitBatch {
+    let stream_version = store.load_events(material).await.unwrap().len() as u64;
+    let event =
+        DomainEvent::MaterialDeletionRequested(ideapot_application::MaterialDeletionRequested {
+            schema_version: 1,
+            topic_id: topic,
+            material_id: material,
+            material_version: version,
+            requested_by: id(OWNER),
+        });
+    CommitBatch {
+        topic_guard: None,
+        expected_versions: vec![ExpectedStreamVersion {
+            stream_id: material,
+            version: stream_version,
+        }],
+        events: vec![RecordedDomainEvent {
+            header: EventHeader {
+                schema_version: 1,
+                event_id: Uuid::from_u128(0xDE1E_0001),
+                causation_id: material,
+                correlation_id: material,
+                actor: human(OWNER).actor,
+                recorded_at: 1,
+                stream_id: material,
+                payload: ideapot_application::canonicalize(&event),
+            },
+            event,
+        }],
+        content_writes: Vec::new(),
+        attachment_writes: Vec::new(),
+        reservation_judged_at_micros: None,
+        idempotency: IdempotencyRecord {
+            key: IdempotencyKey {
+                principal_id: id(OWNER),
+                command_type: "RequestFixture".into(),
+                scope_marker: topic.to_string(),
+                key: Uuid::from_u128(0xDE1E_1000),
+            },
+            request_digest: [0; 32],
+            result_bytes: Vec::new(),
+        },
+    }
+}
+
 fn on_first_fetch<F: Future<Output = ()> + Send + 'static>(
     world: &World,
     act: impl Fn() -> F + Send + Sync + 'static,
@@ -1004,6 +1071,54 @@ async fn adopting_the_observed_version_revises_through_the_workbench_path_withou
     assert_eq!(
         w.refresh(material, 2).await.unwrap(),
         refreshed(RefreshOnlineOutcomeWire::UpToDate, false, 2)
+    );
+}
+
+#[tokio::test]
+async fn a_request_that_commits_after_adoption_read_the_observed_text_is_a_conflict_and_stores_no_body(
+) {
+    let w = World::new().await;
+    let material = w.register(DOC, V1).await;
+    w.serve(DOC, V2, Some("\"v2\""));
+    w.refresh(material, 1).await.unwrap();
+    let batches = w.rec.batches.lock().len();
+    // The request commits after the adoption read the observed text and
+    // before the adoption commits; only the material stream's version fence
+    // can refuse the adoption.
+    w.rec.without_topic_guard.store(true, Ordering::SeqCst);
+    *w.rec.before_commit.lock() = Some(deletion_request(&w.store, w.topic, material, 1).await);
+
+    assert_eq!(
+        w.adopt(material, 1, &sha(V2)).await,
+        Err(WorkbenchError::Conflict)
+    );
+
+    let judged: Vec<CommitBatch> = w.rec.batches.lock()[batches..].to_vec();
+    assert_eq!(judged.len(), 1, "one adoption commit was judged");
+    assert!(
+        judged[0].content_writes.len() >= 3,
+        "the adoption carried its body, reason and marker"
+    );
+    for write in &judged[0].content_writes {
+        assert_eq!(
+            w.store.content(&write.reference),
+            None,
+            "no body of the refused adoption is readable"
+        );
+    }
+    let stream = w.store.load_events(material).await.unwrap();
+    assert_eq!(
+        stream
+            .iter()
+            .filter(|recorded| matches!(recorded.event, DomainEvent::MaterialDeletionRequested(_)))
+            .count(),
+        1
+    );
+    assert!(
+        !stream
+            .iter()
+            .any(|recorded| matches!(recorded.event, DomainEvent::MaterialRevised(_))),
+        "the adoption recorded no revision"
     );
 }
 

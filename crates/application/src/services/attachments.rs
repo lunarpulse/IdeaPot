@@ -48,6 +48,11 @@ pub struct StoreAttachmentRequest {
     pub principal_id: Uuid,
     pub topic_id: Uuid,
     pub bytes: Vec<u8>,
+    /// The material this upload is a revision of, when the caller names one.
+    /// Recorded on the reservation so a deletion request for that material
+    /// refuses the later revision commit and names the key for removal;
+    /// `None` keeps a registration or untargeted upload as it was.
+    pub target_material_id: Option<Uuid>,
 }
 
 /// Stores upload bytes for `principal_id` in `topic_id`: records an expiring
@@ -68,6 +73,7 @@ pub async fn store_attachment(
         principal_id,
         topic_id,
         bytes,
+        target_material_id,
     } = request;
     let reserved_at_micros = clock.now_micros();
     let expires_at_micros = lifecycle
@@ -87,6 +93,7 @@ pub async fn store_attachment(
             state: ReservationState::Reserved,
             reserved_at_micros,
             expires_at_micros,
+            target_material_id,
         })
         .await
         .map_err(AttachmentStoreError::Reservation)?;

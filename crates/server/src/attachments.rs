@@ -77,6 +77,20 @@ fn extension(media_type: &str) -> &'static str {
 #[derive(serde::Deserialize)]
 pub struct UploadQuery {
     filename: Option<String>,
+    /// The material this upload is a revision of; absent for a registration.
+    material: Option<String>,
+}
+
+/// Refusal of a `material` query that is not a material id.
+const BAD_MATERIAL: &str = "The material of a revision upload must be a material id";
+
+/// The material a revision upload names, if any. Only an explicit, well-formed
+/// id links an upload to a material: nothing is inferred from the person or
+/// the topic.
+fn revision_target(material: Option<&str>) -> Result<Option<Uuid>, &'static str> {
+    material
+        .map(|raw| Uuid::parse_str(raw).map_err(|_| BAD_MATERIAL))
+        .transpose()
 }
 
 #[derive(serde::Deserialize)]
@@ -140,6 +154,10 @@ pub async fn upload(
     let Some((channel, media_type)) = query.filename.as_deref().and_then(original_kind) else {
         return (StatusCode::UNPROCESSABLE_ENTITY, UNSUPPORTED).into_response();
     };
+    let target_material_id = match revision_target(query.material.as_deref()) {
+        Ok(target) => target,
+        Err(reason) => return (StatusCode::UNPROCESSABLE_ENTITY, reason).into_response(),
+    };
     let limit = max_bytes(channel);
     let declared = parts
         .headers
@@ -172,6 +190,7 @@ pub async fn upload(
             principal_id: principal,
             topic_id,
             bytes: bytes.to_vec(),
+            target_material_id,
         },
     )
     .await
@@ -266,7 +285,16 @@ fn download_name(title: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::download_name;
+    use super::{download_name, revision_target, Uuid, BAD_MATERIAL};
+
+    #[test]
+    fn a_revision_upload_names_its_material_only_by_a_well_formed_id() {
+        let id = Uuid::from_u128(0x8170);
+        assert_eq!(revision_target(None), Ok(None));
+        assert_eq!(revision_target(Some(&id.to_string())), Ok(Some(id)));
+        assert_eq!(revision_target(Some("not-a-uuid")), Err(BAD_MATERIAL));
+        assert_eq!(revision_target(Some("")), Err(BAD_MATERIAL));
+    }
 
     #[test]
     fn download_names_keep_only_header_safe_characters() {

@@ -22,11 +22,19 @@
 //! running it again after a failure or a completed run reaches the same
 //! report (deleting a deleted key succeeds).
 //!
+//! The same sequence runs for every upload reserved for the material that no
+//! ledger event committed ([`RemovalTargets::uploads`]): such a key is in no
+//! ledger entry, so only the reservation names it. Its digest is unknown, so it
+//! is read with the digest of no bytes: any answer but `Missing` is a stored
+//! object. An upload whose reservation has not expired may still be writing,
+//! so a key that reads absent is not `Removed` until the reservation's expiry
+//! has passed ([`BlobUnconfirmed::RetentionUnverified`] until then).
+//!
 //! The `material_attachment` rows (key, digest, size) are not touched: they
 //! are how a retry finds the keys. Only the stored bytes are this pass's
 //! business.
 
-use ideapot_kernel::blob::BlobRef;
+use ideapot_kernel::blob::{BlobKey, BlobRef};
 
 use super::deletion_targets::RemovalTargets;
 use crate::{BlobEraserPort, BlobStoreError, Uuid};
@@ -44,7 +52,8 @@ pub enum BlobUnconfirmed {
     Unreadable,
     /// The key is gone but the key's version history or the store's retention
     /// settings could not be shown to keep no object versions, locks or
-    /// default retention.
+    /// default retention, or the key belongs to an upload whose reservation
+    /// has not expired, so a write that began under it may still land.
     RetentionUnverified,
 }
 
@@ -64,28 +73,49 @@ pub struct BlobErasure {
     pub state: BlobState,
 }
 
+/// What one pass found for one upload reserved for the material and never
+/// committed: the key only, there is no revision to name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UploadErasure {
+    pub key: BlobKey,
+    pub state: BlobState,
+}
+
 /// The result of one pass for one request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlobErasureReport {
     pub cause_event_id: Uuid,
     pub material_id: Uuid,
     pub blobs: Vec<BlobErasure>,
+    /// The uncommitted uploads reserved for the material.
+    pub uploads: Vec<UploadErasure>,
 }
 
 impl BlobErasureReport {
-    /// Whether every listed file original is confirmed removed. A request
-    /// with no file originals has nothing left to remove.
+    /// Whether every listed file original and every reserved upload is
+    /// confirmed removed. A request with neither has nothing left to remove.
     pub fn blobs_removed(&self) -> bool {
         self.blobs
             .iter()
             .all(|blob| blob.state == BlobState::Removed)
+            && self
+                .uploads
+                .iter()
+                .all(|upload| upload.state == BlobState::Removed)
     }
 
-    /// The blobs a retry still has to bring to `Removed`.
+    /// The file originals a retry still has to bring to `Removed`.
     pub fn unconfirmed(&self) -> impl Iterator<Item = &BlobErasure> {
         self.blobs
             .iter()
             .filter(|blob| blob.state != BlobState::Removed)
+    }
+
+    /// The reserved uploads a retry still has to bring to `Removed`.
+    pub fn unconfirmed_uploads(&self) -> impl Iterator<Item = &UploadErasure> {
+        self.uploads
+            .iter()
+            .filter(|upload| upload.state != BlobState::Removed)
     }
 }
 
@@ -97,9 +127,11 @@ pub async fn erase_blobs(
     targets: &RemovalTargets,
 ) -> BlobErasureReport {
     let mut report = Vec::new();
+    let mut uploads = Vec::new();
     // Targets whose key was deleted and now reads as absent: they are only
     // complete once the retention settings are confirmed for this pass.
     let mut absent = Vec::new();
+    let mut absent_uploads = Vec::new();
     for target in targets.targets() {
         let Some(blob) = target.blob else {
             continue;
@@ -118,15 +150,41 @@ pub async fn erase_blobs(
             state,
         });
     }
-    if !absent.is_empty() && blobs.confirm_unretained().await.is_err() {
+    for upload in targets.uploads() {
+        let probe = BlobRef::of(upload.key, &[]);
+        let state = match delete_and_read_again(blobs, &probe).await {
+            Ok(()) => {
+                absent_uploads.push(uploads.len());
+                // A write that began under an unexpired reservation may still
+                // land after this read: the absence is not final yet.
+                if upload.write_ended {
+                    BlobState::Removed
+                } else {
+                    BlobState::Unconfirmed(BlobUnconfirmed::RetentionUnverified)
+                }
+            }
+            Err(reason) => BlobState::Unconfirmed(reason),
+        };
+        uploads.push(UploadErasure {
+            key: upload.key,
+            state,
+        });
+    }
+    if (!absent.is_empty() || !absent_uploads.is_empty())
+        && blobs.confirm_unretained().await.is_err()
+    {
         for index in absent {
             report[index].state = BlobState::Unconfirmed(BlobUnconfirmed::RetentionUnverified);
+        }
+        for index in absent_uploads {
+            uploads[index].state = BlobState::Unconfirmed(BlobUnconfirmed::RetentionUnverified);
         }
     }
     BlobErasureReport {
         cause_event_id: targets.cause_event_id(),
         material_id: targets.material_id(),
         blobs: report,
+        uploads,
     }
 }
 
@@ -156,6 +214,19 @@ pub(crate) async fn confirm_removed(
             Err(BlobUnconfirmed::RetentionUnverified)
         }
     }
+}
+
+/// Whether the upload `upload` read by `blobs` alone (no delete) is absent for
+/// good: the key reads as `Missing`, its version history is empty, and the
+/// reservation has expired. The recovery path judges with this.
+pub(crate) async fn upload_read_removed(
+    blobs: &dyn BlobEraserPort,
+    upload: &crate::services::deletion_targets::ReservedUpload,
+) -> bool {
+    upload.write_ended
+        && confirm_removed(blobs, &BlobRef::of(upload.key, &[]))
+            .await
+            .is_ok()
 }
 
 /// Reads the key again: `Ok` only when the store answers `Missing`.

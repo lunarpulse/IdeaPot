@@ -871,6 +871,21 @@ mod deletion_world {
     }
 
     pub async fn targets_for(blob: BlobRef) -> RemovalTargets {
+        build(blob, None).await
+    }
+
+    /// The same list with one upload reserved for the material before the
+    /// request (`expires_at_micros`), judged at `now_micros`.
+    pub async fn targets_with_upload(
+        blob: BlobRef,
+        upload: BlobKey,
+        expires_at_micros: i64,
+        now_micros: i64,
+    ) -> RemovalTargets {
+        build(blob, Some((upload, expires_at_micros, now_micros))).await
+    }
+
+    async fn build(blob: BlobRef, upload: Option<(BlobKey, i64, i64)>) -> RemovalTargets {
         let store = Arc::new(MemoryCommitPort::default());
         let recorder = Arc::new(MemoryRecoveryRecord::default());
         recorder
@@ -960,6 +975,20 @@ mod deletion_world {
             })
             .await
             .expect("commit the registration");
+        if let Some((key, expires_at_micros, _)) = upload {
+            store
+                .reserve_attachment(&AttachmentReservation {
+                    key,
+                    principal_id: id(OWNER),
+                    topic_id: topic,
+                    state: ReservationState::Reserved,
+                    reserved_at_micros: 1,
+                    expires_at_micros,
+                    target_material_id: Some(material),
+                })
+                .await
+                .expect("reserve the upload");
+        }
         let recording = RecordingCommitPort::new(store.clone(), recorder.clone());
         handle_workbench(
             WorkbenchCommandPorts {
@@ -998,11 +1027,127 @@ mod deletion_world {
             .await
             .expect("read the snapshot")
             .expect("the topic exists");
-        RemovalTargets::trace(&snapshot, store.as_ref(), cause)
+        let targets = RemovalTargets::trace(&snapshot, store.as_ref(), cause)
             .await
             .expect("trace the request")
-            .expect("the request lists its targets")
+            .expect("the request lists its targets");
+        match upload {
+            Some((_, _, now_micros)) => targets
+                .with_reserved_uploads(store.as_ref(), now_micros)
+                .await
+                .expect("list the reserved uploads"),
+            None => targets,
+        }
     }
+}
+
+/// 8.17 end to end: an upload reserved for the requested material, whose bytes
+/// a late write left in the store, is deleted and proven absent by key; it is
+/// `Removed` only once its reservation expired, and a version left under its
+/// key (a bucket versioned after connect) is `StillStored`.
+#[tokio::test]
+#[ignore = "needs a RustFS endpoint (IDEAPOT_S3_TEST_ENDPOINT)"]
+async fn erase_blobs_over_s3_removes_an_uploaded_revision_only_after_its_reservation_expired() {
+    const EXPIRES: i64 = 5_000_000;
+    with_bucket(plain_bucket, |settings| async move {
+        let store = connect(settings).await;
+        let committed = store
+            .put(BlobKey(Uuid::from_u128(0x1671)), PDF_BYTES.to_vec())
+            .await
+            .expect("put the committed original");
+        let upload = BlobKey(Uuid::from_u128(0x1672));
+        let unrelated = store
+            .put(BlobKey(Uuid::from_u128(0x1673)), PDF_BYTES.to_vec())
+            .await
+            .expect("put an unrelated object");
+        store
+            .put(upload, PDF_BYTES.to_vec())
+            .await
+            .expect("put the upload");
+
+        // Before the expiry: deleted and proven absent, not yet removed.
+        let early =
+            deletion_world::targets_with_upload(committed, upload, EXPIRES, EXPIRES - 1).await;
+        assert_eq!(early.uploads().len(), 1);
+        let report = erase_blobs(&store, &early).await;
+        assert_eq!(
+            report
+                .uploads
+                .iter()
+                .map(|erased| (erased.key, erased.state))
+                .collect::<Vec<_>>(),
+            vec![(
+                upload,
+                BlobState::Unconfirmed(BlobUnconfirmed::RetentionUnverified)
+            )]
+        );
+        assert!(!report.blobs_removed());
+        assert!(matches!(
+            store
+                .get(&ideapot_application::BlobRef::of(upload, &[]))
+                .await,
+            Err(BlobStoreError::Missing(_))
+        ));
+        store
+            .get(&unrelated)
+            .await
+            .expect("an unrelated object is not touched");
+
+        // The late write lands, the reservation has expired: removed.
+        store
+            .put(upload, PDF_BYTES.to_vec())
+            .await
+            .expect("the late write");
+        let ended = deletion_world::targets_with_upload(committed, upload, EXPIRES, EXPIRES).await;
+        let report = erase_blobs(&store, &ended).await;
+        assert!(report.blobs_removed(), "{report:?}");
+        assert!(matches!(
+            store
+                .get(&ideapot_application::BlobRef::of(upload, &[]))
+                .await,
+            Err(BlobStoreError::Missing(_))
+        ));
+        store
+            .get(&unrelated)
+            .await
+            .expect("an unrelated object is not touched");
+    })
+    .await;
+
+    with_bucket(plain_bucket, |settings| async move {
+        let store = connect(settings.clone()).await;
+        let committed = store
+            .put(BlobKey(Uuid::from_u128(0x1674)), PDF_BYTES.to_vec())
+            .await
+            .expect("put the committed original");
+        let upload = BlobKey(Uuid::from_u128(0x1675));
+        store
+            .put(upload, PDF_BYTES.to_vec())
+            .await
+            .expect("put the upload");
+        expect_ok(
+            &settings,
+            "PUT",
+            Some("versioning"),
+            &[],
+            &VERSIONING.replace("STATUS", "Enabled"),
+        )
+        .await;
+        let targets =
+            deletion_world::targets_with_upload(committed, upload, EXPIRES, EXPIRES).await;
+        let report = erase_blobs(&store, &targets).await;
+        assert_eq!(
+            report
+                .uploads
+                .iter()
+                .map(|erased| (erased.key, erased.state))
+                .collect::<Vec<_>>(),
+            vec![(upload, BlobState::Unconfirmed(BlobUnconfirmed::StillStored))],
+            "the key reads as missing but its version history still holds the upload"
+        );
+        assert!(!report.blobs_removed());
+    })
+    .await;
 }
 
 /// 8.16 end to end: `erase_blobs` over the live store reports `Removed` for a

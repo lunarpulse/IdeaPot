@@ -794,6 +794,304 @@ async fn bytes_that_do_not_match_the_reference_are_still_stored() {
     assert!(!report.blobs_removed());
 }
 
+/// The reservation of every upload below expires here; a pass judges "now"
+/// against it.
+const EXPIRES: i64 = 5_000_000;
+const BEFORE_EXPIRY: i64 = EXPIRES - 1;
+
+/// Material M with one committed file, uploads reserved *before* M's deletion
+/// request: R1 for M (stored bytes), R2 for the unrelated material U, R3 for
+/// nobody. The request commits last, as one that lands between an upload and
+/// its revision commit does.
+struct UploadCase {
+    w: World,
+    blobs: Arc<Faulty>,
+    cause: Uuid,
+    committed: BlobRef,
+    for_m: BlobRef,
+    for_u: BlobRef,
+    untargeted: BlobRef,
+    for_m_bytes: Vec<u8>,
+}
+
+impl UploadCase {
+    async fn new() -> Self {
+        let w = World::new().await;
+        let blobs = Arc::new(Faulty::default());
+        let committed = blobs.put(key(1), payload("committed")).await.unwrap();
+        let unrelated = blobs.put(key(2), payload("unrelated")).await.unwrap();
+        let m = w.register(1, &[committed]).await;
+        let u = w.register(2, &[unrelated]).await;
+        let for_m_bytes = payload("revision on its way");
+        let mut stored = Vec::new();
+        for (number, target, marker) in [(10, Some(m), "r1"), (11, Some(u), "r2"), (12, None, "r3")]
+        {
+            let bytes = if number == 10 {
+                for_m_bytes.clone()
+            } else {
+                payload(marker)
+            };
+            w.store
+                .reserve_attachment(&AttachmentReservation {
+                    key: key(number),
+                    principal_id: id(OWNER),
+                    topic_id: w.topic,
+                    state: ReservationState::Reserved,
+                    reserved_at_micros: 1,
+                    expires_at_micros: EXPIRES,
+                    target_material_id: target,
+                })
+                .await
+                .unwrap();
+            stored.push(blobs.put(key(number), bytes).await.unwrap());
+        }
+        let cause = w.request(0x7001, m).await;
+        Self {
+            w,
+            blobs,
+            cause,
+            committed,
+            for_m: stored[0],
+            for_u: stored[1],
+            untargeted: stored[2],
+            for_m_bytes,
+        }
+    }
+
+    /// One pass as a retry runs it, judged at `now_micros`.
+    async fn pass_at(&self, now_micros: i64) -> BlobErasureReport {
+        let targets = self
+            .w
+            .targets(self.cause)
+            .await
+            .with_reserved_uploads(self.w.store.as_ref(), now_micros)
+            .await
+            .unwrap();
+        erase_blobs(self.blobs.as_ref(), &targets).await
+    }
+
+    fn upload_states(report: &BlobErasureReport) -> Vec<(BlobKey, BlobState)> {
+        report
+            .uploads
+            .iter()
+            .map(|upload| (upload.key, upload.state))
+            .collect()
+    }
+
+    async fn assert_controls_untouched(&self) {
+        for (blob, name) in [(&self.for_u, "r2"), (&self.untargeted, "r3")] {
+            self.blobs
+                .stored(blob)
+                .await
+                .unwrap_or_else(|_| panic!("{name}: another upload's bytes are not touched"));
+            assert_eq!(
+                self.w
+                    .store
+                    .reservation(&blob.key)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .state,
+                ReservationState::Reserved,
+                "{name}: its reservation is not touched"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_unexpired_upload_is_deleted_and_proven_absent_but_not_removed_until_it_expires() {
+    let case = UploadCase::new().await;
+    assert_eq!(
+        case.w
+            .store
+            .reservation(&case.for_m.key)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        ReservationState::Reclaiming,
+        "the request moved the upload reserved for its material"
+    );
+
+    let report = case.pass_at(BEFORE_EXPIRY).await;
+
+    assert_eq!(
+        UploadCase::upload_states(&report),
+        vec![(
+            case.for_m.key,
+            BlobState::Unconfirmed(BlobUnconfirmed::RetentionUnverified)
+        )],
+        "a write that began under the reservation may still land"
+    );
+    assert_eq!(
+        states(&report),
+        vec![(case.committed, BlobState::Removed)],
+        "the committed original is judged as before"
+    );
+    assert!(!report.blobs_removed());
+    assert_eq!(report.unconfirmed().count(), 0);
+    assert_eq!(report.unconfirmed_uploads().count(), 1);
+    // Deleted at once, read as absent and proven absent.
+    assert_eq!(
+        case.blobs.stored(&case.for_m).await,
+        Err(BlobStoreError::Missing(case.for_m.key))
+    );
+    assert_eq!(
+        case.blobs.key_proofs(),
+        vec![case.committed.key, case.for_m.key],
+        "the upload's key gets the same history proof as a ledger key"
+    );
+    assert_eq!(case.blobs.confirmations(), 1);
+    case.assert_controls_untouched().await;
+
+    let ended = case.pass_at(EXPIRES).await;
+    assert_eq!(
+        UploadCase::upload_states(&ended),
+        vec![(case.for_m.key, BlobState::Removed)]
+    );
+    assert!(ended.blobs_removed());
+    assert_eq!(ended.unconfirmed_uploads().count(), 0);
+    assert_eq!(ended, case.pass_at(EXPIRES + 1).await);
+    case.assert_controls_untouched().await;
+}
+
+#[tokio::test]
+async fn a_write_that_lands_after_the_pass_is_removed_by_the_pass_after_expiry() {
+    let case = UploadCase::new().await;
+    assert!(!case.pass_at(BEFORE_EXPIRY).await.blobs_removed());
+
+    // The upload that was in flight puts its bytes after the delete.
+    case.blobs
+        .put(case.for_m.key, case.for_m_bytes.clone())
+        .await
+        .unwrap();
+    let still_open = case.pass_at(BEFORE_EXPIRY).await;
+    assert!(!still_open.blobs_removed());
+    assert_eq!(
+        UploadCase::upload_states(&still_open),
+        vec![(
+            case.for_m.key,
+            BlobState::Unconfirmed(BlobUnconfirmed::RetentionUnverified)
+        )]
+    );
+
+    case.blobs
+        .put(case.for_m.key, case.for_m_bytes.clone())
+        .await
+        .unwrap();
+    let ended = case.pass_at(EXPIRES).await;
+    assert!(ended.blobs_removed());
+    assert_eq!(
+        case.blobs.stored(&case.for_m).await,
+        Err(BlobStoreError::Missing(case.for_m.key)),
+        "the late bytes are gone once no write can follow"
+    );
+    case.assert_controls_untouched().await;
+}
+
+#[tokio::test]
+async fn an_expired_upload_with_a_version_under_its_key_is_still_stored() {
+    let case = UploadCase::new().await;
+    case.blobs.retained.lock().insert(case.for_m.key);
+
+    let report = case.pass_at(EXPIRES).await;
+
+    assert_eq!(
+        UploadCase::upload_states(&report),
+        vec![(
+            case.for_m.key,
+            BlobState::Unconfirmed(BlobUnconfirmed::StillStored)
+        )]
+    );
+    assert!(!report.blobs_removed());
+    assert_eq!(
+        report
+            .blobs
+            .iter()
+            .map(|blob| blob.state)
+            .collect::<Vec<_>>(),
+        vec![BlobState::Removed],
+        "one key's failure does not stop the others"
+    );
+    case.assert_controls_untouched().await;
+
+    case.blobs.heal();
+    assert!(case.pass_at(EXPIRES).await.blobs_removed());
+}
+
+#[tokio::test]
+async fn an_expired_upload_whose_history_cannot_be_read_or_that_cannot_be_deleted_is_not_removed() {
+    let case = UploadCase::new().await;
+    case.blobs.unreadable.lock().insert(case.for_m.key);
+    let unverified = case.pass_at(EXPIRES).await;
+    assert_eq!(
+        UploadCase::upload_states(&unverified),
+        vec![(
+            case.for_m.key,
+            BlobState::Unconfirmed(BlobUnconfirmed::RetentionUnverified)
+        )]
+    );
+    assert!(!unverified.blobs_removed());
+
+    case.blobs.heal();
+    case.blobs
+        .put(case.for_m.key, case.for_m_bytes.clone())
+        .await
+        .unwrap();
+    case.blobs.fail_delete.lock().insert(case.for_m.key);
+    let failed = case.pass_at(EXPIRES).await;
+    assert_eq!(
+        UploadCase::upload_states(&failed),
+        vec![(
+            case.for_m.key,
+            BlobState::Unconfirmed(BlobUnconfirmed::DeleteFailed)
+        )]
+    );
+    assert!(!failed.blobs_removed());
+    case.blobs.stored(&case.for_m).await.unwrap();
+    case.assert_controls_untouched().await;
+
+    case.blobs.heal();
+    assert!(case.pass_at(EXPIRES).await.blobs_removed());
+    case.assert_controls_untouched().await;
+}
+
+#[tokio::test]
+async fn an_expired_upload_that_keeps_its_bytes_after_a_delete_or_bucket_check_is_not_removed() {
+    let case = UploadCase::new().await;
+    case.blobs.noop_delete.lock().insert(case.for_m.key);
+    let kept = case.pass_at(EXPIRES).await;
+    assert_eq!(
+        UploadCase::upload_states(&kept),
+        vec![(
+            case.for_m.key,
+            BlobState::Unconfirmed(BlobUnconfirmed::StillStored)
+        )],
+        "a key that still returns bytes is never removed, whatever its reservation says"
+    );
+
+    case.blobs.heal();
+    case.blobs
+        .retention_unreadable
+        .store(true, Ordering::SeqCst);
+    let unconfirmed = case.pass_at(EXPIRES).await;
+    assert_eq!(
+        UploadCase::upload_states(&unconfirmed),
+        vec![(
+            case.for_m.key,
+            BlobState::Unconfirmed(BlobUnconfirmed::RetentionUnverified)
+        )]
+    );
+    assert_eq!(
+        unconfirmed.blobs[0].state,
+        BlobState::Unconfirmed(BlobUnconfirmed::RetentionUnverified)
+    );
+
+    case.blobs.heal();
+    assert!(case.pass_at(EXPIRES).await.blobs_removed());
+}
+
 #[tokio::test]
 async fn a_material_without_a_file_has_nothing_to_remove_and_asks_nothing_of_the_store() {
     let w = World::new().await;

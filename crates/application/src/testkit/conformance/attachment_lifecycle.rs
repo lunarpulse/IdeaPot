@@ -85,6 +85,24 @@ impl<H: PersistenceHarness> Suite<'_, H> {
     }
 
     async fn upload_as(&self, at_ms: i64, marker: u128, principal: Uuid, topic: Uuid) -> BlobRef {
+        self.upload_with(at_ms, marker, principal, topic, None)
+            .await
+    }
+
+    /// Uploads a revision of `material` through the shared path.
+    async fn upload_for(&self, at_ms: i64, marker: u128, material: Uuid) -> BlobRef {
+        self.upload_with(at_ms, marker, self.owner, self.topic, Some(material))
+            .await
+    }
+
+    async fn upload_with(
+        &self,
+        at_ms: i64,
+        marker: u128,
+        principal: Uuid,
+        topic: Uuid,
+        target_material_id: Option<Uuid>,
+    ) -> BlobRef {
         self.clock.set_time(at_ms);
         store_attachment(
             &StoreAttachmentPorts {
@@ -98,10 +116,56 @@ impl<H: PersistenceHarness> Suite<'_, H> {
                 principal_id: principal,
                 topic_id: topic,
                 bytes: pdf(marker),
+                target_material_id,
             },
         )
         .await
         .expect("store_attachment")
+    }
+
+    /// A batch that commits only the attachment `version` of `material`
+    /// (judged at `judged_at`) next to a fresh topic stream, so the only
+    /// thing that can refuse it is the reservation of `blob`.
+    fn attach_only(
+        &self,
+        identity: u128,
+        material: Uuid,
+        version: u64,
+        blob: BlobRef,
+        judged_at: i64,
+    ) -> CommitBatch {
+        let opened = Uuid::from_u128(0xA150_0100 + identity);
+        let mut candidate = batch(self.owner, identity, &[(opened, 0, 1)]);
+        let open = self.open_event(&candidate, opened);
+        candidate.events[0].header.payload = canonicalize(&open);
+        candidate.events[0].event = open;
+        candidate.attachment_writes = vec![AttachmentWrite {
+            material_id: material,
+            version,
+            topic_id: self.topic,
+            attachment: attachment(blob),
+        }];
+        candidate.reservation_judged_at_micros = Some(judged_at);
+        candidate
+    }
+
+    /// Commits the deletion request of `material` on its own stream.
+    async fn request_deletion(&self, identity: u128, material: Uuid) {
+        let mut candidate = batch(self.owner, identity, &[(material, 0, 1)]);
+        let event = DomainEvent::MaterialDeletionRequested(crate::MaterialDeletionRequested {
+            schema_version: 1,
+            topic_id: self.topic,
+            material_id: material,
+            material_version: 1,
+            requested_by: self.owner,
+        });
+        candidate.events[0].header.payload = canonicalize(&event);
+        candidate.events[0].event = event;
+        self.p
+            .commit
+            .commit(candidate)
+            .await
+            .expect("attachment_lifecycle_target: request");
     }
 
     async fn reclaim_at(&self, at_ms: i64) -> crate::services::attachments::ReclaimReport {
@@ -280,6 +344,7 @@ pub async fn run(h: &impl PersistenceHarness, blobs: &dyn BlobStorePort) -> Stri
     retry(&suite, &mut transcript).await;
     crash(&suite, &mut transcript).await;
     commit_faults(&suite, &mut transcript).await;
+    target(&suite, &mut transcript).await;
     transcript
 }
 
@@ -302,6 +367,7 @@ async fn unexpired<H: PersistenceHarness>(s: &Suite<'_, H>, transcript: &mut Str
             state: ReservationState::Reserved,
             reserved_at_micros: start * 1_000,
             expires_at_micros: start * 1_000 + TTL_MICROS,
+            target_material_id: None,
         },
         "attachment_lifecycle_unexpired: upload reserves before put"
     );
@@ -636,6 +702,7 @@ async fn crash<H: PersistenceHarness>(s: &Suite<'_, H>, transcript: &mut String)
             state: ReservationState::Reserved,
             reserved_at_micros: start * 1_000,
             expires_at_micros: start * 1_000 + TTL_MICROS,
+            target_material_id: None,
         })
         .await
         .expect("attachment_lifecycle_crash: reserve");
@@ -706,6 +773,173 @@ async fn crash<H: PersistenceHarness>(s: &Suite<'_, H>, transcript: &mut String)
     );
     transcript.push_str(
         "attachment_lifecycle_crash: before_put after_claim after_delete delete_failure reclaimed\n",
+    );
+}
+
+/// An upload that names its material is linked to it: a deletion request for
+/// that material moves the still-reserved upload to reclaiming (a later
+/// revision commit conflicts) in the request's own commit, while another
+/// material's and an untargeted upload commit normally. A commit that
+/// attaches an upload to another material than its target conflicts.
+async fn target<H: PersistenceHarness>(s: &Suite<'_, H>, transcript: &mut String) {
+    let start = scenario_start_ms(9);
+    let judged = start * 1_000 + 1;
+    let material = Uuid::from_u128(0xA150_0001);
+    let other = Uuid::from_u128(0xA150_0002);
+    let wrong = Uuid::from_u128(0xA150_0003);
+    let untargeted_material = Uuid::from_u128(0xA150_0004);
+    let revision = s.upload_for(start, 40, material).await;
+    let for_other = s.upload_for(start, 41, other).await;
+    let untargeted = s.upload(start, 42).await;
+    let misattached = s.upload_for(start, 43, material).await;
+
+    // The link round trip.
+    for (blob, linked) in [
+        (revision, Some(material)),
+        (for_other, Some(other)),
+        (untargeted, None),
+        (misattached, Some(material)),
+    ] {
+        let reservation =
+            s.p.content
+                .reservation(&blob.key)
+                .await
+                .expect("attachment_lifecycle_target: read")
+                .expect("attachment_lifecycle_target: reservation recorded");
+        assert_eq!(reservation.target_material_id, linked);
+        assert_eq!(reservation.state, ReservationState::Reserved);
+    }
+    let eraser = s.harness.content_eraser().await;
+    let listed = |uploads: Vec<AttachmentReservation>| {
+        let mut keys: Vec<Uuid> = uploads.iter().map(|upload| upload.key.0).collect();
+        keys.sort();
+        keys
+    };
+    let mut expected = vec![revision.key.0, misattached.key.0];
+    expected.sort();
+    assert_eq!(
+        listed(
+            eraser
+                .reserved_uploads(material)
+                .await
+                .expect("attachment_lifecycle_target: list")
+        ),
+        expected,
+        "attachment_lifecycle_target: a material lists its own non-committed uploads only"
+    );
+    assert!(
+        eraser
+            .reserved_uploads(wrong)
+            .await
+            .expect("attachment_lifecycle_target: list")
+            .is_empty(),
+        "attachment_lifecycle_target: a material nobody uploaded for lists nothing"
+    );
+
+    // A reservation targeted at one material never commits for another.
+    let candidate = s.attach_only(701, wrong, 1, misattached, judged);
+    assert_eq!(
+        s.p.commit.commit(candidate.clone()).await,
+        Err(PortError::Conflict),
+        "attachment_lifecycle_target: a target mismatch must conflict"
+    );
+    s.assert_nothing_committed(&candidate, "attachment_lifecycle_target")
+        .await;
+    assert_eq!(
+        s.state(misattached.key, "attachment_lifecycle_target")
+            .await,
+        ReservationState::Reserved
+    );
+
+    // The request flips the material's uploads and only those.
+    s.request_deletion(702, material).await;
+    for blob in [revision, misattached] {
+        assert_eq!(
+            s.state(blob.key, "attachment_lifecycle_target").await,
+            ReservationState::Reclaiming,
+            "attachment_lifecycle_target: the request claims the material's uploads"
+        );
+    }
+    for blob in [for_other, untargeted] {
+        assert_eq!(
+            s.state(blob.key, "attachment_lifecycle_target").await,
+            ReservationState::Reserved,
+            "attachment_lifecycle_target: no collateral reservation moves"
+        );
+    }
+    assert_eq!(
+        listed(
+            eraser
+                .reserved_uploads(material)
+                .await
+                .expect("attachment_lifecycle_target: list")
+        ),
+        expected,
+        "attachment_lifecycle_target: the request keeps naming the claimed uploads"
+    );
+
+    // The revision commit is refused; the controls commit.
+    let candidate = s.attach_only(703, material, 2, revision, judged);
+    assert_eq!(
+        s.p.commit.commit(candidate.clone()).await,
+        Err(PortError::Conflict),
+        "attachment_lifecycle_target: a revision after the request must conflict"
+    );
+    s.assert_nothing_committed(&candidate, "attachment_lifecycle_target")
+        .await;
+    s.p.commit
+        .commit(s.attach_only(704, other, 1, for_other, judged))
+        .await
+        .expect("attachment_lifecycle_target: another material's upload commits");
+    s.p.commit
+        .commit(s.attach_only(705, untargeted_material, 1, untargeted, judged))
+        .await
+        .expect("attachment_lifecycle_target: an untargeted upload commits");
+    for blob in [for_other, untargeted] {
+        assert_eq!(
+            s.state(blob.key, "attachment_lifecycle_target").await,
+            ReservationState::Committed
+        );
+        assert!(
+            s.blob_present(&blob, "attachment_lifecycle_target").await,
+            "attachment_lifecycle_target: the other attachments' bytes stay"
+        );
+    }
+    assert!(
+        eraser
+            .reserved_uploads(other)
+            .await
+            .expect("attachment_lifecycle_target: list")
+            .is_empty(),
+        "attachment_lifecycle_target: a committed upload is a ledger revision, not listed"
+    );
+
+    // Cleanup claims what the request flipped, deletes it without any proof
+    // and marks it reclaimed; the request still names those keys, so the
+    // removal pass can prove them absent after a write that landed later.
+    let report = s.reclaim_at(start + TTL_MS).await;
+    for blob in [revision, misattached] {
+        assert!(
+            report.reclaimed.contains(&blob.key),
+            "attachment_lifecycle_target: cleanup reclaims a flipped upload"
+        );
+        assert_eq!(
+            s.state(blob.key, "attachment_lifecycle_target").await,
+            ReservationState::Reclaimed
+        );
+    }
+    assert_eq!(
+        listed(
+            eraser
+                .reserved_uploads(material)
+                .await
+                .expect("attachment_lifecycle_target: list")
+        ),
+        expected,
+        "attachment_lifecycle_target: a reclaimed upload is still named by the request"
+    );
+    transcript.push_str(
+        "attachment_lifecycle_target: linked listed mismatch_conflict request_claims revision_conflict controls_commit reclaimed_still_listed\n",
     );
 }
 

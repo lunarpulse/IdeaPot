@@ -27,14 +27,14 @@
 use std::collections::BTreeSet;
 
 use ideapot_domain::sharing::SharedItem;
-use ideapot_kernel::blob::BlobRef;
+use ideapot_kernel::blob::{BlobKey, BlobRef};
 
 use super::ai_impact::AiImpact;
 use super::connector_lineage::ConnectorLineage;
 use super::workbench::{connector_marks, Fold};
 use crate::{
-    AccessReadPort, AccessService, AiSessionReadPort, AiSessionView, ContentRef, InputChannel,
-    PortError, Uuid, WorkbenchSnapshot,
+    AccessReadPort, AccessService, AiSessionReadPort, AiSessionView, ContentEraserPort, ContentRef,
+    InputChannel, PortError, Uuid, WorkbenchSnapshot,
 };
 
 /// The kind of copy a removal target is. Closed on purpose.
@@ -134,13 +134,31 @@ pub enum TraceStatus {
     },
 }
 
+/// A blob key reserved for a revision of the requested material that no
+/// ledger event commits: its bytes may sit in the blob store, or still be on
+/// their way there. Ids and a time judgment only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReservedUpload {
+    pub key: BlobKey,
+    /// The reservation has expired, so no upload that started under it can
+    /// still be writing: only then can the key's absence be final.
+    pub write_ended: bool,
+}
+
 /// Everything one request makes removable, read from one snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemovalTargets {
     cause_event_id: Uuid,
     material_id: Uuid,
+    /// Who registered the material: the only person who can revise it, so the
+    /// only one whose upload can ever become one of its revisions.
+    registrant: Uuid,
     requested_version: u64,
     targets: Vec<RemovalTarget>,
+    /// Uploads reserved for the material and never committed. Not part of
+    /// [`RemovalTargets::trace`]: read from the content store on demand with
+    /// [`RemovalTargets::with_reserved_uploads`].
+    uploads: Vec<ReservedUpload>,
     untraced: Vec<ContentRef>,
     /// Records that cite the material; empty for any channel but a connector.
     derivatives: Derivatives,
@@ -324,10 +342,49 @@ impl RemovalTargets {
             material_id,
             requested_version: request.material_version,
             targets,
+            uploads: Vec::new(),
+            registrant: owner,
             untraced,
             derivatives,
             material_readers,
         }))
+    }
+
+    /// Adds the uploads reserved for this material that no ledger event
+    /// committed (reserved, reclaiming or reclaimed): the key of each is
+    /// removable too, whatever its reservation says. Only the registrant's
+    /// uploads count: another person's upload that names this material can
+    /// never be committed as its revision (the commit judges the principal),
+    /// so it neither lists nor holds up the request. A reservation counts as
+    /// `write_ended` once `now_micros` has reached its expiry. A read failure
+    /// is an error, never "no uploads".
+    pub async fn with_reserved_uploads(
+        mut self,
+        content: &dyn ContentEraserPort,
+        now_micros: i64,
+    ) -> Result<Self, PortError> {
+        self.uploads = content
+            .reserved_uploads(self.material_id)
+            .await?
+            .into_iter()
+            .filter(|reservation| reservation.principal_id == self.registrant)
+            .map(|reservation| ReservedUpload {
+                key: reservation.key,
+                write_ended: reservation.expires_at_micros <= now_micros,
+            })
+            .collect();
+        Ok(self)
+    }
+
+    /// The uploads added by [`RemovalTargets::with_reserved_uploads`].
+    pub fn uploads(&self) -> &[ReservedUpload] {
+        &self.uploads
+    }
+
+    /// Whether any stored bytes could belong to this request: a file
+    /// original of the ledger or an upload reserved for the material.
+    pub fn holds_blobs(&self) -> bool {
+        !self.uploads.is_empty() || self.targets.iter().any(|target| target.blob.is_some())
     }
 
     /// The request event the targets are removable because of.

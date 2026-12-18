@@ -471,6 +471,28 @@ pub(super) async fn material_deletion(
     assert_eq!(total(&p).await, before, "material_deletion: still refused");
     transcript.push_str("material_deletion_scope: reader refused only_me_hidden_from_admin non_member refused writes=0\n");
 
+    // Uploads reserved before the request: one for FIRST, one for CONTROL and
+    // one for nobody.
+    let upload = |number: u128, target: Option<Uuid>| AttachmentReservation {
+        key: BlobKey(Uuid::from_u128(0x81f20 + number)),
+        principal_id: owner,
+        topic_id: TOPIC,
+        state: ReservationState::Reserved,
+        reserved_at_micros: 1,
+        expires_at_micros: i64::MAX / 2,
+        target_material_id: target,
+    };
+    for reservation in [
+        upload(0, Some(FIRST)),
+        upload(1, Some(CONTROL)),
+        upload(2, None),
+    ] {
+        p.content
+            .reserve_attachment(&reservation)
+            .await
+            .expect("material_deletion: reserve upload");
+    }
+
     // The registrant asks: one event, one effect, one cause.
     let first = rig
         .send(owner, 0x81310, delete(FIRST))
@@ -509,6 +531,35 @@ pub(super) async fn material_deletion(
         ),
         (None, None, None),
         "the receipt carries the cause only"
+    );
+    // The request moved the upload reserved for its material and no other.
+    for (number, expected) in [
+        (0, ReservationState::Reclaiming),
+        (1, ReservationState::Reserved),
+        (2, ReservationState::Reserved),
+    ] {
+        let reservation = p
+            .content
+            .reservation(&upload(number, None).key)
+            .await
+            .expect("material_deletion: reservation read")
+            .expect("material_deletion: reservation recorded");
+        assert_eq!(
+            reservation.state, expected,
+            "material_deletion: upload {number} after the request"
+        );
+    }
+    assert_eq!(
+        h.content_eraser()
+            .await
+            .reserved_uploads(FIRST)
+            .await
+            .expect("material_deletion: uploads read")
+            .iter()
+            .map(|reservation| reservation.key)
+            .collect::<Vec<_>>(),
+        vec![upload(0, None).key],
+        "material_deletion: the removal list names the upload of its material only"
     );
     transcript.push_str(
         "material_deletion_accepted: registrant events=1 effects=1 receipts=1 cause=event_id version=2\n",

@@ -2515,6 +2515,7 @@ impl Fixture {
                 state: ReservationState::Reserved,
                 reserved_at_micros: expires_at_micros - 3_600_000_000,
                 expires_at_micros,
+                target_material_id: None,
             })
             .await
             .unwrap();
