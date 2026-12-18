@@ -65,6 +65,16 @@ function expectExit(outcome: Outcome, code: number, what: string) {
   expect(outcome.code, `${what}: ${outcome.stderr}`).toBe(code);
 }
 
+/**
+ * Runs one workbench command through the CLI as `as` like `support.workbench`, but returns the exit code and both streams: a deletion request prints its
+ * result JSON on stdout and, after the removal pass the CLI runs once (8.19), one `deletion-removal: stage=...` line on stderr.
+ */
+function workbenchOutcome(directory: string, topic: string, as: string, action: unknown, env: NodeJS.ProcessEnv, commandId: string = randomUUID()): Outcome {
+  const path = join(directory, `${randomUUID()}.json`);
+  writeFileSync(path, JSON.stringify({ command_id: commandId, topic_id: topic, action }));
+  return cliOutcome(["admin", "workbench", "--as", as, "--command", path], env);
+}
+
 /** The environment of the operator's commands: `process.env` with the recovery record the test-only `IDEAPOT_E2E_RECOVERY_S3_*` variables name. */
 function recoveryEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
@@ -112,13 +122,14 @@ test("a deletion is confirmed to the requester only after every operator step, a
     const unique = randomUUID();
     const titleA = `Audit flow deletion memo ${unique}`;
     const titleB = `Audit flow kept memo ${unique}`;
+    const titleC = `Audit flow file memo ${unique}`;
     const label = `e2e-audit-${unique.slice(0, 8)}`;
     const copyDate = "2099-12-31";
     const en = sentences.en;
     const stage = deletionStage.en;
 
-    // S0: a topic with an owner and an observer, two materials, and A's deletion requested through the operator CLI
-    // (the recovery record configured, so the request is recorded; no server pass has removed anything yet).
+    // S0: a topic with an owner and an observer, two text materials A and B, and a small PDF original C. A's deletion is requested through the operator CLI
+    // (the recovery record configured, so the request is recorded); the CLI removes A's stored text once right after it commits and prints the stage it read.
     const seeded = seedTopicAccounts(directory, `deletion-audit-${unique}`, {
       owner: "tracer_owner", title: `Deletion audit flow ${unique}`, purpose: `Prove a deletion end to end ${unique}`, members: ["tracer_observer"], related: [],
     });
@@ -128,8 +139,28 @@ test("a deletion is confirmed to the requester only after every operator step, a
     }).target_id;
     const a = register(titleA);
     const b = register(titleB);
+
+    const { page: owner } = await openAs(browser, contexts, "tracer_owner", ownerPassword!, "en");
+    const { page: observer } = await openAs(browser, contexts, "tracer_observer", observerPassword!, "en");
+
+    // C: an uploaded original (a header-only PDF, as attachments.spec.ts uploads) registered through the CLI with the returned reference.
+    const upload = await owner.request.post(`/api/topics/${topic}/attachments?filename=${encodeURIComponent("file-memo.pdf")}`, {
+      headers: { Origin: new URL(owner.url()).origin, "Content-Type": "application/octet-stream" },
+      data: Buffer.from(`%PDF-1.4\n% audit flow ${unique}\n%%EOF\n`),
+    });
+    expect(upload.status(), "the upload route stores the PDF original").toBe(200);
+    const attachment = await upload.json();
+    const c = workbench(directory, topic, "tracer_owner", {
+      RegisterMaterial: { filename: "file-memo.pdf", title: titleC, body: "", audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null, attachment },
+    }).target_id;
+
+    // A's request: the stdout is the unchanged result JSON, the stderr line names the judged stage (the record is configured and holds the request).
     const commandId = randomUUID();
-    workbench(directory, topic, "tracer_owner", { RequestMaterialDeletion: { material_id: a } }, { env, commandId });
+    const requested = workbenchOutcome(directory, topic, "tracer_owner", { RequestMaterialDeletion: { material_id: a } }, env, commandId);
+    expectExit(requested, 0, "request A's deletion");
+    expect(JSON.parse(requested.stdout).target_id, "stdout is the result JSON").toBe(a);
+    expect(requested.stderr).toMatch(/^deletion-removal: stage=remaining reasons=inventory-unattested$/m);
+    expect(requested.stderr).not.toContain("record-not-durable");
     const request = uuidV5(causeNamespace, `${seeded.accountId("tracer_owner")}:${commandId}:${topic}:${a}`);
 
     const operator = (args: string[]) => cliOutcome(args, env);
@@ -137,8 +168,6 @@ test("a deletion is confirmed to the requester only after every operator step, a
     const copyArgs = (action: string, ...rest: string[]) => ["deletion-copy", action, "--topic", topic, "--request", request, ...rest];
     const attest = (kind: "backup" | "provider") => operator(copyArgs("attest", "--kind", kind));
 
-    const { page: owner } = await openAs(browser, contexts, "tracer_owner", ownerPassword!, "en");
-    const { page: observer } = await openAs(browser, contexts, "tracer_observer", observerPassword!, "en");
     const record = owner.locator(`#${recordAnchor("material", a)}`);
     const retry = record.getByRole("button", { name: stage.retry, exact: true });
     const reasonItem = (sentence: string) => record.getByRole("listitem").filter({ hasText: sentence });
@@ -151,29 +180,24 @@ test("a deletion is confirmed to the requester only after every operator step, a
       await expectNotConfirmed(observer.locator("main"), "en");
     };
 
-    // S1: the request is recorded and nothing is removed.
+    // S1: the request is recorded and the CLI has already removed the stored text: the row says the removal is confirmed and only the operator's steps remain.
     await openEvidence(owner, topic);
     await expect(record.getByRole("heading", { name: pendingDeletionHeading, exact: true })).toBeVisible();
-    await expect(materialState(record)).toContainText(stage.removing);
-    await expect(reasonItem(en.texts)).toBeVisible();
+    await expect(materialState(record)).toContainText(stage.remaining);
+    await expect(reasonItem(stage.unattested)).toBeVisible();
+    await expect(reasonItem(en.texts)).toHaveCount(0);
     await expectNotConfirmed(record, "en");
     await expect(materialsOf(owner, "en")).not.toContainText(titleA);
     await expect(owner.locator(`#${recordAnchor("material", b)}`).getByRole("heading", { name: titleB, exact: true })).toBeVisible();
     await floorAtBothWidths(owner, record, [retry]);
     await expectObserverSeesNothing();
-    const removing = statusOf();
-    expectExit(removing, 19, "deletion-status before any removal");
-    expect(removing.stdout).toContain("texts-not-removed");
-    expect(removing.stdout).toContain("complete=false");
-    // The operator's inventory statement is refused while the removal is not read as done, and it writes nothing.
-    const refused = attest("backup");
-    expectExit(refused, 21, "attest before the removal is read");
-    const afterRefusal = statusOf();
-    expectExit(afterRefusal, 19, "deletion-status after the refused attest");
-    expect(afterRefusal.stdout).toBe(removing.stdout);
-    await expect(materialState(record)).toContainText(stage.removing);
+    const removed = statusOf();
+    expectExit(removed, 19, "deletion-status after the CLI's removal");
+    expect(removed.stdout).toContain("texts=removed");
+    expect(removed.stdout).not.toContain("texts-not-removed");
+    expect(removed.stdout).toContain("complete=false");
 
-    // S2: the requester checks again; the server removes the text and reads it back.
+    // S2: the requester checks again once: the removal is idempotent, so the stage is the same and the row's retry and its announcement still work.
     await retry.click();
     await expect(record.getByRole("status").filter({ hasText: stage.checked })).toBeVisible();
     await expect(materialState(record)).toContainText(stage.remaining);
@@ -189,6 +213,49 @@ test("a deletion is confirmed to the requester only after every operator step, a
     expect(unattested.stdout).toContain("inventory-unattested:provider");
     expect(unattested.stdout).not.toContain("record-not-durable");
     expect(unattested.stdout).not.toContain("texts-not-removed");
+
+    // S2b: the operator's refusals need a request whose removal is really not confirmed, which a CLI request no longer leaves. C is a file material:
+    // its deletion is requested through a CLI whose blob settings point at an empty local directory (this command's environment only). The CLI removes
+    // the texts and finds the key absent in the store it was pointed at, while the stack's object store still holds it.
+    const emptyBlobDirectory = mkdtempSync(join(directory, "empty-blobs-"));
+    const commandIdC = randomUUID();
+    const requestedC = workbenchOutcome(directory, topic, "tracer_owner", { RequestMaterialDeletion: { material_id: c } },
+      { ...env, IDEAPOT_BLOB_BACKEND: "local", IDEAPOT_BLOB_DIR: emptyBlobDirectory }, commandIdC);
+    expectExit(requestedC, 0, "request C's deletion with the blob settings pointed away");
+    expect(JSON.parse(requestedC.stdout).target_id, "stdout is the result JSON").toBe(c);
+    expect(requestedC.stderr).toMatch(/^deletion-removal: stage=remaining reasons=inventory-unattested$/m);
+    const requestC = uuidV5(causeNamespace, `${seeded.accountId("tracer_owner")}:${commandIdC}:${topic}:${c}`);
+    const statusOfC = () => operator(["deletion-status", "--topic", topic, "--request", requestC]);
+    // The operator's own default environment reads the key still present: the judgment is not complete and says why.
+    const unremoved = statusOfC();
+    expectExit(unremoved, 19, "deletion-status of C with its key still in the object store");
+    expect(unremoved.stdout).toContain("texts=removed");
+    expect(unremoved.stdout).toContain("blobs=present");
+    expect(unremoved.stdout).toContain("blobs-not-removed");
+    expect(unremoved.stdout).toContain("complete=false");
+    // The operator's inventory statement is refused while the removal is not read as done, and it writes nothing.
+    const refused = operator(["deletion-copy", "attest", "--topic", topic, "--request", requestC, "--kind", "backup"]);
+    expectExit(refused, 21, "attest before the removal is read");
+    const afterRefusal = statusOfC();
+    expectExit(afterRefusal, 19, "deletion-status of C after the refused attest");
+    expect(afterRefusal.stdout).toBe(unremoved.stdout);
+    // The requester's row for C is still removing; the check removes the key through the server and the row leaves that stage.
+    await openEvidence(owner, topic);
+    const recordC = owner.locator(`#${recordAnchor("material", c)}`);
+    await expect(recordC.getByRole("heading", { name: pendingDeletionHeading, exact: true })).toBeVisible();
+    await expect(materialState(recordC)).toContainText(stage.removing);
+    await expectNotConfirmed(recordC, "en");
+    await expect(materialsOf(owner, "en")).not.toContainText(titleC);
+    await openEvidence(observer, topic);
+    await expect(observer.locator("main")).not.toContainText(titleC);
+    await expect(observer.locator(`#${recordAnchor("material", c)}`)).toHaveCount(0);
+    await recordC.getByRole("button", { name: stage.retry, exact: true }).click();
+    await expect(recordC.getByRole("status").filter({ hasText: stage.checked })).toBeVisible();
+    await expect(materialState(recordC)).toContainText(stage.remaining);
+    const keyRemoved = statusOfC();
+    expectExit(keyRemoved, 19, "deletion-status of C after the server removed the key");
+    expect(keyRemoved.stdout).toContain("blobs=removed");
+    expect(keyRemoved.stdout).not.toContain("blobs-not-removed");
 
     // S3: a backup retained past today is registered, the early "gone" is refused, both inventories are attested.
     const registered = operator(copyArgs("register", "--kind", "backup", "--label", label, "--retain-until", copyDate));

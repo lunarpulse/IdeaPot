@@ -747,10 +747,16 @@ is never described as one.
 
 - **Deletion flow.** The request goes through the operator CLI (`admin workbench`) with a command id the spec chooses; the
   request's event id is `UUIDv5(CAUSE_NAMESPACE, "{principal}:{command_id}:{topic}:{material}")`, which the spec computes without
-  reading any store. The requester's row is read in the browser at each step: `Removing` with the stored-text reason before any
-  removal, `Remaining` with only the inventory reason after **Check again**, the copy reason while a registered backup is retained,
-  and "Deletion confirmed" only after the operator's `gone` and both `attest` statements. The operator's refusals are exercised
-  (`attest` before the removal is read: exit 21; `gone --evidence retention-elapsed` before the end: exit 20) and change nothing.
+  reading any store. The CLI runs the removal once after it commits (8.19), so the spec reads its stderr line
+  (`deletion-removal: stage=remaining reasons=inventory-unattested`, no `record-not-durable`) and the requester's row is read in the
+  browser at each step: `Remaining` with only the inventory reason right after the request (the stored text is already removed;
+  **Check again** repeats the same stage), the copy reason while a registered backup is retained, and "Deletion confirmed" only
+  after the operator's `gone` and both `attest` statements. The operator's refusals need a request whose removal is really not
+  confirmed, so the spec registers a small PDF original and requests its deletion through a CLI whose `IDEAPOT_BLOB_BACKEND=local`
+  and empty `IDEAPOT_BLOB_DIR` apply to that command only: the key stays in the stack's object store, `deletion-status` says
+  `blobs=present` and `blobs-not-removed`, and `attest` before the removal is read is refused (exit 21) and changes nothing; the
+  requester's **Check again** then removes the key through the server. `gone --evidence retention-elapsed` before the end is refused
+  (exit 20) and changes nothing.
   `recovery-check --with-db` and the idempotent `recovery-apply --expected-head` run on the live stack. The row never shows a copy's
   label, kind or date, and the experience floor passes at 1440×900 and 390×844 at each stage (in Korean at the copy-retained stage).
 - **Checkpoint verification.** On a scratch ledger of the stack's own backend: the signed prefix passes, an append after the cutoff
@@ -801,9 +807,30 @@ failing. The server reads the configured recovery record (`IDEAPOT_RECOVERY_S3_*
 or when it does not verify, the row keeps `record-not-durable` and prints no cause. A deployment with no recovery record
 configured (`IDEAPOT_RECOVERY_S3_*` unset) can therefore never reach "Deletion confirmed": its rows stay at "Removal
 confirmed, steps remain" with `record-not-durable`, whatever the operator states. The automatic removal after a request
-is bounded (20 seconds) and reads no judgment; when it fails or times out the server logs one line,
-`deletion removal after request: timeout|not-found|unavailable`, with the class only. A process whose server binary did not
-set up the deletion runtime answers the status read and the check as unavailable and skips the automatic removal.
+is bounded (20 seconds, the same limit as the operator CLI's, `REMOVAL_PASS_LIMIT`) and reads no judgment; when it fails or
+times out the server logs one line, `deletion removal after request: timeout|not-found|unavailable`, with the class only. A
+process whose server binary did not set up the deletion runtime answers the status read and the check as unavailable and skips
+the automatic removal.
+
+**The operator CLI removes once too (8.19).** After `ideapot-cli admin workbench` has committed a `RequestMaterialDeletion` and
+printed its unchanged JSON result on stdout, it runs the same removal once as the same principal (the requester or a persisted
+administrator; for anyone else the commit is already refused and nothing runs) and prints one line on **stderr**:
+
+```
+deletion-removal: stage=<removing|remaining|confirmed|unreadable> reasons=<codes>
+```
+
+`reasons` is `none` or the closed codes of the judgment, comma-joined in this order: `texts-not-removed`, `blobs-not-removed`,
+`trace-incomplete`, `record-not-durable`, `copy-retained`, `inventory-unattested`. `stage=unreadable` (no `reasons`) means the
+removal or the judgment failed, timed out or could not be read: no stage is guessed and the removal is not reported as done.
+The command exits 0 whenever the request was committed, whatever the removal did, and the request stands; run
+`deletion-status` to read where it stands. The line carries closed codes only (no id, title, label or store message), and
+nothing else about the command's output changes. There is no flag or setting to skip or schedule the removal and no retry
+loop: repeat the same command (same command id) or press **Check again** to run it again; the removal is idempotent. The CLI
+opens the blob store in its deleting role with its own `IDEAPOT_BLOB_*` settings: file keys that stay in a store those settings
+point away from remain, the line says `removing` with `blobs-not-removed`, and the server's **Check again** removes them. The
+recovery record is the one `IDEAPOT_RECOVERY_S3_*` names; unset, or set so that it cannot be opened, the removal still runs and
+the line carries `record-not-durable`, as the server's does.
 
 **What other members read of an AI output made from the material.** Once a deletion is requested, the text of an AI answer
 or summary made from the original is withheld from every reader. Only a reader who may ask about that deletion (a topic

@@ -10,6 +10,10 @@
 //! failure of the recovery record: it prints the recovery commands' own
 //! redacted `<class>: <detail>`, exactly as `recovery-check` does.
 //!
+//! `removal_after_request` is not a command: `admin workbench` runs it once
+//! after it commits a `RequestMaterialDeletion` and prints its one
+//! `deletion-removal: stage=...` line on stderr (8.19), closed codes only.
+//!
 //! `deletion-copy register` and `gone` take `--topic <uuid>` like `attest` and
 //! check that the topic holds the request before they write, so a mistyped
 //! request id never creates a row.
@@ -22,20 +26,23 @@
 //! files are not confirmed removed). Gate failures of the recovery record keep
 //! their codes (10, 12-14).
 
+use std::future::Future;
 use std::sync::Arc;
 
 use ideapot_adapters::blob_backend::blob_eraser_from_env;
 use ideapot_adapters::determinism::SystemClock;
-use ideapot_adapters::recovery_s3::{RecoveryS3Config, S3RecoveryRecord};
+use ideapot_adapters::recovery_s3::{record_from_env, RecoveryS3Config, S3RecoveryRecord};
 use ideapot_application::recovery::RecordHead;
 use ideapot_application::recovery_erasure::RestoredErasurePorts;
 use ideapot_application::recovery_replay::{gate, VerifiedRecord};
 use ideapot_application::{
-    assess, attest_inventory, confirm_copy_gone, ensure_request, register_copy, AssessError,
-    BlobEraserPort, Blocker, CopyError, CopyKind, DeletionStatus, GoneEvidence, RecordState,
-    Remaining, TraceStatus,
+    assess, attest_inventory, confirm_copy_gone, ensure_request, register_copy, retry_removal,
+    AssessError, BlobEraserPort, Blocker, CopyError, CopyKind, DeletionProgressPorts,
+    DeletionStatus, GoneEvidence, RecordState, Remaining, TopicWorkbenchService, TraceStatus,
+    WorkbenchError, REMOVAL_PASS_LIMIT,
 };
 use ideapot_kernel::Uuid;
+use ideapot_wire::workbench::{DeletionProgressWire, DeletionReasonWire, DeletionStageWire};
 
 use crate::civil::{civil_from_days, days_from_civil};
 use crate::recovery::{db_fail, erasure_ports, parse_head, replay_ports, Fail, Flags};
@@ -261,6 +268,117 @@ async fn status(args: &[String]) -> Result<Done, Fail> {
     let _ = backend.finish().await;
     let assessed = assessed.map_err(assess_fail)?;
     Ok(Done::of(&assessed))
+}
+
+const fn stage_code(stage: DeletionStageWire) -> &'static str {
+    match stage {
+        DeletionStageWire::Removing => "removing",
+        DeletionStageWire::Remaining => "remaining",
+        DeletionStageWire::Confirmed => "confirmed",
+    }
+}
+
+const fn reason_code(reason: DeletionReasonWire) -> &'static str {
+    match reason {
+        DeletionReasonWire::TextsNotRemoved => "texts-not-removed",
+        DeletionReasonWire::BlobsNotRemoved => "blobs-not-removed",
+        DeletionReasonWire::TraceIncomplete => "trace-incomplete",
+        DeletionReasonWire::RecordNotDurable => "record-not-durable",
+        DeletionReasonWire::CopyRetained => "copy-retained",
+        DeletionReasonWire::InventoryUnattested => "inventory-unattested",
+    }
+}
+
+/// The reasons in the one fixed order the line lists them (the declaration
+/// order of `DeletionReasonWire`).
+const REASON_ORDER: [DeletionReasonWire; 6] = [
+    DeletionReasonWire::TextsNotRemoved,
+    DeletionReasonWire::BlobsNotRemoved,
+    DeletionReasonWire::TraceIncomplete,
+    DeletionReasonWire::RecordNotDurable,
+    DeletionReasonWire::CopyRetained,
+    DeletionReasonWire::InventoryUnattested,
+];
+
+/// The one stderr line after an accepted deletion request: the judged stage
+/// and its closed reason codes, or `unreadable` when the stage could not be
+/// read (`None`). Closed codes only: never an id, a title, a label or a store
+/// message.
+fn removal_line(outcome: Option<&DeletionProgressWire>) -> String {
+    let Some(progress) = outcome else {
+        return "deletion-removal: stage=unreadable".to_owned();
+    };
+    let codes: Vec<&str> = REASON_ORDER
+        .iter()
+        .filter(|reason| progress.reasons.contains(reason))
+        .map(|reason| reason_code(*reason))
+        .collect();
+    let reasons = if codes.is_empty() {
+        "none".to_owned()
+    } else {
+        codes.join(",")
+    };
+    format!(
+        "deletion-removal: stage={} reasons={reasons}",
+        stage_code(progress.stage)
+    )
+}
+
+/// The removal pass and judgment for a request that was just committed, read
+/// as `principal` (the same gate as the server: the requester or a persisted
+/// administrator). Anything that fails, times out or cannot be read is `None`.
+/// A recovery-record setting that cannot be opened does not stop the removal:
+/// the judgment then reports `record-not-durable`, as on the server.
+async fn removal_outcome(
+    backend: &Backend,
+    blobs: Option<&dyn BlobEraserPort>,
+    principal: Uuid,
+    topic_id: Uuid,
+    material_id: Uuid,
+) -> Option<DeletionProgressWire> {
+    // The removal never depends on the record; a record that cannot be opened
+    // is judged `record-not-durable`.
+    let record = record_from_env().unwrap_or(None);
+    let service = TopicWorkbenchService::new(
+        backend.workbench.clone(),
+        backend.access.clone(),
+        backend.content.clone(),
+        Arc::new(SystemClock::default()),
+    );
+    let clock = SystemClock::default();
+    let ports = DeletionProgressPorts {
+        erasure: erasure_ports(backend, replay_ports(backend, &clock), blobs),
+        tracker: backend.retention.as_ref(),
+        record: record.as_deref(),
+    };
+    bounded_outcome(
+        REMOVAL_PASS_LIMIT,
+        retry_removal(&service, ports, principal, topic_id, material_id),
+    )
+    .await
+}
+
+/// The judgment `pass` returns, or `None` when it errs or does not finish
+/// within `limit`: a stage that was not read is never guessed.
+async fn bounded_outcome<F>(limit: std::time::Duration, pass: F) -> Option<DeletionProgressWire>
+where
+    F: Future<Output = Result<DeletionProgressWire, WorkbenchError>>,
+{
+    tokio::time::timeout(limit, pass).await.ok()?.ok()
+}
+
+/// Runs the removal once for a deletion request `admin workbench` committed
+/// and returns the line to print on stderr. It never decides the command's
+/// outcome: the request stands whatever the removal did.
+pub(crate) async fn removal_after_request(
+    backend: &Backend,
+    blobs: Option<&dyn BlobEraserPort>,
+    principal: Uuid,
+    topic_id: Uuid,
+    material_id: Uuid,
+) -> String {
+    let outcome = removal_outcome(backend, blobs, principal, topic_id, material_id).await;
+    removal_line(outcome.as_ref())
 }
 
 const DAY_MICROS: i64 = 86_400_000_000;
@@ -558,6 +676,93 @@ mod tests {
                 .code,
             2
         );
+    }
+
+    fn progress(stage: DeletionStageWire, reasons: &[DeletionReasonWire]) -> DeletionProgressWire {
+        DeletionProgressWire {
+            material_id: Uuid::from_u128(2),
+            stage,
+            reasons: reasons.to_vec(),
+            outside_copy: false,
+            remote_original: false,
+        }
+    }
+
+    #[test]
+    fn every_stage_has_its_closed_code() {
+        for (stage, code) in [
+            (DeletionStageWire::Removing, "removing"),
+            (DeletionStageWire::Remaining, "remaining"),
+            (DeletionStageWire::Confirmed, "confirmed"),
+        ] {
+            let line = removal_line(Some(&progress(stage, &[])));
+            assert_eq!(line, format!("deletion-removal: stage={code} reasons=none"));
+        }
+    }
+
+    #[test]
+    fn every_reason_has_its_closed_code() {
+        for (reason, code) in [
+            (DeletionReasonWire::TextsNotRemoved, "texts-not-removed"),
+            (DeletionReasonWire::BlobsNotRemoved, "blobs-not-removed"),
+            (DeletionReasonWire::TraceIncomplete, "trace-incomplete"),
+            (DeletionReasonWire::RecordNotDurable, "record-not-durable"),
+            (DeletionReasonWire::CopyRetained, "copy-retained"),
+            (
+                DeletionReasonWire::InventoryUnattested,
+                "inventory-unattested",
+            ),
+        ] {
+            assert_eq!(
+                removal_line(Some(&progress(DeletionStageWire::Remaining, &[reason]))),
+                format!("deletion-removal: stage=remaining reasons={code}")
+            );
+        }
+    }
+
+    #[test]
+    fn reasons_are_comma_joined_in_the_fixed_wire_order_without_repeats() {
+        let line = removal_line(Some(&progress(
+            DeletionStageWire::Removing,
+            &[
+                DeletionReasonWire::InventoryUnattested,
+                DeletionReasonWire::BlobsNotRemoved,
+                DeletionReasonWire::TextsNotRemoved,
+                DeletionReasonWire::BlobsNotRemoved,
+                DeletionReasonWire::RecordNotDurable,
+            ],
+        )));
+        assert_eq!(
+            line,
+            "deletion-removal: stage=removing reasons=texts-not-removed,blobs-not-removed,\
+             record-not-durable,inventory-unattested"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pass_that_errs_or_overruns_is_not_a_stage_and_a_judgment_is_kept() {
+        let limit = std::time::Duration::from_millis(50);
+        let judged = progress(
+            DeletionStageWire::Removing,
+            &[DeletionReasonWire::TextsNotRemoved],
+        );
+        let kept = bounded_outcome(limit, async { Ok(judged.clone()) }).await;
+        assert_eq!(kept, Some(judged));
+        let failed = bounded_outcome(limit, async { Err(WorkbenchError::Unavailable) }).await;
+        assert_eq!(failed, None, "a store error is not a stage");
+        let denied = bounded_outcome(limit, async { Err(WorkbenchError::NotFound) }).await;
+        assert_eq!(denied, None, "a gate refusal is not a stage");
+        let hung = bounded_outcome(limit, std::future::pending()).await;
+        assert_eq!(hung, None, "a pass over the limit is not a stage");
+        assert_eq!(
+            removal_line(failed.as_ref()),
+            "deletion-removal: stage=unreadable"
+        );
+    }
+
+    #[test]
+    fn a_stage_that_could_not_be_read_is_unreadable_and_has_no_reasons() {
+        assert_eq!(removal_line(None), "deletion-removal: stage=unreadable");
     }
 
     #[test]

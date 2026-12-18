@@ -38,6 +38,11 @@ pub struct DeletionProgressPorts<'a> {
     pub record: Option<&'a dyn RecoveryRecordPort>,
 }
 
+/// The longest the removal after an accepted request may run. The server
+/// bounds its removal pass by it; the operator CLI bounds its removal pass
+/// together with the judgment read that follows.
+pub const REMOVAL_PASS_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// A deletion request the person may ask about, found in one snapshot.
 struct Request {
     snapshot: WorkbenchSnapshot,

@@ -312,7 +312,7 @@ pub use services::deletion_completion::{
     Blocker, CopyError, CopyStatus, DeletionStatus, OutsideCopy, RecordState, Remaining,
 };
 pub use services::deletion_progress::{
-    read_progress, remove_requested, retry_removal, DeletionProgressPorts,
+    read_progress, remove_requested, retry_removal, DeletionProgressPorts, REMOVAL_PASS_LIMIT,
 };
 pub use services::deletion_targets::{
     Derivatives, RemovalKind, RemovalTarget, RemovalTargets, ReservedUpload, TraceStatus,

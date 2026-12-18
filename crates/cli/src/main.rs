@@ -1453,6 +1453,13 @@ async fn admin_workbench(args: &[String]) -> Result<(), Box<dyn std::error::Erro
     let request: ideapot_wire::WorkbenchCommandWire =
         serde_json::from_slice(&tokio::fs::read(path).await?)
             .map_err(|_| "workbench request failed")?;
+    // Only a deletion request is followed by the removal pass (8.19).
+    let requested_deletion = match &request.action {
+        ideapot_wire::WorkbenchActionWire::RequestMaterialDeletion { material_id } => {
+            Some((request.topic_id, *material_id))
+        }
+        _ => None,
+    };
     let backend = Backend::open().await?;
     let principal_id = backend
         .accounts
@@ -1460,7 +1467,10 @@ async fn admin_workbench(args: &[String]) -> Result<(), Box<dyn std::error::Erro
         .await
         .map_err(|error| std::io::Error::other(error.to_string()))?
         .ok_or("workbench request failed")?;
-    let blobs = ideapot_adapters::blob_backend::blob_store_from_env().await?;
+    // The deleting role also serves the command, so a store that cannot be
+    // opened still stops it before it commits.
+    let eraser = ideapot_adapters::blob_backend::blob_eraser_from_env().await?;
+    let blobs: Arc<dyn ideapot_application::BlobStorePort> = eraser.clone();
     let result = ideapot_application::services::workbench::handle_workbench(
         ideapot_application::WorkbenchCommandPorts {
             commit: backend.commit.as_ref(),
@@ -1480,6 +1490,17 @@ async fn admin_workbench(args: &[String]) -> Result<(), Box<dyn std::error::Erro
     .await
     .map_err(|_| "workbench request failed")?;
     println!("{}", serde_json::to_string(&result)?);
+    if let Some((topic_id, material_id)) = requested_deletion {
+        let line = deletion::removal_after_request(
+            &backend,
+            Some(eraser.as_ref()),
+            principal_id,
+            topic_id,
+            material_id,
+        )
+        .await;
+        eprintln!("{line}");
+    }
     backend.finish().await?;
     Ok(())
 }

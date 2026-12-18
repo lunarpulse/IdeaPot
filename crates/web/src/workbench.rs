@@ -310,7 +310,7 @@ async fn remove_after_request(
         return;
     };
     let class = match tokio::time::timeout(
-        REMOVAL_AFTER_REQUEST_LIMIT,
+        ideapot_application::REMOVAL_PASS_LIMIT,
         ideapot_application::remove_requested(&service, ports, actor_id, topic_id, material_id),
     )
     .await
@@ -322,10 +322,6 @@ async fn remove_after_request(
     };
     eprintln!("deletion removal after request: {class}");
 }
-
-/// The longest the automatic removal may hold the answer to a request.
-#[cfg(feature = "server")]
-const REMOVAL_AFTER_REQUEST_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// The stage and closed reasons of a requested deletion, for the people who
 /// may ask about it; everyone else gets what a missing material gets.

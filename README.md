@@ -5352,7 +5352,10 @@ The file is a `WorkbenchCommandWire` JSON value, for example:
 
 Use real account/topic identifiers and a new command UUID for new intent;
 repeat the identical command to retry its original receipt. Success writes
-`WorkbenchResultWire` JSON (`target_id` and opaque `cursor`) to stdout.
+`WorkbenchResultWire` JSON (`target_id` and opaque `cursor`) to stdout. After a
+`RequestMaterialDeletion` the CLI also runs the removal once and prints one
+`deletion-removal: stage=... reasons=...` line on stderr; stdout stays that JSON
+value (see `docs/pilot-operations.md`).
 Unknown accounts, denied or absent topics, and invalid commands fail with a
 nonzero exit status and a generic error. The CLI and server must share the
 database and `CURSOR_KEY`.
