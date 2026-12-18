@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 import {
-  compactViewport, deletionStage, expectExperienceFloor, materialState, openEvidence, pendingDeletionHeading, recordAnchor, seedTopicAccounts,
+  compactViewport, deletionStage, expectExperienceFloor, materialState, openEvidence, pendingDeletionHeading, recordAnchor, recoveryEnv, seedTopicAccounts,
   signIn, uuids, workbench,
 } from "./support";
 
@@ -73,17 +73,6 @@ function workbenchOutcome(directory: string, topic: string, as: string, action: 
   const path = join(directory, `${randomUUID()}.json`);
   writeFileSync(path, JSON.stringify({ command_id: commandId, topic_id: topic, action }));
   return cliOutcome(["admin", "workbench", "--as", as, "--command", path], env);
-}
-
-/** The environment of the operator's commands: `process.env` with the recovery record the test-only `IDEAPOT_E2E_RECOVERY_S3_*` variables name. */
-function recoveryEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  for (const name of ["ENDPOINT", "BUCKET", "ALLOW_HTTP", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY"]) {
-    const value = process.env[`IDEAPOT_E2E_RECOVERY_S3_${name}`];
-    if (!value) throw new Error(`Set IDEAPOT_E2E_RECOVERY_S3_${name} (docker-compose.yml, e2e/compose-pilot-e2e.yml)`);
-    env[`IDEAPOT_RECOVERY_S3_${name}`] = value;
-  }
-  return env;
 }
 
 const materialsOf = (page: Page, locale: Locale) => page.getByRole("region", { name: materialsName[locale], exact: true });

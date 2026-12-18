@@ -2056,6 +2056,17 @@ export async function noUnderstanding(page: Page) {
   await goToArea(page, start);
 }
 
+/** The environment of the operator's commands: `process.env` with the recovery record the test-only `IDEAPOT_E2E_RECOVERY_S3_*` variables name (a deletion request is recorded only with it). */
+export function recoveryEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const name of ["ENDPOINT", "BUCKET", "ALLOW_HTTP", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY"]) {
+    const value = process.env[`IDEAPOT_E2E_RECOVERY_S3_${name}`];
+    if (!value) throw new Error(`Set IDEAPOT_E2E_RECOVERY_S3_${name} (docker-compose.yml, e2e/compose-pilot-e2e.yml)`);
+    env[`IDEAPOT_RECOVERY_S3_${name}`] = value;
+  }
+  return env;
+}
+
 /**
  * Runs one workbench command through the CLI as `as` and returns its JSON result (the target record and the commit's cursor).
  * `options.commandId` names the command (a spec that must compute what the command's id derives); `options.env` is the CLI's environment (default `process.env`).

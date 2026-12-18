@@ -900,6 +900,10 @@ pub(crate) fn SourceRecord(
     /// go to while the official view hides this content (set by the slot).
     #[props(default)]
     focus_deferred: Option<String>,
+    /// Whether the body read of this slot ever said the original text's
+    /// deletion is unconfirmed; the slot owns it and draws the progress row
+    /// from then on, so this record never draws one itself.
+    deletion_seen: Signal<bool>,
 ) -> Element {
     let t = use_text();
     let topic_id = data.topic_id;
@@ -956,15 +960,14 @@ pub(crate) fn SourceRecord(
                     // so: the record is the progress row from now on.
                     MaterialReadWire::Pending { .. } => Err(Unreadable::DeletionPending),
                 });
-                body_read.write().answer(generation, result);
+                settle_body_read(body_read, deletion_seen, generation, result);
             });
         }
     }));
     let read = body_read();
     if read.deletion_pending {
-        return rsx! {
-            PendingDeletionRecord { topic_id, material_id, focus_deferred }
-        };
+        // The slot draws the progress row in this record's place.
+        return rsx! {};
     }
     let pending = read.pending;
     let failed = read.failed;
@@ -1440,11 +1443,59 @@ fn MaterialSlot(
     let on_demand = frame.material_forms.delete.slot(material_id).on_demand;
     let deferred = use_landing(on_demand, data.clone());
     let focus_deferred = deferred().map(|landing| landing.element_id());
+    // Once the body read said the text is awaiting deletion confirmation, the
+    // slot stays a progress row whatever the list shows.
+    let deletion_seen = use_signal(|| false);
+    rsx! {
+        SlotRecord {
+            data,
+            material_id,
+            material,
+            position,
+            reload,
+            onshare,
+            focus_deferred,
+            deletion_seen,
+        }
+    }
+}
+
+/// A body read answers for its opening: the answer settles the record's read
+/// and, when it is the current one and says the original text's deletion is
+/// unconfirmed, tells the slot, which draws the progress row from then on.
+fn settle_body_read(
+    mut body_read: Signal<BodyRead>,
+    mut deletion_seen: Signal<bool>,
+    generation: u64,
+    result: Result<MaterialDetailWire, Unreadable>,
+) {
+    let unconfirmed = matches!(result, Err(Unreadable::DeletionPending));
+    let current = body_read.write().answer(generation, result);
+    if current && unconfirmed {
+        deletion_seen.set(true);
+    }
+}
+
+/// The record a slot draws: the progress row when the list or the body read
+/// says the deletion is unconfirmed, a source-record otherwise. Both reasons
+/// share one branch, so the row is the same component at the same place and
+/// the list catching up with the body read never mounts it again.
+#[component]
+fn SlotRecord(
+    data: Rc<TopicWorkbenchWire>,
+    material_id: Uuid,
+    material: Option<MaterialWire>,
+    position: Option<(usize, usize)>,
+    reload: u64,
+    onshare: Callback<Uuid>,
+    focus_deferred: Option<String>,
+    deletion_seen: Signal<bool>,
+) -> Element {
     match material {
-        Some(material) => rsx! {
-            SourceRecord { data, material, position, reload, onshare, focus_deferred }
+        Some(material) if !deletion_seen() => rsx! {
+            SourceRecord { data, material, position, reload, onshare, focus_deferred, deletion_seen }
         },
-        None => rsx! {
+        _ => rsx! {
             PendingDeletionRecord { topic_id: data.topic_id, material_id, focus_deferred }
         },
     }
@@ -1894,6 +1945,126 @@ pub(crate) mod tests {
             // The other material is as it was.
             assert!(record(&html, 1).contains("Kept"));
         }
+    }
+
+    /// What a slot's harness is told by the test: whether the list still shows
+    /// the material, and whether its body read said the deletion is unconfirmed.
+    #[derive(Clone, Copy)]
+    struct SlotProbe {
+        listed: Signal<bool>,
+        seen: Signal<bool>,
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct SlotShown {
+        data: TopicWorkbenchWire,
+    }
+
+    #[component]
+    fn SlotHarness(shown: SlotShown) -> Element {
+        use_context_provider(|| UiLocale::En);
+        use_context_provider(|| crate::live_updates::LiveState {
+            notification: Signal::new(None),
+            epoch: Signal::new(0),
+            applied: Signal::new(None),
+        });
+        crate::test_support::provide_frame(&shown.data);
+        let probe = use_context::<SlotProbe>();
+        let still_listed = *probe.listed.read();
+        let listed = still_listed.then(|| fixtures::material(7, "Kept", 1));
+        rsx! {
+            SlotRecord {
+                data: Rc::new(shown.data.clone()),
+                material_id: Uuid::from_u128(7),
+                material: listed,
+                position: None,
+                reload: 0,
+                onshare: Callback::new(|_: Uuid| {}),
+                focus_deferred: None,
+                deletion_seen: probe.seen,
+            }
+        }
+    }
+
+    #[test]
+    fn a_progress_row_the_body_read_started_stays_mounted_when_the_list_catches_up() {
+        let data = fixtures::topic_data(vec![]);
+        let mut dom = VirtualDom::new_with_props(
+            SlotHarness,
+            SlotHarnessProps {
+                shown: SlotShown { data },
+            },
+        );
+        let probe = dom.in_scope(ScopeId::ROOT, || SlotProbe {
+            listed: Signal::new(true),
+            seen: Signal::new(false),
+        });
+        dom.provide_root_context(probe);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("Kept"), "{html}");
+        assert!(!html.contains("awaiting deletion confirmation"), "{html}");
+
+        // The body read says the text is awaiting deletion confirmation while
+        // the list still shows the material: the slot draws the progress row.
+        dom.in_runtime(|| {
+            let mut seen = probe.seen;
+            seen.set(true);
+        });
+        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains("Material awaiting deletion confirmation"),
+            "{html}"
+        );
+        assert!(!html.contains("Kept"), "{html}");
+
+        // The list catches up: the same row goes on, nothing is drawn again.
+        dom.in_runtime(|| {
+            let mut listed = probe.listed;
+            listed.set(false);
+        });
+        let mutations = dom.render_immediate_to_vec();
+        assert!(
+            mutations.edits.is_empty(),
+            "the progress row was drawn again: {:?}",
+            mutations.edits
+        );
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains("Material awaiting deletion confirmation"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn only_the_current_body_read_that_says_deletion_is_unconfirmed_tells_the_slot() {
+        let mut dom = VirtualDom::new(|| rsx! {});
+        dom.rebuild_in_place();
+        dom.in_scope(ScopeId::ROOT, || {
+            let mut body_read = Signal::new(BodyRead::default());
+            let seen = Signal::new(false);
+            let generation = body_read.write().begin(true);
+            // An answer of an opening that is no longer the current one.
+            settle_body_read(
+                body_read,
+                seen,
+                generation + 1,
+                Err(Unreadable::DeletionPending),
+            );
+            assert!(!*seen.peek() && !body_read.peek().deletion_pending);
+            // A refused read says nothing about the deletion.
+            settle_body_read(body_read, seen, generation, Err(Unreadable::Refused));
+            assert!(!*seen.peek() && body_read.peek().failed);
+            let generation = body_read.write().begin(true);
+            settle_body_read(
+                body_read,
+                seen,
+                generation,
+                Err(Unreadable::DeletionPending),
+            );
+            assert!(*seen.peek() && body_read.peek().deletion_pending);
+        });
     }
 
     #[derive(Clone, PartialEq)]

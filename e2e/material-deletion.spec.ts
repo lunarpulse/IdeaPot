@@ -3,10 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import type { Browser, BrowserContext, Page } from "@playwright/test";
+import type { Browser, BrowserContext, Page, Route } from "@playwright/test";
 import {
-  admitScopeAdmin, commit, compactViewport, deletionStage, form, formOutcome, loseNextResponse, materialAction, materialState, noHorizontalOverflow, openEvidence,
-  pendingDeletionHeading, recordAnchor, scopeAdmin, seedTopicAccounts, signIn, switchToFullWork, switchToSimpleView, workbench,
+  admitScopeAdmin, commit, compactViewport, deletionStage, expectExperienceFloor, form, formOutcome, holdNextResponse, loseNextResponse, materialAction, materialBody, materialState, noHorizontalOverflow, openEvidence,
+  pendingDeletionHeading, recordAnchor, recoveryEnv, scopeAdmin, seedTopicAccounts, signIn, switchToFullWork, switchToSimpleView, workbench,
 } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
@@ -344,4 +344,130 @@ test("confirming a deletion request by keyboard lands on the row at every contra
 
 test("confirming a deletion request by keyboard lands on the row at every contracted width in Korean", async ({ browser }) => {
   await confirmByKeyboard(browser, "ko");
+});
+
+/**
+ * The row a body read showed first (the list still names the material) and the row the list shows later are one row: a check under way
+ * is not stopped or asked again, the focus is on its button once the answer is in, and its answer is announced once (8.20). `order` says
+ * which reaches the page first: the list that catches up with the request, or the check's answer.
+ */
+async function checkUnderWayWhileListCatchesUp(browser: Browser, order: "list-first" | "answer-first") {
+  test.setTimeout(180_000);
+  const directory = mkdtempSync(join(tmpdir(), "ideapot-material-deletion-seam-"));
+  const desktop = { width: 1440, height: 900 };
+  const context = await browser.newContext({ viewport: desktop });
+  const page = await context.newPage();
+  const listPattern = "**/*read_topic_workbench_reflected*";
+  const listGate = Promise.withResolvers<void>();
+  // The list read is asked and answered by the server at once, and reaches the page only when the test lets it.
+  const heldList = async (route: Route) => {
+    const response = await route.fetch().catch(() => undefined);
+    await listGate.promise;
+    if (response) await route.fulfill({ response }).catch(() => {});
+    else await route.abort().catch(() => {});
+  };
+  try {
+    const unique = randomUUID();
+    const titleA = `Seam memo A ${unique}`;
+    const titleB = `Seam memo B ${unique}`;
+    const { topic, materials: [a, b] } = seed(directory, unique, "seam", [titleA, titleB]);
+    const stage = deletionStage.en;
+    await signIn(page, "tracer_owner", ownerPassword!);
+    await openEvidence(page, topic);
+    const record = page.locator(`#${recordAnchor("material", a)}`);
+    const anchorA = recordAnchor("material", a);
+    const anchorB = recordAnchor("material", b);
+    // The list draws the readable materials first and the progress rows after them: A's place moves behind B when the list shows A's row.
+    const precedes = (first: string, second: string) => page.evaluate(({ first, second }) => {
+      const one = document.getElementById(first);
+      const two = document.getElementById(second);
+      return one !== null && two !== null && (one.compareDocumentPosition(two) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    }, { first, second });
+    expect(await precedes(anchorA, anchorB)).toBe(true);
+    await materialAction(record, "Open material", { title: titleA }).click();
+    await expect(materialBody(record)).toHaveText(`# ${titleA}`);
+
+    let progressReads = 0;
+    let retries = 0;
+    page.on("request", sent => {
+      if (sent.method() !== "POST") return;
+      if (sent.url().includes("read_workbench_deletion_progress")) progressReads++;
+      if (sent.url().includes("retry_workbench_deletion")) retries++;
+    });
+    // The list is held while the deletion is requested, so the open body's read is the first to say the text awaits confirmation.
+    await page.route(listPattern, heldList);
+    workbench(directory, topic, "tracer_owner", { RequestMaterialDeletion: { material_id: a } }, { env: recoveryEnv() });
+    await expect(record.getByRole("heading", { name: pendingDeletionHeading, exact: true })).toBeVisible();
+    expect(await precedes(anchorA, anchorB)).toBe(true);
+    const base = recordAnchor("delete-progress", a);
+    const retry = page.locator(`[id="${base}-retry"]`);
+    await expect(retry).toBeVisible();
+    await retry.evaluate(node => { Reflect.set(node, "ipSameRow", true); });
+    const sameButton = () => retry.evaluate(node => Reflect.get(node, "ipSameRow") === true);
+
+    // Every time a result sentence element of the check is put into the page (a live region announces what is added); an element that is
+    // only moved (the list reordering around it) is the same element and is not counted again.
+    const countKey = `ipNoticeAdded${randomUUID().replaceAll("-", "")}`;
+    await page.evaluate(({ countKey, id }) => {
+      let added = 0;
+      const counted = new WeakSet<Element>();
+      const noticesIn = (node: Node): Element[] => node instanceof Element ? [...(node.id === id ? [node] : []), ...node.querySelectorAll(`[id="${id}"]`)] : [];
+      new MutationObserver(records => {
+        for (const change of records) for (const node of change.addedNodes) for (const notice of noticesIn(node)) if (!counted.has(notice)) { counted.add(notice); added++; }
+      }).observe(document.body, { subtree: true, childList: true });
+      Reflect.set(window, countKey, () => added);
+    }, { countKey, id: `${base}-notice` });
+
+    const releaseCheck = await holdNextResponse(page, "retry_workbench_deletion");
+    await retry.focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => retries).toBe(1);
+    const readsBefore = progressReads;
+
+    if (order === "list-first") {
+      // The list catches up while the check is under way: A is now the list's row, after B.
+      listGate.resolve();
+      await expect.poll(() => precedes(anchorB, anchorA)).toBe(true);
+      await expect(record.getByRole("heading", { name: pendingDeletionHeading, exact: true })).toBeVisible();
+      expect(await sameButton()).toBe(true);
+      // The check is still under way on the same button (a button that is busy is disabled, so the focus is given back only with the answer).
+      await expect(retry).toHaveAttribute("aria-busy", "true");
+      expect(retries).toBe(1);
+      expect(progressReads).toBe(readsBefore);
+      await releaseCheck();
+    } else {
+      // The answer comes first and is told; the list that catches up afterwards changes nothing about it.
+      await releaseCheck();
+      await expect(record.getByRole("status").filter({ hasText: stage.checked })).toHaveCount(1);
+      await expect(retry).toBeFocused();
+      listGate.resolve();
+      await expect.poll(() => precedes(anchorB, anchorA)).toBe(true);
+      await expect(record.getByRole("heading", { name: pendingDeletionHeading, exact: true })).toBeVisible();
+    }
+    await expect(record.getByRole("status").filter({ hasText: stage.checked })).toHaveCount(1);
+    await expect(retry).toBeFocused();
+    await expect(retry).toBeEnabled();
+    expect(await sameButton()).toBe(true);
+    expect(retries).toBe(1);
+    expect(progressReads).toBe(readsBefore);
+    expect(await page.evaluate(countKey => Reflect.get(window, countKey)() as number, countKey)).toBe(1);
+
+    for (const viewport of [desktop, compactViewport]) {
+      await page.setViewportSize(viewport);
+      await expectExperienceFloor(record, { present: [retry] });
+    }
+  } finally {
+    listGate.resolve();
+    await page.unroute(listPattern, heldList).catch(() => {});
+    await context.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+test("a check under way on a progress row the body read started goes on when the list catches up first", async ({ browser }) => {
+  await checkUnderWayWhileListCatchesUp(browser, "list-first");
+});
+
+test("a check under way on a progress row the body read started keeps its answer and focus when the list catches up after it", async ({ browser }) => {
+  await checkUnderWayWhileListCatchesUp(browser, "answer-first");
 });
