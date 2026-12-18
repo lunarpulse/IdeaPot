@@ -55,15 +55,17 @@ struct DeletedOriginal {
     event_ids: BTreeSet<Uuid>,
 }
 
-/// Every requested original of the snapshot's topic, keyed by material. The
-/// request itself (`MaterialRefs::deletion`) decides, whoever reads.
+/// Every requested original of the snapshot's topic, keyed by material, or
+/// with `all_originals` every material of it. The request itself
+/// (`MaterialRefs::deletion`) decides, whoever reads.
 fn deleted_originals(
     snapshot: &WorkbenchSnapshot,
     fold: &super::workbench::Fold,
+    all_originals: bool,
 ) -> BTreeMap<Uuid, DeletedOriginal> {
     let mut originals = BTreeMap::new();
     for (material_id, refs) in &fold.materials {
-        if refs.deletion.is_none() {
+        if !all_originals && refs.deletion.is_none() {
             continue;
         }
         let mut content_ids: BTreeSet<Uuid> = refs
@@ -184,6 +186,34 @@ pub(crate) fn authorized_invariant_revision<'a>(
 
 impl AiImpact {
     pub fn evaluate(viewer: Uuid, snapshot: &WorkbenchSnapshot, session: &AiSessionView) -> Self {
+        Self::evaluate_originals(viewer, snapshot, session, false)
+    }
+
+    /// The materials whose stored text or events the `outputs` (and the
+    /// outputs they rest on) recorded as inputs, whether or not a deletion of
+    /// them was requested and whoever may read them. Identifiers only: the
+    /// caller fences these against a later deletion request, never shows them.
+    pub fn provenance_roots(
+        viewer: Uuid,
+        snapshot: &WorkbenchSnapshot,
+        session: &AiSessionView,
+        outputs: &[Uuid],
+    ) -> BTreeSet<Uuid> {
+        let impact = Self::evaluate_originals(viewer, snapshot, session, true);
+        outputs
+            .iter()
+            .filter_map(|output| impact.deletion_derived.get(output))
+            .flatten()
+            .copied()
+            .collect()
+    }
+
+    fn evaluate_originals(
+        viewer: Uuid,
+        snapshot: &WorkbenchSnapshot,
+        session: &AiSessionView,
+        all_originals: bool,
+    ) -> Self {
         if snapshot.access.facts.topic_id != session.state.topic_id {
             return Self::default();
         }
@@ -219,7 +249,7 @@ impl AiImpact {
             })
             .filter(|id| !visible_materials.contains(id))
             .collect();
-        let deleted = deleted_originals(snapshot, &fold);
+        let deleted = deleted_originals(snapshot, &fold, all_originals);
         let member = super::access::AccessService::<dyn crate::AccessReadPort>::topic_decision(
             viewer,
             &snapshot.access,
@@ -1106,7 +1136,7 @@ mod tests {
             artifact_streams: BTreeMap::new(),
         };
         let fold = crate::services::workbench::Fold::from_snapshot(&snapshot);
-        let originals = deleted_originals(&snapshot, &fold);
+        let originals = deleted_originals(&snapshot, &fold, false);
         let original = &originals[&material];
         // Registration text, each version's body and marker, the range and its
         // label, and the observation's body and marker.

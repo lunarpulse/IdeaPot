@@ -620,7 +620,39 @@ impl CommitPort for PgTopicStore {
                 }
                 _ => false,
             };
-            let tripped = tripped || approval_tripped;
+            let deletion_tripped = match guard.deletion_position {
+                Some(requested) if !guard.deletion_roots.is_empty() => {
+                    let requested = i64::try_from(requested.0).map_err(storage_error)?;
+                    let rows = sqlx::query(
+                        "SELECT stream_id, schema_version, event_type, actor_kind, actor_id, \
+                                payload, metadata, event_id, causation_id, correlation_id, \
+                                (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis, \
+                                (EXTRACT(EPOCH FROM recorded_at) * 1000000)::bigint AS recorded_at_micros \
+                         FROM events WHERE sequence_number > $1 \
+                           AND event_type = 'MaterialDeletionRequested' \
+                           AND metadata->'event'->>'topic_id' = $2 \
+                         ORDER BY sequence_number",
+                    )
+                    .bind(requested)
+                    .bind(guard.topic_id.to_string())
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(database_error)?;
+                    let mut matched = false;
+                    for row in rows {
+                        // Never trust metadata without checking its canonical
+                        // event against the hash-bound payload.
+                        let record = super::ledger::decode_recorded_row(&row)?;
+                        if guard.matches_deletion_request(&record.event) {
+                            matched = true;
+                            break;
+                        }
+                    }
+                    matched
+                }
+                _ => false,
+            };
+            let tripped = tripped || approval_tripped || deletion_tripped;
             if tripped {
                 tracing::Span::current().record("conflict", true);
                 return Err(PortError::Conflict);

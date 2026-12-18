@@ -373,6 +373,9 @@ impl CommitPort for MemoryCommitPort {
                     || guard.approval_position.is_some_and(|approved| {
                         position.0 > approved.0 && guard.matches_approval_key(&event.event)
                     })
+                    || guard.deletion_position.is_some_and(|requested| {
+                        position.0 > requested.0 && guard.matches_deletion_request(&event.event)
+                    })
             });
             if tripped {
                 return Err(PortError::Conflict);

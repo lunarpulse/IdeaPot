@@ -428,12 +428,20 @@ pub async fn ask_question_with_progress(
         !impact.is_stale(turn.answer_ref.content_id)
             && !impact.is_connector_derived(turn.answer_ref.content_id)
     });
-    let history_materials = impact.material_dependencies_for(
-        &view
-            .turns
-            .iter()
-            .map(|turn| turn.answer_ref.content_id)
-            .collect::<Vec<_>>(),
+    let sent_outputs: Vec<Uuid> = view
+        .turns
+        .iter()
+        .map(|turn| turn.answer_ref.content_id)
+        .collect();
+    let history_materials = impact.material_dependencies_for(&sent_outputs);
+    // The materials the sent answers recorded as inputs, whoever can read
+    // them: a deletion request for one of them refuses the call even though
+    // no pinned stream of the context carries it.
+    let deletion_roots = super::ai_impact::AiImpact::provenance_roots(
+        owner,
+        &workbench_snapshot,
+        &view,
+        &sent_outputs,
     );
     let context_versions =
         super::context_assembler::ContextAssembler::private_context_stream_versions(
@@ -618,6 +626,19 @@ pub async fn ask_question_with_progress(
     {
         return Err(AiSessionCommandError::Conflict);
     }
+    // An answer whose original was asked to be deleted while the context was
+    // read never reaches the model, whoever may read that original.
+    {
+        let refreshed_impact =
+            super::ai_impact::AiImpact::evaluate(owner, &refreshed_workbench, &view);
+        if sent_outputs
+            .iter()
+            .any(|output| refreshed_impact.withholds(*output))
+        {
+            return Err(AiSessionCommandError::Conflict);
+        }
+    }
+    let admission_fence = refreshed_workbench.access.authorization_position;
     // Re-adjudicate the processing approval immediately before the provider
     // call, after every potentially blocking read: content and snapshot
     // reads, and the progress report above, can pause long enough for a
@@ -632,23 +653,26 @@ pub async fn ask_question_with_progress(
         return Err(AiSessionCommandError::Denied);
     }
     let approval_position = approval_position.max(refreshed_approval_position);
-    let topic_guard = |position| match objection_id {
-        Some(id) => crate::TopicSnapshotGuard::material_grants(
-            view.state.topic_id,
-            workbench_snapshot.access.authorization_position,
-            owner,
-            super::context_assembler::ContextAssembler::objection_grant_materials(
-                &workbench_snapshot,
-                id,
+    let topic_guard = |position, fence| {
+        let guard = match objection_id {
+            Some(id) => crate::TopicSnapshotGuard::material_grants(
+                view.state.topic_id,
+                workbench_snapshot.access.authorization_position,
+                owner,
+                super::context_assembler::ContextAssembler::objection_grant_materials(
+                    &workbench_snapshot,
+                    id,
+                ),
+            )
+            .with_approval(MODEL_PROVIDER, MODEL_PURPOSE, position),
+            None => crate::TopicSnapshotGuard::approval_only(
+                view.state.topic_id,
+                MODEL_PROVIDER,
+                MODEL_PURPOSE,
+                position,
             ),
-        )
-        .with_approval(MODEL_PROVIDER, MODEL_PURPOSE, position),
-        None => crate::TopicSnapshotGuard::approval_only(
-            view.state.topic_id,
-            MODEL_PROVIDER,
-            MODEL_PURPOSE,
-            position,
-        ),
+        };
+        guard.with_deletion_roots(fence, deletion_roots.clone())
     };
     let (admitted, mut answer) = call_model(
         ports,
@@ -660,7 +684,7 @@ pub async fn ask_question_with_progress(
             session_version: view.version,
             kind: ModelCallKind::PrivateQuestion,
             run_id: None,
-            guard: topic_guard(approval_position),
+            guard: topic_guard(approval_position, admission_fence),
             expected_versions: stream_pins(&context_versions),
             before_admission: Vec::new(),
         },
@@ -691,6 +715,19 @@ pub async fn ask_question_with_progress(
         {
             return Err(AiSessionCommandError::Conflict);
         }
+        // A request that arrived while the model ran wins over an answer it
+        // was sent with, whoever may read the original.
+        {
+            let refreshed_impact =
+                super::ai_impact::AiImpact::evaluate(owner, &refreshed_workbench, &view);
+            if sent_outputs
+                .iter()
+                .any(|output| refreshed_impact.withholds(*output))
+            {
+                return Err(AiSessionCommandError::Conflict);
+            }
+        }
+        let result_fence = refreshed_workbench.access.authorization_position;
         let reasoned_follow_up = objection_id.is_some()
             && answer.follow_up.as_ref().is_some_and(|follow_up| {
                 !follow_up.question.trim().is_empty() && !follow_up.reason.trim().is_empty()
@@ -798,7 +835,7 @@ pub async fn ask_question_with_progress(
         });
         commit
             .commit(CommitBatch {
-                topic_guard: Some(topic_guard(result_approval_position)),
+                topic_guard: Some(topic_guard(result_approval_position, result_fence)),
                 expected_versions,
                 events: recorded,
                 content_writes: vec![
@@ -1071,6 +1108,8 @@ pub async fn compose_summary_with_progress(
             super::context_assembler::SOURCE_NOT_SENT.into(),
         ));
     }
+    let deletion_roots =
+        super::ai_impact::AiImpact::provenance_roots(owner, &snapshot, &view, &turn_ids);
     let mut guard_materials = material_ids.clone();
     guard_materials.extend(impact.material_dependencies_for(&turn_ids));
     guard_materials.sort_unstable();
@@ -1250,6 +1289,7 @@ pub async fn compose_summary_with_progress(
             return Err(AiSessionCommandError::Conflict);
         }
     }
+    let admission_fence = refresh.access.authorization_position;
     // Re-adjudicate the processing approval immediately before the provider
     // call; the earlier read must not authorize a transmission that starts
     // after a revocation landed during content reads.
@@ -1277,7 +1317,8 @@ pub async fn compose_summary_with_progress(
                 MODEL_PROVIDER,
                 MODEL_PURPOSE,
                 approval_position,
-            ),
+            )
+            .with_deletion_roots(admission_fence, deletion_roots.clone()),
             expected_versions: stream_pins(&context_versions),
             before_admission: Vec::new(),
         },
@@ -1335,6 +1376,7 @@ pub async fn compose_summary_with_progress(
         {
             return Err(AiSessionCommandError::Conflict);
         }
+        let result_fence = refreshed.access.authorization_position;
         if answer.evidence.is_empty() && answer.hypotheses.is_empty() && answer.unknowns.is_empty()
         {
             return Err(AiSessionCommandError::InvalidModelResponse);
@@ -1421,12 +1463,15 @@ pub async fn compose_summary_with_progress(
         };
         commit
             .commit(CommitBatch {
-                topic_guard: Some(crate::TopicSnapshotGuard::approval_only(
-                    state.topic_id,
-                    MODEL_PROVIDER,
-                    MODEL_PURPOSE,
-                    result_approval_position,
-                )),
+                topic_guard: Some(
+                    crate::TopicSnapshotGuard::approval_only(
+                        state.topic_id,
+                        MODEL_PROVIDER,
+                        MODEL_PURPOSE,
+                        result_approval_position,
+                    )
+                    .with_deletion_roots(result_fence, deletion_roots),
+                ),
                 expected_versions,
                 events: events
                     .into_iter()

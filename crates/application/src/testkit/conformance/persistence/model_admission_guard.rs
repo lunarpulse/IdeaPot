@@ -290,6 +290,205 @@ pub(super) async fn model_admission_guard(
     // Boxed: the combined future of this contract is already near the stack
     // margin the Turso runner leaves.
     Box::pin(data_processing_keys(h, owner, transcript)).await;
+    Box::pin(deletion_root_fence(h, owner, transcript)).await;
+}
+
+fn deletion_request(owner: Uuid, topic: Uuid, material: Uuid) -> DomainEvent {
+    DomainEvent::MaterialDeletionRequested(crate::MaterialDeletionRequested {
+        schema_version: 1,
+        topic_id: topic,
+        material_id: material,
+        material_version: 1,
+        requested_by: owner,
+    })
+}
+
+/// Commits `event` (a plain comment when `None`) on a stream of its own and
+/// returns the ledger position it landed at.
+async fn fence_commit(
+    p: &PersistencePorts,
+    owner: Uuid,
+    identity: u128,
+    event: Option<DomainEvent>,
+) -> LedgerPosition {
+    let stream = Uuid::from_u128(0x7F300 + identity);
+    let candidate = batch(owner, identity, &[(stream, 0, 1)]);
+    let candidate = match event {
+        Some(event) => with_events(candidate, vec![event]),
+        None => candidate,
+    };
+    p.commit
+        .commit(candidate)
+        .await
+        .expect("deletion_root_fence: commit")
+        .sequence_numbers[0]
+}
+
+/// The deletion-root fence of the topic guard: a prepared batch whose guard
+/// names deletion roots at an observed position conflicts, atomically and
+/// without a debit, event or receipt, when a `MaterialDeletionRequested` of
+/// one of those roots in the guard's topic was committed after that position,
+/// on any stream. A request at or before the position, a request of another
+/// material, a request of the same material in another topic, and a guard
+/// with no roots (which is the guard it was before) never trip it. A retry
+/// that observed the newer position is admitted. Every scenario runs for the
+/// approval-only guard and for the guard of a question that selects an
+/// objection (material grants, approval and roots), which no grant of the
+/// watched material has touched. Every backend decides alike.
+async fn deletion_root_fence(h: &impl PersistenceHarness, owner: Uuid, transcript: &mut String) {
+    let topic = Uuid::from_u128(0x7F100);
+    let other_topic = Uuid::from_u128(0x7F101);
+    let root = Uuid::from_u128(0x7F102);
+    let second = Uuid::from_u128(0x7F103);
+    let unrelated = Uuid::from_u128(0x7F104);
+    let guarded = Uuid::from_u128(0x7F105);
+
+    let grant_material = Uuid::from_u128(0x7F106);
+
+    for (base, grants) in [
+        "request_after_position",
+        "second_root_request_after_position",
+        "request_at_position",
+        "request_before_position",
+        "unrelated_material_request",
+        "request_in_another_topic",
+        "empty_roots",
+    ]
+    .into_iter()
+    .flat_map(|base| [(base, false), (base, true)])
+    {
+        let label = if grants {
+            format!("{base}_with_grants")
+        } else {
+            base.to_owned()
+        };
+        let scenario = label.as_str();
+        let tripped = matches!(
+            base,
+            "request_after_position" | "second_root_request_after_position"
+        );
+        let p = h.fresh().await;
+        let observed = match base {
+            "request_at_position" => {
+                fence_commit(
+                    &p,
+                    owner,
+                    0x7F10,
+                    Some(deletion_request(owner, topic, root)),
+                )
+                .await
+            }
+            "request_before_position" => {
+                fence_commit(
+                    &p,
+                    owner,
+                    0x7F10,
+                    Some(deletion_request(owner, topic, root)),
+                )
+                .await;
+                fence_commit(&p, owner, 0x7F11, None).await
+            }
+            _ => fence_commit(&p, owner, 0x7F10, None).await,
+        };
+        let interleaved = match base {
+            "request_after_position" | "empty_roots" => Some(deletion_request(owner, topic, root)),
+            "second_root_request_after_position" => Some(deletion_request(owner, topic, second)),
+            "unrelated_material_request" => Some(deletion_request(owner, topic, unrelated)),
+            "request_in_another_topic" => Some(deletion_request(owner, other_topic, root)),
+            _ => None,
+        };
+        if let Some(event) = interleaved {
+            fence_commit(&p, owner, 0x7F12, Some(event)).await;
+        }
+        let roots: std::collections::BTreeSet<Uuid> = match base {
+            "empty_roots" => std::collections::BTreeSet::new(),
+            "second_root_request_after_position" => [root, second].into(),
+            _ => [root].into(),
+        };
+        let watched = if grants {
+            TopicSnapshotGuard::material_grants(topic, observed, owner, [grant_material].into())
+                .with_approval(APPROVAL_PROVIDER, APPROVAL_PURPOSE, observed)
+        } else {
+            TopicSnapshotGuard::approval_only(topic, APPROVAL_PROVIDER, APPROVAL_PURPOSE, observed)
+        };
+        let guard = watched.clone().with_deletion_roots(observed, roots.clone());
+        if roots.is_empty() {
+            assert_eq!(guard, watched, "{scenario}: no roots, same guard");
+            assert_eq!(guard.deletion_position, None, "{scenario}");
+        } else {
+            assert_eq!(guard.deletion_position, Some(observed), "{scenario}");
+            assert_eq!(guard.deletion_roots, roots, "{scenario}");
+        }
+        if base == "request_after_position" {
+            assert!(
+                guard.matches_deletion_request(&deletion_request(owner, topic, root)),
+                "{scenario}: a request of a root matches"
+            );
+            for other in [
+                deletion_request(owner, topic, unrelated),
+                deletion_request(owner, other_topic, root),
+                batch(owner, 0x7F30, &[(guarded, 0, 1)]).events[0]
+                    .event
+                    .clone(),
+            ] {
+                assert!(
+                    !guard.matches_deletion_request(&other),
+                    "{scenario}: only a request of a root of this topic matches"
+                );
+            }
+        }
+
+        let mut prepared = batch(owner, 0x7F20, &[(guarded, 0, 1)]);
+        prepared.topic_guard = Some(guard);
+        let before = replay(&p, scenario).await;
+        let result = p.commit.commit(prepared.clone()).await;
+        if tripped {
+            assert_eq!(result, Err(PortError::Conflict), "{scenario}");
+            let after = replay(&p, scenario).await;
+            assert_eq!(after.events, before.events, "{scenario}: atomic ledger");
+            assert_eq!(after.watermark, before.watermark, "{scenario}: watermark");
+            assert!(
+                p.reader.load_events(guarded).await.unwrap().is_empty(),
+                "{scenario}: no event"
+            );
+            assert!(
+                p.commit
+                    .lookup_idempotent(
+                        &prepared.idempotency.key,
+                        prepared.idempotency.request_digest
+                    )
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "{scenario}: no receipt"
+            );
+            // A retry that observed the request is admitted.
+            let mut retry = batch(owner, 0x7F21, &[(guarded, 0, 1)]);
+            retry.topic_guard = Some(watched.clone().with_deletion_roots(before.watermark, roots));
+            let receipt = p.commit.commit(retry).await.expect(scenario);
+            assert_eq!(
+                receipt.sequence_numbers,
+                vec![LedgerPosition(before.watermark.0 + 1)],
+                "{scenario}: retry position"
+            );
+        } else {
+            let receipt = result.expect(scenario);
+            assert_eq!(
+                receipt.sequence_numbers,
+                vec![LedgerPosition(before.watermark.0 + 1)],
+                "{scenario}: ledger position"
+            );
+        }
+        replay(&p, scenario).await.validate_gap_free().unwrap();
+        transcript.push_str(&format!(
+            "deletion_root_fence_{scenario}: {} gap_free\n",
+            if tripped {
+                "conflict atomic retry_admitted"
+            } else {
+                "admitted"
+            },
+        ));
+    }
 }
 
 fn keyed_approval(

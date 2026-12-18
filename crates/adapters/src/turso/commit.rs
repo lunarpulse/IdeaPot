@@ -481,7 +481,35 @@ async fn commit_batch(
             }
             _ => false,
         };
-        let tripped = tripped || approval_tripped;
+        let deletion_tripped = match guard.deletion_position {
+            Some(requested) if !guard.deletion_roots.is_empty() => {
+                let requested = i64::try_from(requested.0).map_err(storage_error)?;
+                let rows = query(
+                    connection,
+                    "SELECT sequence_number,stream_id,stream_version,schema_version,event_type,\
+                            actor_kind,actor_id,payload,metadata,recorded_at \
+                     FROM events WHERE sequence_number > ? \
+                     AND event_type = 'MaterialDeletionRequested' \
+                     AND json_extract(metadata, '$.event.topic_id') = ? \
+                     ORDER BY sequence_number",
+                    vec![I(requested), T(guard.topic_id.to_string())],
+                )
+                .await?;
+                let mut matched = false;
+                for row in rows {
+                    // Decode checks the reconstructed metadata event against
+                    // the canonical, hash-bound payload before matching.
+                    let record = super::ledger::decode(&row)?;
+                    if guard.matches_deletion_request(&record.event) {
+                        matched = true;
+                        break;
+                    }
+                }
+                matched
+            }
+            _ => false,
+        };
+        let tripped = tripped || approval_tripped || deletion_tripped;
         if tripped {
             return Err(PortError::Conflict);
         }

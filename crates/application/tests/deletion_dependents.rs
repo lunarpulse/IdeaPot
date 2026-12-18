@@ -22,6 +22,7 @@ use ideapot_application::*;
 use ideapot_wire::sharing::{ShareSelectionWire, SharingPreviewRequestWire};
 use ideapot_wire::workbench::*;
 use ideapot_wire::AiStaleReasonWire;
+use ideapot_wire::{JobKindWire, ProgressStageWire};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -2470,6 +2471,571 @@ async fn a_request_that_lands_between_selection_and_confirmation_wins_over_the_s
             .any(|recorded| matches!(recorded.event, DomainEvent::ItemShared(_))),
         "nothing was shared"
     );
+}
+
+// ── Hidden roots: a copy whose original only another member may read ────────
+//
+// The owner's old answer rests on a material the owner cannot read, so no
+// stream the question or the summary pins covers it. A request to delete that
+// material (the root) that lands while the prompt waits to be sent, after the
+// last snapshot before admission, or after the last snapshot before the
+// result commit, must still stop the call.
+
+/// The text the model of these fixtures answers with; it is stored only by a
+/// call that was recorded.
+const FRESH_ANSWER: &str = "A fresh summary";
+
+/// Where a landing request falls in a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Window {
+    /// When the model wait is reported, before the pre-send snapshot.
+    ModelWait,
+    /// Right after the pre-send snapshot was read, before the admission commit.
+    BeforeAdmission,
+    /// Right after the Recording snapshot was read, before the result commit.
+    BeforeCommit,
+}
+
+/// Runs `action` as the members' registrant in the planned window of a call,
+/// once: the call is paced through its progress reports and its workbench
+/// snapshot reads (1 = the first, 2 = the pre-send read, 3 = the Recording
+/// read), and the read that triggers it returns the snapshot taken before.
+struct Landing {
+    world: Arc<World>,
+    plan: Option<(Window, WorkbenchActionWire)>,
+    fired: AtomicUsize,
+    reads: AtomicUsize,
+}
+
+impl Landing {
+    fn in_window(&self, window: Window) -> bool {
+        matches!(&self.plan, Some((planned, _)) if *planned == window)
+    }
+
+    async fn fire(&self) {
+        if let Some((_, action)) = &self.plan {
+            if self.fired.fetch_add(1, Ordering::SeqCst) == 0 {
+                self.world
+                    .send(MEMBER, 0x7c01, action.clone())
+                    .await
+                    .expect("the landing commits during the call");
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl JobProgress for Landing {
+    async fn entered(&self, _job: JobKindWire, stage: ProgressStageWire) {
+        if stage == ProgressStageWire::ModelWait && self.in_window(Window::ModelWait) {
+            self.fire().await;
+        }
+    }
+}
+
+#[async_trait]
+impl WorkbenchReadPort for Landing {
+    async fn workbench_snapshot(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<WorkbenchSnapshot>, PortError> {
+        let snapshot = self.world.store.workbench_snapshot(topic_id).await;
+        let read = self.reads.fetch_add(1, Ordering::SeqCst) + 1;
+        if (read == 2 && self.in_window(Window::BeforeAdmission))
+            || (read == 3 && self.in_window(Window::BeforeCommit))
+        {
+            self.fire().await;
+        }
+        snapshot
+    }
+}
+
+fn revision(material: Uuid) -> WorkbenchActionWire {
+    WorkbenchActionWire::ReviseMaterial {
+        material_id: material,
+        version: 1,
+        filename: "memo.md".into(),
+        body: "Revised text".into(),
+        reason: "Edit".into(),
+        attachment: None,
+        interpretation: None,
+        position: None,
+    }
+}
+
+/// What one call did: its result, how often the provider was entered, how
+/// many events the ledger held before it, and how often the landing fired.
+struct Outcome {
+    result: Result<AiSessionResult, AiSessionCommandError>,
+    calls: usize,
+    events_before: usize,
+    fired: usize,
+}
+
+/// The owner's session holds one answer made from `m`, a material only
+/// another member may read; `u` is another material of that member that no
+/// answer of the session rests on.
+struct HiddenRoot {
+    w: Arc<World>,
+    m: Uuid,
+    u: Uuid,
+    session_id: Uuid,
+    copy: Made,
+}
+
+impl HiddenRoot {
+    async fn new() -> Self {
+        Self::build(true).await
+    }
+
+    /// The same session, but its one answer records inputs that name no
+    /// material, so it has no root.
+    async fn without_roots() -> Self {
+        Self::build(false).await
+    }
+
+    async fn build(rooted: bool) -> Self {
+        let w = Arc::new(World::new().await);
+        let m = w.register(MEMBER, "Only me", "Private original M").await;
+        let u = w.register(MEMBER, "Only me", "Private original U").await;
+        let (session_id, copy) = {
+            let mut session = w.session(OWNER, 1);
+            let copy = session
+                .turn(
+                    1,
+                    "A copy the owner kept",
+                    used(if rooted {
+                        vec![w.body(m, 1)]
+                    } else {
+                        Vec::new()
+                    }),
+                )
+                .await;
+            (session.id, copy)
+        };
+        w.approve().await;
+        Self {
+            w,
+            m,
+            u,
+            session_id,
+            copy,
+        }
+    }
+
+    /// What lands in the control runs: a request or revision that must not
+    /// fail a call, each named for the failure message.
+    fn harmless(&self) -> Vec<(&'static str, WorkbenchActionWire)> {
+        vec![
+            ("an unrelated material is requested", delete(self.u)),
+            ("an unrelated material is revised", revision(self.u)),
+            ("the root is only revised", revision(self.m)),
+        ]
+    }
+
+    /// An objection of the owner to the owner's own claim, which cites a
+    /// material every member reads: selectable in a question, and no root of
+    /// the session.
+    async fn objection(&self) -> Uuid {
+        let evidence = self
+            .w
+            .register(OWNER, "Topic members", "Shared evidence")
+            .await;
+        let claim = self
+            .w
+            .command(
+                OWNER,
+                WorkbenchActionWire::RecordClaim {
+                    body: "Claim".into(),
+                    form: "Insight".into(),
+                    state: "Verified fact".into(),
+                    evidence: vec![MaterialCitationWire {
+                        material_id: evidence,
+                        version: 1,
+                    }],
+                    condition: None,
+                    scope: Some("This topic".into()),
+                    review_result: Some("Reviewed source".into()),
+                    interprets: Vec::new(),
+                },
+            )
+            .await;
+        self.w
+            .command(
+                OWNER,
+                WorkbenchActionWire::RaiseObjection {
+                    claim_id: claim,
+                    version: 1,
+                    cited_evidence: None,
+                    reason: "The judgment needs correction".into(),
+                },
+            )
+            .await
+    }
+
+    fn landing(&self, plan: Option<(Window, WorkbenchActionWire)>) -> Arc<Landing> {
+        Arc::new(Landing {
+            world: self.w.clone(),
+            plan,
+            fired: AtomicUsize::new(0),
+            reads: AtomicUsize::new(0),
+        })
+    }
+
+    async fn question(&self, plan: Option<(Window, WorkbenchActionWire)>) -> Outcome {
+        self.question_about(None, plan).await
+    }
+
+    /// A question that selects `objection` when there is one.
+    async fn question_about(
+        &self,
+        objection: Option<Uuid>,
+        plan: Option<(Window, WorkbenchActionWire)>,
+    ) -> Outcome {
+        let landing = self.landing(plan);
+        let model = CountingModel {
+            calls: AtomicUsize::new(0),
+        };
+        let events_before = self.w.store.event_count();
+        let result = ask_question_with_progress(
+            &AiSessionModelPorts {
+                workbench: &*landing,
+                ..ports(&self.w, &model)
+            },
+            &person(OWNER),
+            AskQuestionRequest {
+                session_id: self.session_id,
+                command_id: id(0x7d01),
+                question: "What follows from the earlier answer?".into(),
+                objection_id: objection,
+                facilitation_mode: None,
+                model_id: "gpt-6-luna",
+                input_budget: Some(12_000),
+            },
+            &*landing,
+        )
+        .await;
+        Outcome {
+            result,
+            calls: model.calls.load(Ordering::SeqCst),
+            events_before,
+            fired: landing.fired.load(Ordering::SeqCst),
+        }
+    }
+
+    async fn summary(&self, plan: Option<(Window, WorkbenchActionWire)>) -> Outcome {
+        let landing = self.landing(plan);
+        let model = CountingModel {
+            calls: AtomicUsize::new(0),
+        };
+        let events_before = self.w.store.event_count();
+        let result = compose_summary_with_progress(
+            &AiSessionModelPorts {
+                workbench: &*landing,
+                ..ports(&self.w, &model)
+            },
+            &person(OWNER),
+            summarize(
+                self.session_id,
+                0x7d02,
+                vec![self.copy.answer.content_id],
+                vec![],
+            ),
+            &*landing,
+        )
+        .await;
+        Outcome {
+            result,
+            calls: model.calls.load(Ordering::SeqCst),
+            events_before,
+            fired: landing.fired.load(Ordering::SeqCst),
+        }
+    }
+
+    /// A call refused before admission recorded nothing of its own: whatever
+    /// the ledger gained since `events_before` is a deletion request, so no
+    /// debit and no output.
+    fn assert_not_admitted(&self, events_before: usize, what: &str) {
+        let events = self.w.store.events();
+        assert!(
+            events[events_before..].iter().all(|recorded| matches!(
+                recorded.event,
+                DomainEvent::MaterialDeletionRequested(_)
+            )),
+            "{what}: the call recorded an event of its own"
+        );
+    }
+
+    /// Nothing of a refused call is stored: no answer or summary text, no
+    /// receipt of either command, and the session still holds its one turn
+    /// and no summary.
+    async fn assert_nothing_recorded(&self, what: &str) {
+        assert!(
+            self.w.store.holders_of(FRESH_ANSWER).is_empty(),
+            "{what}: the model's text is stored somewhere"
+        );
+        assert!(
+            self.w.store.answer_receipts().is_empty(),
+            "{what}: a result receipt exists"
+        );
+        let view = self.w.view(self.session_id).await;
+        assert_eq!(view.turns.len(), 1, "{what}: a turn was added");
+        assert!(view.summaries.is_empty(), "{what}: a summary was added");
+    }
+}
+
+#[tokio::test]
+async fn hidden_root_a_deletion_at_model_wait_stops_the_question_before_the_provider() {
+    let f = HiddenRoot::new().await;
+    let outcome = f.question(Some((Window::ModelWait, delete(f.m)))).await;
+    assert_eq!(outcome.fired, 1, "the request landed at the model wait");
+    assert_eq!(
+        outcome.result,
+        Err(AiSessionCommandError::Conflict),
+        "refused before admission, so not charged"
+    );
+    assert_eq!(outcome.calls, 0, "the provider was never entered");
+    // The request itself is the only new event: no debit, no answer.
+    f.assert_not_admitted(outcome.events_before, "question at the model wait");
+    f.assert_nothing_recorded("question at the model wait")
+        .await;
+}
+
+#[tokio::test]
+async fn hidden_root_a_deletion_at_model_wait_stops_the_summary_before_the_provider() {
+    let f = HiddenRoot::new().await;
+    let outcome = f.summary(Some((Window::ModelWait, delete(f.m)))).await;
+    assert_eq!(outcome.fired, 1);
+    assert_eq!(outcome.result, Err(AiSessionCommandError::Conflict));
+    assert_eq!(outcome.calls, 0);
+    f.assert_not_admitted(outcome.events_before, "summary at the model wait");
+    f.assert_nothing_recorded("summary at the model wait").await;
+}
+
+#[tokio::test]
+async fn hidden_root_a_deletion_after_the_pre_send_snapshot_refuses_the_question() {
+    let f = HiddenRoot::new().await;
+    let outcome = f
+        .question(Some((Window::BeforeAdmission, delete(f.m))))
+        .await;
+    assert_eq!(outcome.fired, 1, "the request landed after the snapshot");
+    assert_eq!(
+        outcome.result,
+        Err(AiSessionCommandError::Conflict),
+        "the admission commit refuses atomically"
+    );
+    assert_eq!(outcome.calls, 0, "the provider was never entered");
+    f.assert_not_admitted(outcome.events_before, "question before admission");
+    f.assert_nothing_recorded("question before admission").await;
+}
+
+#[tokio::test]
+async fn hidden_root_a_deletion_after_the_pre_send_snapshot_refuses_the_summary() {
+    let f = HiddenRoot::new().await;
+    let outcome = f
+        .summary(Some((Window::BeforeAdmission, delete(f.m))))
+        .await;
+    assert_eq!(outcome.fired, 1);
+    assert_eq!(outcome.result, Err(AiSessionCommandError::Conflict));
+    assert_eq!(outcome.calls, 0);
+    f.assert_not_admitted(outcome.events_before, "summary before admission");
+    f.assert_nothing_recorded("summary before admission").await;
+}
+
+#[tokio::test]
+async fn hidden_root_a_deletion_before_the_summary_commit_leaves_no_summary() {
+    let f = HiddenRoot::new().await;
+    let outcome = f.summary(Some((Window::BeforeCommit, delete(f.m)))).await;
+    assert_eq!(
+        outcome.fired, 1,
+        "the request landed after the last snapshot"
+    );
+    assert_eq!(
+        outcome.result,
+        Err(AiSessionCommandError::CallConflict),
+        "the model ran and was charged; its answer is never recorded"
+    );
+    assert_eq!(outcome.calls, 1);
+    f.assert_nothing_recorded("summary before the commit").await;
+}
+
+#[tokio::test]
+async fn hidden_root_a_deletion_before_the_question_commit_leaves_no_answer() {
+    let f = HiddenRoot::new().await;
+    let outcome = f.question(Some((Window::BeforeCommit, delete(f.m)))).await;
+    assert_eq!(outcome.fired, 1);
+    assert_eq!(outcome.result, Err(AiSessionCommandError::CallConflict));
+    assert_eq!(outcome.calls, 1);
+    f.assert_nothing_recorded("question before the commit")
+        .await;
+}
+
+#[tokio::test]
+async fn hidden_root_a_deletion_during_the_question_model_call_leaves_no_answer() {
+    let f = HiddenRoot::new().await;
+    let model = RequestingModel {
+        world: f.w.clone(),
+        material: f.m,
+        by: MEMBER,
+        fired: AtomicUsize::new(0),
+        calls: AtomicUsize::new(0),
+    };
+    let result = ask_question(
+        &ports(&f.w, &model),
+        &person(OWNER),
+        AskQuestionRequest {
+            session_id: f.session_id,
+            command_id: id(0x7d03),
+            question: "What follows from the earlier answer?".into(),
+            objection_id: None,
+            facilitation_mode: None,
+            model_id: "gpt-6-luna",
+            input_budget: Some(12_000),
+        },
+    )
+    .await;
+    assert_eq!(result, Err(AiSessionCommandError::CallConflict));
+    assert_eq!(model.calls.load(Ordering::SeqCst), 1);
+    assert!(f.w.store.answer_receipts().is_empty());
+    assert!(f
+        .w
+        .store
+        .holders_of("A summary written during a request")
+        .is_empty());
+    assert_eq!(f.w.view(f.session_id).await.turns.len(), 1);
+}
+
+#[tokio::test]
+async fn hidden_root_calls_that_nothing_requested_answer_normally() {
+    let f = HiddenRoot::new().await;
+    let asked = f.question(None).await;
+    assert_eq!((asked.fired, asked.calls), (0, 1));
+    assert!(asked.result.unwrap().answer.is_some());
+    let g = HiddenRoot::new().await;
+    let summarized = g.summary(None).await;
+    assert_eq!((summarized.fired, summarized.calls), (0, 1));
+    assert!(summarized.result.unwrap().answer.is_some());
+    assert_eq!(g.w.view(g.session_id).await.summaries.len(), 1);
+}
+
+#[tokio::test]
+async fn hidden_root_a_deletion_stops_a_question_that_selects_an_objection() {
+    // The objection question pins its guard with material grants, the
+    // approval and the roots, so the fence must hold there too.
+    let f = HiddenRoot::new().await;
+    let objection = f.objection().await;
+    let control = f.question_about(Some(objection), None).await;
+    assert_eq!((control.fired, control.calls), (0, 1));
+    assert!(
+        control
+            .result
+            .expect("the objection question is valid")
+            .answer
+            .is_some(),
+        "without a request the objection question answers"
+    );
+
+    for window in [
+        Window::ModelWait,
+        Window::BeforeAdmission,
+        Window::BeforeCommit,
+    ] {
+        let f = HiddenRoot::new().await;
+        let objection = f.objection().await;
+        let outcome = f
+            .question_about(Some(objection), Some((window, delete(f.m))))
+            .await;
+        let what = format!("objection question, {window:?}");
+        assert_eq!(outcome.fired, 1, "{what}: the request landed");
+        if window == Window::BeforeCommit {
+            assert_eq!(
+                outcome.result,
+                Err(AiSessionCommandError::CallConflict),
+                "{what}: the model ran and was charged, its answer is not recorded"
+            );
+            assert_eq!(outcome.calls, 1, "{what}");
+        } else {
+            assert_eq!(
+                outcome.result,
+                Err(AiSessionCommandError::Conflict),
+                "{what}: refused before admission"
+            );
+            assert_eq!(outcome.calls, 0, "{what}: the provider was never entered");
+            f.assert_not_admitted(outcome.events_before, &what);
+        }
+        f.assert_nothing_recorded(&what).await;
+    }
+}
+
+#[tokio::test]
+async fn hidden_root_a_turn_that_names_no_material_is_fenced_by_no_request() {
+    for window in [
+        Window::ModelWait,
+        Window::BeforeAdmission,
+        Window::BeforeCommit,
+    ] {
+        let f = HiddenRoot::without_roots().await;
+        let asked = f.question(Some((window, delete(f.u)))).await;
+        assert_eq!(asked.fired, 1, "question, {window:?}: it landed");
+        assert_eq!(asked.calls, 1, "question, {window:?}");
+        let result = asked
+            .result
+            .unwrap_or_else(|error| panic!("question, {window:?}: {error}"));
+        assert!(result.answer.is_some(), "question, {window:?}");
+
+        let g = HiddenRoot::without_roots().await;
+        let summarized = g.summary(Some((window, delete(g.u)))).await;
+        assert_eq!(summarized.fired, 1, "summary, {window:?}: it landed");
+        assert_eq!(summarized.calls, 1, "summary, {window:?}");
+        let result = summarized
+            .result
+            .unwrap_or_else(|error| panic!("summary, {window:?}: {error}"));
+        assert!(result.answer.is_some(), "summary, {window:?}");
+        assert_eq!(
+            g.w.view(g.session_id).await.summaries.len(),
+            1,
+            "summary, {window:?}: it was recorded"
+        );
+    }
+}
+
+#[tokio::test]
+async fn hidden_root_an_unrelated_or_only_revised_material_fails_neither_call() {
+    for window in [
+        Window::ModelWait,
+        Window::BeforeAdmission,
+        Window::BeforeCommit,
+    ] {
+        for index in 0..3 {
+            let f = HiddenRoot::new().await;
+            let (what, action) = f.harmless().remove(index);
+            let asked = f.question(Some((window, action))).await;
+            assert_eq!(asked.fired, 1, "question, {window:?}, {what}: it landed");
+            assert_eq!(asked.calls, 1, "question, {window:?}, {what}");
+            let result = asked
+                .result
+                .unwrap_or_else(|error| panic!("question, {window:?}, {what}: {error}"));
+            assert!(result.answer.is_some(), "question, {window:?}, {what}");
+
+            let g = HiddenRoot::new().await;
+            let (what, action) = g.harmless().remove(index);
+            let summarized = g.summary(Some((window, action))).await;
+            assert_eq!(
+                summarized.fired, 1,
+                "summary, {window:?}, {what}: it landed"
+            );
+            assert_eq!(summarized.calls, 1, "summary, {window:?}, {what}");
+            let result = summarized
+                .result
+                .unwrap_or_else(|error| panic!("summary, {window:?}, {what}: {error}"));
+            assert!(result.answer.is_some(), "summary, {window:?}, {what}");
+            assert_eq!(
+                g.w.view(g.session_id).await.summaries.len(),
+                1,
+                "summary, {window:?}, {what}: it was recorded"
+            );
+        }
+    }
 }
 
 // ── Stored copies that are neither the original nor an AI output: an export

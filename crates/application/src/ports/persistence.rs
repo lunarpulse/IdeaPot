@@ -115,6 +115,14 @@ pub struct TopicSnapshotGuard {
     /// `(provider, purpose)` of the approval key watched with
     /// `approval_position`; set together with it.
     pub approval_key: Option<(String, String)>,
+    /// A `MaterialDeletionRequested` of any of `deletion_roots` for
+    /// `topic_id` committed after this position trips the guard, wherever the
+    /// material's stream is and whoever can read it. Requests of other
+    /// materials and revisions of a root never do; set together with
+    /// `deletion_roots`.
+    pub deletion_position: Option<LedgerPosition>,
+    /// Provenance roots watched with `deletion_position`.
+    pub deletion_roots: BTreeSet<Uuid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,6 +144,8 @@ impl TopicSnapshotGuard {
             scope: TopicSnapshotGuardScope::All,
             approval_position: None,
             approval_key: None,
+            deletion_position: None,
+            deletion_roots: BTreeSet::new(),
         }
     }
 
@@ -154,6 +164,8 @@ impl TopicSnapshotGuard {
             },
             approval_position: None,
             approval_key: None,
+            deletion_position: None,
+            deletion_roots: BTreeSet::new(),
         }
     }
 
@@ -169,7 +181,28 @@ impl TopicSnapshotGuard {
             scope: TopicSnapshotGuardScope::ApprovalOnly,
             approval_position: Some(approval_position),
             approval_key: Some((provider.to_owned(), purpose.to_owned())),
+            deletion_position: None,
+            deletion_roots: BTreeSet::new(),
         }
+    }
+
+    /// Also fence the deletion requests of `roots` committed after
+    /// `position`. No roots leaves the guard unchanged.
+    pub fn with_deletion_roots(mut self, position: LedgerPosition, roots: BTreeSet<Uuid>) -> Self {
+        if roots.is_empty() {
+            return self;
+        }
+        self.deletion_position = Some(position);
+        self.deletion_roots = roots;
+        self
+    }
+
+    /// Whether `event` asks to delete a root this guard watches.
+    pub fn matches_deletion_request(&self, event: &crate::DomainEvent) -> bool {
+        let crate::DomainEvent::MaterialDeletionRequested(requested) = event else {
+            return false;
+        };
+        requested.topic_id == self.topic_id && self.deletion_roots.contains(&requested.material_id)
     }
 
     pub fn with_approval(
