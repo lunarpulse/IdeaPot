@@ -835,21 +835,48 @@ async fn current_entitlement_material_commands_on_a_requested_material_answer_as
                 before,
                 "{name} with reason {reason:?} appended an event"
             );
-
-            // The registrant is treated as the existing revise/cite refusals do.
-            command += 1;
-            assert_eq!(
-                w.send(OWNER, command, make(requested, reason)).await,
-                Err(WorkbenchError::NotFound),
-                "{name} with reason {reason:?} by the registrant"
-            );
-            assert_eq!(
-                w.store.events().len(),
-                before,
-                "{name} with reason {reason:?} by the registrant appended an event"
-            );
         }
     }
+}
+
+#[tokio::test]
+async fn current_entitlement_the_registrant_still_reports_and_withdraws_after_a_deletion_request() {
+    let w = World::new().await;
+    let requested = w.register(OWNER, "Topic members").await;
+    w.send(OWNER, 0x980, delete(requested)).await.unwrap();
+
+    let count = |keep: fn(&DomainEvent) -> bool| {
+        w.store
+            .events()
+            .iter()
+            .filter(|recorded| keep(&recorded.event))
+            .count()
+    };
+    let lost = |event: &DomainEvent| matches!(event, DomainEvent::MaterialAccessLost(_));
+    let withdrawn = |event: &DomainEvent| matches!(event, DomainEvent::MaterialWithdrawn(_));
+    w.send(
+        OWNER,
+        0x981,
+        WorkbenchActionWire::ReportMaterialAccessLost {
+            material_id: requested,
+            reason: "The file no longer opens for me".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(count(lost), 1, "the report is recorded");
+    w.send(
+        OWNER,
+        0x982,
+        WorkbenchActionWire::WithdrawMaterial {
+            material_id: requested,
+            reason: "No longer relevant".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(count(withdrawn), 1, "the withdrawal is recorded");
+    assert_eq!(w.requests(), 1, "neither adds a deletion request");
 }
 
 #[tokio::test]

@@ -1078,7 +1078,7 @@
 
 ## 8.34 현재 권한에 맞게 자료 명령과 삭제 진행 응답을 제한한다 (2026-12-18)
 
-- 해소 기록: A5 — `ReportMaterialAccessLost`·`WithdrawMaterial`은 일반 구성원에게 보이는 삭제 요청 자료의 ID를 받아 사유를 검증하고 사건을 붙였다(없는 ID는 `NotFound`). 이제 두 명령은 본문이 막힌 자료를 malformed 검사와 사유 검증보다 먼저 없는 ID와 같은 `NotFound`로 거절한다(등록자도 같다. 기존 개정·인용 거절과 같은 규칙). 사건은 늘지 않고, 쓸 수 있는 자료에 대한 정상 명령은 그대로다.
+- 해소 기록: A5 — `ReportMaterialAccessLost`·`WithdrawMaterial`은 일반 구성원에게 보이는 삭제 요청 자료의 ID를 받아 사유를 검증하고 사건을 붙였다(없는 ID는 `NotFound`). 이제 두 명령은 본문이 막힌 자료를 등록자가 아닌 호출자에게는 malformed 검사와 사유 검증보다 먼저 없는 ID와 같은 `NotFound`로 거절한다. 사건은 늘지 않고, 쓸 수 있는 자료에 대한 정상 명령은 그대로다. 정정(2026-12-19): 처음에는 등록자도 같이 거절했으나 8.4·8.8 계약(요청 뒤 등록자의 접근 상실 보고와 철회는 각각 따로 기록되는 사실이며 요청을 풀지도 더하지도 않는다)과 `deletion_connectors`의 `what_happens_at_the_source_after_the_request_neither_lifts_nor_adds_to_it`를 깼다. 등록자의 두 명령은 다시 성공해 사건을 하나씩 붙이고 요청 수는 그대로다(계획서 `Follow-up Correction (2026-12-19)`).
 - 해소 기록: A6 — `read_progress`와 `retry_removal`은 판정을 읽기 전에 한 번만 `material_read`의 `Pending`을 확인했다. 이제 판정 뒤에 같은 확인(`gate_passes`)을 다시 하고 통과하지 못하면 단계와 사유 대신 `NotFound`를 돌려준다. 계속 자격이 있는 독자는 같은 요청의 판정을 받는다.
 - 해소 기록: A9 — 본문이 막힌 보낸 공유는 영어 안내문을 `title`·`body`에 실어 한국어 목록에 그대로 보였다. 이제 서버는 제목·본문이 빈 내용과 닫힌 상태 `OwnShareWire.unavailable = MaterialText`를 보내고, 웹이 `Msg::OwnShareMaterialUnavailable`(2551)로 독자의 언어 문장을 그린다. 다른 공유의 발췌와 AI 요약 자리표시 문구는 그대로다.
 - 알아 둘 것: (a) 재확인은 창을 좁힐 뿐 마지막 읽기와 응답 사이는 닫지 못한다. (b) `retry_removal`은 첫 확인의 권한으로 멱등한 제거를 먼저 돌리고 판정만 숨긴다. (c) 보낸 공유의 AI 요약 "이용 불가" 문구(`Unavailable summary`와 영어 본문)는 이번 티켓 밖이라 아직 영어 제품 문구다. (d) 한국어 보낸 공유 변경은 SSR 렌더 시험(`sent_share_unavailable_*`)으로 두 언어를 검증했고 브라우저 시험은 이 문구를 보지 않아 compose e2e는 돌리지 않았다.

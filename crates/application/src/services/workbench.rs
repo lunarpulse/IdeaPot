@@ -3400,11 +3400,13 @@ async fn handle_workbench_inner(
             if !allowed.contains(&material_id) {
                 return Err(WorkbenchError::NotFound);
             }
-            if fold
-                .materials
-                .get(&material_id)
-                .is_some_and(MaterialRefs::text_blocked)
-            {
+            // A reader who cannot open a requested text is refused like an
+            // unknown id; the registrant keeps reporting access loss and
+            // withdrawing, each its own fact that neither lifts nor adds to
+            // the deletion request.
+            if fold.materials.get(&material_id).is_some_and(|material| {
+                material.text_blocked() && material.registration.registered_by != principal_id
+            }) {
                 return Err(WorkbenchError::NotFound);
             }
             if fold
