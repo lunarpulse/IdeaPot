@@ -1756,7 +1756,7 @@ async fn run_step(
     let history_materials = impact.material_dependencies_for(&history_outputs);
     let context_versions =
         ContextAssembler::context_stream_versions_with_fold(&s1, &fold, owner, &history_materials);
-    let carried = ContextAssembler::perspectives_with_fold(&s1, owner, &fold);
+    let carried = ContextAssembler::perspectives_unrequested(&s1, owner, &fold);
     let withheld = carried.markers();
     let perspective_records = carried.records;
     let mut pool = Vec::with_capacity(2 + earlier.len() * 2);

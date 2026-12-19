@@ -298,6 +298,26 @@ fn visible_evidence_changes(
     changes
 }
 
+/// Whether a citation of `claim` names an original whose deletion was
+/// requested and that has a visible change (withdrawal, access loss, or a
+/// later revision) that the claim's lineage would record.
+fn lineage_requested(
+    fold: &super::workbench::Fold,
+    changes: &std::collections::BTreeMap<Uuid, Vec<(EventId, Option<u64>)>>,
+    claim: &ClaimRecorded,
+) -> bool {
+    claim.evidence.iter().any(|citation| {
+        fold.materials
+            .get(&citation.material_id)
+            .is_some_and(|material| material.text_blocked())
+            && changes
+                .get(&citation.material_id)
+                .into_iter()
+                .flatten()
+                .any(|(_, version)| version.is_none_or(|version| version > citation.version))
+    })
+}
+
 fn unavailable_evidence_events<'a>(
     changes: &'a std::collections::BTreeMap<Uuid, Vec<(EventId, Option<u64>)>>,
     claim: &'a ClaimRecorded,
@@ -926,6 +946,27 @@ impl ContextAssembler {
         viewer: Uuid,
         fold: &super::workbench::Fold,
     ) -> Perspectives {
+        Self::perspectives_inner(snapshot, viewer, fold, false)
+    }
+
+    /// `perspectives_with_fold` that also withholds, like a connector-derived
+    /// record, a record whose citation lineage rests on an original whose
+    /// deletion was requested: a later revision or withdrawal of it would put
+    /// that original's event into the prompt's lineage.
+    pub(crate) fn perspectives_unrequested(
+        snapshot: &WorkbenchSnapshot,
+        viewer: Uuid,
+        fold: &super::workbench::Fold,
+    ) -> Perspectives {
+        Self::perspectives_inner(snapshot, viewer, fold, true)
+    }
+
+    fn perspectives_inner(
+        snapshot: &WorkbenchSnapshot,
+        viewer: Uuid,
+        fold: &super::workbench::Fold,
+        exclude_requested: bool,
+    ) -> Perspectives {
         let lineage = super::connector_lineage::ConnectorLineage::of(snapshot, fold);
         let readable = topic_evidence_readable(snapshot, viewer);
         let changes = visible_evidence_changes(snapshot, viewer, fold);
@@ -958,7 +999,9 @@ impl ContextAssembler {
                     };
                     // A claim resting on a connector material is judged on the
                     // recorded citations alone; none of its bodies is looked up.
-                    if lineage.contains_claim(claim.claim_id) {
+                    if lineage.contains_claim(claim.claim_id)
+                        || (exclude_requested && lineage_requested(fold, &changes, claim))
+                    {
                         if readable {
                             withheld.push(WithheldRecord {
                                 kind,
@@ -1040,7 +1083,11 @@ impl ContextAssembler {
                     let (from, to) = (&from.current, &to.current);
                     // Judged on the recorded edges before any body of either
                     // endpoint is looked up.
-                    if lineage.contains_dispute(relation.claim_id, relation.related_claim_id) {
+                    if lineage.contains_dispute(relation.claim_id, relation.related_claim_id)
+                        || (exclude_requested
+                            && (lineage_requested(fold, &changes, from)
+                                || lineage_requested(fold, &changes, to)))
+                    {
                         if readable {
                             withheld.push(WithheldRecord {
                                 kind: PerspectiveKind::UnresolvedDissent,

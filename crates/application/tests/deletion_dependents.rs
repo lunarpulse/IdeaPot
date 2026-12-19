@@ -8,6 +8,10 @@
 
 use async_trait::async_trait;
 use ideapot_application::services::ai_impact::AiImpact;
+use ideapot_application::services::automatic_questions::{
+    answer_automatic_question_with_progress, start_automatic_questions_with_progress,
+    AnswerAutomaticQuestionRequest, AutomaticQuestionPorts, StartAutomaticQuestionsRequest,
+};
 use ideapot_application::services::sharing_policy::{
     designate_sharing_admin, SharingPolicyCommandPorts,
 };
@@ -19,6 +23,7 @@ use ideapot_application::testkit::{
     recovery_memory::MemoryRecoveryRecord,
 };
 use ideapot_application::*;
+use ideapot_wire::agreement::{AgreementActionWire, AgreementCommandWire};
 use ideapot_wire::sharing::{ShareSelectionWire, SharingPreviewRequestWire};
 use ideapot_wire::workbench::*;
 use ideapot_wire::AiStaleReasonWire;
@@ -2505,6 +2510,10 @@ struct Landing {
     plan: Option<(Window, WorkbenchActionWire)>,
     fired: AtomicUsize,
     reads: AtomicUsize,
+    /// How many leading snapshot reads are not counted: the answer command of
+    /// an automatic question reads one snapshot of its own before its first
+    /// provider step, which then counts its reads as 1, 2, 3 like any call.
+    skip: usize,
 }
 
 impl Landing {
@@ -2540,7 +2549,7 @@ impl WorkbenchReadPort for Landing {
         topic_id: Uuid,
     ) -> Result<Option<WorkbenchSnapshot>, PortError> {
         let snapshot = self.world.store.workbench_snapshot(topic_id).await;
-        let read = self.reads.fetch_add(1, Ordering::SeqCst) + 1;
+        let read = (self.reads.fetch_add(1, Ordering::SeqCst) + 1).saturating_sub(self.skip);
         if (read == 2 && self.in_window(Window::BeforeAdmission))
             || (read == 3 && self.in_window(Window::BeforeCommit))
         {
@@ -2679,6 +2688,7 @@ impl HiddenRoot {
             plan,
             fired: AtomicUsize::new(0),
             reads: AtomicUsize::new(0),
+            skip: 0,
         })
     }
 
@@ -3036,6 +3046,1142 @@ async fn hidden_root_an_unrelated_or_only_revised_material_fails_neither_call() 
             );
         }
     }
+}
+
+// ── The four other model-call services (8.36) ───────────────────────────
+//
+// What each prompt is made of, which settles what a request for an original
+// has to stop:
+// - claim draft: the bodies of the originals the owner selects, all readable
+//   by the owner, and nothing earlier. A direct root, pinned by stream
+//   version; an original the owner cannot read cannot be selected.
+// - breadth and depth check: the title of every original the owner may read
+//   and the claim records. A direct root (the titles), pinned by stream
+//   version; the title of an original the owner cannot read is never listed.
+// - wording clarification: the stored decision wording and the premise
+//   claims, no original text and no earlier output. The only recorded tie to
+//   an original is the lineage event of a cited original that was revised
+//   after the claim cited it.
+// - automatic question: the topic, the claim and invariant records and the
+//   run's own earlier exchanges. Claim-cited originals the owner may read
+//   are pinned by stream version; one the owner cannot read adds nothing.
+
+/// The three windows a request can land in.
+const WINDOWS: [Window; 3] = [
+    Window::ModelWait,
+    Window::BeforeAdmission,
+    Window::BeforeCommit,
+];
+
+/// The original every prompt is traced to, the one only its registrant may
+/// read, and a readable one no prompt of the service is made from.
+const VISIBLE_TEXT: &str = "Visible original M text";
+const HIDDEN_TEXT: &str = "Hidden original H text";
+const UNRELATED_TEXT: &str = "Unrelated visible original U text";
+const REVISED_TEXT: &str = "Revised visible original text";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OtherService {
+    ClaimDraft,
+    BreadthDepth,
+    Wording,
+    Automatic,
+}
+
+/// A provider that answers every purpose with a structured answer that is
+/// valid for it, each carrying `FRESH_ANSWER`, and keeps what it was sent.
+struct AnyModel {
+    sent: std::sync::Mutex<Vec<ModelRequest>>,
+}
+
+impl AnyModel {
+    fn new() -> Self {
+        Self {
+            sent: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn calls(&self) -> usize {
+        self.sent.lock().unwrap().len()
+    }
+
+    /// Everything the provider was sent, instructions and data.
+    fn prompt(&self) -> String {
+        let sent = self.sent.lock().unwrap();
+        let parts: Vec<String> = sent
+            .iter()
+            .map(|request| format!("{}\n{}", request.instructions, request.data))
+            .collect();
+        parts.join("\n")
+    }
+}
+
+#[async_trait]
+impl ModelPort for AnyModel {
+    async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
+        let number = {
+            let mut sent = self.sent.lock().unwrap();
+            sent.push(request);
+            sent.len()
+        };
+        let mut answer = ModelAnswer::withheld();
+        answer.stale.clear();
+        answer.evidence = vec![FRESH_ANSWER.into()];
+        answer.coverage = vec![CoverageFinding {
+            requested_area: Some(1),
+            label: format!("{FRESH_ANSWER}: area"),
+            level: CoverageLevel::Missing,
+            note: FRESH_ANSWER.into(),
+        }];
+        answer.claim_draft = Some(ClaimDraftModelProposal {
+            body: format!("{FRESH_ANSWER}: claim"),
+            citations: vec![ClaimDraftModelCitation {
+                source: 1,
+                excerpt: "Visible original M".into(),
+            }],
+        });
+        answer.clarification = Some(WordingClarificationProposal {
+            wording: format!("{FRESH_ANSWER}: clearer wording"),
+            conditions: String::new(),
+            uncertainty: String::new(),
+            change_points: vec![MeaningChangePoint {
+                field: ClarifiedField::Wording,
+                point: format!("{FRESH_ANSWER}: the wording changes"),
+            }],
+        });
+        answer.automatic_question = Some(AutomaticModelQuestion {
+            question: format!("{FRESH_ANSWER}: what is still open at call {number}?"),
+            reason: format!("{FRESH_ANSWER}: reason {number}"),
+        });
+        answer.automatic_review = Some(AutomaticAnswerReview {
+            settled: vec![format!("{FRESH_ANSWER}: settled")],
+            open: Vec::new(),
+        });
+        Ok(answer)
+    }
+}
+
+/// What one call of a service did.
+struct Ran {
+    result: Result<AiSessionResult, AiSessionCommandError>,
+    calls: usize,
+    events_before: usize,
+    fired: usize,
+    /// What the provider was sent.
+    prompt: String,
+}
+
+fn outputs_of(view: &AiSessionView, service: OtherService) -> &[SessionTurn] {
+    match service {
+        OtherService::ClaimDraft => &view.claim_drafts,
+        OtherService::BreadthDepth => &view.breadth_depth_checks,
+        OtherService::Wording => &view.wording_clarifications,
+        OtherService::Automatic => &view.automatic_question_outputs,
+    }
+}
+
+/// The owner's session and the originals of one service's fixture: `visible`
+/// (registered by another member for the topic's members), `hidden` (the same
+/// member's, readable by nobody else) and `unrelated` (visible, and in no
+/// prompt of a claim draft, wording clarification or automatic question).
+/// For a wording clarification and an automatic question a claim of the owner
+/// cites `visible` and a claim of the other member cites `hidden`; the
+/// wording fixture links both claims to the decision as premises. The revised
+/// variant (`build(.., true)`) has, for every service but a claim draft, a
+/// claim of the owner that cites `visible` version 1 and `visible` revised by
+/// the other member after that claim. For a breadth and depth check and an
+/// automatic question it also has a claim of the other member that cites
+/// `unrelated` (never revised) and a dispute of the owner's claim over
+/// `visible` against it.
+struct OtherWorld {
+    w: Arc<World>,
+    service: OtherService,
+    session_id: Uuid,
+    visible: Uuid,
+    hidden: Uuid,
+    unrelated: Uuid,
+}
+
+impl OtherWorld {
+    /// `revise_cited` revises `visible` after the claim of the owner that
+    /// cites it (for a wording clarification, after the decision linked it
+    /// too); a breadth and depth check has such a claim only in this variant.
+    async fn build(service: OtherService, revise_cited: bool) -> Self {
+        let w = Arc::new(World::new().await);
+        let visible = w.register(MEMBER, "Topic members", VISIBLE_TEXT).await;
+        let hidden = w.register(MEMBER, "Only me", HIDDEN_TEXT).await;
+        let unrelated = w.register(MEMBER, "Topic members", UNRELATED_TEXT).await;
+        w.approve().await;
+        let cited_by_breadth_depth = service == OtherService::BreadthDepth && revise_cited;
+        if matches!(service, OtherService::Wording | OtherService::Automatic)
+            || cited_by_breadth_depth
+        {
+            let from_visible =
+                Self::cite(&w, OWNER, "Claim over the visible original", visible).await;
+            if service != OtherService::BreadthDepth {
+                let from_hidden =
+                    Self::cite(&w, MEMBER, "Claim over the hidden original", hidden).await;
+                if service == OtherService::Wording {
+                    Self::decide(&w, vec![from_visible, from_hidden]).await;
+                }
+            }
+            if revise_cited {
+                if service != OtherService::Wording {
+                    let from_unrelated =
+                        Self::cite(&w, MEMBER, "Claim over the unrelated original", unrelated)
+                            .await;
+                    w.command(
+                        OWNER,
+                        WorkbenchActionWire::RelateClaim {
+                            claim_id: from_visible,
+                            related_claim_id: from_unrelated,
+                            kind: "Disputes".into(),
+                        },
+                    )
+                    .await;
+                }
+                w.revise(MEMBER, visible, 1, REVISED_TEXT).await;
+            }
+        }
+        let session_id = open_ai_session(
+            w.store.as_ref(),
+            w.store.as_ref(),
+            &w.ids,
+            &w.clock,
+            &person(OWNER),
+            w.topic,
+            Some(5),
+        )
+        .await
+        .expect("the owner's session")
+        .session_id;
+        Self {
+            w,
+            service,
+            session_id,
+            visible,
+            hidden,
+            unrelated,
+        }
+    }
+
+    /// A claim of `who` that cites version 1 of `material`.
+    async fn cite(w: &World, who: u128, body: &str, material: Uuid) -> Uuid {
+        w.command(
+            who,
+            WorkbenchActionWire::RecordClaim {
+                body: body.into(),
+                form: "Claim".into(),
+                state: "Conditional assumption".into(),
+                evidence: vec![MaterialCitationWire {
+                    material_id: material,
+                    version: 1,
+                }],
+                condition: Some("Only while the pilot runs".into()),
+                scope: None,
+                review_result: None,
+                interprets: Vec::new(),
+            },
+        )
+        .await
+    }
+
+    /// The owner, related to the topic, proposes the decision on `premises`.
+    async fn decide(w: &World, premises: Vec<Uuid>) {
+        handle_membership(
+            w.store.as_ref(),
+            w.store.clone(),
+            &w.ids,
+            &w.clock,
+            &person(OWNER),
+            MembershipRequest {
+                command_id: w.ids.next_uuid(),
+                topic_id: w.topic,
+                member_id: id(OWNER),
+                action: MembershipAction::Relate {
+                    reason: "Leads the pilot decision".into(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+        let topic_version = w.snapshot().await.access.facts.version;
+        handle_agreement(
+            w.store.as_ref(),
+            w.store.clone(),
+            w.store.clone(),
+            &w.ids,
+            &w.clock,
+            &person(OWNER),
+            AgreementCommandWire {
+                command_id: w.ids.next_uuid(),
+                topic_id: w.topic,
+                action: AgreementActionWire::ProposeDecision {
+                    topic_version,
+                    wording: "Adopt a written-decision pilot".into(),
+                    conditions: "Only reversible operations".into(),
+                    uncertainty: "Pilot duration under review".into(),
+                    premises,
+                },
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    /// How many of the requests of [`OtherWorld::not_fenced`] the service has.
+    fn control_count(service: OtherService) -> usize {
+        if service == OtherService::BreadthDepth {
+            2
+        } else {
+            3
+        }
+    }
+
+    /// What lands in the control runs and must not fail a call, each named
+    /// for the failure message. A breadth and depth check lists every
+    /// readable original, so only the hidden one is outside its prompt.
+    fn not_fenced(&self) -> Vec<(&'static str, WorkbenchActionWire)> {
+        let mut controls = Vec::new();
+        if self.service != OtherService::BreadthDepth {
+            controls.push((
+                "a readable original no prompt of the service is made from is requested",
+                delete(self.unrelated),
+            ));
+        }
+        controls.push((
+            "an original the owner cannot read is requested",
+            delete(self.hidden),
+        ));
+        controls.push((
+            "an original the owner cannot read is only revised",
+            revision(self.hidden),
+        ));
+        controls
+    }
+
+    /// Calls the service on `visible` once, with `plan` landing in its window.
+    async fn call(&self, plan: Option<(Window, WorkbenchActionWire)>) -> Ran {
+        self.call_on(self.visible, plan).await
+    }
+
+    /// [`OtherWorld::call`] with `selected` as the original a claim draft is
+    /// asked to be made from.
+    async fn call_on(&self, selected: Uuid, plan: Option<(Window, WorkbenchActionWire)>) -> Ran {
+        let landing = Arc::new(Landing {
+            world: self.w.clone(),
+            plan,
+            fired: AtomicUsize::new(0),
+            reads: AtomicUsize::new(0),
+            skip: 0,
+        });
+        let model = AnyModel::new();
+        let model_ports = AiSessionModelPorts {
+            workbench: &*landing,
+            ..ports(&self.w, &model)
+        };
+        let owner = person(OWNER);
+        let events_before = self.w.store.event_count();
+        let result = match self.service {
+            OtherService::ClaimDraft => {
+                suggest_claim_draft_with_progress(
+                    &model_ports,
+                    &owner,
+                    SuggestClaimDraftRequest {
+                        session_id: self.session_id,
+                        command_id: id(0x7e01),
+                        materials: vec![MaterialCitationWire {
+                            material_id: selected,
+                            version: 1,
+                        }],
+                        model_id: "gpt-6-luna",
+                        input_budget: Some(12_000),
+                    },
+                    &*landing,
+                )
+                .await
+            }
+            OtherService::BreadthDepth => {
+                check_breadth_depth_with_progress(
+                    &model_ports,
+                    &owner,
+                    CheckBreadthDepthRequest {
+                        session_id: self.session_id,
+                        command_id: id(0x7e02),
+                        areas: vec![CheckArea {
+                            label: "Scope of the pilot".into(),
+                            importance: AreaImportance::Normal,
+                        }],
+                        model_id: "gpt-6-luna",
+                        input_budget: Some(12_000),
+                    },
+                    &*landing,
+                )
+                .await
+            }
+            OtherService::Wording => {
+                let topic_version = self.w.snapshot().await.access.facts.version;
+                let decision = ideapot_application::agreement::decision_stream_id(self.w.topic);
+                let wording_version = self
+                    .w
+                    .store
+                    .events()
+                    .iter()
+                    .filter(|recorded| recorded.header.stream_id == decision)
+                    .count() as u64;
+                suggest_wording_clarification_with_progress(
+                    &model_ports,
+                    &owner,
+                    SuggestWordingClarificationRequest {
+                        session_id: self.session_id,
+                        command_id: id(0x7e03),
+                        topic_version,
+                        wording_version,
+                        model_id: "gpt-6-luna",
+                        input_budget: Some(12_000),
+                    },
+                    &*landing,
+                )
+                .await
+            }
+            OtherService::Automatic => {
+                start_automatic_questions_with_progress(
+                    &AutomaticQuestionPorts {
+                        model: model_ports,
+                        ledger: self.w.store.as_ref(),
+                    },
+                    &owner,
+                    StartAutomaticQuestionsRequest {
+                        session_id: self.session_id,
+                        command_id: id(0x7e04),
+                        model_id: "gpt-6-luna",
+                        input_budget: Some(12_000),
+                    },
+                    &*landing,
+                )
+                .await
+            }
+        };
+        Ran {
+            result,
+            calls: model.calls(),
+            events_before,
+            fired: landing.fired.load(Ordering::SeqCst),
+            prompt: model.prompt(),
+        }
+    }
+
+    /// The owner's answer to the last question of the started automatic run,
+    /// as a command of its own, with `plan` landing in the window of its first
+    /// provider step (the answer review).
+    async fn answer_first_step(&self, plan: Option<(Window, WorkbenchActionWire)>) -> Ran {
+        let (run_id, question_id) = {
+            let view = self.w.view(self.session_id).await;
+            let run = view.automatic_runs.last().expect("the started run");
+            (
+                run.state.run_id,
+                run.state
+                    .questions
+                    .last()
+                    .expect("the proposed question")
+                    .question_id,
+            )
+        };
+        let landing = Arc::new(Landing {
+            world: self.w.clone(),
+            plan,
+            fired: AtomicUsize::new(0),
+            reads: AtomicUsize::new(0),
+            skip: 1,
+        });
+        let model = AnyModel::new();
+        let model_ports = AiSessionModelPorts {
+            workbench: &*landing,
+            ..ports(&self.w, &model)
+        };
+        let events_before = self.w.store.event_count();
+        let result = answer_automatic_question_with_progress(
+            &AutomaticQuestionPorts {
+                model: model_ports,
+                ledger: self.w.store.as_ref(),
+            },
+            &person(OWNER),
+            AnswerAutomaticQuestionRequest {
+                session_id: self.session_id,
+                run_id,
+                question_id,
+                command_id: id(0x7e06),
+                answer: "The owner's answer to the first question".into(),
+                model_id: "gpt-6-luna",
+                input_budget: Some(12_000),
+            },
+            &*landing,
+        )
+        .await;
+        Ran {
+            result,
+            calls: model.calls(),
+            events_before,
+            fired: landing.fired.load(Ordering::SeqCst),
+            prompt: model.prompt(),
+        }
+    }
+
+    /// The `ClaimRelated` events of the recorded disputes.
+    fn dispute_events(&self) -> Vec<Uuid> {
+        self.w
+            .store
+            .events()
+            .iter()
+            .filter(|recorded| {
+                matches!(
+                    &recorded.event,
+                    DomainEvent::ClaimRelated(relation) if relation.kind == RelationKind::Disputes
+                )
+            })
+            .map(|recorded| recorded.header.event_id)
+            .collect()
+    }
+
+    async fn debited(&self) -> u32 {
+        self.w.view(self.session_id).await.state.questions_used
+    }
+
+    /// A call refused before admission recorded nothing of its own: whatever
+    /// the ledger gained since `events_before` is a deletion request.
+    fn assert_only_requests_since(&self, events_before: usize, what: &str) {
+        let events = self.w.store.events();
+        assert!(
+            events[events_before..].iter().all(|recorded| matches!(
+                recorded.event,
+                DomainEvent::MaterialDeletionRequested(_)
+            )),
+            "{what}: the call recorded an event of its own"
+        );
+    }
+
+    /// The request that landed in `window` stopped the call: before the
+    /// provider, uncharged, for the first two windows; after admission, the
+    /// charged conflict with no stored output, for the last.
+    async fn assert_refused(&self, ran: &Ran, window: Window, what: &str) {
+        assert_eq!(ran.fired, 1, "{what}: the request landed");
+        let (expected, calls, debits) = if window == Window::BeforeCommit {
+            (AiSessionCommandError::CallConflict, 1, 1)
+        } else {
+            (AiSessionCommandError::Conflict, 0, 0)
+        };
+        assert_eq!(ran.result, Err(expected), "{what}: the refusal");
+        assert_eq!(
+            ran.calls, calls,
+            "{what}: how often the provider was entered"
+        );
+        assert_eq!(self.debited().await, debits, "{what}: the debit");
+        if window != Window::BeforeCommit {
+            self.assert_only_requests_since(ran.events_before, what);
+        }
+        let view = self.w.view(self.session_id).await;
+        assert!(
+            outputs_of(&view, self.service).is_empty(),
+            "{what}: an output was recorded"
+        );
+        assert!(
+            self.w.store.holders_of(FRESH_ANSWER).is_empty(),
+            "{what}: the model's text is stored somewhere"
+        );
+    }
+
+    /// The call went through: one provider call, one recorded output that
+    /// carries provenance, and no output left among the turns without one.
+    async fn assert_answered(&self, ran: &Ran, what: &str) {
+        if let Err(error) = &ran.result {
+            panic!("{what}: the call failed with {error:?}");
+        }
+        assert_eq!(ran.calls, 1, "{what}: how often the provider was entered");
+        let view = self.w.view(self.session_id).await;
+        let outputs = outputs_of(&view, self.service);
+        assert_eq!(outputs.len(), 1, "{what}: the output was recorded");
+        assert!(
+            outputs[0].provenance.is_some(),
+            "{what}: the recorded output has no provenance"
+        );
+        assert!(
+            view.turns.is_empty(),
+            "{what}: an output without provenance was left among the turns"
+        );
+        assert!(
+            !self.w.store.holders_of(FRESH_ANSWER).is_empty(),
+            "{what}: the derived text is not stored"
+        );
+    }
+
+    /// The other member asks for the deletion of `material` before the
+    /// service is called.
+    async fn request_up_front(&self, material: Uuid) {
+        self.w
+            .send(MEMBER, 0x7c03, delete(material))
+            .await
+            .expect("the request commits before the call");
+    }
+
+    /// A call whose input rests on an original already requested is refused
+    /// before the provider: the plain conflict, no call, no debit, and nothing
+    /// recorded after the request (`ran.events_before` follows it).
+    async fn assert_refused_up_front(&self, ran: &Ran, what: &str) {
+        assert_eq!(
+            ran.result,
+            Err(AiSessionCommandError::Conflict),
+            "{what}: the refusal"
+        );
+        assert_eq!(ran.calls, 0, "{what}: how often the provider was entered");
+        assert_eq!(self.debited().await, 0, "{what}: the debit");
+        assert_eq!(
+            self.w.store.event_count(),
+            ran.events_before,
+            "{what}: the call recorded an event of its own"
+        );
+        let view = self.w.view(self.session_id).await;
+        assert!(
+            outputs_of(&view, self.service).is_empty(),
+            "{what}: an output was recorded"
+        );
+        assert!(
+            self.w.store.holders_of(FRESH_ANSWER).is_empty(),
+            "{what}: the model's text is stored somewhere"
+        );
+    }
+
+    /// Which originals the service's prompt is made of.
+    fn assert_carried(&self, ran: &Ran, what: &str) {
+        let (visible, unrelated) = match self.service {
+            OtherService::ClaimDraft => (true, false),
+            OtherService::BreadthDepth => (true, true),
+            OtherService::Wording | OtherService::Automatic => (false, false),
+        };
+        assert_eq!(
+            ran.prompt.contains(VISIBLE_TEXT),
+            visible,
+            "{what}: the visible original's text in the prompt"
+        );
+        assert_eq!(
+            ran.prompt.contains(UNRELATED_TEXT),
+            unrelated,
+            "{what}: the unrelated original's text in the prompt"
+        );
+        assert!(
+            !ran.prompt.contains(HIDDEN_TEXT),
+            "{what}: the text of an original the owner cannot read reached the prompt"
+        );
+    }
+}
+
+/// Every window with each request that must not fail a call of `service`.
+async fn assert_nothing_fenced(service: OtherService) {
+    for window in WINDOWS {
+        for index in 0..OtherWorld::control_count(service) {
+            let f = OtherWorld::build(service, false).await;
+            let (named, action) = f.not_fenced().remove(index);
+            let what = format!("{service:?}, {window:?}, {named}");
+            let ran = f.call(Some((window, action))).await;
+            assert_eq!(ran.fired, 1, "{what}: the request landed");
+            f.assert_answered(&ran, &what).await;
+            f.assert_carried(&ran, &what);
+        }
+    }
+}
+
+/// A request for the revised cited original, landing in each window, stops
+/// the call exactly as a request for a pinned original does. The prompt of a
+/// wording clarification or an automatic question carries no text of it (a
+/// breadth and depth check lists its title).
+async fn assert_revised_cited_refused_in_every_window(service: OtherService) {
+    for window in WINDOWS {
+        let f = OtherWorld::build(service, true).await;
+        let ran = f.call(Some((window, delete(f.visible)))).await;
+        let what = format!("{service:?}, {window:?}, the revised cited original is requested");
+        f.assert_refused(&ran, window, &what).await;
+        if service != OtherService::BreadthDepth {
+            assert!(
+                !ran.prompt.contains(VISIBLE_TEXT) && !ran.prompt.contains(REVISED_TEXT),
+                "{what}: text of the original reached the prompt"
+            );
+        }
+    }
+}
+
+/// The revised cited original is requested before the call: refused before
+/// the provider.
+async fn assert_revised_cited_requested_up_front_refused(service: OtherService) {
+    let f = OtherWorld::build(service, true).await;
+    f.request_up_front(f.visible).await;
+    let ran = f.call(None).await;
+    let what = format!("{service:?}, requested before the call, the revised cited original");
+    assert_eq!(ran.fired, 0, "{what}: nothing landed during the call");
+    f.assert_refused_up_front(&ran, &what).await;
+}
+
+/// The revised cited original is requested before the call, for a service whose
+/// prompt carries every claim record of the topic: the claim that cites it is
+/// left out like a connector-derived record, and so is the dispute of that
+/// claim against a claim over an unrevised original, so the call is answered,
+/// and neither its prompt nor its recorded provenance rests on the original.
+async fn assert_revised_cited_requested_up_front_answered_without_record(service: OtherService) {
+    let f = OtherWorld::build(service, true).await;
+    f.request_up_front(f.visible).await;
+    let ran = f.call(None).await;
+    let what = format!("{service:?}, requested before the call, the revised cited original");
+    assert_eq!(ran.fired, 0, "{what}: nothing landed during the call");
+    f.assert_answered(&ran, &what).await;
+    assert!(
+        !ran.prompt.contains("Claim over the visible original"),
+        "{what}: the claim over the requested original is in the prompt"
+    );
+    assert!(
+        !ran.prompt.contains(VISIBLE_TEXT) && !ran.prompt.contains(REVISED_TEXT),
+        "{what}: text or title of the requested original is in the prompt"
+    );
+    assert!(
+        !ran.prompt.contains(HIDDEN_TEXT),
+        "{what}: the text of an original the owner cannot read reached the prompt"
+    );
+    let view = f.w.view(f.session_id).await;
+    let output = &outputs_of(&view, service)[0];
+    let revisions: Vec<Uuid> =
+        f.w.store
+            .events()
+            .iter()
+            .filter(|recorded| {
+                recorded.header.stream_id == f.visible
+                    && matches!(recorded.event, DomainEvent::MaterialRevised(_))
+            })
+            .map(|recorded| recorded.header.event_id)
+            .collect();
+    assert!(!revisions.is_empty(), "{what}: the fixture revised it");
+    let provenance = output
+        .provenance
+        .as_ref()
+        .expect("the recorded output has provenance");
+    assert!(
+        provenance
+            .used_event_ids
+            .iter()
+            .all(|event| !revisions.contains(event)),
+        "{what}: the output records the revision event of the requested original"
+    );
+    let disputes = f.dispute_events();
+    assert!(
+        !disputes.is_empty(),
+        "{what}: the fixture recorded a dispute"
+    );
+    assert!(
+        provenance
+            .used_event_ids
+            .iter()
+            .all(|event| !disputes.contains(event)),
+        "{what}: the output records the dispute of a claim over the requested original"
+    );
+    let snapshot = f.w.snapshot().await;
+    // A breadth and depth check lists every other readable original's title,
+    // so only the requested original must be no root of the output.
+    assert!(
+        !AiImpact::provenance_roots(id(OWNER), &snapshot, &view, &[output.answer_ref.content_id])
+            .contains(&f.visible),
+        "{what}: the output has a root in the requested original"
+    );
+
+    // Control: with no request the same fixture records the dispute, so the
+    // absence above is the request's doing.
+    let control = OtherWorld::build(service, true).await;
+    let ran = control.call(None).await;
+    let what = format!("{service:?}, no request, the revised cited original");
+    control.assert_answered(&ran, &what).await;
+    let view = control.w.view(control.session_id).await;
+    let used = &outputs_of(&view, service)[0]
+        .provenance
+        .as_ref()
+        .expect("the recorded output has provenance")
+        .used_event_ids;
+    let disputes = control.dispute_events();
+    assert!(
+        !disputes.is_empty(),
+        "{what}: the fixture recorded a dispute"
+    );
+    assert!(
+        disputes.iter().all(|event| used.contains(event)),
+        "{what}: the output does not record the dispute"
+    );
+}
+
+/// The answer command of an automatic run whose first provider step (the
+/// answer review) rests on the revised cited original: a request for it that
+/// lands in `window` stops the step, through the roots of the earlier question
+/// output it carries. Before admission: the plain conflict, no provider call,
+/// no debit; after it: the charged conflict. Nothing of the step is recorded.
+async fn assert_automatic_answer_step_refused(window: Window) {
+    let f = OtherWorld::build(OtherService::Automatic, true).await;
+    let what =
+        format!("automatic answer step, {window:?}, the revised cited original is requested");
+    let started = f.call(None).await;
+    f.assert_answered(&started, &what).await;
+    let debited_by_start = f.debited().await;
+    let ran = f.answer_first_step(Some((window, delete(f.visible)))).await;
+    assert_eq!(ran.fired, 1, "{what}: the request landed");
+    let (expected, calls, debit) = if window == Window::BeforeCommit {
+        (AiSessionCommandError::CallConflict, 1, debited_by_start + 1)
+    } else {
+        (AiSessionCommandError::Conflict, 0, debited_by_start)
+    };
+    assert_eq!(ran.result, Err(expected), "{what}: the refusal");
+    assert_eq!(
+        ran.calls, calls,
+        "{what}: how often the provider was entered"
+    );
+    assert_eq!(f.debited().await, debit, "{what}: the debit");
+    let view = f.w.view(f.session_id).await;
+    assert!(
+        view.automatic_step_outputs.is_empty(),
+        "{what}: the answer review was recorded"
+    );
+    assert_eq!(
+        view.automatic_question_outputs.len(),
+        1,
+        "{what}: a next question was recorded"
+    );
+    assert!(
+        f.w.store
+            .holders_of(&format!("{FRESH_ANSWER}: settled"))
+            .is_empty(),
+        "{what}: the text of the review is stored somewhere"
+    );
+}
+
+/// Control: the same fixture without the revision, the original requested
+/// before the call, is answered; a breadth and depth check no longer lists it.
+async fn assert_unrevised_requested_up_front_answered(service: OtherService) {
+    let f = OtherWorld::build(service, false).await;
+    f.request_up_front(f.visible).await;
+    let ran = f.call(None).await;
+    let what = format!("{service:?}, requested before the call, the unrevised original");
+    assert_eq!(ran.fired, 0, "{what}: nothing landed during the call");
+    f.assert_answered(&ran, &what).await;
+    if service == OtherService::BreadthDepth {
+        assert!(
+            !ran.prompt.contains(VISIBLE_TEXT),
+            "{what}: the requested original is listed in the prompt"
+        );
+        assert!(
+            !ran.prompt.contains(HIDDEN_TEXT),
+            "{what}: the text of an original the owner cannot read reached the prompt"
+        );
+    } else {
+        f.assert_carried(&ran, &what);
+    }
+}
+
+#[tokio::test]
+async fn model_input_root_a_selected_original_stops_a_claim_draft_in_every_window() {
+    // Already blocked: the selected original is pinned by stream version.
+    for window in WINDOWS {
+        let f = OtherWorld::build(OtherService::ClaimDraft, false).await;
+        let ran = f.call(Some((window, delete(f.visible)))).await;
+        f.assert_refused(&ran, window, &format!("claim draft, {window:?}"))
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn model_input_root_an_unselected_or_unreadable_original_fails_no_claim_draft() {
+    assert_nothing_fenced(OtherService::ClaimDraft).await;
+}
+
+#[tokio::test]
+async fn model_input_root_an_unreadable_original_cannot_be_selected_for_a_claim_draft() {
+    // Refuted by input construction: an original the owner cannot read is not
+    // a source the draft can be made from, whether or not it was requested.
+    let f = OtherWorld::build(OtherService::ClaimDraft, false).await;
+    f.w.send(MEMBER, 0x7c02, delete(f.hidden)).await.unwrap();
+    let ran = f.call_on(f.hidden, None).await;
+    assert_eq!(
+        ran.result,
+        Err(AiSessionCommandError::NotFound),
+        "the same refusal as for a material that does not exist"
+    );
+    assert_eq!(ran.calls, 0, "the provider was never entered");
+    assert_eq!(f.debited().await, 0, "nothing was charged");
+    assert_eq!(
+        f.w.store.event_count(),
+        ran.events_before,
+        "the refused call recorded nothing"
+    );
+}
+
+#[tokio::test]
+async fn model_input_root_a_listed_original_stops_a_breadth_depth_check_in_every_window() {
+    // Already blocked: every readable original's title is in the prompt and
+    // pinned by stream version.
+    for window in WINDOWS {
+        let f = OtherWorld::build(OtherService::BreadthDepth, false).await;
+        let ran = f.call(Some((window, delete(f.visible)))).await;
+        f.assert_refused(&ran, window, &format!("breadth and depth, {window:?}"))
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn model_input_root_an_unreadable_original_is_never_listed_and_fails_no_breadth_depth_check()
+{
+    // Refuted by input construction: the check lists only the titles of the
+    // originals the owner may read, so a request for another one changes
+    // nothing it sent; `assert_carried` shows its text is not in the prompt.
+    assert_nothing_fenced(OtherService::BreadthDepth).await;
+}
+
+#[tokio::test]
+async fn model_input_root_a_cited_original_is_no_text_of_a_wording_prompt_and_fails_no_window() {
+    // Refuted by input construction: the premises are claim records, so the
+    // text of the originals they cite is not sent. Includes a premise whose
+    // cited original the owner cannot read.
+    for window in WINDOWS {
+        let f = OtherWorld::build(OtherService::Wording, false).await;
+        let ran = f.call(Some((window, delete(f.visible)))).await;
+        let what = format!("wording, {window:?}, the cited original is requested");
+        assert_eq!(ran.fired, 1, "{what}: the request landed");
+        f.assert_answered(&ran, &what).await;
+        f.assert_carried(&ran, &what);
+    }
+    assert_nothing_fenced(OtherService::Wording).await;
+}
+
+#[tokio::test]
+async fn model_input_root_wording_a_revised_cited_original_requested_in_every_window_is_refused() {
+    // The prompt carries no text of the original, but the output would record
+    // the revision event of the cited original's stream, which makes the
+    // original a root of the output.
+    assert_revised_cited_refused_in_every_window(OtherService::Wording).await;
+}
+
+#[tokio::test]
+async fn model_input_root_breadth_depth_a_revised_cited_original_requested_in_every_window_is_refused(
+) {
+    // Already blocked: the listed title is pinned by stream version.
+    assert_revised_cited_refused_in_every_window(OtherService::BreadthDepth).await;
+}
+
+#[tokio::test]
+async fn model_input_root_automatic_a_revised_cited_original_requested_in_every_window_is_refused()
+{
+    // Already blocked: the claim-cited readable original is pinned by stream
+    // version.
+    assert_revised_cited_refused_in_every_window(OtherService::Automatic).await;
+}
+
+#[tokio::test]
+async fn model_input_root_wording_a_revised_cited_original_requested_before_the_call_is_refused() {
+    assert_revised_cited_requested_up_front_refused(OtherService::Wording).await;
+}
+
+#[tokio::test]
+async fn model_input_root_breadth_depth_a_revised_cited_original_requested_before_the_call_is_answered_without_the_requested_originals_record(
+) {
+    assert_revised_cited_requested_up_front_answered_without_record(OtherService::BreadthDepth)
+        .await;
+}
+
+#[tokio::test]
+async fn model_input_root_automatic_a_revised_cited_original_requested_before_the_call_is_answered_without_the_requested_originals_record(
+) {
+    assert_revised_cited_requested_up_front_answered_without_record(OtherService::Automatic).await;
+}
+
+#[tokio::test]
+async fn model_input_root_wording_an_unrevised_cited_original_requested_before_the_call_is_answered(
+) {
+    assert_unrevised_requested_up_front_answered(OtherService::Wording).await;
+}
+
+#[tokio::test]
+async fn model_input_root_breadth_depth_an_unrevised_original_requested_before_the_call_is_not_listed(
+) {
+    assert_unrevised_requested_up_front_answered(OtherService::BreadthDepth).await;
+}
+
+#[tokio::test]
+async fn model_input_root_automatic_an_unrevised_cited_original_requested_before_the_call_is_answered(
+) {
+    assert_unrevised_requested_up_front_answered(OtherService::Automatic).await;
+}
+
+#[tokio::test]
+async fn model_input_root_claim_draft_selecting_an_original_requested_before_the_call_is_refused() {
+    // Passing evidence: the owner selects `visible` after its request is
+    // already recorded.
+    let f = OtherWorld::build(OtherService::ClaimDraft, false).await;
+    f.request_up_front(f.visible).await;
+    let ran = f.call(None).await;
+    let what = "claim draft, requested before the call, the selected original";
+    assert_eq!(
+        ran.result,
+        Err(AiSessionCommandError::Denied),
+        "{what}: a requested original is no usable source, the same refusal as an excluded one"
+    );
+    assert_eq!(ran.calls, 0, "{what}: how often the provider was entered");
+    assert_eq!(f.debited().await, 0, "{what}: the debit");
+    assert_eq!(
+        f.w.store.event_count(),
+        ran.events_before,
+        "{what}: the call recorded an event of its own"
+    );
+    let view = f.w.view(f.session_id).await;
+    assert!(
+        outputs_of(&view, OtherService::ClaimDraft).is_empty(),
+        "{what}: an output was recorded"
+    );
+    assert!(
+        f.w.store.holders_of(FRESH_ANSWER).is_empty(),
+        "{what}: the model's text is stored somewhere"
+    );
+}
+
+#[tokio::test]
+async fn model_input_root_a_claim_cited_original_stops_an_automatic_question_in_every_window() {
+    // Already blocked: a readable original that a claim in the prompt cites is
+    // pinned by stream version.
+    for window in WINDOWS {
+        let f = OtherWorld::build(OtherService::Automatic, false).await;
+        let ran = f.call(Some((window, delete(f.visible)))).await;
+        f.assert_refused(&ran, window, &format!("automatic question, {window:?}"))
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn model_input_root_an_unreadable_cited_original_is_no_text_of_an_automatic_prompt() {
+    // Refuted by input construction: the prompt carries the claim records,
+    // never the text of an original they cite, and an original the owner
+    // cannot read is no stream the call pins.
+    assert_nothing_fenced(OtherService::Automatic).await;
+}
+
+#[tokio::test]
+async fn model_input_root_every_operating_path_records_provenance() {
+    // `untraced`: an output with no recorded provenance would stay among the
+    // session's turns; the four services leave none there.
+    for service in [
+        OtherService::ClaimDraft,
+        OtherService::BreadthDepth,
+        OtherService::Wording,
+        OtherService::Automatic,
+    ] {
+        let f = OtherWorld::build(service, false).await;
+        let ran = f.call(None).await;
+        f.assert_answered(&ran, &format!("{service:?}, no request"))
+            .await;
+        assert_eq!(ran.fired, 0, "{service:?}: nothing landed");
+    }
+}
+
+#[tokio::test]
+async fn model_input_root_the_automatic_answer_path_records_provenance_for_every_step() {
+    let f = OtherWorld::build(OtherService::Automatic, false).await;
+    let started = f.call(None).await;
+    f.assert_answered(&started, "automatic start").await;
+    let (run_id, question_id) = {
+        let view = f.w.view(f.session_id).await;
+        let run = view.automatic_runs.last().expect("the started run");
+        (
+            run.state.run_id,
+            run.state
+                .questions
+                .last()
+                .expect("the proposed question")
+                .question_id,
+        )
+    };
+    let model = AnyModel::new();
+    answer_automatic_question_with_progress(
+        &AutomaticQuestionPorts {
+            model: ports(&f.w, &model),
+            ledger: f.w.store.as_ref(),
+        },
+        &person(OWNER),
+        AnswerAutomaticQuestionRequest {
+            session_id: f.session_id,
+            run_id,
+            question_id,
+            command_id: id(0x7e05),
+            answer: "The owner's answer to the first question".into(),
+            model_id: "gpt-6-luna",
+            input_budget: Some(12_000),
+        },
+        &NoProgress,
+    )
+    .await
+    .expect("the answer continues the run");
+    let view = f.w.view(f.session_id).await;
+    assert_eq!(
+        view.automatic_step_outputs.len(),
+        1,
+        "the answer review was recorded"
+    );
+    assert_eq!(
+        view.automatic_question_outputs.len(),
+        2,
+        "the next question was recorded"
+    );
+    for turn in view
+        .automatic_step_outputs
+        .iter()
+        .chain(&view.automatic_question_outputs)
+    {
+        assert!(
+            turn.provenance.is_some(),
+            "an automatic output has no provenance"
+        );
+    }
+    assert!(
+        view.turns.is_empty(),
+        "an output without provenance was left among the turns"
+    );
+}
+
+#[tokio::test]
+async fn model_input_root_automatic_answer_step_without_a_request_is_answered() {
+    // Control of the three tests below: the same fixture and command with
+    // nothing landing records the review and the next question.
+    let f = OtherWorld::build(OtherService::Automatic, true).await;
+    let started = f.call(None).await;
+    f.assert_answered(&started, "automatic start").await;
+    let ran = f.answer_first_step(None).await;
+    assert_eq!(ran.fired, 0, "nothing landed");
+    if let Err(error) = &ran.result {
+        panic!("the answer command failed with {error:?}");
+    }
+    assert_eq!(ran.calls, 2, "the review and the next question were asked");
+    let view = f.w.view(f.session_id).await;
+    assert_eq!(
+        view.automatic_step_outputs.len(),
+        1,
+        "the answer review was recorded"
+    );
+    assert_eq!(
+        view.automatic_question_outputs.len(),
+        2,
+        "the next question was recorded"
+    );
+}
+
+#[tokio::test]
+async fn model_input_root_automatic_answer_step_a_request_at_model_wait_is_refused() {
+    assert_automatic_answer_step_refused(Window::ModelWait).await;
+}
+
+#[tokio::test]
+async fn model_input_root_automatic_answer_step_a_request_before_admission_is_refused() {
+    assert_automatic_answer_step_refused(Window::BeforeAdmission).await;
+}
+
+#[tokio::test]
+async fn model_input_root_automatic_answer_step_a_request_before_the_commit_is_refused() {
+    assert_automatic_answer_step_refused(Window::BeforeCommit).await;
 }
 
 // ── Stored copies that are neither the original nor an AI output: an export

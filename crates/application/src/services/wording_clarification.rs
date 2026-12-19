@@ -471,6 +471,16 @@ pub async fn suggest_wording_clarification_with_progress(
     })?;
     let context = assembled.context;
     let omitted_perspectives = ContextAssembler::omitted_perspectives(&s1, owner, &fold, &context);
+    // The originals this prompt's own records name: a request for one that
+    // is already committed refuses the call before it is reported or charged.
+    let deletion_roots = super::ai_impact::AiImpact::input_roots(
+        &s1,
+        &context.used_content,
+        &context.used_event_ids,
+    );
+    if super::ai_impact::AiImpact::any_requested(&s1, &deletion_roots) {
+        return Err(AiSessionCommandError::Conflict);
+    }
 
     // Report the model wait before the last checks, never between them and
     // the provider call (see `ask_question_with_progress`).
@@ -508,6 +518,7 @@ pub async fn suggest_wording_clarification_with_progress(
     premises_sendable(&before_model, &before_fold, &decision.premises)?;
     if clarification_stream_versions(&before_model, &before_fold, topic_id, &decision.premises)
         != stream_versions
+        || super::ai_impact::AiImpact::any_requested(&before_model, &deletion_roots)
     {
         return Err(AiSessionCommandError::Conflict);
     }
@@ -544,6 +555,10 @@ pub async fn suggest_wording_clarification_with_progress(
                 MODEL_PROVIDER,
                 MODEL_PURPOSE,
                 approval_position,
+            )
+            .with_deletion_roots(
+                before_model.access.authorization_position,
+                deletion_roots.clone(),
             ),
             expected_versions: admission_versions,
             before_admission: Vec::new(),
@@ -575,6 +590,7 @@ pub async fn suggest_wording_clarification_with_progress(
         premises_sendable(&s2, &s2_fold, &decision.premises)?;
         if clarification_stream_versions(&s2, &s2_fold, topic_id, &decision.premises)
             != stream_versions
+            || super::ai_impact::AiImpact::any_requested(&s2, &deletion_roots)
         {
             return Err(AiSessionCommandError::Conflict);
         }
@@ -708,12 +724,15 @@ pub async fn suggest_wording_clarification_with_progress(
                 // statements, alignments and material activity neither
                 // conflict with this request nor are blocked by it. Every
                 // declared stream is visible to the requester.
-                topic_guard: Some(TopicSnapshotGuard::approval_only(
-                    topic_id,
-                    MODEL_PROVIDER,
-                    MODEL_PURPOSE,
-                    final_approval_position,
-                )),
+                topic_guard: Some(
+                    TopicSnapshotGuard::approval_only(
+                        topic_id,
+                        MODEL_PROVIDER,
+                        MODEL_PURPOSE,
+                        final_approval_position,
+                    )
+                    .with_deletion_roots(s2.access.authorization_position, deletion_roots),
+                ),
                 expected_versions,
                 events: recorded,
                 content_writes: vec![

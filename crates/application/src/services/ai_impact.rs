@@ -208,6 +208,42 @@ impl AiImpact {
             .collect()
     }
 
+    /// The materials of the snapshot's topic whose stored text or events a
+    /// call's own recorded input names (`used_content`, `used_event_ids`), by
+    /// the rule `evaluate_originals` applies to a provenance. Identifiers
+    /// only, whether or not a deletion was requested and whoever may read.
+    pub fn input_roots(
+        snapshot: &WorkbenchSnapshot,
+        used_content: &[crate::ContentRef],
+        used_event_ids: &[crate::EventId],
+    ) -> BTreeSet<Uuid> {
+        let fold = super::workbench::Fold::from_snapshot(snapshot);
+        deleted_originals(snapshot, &fold, true)
+            .into_iter()
+            .filter(|(_, original)| {
+                used_content
+                    .iter()
+                    .any(|used| original.content_ids.contains(&used.content_id))
+                    || used_event_ids
+                        .iter()
+                        .any(|event_id| original.event_ids.contains(event_id))
+            })
+            .map(|(material_id, _)| material_id)
+            .collect()
+    }
+
+    /// Whether a deletion of any of `roots` was requested in `snapshot`.
+    pub fn any_requested(snapshot: &WorkbenchSnapshot, roots: &BTreeSet<Uuid>) -> bool {
+        !roots.is_empty()
+            && snapshot.events.iter().any(|record| {
+                matches!(
+                    &record.event,
+                    DomainEvent::MaterialDeletionRequested(requested)
+                        if roots.contains(&requested.material_id)
+                )
+            })
+    }
+
     fn evaluate_originals(
         viewer: Uuid,
         snapshot: &WorkbenchSnapshot,

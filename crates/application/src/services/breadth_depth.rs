@@ -431,7 +431,8 @@ pub async fn check_breadth_depth_with_progress(
         owner,
         &material_ids,
     );
-    let carried = super::context_assembler::ContextAssembler::perspectives(&s1, owner);
+    let carried =
+        super::context_assembler::ContextAssembler::perspectives_unrequested(&s1, owner, &fold);
     let withheld = carried.markers();
     let perspective_records = carried.records;
     for record in &perspective_records {
