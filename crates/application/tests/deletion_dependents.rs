@@ -3161,6 +3161,42 @@ impl ModelPort for AnyModel {
     }
 }
 
+/// `AnyModel` whose answer also carries `PQ_ROOTED_CLAIM` in its evidence when
+/// the request it was sent carries it, so the stored text shows whether the
+/// claim reached the provider.
+struct EchoingModel {
+    inner: AnyModel,
+}
+
+impl EchoingModel {
+    fn new() -> Self {
+        Self {
+            inner: AnyModel::new(),
+        }
+    }
+
+    fn calls(&self) -> usize {
+        self.inner.calls()
+    }
+
+    fn prompt(&self) -> String {
+        self.inner.prompt()
+    }
+}
+
+#[async_trait]
+impl ModelPort for EchoingModel {
+    async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
+        let echoes = request.instructions.contains(PQ_ROOTED_CLAIM)
+            || request.data.contains(PQ_ROOTED_CLAIM);
+        let mut answer = self.inner.answer(request).await?;
+        if echoes {
+            answer.evidence.push(PQ_ROOTED_CLAIM.into());
+        }
+        Ok(answer)
+    }
+}
+
 /// What one call of a service did.
 struct Ran {
     result: Result<AiSessionResult, AiSessionCommandError>,
@@ -4902,6 +4938,567 @@ async fn private_question_requested_lineage_a_plain_citation_alone_refuses_no_ob
         !ran.prompt.contains(PQ_WITHHELD_NOTICE),
         "{what}: a record was withheld"
     );
+}
+
+// ── The share summary and an already requested lineage (8.39) ────────────
+//
+// The share summary assembles the same claim and dispute records as the
+// private question. A claim whose cited original was revised or withdrawn
+// puts that original's change event into the summary's provenance; when the
+// deletion of that original was requested before the call, the record must be
+// withheld (the existing withheld marker) before any body of it is read. The
+// user's own selected answers and materials keep their refusals.
+
+/// The `PqWorld` fixture plus a session of the owner with one answer that the
+/// summary selects: unrelated to the original M, or, when `rooted_turn`, made
+/// from M's change events.
+struct SsWorld {
+    pq: PqWorld,
+    session_id: Uuid,
+    turn: Made,
+}
+
+impl SsWorld {
+    async fn build(setup: PqSetup, rooted_turn: bool) -> Self {
+        let pq = PqWorld::build(setup).await;
+        let inputs = if rooted_turn {
+            by_events(pq.change_events())
+        } else {
+            used(Vec::new())
+        };
+        let (session_id, turn) = {
+            let mut session = pq.w.session(OWNER, 1);
+            let turn = session.turn(1, "An answer the owner kept", inputs).await;
+            (session.id, turn)
+        };
+        Self {
+            pq,
+            session_id,
+            turn,
+        }
+    }
+
+    /// The owner's summary of `turns` and `materials`, through the real
+    /// service, with a provider that keeps what it was sent.
+    async fn compose(&self, turns: Vec<Uuid>, materials: Vec<Uuid>) -> Ran {
+        let model = EchoingModel::new();
+        let events_before = self.pq.w.store.event_count();
+        let result = compose_summary_with_progress(
+            &ports(&self.pq.w, &model),
+            &person(OWNER),
+            summarize(self.session_id, 0x7f11, turns, materials),
+            &NoProgress,
+        )
+        .await;
+        Ran {
+            result,
+            calls: model.calls(),
+            events_before,
+            fired: 0,
+            prompt: model.prompt(),
+        }
+    }
+
+    /// The summary of the one selected answer and no material.
+    async fn compose_selected(&self) -> Ran {
+        self.compose(vec![self.turn.answer.content_id], Vec::new())
+            .await
+    }
+
+    /// The call was answered and stored: one provider call, a real prompt,
+    /// one stored summary of the session that carries provenance and is not
+    /// withheld.
+    async fn stored_summary(&self, ran: &Ran, what: &str) -> SessionSummary {
+        let summary = self.stored_summary_unread(ran, what).await;
+        self.assert_readable(&summary, what).await;
+        summary
+    }
+
+    /// The summary is not withheld at read time. Read-time masking (8.3) is
+    /// no proof that nothing was sent or stored, so the callers that judge the
+    /// provider input and the stored original check it after them.
+    async fn assert_readable(&self, summary: &SessionSummary, what: &str) {
+        assert!(
+            !self
+                .pq
+                .w
+                .impact(OWNER, self.session_id)
+                .await
+                .withholds(summary.output.content_id),
+            "{what}: the stored summary reads as withheld"
+        );
+    }
+
+    /// The stored text of the summary, read through the content store.
+    async fn stored_body(&self, summary: &SessionSummary, what: &str) -> String {
+        ContentStorePort::get(self.pq.w.store.as_ref(), &summary.output)
+            .await
+            .unwrap_or_else(|error| panic!("{what}: the summary body is unreadable: {error:?}"))
+            .unwrap_or_else(|| panic!("{what}: the summary body is not stored"))
+    }
+
+    /// The stored summary text carries the claim over M.
+    async fn assert_stored_claim(&self, summary: &SessionSummary, what: &str) {
+        let body = self.stored_body(summary, what).await;
+        assert!(
+            body.contains(FRESH_ANSWER) && body.contains(PQ_ROOTED_CLAIM),
+            "{what}: the stored summary does not carry the claim: {body}"
+        );
+    }
+
+    /// `stored_summary` without the read-time check.
+    async fn stored_summary_unread(&self, ran: &Ran, what: &str) -> SessionSummary {
+        match &ran.result {
+            Ok(result) => assert!(result.answer.is_some(), "{what}: no answer was returned"),
+            Err(error) => panic!("{what}: the summary failed with {error:?}"),
+        }
+        assert_eq!(ran.calls, 1, "{what}: how often the provider was entered");
+        assert!(
+            ran.prompt.contains("Question: Question 1"),
+            "{what}: the provider was not sent the selected answer"
+        );
+        let view = self.pq.w.view(self.session_id).await;
+        assert_eq!(
+            view.summaries.len(),
+            1,
+            "{what}: the summary is one stored summary"
+        );
+        let summary = view.summaries.into_iter().next().unwrap();
+        assert!(
+            summary.provenance.is_some(),
+            "{what}: the stored summary has no provenance"
+        );
+        assert!(
+            !self.pq.w.store.holders_of(FRESH_ANSWER).is_empty(),
+            "{what}: the summary text is not stored"
+        );
+        summary
+    }
+
+    /// The claim over M was withheld before any body of it was read: the
+    /// summary is stored and readable, and neither its prompt nor its
+    /// provenance carries the claim or a change event of the requested
+    /// original.
+    async fn assert_rooted_claim_withheld(&self, ran: &Ran, what: &str) -> SessionSummary {
+        let summary = self.stored_summary_unread(ran, what).await;
+        let provenance = summary.provenance.as_ref().unwrap();
+        assert!(
+            !ran.prompt.contains(PQ_ROOTED_CLAIM),
+            "{what}: the claim over the requested original is in the prompt"
+        );
+        let body = self.stored_body(&summary, what).await;
+        assert!(
+            body.contains(FRESH_ANSWER) && !body.contains(PQ_ROOTED_CLAIM),
+            "{what}: the stored summary carries the claim over the requested original: {body}"
+        );
+        assert!(
+            !ran.prompt.contains(VISIBLE_TEXT) && !ran.prompt.contains(REVISED_TEXT),
+            "{what}: text of the requested original is in the prompt"
+        );
+        assert!(
+            ran.prompt.contains(PQ_WITHHELD_NOTICE),
+            "{what}: the prompt does not tell that a record was withheld"
+        );
+        let changes = self.pq.change_events();
+        assert!(!changes.is_empty(), "{what}: the fixture changed M");
+        assert!(
+            provenance
+                .used_event_ids
+                .iter()
+                .all(|event| !changes.contains(event)),
+            "{what}: the provenance records the change event of the requested original"
+        );
+        let (claim_event, claim_refs) = self.pq.rooted_claim_record();
+        assert!(
+            !provenance.used_event_ids.contains(&claim_event),
+            "{what}: the provenance records the claim over the requested original"
+        );
+        assert!(
+            provenance
+                .used_content
+                .iter()
+                .all(|content| !claim_refs.contains(content)),
+            "{what}: the provenance references a body of the claim over the requested original"
+        );
+        self.assert_readable(&summary, what).await;
+        summary
+    }
+
+    /// The provenance holds none of the recorded dispute events and the
+    /// prompt none of the dispute text.
+    fn assert_dispute_withheld(&self, ran: &Ran, summary: &SessionSummary, what: &str) {
+        assert!(
+            !ran.prompt.contains(PQ_DISPUTE_TEXT),
+            "{what}: the dispute text is in the prompt"
+        );
+        let disputes = self.pq.pq_dispute_events();
+        assert!(
+            !disputes.is_empty(),
+            "{what}: the fixture recorded a dispute"
+        );
+        let provenance = summary.provenance.as_ref().unwrap();
+        assert!(
+            provenance
+                .used_event_ids
+                .iter()
+                .all(|event| !disputes.contains(event)),
+            "{what}: the provenance records the dispute event"
+        );
+    }
+
+    /// A selected input of the user is refused with exactly `expected`: no
+    /// provider call, no event (so no charge), no stored text, receipt or
+    /// summary, and the refusal names neither the original nor a deletion.
+    async fn assert_refused(&self, ran: &Ran, expected: AiSessionCommandError, what: &str) {
+        assert_eq!(ran.result, Err(expected), "{what}: the refusal");
+        let shown = format!("{:?}", ran.result).to_lowercase();
+        assert!(
+            !shown.contains(&self.pq.original.to_string()) && !shown.contains("delet"),
+            "{what}: the refusal discloses the material or the deletion: {shown}"
+        );
+        assert_eq!(ran.calls, 0, "{what}: the provider was entered");
+        assert!(
+            ran.prompt.is_empty(),
+            "{what}: the provider was sent a prompt"
+        );
+        assert_eq!(
+            self.pq.w.store.event_count(),
+            ran.events_before,
+            "{what}: the refused call recorded an event or a charge of its own"
+        );
+        assert!(
+            self.pq.w.store.holders_of(FRESH_ANSWER).is_empty(),
+            "{what}: the model's text is stored somewhere"
+        );
+        assert!(
+            self.pq.w.store.answer_receipts().is_empty(),
+            "{what}: a result receipt exists"
+        );
+        assert!(
+            self.pq.w.view(self.session_id).await.summaries.is_empty(),
+            "{what}: a summary was stored"
+        );
+    }
+}
+
+#[tokio::test]
+async fn summary_requested_lineage_control_without_a_request_keeps_claim_dispute_and_change_event()
+{
+    let f = SsWorld::build(
+        PqSetup {
+            readable: true,
+            change: PqChange::Revised,
+            dispute: PqDispute::RootedAgainstOther,
+        },
+        false,
+    )
+    .await;
+    let ran = f.compose_selected().await;
+    let what = "no request, the cited original was revised";
+    let summary = f.stored_summary(&ran, what).await;
+    let provenance = summary.provenance.as_ref().unwrap();
+    assert!(
+        ran.prompt.contains(PQ_ROOTED_CLAIM),
+        "{what}: the claim is not in the prompt"
+    );
+    assert!(
+        ran.prompt.contains(PQ_DISPUTE_TEXT),
+        "{what}: the dispute is not in the prompt"
+    );
+    assert!(
+        !ran.prompt.contains(PQ_WITHHELD_NOTICE),
+        "{what}: a record was withheld without a request"
+    );
+    let (claim_event, claim_refs) = f.pq.rooted_claim_record();
+    assert!(
+        provenance.used_content.contains(&claim_refs[0]),
+        "{what}: the provenance does not reference the claim body"
+    );
+    assert!(
+        provenance.used_event_ids.contains(&claim_event),
+        "{what}: the provenance does not record the claim"
+    );
+    let changes = f.pq.change_events();
+    assert!(!changes.is_empty(), "{what}: the fixture revised M");
+    assert!(
+        changes
+            .iter()
+            .all(|event| provenance.used_event_ids.contains(event)),
+        "{what}: the provenance does not record the revision event"
+    );
+    let disputes = f.pq.pq_dispute_events();
+    assert!(
+        !disputes.is_empty(),
+        "{what}: the fixture recorded a dispute"
+    );
+    assert!(
+        disputes
+            .iter()
+            .all(|event| provenance.used_event_ids.contains(event)),
+        "{what}: the provenance does not record the dispute"
+    );
+    f.pq.assert_other_claim_kept(&ran, what);
+    f.assert_stored_claim(&summary, what).await;
+}
+
+#[tokio::test]
+async fn summary_requested_lineage_a_revised_cited_original_withholds_the_claim() {
+    let f = SsWorld::build(
+        PqSetup {
+            readable: true,
+            change: PqChange::Revised,
+            dispute: PqDispute::None,
+        },
+        false,
+    )
+    .await;
+    f.pq.request_up_front().await;
+    let ran = f.compose_selected().await;
+    let what = "requested before the summary, the cited original was revised";
+    f.assert_rooted_claim_withheld(&ran, what).await;
+    f.pq.assert_other_claim_kept(&ran, what);
+}
+
+#[tokio::test]
+async fn summary_requested_lineage_a_withdrawn_cited_original_withholds_the_claim() {
+    let f = SsWorld::build(
+        PqSetup {
+            readable: true,
+            change: PqChange::Withdrawn,
+            dispute: PqDispute::None,
+        },
+        false,
+    )
+    .await;
+    f.pq.request_up_front().await;
+    let ran = f.compose_selected().await;
+    let what = "requested before the summary, the cited original was withdrawn";
+    f.assert_rooted_claim_withheld(&ran, what).await;
+    f.pq.assert_other_claim_kept(&ran, what);
+}
+
+#[tokio::test]
+async fn summary_requested_lineage_a_dispute_whose_first_claim_is_rooted_is_not_sent() {
+    let f = SsWorld::build(
+        PqSetup {
+            readable: true,
+            change: PqChange::Revised,
+            dispute: PqDispute::RootedAgainstOther,
+        },
+        false,
+    )
+    .await;
+    f.pq.request_up_front().await;
+    let ran = f.compose_selected().await;
+    let what = "requested before the summary, the rooted claim disputes another";
+    let summary = f.assert_rooted_claim_withheld(&ran, what).await;
+    f.assert_dispute_withheld(&ran, &summary, what);
+    f.pq.assert_other_claim_kept(&ran, what);
+}
+
+#[tokio::test]
+async fn summary_requested_lineage_a_dispute_whose_second_claim_is_rooted_is_not_sent() {
+    let f = SsWorld::build(
+        PqSetup {
+            readable: true,
+            change: PqChange::Revised,
+            dispute: PqDispute::OtherAgainstRooted,
+        },
+        false,
+    )
+    .await;
+    f.pq.request_up_front().await;
+    let ran = f.compose_selected().await;
+    let what = "requested before the summary, another claim disputes the rooted one";
+    let summary = f.assert_rooted_claim_withheld(&ran, what).await;
+    f.assert_dispute_withheld(&ran, &summary, what);
+    f.pq.assert_other_claim_kept(&ran, what);
+}
+
+#[tokio::test]
+async fn summary_requested_lineage_an_unrelated_perspective_is_still_sent_and_the_summary_stored() {
+    let f = SsWorld::build(
+        PqSetup {
+            readable: true,
+            change: PqChange::Revised,
+            dispute: PqDispute::RootedAgainstOther,
+        },
+        false,
+    )
+    .await;
+    f.pq.request_up_front().await;
+    let ran = f.compose_selected().await;
+    let what = "requested before the summary, an unrelated claim";
+    let summary = f.assert_rooted_claim_withheld(&ran, what).await;
+    f.pq.assert_other_claim_kept(&ran, what);
+    // The claim over U is the only other claim of the fixture.
+    let other_body =
+        f.pq.w
+            .store
+            .events()
+            .iter()
+            .find_map(|recorded| match &recorded.event {
+                DomainEvent::ClaimRecorded(claim) if claim.claim_id != f.pq.rooted_claim => {
+                    Some(claim.body.clone())
+                }
+                _ => None,
+            })
+            .expect("the claim over U was recorded");
+    assert!(
+        summary
+            .provenance
+            .as_ref()
+            .unwrap()
+            .used_content
+            .contains(&other_body),
+        "{what}: the unrelated claim's body is not recorded as used"
+    );
+}
+
+#[tokio::test]
+async fn summary_requested_lineage_a_plain_citation_alone_hides_no_claim_and_refuses_nothing() {
+    let f = SsWorld::build(
+        PqSetup {
+            readable: true,
+            change: PqChange::Nothing,
+            dispute: PqDispute::RootedAgainstOther,
+        },
+        false,
+    )
+    .await;
+    f.pq.request_up_front().await;
+    let ran = f.compose_selected().await;
+    let what = "requested before the summary, the cited original never changed";
+    let summary = f.stored_summary(&ran, what).await;
+    f.assert_stored_claim(&summary, what).await;
+    assert!(
+        ran.prompt.contains(PQ_ROOTED_CLAIM),
+        "{what}: the claim was withheld by a plain citation"
+    );
+    assert!(
+        ran.prompt.contains(PQ_DISPUTE_TEXT),
+        "{what}: the dispute was withheld by a plain citation"
+    );
+    f.pq.assert_other_claim_kept(&ran, what);
+    assert!(
+        !ran.prompt.contains(PQ_WITHHELD_NOTICE),
+        "{what}: a record was withheld"
+    );
+}
+
+#[tokio::test]
+async fn summary_requested_lineage_an_original_the_asker_cannot_read_is_classified_by_a_real_prompt(
+) {
+    // The claim cites an original only its registrant reads. The asker sees
+    // no change event of it (`visible_evidence_changes` skips an original the
+    // asker may not read), so the claim record carries no lineage of it with
+    // or without the request; the prompt below is the evidence.
+    for requested in [false, true] {
+        let f = SsWorld::build(
+            PqSetup {
+                readable: false,
+                change: PqChange::Revised,
+                dispute: PqDispute::None,
+            },
+            false,
+        )
+        .await;
+        if requested {
+            f.pq.request_up_front().await;
+        }
+        let ran = f.compose_selected().await;
+        let what = format!("the asker cannot read M, requested: {requested}");
+        let summary = f.stored_summary(&ran, &what).await;
+        assert!(
+            ran.prompt.contains(PQ_ROOTED_CLAIM),
+            "{what}: the claim is not in the prompt"
+        );
+        f.pq.assert_other_claim_kept(&ran, &what);
+        assert!(
+            !ran.prompt.contains(VISIBLE_TEXT) && !ran.prompt.contains(REVISED_TEXT),
+            "{what}: text of the original reached the prompt"
+        );
+        let changes = f.pq.change_events();
+        assert!(!changes.is_empty(), "{what}: the fixture revised M");
+        assert!(
+            summary
+                .provenance
+                .as_ref()
+                .unwrap()
+                .used_event_ids
+                .iter()
+                .all(|event| !changes.contains(event)),
+            "{what}: the provenance records a change event of an original the asker cannot read"
+        );
+    }
+}
+
+#[tokio::test]
+async fn summary_requested_lineage_control_without_a_request_summarizes_an_answer_that_used_the_change_event(
+) {
+    let f = SsWorld::build(
+        PqSetup {
+            readable: true,
+            change: PqChange::Revised,
+            dispute: PqDispute::None,
+        },
+        true,
+    )
+    .await;
+    let ran = f.compose_selected().await;
+    f.stored_summary(
+        &ran,
+        "no request, the selected answer used the change event",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn summary_requested_lineage_a_selected_answer_that_used_the_change_event_is_refused() {
+    for change in [PqChange::Revised, PqChange::Withdrawn] {
+        let f = SsWorld::build(
+            PqSetup {
+                readable: true,
+                change,
+                dispute: PqDispute::None,
+            },
+            true,
+        )
+        .await;
+        f.pq.request_up_front().await;
+        let ran = f.compose_selected().await;
+        let what =
+            format!("requested before the summary, a selected answer rooted in M, {change:?}");
+        // The answer rests on a requested original, so the evidence-changed
+        // check refuses it before any context is read; the text names neither
+        // the original nor the deletion.
+        f.assert_refused(
+            &ran,
+            AiSessionCommandError::Invalid("Evidence changed — regenerate before use".into()),
+            &what,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn summary_requested_lineage_a_selected_material_whose_deletion_was_requested_is_refused() {
+    let f = SsWorld::build(
+        PqSetup {
+            readable: true,
+            change: PqChange::Nothing,
+            dispute: PqDispute::None,
+        },
+        false,
+    )
+    .await;
+    f.pq.request_up_front().await;
+    let ran = f
+        .compose(vec![f.turn.answer.content_id], vec![f.pq.original])
+        .await;
+    let what = "requested before the summary, the material is selected next to an unrelated answer";
+    f.assert_refused(&ran, AiSessionCommandError::Denied, what)
+        .await;
 }
 
 // ── Stored copies that are neither the original nor an AI output: an export

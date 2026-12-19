@@ -1219,7 +1219,13 @@ pub async fn compose_summary_with_progress(
         });
     }
     let mut perspectives = Vec::new();
-    let carried = super::context_assembler::ContextAssembler::perspectives(&snapshot, owner);
+    // A record whose citation lineage rests on an original whose deletion was
+    // requested is withheld like a connector-derived one (8.36 exclusion),
+    // before any of its bodies is read. Selected turns and materials above
+    // are the user's own inputs and keep their refusals.
+    let carried = super::context_assembler::ContextAssembler::perspectives_unrequested(
+        &snapshot, owner, &fold,
+    );
     let withheld = carried.markers();
     for record in carried.records {
         let evidence = super::access::AccessService::<dyn AccessReadPort>::filter_evidence_snapshot(

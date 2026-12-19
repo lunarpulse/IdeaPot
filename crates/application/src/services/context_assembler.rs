@@ -932,15 +932,11 @@ impl ContextAssembler {
         }
         result
     }
-    /// Candidates retain creation order, while references reflect the current fold.
-    pub(crate) fn perspectives(snapshot: &WorkbenchSnapshot, viewer: Uuid) -> Perspectives {
-        let fold = super::workbench::Fold::from_snapshot(snapshot);
-        Self::perspectives_with_fold(snapshot, viewer, &fold)
-    }
-
-    /// `perspectives` over a fold the caller already built from `snapshot`.
-    /// A record that rests on a connector material is withheld before any of
-    /// its bodies is referenced, for every viewer alike.
+    /// The perspectives of `snapshot` for `viewer`, over a fold the caller
+    /// already built from `snapshot`. Candidates retain creation order, while
+    /// references reflect the current fold. A record that rests on a connector
+    /// material is withheld before any of its bodies is referenced, for every
+    /// viewer alike.
     pub(crate) fn perspectives_with_fold(
         snapshot: &WorkbenchSnapshot,
         viewer: Uuid,
