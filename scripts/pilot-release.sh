@@ -14,7 +14,7 @@
 # Environment:
 #   IDEAPOT_PILOT_STATE_DIR            release record directory (default $HOME/.local/state/ideapot-pilot, created 0700)
 #   COMPOSE_PROJECT_NAME               the Compose project (read by Docker Compose itself)
-#   IDEAPOT_PILOT_EXTRA_COMPOSE_FILES  space-separated further -f files after the two pilot files (test rehearsals only)
+#   IDEAPOT_PILOT_EXTRA_COMPOSE_FILES  space-separated further -f files after the two pilot files (test rehearsals and the live connector check, docs/connector-live-check.md)
 #   IDEAPOT_PILOT_WAIT_TIMEOUT         seconds to wait for a service to be healthy (default 180)
 # plus every variable docker-compose.pilot.yml requires (host, certificates, S3, secrets): the same .env or shell.
 #

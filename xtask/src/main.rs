@@ -262,6 +262,10 @@ fn cmd_verify() -> i32 {
         run_pilot_measure_sample_self_test(),
     );
     run(
+        "Connector override check self-test",
+        run_connector_override_self_test(),
+    );
+    run(
         "Pilot backup rehearsal self-test",
         run_pilot_backup_rehearsal_self_test(),
     );
@@ -877,6 +881,16 @@ fn run_pilot_run_env_self_test() -> Result<(), String> {
 /// or content printed, an escaping symlink, an empty and an unreadable directory refused. Needs only bash and coreutils.
 fn run_pilot_measure_sample_self_test() -> Result<(), String> {
     run_shell_script(&repo_root(), "scripts/measure-pilot-sample.sh", "--self-test")
+}
+
+/// The live connection check's safety script (11.14): the check on this checkout (no tracked live file, no token-like
+/// string, no provider identifier in the record documents) and its own offline self-test, which builds throwaway git
+/// checkouts and asserts that each violation is refused without echoing the matched text. Needs only bash and git.
+fn run_connector_override_self_test() -> Result<(), String> {
+    for flag in ["--check", "--self-test"] {
+        run_shell_script(&repo_root(), "scripts/check-connector-override.sh", flag)?;
+    }
+    Ok(())
 }
 
 /// The backup rehearsal's own offline self-test: its helper functions (port, migration number, field and line parsing,
