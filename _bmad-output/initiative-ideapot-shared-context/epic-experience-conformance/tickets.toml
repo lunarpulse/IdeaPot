@@ -414,3 +414,23 @@ after = [35]
 hitl = false
 risk = "low"
 plan_checkpoint = false
+
+[[entry]]
+id = 37
+type = "story"
+title = "Compose e2e gate: diagnose intermittent Turso failures and fix confirmed causes"
+description = "Identify why existing specs fail in the full Turso suite but pass alone. The reported baseline was 371 passes on PG and no clean Turso run in at least four attempts, each with one or two failures. A passing isolated spec classifies the symptom; it does not clear the gate."
+verify = """
+1. Before changing product code, helpers, settings or specs, collect three full Turso runs at the same revision and normal gate settings. Use verify-browser.sh, one stack at a time, with a run-owned .env (never overwrite someone else's) and a fresh evidence directory marked .owned for each invocation. Run in the background with logs; allow 35–45 minutes per backend. Record every outcome. Before another invocation clears results, save each failure's Playwright trace, server, Turso and proxy logs, and timestamps and elapsed time around the failing request or missing UI signal. Rerun each failing spec alone on Turso with --project=existing --no-deps and retain both results. Classify failures by cause with linked evidence; mark absent classes 'not reproduced in 3 runs'. For sharing-defaults 'did not run', identify the failed dependency and run --project=sharing-defaults --no-deps separately.
+2. Test competing explanations, changing one variable at a time. Compare the failing request's server latency and slow-log entries against the same request on PG; check for lock waits, transaction boundaries and busy-timeout errors. Compare response completion with the hydration or readiness signal the helper actually waits for. Compare shared-account item counts and live-region text before and after preceding specs; distinguish an empty announcement from extra unread items. Compare configured workers and serial versus parallel execution. Record Turso container limits and resource use during the failure. For each hypothesis record the observation that supports or contradicts it, or why the evidence is inconclusive; elapsed wall time alone is not evidence of load.
+3. Fix only confirmed causes in the layer that owns them. For a server or Turso defect, show a failing regression test before the product fix and its pass afterward. For a synchronization defect, wait for the observable readiness condition. For shared-state leakage, isolate or clean up the owning spec's data. Demonstrate the fix with the original assertion. Do not increase timeouts, weaken assertions, skip tests or add retries.
+4. Update the README's 'Known non-deterministic results' table with a supported cause or 'not reproduced in N runs' and the actual count and evidence for each remaining class. If a reproduced failure is still unexplained, identify it as unresolved rather than claiming either verdict. At the final revision, record three consecutive full Turso runs and one full PG run at normal settings, all with zero failures, no skipped dependency and no retries. If this gate is not met, report the actual consecutive count, every failed attempt, what remains and why. Do not rerun blindly until green.
+5. Record cargo xtask verify, npm run check:helpers and npm run typecheck in e2e, and the narrow reruns for affected specs. Run cargo test --workspace --no-fail-fast only if product code changed.
+"""
+references = ["README.md — Known non-deterministic results and Local verification runner"]
+notes = ["Earlier logs and traces may be available under /tmp/final-e2e*, /tmp/e2e-ev or the e2e evidence directories. Treat them as read-only leads, not substitutes for the baseline."]
+covers = ["E9"]
+after = [36]
+hitl = false
+risk = "medium"
+plan_checkpoint = false

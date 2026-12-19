@@ -61,6 +61,8 @@ Not: 도메인 규칙·이벤트·ledger·권한 판정의 변경, 새 capabilit
 
 ## Notes
 
+- Assumption (2026-12-19): For 12.37, three full Turso runs establish the baseline; three consecutive clean full Turso runs and one clean full PG run are the closing evidence, not proof that a rare failure is impossible.
+
 - Waits on epic-artifacts-and-handoff because: S-02..S-12 화면과 e2e suite 전체가 그 epic까지에서 만들어졌다.
 - Decision: 사안 안의 탐색 구성은 이 epic의 엔트리 1(UX 설계 세션)에서 UX 디자이너와 이해관계자가 정한다. 단계별 구성은 후보이며 채택하지 않았다 (사용자 결정, 2026-11-12).
 - Decision: 기본 보기 예산은 "쓸 수 있되 너무 적지도 많지도 않게"다. 수치 범위는 엔트리 1이 정하고, 객관적 결함은 차단하며 예산 범위는 내부 사용에서 확인되기 전까지 보고만 한다. 차단으로 올리는 것은 사용자 결정이다 (사용자 결정, 2026-11-12).
