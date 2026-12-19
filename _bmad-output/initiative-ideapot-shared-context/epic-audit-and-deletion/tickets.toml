@@ -468,3 +468,18 @@ after = [35]
 hitl = false
 risk = "medium"
 references = ["_bmad-output/initiative-ideapot-shared-context/epic-audit-and-deletion/story-untitled-30-plan.md", "docs/pilot-operations.md#connecting-the-blob-store-830"]
+
+[[entry]]
+id = 38
+type = "story"
+title = "개인 질문에서 삭제 요청된 원자료에 의존하는 주장과 분쟁을 제외한다"
+description = "개인 질문을 하기 전에 원자료 삭제가 접수됐다면 그 자료의 변경 사건을 계보에 담는 주장·분쟁만 빼고 나머지 관점으로 답한다."
+verify = """
+1. 제품 코드를 바꾸기 전에 실패 시험부터 작성한다. 표식 있는 주장이 인용한 원자료를 개정하고 삭제를 접수한 뒤 개인 질문을 한다. 요청이 없는 대조군에서는 그 주장이 실제 공급자 프롬프트에 실리고 저장된 답변의 출처에 개정 사건이 있어야 한다. 요청이 있는 경우에는 프롬프트와 이를 반영한 저장 답변 본문 모두에 주장 표식이 없고, 답변의 사용 근거에도 그 주장 본문 참조와 개정 사건이 없어야 한다. 반환 시 가려진 답변만으로 판단하지 않는다. 8.28의 hidden_root 고정물을 참고해 질문자가 원자료를 읽을 수 있는 경우와 없는 경우를 구분한다. 도달하지 않는 경로는 입력 구성·가시성 판정과 실제 프롬프트로 반증하고, 도달하는 경우는 수정 전 실패 결과를 남긴다.
+2. 개인 질문의 관점 조립에 8.36의 lineage_requested 판정을 재사용한다. 해당 주장이나 분쟁의 어느 한쪽 주장이 조건에 맞으면 그 기록은 본문을 읽기 전에 제외하고 기존 보류 표지만 사용한다. 해당 분쟁 문구는 공급자에게 전달되지 않고 관계 사건도 답변 출처에 남지 않는다. 같은 질문에 포함한 무관한 관점은 여전히 전달되고 답변은 정상 저장·조회된다. 단순 인용만으로 독립적인 주장을 가리거나 질문 전체를 거절하지 않는다.
+3. cargo test -p ideapot-application --test deletion_dependents private_question_requested_lineage 로 신규 사례의 수정 전후 결과를 기록한다. hidden_root 필터로 8.28의 호출 중 삭제 경합을 별도로 확인한다. 메모리·Turso·PG의 기존 공용 가드는 각각 persistence_conformance, turso_persistence_conformance, pg_persistence_conformance의 model_admission 시나리오로 확인한다(PG는 --include-ignored). 서비스 시험과 저장소별 시험의 실행 건수·결과를 구분한다."""
+covers = ["AD-4", "AD-12"]
+after = [35]
+hitl = false
+risk = "medium"
+references = ["_bmad-output/initiative-ideapot-shared-context/epic-audit-and-deletion/story-untitled-36-plan.md", "_bmad-output/initiative-ideapot-shared-context/deferred-work.md#836-원자료-삭제-뒤-모델이-파생-본문을-보내거나-다시-저장하지-못하게-한다-2026-12-18"]
