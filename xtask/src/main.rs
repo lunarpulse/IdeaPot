@@ -248,6 +248,7 @@ fn cmd_verify() -> i32 {
     run("E2E spec registration", registration::run_check());
     run("Plan record hygiene", plan_hygiene::run_check());
     run("Pilot records sheet", run_pilot_records_check());
+    run("Pilot evaluation sheet", run_pilot_evaluation_check());
     run(
         "Compose-required keys supplied by the run-owned env generators",
         compose_env::run_check(),
@@ -852,6 +853,16 @@ fn run_pilot_records_check() -> Result<(), String> {
     let root = repo_root();
     for flag in ["--template", "--self-test"] {
         run_shell_script(&root, "scripts/check-pilot-records.sh", flag)?;
+    }
+    Ok(())
+}
+
+/// The pilot evaluation document (`docs/pilot-evaluation.md`) must stay a complete, unfilled template, and its checker
+/// must pass its own offline self-test.
+fn run_pilot_evaluation_check() -> Result<(), String> {
+    let root = repo_root();
+    for flag in ["--template", "--self-test"] {
+        run_shell_script(&root, "scripts/check-pilot-evaluation.sh", flag)?;
     }
     Ok(())
 }
