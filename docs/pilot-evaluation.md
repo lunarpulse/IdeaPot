@@ -8,8 +8,12 @@ synthetic case (13.20) and by the real case (16.1).
 
 The committed file is an **unfilled template**. Never fill it in place: copy it outside the repository (see Recording) and
 fill the copy. `scripts/check-pilot-evaluation.sh --template` checks that this committed file is still a complete,
-unfilled template; `--self-test` tests the checker. Both run in `cargo xtask verify`. Filled copies are not checked by
-the script. The checker is offline and only reads the file.
+unfilled template; `--self-test` tests the checker. Both run in `cargo xtask verify`. Filled copies are not part of
+`cargo xtask verify`: `scripts/check-pilot-evaluation.sh --filled <path>` checks a filled copy of the real-model
+checklist (the copy of that section alone, or the whole document) when the operator runs it: every item has exactly one
+outcome, no placeholder is left, the two person items are not `passed` without a confirming pseudonym, and no field
+holds a handle, e-mail, key, token or URL. Its problem lines name the line, the field and a fixed reason, never the
+content. The checker is offline and only reads the file. The run itself is described in "Real-model run (ticket 13.20)".
 
 ## Rules
 
@@ -69,8 +73,9 @@ the script. The checker is offline and only reads the file.
 6. **Facilitator form.** The facilitator fills the observation form during and right after the session. It records
    observations, never an evaluation of a person.
 7. **Checklist.** The operator runs the real-model checklist against the real model with a screen open, item by item, and
-   writes only `passed`, `failed` or `not checked` and a screen or area name. The two items that need a person
-   (Korean sentence meaning and the affected person's SM-C2 confirmation) are filled only after that person has answered.
+   writes only `passed`, `failed`, `not checked`, `not run` or `not sure` and a screen or area name. The two items that
+   need a person (Korean sentence meaning and the affected person's SM-C2 confirmation) are filled only after that person
+   has answered. The run for 13.20 is scripted in "Real-model run (ticket 13.20)".
 8. **Korean reader review.** When a Korean reader is present, that reader reads the Korean sentences the screens showed and
    says in their own words what the unclear ones meant. If no Korean reader took part, the item stays `not checked`.
 9. **Close.** Collect and delete the copies as described in Recording, then write the one Notes line.
@@ -93,6 +98,123 @@ the script. The checker is offline and only reads the file.
   no content, only the outcome words and screen or area names. It is the one copy that is kept.
 - **The waiver stays.** An unconfirmed SM-C2 or Korean meaning item is recorded as `not asked` or `not checked`; it is
   never converted to a pass. The existing waiver is unchanged.
+
+## Real-model run (ticket 13.20)
+
+The one run of the real-model checklist on a synthetic case, after the SM-C1 record of 14.10 exists. The run records
+what the real model did on the screens; it never retries toward a good result and never scores a person.
+
+**Who.** The user runs it, as the operator, with a facilitator who observes and keeps the copy. The facilitator fills only
+the run fields and the notes the operator dictates; the facilitator is not a participant. The affected person for the SM-C2
+item and the Korean reader for the Korean-meaning item are **real people** who take part and answer in their own words,
+on their own copy or aloud. An agent or the facilitator never answers for either of them and never fills `confirmed-by`
+for them: that field receives only the pseudonym the person gives themselves, written by the person or dictated by them.
+If either person is not present, the item stays `not checked` with `confirmed-by` set to `none`.
+
+**Outcome words.** Exactly one per item. `passed`: the screen did what the check says, seen in this run. `failed`: it did
+not. `not checked`: nobody looked, for example no Korean reader took part. `not run`: the situation the check needs could
+not be produced in this run, for example the limit was not run out. `not sure`: the operator looked and could not decide.
+`not run`, `not sure` and `not checked` are valid results and are never counted as `passed`.
+
+**Prerequisites** (stop and do not start if one is missing):
+
+1. The SM-C1 record of 14.10 exists (the Notes entry of the epic that ran the session, made with
+   `epic-facilitation-initiative/internal-use-2/record-template.md`). Cite it in the run notes only as
+   `SM-C1 record: <date or reference label>`, for example the session date; copy none of its content.
+2. A real model is configured, by variable **name** only; never write or paste a value: `OPENAI_API_KEY`, `OPENAI_MODEL`
+   (default `gpt-6-luna`) and `OPENAI_BASE_URL` (the direct endpoint named in the data processing approval). A written
+   data processing approval that names the topic, the model and the purpose exists (the 14.10 approval covers the two
+   synthetic topics, `gpt-6-luna` and purpose `demo`; a different model or purpose needs a new approval first). The running
+   `app` container holds the key: check it as `docs/internal-use.md` says (Branch A: the approved endpoint, the model and a
+   non-zero key length; the key is never printed). `OTEL_EXPORTER_OTLP_ENDPOINT` stays empty and the observability profile
+   stays off.
+3. The limits are what the deployment configures and are read, not changed, for the run: `IDEAPOT_QUESTION_LIMIT`
+   (questions per session, default 10) and `IDEAPOT_CONTEXT_INPUT_BUDGET` (default 12000); read the question limit in
+   Settings (S-12). Do not change a variable, redeploy or edit the fixture during the run.
+4. The screen locale is chosen before the run: English by default, or Korean with the language switch (the `ip_locale`
+   cookie; the switch reads `한국어로 보기` on an English screen). Write it in the `locale` field. A Korean run repeats the
+   list (Language rule above) and has its own filled copy.
+5. A synthetic case is seeded the documented way: the internal-use runbook's Seed, Team accounts and approval steps in
+   `docs/internal-use.md` (the synthetic topic and its accounts, with `iu-owner` and the role accounts) on the Branch A stack.
+   The topic and everything typed hold no real team material or personal data, including every question sent to the model
+   (it leaves for the provider). Write the stack in `backend`: `postgres`, unless a Turso dry run has passed the whole
+   script (`docs/internal-use.md`, Turso option).
+6. The people who must confirm are known by pseudonym (P1 … Pn) and present for their items, or their items are planned as
+   `not checked`.
+
+**The run** (the operator drives; the facilitator watches and writes only outcome words and screen or area names). Do the
+items in this order; one outcome each. A screen name is a note, never what the screen said.
+
+1. `progress`: open **Private questions**, send a question with **Ask privately**, and watch while it waits. Look at: a
+   step sentence and the elapsed seconds, no question or answer text in the wait, and nothing on another person's screen
+   (a second browser signed in as another member).
+2. `answer-uncertainty`: ask a question the synthetic materials cannot settle. Look at: the answer says what it is unsure
+   of and does not present a guess as settled. (Outcome by the operator's reading; a model that states a guess as fact is
+   `failed`, not retried.)
+3. `answer-locale`: read this and every later answer and notice. Look at: they come in the screen locale's language.
+4. `missing-perspectives-notice`: ask with related members whose records do not all enter the AI context (records over the
+   configured input budget, or records the asker cannot read). Look at: the screen says `Some perspectives are missing.`
+   or `Some related members' perspectives are missing.` If the case cannot produce the condition with the configured
+   budget, the outcome is `not run`; do not change the budget in this run.
+5. `non-judging-wording`: request the AI wording suggestion on a decision wording that is potentially misleading. Look at:
+   the suggestion addresses the wording and does not judge the person who wrote it.
+6. `no-preselected-verification`: in **AI claim drafts** request a draft, then open the **Contribution form**. Look at:
+   **Verification state** is unselected until the person chooses; choose it yourself afterwards.
+7. Run **Check breadth and depth** once and read the proposed questions; adopt one only by choosing it (this is part of the
+   run, with no checklist item of its own; anything odd goes in the `note` of the nearest item, by screen name only).
+8. `automatic-question-reasons`: read the limit in Settings (S-12), then press **Start automatic questions** yourself.
+   Look at: each question shows its reason (`Why this was asked`), **Asked of** and **Visible to**.
+9. `limit-exhaustion`: let the session limit run out (the **Remaining questions** line reaches 0), or press **Stop
+   automatic questions** when only the stop is to be seen. Look at: exhaustion is shown (`Stopped: no questions left`,
+   `Automatic progress: exhausted`), distinct from a failure and from a success, and a stop is available. If the limit is not
+   run out, `not run`.
+10. `korean-meaning`: only with a Korean reader present and the screens in Korean. The reader reads the Korean sentences the
+    model and the screens showed and says in their own words what the unclear ones meant. The operator writes `passed`
+    only after the reader says that the meaning was right and gives their pseudonym, which goes into `confirmed-by`.
+    No Korean reader, or the reader is not sure: `not checked` or `not sure`, `confirmed-by` `none`.
+11. `sm-c2-affected-person`: only when a summary shown in the run concerns one person's own disagreement, uncertainty or
+    access limit (set one up with the case's participants beforehand; do not invent a person's position). That person, who
+    is a participant of the run, reads the summary
+    and says in their own words whether it was kept. `passed` only with that person's pseudonym in `confirmed-by`. The
+    person is not asked to explain or defend the answer; declining and "not sure" are always allowed and are recorded as
+    `not checked` or `not sure`. If that person is not present, `not checked`, `confirmed-by` `none`; nobody stands in for
+    them.
+
+Stop at once on any condition in Rules (private content of another person visible, real data typed, a question beyond the
+limit, a call for a topic without approval): the facilitator notes the time and kind only; the unfinished items stay `not
+checked` and the run is not repeated until the user decides. Beyond that, follow `docs/internal-use.md`: private content
+of another person seen is an L1 stop (`stop app`, keep the volumes, ask the user); real data typed is an L2 incident and
+the stack is disposed of as "Mandatory disposal after real data was typed" says, once the record exists.
+
+**When the model output is bad.** Record what the screen showed as the outcome (`failed` when the check is not met, or
+`not sure`) and the screen name in the note, and go on to the next item. Never send the question again to get a better
+answer, never rephrase until the output looks right, never edit, trim or correct the output, and never ask the person to
+say it differently. One attempt per item is the result. A second attempt is allowed only when the first did not reach the
+model (a screen error before sending), and then it is the only one recorded.
+
+**The filled copy and the checker.**
+
+1. Copy the Real-model checklist section outside the repository (the operator's device) and fill the run fields
+   (`run-date` as YYYY-MM-DD, `model`, `locale` `en` or `ko`, `backend`, `case-kind` `synthetic`, `run-by` a role) and each
+   item's `outcome` and `note`. `confirmed-by` is a pseudonym P<n> only when that person has given their confirmation;
+   otherwise `none`. Do not write handles, e-mail addresses, keys, tokens, URLs or any content; a note is at most a screen or
+   area name.
+2. Run `scripts/check-pilot-evaluation.sh --filled <path>` on the copy. It must exit 0 before the copy is filed. It checks
+   the structure and the person gate only; it cannot tell who the pseudonym is. That the pseudonym is the real
+   person who confirmed stays the user's responsibility and is signed off with the facilitator.
+3. Follow Recording: file the sanitized copy in the deployment record (the one copy that is kept), delete every working copy
+   and confirm that they are gone. Add one line to the Notes of epic pilot readiness (the epic that holds 13.20), in the form
+   of the Notes line in Recording with `synthetic`, plus `SM-C1 record: <date or reference label>` and the outcome counts per
+   word; no content.
+
+**Findings become tickets.** Each `failed` item, and each `not sure` the user wants followed up, becomes one ticket in the
+epic that owns the screen. The ticket names the checklist item, the screen or area, the date of the run and the epic
+that owns the screen, and never the text the model or a person wrote. The user decides priority; a finding is not
+resolved by editing or re-running the output.
+
+**Closing.** The ticket 13.20 is closed only by the user, after the filled copy passes `--filled`, is filed, and every
+item holds an outcome from this run. A run in which the two person items are `not checked` is complete as a record; it is not
+a pass, and the existing SM-C1 and SM-C2 waiver is unchanged.
 
 ## Participant form
 
@@ -156,9 +278,11 @@ field.
 ## Real-model checklist
 
 Copy this section outside the repository. The operator runs it with the real model and a screen open, once on a
-synthetic case (13.20) and again for the real case. Fill each outcome with `passed`, `failed` or `not checked`, and each
-note with a screen or area name only, never content. An agent may check presence and wording on a screen; an agent or the
-facilitator never fills `confirmed-by` and never marks the two person items passed for a person.
+synthetic case (13.20) and again for the real case. Fill each outcome with exactly one of `passed`, `failed`,
+`not checked`, `not run` or `not sure`, and each note with a screen or area name only, never content. An agent may check
+presence and wording on a screen; an agent or the facilitator never fills `confirmed-by` and never marks the two person
+items passed for a person. `confirmed-by` is a pseudonym P<n>, or `none` when that person did not confirm. The steps are in
+"Real-model run (ticket 13.20)".
 
 - run-date: <facilitator>
 - model: <facilitator>
