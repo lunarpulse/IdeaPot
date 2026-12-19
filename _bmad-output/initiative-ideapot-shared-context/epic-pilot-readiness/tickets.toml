@@ -141,11 +141,22 @@ refine = true
 [[entry]]
 id = 9
 type = "story"
-title = "평가 절차 문서와 실제 모델 점검표"
-description = "SM-1–SM-3과 SM-C1–SM-C3을 당사자 검토로 확인하는 절차(OQ-3 결정대로 실제 사안 1건, 참가자가 항목별로 직접 확인하는 확인표와 진행자 관찰 기록 양식, 수치 목표와 상용화 판단 없음)를 문서로 적고 숨은 행동 수집 없이 진행함을 명시하며, 실제 모델에서 확인할 점검표(답변의 불확실성 표시, '일부 관점이 빠짐', 진행 상태, 한도 소진, 오해 가능성 문구가 사람에 대한 판단이 아닌지, 주장 초안이 검증 상태를 미리 고르지 않는지, 자동 질문의 이유 표시, 화면 로케일 언어의 답변)를 만들어 사용자가 합성 사안으로 한 번 수행한다."
-verify = "평가 절차 문서가 SM별 확인 질문과 기록 양식을 담고 제품에 행동 계측이 더해지지 않았으며, 실제 모델 점검표의 1회 수행 결과가 항목별로 기록돼 있다. 점검표와 확인표에는 에픽 12의 12.32 보고서가 통과로 표시하지 않은 사람 확인 항목인 한국어 문장의 뜻과 영향받는 사람의 SM-C2 확인(기존 면제를 대체하지 않고 기록)이 항목으로 들어 있고 수행 결과가 항목별로 적혀 있다."
+title = "Pilot evaluation procedure, real-model checklist and record forms"
+description = "Document how participants in one real case confirm SM-1–SM-3 and SM-C1–SM-C3 themselves under OQ-3, with no numerical targets, commercialization judgment or hidden behavior collection."
+verify = "The document has a participant question and response field for each SM, a facilitator observation form and a blank real-model checklist covering answer uncertainty, the 'some perspectives missing' notice, progress, limit exhaustion, whether potentially misleading wording avoids judging a person, no preselected verification state in claim drafts, visible reasons for automatic questions and answers in the screen locale's language; both the checklist and participant form include the meaning of Korean sentences and the affected person's SM-C2 confirmation without replacing the existing waivers, and no behavior instrumentation has been added."
 covers = ["P9"]
-after = [1, 5, "12.14", "14.8", "14.10"]
+after = [1, 5, "12.14", "14.8"]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 20
+type = "story"
+title = "Real-model checklist run recorded (operator/user)"
+description = "Using the SM-C1 record from 14.10, the user runs the checklist from 13.9 once with a real model on a synthetic case."
+verify = "The completed checklist records an outcome for every item in that run, including the human review of Korean sentence meaning and the affected person's own SM-C2 response; neither is marked passed without that person's confirmation."
+covers = ["P9"]
+after = [9, "14.10"]
 hitl = true
 risk = "medium"
 
@@ -213,7 +224,7 @@ title = "Refactor sweep"
 description = "이 epic에서 건드린 배포 프로필·서버 설정·모델 호출 계약·PG adapter·SSE 인가·승인 화면의 plan과 리뷰에 기록된 정리만 시작 시 범위를 정해 수행하며 미구현 기능은 포함하지 않는다."
 verify = "정리 후 fmt·clippy·workspace test·conformance·라이선스 gate·경험 게이트와 PG·Turso compose e2e suite가 통과한다."
 covers = []
-after = [1, 2, 11, 3, 4, 5, 6, 12, 13, 14, 7, 8, 9, 15, 16, 17, 18, 19]
+after = [1, 2, 11, 3, 4, 5, 6, 12, 13, 14, 7, 8, 9, 15, 16, 17, 18, 19, 20]
 hitl = false
 risk = "low"
 references = ["_bmad-output/initiative-ideapot-shared-context/deferred-work.md"]

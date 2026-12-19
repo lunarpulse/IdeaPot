@@ -156,6 +156,18 @@ notes = ["외부 통지 대신 볼 권한이 있는 구성원의 제품 내 atte
 references = ["_bmad-output/initiative-ideapot-shared-context/epic-facilitation-depth/story-attention-list-plan.md", "_bmad-output/initiative-ideapot-shared-context/epic-artifacts-and-handoff/story-artifact-attention-plan.md"]
 
 [[entry]]
+id = 13
+type = "story"
+title = "에픽 통합 e2e suite: 가짜 connector로 S-05 입력 경로와 KF-3 원본 변경"
+description = "`e2e/`와 Playwright 설정·`e2e/support.ts`의 가짜 connector 제어 도우미로 PG·Turso compose 배포 프로필의 `connector-fake` 서비스를 써서 A-X1-F1 2–3단계(관리자 범위 허용 → 웹·Git·Slack 등록과 실패 미확인), KF-1 1단계 출처 등록과 KF-3 1–2단계(Git 문서 변경 관찰 → 채택 → 인용 주장·정렬·산출물 부분만 재검토, Slack 메시지 삭제 → 접근 상실)를 다중 사용자 여정으로 잇는다."
+verify = "PG·Turso compose에서 여정이 출처·버전·경계 표시, 등록자 전용과 비구성원 비노출, 범위 밖·사설 주소 거부, 미확인 유지, 메시지 속 동의 비승격, 무관한 자료·주장 불변, 외부 전달 후보 제외, 미리보기·등록·새로고침의 진행 상태 표시 및 DTO·DOM·SSE의 구성원 UUID·secret·제공자 식별자 부재와 함께 외부 네트워크 없이 통과하고 connector 화면이 경험 게이트를 통과한다."
+covers = ["I2"]
+after = [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, "7.13"]
+hitl = false
+risk = "medium"
+references = ["_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md", "_bmad-output/initiative-ideapot-shared-context/epic-artifacts-and-handoff/story-epic7-kf-integration-plan.md"]
+
+[[entry]]
 id = 14
 type = "story"
 title = "실제 GitHub·Slack 연결 확인"
@@ -176,19 +188,7 @@ title = "Refactor sweep"
 description = "`crates/domain/src/source.rs`·`connector.rs`, `crates/application/src/services/connector.rs`, `crates/adapters/src/connector/`와 test-kit 가짜 서버 등 에픽에서 건드린 영역의 plan·리뷰에 기록된 정리만 시작 시 범위를 정해 수행하며 미구현 기능은 포함하지 않는다."
 verify = "정리 후 fmt·clippy·workspace test·conformance·라이선스 gate·경험 게이트와 PG·Turso compose e2e suite가 통과한다."
 covers = []
-after = [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 14]
+after = [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 13, 14]
 hitl = false
 risk = "low"
 references = ["_bmad-output/initiative-ideapot-shared-context/deferred-work.md"]
-
-[[entry]]
-id = 13
-type = "story"
-title = "에픽 통합 e2e suite: 가짜 connector로 S-05 입력 경로와 KF-3 원본 변경"
-description = "`e2e/`와 Playwright 설정·`e2e/support.ts`의 가짜 connector 제어 도우미로 PG·Turso compose 배포 프로필의 `connector-fake` 서비스를 써서 A-X1-F1 2–3단계(관리자 범위 허용 → 웹·Git·Slack 등록과 실패 미확인), KF-1 1단계 출처 등록과 KF-3 1–2단계(Git 문서 변경 관찰 → 채택 → 인용 주장·정렬·산출물 부분만 재검토, Slack 메시지 삭제 → 접근 상실)를 다중 사용자 여정으로 잇는다."
-verify = "PG·Turso compose에서 여정이 출처·버전·경계 표시, 등록자 전용과 비구성원 비노출, 범위 밖·사설 주소 거부, 미확인 유지, 메시지 속 동의 비승격, 무관한 자료·주장 불변, 외부 전달 후보 제외, 미리보기·등록·새로고침의 진행 상태 표시 및 DTO·DOM·SSE의 구성원 UUID·secret·제공자 식별자 부재와 함께 외부 네트워크 없이 통과하고 connector 화면이 경험 게이트를 통과한다."
-covers = ["I2"]
-after = [12, "7.13"]
-hitl = false
-risk = "medium"
-references = ["_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md", "_bmad-output/initiative-ideapot-shared-context/epic-artifacts-and-handoff/story-epic7-kf-integration-plan.md"]
