@@ -6,6 +6,10 @@
 //! [`bind_blob_store`] over the same states. Both use the memory store and the
 //! memory retention tracker, so the matrices are the contract that the local,
 //! S3, PostgreSQL and Turso implementations repeat.
+//!
+//! 8.37: the live decorator reads the ledger's binding on every verdict, and
+//! the daemon's `reclaim_expired` finishes a reservation only after the store
+//! it deleted through proves the key absent.
 #![allow(clippy::expect_used)]
 #![allow(clippy::panic)]
 
@@ -16,11 +20,17 @@ use std::sync::{
 
 use async_trait::async_trait;
 use ideapot_application::{
+    attachment_lifecycle::AttachmentLifecycle,
     bind_blob_store,
-    testkit::{blob_memory::MemoryBlobStore, retention_memory::MemoryRetention},
-    BindError, BindingState, BlobEraserPort, BlobKey, BlobRef, BlobStoreError,
-    BlobStoreIdentityPort, BlobStorePort, BoundBlobEraser, CopyKind, GoneEvidence, PortError,
-    RetainedCopy, RetentionRecords, RetentionTrackerPort, Uuid,
+    services::attachments::{reclaim_expired, ReclaimReport},
+    testkit::{
+        blob_memory::MemoryBlobStore, commit_memory::MemoryCommitPort,
+        determinism_fakes::FakeClock, retention_memory::MemoryRetention,
+    },
+    AttachmentReservation, BindError, BindingState, BlobEraserPort, BlobKey, BlobRef,
+    BlobStoreError, BlobStoreIdentityPort, BlobStorePort, BoundBlobEraser, ContentStorePort,
+    CopyKind, GoneEvidence, PortError, ReservationState, RetainedCopy, RetentionRecords,
+    RetentionTrackerPort, Uuid,
 };
 
 const LEDGER: Uuid = Uuid::from_u128(0x30_0001);
@@ -558,6 +568,219 @@ impl RetentionTrackerPort for LostRace {
     async fn bind_blob_store(&self, _store_id: Uuid) -> Result<Uuid, PortError> {
         Ok(self.winner)
     }
+}
+
+/// A ledger whose binding can be made unreadable, to prove that a live
+/// wrapper treats a read error as no binding.
+#[derive(Default)]
+struct FlakyLedger {
+    inner: MemoryRetention,
+    unreadable: AtomicBool,
+}
+
+#[async_trait]
+impl RetentionTrackerPort for FlakyLedger {
+    async fn register(&self, copy: &RetainedCopy) -> Result<RetainedCopy, PortError> {
+        self.inner.register(copy).await
+    }
+
+    async fn mark_gone(
+        &self,
+        request_event_id: Uuid,
+        kind: CopyKind,
+        label: &str,
+        at_micros: i64,
+        evidence: GoneEvidence,
+    ) -> Result<Option<RetainedCopy>, PortError> {
+        self.inner
+            .mark_gone(request_event_id, kind, label, at_micros, evidence)
+            .await
+    }
+
+    async fn attest(
+        &self,
+        request_event_id: Uuid,
+        kind: CopyKind,
+        at_micros: i64,
+    ) -> Result<(), PortError> {
+        self.inner.attest(request_event_id, kind, at_micros).await
+    }
+
+    async fn load(&self, request_event_id: Uuid) -> Result<RetentionRecords, PortError> {
+        self.inner.load(request_event_id).await
+    }
+
+    async fn blob_store_binding(&self) -> Result<Option<Uuid>, PortError> {
+        if self.unreadable.load(Ordering::SeqCst) {
+            return Err(PortError::Unavailable("the ledger is unreadable".into()));
+        }
+        self.inner.blob_store_binding().await
+    }
+
+    async fn bind_blob_store(&self, store_id: Uuid) -> Result<Uuid, PortError> {
+        self.inner.bind_blob_store(store_id).await
+    }
+}
+
+#[tokio::test]
+async fn a_live_binding_counts_from_the_verdict_after_the_ledger_is_bound() {
+    let probe = Probe::with_marker(Some(LEDGER)).await;
+    let ledger = Arc::new(FlakyLedger::default());
+    let live = BoundBlobEraser::live(probe.as_store(), ledger.clone());
+
+    // Built over an unbound ledger: nothing is confirmed yet.
+    assert_eq!(live.state().await, BindingState::Unbound);
+    assert!(matches!(
+        live.get(&absent(5)).await,
+        Err(BlobStoreError::Storage(_))
+    ));
+    assert!(matches!(
+        live.confirm_key_unretained(&key(5)).await,
+        Err(BlobStoreError::Storage(_))
+    ));
+
+    // The operator binds the running installation: the very next verdict counts.
+    assert_eq!(ledger.bind_blob_store(LEDGER).await, Ok(LEDGER));
+    assert_eq!(live.state().await, BindingState::Bound);
+    assert_eq!(
+        live.get(&absent(5)).await,
+        Err(BlobStoreError::Missing(key(5)))
+    );
+    assert_eq!(live.confirm_key_unretained(&key(5)).await, Ok(()));
+
+    // A ledger that cannot be read confirms nothing, and counts again once
+    // it can be read.
+    ledger.unreadable.store(true, Ordering::SeqCst);
+    assert_eq!(live.state().await, BindingState::Unbound);
+    assert!(matches!(
+        live.confirm_unretained().await,
+        Err(BlobStoreError::Storage(_))
+    ));
+    ledger.unreadable.store(false, Ordering::SeqCst);
+    assert_eq!(live.state().await, BindingState::Bound);
+
+    // A store marked with another id is a mismatch against the live binding.
+    let foreign = Probe::with_marker(Some(OTHER)).await;
+    let wrong = BoundBlobEraser::live(foreign.as_store(), ledger);
+    assert_eq!(wrong.state().await, BindingState::Mismatch);
+}
+
+/// A reservation of `key(n)` that expired long before the pass below runs.
+async fn reserve_expired(content: &MemoryCommitPort, n: u128) -> BlobKey {
+    let reserved = key(n);
+    content
+        .reserve_attachment(&AttachmentReservation {
+            key: reserved,
+            principal_id: Uuid::from_u128(1),
+            topic_id: Uuid::from_u128(2),
+            state: ReservationState::Reserved,
+            reserved_at_micros: 1,
+            expires_at_micros: 5_000_000,
+            target_material_id: None,
+        })
+        .await
+        .expect("reserve the upload");
+    reserved
+}
+
+/// One cleanup pass at a time after every reservation above has expired.
+async fn reclaim(content: &MemoryCommitPort, blobs: &dyn BlobEraserPort) -> ReclaimReport {
+    reclaim_expired(
+        content,
+        blobs,
+        &FakeClock::new(10_000),
+        &AttachmentLifecycle::committed(),
+    )
+    .await
+    .expect("a cleanup pass")
+}
+
+async fn reservation_state(content: &MemoryCommitPort, reserved: BlobKey) -> ReservationState {
+    content
+        .reservation(&reserved)
+        .await
+        .expect("read the reservation")
+        .expect("the reservation stands")
+        .state
+}
+
+#[tokio::test]
+async fn reclaim_through_a_store_the_ledger_is_not_bound_to_leaves_the_row_reclaiming() {
+    let cases = [
+        ("empty store without a marker", Some(LEDGER), None),
+        ("another installation's marker", Some(LEDGER), Some(OTHER)),
+        ("unbound ledger", None, Some(LEDGER)),
+    ];
+    for (name, ledger, marker) in cases {
+        let content = MemoryCommitPort::default();
+        let original = Probe::with_marker(Some(LEDGER)).await;
+        let reserved = reserve_expired(&content, 6).await;
+        let (reference, bytes) = store_object(&original.inner, 6).await;
+        let retention = Arc::new(MemoryRetention::new());
+        if let Some(id) = ledger {
+            retention
+                .bind_blob_store(id)
+                .await
+                .expect("bind the ledger");
+        }
+        let wrong = Probe::with_marker(marker).await;
+        let blobs = BoundBlobEraser::live(wrong.as_store(), retention);
+
+        let report = reclaim(&content, &blobs).await;
+
+        assert!(report.reclaimed.is_empty(), "{name}: nothing is reclaimed");
+        assert_eq!(report.failed.len(), 1, "{name}: the pass reports the row");
+        assert_eq!(report.failed[0].0, reserved, "{name}: the failed key");
+        assert_eq!(
+            reservation_state(&content, reserved).await,
+            ReservationState::Reclaiming,
+            "{name}: the row stays reclaiming for the next pass"
+        );
+        assert_eq!(
+            original.inner.get(&reference).await,
+            Ok(bytes),
+            "{name}: the ledger's own store keeps the object"
+        );
+        assert_eq!(
+            wrong.inner.read_identity().await.expect("read the marker"),
+            marker,
+            "{name}: the pass created or changed no marker"
+        );
+    }
+}
+
+#[tokio::test]
+async fn reclaim_through_the_bound_store_finishes_the_row_also_after_a_later_bind() {
+    let content = MemoryCommitPort::default();
+    let store = Probe::with_marker(Some(LEDGER)).await;
+    let reserved = reserve_expired(&content, 7).await;
+    let (reference, _) = store_object(&store.inner, 7).await;
+    let retention = Arc::new(MemoryRetention::new());
+    let blobs = BoundBlobEraser::live(store.as_store(), retention.clone());
+
+    // The ledger is not bound yet: the delete passes through, but the absence
+    // is not proven, so the row is not finished.
+    let first = reclaim(&content, &blobs).await;
+    assert!(first.reclaimed.is_empty());
+    assert_eq!(first.failed.len(), 1);
+    assert_eq!(
+        reservation_state(&content, reserved).await,
+        ReservationState::Reclaiming
+    );
+
+    // The operator binds the running installation: the next pass finishes it.
+    assert_eq!(retention.bind_blob_store(LEDGER).await, Ok(LEDGER));
+    let second = reclaim(&content, &blobs).await;
+    assert_eq!(second.reclaimed, vec![reserved]);
+    assert!(second.failed.is_empty());
+    assert_eq!(
+        reservation_state(&content, reserved).await,
+        ReservationState::Reclaimed
+    );
+    assert_eq!(
+        store.inner.get(&reference).await,
+        Err(BlobStoreError::Missing(reserved))
+    );
 }
 
 #[tokio::test]

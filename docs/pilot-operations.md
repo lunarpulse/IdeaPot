@@ -752,7 +752,7 @@ blockers=<code>,<code>` on stdout and **exit 19**. It sums, and each missing pie
 | Code | Means |
 |------|-------|
 | `texts-not-removed` | A stored text of the request is still readable, or has no erasure record, or the store could not be read. |
-| `blobs-not-removed` | A file key still reads, a version, delete marker, retention or legal hold is still listed under a file key in the S3 bucket, a key's version history cannot be read to the end, no blob store could be opened (`IDEAPOT_BLOB_BACKEND` and its settings), or the bucket's retention settings cannot be confirmed. The same holds when the blob store that was opened is not the one the ledger is bound to (the ledger has no binding, the store has no marker or another installation's: 8.30, `deletion-store check`), because an absence read there proves nothing; the line then says `blobs=present`. The same holds for an upload reserved for the material that no revision committed, and its key stays open until the upload's write has ended (the reservation has expired and is no longer reserved, and no put is outstanding). An unreadable key history is the same refusal as an unreadable bucket setting; there is no separate code or exit code (still 19). |
+| `blobs-not-removed` | A file key still reads, a version, delete marker, retention or legal hold is still listed under a file key in the S3 bucket, a key's version history cannot be read to the end, no blob store could be opened (`IDEAPOT_BLOB_BACKEND` and its settings), or the bucket's retention settings cannot be confirmed. The same holds when the blob store that was opened is not the one the ledger is bound to (the ledger has no binding, the store has no marker or another installation's: 8.30, `deletion-store check`), because an absence read there proves nothing; the line then says `blobs=present`, and the server's own removal and progress read (8.37) give the same `removing` with this code when its store is not the bound one. The same holds for an upload reserved for the material that no revision committed, and its key stays open until the upload's write has ended (the reservation has expired and is no longer reserved, and no put is outstanding). An unreadable key history is the same refusal as an unreadable bucket setting; there is no separate code or exit code (still 19). |
 | `trace-incomplete:<n>` | `n` AI outputs have no recorded provenance: whether they rest on the original is unknown. |
 | `record-not-durable` | No verified recovery record holds the request's own deletion effect together with its `RequestAccepted` (`record=unchecked` when no record is configured; `record=not-accepted` when the effect has no acceptance yet: run `recovery-resolve`; `record=not-in-record` when the record holds only another request's effect), or the ledger does not reflect it (`record=not-reflected`). With `record=durable:<n>`, `n` is the record segment that holds the request's `RequestAccepted` (before 8.29 it was the segment of the deletion intent; the acceptance is usually the next segment). |
 | `copy-retained:<kind>:until\|elapsed\|unknown` | A registered copy is not confirmed gone: its known retention end is ahead, has passed, or is not known. |
@@ -820,8 +820,16 @@ from that store.
   deletion request, `recovery-apply` and `recovery-check --with-db`. Each such read first reads the marker of **that** store
   and compares it with the ledger's id, every time. A missing, different or unreadable marker, or a ledger without a
   binding, makes the read unconfirmed (`blobs-not-removed`, `attest` exit 21, `recovery-check --require-applied` exit 16,
-  `recovery-apply` exit 17). An object that is present is present in any store, and writes and deletes are unchanged. The
-  server and the daemon keep the store they are configured with.
+  `recovery-apply` exit 17). An object that is present is present in any store, and writes and deletes are unchanged.
+- **The server and the daemon are gated too (8.37).** Both wrap the store they are configured with and read the ledger's
+  binding **on every judgment**, so a binding made while they run counts from the next judgment without a restart. The
+  server's removal pass (the first removal after a request, **Check again** and the progress read) reads a file as removed
+  only from the bound store: from any other (an empty one, another installation's, an unbound ledger) the row stays
+  `removing` with `blobs-not-removed`, never "Deletion confirmed". The daemon's cleanup of expired upload reservations
+  deletes the object, then proves the key absent in the same store, and marks the reservation `Reclaimed` only when that
+  proof holds; otherwise the reservation stays `Reclaiming`, the pass reports it failed (`--once` exits non-zero) and the
+  next pass retries it. Reading, uploading and removing attachments elsewhere use the store as before, and requests that do
+  not need a file confirmation (text removal, uploads, reads) work on an unbound installation.
 - **Nothing registers a store by itself.** No status, statement, removal pass, check or restore writes a binding or a
   marker. Only `deletion-store bind` does.
 
@@ -870,7 +878,11 @@ scripts/pilot-release.sh compose run --rm --no-deps -T app /app/cli deletion-sto
 scripts/pilot-release.sh compose run --rm --no-deps -T app /app/cli deletion-store check
 ```
 
-Until this runs, no file original reads as removed (`deletion-status` says `blobs=present`) and `attest` is refused. Take a new backup
+Until this runs, no file original reads as removed (`deletion-status` says `blobs=present`, and so does the server's removal
+and progress read: the row stays `removing` with `blobs-not-removed`) and `attest` is refused, and the daemon leaves every
+expired upload reservation `Reclaiming` (reported failed each pass, so storage held by abandoned uploads is not released).
+**Run this step before relying on file deletion or reservation cleanup** after upgrading to a release with 8.37; the running
+server and daemon need no restart, they read the binding on their next judgment or pass. Take a new backup
 afterwards: a backup carries the binding in the dump and the marker in the bucket copy, so only a backup taken after the
 connection restores a bound installation.
 

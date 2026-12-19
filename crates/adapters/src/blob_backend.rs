@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use ideapot_application::{BlobEraserPort, BlobStoreIdentityPort, BlobStorePort};
+use ideapot_application::{BlobStoreIdentityPort, BlobStorePort};
 
 use crate::{local_blob::LocalBlobStore, s3_blob::S3BlobStore};
 
@@ -15,23 +15,14 @@ pub const BLOB_BACKEND_ENV: &str = "IDEAPOT_BLOB_BACKEND";
 /// The configured blob store; an `s3` bucket that versions or locks objects,
 /// or cannot be inspected, is an error.
 pub async fn blob_store_from_env() -> Result<Arc<dyn BlobStorePort>, String> {
-    let eraser: Arc<dyn BlobEraserPort> = blob_eraser_from_env().await?;
-    Ok(eraser)
-}
-
-/// The configured blob store in its deleting role (same selection and the
-/// same bucket checks as [`blob_store_from_env`]), for the pass that removes
-/// the bytes of a deletion request again after a restore. Server, daemon and
-/// seed use it as it is; the identity marker (8.30) is only reached through
-/// [`blob_identity_store_from_env`].
-pub async fn blob_eraser_from_env() -> Result<Arc<dyn BlobEraserPort>, String> {
-    let store: Arc<dyn BlobEraserPort> = blob_identity_store_from_env().await?;
+    let store: Arc<dyn BlobStorePort> = blob_identity_store_from_env().await?;
     Ok(store)
 }
 
 /// The configured blob store with its identity marker (same selection and the
 /// same bucket checks as [`blob_store_from_env`]), for the operator commands
-/// that bind the ledger to a store or read absence only from the bound one.
+/// that bind the ledger to a store, and for the server and daemon, which wrap
+/// it in a `BoundBlobEraser` to read absence only from the bound one (8.37).
 pub async fn blob_identity_store_from_env() -> Result<Arc<dyn BlobStoreIdentityPort>, String> {
     match std::env::var(BLOB_BACKEND_ENV).as_deref() {
         Ok("local") | Ok("") | Err(std::env::VarError::NotPresent) => {

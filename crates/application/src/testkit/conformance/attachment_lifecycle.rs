@@ -3,7 +3,7 @@
 //! transition, the commit/cleanup race and daemon cleanup recovery.
 //!
 //! Runs against any persistence backend through a [`PersistenceHarness`] and
-//! any [`BlobStorePort`]; the transcript names no backend or blob store, so
+//! any [`BlobEraserPort`]; the transcript names no backend or blob store, so
 //! every combination must produce the same text. Time is a testkit fixed
 //! clock, crashes are replayed by stopping the cleanup steps part-way, and
 //! commit-stage failures use the harness fault hooks.
@@ -56,7 +56,7 @@ fn pdf(marker: u128) -> Vec<u8> {
 }
 
 /// Blob store whose deletes always fail: the cleanup delete-failure fault.
-struct FailingDeletes<'a>(&'a dyn BlobStorePort);
+struct FailingDeletes<'a>(&'a dyn BlobEraserPort);
 
 #[async_trait]
 impl BlobStorePort for FailingDeletes<'_> {
@@ -71,10 +71,20 @@ impl BlobStorePort for FailingDeletes<'_> {
     }
 }
 
+#[async_trait]
+impl BlobEraserPort for FailingDeletes<'_> {
+    async fn confirm_unretained(&self) -> Result<(), BlobStoreError> {
+        self.0.confirm_unretained().await
+    }
+    async fn confirm_key_unretained(&self, key: &BlobKey) -> Result<(), BlobStoreError> {
+        self.0.confirm_key_unretained(key).await
+    }
+}
+
 struct Suite<'a, H: PersistenceHarness> {
     harness: &'a H,
     p: PersistencePorts,
-    blobs: &'a dyn BlobStorePort,
+    blobs: &'a dyn BlobEraserPort,
     owner: Uuid,
     topic: Uuid,
     clock: FakeClock,
@@ -179,7 +189,7 @@ impl<H: PersistenceHarness> Suite<'_, H> {
     async fn reclaim_with(
         &self,
         at_ms: i64,
-        blobs: &dyn BlobStorePort,
+        blobs: &dyn BlobEraserPort,
     ) -> crate::services::attachments::ReclaimReport {
         self.clock.set_time(at_ms);
         reclaim_expired(self.p.content.as_ref(), blobs, &self.clock, &self.lifecycle)
@@ -314,7 +324,7 @@ fn attachment(blob: BlobRef) -> MaterialAttachment {
 
 /// Executes every lifecycle scenario against one fresh persistence store and
 /// `blobs`, returning the backend-neutral transcript.
-pub async fn run(h: &impl PersistenceHarness, blobs: &dyn BlobStorePort) -> String {
+pub async fn run(h: &impl PersistenceHarness, blobs: &dyn BlobEraserPort) -> String {
     let owner = h.fixture_principals()[0];
     let topic = Uuid::from_u128(600);
     let suite = Suite {

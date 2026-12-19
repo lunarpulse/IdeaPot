@@ -47,6 +47,20 @@ async fn health() -> &'static str {
     "ok"
 }
 
+/// The deletion pass's blob store: absence counts only from the store the
+/// ledger is bound to, read live so a later bind counts without a restart
+/// (8.37). `main` composes the runtime's eraser through this.
+#[cfg(feature = "server")]
+pub fn deletion_blob_eraser(
+    blob_identity: Arc<dyn ideapot_application::BlobStoreIdentityPort>,
+    retention: Arc<dyn ideapot_application::RetentionTrackerPort>,
+) -> Arc<dyn ideapot_application::BlobEraserPort> {
+    Arc::new(ideapot_application::BoundBlobEraser::live(
+        blob_identity,
+        retention,
+    ))
+}
+
 /// Operational routes that bypass the auth/Origin layers.
 #[cfg(feature = "server")]
 fn operational_routes() -> Router {

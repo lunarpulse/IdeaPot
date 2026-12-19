@@ -14,7 +14,10 @@
 //! the removal as unconfirmed. An object that is present is present in any
 //! store, and `put` and `delete` pass through unchanged: only the proof of
 //! absence is gated. The marker is read each time (no cache) and reading never
-//! creates or changes it.
+//! creates or changes it. The operator commands pass the binding they read once
+//! ([`BoundBlobEraser::new`]); the long-lived server and daemon read it from the
+//! ledger on every verdict ([`BoundBlobEraser::live`], 8.37), so a bind made
+//! while they run counts from the next verdict.
 //!
 //! [`bind_blob_store`] is the one place that writes a binding. It is run by an
 //! explicit operator command and never by a status, a statement or a restore.
@@ -55,23 +58,52 @@ impl BindingState {
     }
 }
 
+/// Where a [`BoundBlobEraser`] gets the ledger's binding from.
+enum LedgerBinding {
+    /// Read once by the caller (the operator commands).
+    Fixed(Option<Uuid>),
+    /// Read from the ledger on every verdict (the long-lived server and daemon,
+    /// which see an operator's later bind without a restart).
+    Live(Arc<dyn RetentionTrackerPort>),
+}
+
 /// A blob store whose absence answers are gated by the ledger's binding.
 pub struct BoundBlobEraser {
     inner: Arc<dyn BlobStoreIdentityPort>,
-    ledger_id: Option<Uuid>,
+    ledger: LedgerBinding,
 }
 
 impl BoundBlobEraser {
     /// `ledger_id` is the ledger's binding as read by the caller; `None` when
     /// it is unbound or could not be read (nothing is then confirmed).
     pub fn new(inner: Arc<dyn BlobStoreIdentityPort>, ledger_id: Option<Uuid>) -> Self {
-        Self { inner, ledger_id }
+        Self {
+            inner,
+            ledger: LedgerBinding::Fixed(ledger_id),
+        }
+    }
+
+    /// Reads the ledger's binding on every verdict, so a binding made after
+    /// this wrapper was built counts at once. A read error counts as no
+    /// binding (nothing is then confirmed).
+    pub fn live(
+        inner: Arc<dyn BlobStoreIdentityPort>,
+        retention: Arc<dyn RetentionTrackerPort>,
+    ) -> Self {
+        Self {
+            inner,
+            ledger: LedgerBinding::Live(retention),
+        }
     }
 
     /// Reads the marker of the wrapped store now and compares it with the
     /// ledger's id.
     pub async fn state(&self) -> BindingState {
-        let Some(ledger) = self.ledger_id else {
+        let ledger = match &self.ledger {
+            LedgerBinding::Fixed(id) => *id,
+            LedgerBinding::Live(retention) => retention.blob_store_binding().await.ok().flatten(),
+        };
+        let Some(ledger) = ledger else {
             return BindingState::Unbound;
         };
         match self.inner.read_identity().await {

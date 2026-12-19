@@ -1,6 +1,7 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! AD-12 attachment lifecycle: the one path that stores attachment bytes
-//! (reserve, then put) and the daemon cleanup pass (claim, delete, finish).
+//! (reserve, then put) and the daemon cleanup pass (claim, delete, prove the
+//! key absent, finish).
 //!
 //! A reservation binds a blob key to the uploading principal and topic until
 //! it expires. A registration commit turns it `Committed` in the same
@@ -10,9 +11,9 @@
 use super::material_deletion::deletion_guard_key;
 use super::workbench::{allowed_materials, Fold};
 use crate::{
-    attachment_lifecycle::AttachmentLifecycle, AccessService, AttachmentReservation, BlobKey,
-    BlobRef, BlobStoreError, BlobStorePort, ClockPort, CommitPort, ContentStorePort, IdPort,
-    IdempotencyKey, PortError, ReservationState, Uuid, WorkbenchReadPort,
+    attachment_lifecycle::AttachmentLifecycle, AccessService, AttachmentReservation,
+    BlobEraserPort, BlobKey, BlobRef, BlobStoreError, BlobStorePort, ClockPort, CommitPort,
+    ContentStorePort, IdPort, IdempotencyKey, PortError, ReservationState, Uuid, WorkbenchReadPort,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -279,12 +280,14 @@ pub struct ReclaimReport {
 }
 
 /// One cleanup pass: claims expired reservations (and any left `Reclaiming`
-/// by an interrupted pass), deletes each blob, then marks it `Reclaimed`.
-/// A failed delete or finish leaves the row `Reclaiming` and is reported;
-/// a failed claim aborts the pass before any delete.
+/// by an interrupted pass), deletes each blob, proves the key absent from the
+/// store (`confirm_key_unretained`; a delete is idempotent, so its success
+/// says nothing about which store held the object), then marks it `Reclaimed`.
+/// A failed delete, proof or finish leaves the row `Reclaiming` and is
+/// reported; a failed claim aborts the pass before any delete.
 pub async fn reclaim_expired(
     content: &dyn ContentStorePort,
-    blobs: &dyn BlobStorePort,
+    blobs: &dyn BlobEraserPort,
     clock: &dyn ClockPort,
     lifecycle: &AttachmentLifecycle,
 ) -> Result<ReclaimReport, PortError> {
@@ -294,6 +297,10 @@ pub async fn reclaim_expired(
     let mut report = ReclaimReport::default();
     for reservation in claimed {
         if let Err(error) = blobs.delete(&reservation.key).await {
+            report.failed.push((reservation.key, error.to_string()));
+            continue;
+        }
+        if let Err(error) = blobs.confirm_key_unretained(&reservation.key).await {
             report.failed.push((reservation.key, error.to_string()));
             continue;
         }

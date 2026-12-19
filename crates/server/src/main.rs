@@ -236,10 +236,15 @@ fn main() {
         // both backends; the commit only carries their digest-bound reference.
         // `IDEAPOT_BLOB_BACKEND` selects local files or an S3 bucket, which
         // must pass the AD-12 versioning/object-lock check before startup.
-        let blob_eraser = runtime
-            .block_on(ideapot_adapters::blob_backend::blob_eraser_from_env())
+        let blob_identity = runtime
+            .block_on(ideapot_adapters::blob_backend::blob_identity_store_from_env())
             .unwrap_or_else(|error| panic!("blob store must be available: {error}"));
-        let blob_store: Arc<dyn ideapot_application::BlobStorePort> = blob_eraser.clone();
+        // Attachment reads, writes and removals use the plain store; only the
+        // deletion pass's proof of absence is gated by the ledger's binding,
+        // read live so an operator's later bind counts without a restart (8.37).
+        let blob_store: Arc<dyn ideapot_application::BlobStorePort> = blob_identity.clone();
+        let blob_eraser =
+            ideapot_server::deletion_blob_eraser(blob_identity, composition.retention.clone());
         // Epic 11: the operator's online sources; a bad config file stops startup.
         let connector = runtime
             .block_on(ideapot_server::connectors::connector_from_env())
