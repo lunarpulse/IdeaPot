@@ -1,0 +1,68 @@
+---
+title: "Operations envelope run record: sample measurement, pilot deploy and rollback, an alert firing (operator)"
+type: 'chore'
+ticket: 16
+created: '2026-12-19'
+status: in-progress
+baseline_revision: 'e6d4a5f30680cbda4ef9eb80e5009682e8d0af9c'
+route: 'oneshot'
+route_source: 'auto'
+risk: 'medium'
+review: 'none'
+review_source: 'auto'
+lenses_ran: []
+review_loop_iteration: 0
+followup_review_recommended: false
+context:
+  - '{project-root}/docs/pilot-operations.md'
+  - '{project-root}/docs/pilot-records.md'
+  - '{project-root}/config/pilot/input-budget.json'
+warnings: []
+deferred: []
+blocked_at: "2026-12-19"
+blocked_reason: "Agent record form and measurement script done; the operator has not measured the sample, deployed, rolled back or recorded an alert yet"
+---
+
+## Implementation Notes
+
+oneshot route: the agent's part of 13.16 is a measurement script, a record form and the wiring of the script's self-test. The operator's part (a real sample, the OQ-5 decision, the budget commit, one promotion with a migration, one rollback, one alert that fired, the records) is pending, so the ticket stays open.
+
+**What OQ-5 bounds.** `config/pilot/input-budget.json` (version 5, `basis` now `fixture`, applied through `IDEAPOT_INPUT_BUDGET_PATH=/config/pilot/input-budget.json`): per-channel size limits (`pdf.max_bytes`, `pdf.max_pages`, `docx.max_bytes`, `docx.max_uncompressed_bytes`, `docx.max_entries`, `image.max_bytes`, `extraction.max_chars` and the timeout and concurrency keys) and the connector, web, git, conversation and version-diff limits. No document defines a rule that derives a limit from a measurement, so the script prints measurements only and the form says the operator decides, key by key, with a dated block each (value, date, who, derived from which measurement line, `kept` allowed with a reason). `IDEAPOT_QUESTION_LIMIT` (OQ-4) is not part of this decision (14.10 owns it).
+
+**Made.**
+- `scripts/measure-pilot-sample.sh` (`<dir>` and `--self-test`): file count, empty files, symlinks skipped, total/p50/p90/p99/max bytes overall and per class (`pdf`, `docx`, `image`, `text`, `other`), per allow-listed extension counts (anything else is `other`, so a name cannot leak through an extension), and for text-like files characters as Unicode scalar values. It prints no name, path, content or hash; it reads only (temporary files go under a physically resolved `TMPDIR` that is refused when inside the sample); it never follows links and refuses a link that points outside the root, an unreadable or empty directory.
+- `docs/pilot-envelope-run.md`: rules; section 1 measurement, result form and dated decision form; section 2 applying the values and confirming the profile uses them (committed file, new image, release `config_dir` snapshot `cmp`, services up, two synthetic upload checks); section 3 deployment with a migration; section 4 rollback with the compatibility-guard result and observed levels; section 5 one alert firing (the least invasive provocation is repointing the `ideapot` scrape target so `IdeaPotInstanceNotScraped` fires, with owner and channel decision); pass rule; where to record (the operator's deployment record, outside the repository); what it unblocks (13.17, then 11.14).
+- `cargo xtask verify` runs `scripts/measure-pilot-sample.sh --self-test` as "Pilot sample measurement script self-test".
+
+**Checks against the repository.** Keys and files follow `config/pilot/input-budget.json`, `docker-compose.pilot.yml` and `docs/pilot-operations.md`; the promote and rollback messages quoted in the form are the ones `scripts/pilot-release.sh` prints (`embeds migrations up to`, `recovery record ok`, `live state (...) is within what ... supports`, `done`, `rollback to <tag> REFUSED:`). No command was invented beyond `cmp` and the promote, rollback and status commands of `pilot-operations.md`. The alert provocation is a Prometheus configuration change (no product behaviour is invented); the repository sends no notification, which the form states. `check-pilot-records.sh` has fixed per-step fields tied to `pilot-records.md`; extending it to a second form is not small, so no checker was added and the form says nothing machine-checks it.
+
+## Review Triage Log
+
+Two independent read-only passes (`omp -p` children with read, grep and glob only) over the document and the script, against `pilot-operations.md`, `pilot-records.md`, `pilot-release.sh` and the budget file. Names, paths and content in output, injection, glob and newline-in-name handling, key names and invented commands were checked.
+
+| Finding | Class | Action |
+|---|---|---|
+| A rollback refusal can be the phase-1 recovery-record refusal (`rollback <tag> REFUSED: the recovery record...`) as well as the compatibility guard's `rollback to <tag> REFUSED:` | patch | Form defines the guard result by the `rollback to <tag> REFUSED:` line and says any other refusal is not a guard observation |
+| A refusal prints only the exceeded number, not both live numbers | patch | Form allows `not printed` for the other |
+| A rollback restores the target's own config snapshot: an older target brings the old budget back, so the run could end with the fixture values | patch | Form requires the final current release to carry the decided budget (`cmp` again) and adds a record line and a pass-rule item |
+| The checklist promotes without mentioning the pre-promotion backup, which 13.17 sets up later | patch | A checklist line: record that none exists yet, or take one |
+| `mktemp` ran before the "inside the sample" test, and a symlinked `TMPDIR` defeated a lexical comparison; the script could write into the sample | patch | `TMPDIR` is resolved physically and tested before `mktemp`; a self-test covers a `TMPDIR` reached through a link into the sample |
+| A failed read redirect printed bash's message with the full path | patch | The read runs in a brace group with stderr discarded |
+| `CDPATH` could put text into the resolved root | patch | `cd -P ... > /dev/null` |
+| A file swapped for a link or FIFO during the run; a link swapped after the scan | patch | Each file is tested `-f`, readable and not a link right before it is read; header and form say the sample must not change while it runs |
+| Doc said the script "writes nothing", banner line not mentioned, character count approximate for non-UTF-8 text not stated | patch | Wording corrected |
+| Mount points inside the sample are crossed (`-xdev` absent); small samples make percentiles equal single files; no machine check that the form stays unfilled | none | Kept: a mount in the sample is the operator's choice and its numbers are still aggregates; documented that nothing checks the form |
+
+Patches 9, deferred 0, rejected 0 (3 informational items kept).
+
+## Verification
+
+**Manual checks:** `scripts/measure-pilot-sample.sh --self-test` (exit 0); one run on a throwaway synthetic directory under `/tmp` with names holding spaces and a newline, a link inside it and a link out of it: the output held numbers only, the escaping link was refused with exit 1 and no name, the directory was deleted afterwards. The operator's real run on the pilot host is not performed.
+
+## Auto Run Result
+
+- **Status: `built`. The operator's measurement, decision, deployment, rollback and alert record are pending; the ticket is not `done`.** No pass is recorded.
+- Changed: added `scripts/measure-pilot-sample.sh`, `docs/pilot-envelope-run.md` and this plan; wired the script's self-test into `cargo xtask verify` (`xtask/src/main.rs`).
+- Review: two read-only passes, 9 patches applied (see the log).
+- Still the operator's: collect and measure the sample and fill the result form; decide the OQ-5 values (dated, per key), edit and commit `config/pilot/input-budget.json` and its `basis`; build the new image and promote it with a migration (tag B over tag A), check the snapshot equals the committed file and the two synthetic upload checks; run one rollback and record the guard result and levels; provoke one alert criterion, record the firing, owner and channel and the confirmed thresholds; copy all blocks to the deployment record outside the repository. Then 13.16 can be marked `done` and 13.17 started.
+- Remaining risk: the real sample's shape, the migration pair of images, the guard's outcome on the real database and Prometheus's behaviour on the host are untested until the operator runs them.

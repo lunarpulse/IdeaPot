@@ -257,6 +257,10 @@ fn cmd_verify() -> i32 {
         run_pilot_run_env_self_test(),
     );
     run(
+        "Pilot sample measurement script self-test",
+        run_pilot_measure_sample_self_test(),
+    );
+    run(
         "Pilot backup rehearsal self-test",
         run_pilot_backup_rehearsal_self_test(),
     );
@@ -856,6 +860,12 @@ fn run_pilot_records_check() -> Result<(), String> {
 /// operator key refused by name, the source never written and the result mode 0600. Needs only bash and openssl.
 fn run_pilot_run_env_self_test() -> Result<(), String> {
     run_shell_script(&repo_root(), "scripts/pilot-run-env.sh", "--self-test")
+}
+
+/// The sample measurement script's own offline self-test (13.16): aggregate numbers on a synthetic directory, no names
+/// or content printed, an escaping symlink, an empty and an unreadable directory refused. Needs only bash and coreutils.
+fn run_pilot_measure_sample_self_test() -> Result<(), String> {
+    run_shell_script(&repo_root(), "scripts/measure-pilot-sample.sh", "--self-test")
 }
 
 /// The backup rehearsal's own offline self-test: its helper functions (port, migration number, field and line parsing,
