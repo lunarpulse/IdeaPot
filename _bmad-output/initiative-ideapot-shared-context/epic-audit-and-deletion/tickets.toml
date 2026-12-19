@@ -483,3 +483,20 @@ after = [35]
 hitl = false
 risk = "medium"
 references = ["_bmad-output/initiative-ideapot-shared-context/epic-audit-and-deletion/story-untitled-36-plan.md", "_bmad-output/initiative-ideapot-shared-context/deferred-work.md#836-원자료-삭제-뒤-모델이-파생-본문을-보내거나-다시-저장하지-못하게-한다-2026-12-18"]
+
+[[entry]]
+id = 39
+type = "story"
+title = "공유 요약에서 삭제 요청된 원자료에 의존하는 주장과 분쟁을 제외한다"
+description = "공유 요약을 만들기 전에 원자료 삭제가 접수됐다면, 그 자료의 변경 사건에 의존하는 관점은 모델에 보내거나 요약의 출처로 남기지 않는다."
+verify = """
+1. 제품 코드 변경 전에 실패 시험부터 작성한다. 원자료와 무관한 기존 답변 하나만 선택하고 자료는 선택하지 않는다. 표식 있는 주장이 인용한 원자료를 개정하거나 철회한 뒤 삭제를 접수하고 공유 요약을 만든다. 요청 없는 대조군에서는 실제 공급자 프롬프트와 그 내용을 반영한 저장 요약 본문에 표식이 있고, 출처의 used_content에는 주장 본문 참조가, used_event_ids에는 변경 사건이 있어야 한다. 요청이 있으면 세 곳 모두에서 해당 근거가 빠져야 한다. 8.3에 의해 조회 시 가려진 요약은 전송·저장 차단의 증거가 아니다. 공급자 입력과 저장된 원본을 직접 확인한다. 재현되지 않는 경우에는 같은 대조군과 입력 조립·가시성·선택 입력 검사 경로로 반증을 기록한다.
+2. 재현된 경로에는 8.38의 perspectives_unrequested와 lineage_requested를 재사용한다. 주장 또는 분쟁의 어느 한쪽 주장이 해당하면 본문을 읽기 전에 기록 전체를 빼고 기존 보류 표지만 쓴다. 분쟁 문구는 전송하지 않고 관계 사건도 요약의 used_event_ids에 남기지 않는다. 같은 요약의 무관한 관점은 계속 전달되며 요약을 저장하고 읽을 수 있다. 삭제 요청만 있고 인용 뒤 개정·철회가 없는 경우 독립적인 주장은 남는다.
+3. 에픽 Notes의 선택 입력 원칙을 별도로 검증한다. 선택한 답변이 해당 주장의 변경 사건을 출처로 쓰거나 선택한 자료 자체가 삭제 요청됐으면, 다른 정상 입력이 함께 있어도 공급자 호출·과금·새 요약 저장 없이 기존 방식으로 거절한다. 숨은 자료 ID나 삭제 사실을 드러내지 않는다. 기존 요약의 의존 본문 보류와 호출 중 삭제에 대한 8.28의 가드는 유지한다.
+4. cargo test -p ideapot-application --test deletion_dependents summary_requested_lineage 로 수정 전후 결과를 기록한다. 메모리·Turso·PG의 공용 model_admission 시나리오는 각각 persistence_conformance, turso_persistence_conformance (--features turso), pg_persistence_conformance (--features pg, -- --include-ignored)에서 실제 실행 건수와 결과를 기록한다. 서비스 재현 시험과 저장소 가드 검증을 구분한다.
+5. cargo test -p ideapot-application --tests 및 공유 요약을 다루는 서버 시험 대상(ai_jobs_progress_access 포함)이 통과해야 한다. cargo xtask verify 통과 후 마지막에 cargo test --workspace --no-fail-fast 를 한 번 실행해 전체 결과를 기록한다."""
+covers = ["AD-4", "AD-12"]
+after = [38]
+hitl = false
+risk = "medium"
+references = ["_bmad-output/initiative-ideapot-shared-context/epic-audit-and-deletion/story-untitled-38-plan.md", "_bmad-output/initiative-ideapot-shared-context/deferred-work.md#838-개인-질문에서-삭제-요청된-원자료에-의존하는-주장과-분쟁을-제외한다-2026-12-19"]
