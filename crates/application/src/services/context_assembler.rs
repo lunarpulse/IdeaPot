@@ -1239,6 +1239,31 @@ impl ContextAssembler {
             .contains_objection(objection_id)
     }
 
+    /// Whether the claim the objection is about cites an original whose
+    /// deletion was requested and whose lineage has a visible change; judged
+    /// from recorded citations and events before any body is read (the 8.36
+    /// `lineage_requested` rule). False when the objection or claim is not
+    /// found.
+    pub(crate) fn objection_rests_on_requested_lineage(
+        snapshot: &WorkbenchSnapshot,
+        viewer: Uuid,
+        fold: &super::workbench::Fold,
+        objection_id: Uuid,
+    ) -> bool {
+        let allowed = super::workbench::allowed_materials(viewer, snapshot, fold);
+        let Some(model) = super::workbench::objection_models(snapshot, &allowed)
+            .into_iter()
+            .find(|model| model.objection_id == objection_id)
+        else {
+            return false;
+        };
+        let Some(claim) = fold.claims.get(&model.claim_id) else {
+            return false;
+        };
+        let changes = visible_evidence_changes(snapshot, viewer, fold);
+        lineage_requested(fold, &changes, &claim.current)
+    }
+
     /// Use the same viewer-scoped projection and snapshot as the question's
     /// other perspectives; never reload an objection independently.
     pub(crate) fn selected_objection(

@@ -450,8 +450,14 @@ pub async fn ask_question_with_progress(
             &history_materials,
             objection_id,
         );
-    let carried =
-        super::context_assembler::ContextAssembler::perspectives(&workbench_snapshot, owner);
+    // A record whose citation lineage rests on an original whose deletion was
+    // requested is withheld like a connector-derived one (8.36 exclusion).
+    let perspective_fold = super::workbench::Fold::from_snapshot(&workbench_snapshot);
+    let carried = super::context_assembler::ContextAssembler::perspectives_unrequested(
+        &workbench_snapshot,
+        owner,
+        &perspective_fold,
+    );
     let withheld = carried.markers();
     let mut perspective_records = carried.records;
     if let Some(id) = objection_id {
@@ -462,9 +468,17 @@ pub async fn ask_question_with_progress(
         )
         .ok_or(AiSessionCommandError::NotFound)?;
         // Judged after the objection proved readable, so an unreadable or
-        // unknown id stays a plain `NotFound`.
+        // unknown id stays a plain `NotFound`. An objection on a connector
+        // source, or on a claim whose citation lineage rests on an original
+        // whose deletion was requested (8.36), is refused before any
+        // provider call.
         if super::context_assembler::ContextAssembler::objection_rests_on_unsent_source(
             &workbench_snapshot,
+            id,
+        ) || super::context_assembler::ContextAssembler::objection_rests_on_requested_lineage(
+            &workbench_snapshot,
+            owner,
+            &perspective_fold,
             id,
         ) {
             return Err(AiSessionCommandError::Invalid(
