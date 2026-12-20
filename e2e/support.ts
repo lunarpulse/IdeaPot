@@ -7091,19 +7091,20 @@ export async function expectWorkModeConfirm(page: Page, held: { unsent?: number;
  * A topic page's shell is complete: the server draws the document without the viewer's topic list and the browser
  * reads it a moment later, and only then does the shell name the topic. Until then the language form's `return_to` is
  * `/` and the work-mode control stands outside the context header (and is drawn again inside it when the list lands).
- * On a topic address this waits for the context header and for the navigation's `return_to` to hold the address path;
- * on any other address the shell is already complete.
+ * On a topic address this waits for the context header (`showKorean` also waits for the navigation's `return_to`, which a folded
+ * navigation does not draw); on any other address the shell is already complete.
  */
 export async function shellNamesTopic(page: Page): Promise<void> {
   const { pathname } = new URL(page.url());
   if (!pathname.startsWith("/topics/")) return;
   await expect(contextHeader(page)).toBeVisible();
-  await expect(workspaceNav(page).locator('input[name="return_to"]')).toHaveValue(pathname);
 }
 
 /** Switches to Korean with the navigation's own control once the shell names the topic; resolves when `html` is Korean. */
 export async function showKorean(page: Page): Promise<void> {
   await shellNamesTopic(page);
+  const { pathname } = new URL(page.url());
+  if (pathname.startsWith("/topics/")) await expect(workspaceNav(page).locator('input[name="return_to"]')).toHaveValue(pathname);
   await workspaceNav(page).getByRole("button", { name: "한국어로 보기", exact: true }).click();
   await expect(page.locator("html")).toHaveAttribute("lang", "ko");
 }
