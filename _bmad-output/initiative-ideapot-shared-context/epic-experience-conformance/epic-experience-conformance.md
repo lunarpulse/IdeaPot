@@ -62,6 +62,8 @@ Not: 도메인 규칙·이벤트·ledger·권한 판정의 변경, 새 capabilit
 ## Notes
 
 - Assumption (2026-12-19): For 12.37, three full Turso runs establish the baseline; three consecutive clean full Turso runs and one clean full PG run are the closing evidence, not proof that a rare failure is impossible.
+- Assumption (2026-12-20): 12.38 needs the 12.36 runner, not closure of 12.37. Deletion must still fail closed; for any product change, the workspace test suite checks beyond the stall regression. Re-run 12.37's closing gate after both residuals land.
+- Assumption (2026-12-20): 12.39 needs the 12.36 runner, not 12.38 or closure of 12.37. The sharing change is test-only. The builder runs the independent stories serially, one stack at a time; neither story alone clears 12.37's closing gate.
 
 - Waits on epic-artifacts-and-handoff because: S-02..S-12 화면과 e2e suite 전체가 그 epic까지에서 만들어졌다.
 - Decision: 사안 안의 탐색 구성은 이 epic의 엔트리 1(UX 설계 세션)에서 UX 디자이너와 이해관계자가 정한다. 단계별 구성은 후보이며 채택하지 않았다 (사용자 결정, 2026-11-12).

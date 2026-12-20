@@ -434,3 +434,37 @@ after = [36]
 hitl = false
 risk = "medium"
 plan_checkpoint = false
+
+[[entry]]
+id = 38
+type = "story"
+title = "Turso: diagnose the 5 s object-store stall during RequestMaterialDeletion"
+description = "Find where a deletion command spends five seconds before returning HTTP 500, and correct only a demonstrated defect. This is a residual of 12.37; its closing gate is re-run after both follow-ups land."
+verify = """
+1. Before any fix, trace the command and its blob-reference check under full Turso load. Time transaction acquisition and release, store-call start and finish, and the matching RustFS request. Retain timestamped app and RustFS logs that identify the exact operation, when or whether it reached the store, and what else the app served during the stall. Distinguish a command returning 500 from a progress read timing out. In the 12.37 run table, closing 2 failed at material-deletion:338, closing 3 at :92 and :338, and final 1 at :92 and :334.
+2. Test one explanation at a time. Does the call hold a libSQL connection, transaction or write lock while awaiting the store? Does synchronous work in the Turso adapter block a runtime worker? Compare the HTTP client's pool, keep-alive, DNS and retry behavior on this path with a fast path. Identify overlapping requests from the suite and vary that load; do not assume parallel specs. Time the actual RustFS operation under matching load, including list, head, delete or version listing as applicable. Record evidence for, against, or insufficient to decide each explanation. Prior controls saw no stall in 74 PG progress reads, 344 isolated Turso progress reads or the standalone RustFS probe; an idle-connection gap did not explain it, and other app requests were fast during the stalls.
+3. For any confirmed product defect, show a failing regression before the fix and its pass afterward on memory, Turso and PG where applicable. For example, if a transaction spans store I/O, hold a stub store call open, show independent requests can finish, then release it and show the command finishes without waiting on a retained lock. Keep epic 8 deletion semantics: on a store error the command fails closed and does not report a successful deletion. No longer timeout, retry, skip or weaker assertion.
+4. At one revision record three consecutive full Turso runs with zero material-deletion failures and one full PG run. Record all attempts, stalls and unrelated failures separately; a skipped deletion test is not a pass. If the cause cannot be reproduced or the target is missed, state what remains unresolved, with evidence and the actual run counts. Do not claim a fix from clean runs alone. If product code changes, run cargo test --workspace --no-fail-fast once.
+"""
+references = ["_bmad-output/initiative-ideapot-shared-context/epic-experience-conformance/story-compose-e2e-gate-diagnose-intermittent-turso-failures-and-fi-plan.md — Implementation Notes and Auto Run Result", "README.md — Known non-deterministic results and Local verification runner"]
+covers = ["E9"]
+after = [36]
+hitl = false
+risk = "high"
+
+[[entry]]
+id = 39
+type = "story"
+title = "Connector sharing: wait for the first share's frame before the second share"
+description = "Keep the second Share click from being lost without weakening the recipient or sharing assertions. This is a residual of 12.37; its closing gate is re-run after both follow-ups land."
+verify = """
+1. Before changing the spec or helper, reproduce the missing request on Turso. Distinguish baseline 3 (preview cursor mismatch) from final 1 (second Share click sent no request even after the chosen set's applied preview was awaited). Hold and release the first share's live frame across the second preview, or trace 20 isolated repeats and the final 1 order. Record attempts, frame delivery and application, preview replacement, click and outgoing requests. Name the exact failing order; a frame arriving up to one 250 ms reconcile interval later and replacing the clicked control is a hypothesis, not a diagnosis. If the trace cannot establish it, record the evidence and repeat count; do not change the wait on a guess.
+2. For the confirmed race, change only the spec or helper. Wait for observable proof that the page applied the first share's commit frame before the second share. An unrelated frame, the first command's response, or an applied preview for the right recipients alone is not proof. Show that the second click sends exactly one request and keep the original sharing assertions. No sleep, longer timeout, retry or looser assertion.
+3. Record 20 of 20 isolated Turso passes at connector-sharing:196 and a pass in the recorded final 1 order: connector-refresh, connector-scope, then connector-sharing:125 before :196 in the existing project. Record npm run check:helpers and npm run typecheck in e2e, and cargo xtask verify at the project root. Update the README known-results table with what reproduced, the supported cause or unresolved result, and the actual verification counts.
+4. Verify the last 12.37 shell helper edit, not just the share wait: the return_to check moved from shellNamesTopic to showKorean because folded navigation lacks that input. Record a full Turso run with private-panel-usability:423, work-mode:231 and work-mode:94 all passing. State whether the whole run was clean; if any target failed or did not run, name it and explain why.
+"""
+references = ["_bmad-output/initiative-ideapot-shared-context/epic-experience-conformance/story-compose-e2e-gate-diagnose-intermittent-turso-failures-and-fi-plan.md — Second review pass and Auto Run Result", "README.md — Known non-deterministic results and Local verification runner"]
+covers = ["E9"]
+after = [36]
+hitl = false
+risk = "low"
