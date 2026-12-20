@@ -14,7 +14,7 @@ import {
   openPrivatePanel, openTopicAttention, ownCursor, privatePanelToggle, reachesImpact, readAgainReflected, readyDecision, redoAction, registerMaterial, reportLayout, reportTask,
   routes, seedTopicAccounts, shownTopicVersion, signIn, openUnderstanding, statementOpener, submitTo, summaryActionsAbove, summaryActionsLink, summaryEvidenceEmpty,
   summaryJudgmentsEmpty, summarySection, topicLine, topicVersion, understanding, wordingChange, wordingHeading, workbench, workspaceNav,
-  answerQuestion, fillCheckReason,
+  answerQuestion, showKorean, fillCheckReason,
 } from "./support";
 import type { AttentionItemRead, AttentionListRead, KeyboardFocusReading } from "./support";
 
@@ -447,8 +447,7 @@ test("the header and the decision area hold at 390×844, 320×568 and in Korean"
 
     // Korean at 1280×900, through the navigation's own switch: the same bar without overflow and on the floor; its height (report only).
     await b.setViewportSize(viewport);
-    await workspaceNav(b).getByRole("button", { name: "한국어로 보기", exact: true }).click();
-    await expect(b.locator("html")).toHaveAttribute("lang", "ko");
+    await showKorean(b);
     await readyDecision(b);
     await expect(headerBar(b)).toBeVisible();
     await noHorizontalOverflow(contextHeader(b));

@@ -9,7 +9,7 @@ import {
   jobDirectly, openDisclosure, openEvidence, openPrivatePanel, openSession, privatePanel, privatePanelToggle, privateSession, progressElapsed,
   progressLayout, progressLog, progressStatus, qaArticle, questionInput, ready, readyDecision, recordAnchor, registerMaterial, remaining,
   runBreadthDepthCheck, seedTopic, setupDecisionTopic, signIn, submitTo, suggestWording, uuid, wordingClarification, wordingError, wordingSession,
-  workbench, workspaceNav,
+  showKorean, workbench,
 } from "./support";
 import type { JobFrame, ProgressLayout } from "./support";
 
@@ -130,8 +130,7 @@ async function open(browser: Browser, label: string, prepare: (directory: string
 async function switchToKorean(page: Page, settle: (page: Page) => Promise<void>) {
   await page.setViewportSize(sizes[0]);
   if ((await privatePanelToggle(page).getAttribute("aria-expanded")) === "true") await privatePanelToggle(page).click();
-  await workspaceNav(page).getByRole("button", { name: "한국어로 보기", exact: true }).click();
-  await expect(page.locator("html")).toHaveAttribute("lang", "ko");
+  await showKorean(page);
   await settle(page);
 }
 

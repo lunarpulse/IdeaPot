@@ -7,7 +7,7 @@ import type { Browser, BrowserContext, Page } from "@playwright/test";
 import {
   answerMarker, ask, askButton, askSession, countedActions, endpointCommit, form, mainColumn, noLeaks, openEvidence, openPrivatePanel, openSession, ownCursor,
   permissionPanel, privatePanel, privatePanelToggle, questionInput, ready, recordAnchor, registerMaterial, remaining, reportTask, seedTopic,
-  shareItem, sharingFailure, sharingOutcome, sharingPreview, sharingReason, signIn, submitForm, visibleControls, workbench, workbenchRoot,
+  shareItem, sharingFailure, sharingOutcome, sharingPreview, sharingReason, showKorean, signIn, submitForm, visibleControls, workbench, workbenchRoot,
   workspaceNav,
 } from "./support";
 
@@ -426,8 +426,7 @@ test("in Korean at 1280×900 the opened panel's ask button is inside the panel a
   try {
     const page = await fixture.member(CONSULTANT);
     // The display language from the navigation's own switch (every other test reads catalog English).
-    await workspaceNav(page).getByRole("button", { name: "한국어로 보기", exact: true }).click();
-    await expect(page.locator("html")).toHaveAttribute("lang", "ko");
+    await showKorean(page);
     await ready(page);
     const toggle = page.getByRole("button", { name: "개인 질문", exact: true });
     const panel = page.getByRole("region", { name: "개인 질문 · AI 퍼실리테이터", exact: true });

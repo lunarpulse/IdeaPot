@@ -6,7 +6,7 @@ import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContext, Locator, Page, Request, Response, TestInfo } from "@playwright/test";
 import {
   answeredSession, askButton, askForm, askSession, countPosts, jobDirectly, openEvidence, openPrivatePanel, openSession, privatePanel, privateSession,
-  progressElapsed, progressLayout, progressLine, progressLog, progressStatus, progressWrites, qaArticle, questionInput, ready, remaining, seedTopic, signIn, workspaceNav,
+  progressElapsed, progressLayout, progressLine, progressLog, progressStatus, progressWrites, qaArticle, questionInput, ready, remaining, seedTopic, showKorean, signIn,
 } from "./support";
 import type { JobFrame, ProgressLayout } from "./support";
 
@@ -247,8 +247,7 @@ test("the private ask shows its stages beside Ask privately without moving it, i
 
     // The same member in Korean, switched with the navigation's own control on a page of its own: the three Korean stage sentences at each size.
     const ko = await fixture.member(OWNER, { width: 1280, height: 900 }, true);
-    await workspaceNav(ko).getByRole("button", { name: "한국어로 보기", exact: true }).click();
-    await expect(ko.locator("html")).toHaveAttribute("lang", "ko");
+    await showKorean(ko);
     await ready(ko);
     const toggle = ko.getByRole("button", { name: "개인 질문", exact: true });
     await toggle.click();

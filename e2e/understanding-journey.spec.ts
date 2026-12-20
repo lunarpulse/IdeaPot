@@ -8,7 +8,7 @@ import {
   answerQuestion, checkNextQuestion, checkPreviousQuestion, checkStepStatus, checkUnderstanding, cliLive, countPosts, decisionChangeHeading, decisionPanel,
   expectDecisionOrder, expectRecheckRole, expectTopicVersion, expectUnderstandingStep, fillCheckReason, fillStatement, form, formOpener, goToArea, latestCheck,
   markUnclear, moveCheckStep, openUnderstanding, readyDecision, readyUnderstanding, recheckNow, registerMaterial, routes, seedTopicAccounts, signIn, submitForm,
-  shownTopicVersion, submitTo, toFirstQuestion, topicVersion, understanding, understandingCommit, understandingSummary, workbench, workspaceNav,
+  shownTopicVersion, submitTo, toFirstQuestion, topicVersion, understanding, understandingCommit, understandingSummary, workbench, showKorean,
 } from "./support";
 
 // The understanding-check journey (12.27): the member's summary and first action lead the understanding area; the check shows one question at a
@@ -333,8 +333,7 @@ test("in Korean the check pages through its questions and the fallback and summa
     const { page, topic, unique } = fixture;
     const real = `What is the scope ${unique}?`;
     await addQuestions(page, ["?", real]);
-    await workspaceNav(page).getByRole("button", { name: "한국어로 보기", exact: true }).click();
-    await expect(page.locator("html")).toHaveAttribute("lang", "ko");
+    await showKorean(page);
     await readyUnderstanding(page);
     const area = understanding(page);
     const summary = understandingSummary(page);
