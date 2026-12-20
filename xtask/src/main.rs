@@ -880,7 +880,11 @@ fn run_pilot_run_env_self_test() -> Result<(), String> {
 /// The sample measurement script's own offline self-test (13.16): aggregate numbers on a synthetic directory, no names
 /// or content printed, an escaping symlink, an empty and an unreadable directory refused. Needs only bash and coreutils.
 fn run_pilot_measure_sample_self_test() -> Result<(), String> {
-    run_shell_script(&repo_root(), "scripts/measure-pilot-sample.sh", "--self-test")
+    run_shell_script(
+        &repo_root(),
+        "scripts/measure-pilot-sample.sh",
+        "--self-test",
+    )
 }
 
 /// The live connection check's safety script (11.14): the check on this checkout (no tracked live file, no token-like
