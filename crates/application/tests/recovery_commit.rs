@@ -12,6 +12,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
+use std::time::Duration;
 
 use async_trait::async_trait;
 use ideapot_application::testkit::{
@@ -23,15 +24,20 @@ use ideapot_application::testkit::{
 use ideapot_application::*;
 use ideapot_domain::recovery::{EffectKind, RecordHead, RecoveryEffect, Segment};
 use parking_lot::Mutex;
+use tokio::sync::Notify;
 
 /// Wraps the memory record and notes how many ledger events existed at the
 /// moment each append arrived. It can refuse an append that holds only commit
-/// outcomes.
+/// outcomes, and, once armed, hold the append of a deletion request open until
+/// it is released.
 struct Inspecting {
     record: Arc<MemoryRecoveryRecord>,
     ledger: Arc<MemoryCommitPort>,
     ledger_len_at_append: Mutex<Vec<usize>>,
     refuse_outcomes: AtomicBool,
+    hold_deletion_request: AtomicBool,
+    entered: Notify,
+    release: Notify,
 }
 
 #[async_trait]
@@ -48,6 +54,14 @@ impl RecoveryRecordPort for Inspecting {
         self.ledger_len_at_append
             .lock()
             .push(self.ledger.event_count());
+        if self.hold_deletion_request.load(Ordering::SeqCst)
+            && effects
+                .iter()
+                .any(|effect| effect.kind == EffectKind::MaterialDeletionRequested)
+        {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
         self.record.append(effects).await
     }
     async fn head(&self) -> Result<Option<RecordHead>, RecoveryRecordError> {
@@ -80,6 +94,9 @@ impl World {
             ledger: ledger.clone(),
             ledger_len_at_append: Mutex::new(Vec::new()),
             refuse_outcomes: AtomicBool::new(false),
+            hold_deletion_request: AtomicBool::new(false),
+            entered: Notify::new(),
+            release: Notify::new(),
         });
         let commit = RecordingCommitPort::new(ledger.clone(), inspecting.clone());
         let ids = FakeId::new(1, 1);
@@ -305,6 +322,84 @@ async fn a_committed_deletion_request_is_followed_by_the_receipt_of_its_commit()
     assert_eq!(w.ledger.event_count(), before + 1);
     // Two segments, one per append, genesis first.
     assert_eq!(w.record.segments().len(), 3);
+}
+
+/// A deletion request waiting on the record (12.38, matrix row 3) holds nothing
+/// that another command, an idempotency lookup or another key's guard needs.
+#[tokio::test]
+async fn a_deletion_request_waiting_on_the_record_holds_nothing_other_commands_need() {
+    let w = World::new().await;
+    let material = Uuid::from_u128(0x7003);
+    let (batch, cause) = deletion_batch(&w, material, 0, 0xf3);
+    let before = w.ledger.event_count();
+    w.inspecting
+        .hold_deletion_request
+        .store(true, Ordering::SeqCst);
+
+    let held = w.commit.commit(batch);
+    tokio::pin!(held);
+    tokio::select! {
+        biased;
+        _ = w.inspecting.entered.notified() => {}
+        result = &mut held => panic!("the held append returned: {result:?}"),
+    }
+
+    let other = IdempotencyKey {
+        principal_id: Uuid::from_u128(0xa11ce),
+        command_type: "Fixture".into(),
+        scope_marker: "other".into(),
+        key: Uuid::from_u128(0xf4),
+    };
+    let independent = async {
+        w.membership(1, MembershipAction::Admit).await.unwrap();
+        assert!(w
+            .commit
+            .lookup_idempotent(&other, [0; 32])
+            .await
+            .unwrap()
+            .is_none());
+        drop(w.commit.acquire_command_guard(&other).await.unwrap());
+    };
+    tokio::time::timeout(Duration::from_secs(5), independent)
+        .await
+        .expect(
+            "an independent request must finish while the deletion request waits on the record",
+        );
+
+    // The held request has not committed: only the independent command did.
+    assert_eq!(w.ledger.event_count(), before + 1);
+    assert!(w
+        .ledger
+        .events()
+        .iter()
+        .all(|event| event.header.event_id != cause));
+
+    w.inspecting.release.notify_one();
+    held.await.unwrap();
+
+    let effects = w.record.appended_effects();
+    assert_eq!(
+        effects
+            .iter()
+            .filter(|effect| effect.kind == EffectKind::MaterialDeletionRequested)
+            .count(),
+        1
+    );
+    assert!(effects.iter().all(|effect| effect.cause_event_id == cause));
+    assert_eq!(
+        w.ledger
+            .events()
+            .iter()
+            .filter(|event| event.header.event_id == cause)
+            .count(),
+        1
+    );
+    // The effect arrived before the request's event existed; its receipt after
+    // both the independent command's event and its own.
+    assert_eq!(
+        *w.inspecting.ledger_len_at_append.lock(),
+        vec![before, before + 2]
+    );
 }
 
 #[tokio::test]
