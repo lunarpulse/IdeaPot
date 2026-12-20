@@ -2499,7 +2499,7 @@ export async function incomingRead<T>(page: Page, topic: string, accept: (items:
   return { items: body.value, text };
 }
 
-/** Load a reflected read through its reload button and return the snapshot the surface applied: every ready read is remembered by cursor, and the surface's `data-reflected-cursor` picks which one was applied. */
+/** Load a reflected read through its reload button and return the snapshot the surface applied: every ready read is remembered by cursor, and the surface's `data-reflected-cursor` picks which one was applied (see `appliedAfter`). */
 export async function reloadReflected<T>(page: Page, surface: Locator, button: string, endpoint: string): Promise<T> {
   return (await appliedAfter<T>(page, surface, endpoint, () => surface.getByRole("button", { name: button, exact: true }).click())).value;
 }
@@ -2521,13 +2521,21 @@ export async function readAgainApplied<T>(page: Page, surface: Locator, endpoint
   return appliedAfter<T>(page, surface, endpoint, () => readAgainButton(page).click(), at);
 }
 
-async function appliedAfter<T>(page: Page, surface: Locator, endpoint: string, reload: () => Promise<void>, at: "inside" | "root" = "inside"): Promise<AppliedRead<T>> {
+/**
+ * Runs `reload`, then waits until the surface applies one of the ready `endpoint` reads that arrived meanwhile and returns it. Every ready
+ * read is remembered by cursor (only those whose value `accept` takes, when it is given: a set of reads the surface may apply, whichever
+ * of them comes last), and the surface's `data-reflected-cursor` picks which one was applied. A read the page applies that `accept` does
+ * not take is not a result: the wait goes on until the surface shows one it does.
+ */
+async function appliedAfter<T>(
+  page: Page, surface: Locator, endpoint: string, reload: () => Promise<void>, at: "inside" | "root" = "inside", accept: (value: T) => boolean = () => true,
+): Promise<AppliedRead<T>> {
   const snapshots = new Map<string, AppliedRead<T>>();
   const remember = async (response: Response) => {
     if (!response.ok() || !response.url().includes(endpoint)) return;
     // A read still in flight when the page closes rejects; that must not fail the test.
     const dto = await response.json().catch(() => null);
-    if (dto?.status === "ready") snapshots.set(dto.cursor, { value: dto.value, text: JSON.stringify(dto), cursor: dto.cursor });
+    if (dto?.status === "ready" && accept(dto.value)) snapshots.set(dto.cursor, { value: dto.value, text: JSON.stringify(dto), cursor: dto.cursor });
   };
   page.on("response", remember);
   try {
@@ -2979,23 +2987,40 @@ const isAttentionRead = (request: Request, scope: string | null) =>
 
 /** A scoped attention POST: its minimum, when it was sent, and the status read from its answer. */
 type AttentionPost = { request: Request; minimum: string | null; at: number; status?: string };
-/** One document's scoped reads, peak concurrency, and all its still-open requests. */
+/** One document's scoped reads, peak concurrency, and all its still-open requests (its own, from the request that loads it on). */
 export type AttentionVisit = { posts: AttentionPost[]; most: number; live: () => string[] };
 export type AttentionTraffic = { next: () => AttentionVisit };
 
-/** Follows `page`'s requests by document: `next()` starts following a new one, before the visit that loads it. */
+/**
+ * Follows `page`'s requests by document. `next()` announces the visit of the document the page loads next; the visit takes over at that
+ * document's commit: its own main-frame navigation request is already its, but every other request until `framenavigated` (a read the
+ * document being left started a moment before, which the navigation aborts without an end) stays with the previous visit. Before the
+ * first commit after the first `next()`, nothing is followed.
+ */
 export function followAttentionRequests(page: Page, scope: string | null): AttentionTraffic {
   type Followed = { visit: AttentionVisit; open: Set<Request>; reading: number };
   let current: Followed | undefined;
+  // The visit `next()` announced, and whether its document's navigation request has been sent (its commit then makes it current).
+  let upcoming: Followed | undefined;
+  let navigating = false;
   const followed = new Map<Request, Followed>();
   const isRead = (request: Request) => isAttentionRead(request, scope);
   page.on("request", request => {
-    if (!current) return;
-    followed.set(request, current);
-    current.open.add(request);
+    const loads = upcoming !== undefined && request.isNavigationRequest() && request.frame() === page.mainFrame();
+    if (loads) navigating = true;
+    const owner = loads ? upcoming : current;
+    if (!owner) return;
+    followed.set(request, owner);
+    owner.open.add(request);
     if (!isRead(request)) return;
-    current.visit.posts.push({ request, minimum: request.postDataJSON()?.minimum ?? null, at: performance.now() });
-    current.visit.most = Math.max(current.visit.most, ++current.reading);
+    owner.visit.posts.push({ request, minimum: request.postDataJSON()?.minimum ?? null, at: performance.now() });
+    owner.visit.most = Math.max(owner.visit.most, ++owner.reading);
+  });
+  page.on("framenavigated", frame => {
+    if (!navigating || frame !== page.mainFrame()) return;
+    current = upcoming;
+    upcoming = undefined;
+    navigating = false;
   });
   // Read the answer as it arrives: read later, it can be gone with its document.
   page.on("response", async response => {
@@ -3017,7 +3042,8 @@ export function followAttentionRequests(page: Page, scope: string | null): Atten
         live: () => [...open].map(request => request.url().includes("/api/events") ? "events"
           : isRead(request) ? scope === null ? "home read" : "topic read" : `${request.method()} ${new URL(request.url()).pathname}`).sort(),
       };
-      current = { visit, open, reading: 0 };
+      upcoming = { visit, open, reading: 0 };
+      navigating = false;
       return visit;
     },
   };
@@ -7647,9 +7673,10 @@ export async function openMaterialShare(page: Page, record: Locator): Promise<Lo
 }
 
 /**
- * Checks exactly the `chosen` members among the `candidates` the open preview offers, then waits for the preview read of exactly that set
- * (the response is matched by the recipients it names, read once as it arrives) and for the preview to show it as its applied read, so a
- * confirmation made afterwards is made on, and judged against, the read for this set.
+ * Checks exactly the `chosen` members among the `candidates` the open preview offers. When that changes the selection, it then waits until
+ * the preview applies a ready read of exactly that set (reads are matched by the recipients they name; the preview's `data-reflected-cursor`
+ * picks which of them it applied, as a live frame can make it apply a newer read than the first one that arrived), so a confirmation made
+ * afterwards is made on, and judged against, a read for this set. A selection that already matches starts no read and waits for none.
  */
 export async function chooseShareRecipients(page: Page, candidates: string[], chosen: string[]): Promise<void> {
   const preview = sharingPreview(page);
@@ -7661,16 +7688,16 @@ export async function chooseShareRecipients(page: Page, candidates: string[], ch
   }
   let changes = false;
   for (const { handle, box } of boxes) if ((await box.isChecked()) !== chosen.includes(handle)) changes = true;
-  const wanted = [...chosen].sort();
-  const settled = changes
-    ? readyResponse<{ recipients: { handle: string }[] }>(
-      page, candidate => candidate.request().method() === "POST" && candidate.url().includes("preview_sharing_reflected") && candidate.ok(),
-      value => JSON.stringify(value.recipients.map(recipient => recipient.handle).sort()) === JSON.stringify(wanted),
-    )
-    : null;
-  for (const { handle, box } of boxes) await box.setChecked(chosen.includes(handle));
-  for (const handle of chosen) await expect(preview.getByRole("checkbox", { name: handle, exact: true })).toBeChecked();
-  if (settled) await expect(preview).toHaveAttribute("data-reflected-cursor", (await settled).body.cursor);
+  const wanted = JSON.stringify([...chosen].sort());
+  const choose = async () => {
+    for (const { handle, box } of boxes) await box.setChecked(chosen.includes(handle));
+    for (const handle of chosen) await expect(preview.getByRole("checkbox", { name: handle, exact: true })).toBeChecked();
+  };
+  if (!changes) return choose();
+  await appliedAfter<{ recipients: { handle: string }[] }>(
+    page, preview, "preview_sharing_reflected", choose, "root",
+    value => JSON.stringify(value.recipients.map(recipient => recipient.handle).sort()) === wanted,
+  );
 }
 
 /** Presses the open preview's `Share` (which must be usable) and requires the commit to be accepted; returns the request the browser sent. */
