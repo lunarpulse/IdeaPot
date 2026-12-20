@@ -5910,6 +5910,28 @@ export async function applicationNotifications(page: Page): Promise<ProbeNotific
   return page.evaluate(() => window.applicationNotifications);
 }
 
+/**
+ * Runs `command` (which must commit a share in `topic`), then waits until the page's own live listener has handled a frame of kind `share` for
+ * `topic` that arrived after the command began (`captureSources` must be installed before the page loads). On Turso the commit's frame can
+ * reach the page up to one reconcile interval after the response and wakes any open sharing preview, so a second preview opened before it
+ * restarts its read as `Share` is pressed. The command's response, an applied preview or a frame of another kind or topic cannot satisfy this.
+ * The browser must also have sent exactly one `share_selected_items` request while `command` ran.
+ */
+export async function appliedShareFrame<T>(page: Page, topic: string, command: () => Promise<T>): Promise<T> {
+  const after = (await applicationNotifications(page)).length;
+  const commits: Request[] = [];
+  const record = (request: Request) => { if (request.method() === "POST" && request.url().includes("share_selected_items")) commits.push(request); };
+  page.on("request", record);
+  let result: T;
+  try { result = await command(); } finally { page.off("request", record); }
+  expect(commits, "Share sends exactly one commit request").toHaveLength(1);
+  await expect.poll(
+    async () => (await applicationNotifications(page)).slice(after).some(notification => notification.kind === "share" && notification.topic_id === topic),
+    { message: `the application's live listener handled the \`share\` frame of topic ${topic} that the share's commit rang` },
+  ).toBe(true);
+  return result;
+}
+
 /** Hold only the read under the exact delivery cursor received by the application's own EventSource. */
 export async function holdHandoffNotificationRead<T>(page: Page, topic: string, accept: (value: T) => boolean): Promise<{
   previousMinimum: string | null; arrived: () => Promise<string>; applied: Promise<AppliedRead<T>>; release: () => Promise<void>;

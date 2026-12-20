@@ -5,11 +5,11 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Browser, Locator, Page } from "@playwright/test";
 import {
-  ask, boundaryNoAccess, boundaryNoOnward, boundaryWarning, chooseShareRecipients, confirmMaterialShare, connectionInternalBoundary, copyConfirmation, copyConfirmationNeeded,
+  appliedShareFrame, ask, boundaryNoAccess, boundaryNoOnward, boundaryWarning, chooseShareRecipients, confirmMaterialShare, connectionInternalBoundary, copyConfirmation, copyConfirmationNeeded,
   confirmShareButton, escape, fakeDocument, fakeHits, fakeRemove, form, grantScope, holdShareCommit, jobCommit, noLeaks, nothingShared, onlinePreview, onlineRegister, onlineRegistered,
   openEvidence, openMaterialShare, partialPerspectiveNotice, permissionRow, privatePanel, receivedMaterialHeading, receivedShares, recordAnchor, recordTail, registerMaterial,
   reloadWorkbench, replayText, revokeScope, routes, run, sharedMaterialMetadata, sharingBoundary, sharingBoundaryLine, sharingPreview, sharingPreviewUnavailable, sharingReason, signIn, stopSharingTo,
-  storedCopyNote, citesOnlineNote, submitForm, materialShareButton, workbench,
+  storedCopyNote, citesOnlineNote, submitForm, materialShareButton, workbench, captureSources,
 } from "./support";
 import type { FakeDocument } from "./support";
 
@@ -75,7 +75,7 @@ async function open(browser: Browser, label: string, grants: [string, string?][]
     if (!topic || !ownerId) throw new Error(`Seed CLI omitted ${key}`);
     for (const [origin, pathPrefix] of grants) expect(grantScope(topic, ownerId, "fake-docs", origin, pathPrefix)).toBe(granted);
     const [registrant, recipient, bystander, outsider] = await Promise.all(contexts.map(context => context.newPage()));
-    await signIn(registrant, handles.registrant, passwords.owner!);
+    await captureSources(registrant); await signIn(registrant, handles.registrant, passwords.owner!); // the page records the frames its own listener handles (`appliedShareFrame`)
     await signIn(recipient, handles.recipient, passwords.observer!);
     await signIn(bystander, handles.bystander, passwords.consultant!);
     await signIn(outsider, handles.outsider, passwords.observer!);
@@ -111,11 +111,11 @@ async function fetched(page: Page, title: string, address: string): Promise<{ id
 
 /** Opens the share of `record`, chooses the recipient, confirms the copy when the preview asks for it and shares. */
 async function shareCopy(sharing: Sharing, record: Locator, confirmCopy: boolean): Promise<void> {
-  const { registrant, handles } = sharing;
+  const { registrant, handles, topic } = sharing;
   const preview = await openMaterialShare(registrant, record);
   await chooseShareRecipients(registrant, [handles.recipient, handles.bystander], [handles.recipient]);
   if (confirmCopy) await copyConfirmation(preview).check();
-  await confirmMaterialShare(registrant);
+  await appliedShareFrame(registrant, topic, () => confirmMaterialShare(registrant)); // its frame wakes the next preview (`PREVIEW_WAKE_KINDS` has `share`): wait for it
 }
 
 const claimOn = (material: string, body: string) => ({
