@@ -61,6 +61,7 @@ Not: 도메인 규칙·이벤트·ledger·권한 판정의 변경, 새 capabilit
 
 ## Notes
 
+- Assumption (2026-12-22): 12.41 needs only the 12.36 runner. Its independence test and latency measurements replace per-stall attribution for 12.38 and 12.40; the workspace suite checks for effects beyond the deletion path.
 - Assumption (2026-12-21): 12.40 can start with the 12.36 runner; 12.37 and 12.38 remain blocked until 12.40 lands and the 12.37 closing gate is re-run.
 - Assumption (2026-12-19): For 12.37, three full Turso runs establish the baseline; three consecutive clean full Turso runs and one clean full PG run are the closing evidence, not proof that a rare failure is impossible.
 - Assumption (2026-12-20): 12.38 needs the 12.36 runner, not closure of 12.37. Deletion must still fail closed; for any product change, the workspace test suite checks beyond the stall regression. Re-run 12.37's closing gate after both residuals land.
