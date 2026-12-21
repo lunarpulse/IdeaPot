@@ -9,9 +9,18 @@
 //! (`offload::in_job`). A call that waits (a busy lock, the single-writer
 //! barrier) returns Pending, gives its thread back and is polled again by a new
 //! job once woken; at the in-flight bound the caller waits for a slot. A caller
-//! that is dropped while its job is queued never has the call polled; a poll
-//! that already runs finishes, and the dropped call's transaction is rolled
-//! back with its connection, as when any future is dropped between two awaits.
+//! that is dropped while its job is queued never has the call polled. A poll
+//! that already runs finishes: it issues every statement up to the call's next
+//! Pending (a write that started completes, it is not cut between two
+//! statements), and the result is discarded. A call dropped while Pending is
+//! dropped on the dropping thread, where its transaction is rolled back with
+//! its connection, as when any future is dropped between two awaits.
+//!
+//! Trade-off: a poll holds its pool thread for the whole stretch between two
+//! Pendings, so a long call (a replay, an erasure, a read over many topics)
+//! occupies one of the 2-16 pool threads for that stretch, where a hop per
+//! statement let other calls interleave. Only a call that waits (a lock, the
+//! barrier) gives its thread back.
 //!
 //! Not wrapped: `CommitPort::acquire_command_guard` (it waits on a timer, which
 //! the blocking runtime does not drive, and holds no statement).
@@ -68,6 +77,10 @@ impl<T: Send + Sync + 'static> Offloaded<T> {
 
 #[async_trait::async_trait]
 impl<T: CommitPort + 'static> CommitPort for Offloaded<T> {
+    fn records_restrictions(&self) -> bool {
+        self.0.records_restrictions()
+    }
+
     async fn acquire_command_guard(
         &self,
         key: &IdempotencyKey,
@@ -544,6 +557,38 @@ mod tests {
         assert_eq!(through_hops, 1, "the wrapped call is one hop");
         assert_eq!(direct.watermark, through.watermark);
         assert_eq!(direct.events.len(), through.events.len());
+    }
+
+    /// Writers contending for the single-writer barrier through the wrapper:
+    /// each call that finds the barrier taken returns Pending, frees its pool
+    /// thread and is polled again once woken. The first binding wins and every
+    /// caller reads it back; the binding is persisted.
+    #[tokio::test(flavor = "current_thread")]
+    async fn contending_write_calls_wait_for_the_barrier_and_all_finish() {
+        let (_files, database) = migrated().await;
+        let wrapped = Arc::new(Offloaded::new(Arc::new(TursoCommit::new(database))));
+        let ids: Vec<Uuid> = (0..32).map(|_| Uuid::new_v4()).collect();
+        let calls: Vec<_> = ids
+            .iter()
+            .map(|id| {
+                let (wrapped, id) = (wrapped.clone(), *id);
+                tokio::spawn(async move { wrapped.bind_blob_store(id).await })
+            })
+            .collect();
+        let mut bound = Vec::new();
+        for call in calls {
+            bound.push(call.await.expect("task").expect("bind"));
+        }
+        let winner = bound[0];
+        assert!(ids.contains(&winner));
+        assert!(
+            bound.iter().all(|id| *id == winner),
+            "every caller reads the one binding"
+        );
+        assert_eq!(
+            wrapped.blob_store_binding().await.expect("read"),
+            Some(winner)
+        );
     }
 
     /// Many wrapped calls at once, more than the pool has threads, all finish

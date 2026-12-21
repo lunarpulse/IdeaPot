@@ -612,6 +612,33 @@ mod tests {
     }
 
     #[test]
+    fn the_job_flag_is_set_while_a_job_polls_and_restored_after_every_scope() {
+        assert!(!in_job(), "not inside a job on a plain thread");
+        {
+            let _outer = JobScope::enter();
+            assert!(in_job());
+            drop(JobScope::enter());
+            assert!(in_job(), "a nested scope restores the outer one");
+        }
+        assert!(!in_job());
+        let panicked = std::panic::catch_unwind(|| {
+            let _scope = JobScope::enter();
+            panic!("poll");
+        });
+        assert!(panicked.is_err());
+        assert!(!in_job(), "a panic in a poll restores the flag");
+        run(|| async {
+            let offload = Offload::new(1, 1, 1).unwrap();
+            let seen = offload
+                .poll_blocking(std::future::poll_fn(|_| Poll::Ready(in_job())))
+                .await
+                .unwrap();
+            assert!(seen, "a job's poll runs inside the job scope");
+            assert!(!in_job(), "the caller's thread is not inside a job");
+        });
+    }
+
+    #[test]
     fn a_panicking_job_is_unavailable() {
         run(|| async {
             let offload = Offload::new(1, 1, 1).unwrap();
