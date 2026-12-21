@@ -14,6 +14,9 @@ pub mod ledger_codec;
 #[cfg(any(feature = "pg", feature = "turso"))]
 pub mod legacy_identity;
 
+#[cfg(any(feature = "turso", feature = "s3"))]
+mod offload;
+
 #[cfg(feature = "turso")]
 pub mod turso;
 
@@ -43,6 +46,9 @@ pub mod s3_blob;
 
 #[cfg(feature = "s3")]
 pub mod recovery_s3;
+
+#[cfg(all(test, feature = "turso", feature = "s3"))]
+mod serve_thread_independence;
 
 #[cfg(all(feature = "local_fs", feature = "s3"))]
 pub mod blob_backend;

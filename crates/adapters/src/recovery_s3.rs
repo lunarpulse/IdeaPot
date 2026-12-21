@@ -28,6 +28,8 @@ use object_store::{
     PutMode, PutPayload, RetryConfig,
 };
 
+use crate::offload::Offload;
+
 pub const RECOVERY_S3_ENDPOINT_ENV: &str = "IDEAPOT_RECOVERY_S3_ENDPOINT";
 pub const RECOVERY_S3_BUCKET_ENV: &str = "IDEAPOT_RECOVERY_S3_BUCKET";
 pub const RECOVERY_S3_ACCESS_KEY_ID_ENV: &str = "IDEAPOT_RECOVERY_S3_ACCESS_KEY_ID";
@@ -224,8 +226,19 @@ impl RecoveryS3Config {
     }
 }
 
-/// [`RecoveryRecordPort`] over an object store (S3 in operation).
+/// [`RecoveryRecordPort`] over an object store (S3 in operation). A handle to
+/// a client whose every call runs on the offload runtime's async workers, so
+/// the store's pooled connections do not belong to the thread of the caller
+/// that opened them and a busy caller thread does not delay a call. At most 64
+/// calls are in flight process-wide; more callers wait for a slot, and a
+/// dropped caller aborts its call.
 pub struct S3RecoveryRecord {
+    client: Arc<Client>,
+}
+
+/// The record's settings and object store; shared by every call in flight.
+#[derive(Clone)]
+struct Client {
     store: Arc<dyn ObjectStore>,
     prefix: String,
     timeout: Duration,
@@ -237,8 +250,8 @@ pub struct S3RecoveryRecord {
 impl std::fmt::Debug for S3RecoveryRecord {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("S3RecoveryRecord")
-            .field("prefix", &self.prefix)
-            .field("timeout", &self.timeout)
+            .field("prefix", &self.client.prefix)
+            .field("timeout", &self.client.timeout)
             .finish_non_exhaustive()
     }
 }
@@ -294,19 +307,38 @@ impl S3RecoveryRecord {
             prefix.push('/');
         }
         Self {
-            store,
-            prefix,
-            timeout,
-            secrets: Vec::new(),
+            client: Arc::new(Client {
+                store,
+                prefix,
+                timeout,
+                secrets: Vec::new(),
+            }),
         }
     }
 
     /// Texts replaced by `[redacted]` in every error message.
     pub fn with_secrets(mut self, secrets: impl IntoIterator<Item = String>) -> Self {
-        self.secrets = secrets.into_iter().filter(|s| !s.is_empty()).collect();
+        Arc::make_mut(&mut self.client).secrets =
+            secrets.into_iter().filter(|s| !s.is_empty()).collect();
         self
     }
+}
 
+/// Runs one record call on the offload runtime. A runtime that cannot run it
+/// is `Unavailable`, like an unreachable store.
+async fn offloaded<T, F>(call: F) -> Result<T, RecoveryRecordError>
+where
+    F: Future<Output = Result<T, RecoveryRecordError>> + Send + 'static,
+    T: Send + 'static,
+{
+    Offload::shared()
+        .map_err(|error| RecoveryRecordError::Unavailable(format!("recovery record {error}")))?
+        .spawn_async(call)
+        .await
+        .map_err(|error| RecoveryRecordError::Unavailable(format!("recovery record {error}")))?
+}
+
+impl Client {
     fn segments_dir(&self) -> Path {
         Path::from(format!("{}segments", self.prefix))
     }
@@ -486,8 +518,7 @@ fn parse_segment_name(name: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
-#[async_trait]
-impl RecoveryRecordPort for S3RecoveryRecord {
+impl Client {
     async fn init(&self, installation_id: Uuid) -> Result<RecordHead, RecoveryRecordError> {
         let exists = |what: &str| {
             RecoveryRecordError::Rejected(format!("recovery record already exists ({what})"))
@@ -533,6 +564,32 @@ impl RecoveryRecordPort for S3RecoveryRecord {
             segments.push(self.segment(sequence).await?);
         }
         Ok(segments)
+    }
+}
+
+#[async_trait]
+impl RecoveryRecordPort for S3RecoveryRecord {
+    async fn init(&self, installation_id: Uuid) -> Result<RecordHead, RecoveryRecordError> {
+        let client = self.client.clone();
+        offloaded(async move { client.init(installation_id).await }).await
+    }
+
+    async fn append(&self, effects: &[RecoveryEffect]) -> Result<RecordHead, RecoveryRecordError> {
+        let (client, effects) = (self.client.clone(), effects.to_vec());
+        offloaded(async move { client.append(&effects).await }).await
+    }
+
+    async fn head(&self) -> Result<Option<RecordHead>, RecoveryRecordError> {
+        let client = self.client.clone();
+        offloaded(async move { client.head().await }).await
+    }
+
+    /// Every segment that exists, in sequence order. An unknown or nested key
+    /// is `Corrupt`. A missing middle segment is NOT judged here: the chain
+    /// proof (`verify_chain`) reports it as a sequence gap.
+    async fn read_all(&self) -> Result<Vec<Segment>, RecoveryRecordError> {
+        let client = self.client.clone();
+        offloaded(async move { client.read_all().await }).await
     }
 }
 
@@ -734,6 +791,142 @@ mod tests {
             cause_position: Some(u64::from(n)),
             recorded_at: 1_700_000_000 + i64::from(n),
         }
+    }
+
+    /// An in-memory store that records the thread of every `get_opts`,
+    /// `put_opts` and `list_with_delimiter` call.
+    #[allow(clippy::disallowed_methods, clippy::disallowed_types)]
+    #[derive(Debug)]
+    struct ThreadStore {
+        inner: InMemory,
+        threads: std::sync::Mutex<Vec<std::thread::ThreadId>>,
+    }
+
+    #[allow(clippy::disallowed_methods, clippy::disallowed_types)]
+    impl ThreadStore {
+        fn note(&self) {
+            self.threads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(std::thread::current().id());
+        }
+    }
+
+    impl std::fmt::Display for ThreadStore {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "ThreadStore")
+        }
+    }
+
+    #[async_trait]
+    impl ObjectStore for ThreadStore {
+        async fn put_opts(
+            &self,
+            location: &Path,
+            payload: PutPayload,
+            opts: PutOptions,
+        ) -> object_store::Result<PutResult> {
+            self.note();
+            self.inner.put_opts(location, payload, opts).await
+        }
+
+        async fn put_multipart_opts(
+            &self,
+            location: &Path,
+            opts: PutMultipartOptions,
+        ) -> object_store::Result<Box<dyn MultipartUpload>> {
+            self.inner.put_multipart_opts(location, opts).await
+        }
+
+        async fn get_opts(
+            &self,
+            location: &Path,
+            options: GetOptions,
+        ) -> object_store::Result<GetResult> {
+            self.note();
+            self.inner.get_opts(location, options).await
+        }
+
+        fn delete_stream(
+            &self,
+            locations: BoxStream<'static, object_store::Result<Path>>,
+        ) -> BoxStream<'static, object_store::Result<Path>> {
+            self.inner.delete_stream(locations)
+        }
+
+        fn list(
+            &self,
+            prefix: Option<&Path>,
+        ) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
+            self.inner.list(prefix)
+        }
+
+        async fn list_with_delimiter(
+            &self,
+            prefix: Option<&Path>,
+        ) -> object_store::Result<ListResult> {
+            self.note();
+            self.inner.list_with_delimiter(prefix).await
+        }
+
+        async fn copy_opts(
+            &self,
+            from: &Path,
+            to: &Path,
+            options: CopyOptions,
+        ) -> object_store::Result<()> {
+            self.inner.copy_opts(from, to, options).await
+        }
+    }
+
+    /// A caller on a current-thread runtime (a serve-pool thread) never runs a
+    /// store call itself: the record's calls run on the offload runtime.
+    #[allow(clippy::disallowed_methods, clippy::disallowed_types)]
+    #[test]
+    fn store_calls_do_not_run_on_the_calling_thread() {
+        let store = Arc::new(ThreadStore {
+            inner: InMemory::new(),
+            threads: std::sync::Mutex::new(Vec::new()),
+        });
+        let record = Arc::new(S3RecoveryRecord::with_store(
+            store.clone(),
+            "recovery/",
+            Duration::from_secs(5),
+        ));
+        let (caller, outcome) = std::thread::spawn(move || {
+            let caller = std::thread::current().id();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("caller runtime");
+            let outcome = runtime.block_on(async {
+                let genesis = record.init(uuid(9)).await.unwrap();
+                let one = record.append(&[effect(1)]).await.unwrap();
+                let head = record.head().await.unwrap();
+                let segments = record.read_all().await.unwrap();
+                (genesis, one, head, segments)
+            });
+            (caller, outcome)
+        })
+        .join()
+        .expect("caller thread");
+
+        let (genesis, one, head, segments) = outcome;
+        assert_eq!((genesis.sequence, one.sequence), (0, 1));
+        assert_eq!(head, Some(one));
+        assert_eq!(segments.len(), 2);
+        assert_eq!(segments[1].effects, vec![effect(1)]);
+        assert_eq!(verify_chain(&segments).unwrap(), one);
+
+        let threads = store
+            .threads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(!threads.is_empty(), "the store was never called");
+        assert!(
+            !threads.contains(&caller),
+            "a store call ran on the calling thread {caller:?}; store call threads: {threads:?}"
+        );
     }
 
     async fn keys(store: &FlakyStore) -> Vec<String> {

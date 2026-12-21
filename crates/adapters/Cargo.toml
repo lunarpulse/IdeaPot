@@ -8,7 +8,7 @@ license.workspace = true
 llm = ["dep:reqwest", "dep:tracing", "dep:opentelemetry"]
 sandbox = []
 pg = ["dep:sqlx", "dep:tokio", "dep:tracing", "tokio/sync", "tokio/time", "tokio/rt"]
-turso = ["dep:turso", "dep:tokio", "dep:tracing"]
+turso = ["dep:turso", "dep:tokio", "dep:tracing", "tokio/rt", "tokio/sync"]
 acquisition = []
 anchoring = []
 signing_key = ["dep:ed25519-dalek"]
@@ -17,7 +17,7 @@ render = ["dep:pulldown-cmark", "dep:ammonia", "dep:syntect", "dep:merman", "dep
 # Local filesystem acquisition adapter (Story 1.8): feature-gated, server-only (Pattern 5).
 local_fs = ["dep:yaml-rust2", "dep:tokio"]
 # S3 (RustFS) blob store (AD-12): object_store over signed HTTP, no AWS SDK.
-s3 = ["dep:object_store", "dep:tokio", "tokio/time", "dep:futures-util", "dep:quick-xml"]
+s3 = ["dep:object_store", "dep:tokio", "tokio/time", "tokio/rt", "tokio/sync", "dep:futures-util", "dep:quick-xml"]
 # PDF·DOCX text extraction (entry 5): pure Rust, untrusted input behind limits.
 extract = ["dep:pdf-extract", "dep:zip", "dep:quick-xml", "dep:tokio", "tokio/time", "tokio/sync", "tokio/rt"]
 # Online-material fetcher (epic 11): reqwest behind a guard resolver and manual redirects.

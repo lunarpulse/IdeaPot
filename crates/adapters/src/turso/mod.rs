@@ -2,7 +2,7 @@
 //! Local development backend; runtime composition supports shared-file processes.
 mod accounts;
 mod answer_receipts;
-mod commit;
+pub(crate) mod commit;
 mod ledger;
 mod ledger_writer;
 mod legacy_upgrade;

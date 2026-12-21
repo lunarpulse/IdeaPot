@@ -20,6 +20,8 @@ use std::{
 };
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
+use crate::offload::Offload;
+
 pub(crate) fn storage_error(error: impl std::fmt::Display) -> PortError {
     PortError::Unavailable(error.to_string())
 }
@@ -77,7 +79,23 @@ impl Row {
         }
     }
 }
+/// Runs the statement on the offload runtime's bounded blocking pool (one poll
+/// per job, a Pending statement holds no thread), not on the caller's thread.
+/// A caller beyond the pool's in-flight bound waits for a slot; a dropped
+/// caller's queued job never runs.
 pub(crate) async fn query(
+    connection: &::turso::Connection,
+    sql: &str,
+    params: Vec<Cell>,
+) -> Result<Vec<Row>, PortError> {
+    let (connection, sql) = (connection.clone(), sql.to_owned());
+    Offload::shared()
+        .map_err(storage_error)?
+        .poll_blocking(async move { step_query(&connection, &sql, params).await })
+        .await
+        .map_err(storage_error)?
+}
+async fn step_query(
     connection: &::turso::Connection,
     sql: &str,
     params: Vec<Cell>,
@@ -105,7 +123,20 @@ pub(super) async fn ledger_head(connection: &::turso::Connection) -> Result<i64,
         .optional_integer(0)?
         .unwrap_or(0))
 }
+/// Runs the statement on the offload runtime like [`query`].
 pub(crate) async fn execute(
+    connection: &::turso::Connection,
+    sql: &str,
+    params: Vec<Cell>,
+) -> Result<(), PortError> {
+    let (connection, sql) = (connection.clone(), sql.to_owned());
+    Offload::shared()
+        .map_err(storage_error)?
+        .poll_blocking(async move { step_execute(&connection, &sql, params).await })
+        .await
+        .map_err(storage_error)?
+}
+async fn step_execute(
     connection: &::turso::Connection,
     sql: &str,
     params: Vec<Cell>,
