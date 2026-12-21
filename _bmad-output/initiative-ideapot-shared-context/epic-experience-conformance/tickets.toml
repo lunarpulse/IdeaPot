@@ -416,6 +416,24 @@ risk = "low"
 plan_checkpoint = false
 
 [[entry]]
+id = 40
+type = "story"
+title = "Turso: identify the code behind the 100% CPU `server` thread during app stalls"
+description = "Identify what runs on the busy app thread and why the recovery-record request waits. Full Turso runs e7 and e8 each saw 15 stalls of at least one second. Captures place the delay after HTTP pool checkout and before the socket write, ruling out RustFS, the Docker bridge and the network. During all 15 e8 stalls (1.1–4.9 s), one or more threads named `server` used a full core while Tokio workers slept. The stall also hit data-processing-approval:177 in 12.39. Stories 12.37 and 12.38 stay blocked until this story lands and the 12.37 closing gate is re-run."
+verify = """
+1. Capture a symbolized user-space stack of the busy thread during each of at least five distinct stalls of at least one second. For each, record the operation, app start/end timestamps, thread ID, executing functions and when the busy work ends. Check which tools and permissions the host and app image support first: use perf record -g, perf top -t with call graphs, gdb, eu-stack or pstack, or a diagnostic-only build with symbols or an in-process sampler (pprof or SIGPROF). Tokio console or metrics may help correlate tasks but do not substitute task counts for stacks. Use a clean run-owned worktree, one Compose stack at a time and at most three instrumented full Turso attempts, counting invalid attempts. Keep diagnostic builds, instrumentation and any SYS_PTRACE or perf permissions in the run environment only; use a run-owned Compose override if needed. Do not pull images that require credentials or commit product instrumentation or Compose overrides.
+2. Establish who owns the thread and trace the request through the code path that holds it. The binary is named server: check whether the thread inherited its process comm instead of treating its name as proof of a Dioxus pool. Candidates include Turso/libSQL threads, std::thread::spawn, a blocking pool, Rayon, or work outside the counted workers (hashing, SSR, serialization, blob encryption or ledger replay/validation). Show where the request stops and why it can proceed when the busy work ends. If the work is independent, demonstrate that and identify what actually releases the request. Timing alone does not establish a shared lock, executor, blocking call, limiter or connection-pool dependency.
+3. For a product defect, write a deterministic regression at the layer that owns the dependency. Hold the identified work in progress and require an unrelated request to finish before releasing it. Show failure before the minimal fix and success afterward. A recovery-store error must still refuse deletion without committing or reporting success. Run cargo test --workspace --no-fail-fast once after the fix. For an external cause, such as the environment or libSQL internals, identify the mechanism with evidence and record mitigation options. Do not increase timeouts or add retries to mask a stall, skip tests or weaken assertions.
+4. If fixed, run the 12.37 closing gate on the same uninstrumented revision: three consecutive clean full Turso runs and one clean full PostgreSQL run. Record all attempts and actual results. Otherwise report what was shown, what remains unresolved and which closing runs failed or were not run; do not claim a fix from clean runs alone. Preserve the stack and timing evidence in the plan, update the affected README known-results rows and record deferred items separately, including the distinct detached-outcome race where relevant. Remove the old root-owned test results if authorized, or document why removal requires root; cleanup does not block the investigation.
+"""
+references = ["_bmad-output/initiative-ideapot-shared-context/epic-experience-conformance/story-turso-diagnose-the-5-s-object-store-stall-during-requestmate-plan.md — deferred items, Implementation Notes and Auto Run Result", "_bmad-output/initiative-ideapot-shared-context/epic-experience-conformance/story-compose-e2e-gate-diagnose-intermittent-turso-failures-and-fi-plan.md — Auto Run Result", "_bmad-output/initiative-ideapot-shared-context/epic-experience-conformance/story-connector-sharing-wait-for-the-first-share-s-frame-before-th-plan.md — Auto Run Result", "README.md — Known non-deterministic results"]
+notes = ["Read-only leads if retained: /tmp/t1238/run7.sh, run8.sh, e7/e8 captures and e8 thread samples. The root-owned leftover is /tmp/t1238/wt/e2e/test-results."]
+covers = ["E9"]
+after = [36]
+hitl = false
+risk = "medium"
+
+[[entry]]
 id = 37
 type = "story"
 title = "Compose e2e gate: diagnose intermittent Turso failures and fix confirmed causes"
