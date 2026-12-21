@@ -3,7 +3,7 @@ title: '12.40 Turso: identify the code behind the 100% CPU `server` thread durin
 type: 'bugfix'
 ticket: '40'
 created: '2026-12-21'
-status: in-review
+status: built
 baseline_revision: '94f611792547fe824ab0525b0ffa5299014a6e99'
 route: 'full'
 route_source: 'auto'
@@ -12,7 +12,7 @@ review: 'thorough'
 review_source: 'pinned'
 lenses_ran: ['blind-hunter', 'edge-case-hunter', 'verification-gap', 'intent-alignment']
 review_loop_iteration: 0
-followup_review_recommended: false
+followup_review_recommended: true
 context: ['{project-root}/CONVENTIONS.md', '{project-root}/README.md']
 warnings: []
 deferred:
@@ -89,13 +89,13 @@ deferred:
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] Tool check: record which stack-capture tools the host (perf, gdb, eu-stack, ptrace policy) and the app image (debian bookworm-slim, no debugger) support and choose with the evidence.
-- [ ] Worktree `/mnt/build/wt-ideapot-t1240` (uncommitted diagnostics): in-process sampler thread (per-thread CPU scan of `/proc/self/task`, `tgkill` of a signal at a thread that burns a core, raw frame capture without allocation, symbolization offline against the unstripped binary), store-call timing in `S3RecoveryRecord::call`, line-table debug info in the Dockerfile build.
-- [ ] Up to three instrumented full Turso runs; per stall record operation, app start/end timestamps, thread id, executing functions, and when the busy work ends; at least five stalls of 1 s or more with stacks.
-- [ ] Ownership and mechanism: who owns the thread, what the stalled call waits on and what releases it; separate independent work from dependency.
-- [ ] Product defect: failing deterministic regression first at the owning layer, minimal fix, `cargo test --workspace --no-fail-fast` once, then three consecutive clean full Turso runs and one full PG run on the uninstrumented revision. External cause or no defect: record the mechanism, evidence and mitigation options, claim no fix.
-- [ ] `crates/adapters/src/turso/commit.rs`, `ledger.rs`, `topic_store.rs` -- one shared `ledger_head(connection)` (with its SQL as a `const`) replaces the four copies of `SELECT COALESCE(MAX(sequence_number),0) FROM events`; first with the current SQL and a test that fails on it (the plan of the statement scans the `events` table: `Rewind`/`Next` opcodes; head 0 on an empty ledger and the highest sequence number otherwise), then the minimal fix: `SELECT MAX(sequence_number) FROM events` with a NULL read as 0 in Rust -- the same answer, one seek.
-- [ ] README "Known non-deterministic results" rows updated with what is shown; deferred items recorded separately (including the detached-outcome race).
+- [x] Tool check: record which stack-capture tools the host (perf, gdb, eu-stack, ptrace policy) and the app image (debian bookworm-slim, no debugger) support and choose with the evidence.
+- [x] Worktree `/mnt/build/wt-ideapot-t1240` (uncommitted diagnostics): in-process sampler thread (per-thread CPU scan of `/proc/self/task`, `tgkill` of a signal at a thread that burns a core, raw frame capture without allocation, symbolization offline against the unstripped binary), store-call timing in `S3RecoveryRecord::call`, line-table debug info in the Dockerfile build.
+- [x] (partly: three fully populated stalls from one episode, three more with stacks but no caller tid or end; see Auto Run Result) Up to three instrumented full Turso runs; per stall record operation, app start/end timestamps, thread id, executing functions, and when the busy work ends; at least five stalls of 1 s or more with stacks.
+- [x] Ownership and mechanism: who owns the thread, what the stalled call waits on and what releases it; separate independent work from dependency.
+- [x] Product defect: failing deterministic regression first at the owning layer, minimal fix, `cargo test --workspace --no-fail-fast` once, then three consecutive clean full Turso runs and one full PG run on the uninstrumented revision. External cause or no defect: record the mechanism, evidence and mitigation options, claim no fix.
+- [x] `crates/adapters/src/turso/commit.rs`, `ledger.rs`, `topic_store.rs` -- one shared `ledger_head(connection)` (with its SQL as a `const`) replaces the four copies of `SELECT COALESCE(MAX(sequence_number),0) FROM events`; first with the current SQL and a test that fails on it (the plan of the statement scans the `events` table: `Rewind`/`Next` opcodes; head 0 on an empty ledger and the highest sequence number otherwise), then the minimal fix: `SELECT MAX(sequence_number) FROM events` with a NULL read as 0 in Rust -- the same answer, one seek.
+- [x] README "Known non-deterministic results" rows updated with what is shown; deferred items recorded separately (including the detached-outcome race).
 
 **Acceptance Criteria:**
 - Given instrumented full Turso runs, when five stalls of 1 s or more are analyzed, then each has a symbolized stack of the busy thread with operation, timestamps, tid and end of the busy work, or the plan says what prevented it.
@@ -209,7 +209,38 @@ Offline analysis (the orchestrator, not the implementing agent): extract the bin
 - `scripts/verify-browser.sh /mnt/build/wt-ideapot-t1240 <evidence-dir> turso` (at most three instrumented) -- expected: stacks of the busy thread for at least five stalls.
 - `cargo fmt --all -- --check`, `cargo xtask verify`; `npm run check:helpers`, `npm run typecheck` in `e2e` only if e2e files change -- expected: success.
 - `cargo test --workspace --no-fail-fast` -- only if product code changed, once after the fix.
+- Closing runs at the committed revision through `scripts/verify-browser.sh <worktree> <evidence-dir> turso` (three consecutive) and `pg` -- expected: zero failures.
 
 ## Auto Run Result
 
-**In progress (written at the fix commit; replaced by the final record after the closing runs).** Identified: the busy `server` threads are Dioxus serve threads running synchronous Turso queries, about 69 % of the burn under `ledger_head`, whose statement Turso scans; changed: one shared seeking `ledger_head` with a failing-first plan test; `cargo test --workspace --no-fail-fast` 5 211 passed, 0 failed, 96 ignored (exit 0, 412 s). Closing runs (three consecutive clean full Turso runs and one full PG run at the uninstrumented commit) are running.
+**Built.** The code behind the 100 % CPU `server` threads is identified, one product defect in it is fixed with a failing-first test, and the 12.37 closing gate ran clean at the fix commit: three consecutive full Turso runs and one full PG run, 374 passed each. The wait of the recovery-record call is shown in isolation with the real client, not traced for any single stalled call.
+
+**What runs on the busy thread.** The Dioxus serve pool threads (`tokio-util` `LocalPoolHandle`, unnamed `std::thread`s, so comm `server`) run `read_attention_reflected` (the home attention list reads every topic the viewer may see), whose port calls each run `ledger_head` on a fresh Turso connection; `SELECT COALESCE(MAX(sequence_number),0) FROM events` is planned by Turso as a scan of the whole `events` table (7 ms at 20 000 rows, 66 ms at 200 000; the plain `MAX` seeks in 24 µs), and `Statement::step` is synchronous inside the poll. About 69 % of 209 000 burn stack samples of three instrumented full Turso runs are under `ledger_head` (68.6-69.5 % per run); 11-12 % open and drop a connection, 9-10 % other statements; each run burned 3 300-3 600 thread-seconds in 850-1 000 bursts of 1 s or more, up to 16 s.
+
+**Why the call waits, and what releases it.** `reqwest`/`hyper` drive a pooled connection from the runtime that created it; connections to the object store are created inside server functions, so their drivers sit on serve threads' current-thread runtimes, and the connection-owner logs of e2/e3 show the store's connections in serve threads' epoll sets (in the e2 stall window two of four on tid 246, burning in 8 of 9 samples). A store call that checks out such a connection, or whose caller thread is busy, is not polled until that thread's synchronous work returns: `probe1240b`, real `S3RecoveryRecord` against a local S3 stub, 2 800 ms for 3 s of work (2 861 ms with the real `ledger_head` loop), 3 000 ms with a busy caller, 0 ms when the client runs through a separate runtime. The 5 s timeout then fails the command closed (HTTP 500, nothing committed), unchanged. In e1, calls 2 and 3 ran from idle caller threads while other serve threads burned for the full 5 s and ended within 0.1-0.2 s of it.
+
+**Acceptance against the ticket.** (1) Stacks: not met as worded. Three stalls of 1 s or more (e1: 1.19 s, 5.00 s, 5.00 s, one episode) have operation, start/end, caller tid, burning threads with symbolized stacks and the end of the busy work; three more (e2 4.47 s, e3 5.06 s and 6.42 s) have operation, start/end and stacks of the burning threads, but no caller tid or end of the busy work, because the e2/e3 binaries lost the record-call timing (a shared Docker cargo cache reused an uninstrumented `ideapot-adapters`) and the three instrumented full attempts were spent. (2) Ownership and mechanism: the thread, the code and the dependency are stated above; per-stall dependency on the connection owner is insufficient (deferred entry). (3) Regression: `ledger_head_tests` (empty ledger 0, highest sequence number with gaps, plan has `Last` and no `Rewind`/`Next`): the plan test failed on the old statement ("scans the events table: [Init, Null, OpenRead, Rewind, RowId, AggStep, Next, ...]") and passes on the fix; a test of the dependency itself needs the runtime-isolation change, which was not made (deferred, with the probe numbers). (4) Closing gate: met, below; a fix is not claimed from the clean runs alone: the identification, the plan test and the latency comparison below stand beside them.
+
+**Runs** (host-local under `/tmp/t1240`; instrumented builds from a clean worktree at `94f6117`, closing runs from a clean worktree at `23b7bed6b4993eab7994b6b70b057d49d1fd49c2`, binary checked: 0 `DIAG1240` strings).
+
+| Run | Scope | Result |
+|---|---|---|
+| smoke | instrumented, `material-deletion.spec.ts` alone, first run after the build | 5 passed, 4 failed (unexplained, not reproduced) |
+| control, smoke2 | clean `HEAD` and instrumented, same spec | 9 passed, 9 passed |
+| e1 | instrumented full Turso, `94f6117` | 369 passed, 1 failed (`understanding-journey:268`), 4 did not run, 2950 s; 3 record stalls |
+| e2 | instrumented full Turso | 374 passed, 3326 s; stall: command 4.47 s |
+| e3 | instrumented full Turso | 368 passed, 2 failed (`material-deletion:334`, 500 after 5.057 s; `claim-drafts:235`), 4 did not run, 2974 s |
+| c1, c2, c3 | full Turso, `23b7bed`, consecutive | 374 passed each (3171 s, 2721 s, 2862 s) |
+| p1 | full PG, `23b7bed` | 374 passed (2479 s) |
+
+App request log, baseline e1/e2/e3 against the fix c1/c2/c3: `read_attention_reflected` of 1 s or more 33/27/28 against 25/18/21, of 3 s or more 4/5/5 against 0/0/1, longest 3.95/5.19/4.20 s against 2.87/2.32/3.56 s; `submit_workbench`, deletion-progress and data-policy requests longest 5.13/4.47/6.42 s against 1.20/0.29/1.16 s; `object_store` timeout log lines 2/0/1 against 0/0/0. Stalls of about 1-3 s remain; no 5 s wait occurred in three runs.
+
+**Mitigation options for the rest** (none applied): (1) drive the recovery-record client through its own runtime (`Handle::spawn` of a separate multi-thread runtime: probe scenario 5, 0 ms), which removes the connection-owner dependency but not a busy caller thread; (2) run Turso `step` off the serve threads (`spawn_blocking` or a dedicated pool), the cause of the burn itself; (3) cut the remaining 31 % (fresh connection per port call, the per-topic loop of `read_reflected`, possibly work that continues after the browser has gone). All keep deletion fail-closed and none touches a timeout or retry.
+
+**Files changed:** `crates/adapters/src/turso/commit.rs` (shared `ledger_head`, `LEDGER_HEAD_SQL`, `ledger_head_tests`), `crates/adapters/src/turso/ledger.rs`, `crates/adapters/src/turso/topic_store.rs` (callers use it), `README.md` (known-results rows: `material-deletion` identified, `understanding-journey:268` e1 occurrence, new `claim-drafts:235` row), this plan; one factual note appended to the 12.37 and 12.38 plans (their state untouched). No timeout, retry, skip or assertion changed; no diagnostic code committed.
+
+**Review:** 28 findings (blind 11, edge 8, gap 3, intent 6): patches 18 (plan record, README, plan-test `Last` assertion, doc comment, deferred list), deferred 3, rejected 7 (guard for an impossible empty aggregate, evidence not in the repo, other head reads, fixture sidecars, fail-closed test already covered, ...), each with its reason in the Review Triage Log. `followup_review_recommended: true`: six medium findings were patched, and the unverified risk is that the remaining 31 % of the serve-thread burn and the shared executor still allow stalls of 1-3 s (seen in c1-c3), which three clean runs cannot rule out for a longer run or a slower host.
+
+**Verification performed** (exit codes observed): `cargo fmt --all -- --check` 0; `cargo test -p ideapot-adapters --features turso --lib ledger_head_tests` first run FAILED on the old statement (exit 101), then 3 passed; `cargo test --workspace --no-fail-fast` twice (before and after the test patch) 5 211 passed, 0 failed, 96 ignored, exit 0 (398 s and 412 s; `a_deletion_request_waiting_on_the_record_holds_nothing_other_commands_need` and `recorder_failure_refuses_the_command_and_changes_nothing` among them); `cargo xtask verify` exit 0, ALL GUARDS PASSED (214 s); no e2e file changed, so `check:helpers` and `typecheck` were not run separately; `tickets.py status epic-experience-conformance` without problems.
+
+**Residual risk:** the dependency of the recovery record on busy serve threads is unchanged; a burn from other synchronous work, a slower host or a larger ledger can bring stalls back (the head seek makes the largest one O(1), the rest of the burn stays); the per-topic loop and most of the burn that is not in completed requests are unexplained; e2e results at the closing revision are 4 runs; the first smoke failure and `claim-drafts:235` are unexplained. Root-owned `e2e/test-results` files of the Compose containers were removed with a throwaway container, the instrumented worktrees and my images are removed, the run's evidence stays under `/tmp/t1240`.

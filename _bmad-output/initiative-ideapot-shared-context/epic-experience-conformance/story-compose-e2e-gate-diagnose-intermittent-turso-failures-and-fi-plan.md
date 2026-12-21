@@ -124,6 +124,8 @@ Closing runs at `148fd64` (`/tmp/t1237/final-*`): Turso 1 clean (374 passed); Tu
 
 Consecutive clean full Turso runs at the final revision: 0. No clean PG run at the final revision (the PG run at `148fd64` was clean; the later changes touch only e2e helpers). Causes with evidence are in Implementation Notes and the README table: harness defects fixed (attention request attribution; share-preview applied read; shell not yet naming the topic), and unresolved classes (object-store 5 s stalls on Turso in deletion specs; `Share` click racing a frame on Turso's 250 ms reconcile delivery; `understanding-journey:268`). Narrow checks: `attention-list:330` 20/20 and `connector-sharing:196` 20/20 alone after the fixes; six affected specs 36 passed + the known narrow-order `work-mode:94`. `followup_review_recommended`: true (unverified `showKorean` follow-up, unresolved classes). Residual risk: Turso full runs still fail about every other run.
 
+Note added by 12.40 (2026-12-21, plan state unchanged): the `material-deletion` 5 s stalls are identified in the 12.40 plan; the Turso `ledger_head` statement was changed at `23b7bed`, and three consecutive clean full Turso runs and one clean full PG run followed at that commit (12.40 Auto Run Result).
+
 ## Verification
 
 **Commands:**
