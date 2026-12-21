@@ -93,6 +93,18 @@ pub(crate) async fn query(
     }
     Ok(result)
 }
+/// The ledger's highest sequence number, as one statement. The aggregate is
+/// not wrapped in `COALESCE`: the engine then seeks the last row of the
+/// `sequence_number` key instead of scanning the table. An empty ledger answers
+/// NULL, which `ledger_head` reads as 0.
+pub(super) const LEDGER_HEAD_SQL: &str = "SELECT MAX(sequence_number) FROM events";
+/// The head of the ledger: 0 when it has no events, else the highest sequence
+/// number. Every Turso adapter read of the head goes through here.
+pub(super) async fn ledger_head(connection: &::turso::Connection) -> Result<i64, PortError> {
+    Ok(query(connection, LEDGER_HEAD_SQL, vec![]).await?[0]
+        .optional_integer(0)?
+        .unwrap_or(0))
+}
 pub(crate) async fn execute(
     connection: &::turso::Connection,
     sql: &str,
@@ -1326,5 +1338,104 @@ fn parse_issue(text: &str) -> Result<ExtractionIssue, PortError> {
         other => Err(storage_error(format!(
             "unknown attachment extraction issue {other:?}"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod ledger_head_tests {
+    use super::{execute, ledger_head, query, Uuid, B, I, LEDGER_HEAD_SQL, T};
+
+    struct Fixture {
+        database: ::turso::Database,
+        path: std::path::PathBuf,
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            for suffix in ["", "-wal", "-shm"] {
+                let mut name = self.path.clone().into_os_string();
+                name.push(suffix);
+                let _ = std::fs::remove_file(name);
+            }
+        }
+    }
+
+    async fn migrated() -> Fixture {
+        let path = std::env::temp_dir().join(format!("ideapot-ledger-head-{}.db", Uuid::new_v4()));
+        let database = ::turso::Builder::new_local(path.to_str().expect("utf-8 temp path"))
+            .build()
+            .await
+            .expect("open turso ledger-head database");
+        crate::turso::migrate(&database)
+            .await
+            .expect("turso ledger-head migrations");
+        Fixture { database, path }
+    }
+
+    async fn append(connection: &::turso::Connection, sequence_number: i64) {
+        execute(
+            connection,
+            "INSERT INTO events(sequence_number,stream_id,stream_version,schema_version,\
+             event_type,command_id,actor_kind,actor_id,payload,metadata,event_hash,prev_hash,\
+             recorded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            vec![
+                I(sequence_number),
+                T(Uuid::new_v4().to_string()),
+                I(1),
+                I(1),
+                T("HeadProbe".to_owned()),
+                T(Uuid::new_v4().to_string()),
+                T("Human".to_owned()),
+                T("head-probe".to_owned()),
+                B(vec![0]),
+                T("{}".to_owned()),
+                B(vec![1; 32]),
+                B(vec![0; 32]),
+                I(0),
+            ],
+        )
+        .await
+        .expect("insert event");
+    }
+
+    #[tokio::test]
+    async fn head_of_an_empty_ledger_is_zero() {
+        let fixture = migrated().await;
+        let connection = crate::turso::connect(&fixture.database).expect("connect");
+        assert_eq!(ledger_head(&connection).await.expect("head"), 0);
+    }
+
+    #[tokio::test]
+    async fn head_is_the_highest_sequence_number() {
+        let fixture = migrated().await;
+        let connection = crate::turso::connect(&fixture.database).expect("connect");
+        // Gaps keep the highest sequence number apart from the row count.
+        for sequence_number in [2, 5, 9] {
+            append(&connection, sequence_number).await;
+        }
+        assert_eq!(ledger_head(&connection).await.expect("head"), 9);
+    }
+
+    #[tokio::test]
+    async fn head_statement_does_not_scan_the_events_table() {
+        let fixture = migrated().await;
+        let connection = crate::turso::connect(&fixture.database).expect("connect");
+        let plan = query(&connection, &format!("EXPLAIN {LEDGER_HEAD_SQL}"), vec![])
+            .await
+            .expect("explain");
+        let opcodes: Vec<String> = plan
+            .iter()
+            .map(|row| row.text(1).expect("opcode"))
+            .collect();
+        assert!(
+            !opcodes
+                .iter()
+                .any(|opcode| opcode == "Rewind" || opcode == "Next"),
+            "the head statement scans the events table: {opcodes:?}"
+        );
+        // The engine's seek of the last row of the rowid key.
+        assert!(
+            opcodes.iter().any(|opcode| opcode == "Last"),
+            "the head statement does not seek the last row: {opcodes:?}"
+        );
     }
 }

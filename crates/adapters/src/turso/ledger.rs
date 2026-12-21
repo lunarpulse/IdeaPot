@@ -1,5 +1,5 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
-use super::commit::{query, storage_error, Cell, Row, I, T};
+use super::commit::{ledger_head, query, storage_error, Cell, Row, I, T};
 use ideapot_application::{
     checkpoint::{LedgerRowComparison, LedgerSnapshotFacts, LedgerVerified, StreamCheckpoint},
     ports::{
@@ -115,13 +115,7 @@ impl LedgerReaderPort for TursoLedger {
         let _barrier = self.barrier.lock().await;
         let connection = super::connect(&self.database)?;
         let after = i64::try_from(after_cursor).map_err(storage_error)?;
-        let mut watermark = query(
-            &connection,
-            "SELECT COALESCE(MAX(sequence_number),0) FROM events",
-            vec![],
-        )
-        .await?[0]
-            .integer(0)?;
+        let mut watermark = ledger_head(&connection).await?;
         // Like the PG reader, an empty scope needs no event/head query.
         if matches!(scope, EventScope::Streams(ids) if ids.is_empty()) {
             return Ok(ReplayBatch {
@@ -262,17 +256,7 @@ async fn verify_snapshot(
     checkpoint: &StreamCheckpoint,
 ) -> Result<LedgerVerified, LedgerVerifyError> {
     let cutoff = i64::try_from(checkpoint.cutoff()).map_err(|_| LedgerVerifyError::Unreadable)?;
-    let observed = query(
-        connection,
-        "SELECT COALESCE(MAX(sequence_number),0) FROM events",
-        vec![],
-    )
-    .await
-    .map_err(unreadable)?
-    .first()
-    .ok_or(LedgerVerifyError::Unreadable)?
-    .integer(0)
-    .map_err(unreadable)?;
+    let observed = ledger_head(connection).await.map_err(unreadable)?;
     let cutoff_is_boundary = if cutoff == 0 {
         true
     } else {
@@ -363,15 +347,7 @@ async fn checkpoint_rows(
     cutoff: Option<i64>,
 ) -> Result<(i64, Vec<Row>), StreamCheckpointReadError> {
     use StreamCheckpointReadError::{NotACommitBoundary, Storage};
-    let latest = query(
-        connection,
-        "SELECT COALESCE(MAX(sequence_number),0) FROM events",
-        vec![],
-    )
-    .await
-    .map_err(Storage)?[0]
-        .integer(0)
-        .map_err(Storage)?;
+    let latest = ledger_head(connection).await.map_err(Storage)?;
     let position = cutoff.unwrap_or(latest);
     if cutoff.is_some() && position != 0 {
         if position > latest {

@@ -8,7 +8,9 @@
 //! read observes — the same contract the pg adapter enforces with its advisory
 //! ledger barrier.
 
-use super::commit::{begin_immediate, execute, query, storage_error, stored_body, Cell, Row, I, T};
+use super::commit::{
+    begin_immediate, execute, ledger_head, query, storage_error, stored_body, Cell, Row, I, T,
+};
 use super::projection_state::{
     advance_projection_version, ensure_projection_version_row, read_projection_version,
 };
@@ -179,16 +181,6 @@ async fn replay_topic_projection(connection: &::turso::Connection) -> Result<(),
     )
     .await?;
     Ok(())
-}
-
-async fn ledger_head(connection: &::turso::Connection) -> Result<i64, PortError> {
-    query(
-        connection,
-        "SELECT COALESCE(MAX(sequence_number), 0) FROM events",
-        vec![],
-    )
-    .await?[0]
-        .integer(0)
 }
 
 /// Strictly parse a uuid-valued TEXT column (AD-2/AD-12 canonical
