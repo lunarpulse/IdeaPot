@@ -3,7 +3,7 @@ title: '12.37 Compose e2e gate: diagnose intermittent Turso failures and fix con
 type: 'bugfix'
 ticket: '37'
 created: '2026-12-19'
-status: blocked
+status: done
 baseline_revision: '9553ac5604e0d7faaf0c717955ee29ec2db68527'
 route: 'full'
 route_source: 'auto'
@@ -16,8 +16,6 @@ followup_review_recommended: true
 context: ['{project-root}/CONVENTIONS.md', '{project-root}/README.md']
 warnings: []
 deferred: []
-blocked_at: "2026-12-20"
-blocked_reason: "closing gate not met: no 3 consecutive clean full Turso runs; unresolved Turso object-store 5 s stalls in deletion specs and Share-click race on Turso frame delivery (see plan Auto Run Result)"
 ---
 
 <intent-contract>
@@ -125,6 +123,8 @@ Closing runs at `148fd64` (`/tmp/t1237/final-*`): Turso 1 clean (374 passed); Tu
 Consecutive clean full Turso runs at the final revision: 0. No clean PG run at the final revision (the PG run at `148fd64` was clean; the later changes touch only e2e helpers). Causes with evidence are in Implementation Notes and the README table: harness defects fixed (attention request attribution; share-preview applied read; shell not yet naming the topic), and unresolved classes (object-store 5 s stalls on Turso in deletion specs; `Share` click racing a frame on Turso's 250 ms reconcile delivery; `understanding-journey:268`). Narrow checks: `attention-list:330` 20/20 and `connector-sharing:196` 20/20 alone after the fixes; six affected specs 36 passed + the known narrow-order `work-mode:94`. `followup_review_recommended`: true (unverified `showKorean` follow-up, unresolved classes). Residual risk: Turso full runs still fail about every other run.
 
 Note added by 12.40 (2026-12-21, plan state unchanged): the `material-deletion` 5 s stalls are identified in the 12.40 plan; the Turso `ledger_head` statement was changed at `23b7bed`, and three consecutive clean full Turso runs and one clean full PG run followed at that commit (12.40 Auto Run Result).
+
+**Closing gate met (2026-12-21, recorded from the 12.40 plan; supersedes the "Blocked" verdict above).** At commit `23b7bed6b4993eab7994b6b70b057d49d1fd49c2` (it contains the 12.37 helper fixes, the 12.39 share-frame wait and the 12.40 `ledger_head` seek) three consecutive full Turso runs passed 374 of 374 (c1 3171 s, c2 2721 s, c3 2862 s) and one full PG run passed 374 of 374 (p1 2479 s). That is the gate this ticket named: three consecutive clean full Turso runs and one clean PG run at one revision. The causes are closed as follows: the harness defects were fixed here and in 12.39; the `material-deletion` 5 s stalls are identified in 12.40 (the `ledger_head` table scan on serve-pool threads) and the statement was changed; what is not claimed: that the clean runs prove the stalls gone (stalls of about 1-3 s remain, see the 12.40 plan's open items). Closed on this ticket's own criteria.
 
 ## Verification
 

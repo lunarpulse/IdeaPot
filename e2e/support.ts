@@ -5912,8 +5912,9 @@ export async function applicationNotifications(page: Page): Promise<ProbeNotific
 
 /**
  * Runs `command` (which must commit a share in `topic`), then waits until the page's own live listener has handled a frame of kind `share` for
- * `topic` that arrived after the command began (`captureSources` must be installed before the page loads). On Turso the commit's frame can
- * reach the page up to one reconcile interval after the response and wakes any open sharing preview, so a second preview opened before it
+ * `topic` that arrived after the command began (`captureSources` must be installed before the page loads). On Turso the commit's frame
+ * reaches the page only when the server's reconcile poll next runs (the 250 ms interval is the polling period, not a delivery deadline; the
+ * page was seen applying a commit 250-320 ms after the response) and wakes any open sharing preview, so a second preview opened before it
  * restarts its read as `Share` is pressed. The command's response, an applied preview or a frame of another kind or topic cannot satisfy this.
  * The browser must also have sent exactly one `share_selected_items` request while `command` ran.
  */

@@ -1350,6 +1350,7 @@ mod ledger_head_tests {
         path: std::path::PathBuf,
     }
     impl Drop for Fixture {
+        #[allow(clippy::disallowed_methods)] // test fixture removes its temporary database files
         fn drop(&mut self) {
             for suffix in ["", "-wal", "-shm"] {
                 let mut name = self.path.clone().into_os_string();
@@ -1422,20 +1423,47 @@ mod ledger_head_tests {
         let plan = query(&connection, &format!("EXPLAIN {LEDGER_HEAD_SQL}"), vec![])
             .await
             .expect("explain");
-        let opcodes: Vec<String> = plan
+        // (address, opcode, jump target `p2`) of every instruction.
+        let program: Vec<(i64, String, i64)> = plan
             .iter()
-            .map(|row| row.text(1).expect("opcode"))
+            .map(|row| {
+                (
+                    row.integer(0).expect("address"),
+                    row.text(1).expect("opcode"),
+                    row.integer(3).expect("p2"),
+                )
+            })
             .collect();
+        let opcodes: Vec<&str> = program.iter().map(|(_, op, _)| op.as_str()).collect();
         assert!(
             !opcodes
                 .iter()
-                .any(|opcode| opcode == "Rewind" || opcode == "Next"),
+                .any(|opcode| *opcode == "Rewind" || *opcode == "Next"),
             "the head statement scans the events table: {opcodes:?}"
         );
         // The engine's seek of the last row of the rowid key.
         assert!(
-            opcodes.iter().any(|opcode| opcode == "Last"),
+            opcodes.contains(&"Last"),
             "the head statement does not seek the last row: {opcodes:?}"
+        );
+        // `Last` also starts a backward traversal (`Prev`), and a plan that
+        // falls through from the aggregate step into it reads every row in
+        // reverse. A one-row aggregate jumps straight from `AggStep` to
+        // `AggFinal`.
+        let step = program
+            .iter()
+            .position(|(_, op, _)| op == "AggStep")
+            .expect("AggStep");
+        let finish = program
+            .iter()
+            .find(|(_, op, _)| op == "AggFinal")
+            .expect("AggFinal")
+            .0;
+        let after_step = &program[step + 1];
+        assert!(
+            after_step.1 == "Goto" && after_step.2 == finish,
+            "the aggregate step falls through into a traversal instead of jumping to the \
+             final: {opcodes:?}"
         );
     }
 }

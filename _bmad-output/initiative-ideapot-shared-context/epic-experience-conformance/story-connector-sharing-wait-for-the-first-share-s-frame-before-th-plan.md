@@ -3,7 +3,7 @@ title: '12.39 Connector sharing: wait for the first share''s frame before the se
 type: 'bugfix'
 ticket: '39'
 created: '2026-12-20'
-status: built
+status: done
 baseline_revision: '1a03a8be5b0622e6db4d5d992122f005cef2313c'
 route: 'full'
 route_source: 'auto'
@@ -41,7 +41,7 @@ deferred:
 
 ## Intent
 
-**Problem:** `connector-sharing.spec.ts:196` still fails in full Turso runs at the second `Share` click, which sends no request: the first share's commit frame reaches the page up to one 250 ms reconcile interval after the commit, wakes the second preview (`PREVIEW_WAKE_KINDS` contains `share`), the preview read restarts, `Share` becomes `aria-disabled` and its handler ignores the click that Playwright had already decided to make. The same ticket also covers the unrun 12.37 edit that moved the `return_to` wait from `shellNamesTopic` to `showKorean`.
+**Problem:** `connector-sharing.spec.ts:196` still fails in full Turso runs at the second `Share` click, which sends no request: the first share's commit frame reaches the page when the server's reconcile poll next runs (250 ms polling interval, not a delivery deadline; 250-320 ms after the response in the observed run), wakes the second preview (`PREVIEW_WAKE_KINDS` contains `share`), the preview read restarts, `Share` becomes `aria-disabled` and its handler ignores the click that Playwright had already decided to make. The same ticket also covers the unrun 12.37 edit that moved the `return_to` wait from `shellNamesTopic` to `showKorean`.
 
 **Approach:** Reproduce the order first with a frame held and released around the click (evidence in Implementation Notes). Then make the spec wait for observable proof that the page's own live listener handled the `share` frame of the topic the first share's commit rang, before the second share opens its preview; change no product code, timeout, retry or assertion. Verify with narrow repeats, the recorded final order, and one full Turso run for `private-panel-usability:423`, `work-mode:231`, `work-mode:94`.
 
@@ -56,7 +56,7 @@ deferred:
 | Scenario | Input / State | Expected Output / Behavior | Error Handling |
 |----------|--------------|---------------------------|----------------|
 | Frame already applied | the first share's `share` frame reached the page before the second preview opens | the second preview starts under that frame's minimum; its `Share` click sends exactly one `share_selected_items` request | No error expected |
-| Frame arrives late | the frame arrives up to 250 ms after the first share's response | the second share waits for it, then opens its preview and clicks once | the wait fails with a message naming the missing frame after the 15 s expect timeout |
+| Frame arrives late | the frame arrives when the reconcile poll next runs (250-320 ms after the first share's response in the observed run) | the second share waits for it, then opens its preview and clicks once | the wait fails with a message naming the missing frame after the 15 s expect timeout |
 
 </intent-contract>
 
@@ -151,7 +151,7 @@ Full run 1: `private-panel-usability:423`, `work-mode:231`, `work-mode:94` and t
 
 Review: 25 findings; 3 patched rows in 2 entries (README record, exactly-one request assertion; the latter raised by two lenses), 3 deferred rows in 2 frontmatter entries (no deterministic guard that fails when the wait is removed; frame order after the `share` frame argued, not observed), 19 rejected with the reasons in the Review Triage Log. `followup_review_recommended: true`: two medium entries were patched, and the unverified risk is that no run discriminates the modified spec from the baseline (the lost click needs a 10-30 ms window) and that a late non-`share` wake frame after the `share` frame would still restart the next preview.
 
-Residual risk: the fix rests on the held-frame reproduction and the frame mechanism; no run was shown to fail without it. The full run's `connector-sharing:196` passed, as it also would have without the change. The 12.38 5 s stall still fails an unpredictable spec per full Turso run.
+Residual risk: the fix rests on the held-frame reproduction and the frame mechanism; no run was shown to fail without it. The full run did not discriminate the two versions: no run fails without the fix (the paired sweeps lost zero clicks in both arms, 0 of 29 and 0 of 61), and the held-frame reproduction lost 5 of 43 on the old order. The full run's `connector-sharing:196` passed; that says nothing about the fix. The ticket is done for its stated scope (a spec wait on observable proof, no product change), not because a run fails without it. The 12.38 5 s stall still fails an unpredictable spec per full Turso run.
 
 ## Verification
 

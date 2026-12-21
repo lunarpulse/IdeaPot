@@ -36,8 +36,8 @@ deferred:
     location: >-
       crates/application/src/recovery_commit.rs (with_detached_outcomes), crates/web deletion progress row
     severity: medium
-blocked_at: "2026-12-20"
-blocked_reason: "stall located to the app process (an app thread burns a full core during each store stall; RustFS, bridge and network exonerated by captures); the burning code is not identified, no defect demonstrated, closing runs not started"
+blocked_at: "2026-12-21"
+blocked_reason: "burning code identified in 12.40 (ledger_head table scan on serve-pool threads), but per-stall owner attribution, the recovery-record client's dependency on busy serve threads and the detached-outcome race (material-deletion:326/:330, deferred) remain open"
 ---
 
 <intent-contract>
@@ -214,3 +214,4 @@ In the three long cases the app logged nothing else for 4.2-5.0 s (one log line 
 - Full Turso runs of this ticket (the ticket's budget counts e4-e6; e7 and e8 were the two instrumented runs allowed to this continuation): e4 clean, e5 `:92`, e6 invalid, e7 `:92`, e8 `:326`; 12.37's 7 completed: 3 with `material-deletion` failures. Closing runs (three consecutive clean Turso runs and one PG run at one revision) were not started: there is no fix to prove, and a clean run proves nothing about a stall that occurs in 1 of 2 runs. No fix is claimed.
 - Residuals: the burning code (deferred entry); Finding B (deferred entry, own ticket and failing test first); `/tmp/t1238/wt/e2e/test-results` holds root-owned files from the 12.38 containers and cannot be removed without root (left in place).
 - Note added by 12.40 (2026-12-21, plan state unchanged): the burning code is identified in the 12.40 plan (Dioxus serve threads running Turso's scan for `ledger_head`, about 69 % of the burn stack samples of three instrumented full runs); the statement was changed at `23b7bed`, and three consecutive clean full Turso runs and one clean full PG run followed at that commit (12.40 Auto Run Result).
+- Status note (2026-12-21, still blocked): 12.40 identified the dominant burning code (the `ledger_head` full table scan inside Turso `step` on the Dioxus serve-pool threads, about 69 % of the burn samples), but this ticket's open parts remain: the per-stall attribution of a stalled call to the thread that owns its connection (five fully traced stalls and a production stall matched to its connection owner are open in the 12.40 plan), the structural dependency of the recovery-record client on busy serve threads (unchanged, no held-work independence regression can pass yet), and the detached-outcome race of Finding B (`material-deletion:326`/`:330`, deferred).
