@@ -11,8 +11,10 @@
 //!   its pooled connections, and the DNS lookups and other blocking work of its
 //!   HTTP stack).
 //! - [`Offload::poll_blocking`]: a future whose polls do synchronous work (a
-//!   Turso statement) is polled on the bounded blocking pool of a second,
-//!   never-driven current-thread runtime. The two runtimes share no blocking
+//!   whole Turso port call, see `turso::Offloaded`, or a single statement
+//!   outside one) is polled on the bounded blocking pool of a second,
+//!   never-driven current-thread runtime; [`in_job`] tells the statements of a
+//!   port call that they already run there. The two runtimes share no blocking
 //!   pool, so DNS and other blocking work of the record client no longer
 //!   queues behind statement jobs, and statement jobs no longer queue behind it.
 //!
@@ -23,6 +25,7 @@
 #![cfg_attr(not(all(feature = "turso", feature = "s3")), allow(dead_code))]
 
 use std::{
+    cell::Cell,
     future::Future,
     pin::Pin,
     sync::{
@@ -45,6 +48,43 @@ const ASYNC_IN_FLIGHT: usize = 64;
 /// In-flight `poll_blocking` jobs per blocking thread of the process-wide
 /// instance (queued or running; a Pending statement holds none).
 const BLOCKING_JOBS_PER_THREAD: usize = 8;
+
+thread_local! {
+    /// `true` while this thread polls a [`Offload::poll_blocking`] future.
+    static IN_JOB: Cell<bool> = const { Cell::new(false) };
+    /// `poll_blocking` calls made by this thread (test instrument: a port call
+    /// is one hop, not one per statement).
+    #[cfg(test)]
+    static HOPS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Whether the caller is already running inside a [`Offload::poll_blocking`]
+/// poll, on a pool thread: further statements of the same port call step right
+/// there instead of hopping again.
+pub(crate) fn in_job() -> bool {
+    IN_JOB.with(Cell::get)
+}
+
+/// `poll_blocking` calls made so far by the calling thread.
+#[cfg(test)]
+pub(crate) fn hops() -> usize {
+    HOPS.with(Cell::get)
+}
+
+/// Marks the thread as inside a poll for the duration of the scope.
+struct JobScope(bool);
+
+impl JobScope {
+    fn enter() -> Self {
+        Self(IN_JOB.with(|flag| flag.replace(true)))
+    }
+}
+
+impl Drop for JobScope {
+    fn drop(&mut self) {
+        IN_JOB.with(|flag| flag.set(self.0));
+    }
+}
 
 /// The offloaded work could not run or did not finish.
 #[derive(Debug)]
@@ -196,6 +236,8 @@ impl Offload {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
+        #[cfg(test)]
+        HOPS.with(|hops| hops.set(hops.get() + 1));
         let cancelled = Arc::new(AtomicBool::new(false));
         let _cancel = CancelOnDrop(cancelled.clone());
         let woken = Arc::new(NotifyWaker(Notify::new()));
@@ -214,7 +256,10 @@ impl Offload {
                 if job_cancelled.load(Ordering::Acquire) {
                     return (fut, Poll::Pending);
                 }
-                let poll = fut.as_mut().poll(&mut Context::from_waker(&job_waker));
+                let poll = {
+                    let _scope = JobScope::enter();
+                    fut.as_mut().poll(&mut Context::from_waker(&job_waker))
+                };
                 (fut, poll)
             });
             let (returned, poll): (Pin<Box<F>>, Poll<F::Output>) = job.await.map_err(failed)?;

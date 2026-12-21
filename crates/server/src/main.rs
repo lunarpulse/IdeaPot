@@ -120,8 +120,8 @@ fn compose_pg(pool: sqlx::PgPool) -> Composition {
 fn compose_turso(runtime: &tokio::runtime::Runtime) -> Composition {
     use ideapot_adapters::auth::{AccountStore, SessionStore};
     use ideapot_adapters::turso::{
-        migrate, open_dev_database, TursoAccounts, TursoCommit, TursoLedgerWriter, TursoSessions,
-        TursoTopicStore,
+        migrate, open_dev_database, Offloaded, TursoAccounts, TursoCommit, TursoLedgerWriter,
+        TursoSessions, TursoTopicStore,
     };
     let database_path = std::env::var("IDEAPOT_TURSO_DB_PATH")
         .expect("IDEAPOT_TURSO_DB_PATH must be set to a Turso database file path");
@@ -137,26 +137,30 @@ fn compose_turso(runtime: &tokio::runtime::Runtime) -> Composition {
             ideapot_adapters::cursor::ChaChaCursorToken::from_env()
                 .expect("CURSOR_KEY must be a 32-byte hexadecimal secret"),
         ));
-    let ledger_writer = TursoLedgerWriter::new(&commit);
-    let topic_store = Arc::new(
+    // Ticket 12.41: every port call runs as one job of the bounded blocking
+    // pool, off the serve-pool threads (the accounts and sessions stores stay
+    // as they are).
+    let ledger_writer = Offloaded::new(Arc::new(TursoLedgerWriter::new(&commit)));
+    let topic_store = Arc::new(Offloaded::new(Arc::new(
         TursoTopicStore::new(commit.clone())
             .expect("CURSOR_KEY must be a 32-byte hexadecimal secret"),
-    );
+    )));
+    let commit_port = Arc::new(Offloaded::new(Arc::new(commit.clone())));
     let accounts: Arc<dyn AccountStore> = Arc::new(TursoAccounts::new(database.clone()));
     let sessions: Arc<dyn SessionStore> = Arc::new(TursoSessions::new(database.clone()));
     Composition {
         ledger_writer: Box::new(ledger_writer),
-        app_ledger_reader: Box::new(commit.ledger()),
-        sse_ledger_reader: Arc::new(commit.ledger()),
-        topic_commit: Arc::new(commit.clone()),
-        topic_content: Arc::new(commit.clone()),
+        app_ledger_reader: Box::new(Offloaded::new(Arc::new(commit.ledger()))),
+        sse_ledger_reader: Arc::new(Offloaded::new(Arc::new(commit.ledger()))),
+        topic_commit: commit_port.clone(),
+        topic_content: commit_port.clone(),
         topic_access: topic_store.clone(),
         topic_list: topic_store.clone(),
         workbench_read: topic_store.clone(),
         ai_session_read: topic_store.clone(),
         data_processing_read: topic_store.clone(),
-        content_eraser: Arc::new(commit.clone()),
-        retention: Arc::new(commit.clone()),
+        content_eraser: commit_port.clone(),
+        retention: commit_port,
         recovery_record: None,
         notification_reads: topic_store.clone(),
         auth_state: ideapot_server::auth::AuthState::new(

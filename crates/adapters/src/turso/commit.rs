@@ -20,7 +20,7 @@ use std::{
 };
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
-use crate::offload::Offload;
+use crate::offload::{in_job, Offload};
 
 pub(crate) fn storage_error(error: impl std::fmt::Display) -> PortError {
     PortError::Unavailable(error.to_string())
@@ -82,12 +82,16 @@ impl Row {
 /// Runs the statement on the offload runtime's bounded blocking pool (one poll
 /// per job, a Pending statement holds no thread), not on the caller's thread.
 /// A caller beyond the pool's in-flight bound waits for a slot; a dropped
-/// caller's queued job never runs.
+/// caller's queued job never runs. Inside a port call that already runs on the
+/// pool (`Offloaded`) the statement steps right there, without another hop.
 pub(crate) async fn query(
     connection: &::turso::Connection,
     sql: &str,
     params: Vec<Cell>,
 ) -> Result<Vec<Row>, PortError> {
+    if in_job() {
+        return step_query(connection, sql, params).await;
+    }
     let (connection, sql) = (connection.clone(), sql.to_owned());
     Offload::shared()
         .map_err(storage_error)?
@@ -129,6 +133,9 @@ pub(crate) async fn execute(
     sql: &str,
     params: Vec<Cell>,
 ) -> Result<(), PortError> {
+    if in_job() {
+        return step_execute(connection, sql, params).await;
+    }
     let (connection, sql) = (connection.clone(), sql.to_owned());
     Offload::shared()
         .map_err(storage_error)?
