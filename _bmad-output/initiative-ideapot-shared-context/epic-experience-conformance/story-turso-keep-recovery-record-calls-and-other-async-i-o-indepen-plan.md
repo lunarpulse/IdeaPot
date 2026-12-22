@@ -12,31 +12,31 @@ review: 'thorough'
 review_source: 'pinned'
 lenses_ran: ['blind-hunter', 'edge-case-hunter', 'verification-gap', 'intent-alignment']
 review_loop_iteration: 0
-followup_review_recommended: true
+followup_review_recommended: false
 context: ['{project-root}/CONVENTIONS.md', '{project-root}/README.md']
 warnings: ['oversized']
 deferred:
   - summary: >-
-      Every Turso statement now hops to the blocking pool, which makes multi-statement reads slower under full-suite CPU load and fails progress-all-jobs.spec.ts:405 in full runs (2 of 2 at e1e915b).
+      Remaining serve-thread dependencies: the attachment store's S3 client, the connector and LLM HTTP clients, and the accounts and sessions stores (their statements still hop one by one). The open and drop of Turso connections and the BEGIN, COMMIT and ROLLBACK of transactions of the wrapped ports now run on the pool.
     evidence: |-
-      list_topics_reflected median 11-12 ms (b1, c1-c3) against 36 and 33 ms (k1, k2), p90 29-31 ms against 93 and 85 ms; the hop costs 5 us idle in a release build (23 us debug, probe) so the cost is thread wake-up latency on a saturated host; progress-all-jobs:405 passed alone (10 of 10) and in all four baseline full runs; the failing window (Korean 1280x900) measured a 418.86 px growth above the control both times.
+      Not traced to a stall in any run; the record calls and Turso port calls were the measured ones.
     location: >-
-      crates/adapters/src/offload.rs (poll_blocking), crates/adapters/src/turso/commit.rs (query, execute)
-    severity: high
+      crates/adapters/src/s3_blob.rs, crates/adapters/src/turso/accounts.rs
+    severity: low
   - summary: >-
-      Remaining serve-thread dependencies: Connection open and drop, BEGIN/COMMIT/ROLLBACK of turso::Transaction (they borrow the connection), the per-topic loop of read_attention_reflected, the attachment store's S3 client, the connector and LLM HTTP clients.
+      read_attention_reflected of 1 s or more is not reduced by either design (15-25 per full run, longest 2.2-3.6 s, in the baseline runs and at e3b0312 alike); it now runs on the pool and costs the same wall time.
     evidence: |-
-      read_attention_reflected of 1 s or more was not reduced (about 20 per run, longest 2.4 s in both arms); not traced to a thread.
+      b1 15, c1-c3 25, 18, 21, k1 25, k2 20, d1-d3 19, 21, 22; the slow calls cluster in a few 5-minute windows of a run (21 of d2's in five windows), which fits the per-topic loop growing with the topics the shared database holds (not measured per call).
     location: >-
-      crates/adapters/src/turso/commit.rs (begin_immediate, settle), crates/adapters/src/s3_blob.rs
+      crates/adapters/src/turso/topic_store.rs (the per-topic reads behind read_attention_reflected)
     severity: medium
   - summary: >-
-      A woken lock waiter's re-poll queues behind up to 8 jobs per blocking thread; sizes are fixed and a queued caller is not logged.
+      A pool poll holds its thread for the whole stretch between two Pendings, so a long call (a replay, an erasure, a read over many topics) can delay short ones on the 2-16 threads, where a hop per statement let calls interleave; sizes are fixed and a queued caller is not logged.
     evidence: |-
-      No slot or queue wait of 100 ms or more was logged in k1 and k2 (temporary DIAG1241 lines).
+      No slot wait and no queue wait of 100 ms or more was logged in k1, k2 (per-statement hops) or d1-d3 (port-call hops, temporary DIAG1241 lines `slot_blocking`, `queue_blocking`, `slot_async`); the longest record call of d1-d3 was 230 ms. Not shown under a heavier load than the suite's.
     location: >-
-      crates/adapters/src/offload.rs
-    severity: low
+      crates/adapters/src/offload.rs (poll_blocking), crates/adapters/src/turso/offloaded.rs
+    severity: medium
   - summary: >-
       b1 (baseline) failed artifact-templates.spec.ts:524 (page.waitForResponse 60 s after a lost generation response) once; not analyzed.
     evidence: |-
@@ -121,6 +121,8 @@ Rounds (the implementing subagents edit only; the orchestrator compiles, formats
 
 None: no bad_plan loopback. The Design Notes were corrected after implementation (two runtimes, `LazyLock`).
 
+Continuation (second build, `5a55b02`, `e3b0312`): the first design (one hop per statement, `e1e915b`) failed `progress-all-jobs.spec.ts:405` in both full Turso runs and tripled the median of `list_topics_reflected`; the hop moved to the port call (`turso::Offloaded`, one pool job per port call, statements step in place). One acceptance row of the first plan is superseded for whole-call jobs: "when its job ran, no further statement is issued" now reads "a queued call never runs; a poll that already runs issues every statement up to its next Pending, so a started write completes (or fails and rolls back) and its result is discarded". The per-statement hop stays as the path for callers outside a wrapped port call (CLI, tests, the accounts and sessions stores). The assignment of the continuation, not a review finding, asked for this.
+
 ## Review Triage Log
 
 ### 2026-12-21 — Review pass (thorough: blind-hunter, edge-case-hunter, verification-gap, intent-alignment)
@@ -149,6 +151,35 @@ None: no bad_plan loopback. The Design Notes were corrected after implementation
   - `[medium]` `[defer]` Intent 1, 2, 5, 6, 7: independence is shown at the adapter boundary, not through application use cases; a caller thread busy with other synchronous work still delays an await that resumes on it; other S3 clients (attachment store), the connector and LLM HTTP clients, `Connection` open and drop, `BEGIN`/`COMMIT`/`ROLLBACK` of a `turso::Transaction` (they borrow the connection, so they stay on the caller's thread), and the per-topic loop remain on the serve threads; stated in the Auto Run Result.
   - `[low]` `[reject]` Intent 3, 4: the baseline-first record and the boundary decision are not in the diff -- they are in this plan (Implementation Notes, Design Notes), not in product code.
 
+### 2026-12-21 — Review pass 2 (thorough, continuation: the port-call hop, `5a55b02`; blind-hunter, edge-case-hunter, verification-gap, intent-alignment)
+- verdicts: 26 findings — high 0, medium 6, low 19, false 1, maybe-false 0; plus the lenses' own counts: blind 9, edge 8 (6 findings, 2 claims), gap 2 + 1 other, intent 6 descriptive divergences; routes: patch 13, defer 2, reject 11 (rows that name one defect share a route)
+- lenses: blind-hunter (9), edge-case-hunter (8), verification-gap (2 + 1 other), intent-alignment (6 divergences); diff `git diff 20dfb0d 5a55b02` (29 kB)
+- findings:
+  - `[medium]` `[patch]` Blind 1 / Edge 6 / Gap 1: the Pending and contention path of a wrapped call, and a wrapped write call, had no test -- added `contending_write_calls_wait_for_the_barrier_and_all_finish` (32 concurrent `bind_blob_store` through `Offloaded<TursoCommit>`: one binding, every caller reads it back, persisted). `commit` and `append` themselves are covered by the 8.x conformance and tracer tests, which run the same bodies unwrapped; the wrapper adds no logic to them beyond cloning the arguments.
+  - `[low]` `[reject]` Blind 2 / Edge 5 / Intent (timers): a wrapped path might use a Tokio timer and hang on the never-driven runtime -- grep of `crates/adapters/src/turso` finds one `tokio::time` use, in `file_command_guard` (behind `acquire_command_guard`, which is forwarded unwrapped); no timer, spawn or I/O driver elsewhere in a wrapped path; a runtime-context assertion would add a branch for a state that cannot occur today, and the doc names the rule.
+  - `[low]` `[patch]` Blind 3 / Edge 1 / Edge 3 / Edge 7 / Edge 8: a dropped caller does not stop a poll that runs, which issues every statement up to its next Pending (a started write completes), and a call dropped while Pending is dropped on the caller's thread -- module doc of `offloaded.rs` corrected (the earlier text promised a drop on the pool and "no later statement"). The behaviour is the one the assignment asks for (a write job that already started runs to completion or rolls back, a queued one is skipped); a mid-poll cancel flag would turn a started commit into an error after the caller is gone. The plan's earlier AC "when its job ran, no further statement is issued" is superseded for whole-call jobs (Plan Change Log).
+  - `[low]` `[patch]` Blind 4 / Gap 2: `in_job` and `JobScope` had no direct test -- added `the_job_flag_is_set_while_a_job_polls_and_restored_after_every_scope` (false on a plain thread, true inside a job's poll, nested scope restores, a panic restores).
+  - `[low]` `[patch]` Blind 5 / Gap other: the hop-count test pinned the statement count of `load_events_after_global` -- now `direct_hops > 1` and `through_hops == 1`.
+  - `[low]` `[reject]` Blind 6: wrapper errors drop the cause -- the wrapper's own failures (no runtime, a panic in a poll) map to each trait's storage error; `LedgerVerifyError::Unreadable` carries no text by its own definition ("Deliberately carries no underlying error text").
+  - `[medium]` `[defer]` Blind 7 / Edge 4: a poll holds its pool thread for the whole stretch between two Pendings, so long calls can occupy the 2-16 threads and delay short ones (a hop per statement let calls interleave) -- the design the assignment asks for; stated in the module doc and measured in the closing runs (`DIAG1241 queue_blocking` waits of 100 ms or more); a statement budget per poll would add a yield mechanism; see the deferred list.
+  - `[low]` `[reject]` Blind 8: about 400 lines of wrapper boilerplate and nothing forces a new port method to be wrapped -- a new required trait method does not compile without an impl; the only provided methods of the wrapped traits (`records_restrictions`, `sharing_administrators`, `sharing_policy_administrators`) are forwarded; a macro for 45 signatures with mixed borrowed and owned arguments is no smaller.
+  - `[low]` `[reject]` Blind 9 / Intent (narrower coverage): `TursoProjectionStateStore`, the stream-checkpoint and ledger-verification impls and the accounts and sessions stores are not wired in `compose_turso`, and the wiring has no test -- the first is not composed in the server, the two read ports are used by the CLI and conformance tests, the accounts and sessions stores are stated as remaining; `compose_turso` is the binary's `main` and runs in every Turso e2e run.
+  - `[medium]` `[patch]` Edge 2: `Offloaded<CommitPort>` did not forward the provided `records_restrictions()` -- forwarded.
+  - `[low]` `[reject]` Intent 1: no independence test at the port level -- the four independence tests (query and write on the adapter boundary, the record client) keep their thresholds and still pass; a port call is a different unit of the same mechanism (`poll_blocking`), whose independence the offload tests and the hop test show.
+  - `[false]` `[reject]` Intent 2: the recovery-record path is not touched -- it was moved in `e1e915b`; this change does not need to touch it.
+  - `[low]` `[reject]` Intent 3: contracts and bounds are asserted in prose only -- saturation, queued-drop and panic tests of `offload.rs` exist from `e1e915b` and are outside this diff; the deletion contract is unchanged and covered by the 8.x tests.
+  - `[low]` `[reject]` Intent 6: process deliverables are not in the diff -- they are in this plan.
+
+## Continuation Notes (second build)
+
+**What `progress-all-jobs.spec.ts:405` measures.** `pressAndMeasure` scrolls the control to the middle of the window, waits until it is in the viewport and enabled and the line is empty, takes the `before` reading (control, row, line and the scope's boxes), presses, and compares each stage's reading with `before`: `controlTop`, `controlBottom` moved by at most 1 px. Failing readings (k1, k2, window Korean 1280x900, the wording suggestion): `controlTop` +418.86 px at every stage, `inWindow` false, region and button both lower by the same amount, content below unchanged in height (the line adds 18.84 px). Evidence from the trace of k1: (a) the scroll container is `.app-content`; its recorded `scrollTop` is 848 in every snapshot up to the `before` reading and 580 in the snapshot of the click 52 ms later, so the page's layout changed (height or scroll) after the reading, and 268 px of the 418.86 px are the scroll change; (b) no network request completed in that window except the press's own `suggest_wording_clarification` (2100514 ms); the page's reads came in two rounds at 2100312 and 2100381 (`list_topics_reflected` 95 ms and 84 ms, `read_topic_workbench_reflected` 15-17 ms, `read_sent_expert_requests_reflected`), the second right after the events stream opened (2100378), and the decision area showed `결정을 불러오는 중…` at 2100385 and its content at 2100401, 50-60 ms before the reading; (c) the same 418.86 px twice in two runs means a fixed block of the page, not a random jitter; (d) it passes alone (10 of 10 at `e1e915b`) and in all four baseline full runs, and at `e3b0312` in 3 of 3 full Turso runs and in the full PG run, where the same reads answer as fast as at the baseline (`list_topics_reflected` median 11-12 ms, p95 32-33 ms). Verdict: not a genuine slowness of the press and not a defect of the progress line; the page was still re-rendering when the spec took `before`, because its topic reads were applied late (three times slower reads under full-suite CPU load) after the spec's readiness check (`readyDecision`: the decision panel hydrated and its first read applied), which does not cover the second read round, and the product has no signal for "every frame read applied" (the freshness line says how current the view is, not that a read is in flight). The exact element that grew is not identified (the trace holds delta snapshots; [INFERENCE] it is content of the topic frame filled by the second round). A settled-page wait in the spec would need a product signal that does not exist, or a stable-for-N-frames heuristic, which is a time-based guess; neither was added. The failure went away with the reads' latency: the spec, `e2e/` and the product are unchanged.
+
+**Why the hop moved to the port call.** A port call of the read side (`list_topics` loops over the topics, each with `stored_body` and `access_snapshot`) runs dozens of statements; one hop per statement is two thread wake-ups per statement on a saturated host. `Offloaded<T>` (new, `crates/adapters/src/turso/offloaded.rs`, 43 methods over 14 port traits) clones the adapter's `Arc` and the call's arguments and polls the adapter's own future on the pool; a thread-local flag (`offload::in_job`) makes `commit::query` and `commit::execute` step in place inside it. `acquire_command_guard` is forwarded without a hop (it sleeps on a Tokio timer, which the never-driven blocking runtime does not drive). Pending still gives the thread back (a held barrier, a busy lock). The server's Turso composition wraps the commit, topic-store, ledger-reader and ledger-writer ports; the CLI, the daemon and the tests keep the per-statement path.
+
+Cancellation: a queued call of a dropped caller is skipped; a poll that runs finishes (all statements up to its next Pending, so a started write completes and is not cut between two statements); a call dropped while Pending is dropped on the dropping thread, where its transaction rolls back with its connection.
+
+Trade-off: the pool threads (2-16) are held for a whole stretch between two Pendings, so a long call can delay short ones; no slot or queue wait of 100 ms was logged in d1-d3.
+
 ## Design Notes
 
 Why this boundary: the probe separated the dependencies (connection owner 2 800 ms, caller 3 000 ms, own runtime and free caller 0 ms), and 12.40 showed the busy work is synchronous Turso `step` inside server functions. Moving only the HTTP client leaves a caller waiting for its own busy thread; moving only `step` leaves the pooled connection on a thread that other work can still hold. The change removes both for the recovery record and the Turso adapter.
@@ -170,6 +201,52 @@ Bounds: blocking threads clamp(parallelism, 2, 16); in-flight blocking jobs 8 pe
 - `scripts/verify-browser.sh <worktree> <evidence-dir> turso` (cap four full runs, background, logs retained), then `pg` once.
 
 ## Auto Run Result
+
+**Built, acceptance met (the ticket stays `built` for the orchestrator to close).** The first design (`e1e915b`, one pool hop per statement) failed `progress-all-jobs.spec.ts:405` in 2 of 2 full Turso runs and tripled the median of `list_topics_reflected`. The continuation moves the hop to the port call (`5a55b02`, review fixes `e3b0312`): the three failing-first independence tests and the two review tests keep their thresholds and pass; three consecutive full Turso runs at `e3b0312` passed with zero failures (374 passed each) and a full PG run passed (374 passed; the first PG run had one unrelated failure, below).
+
+**Change.** `crates/adapters/src/turso/offloaded.rs` (`Offloaded<T>`: every port call except the command guard is one pool job); `crates/adapters/src/offload.rs` (`in_job` flag, `JobScope`, test-only hop counter); `crates/adapters/src/turso/commit.rs` (`query` and `execute` step in place inside a job); `crates/adapters/src/turso/mod.rs` (export); `crates/server/src/main.rs` (the Turso composition wraps the commit, topic-store, ledger-reader and ledger-writer ports). Tests: `offloaded.rs` (one hop per call against one per statement, 64 concurrent reads, 32 contending writers on the barrier), `offload.rs` (the flag: false outside, true in a poll, nested and panic restore). `progress-all-jobs.spec.ts:405`: verdict in the Continuation Notes; no spec or product change. README rows updated.
+
+**Red on the baseline (observed, temporary revert of only the fix, restored from copies):** with `query` and `execute` always stepping in place and `S3RecoveryRecord::offloaded` calling the future directly, `cargo test -p ideapot-adapters --features turso,s3 --lib -- serve_thread_independence store_calls_do_not_run` failed 5 of 5: the connection owner (T = 3000 ms, bound 500 ms, measured 3000 ms), the heavy query beside an unrelated task (T = 727 ms, bound 181 ms, measured 728 ms), the heavy query beside a record call (T = 733 ms, bound 183 ms, measured 734 ms), the heavy write beside an unrelated task (T = 2543 ms, bound 635 ms, measured 2561 ms) and the per-method thread test (a store call ran on the calling thread). Restored: all pass.
+
+**Runs** (host-local `/tmp/t1241`; `d*` and `p*` ran in a clean worktree at `e3b0312` (`d1-d3` with the temporary timing overlay `DIAG1241`, never committed), the images built after touching the sources):
+
+| Run | Revision | Scope | Result | Time |
+|---|---|---|---|---|
+| b1 | `04267c1` + timing | full Turso | 369 passed, 1 failed (`artifact-templates:524`), 4 did not run | 3171 s |
+| k1, k2 | `e1e915b` + timing | full Turso (per-statement hop) | each 369 passed, 1 failed (`progress-all-jobs:405`), 4 did not run | 3181 s, 39.8 min |
+| p1 | `e1e915b` + timing | full PG | 374 passed | 2197 s |
+| d1 | `e3b0312` + timing | full Turso | 374 passed | 39.9 min tests, 48.5 min with the build |
+| d2 | `e3b0312` + timing | full Turso | 374 passed | 40.0 min tests |
+| d3 | `e3b0312` + timing | full Turso | 374 passed | 40.1 min tests |
+| p2 | `e3b0312` + timing | full PG | 369 passed, 1 failed (`relation-list.spec.ts:318`), 4 did not run | 43.6 min |
+| p2alone | `e3b0312` | `relation-list.spec.ts` alone, PG | 4 passed | 24 s |
+| p3 | `e3b0312` | full PG | 374 passed | 41.2 min |
+
+Full Turso attempts beyond the four of the first build: 3 (d1-d3), all clean, so the cap of three held. p2's failure: the spec waited 15 s for a non-pending `read_concepts_reflected` response after a lost response; on the server all 600 `read_concepts_reflected` calls of that run answered within 0.24 s and no request of 1 s or more except fixed `login` and `preview_online_material` ones; the same spec and line failed once in an earlier PG run of another ticket (`story-untitled-4-plan.md`) and did not reproduce; the change touches no PG path (`Offloaded` is built only in `compose_turso`). Classified as a pre-existing PG harness flake, not retried blindly: the spec alone passed and one more full PG run (p3) passed.
+
+**Before and after** (N: baseline b1 = 1 run with record-call timing at `04267c1`, c1-c3 = 3 runs of 12.40 at `23b7bed` for request durations only; per-statement k1, k2 = 2 runs at `e1e915b`; port-call d1-d3 = 3 runs at `e3b0312`; request durations from the app's `request served` log, ~7 400 `list_topics_reflected` per run):
+
+| Measure | Baseline | Per-statement hop (k1, k2) | Port-call hop (d1, d2, d3) |
+|---|---|---|---|
+| `list_topics_reflected` median / p95 | b1 11 / 33 ms; c1-c3 12 / 34-35 ms | 36 / 109 and 33 / 97 ms | 11 / 32, 12 / 33, 12 / 32 ms |
+| `read_attention_reflected` 1 s or more (longest) | b1 15 (2.21 s); c1-c3 25, 18, 21 (2.87, 2.32, 3.56 s) | 25 (2.41 s), 20 (2.39 s) | 19 (2.24 s), 21 (2.32 s), 22 (2.34 s) |
+| record calls 1 s or more / 100 ms or more | b1 6 / 17 (longest 1461 ms) | 0 / 2, 0 / 0 | 0 / 0, 0 / 0, 0 / 1 (230 ms) |
+| deletion commands (`submit_workbench`) 1 s or more (longest) | b1 1 (1.35 s); c1-c3 1, 0, 0 | 0 (0.30 s), 0 (0.12 s) | 0 (0.13 s) in each |
+| deletion-progress reads 1 s or more (longest) | b1 2 (1.38 s); c1-c3 1, 0, 1 | 0, 0 | 0 (0.06-0.07 s) in each |
+| all requests excluding `/api/events`: median / p99 | b1 6 / 65 ms; c1-c3 6 / 55, 63, 92 ms | 7 / 107, 6 / 90 ms | 6 / 36, 6 / 37, 6 / 36 ms |
+| requests 3 s or more | b1 2; c1-c3 1, 4, 4 | 1, 1 (`preview_online_material`, a fixed 3.0 s delay) | 1 in each (the same fixed delay) |
+
+The port-call hop removed the record calls and deletion requests of 1 s or more of the baseline (6 and 6 in four runs against 0 in three), brought `list_topics_reflected` back to the baseline and lowered the overall p99 (36 ms against 55-92 ms), and `progress-all-jobs:405` passed in 3 of 3 full Turso runs. `read_attention_reflected` of 1 s or more was not reduced by either design (15-25 per run in every arm): it now runs on the pool and takes the same wall time; its cost is the per-topic loop, deferred. N is small (one baseline run with record timing, three candidate runs): the direction is clear for the stalls this ticket targeted, and the counts of rare events are not rates.
+
+**Dependencies.** Removed: a store call waiting on the thread that owns its pooled connection or on a caller thread busy with Turso statements, and, for the wrapped Turso ports, the open and drop of connections and the BEGIN, COMMIT and ROLLBACK on the serve thread. Remaining: the attachment store's S3 client, the connector and LLM HTTP clients, the accounts and sessions stores, and the per-topic loop's cost (deferred items).
+
+**Review (second pass, `5a55b02`):** 26 findings from four lenses (blind 9, edge 8, gap 2 + 1 other, intent 6 descriptive), patches 13 (a forwarded `records_restrictions`, a contention test, a flag test, a de-pinned test, doc corrections), deferred 2, rejected 11 with reasons in the Review Triage Log. Follow-up review recommended: false (a follow-up pass; no high patched).
+
+**Verification** (exit codes observed at `e3b0312`): `cargo fmt --all -- --check` 0; `cargo clippy -p ideapot-adapters --features turso,s3 --all-targets -- -D warnings` 0, `--features turso` 0, `cargo clippy -p ideapot-server --features server --bins -- -D warnings` 0; `cargo test -p ideapot-adapters --features turso,s3 --lib` 94 passed, `--features turso --lib` 53 passed, `--features s3 --lib` 57 passed (0); `cargo xtask verify` 0, ALL GUARDS PASSED (96 s); `cargo test --workspace --no-fail-fast` 0, 5 228 passed, 0 failed, 96 ignored (340 s). Logs `/tmp/t1241/w1-xtask.log`, `w1-workspace.log`, run evidence `/tmp/t1241/{d1,d2,d3,p2,p2alone,p3}`. No compose project and no worktree left.
+
+**Residual risk:** a long poll holds one of 2-16 pool threads (no queue wait of 100 ms in the suite's load; not shown under a heavier one); `commit` and `append` through the wrapper run in the e2e suites and the 8.x tests only through the server composition (the unit tests of the wrapper cover reads and the contended `bind_blob_store`); a dropped caller no longer stops a poll that runs, so a started write completes; the PG flake `relation-list.spec.ts:318` is unresolved and unrelated; `read_attention_reflected` of 1-2.4 s remains.
+
+## First run result (`e1e915b`, superseded by the result above)
 
 **Built, acceptance not met (the ticket stays `built`, not `done`).** The structural change is committed (`e1e915b`) with its failing-first independence tests, and it removes the stalls it targets in the measured runs, but it also slows multi-statement Turso reads under full-suite load and the spec `progress-all-jobs.spec.ts:405` failed in both full Turso runs at the candidate. The gate (three consecutive clean full Turso runs and one PG run) is missed: 0 of 3 clean Turso runs, 1 of 1 PG run clean. The cap of four full Turso runs is spent (baseline, k1, k2 and the aborted k3).
 
