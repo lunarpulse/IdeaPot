@@ -49,8 +49,8 @@ content. The checker is offline and only reads the file. The run itself is descr
    - The real-model checklist (below) is run **once on a synthetic case** by the operator as 13.20, with the real model,
      after the SM-C1 record of 14.10 exists.
    - The evaluation of the **real case** is run as 16.1, after the pilot readiness steps (13.15, 13.16, 13.17), the
-     13.20 checklist run and the audit and deletion epic are done, and the DF-3 data processing approval for the topic is
-     recorded.
+     13.20 checklist run, the connector inputs epic (including the live GitHub and Slack check, 11.14) and the audit and
+     deletion epic are done, and the DF-3 data processing approval for the topic is recorded.
 2. **Roles.** The *participants* are the people on the case. The *facilitator* observes and fills the observation
    form; the facilitator is not a participant for that session. The *operator* runs the real-model checklist and the
    stack.

@@ -110,4 +110,4 @@ id = 16
 slug = "epic-pilot-run"
 title = "실제 사안 파일럿: 당사자 검토로 성공 신호 확인"
 covers = []
-after = [{ epic = 13, needs = "실자료 전의 결정·파일럿 배포 프로필·백업과 복구·승인 화면·평가 절차(13.10)" }, { epic = 11, needs = "GitHub·Slack 연결 확인과 공유·파생 경계(11.13)" }, { epic = 8, needs = "원문 삭제 완료와 ledger 변조 탐지" }]
+after = [{ epic = 13, needs = "실자료 전의 결정·파일럿 배포 프로필·백업과 복구·승인 화면·평가 절차(13.10)" }, { epic = 11, needs = "GitHub·Slack 연결 확인과 공유·파생 경계를 포함한 epic 종료" }, { epic = 8, needs = "원문 삭제 완료와 ledger 변조 탐지" }]
