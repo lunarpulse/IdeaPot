@@ -87,7 +87,7 @@ Longest remaining chain: `13.15 -> 13.16 -> 13.17 -> 11.14 -> 11.12`, and `13.15
 - **Turso stalls of 1 to 3 seconds** remain (about 20 `read_attention_reflected` calls over 1 s per full run); a 5 second object-store timeout can return on a slower host or a larger ledger. Details are in `deferred-work.md`, section 12.41.
 - **Unexplained one-offs:** `claim-drafts:235` once; a deletion-progress read that can run before `RequestAccepted` is recorded (`material-deletion:326` and `:330`).
 - **Still on the serving thread:** the attachment store, connectors, the LLM client, and the account and session stores.
-- **Worktree `wt-ideapot-p083`** was kept because it has uncommitted changes; it needs an owner decision.
+- **Worktree `wt-ideapot-p083`** was kept earlier because it had uncommitted changes. A later check found no `/mnt/build/wt-ideapot*` directory and an empty `cargo-ideapot-wt-p083` target (4 KB), so it is no longer present; who removed it, and what happened to its uncommitted changes, is not recorded.
 - **Disk:** see section 7.
 
 ## 7. Build disk
@@ -102,4 +102,4 @@ On 2026-12-22 `build-pressure clean --apply --until-below 60` pruned the `auto` 
 | cargo-kr-law-mcp-server | ~55 GB |
 | cargo-rustain-int | ~53 GB |
 
-`/mnt/build` went from 90.3% to 56.0% used (free 88 GB to 400 GB, measured by `df`). The run stopped at the 60% target, so `cargo-rustain-s267` (~20 GB) and `cargo-magicpot` (~8 GB) were left. Other projects' targets were pruned only in the regenerable classes above; their next build recompiles what was removed. Not done, because they need the owner: the shared Docker build cache (about 109 GB reclaimable on the host), whole-target retirement of idle targets, and the old worktree in section 6.
+`/mnt/build` went from 90.3% to 56.0% used (free 88 GB to 400 GB, measured by `df`). The run stopped at the 60% target, so `cargo-rustain-s267` (~20 GB) and `cargo-magicpot` (~8 GB) were left. Other projects' targets were pruned only in the regenerable classes above; their next build recompiles what was removed. Not done, because they need the owner: the shared Docker build cache (about 109 GB reclaimable on the host), whole-target retirement of idle targets, and the empty `cargo-ideapot-wt-*` directories (25 of them, 100 KB in total).
