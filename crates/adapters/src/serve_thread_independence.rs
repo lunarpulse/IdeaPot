@@ -538,8 +538,15 @@ where
     let probe = probe();
 
     let start = Instant::now();
-    let heavy = tokio::spawn(async move { run_heavy(&connection, heavy, TABLE, n).await });
+    // The probe starts only once the heavy task's first poll has begun, so the
+    // probe can never run ahead of the work it must not wait for.
+    let (began, heavy_began) = tokio::sync::oneshot::channel::<()>();
+    let heavy = tokio::spawn(async move {
+        let _ = began.send(());
+        run_heavy(&connection, heavy, TABLE, n).await
+    });
     let probe = tokio::spawn(async move {
+        heavy_began.await.expect("the heavy task began");
         let outcome = probe.await;
         (Instant::now(), outcome)
     });
@@ -627,6 +634,7 @@ fn a_held_connection_owner_thread_does_not_delay_a_record_call_from_another_thre
         );
     }
 
+    let accepted_before = stub.accepted_connections();
     let caller = caller_runtime();
     let started = Instant::now();
     let result = caller.block_on(record.head());
@@ -653,6 +661,11 @@ fn a_held_connection_owner_thread_does_not_delay_a_record_call_from_another_thre
     assert!(
         matches!(result, Ok(None)),
         "the record call must read the empty record; {context}"
+    );
+    assert_eq!(
+        stub.accepted_connections(),
+        accepted_before,
+        "the record call must reuse the owner's pooled connection, not open its own; {context}"
     );
 }
 

@@ -38,7 +38,7 @@ use std::{
 use tokio::{
     runtime::{Builder, Handle, Runtime},
     sync::{Notify, Semaphore},
-    task::JoinHandle,
+    task::{JoinError, JoinHandle},
 };
 
 /// Async workers of the runtime: enough for the record's few calls in flight.
@@ -52,10 +52,13 @@ const BLOCKING_JOBS_PER_THREAD: usize = 8;
 thread_local! {
     /// `true` while this thread polls a [`Offload::poll_blocking`] future.
     static IN_JOB: Cell<bool> = const { Cell::new(false) };
-    /// `poll_blocking` calls made by this thread (test instrument: a port call
-    /// is one hop, not one per statement).
+    /// The counter of the measured call, if one is running on this thread
+    /// (test instrument: a port call is one hop, not one per statement). A
+    /// job inherits its submitter's counter, so a submission made from a pool
+    /// thread is counted too.
     #[cfg(test)]
-    static HOPS: Cell<usize> = const { Cell::new(0) };
+    static MEASURE: std::cell::RefCell<Option<Arc<std::sync::atomic::AtomicUsize>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Whether the caller is already running inside a [`Offload::poll_blocking`]
@@ -65,10 +68,47 @@ pub(crate) fn in_job() -> bool {
     IN_JOB.with(Cell::get)
 }
 
-/// `poll_blocking` calls made so far by the calling thread.
+/// Counts the `poll_blocking` submissions made while it lives, by the calling
+/// thread and by the jobs they started.
 #[cfg(test)]
-pub(crate) fn hops() -> usize {
-    HOPS.with(Cell::get)
+pub(crate) struct HopCount(Arc<std::sync::atomic::AtomicUsize>);
+
+#[cfg(test)]
+impl HopCount {
+    pub(crate) fn start() -> Self {
+        let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        MEASURE.with(|measure| *measure.borrow_mut() = Some(counter.clone()));
+        Self(counter)
+    }
+
+    pub(crate) fn hops(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+impl Drop for HopCount {
+    fn drop(&mut self) {
+        MEASURE.with(|measure| *measure.borrow_mut() = None);
+    }
+}
+
+/// Makes a job's thread count into its submitter's counter for the job's poll.
+#[cfg(test)]
+struct MeasureScope(Option<Arc<std::sync::atomic::AtomicUsize>>);
+
+#[cfg(test)]
+impl MeasureScope {
+    fn enter(counter: Option<Arc<std::sync::atomic::AtomicUsize>>) -> Self {
+        Self(MEASURE.with(|measure| measure.replace(counter)))
+    }
+}
+
+#[cfg(test)]
+impl Drop for MeasureScope {
+    fn drop(&mut self) {
+        MEASURE.with(|measure| *measure.borrow_mut() = self.0.take());
+    }
 }
 
 /// Marks the thread as inside a poll for the duration of the scope.
@@ -103,6 +143,20 @@ impl std::fmt::Display for OffloadError {
 
 fn failed(error: impl std::fmt::Display) -> OffloadError {
     OffloadError::Unavailable(error.to_string())
+}
+
+/// A task that panicked or was aborted. Only the class is kept: a Tokio
+/// `JoinError` prints the panic payload, which can carry a credential or a
+/// statement, and this message reaches the port error callers log and map.
+fn task_failed(error: &JoinError) -> OffloadError {
+    OffloadError::Unavailable(
+        if error.is_panic() {
+            "the task panicked"
+        } else {
+            "the task was cancelled"
+        }
+        .to_owned(),
+    )
 }
 
 /// Aborts the task when the caller that awaits it is dropped. A finished task
@@ -218,7 +272,7 @@ impl Offload {
             let _permit = permit;
             fut.await
         }));
-        (&mut task.0).await.map_err(failed)
+        (&mut task.0).await.map_err(|error| task_failed(&error))
     }
 
     /// Polls `fut` on the blocking-only runtime's pool, once per job: a job holds a slot and
@@ -237,7 +291,11 @@ impl Offload {
         F::Output: Send + 'static,
     {
         #[cfg(test)]
-        HOPS.with(|hops| hops.set(hops.get() + 1));
+        let measure = MEASURE.with(|measure| measure.borrow().clone());
+        #[cfg(test)]
+        if let Some(counter) = &measure {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }
         let cancelled = Arc::new(AtomicBool::new(false));
         let _cancel = CancelOnDrop(cancelled.clone());
         let woken = Arc::new(NotifyWaker(Notify::new()));
@@ -251,8 +309,12 @@ impl Offload {
                 .await
                 .map_err(failed)?;
             let (job_waker, job_cancelled) = (waker.clone(), cancelled.clone());
+            #[cfg(test)]
+            let job_measure = measure.clone();
             let job = self.blocking_handle.spawn_blocking(move || {
                 let _permit = permit;
+                #[cfg(test)]
+                let _measure = MeasureScope::enter(job_measure);
                 if job_cancelled.load(Ordering::Acquire) {
                     return (fut, Poll::Pending);
                 }
@@ -262,7 +324,8 @@ impl Offload {
                 };
                 (fut, poll)
             });
-            let (returned, poll): (Pin<Box<F>>, Poll<F::Output>) = job.await.map_err(failed)?;
+            let (returned, poll): (Pin<Box<F>>, Poll<F::Output>) =
+                job.await.map_err(|error| task_failed(&error))?;
             match poll {
                 Poll::Ready(output) => return Ok(output),
                 Poll::Pending => {
@@ -646,12 +709,21 @@ mod tests {
                 .poll_blocking(std::future::poll_fn(|_| -> Poll<()> { panic!("poll") }))
                 .await;
             assert!(matches!(blocking, Err(OffloadError::Unavailable(_))));
+            assert_eq!(
+                blocking.unwrap_err().to_string(),
+                "offload unavailable: the task panicked",
+                "the panic payload is not echoed"
+            );
             let asynchronous = offload
                 .spawn_async(async {
                     panic!("task");
                 })
                 .await;
             assert!(matches!(asynchronous, Err(OffloadError::Unavailable(_))));
+            assert_eq!(
+                asynchronous.unwrap_err().to_string(),
+                "offload unavailable: the task panicked"
+            );
             // Both slots came back.
             assert!(offload.poll_blocking(Where).await.is_ok());
             assert!(offload.spawn_async(Where).await.is_ok());

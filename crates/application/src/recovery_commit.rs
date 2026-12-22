@@ -40,15 +40,14 @@
 //! presence of the receipt proves anything: its absence proves a refusal only
 //! after an error that says nothing was applied.
 //!
-//! No outcome is written either when the future is dropped before the commit
-//! returned (a cancelled server function) or when the outcome append itself
-//! fails: the request stays UNPROVEN. A restore neither erases nor opens on an
+//! No outcome is written either when the inline hook's future is dropped
+//! before the commit returned (a cancelled command) or when the outcome append
+//! itself fails: the request stays UNPROVEN. A restore neither erases nor opens on an
 //! unproven request; `recovery-resolve` settles it from the live ledger. The
 //! commit's own result is returned unchanged: a failed outcome append never
-//! turns an accepted commit into an error, and the commit itself is never
-//! detached or spawned, so cancellation keeps its meaning. Only batches that
-//! carry a deletion effect write outcomes; the other kinds only restrict and
-//! keep the over-restricting direction above.
+//! turns an accepted commit into an error. Only batches that carry a deletion
+//! effect write outcomes; the other kinds only restrict and keep the
+//! over-restricting direction above.
 //!
 //! # Where the outcome is written
 //!
@@ -58,11 +57,24 @@
 //! step (the receipt lookup after an error and the append) runs as a task of
 //! its own after the inner commit, so the answer, and the stored text's
 //! removal that follows a deletion request, are not held back by the record
-//! store's round trips between the ledger commit and the answer, and an
-//! outcome survives a caller that is cancelled right after the commit. A task
-//! lost with the process leaves the request unproven, like a failed append.
+//! store's round trips between the ledger commit and the answer. A task lost
+//! with the process leaves the request unproven, like a failed append.
 //! [`RecordingCommitPort::settled`] waits for the outcome tasks started so
 //! far.
+//!
+//! In that mode a deletion batch's inner commit and its outcome step run in
+//! ONE task that the caller only waits on (the append of the effect before it
+//! stays with the caller). A caller dropped once the append is confirmed can
+//! therefore never separate a started commit from its outcome: the task
+//! finishes the commit, hands the result to the caller if it still waits, and
+//! writes the outcome. This matters for an inner port that finishes its commit
+//! off the caller's thread (the Turso offload runs a call as a pool job that
+//! completes whether or not the caller is polled again): were the commit
+//! awaited by the caller and the outcome task spawned afterwards, a caller
+//! dropped between the two would leave a committed request with an
+//! idempotency receipt, which a retry returns without re-entering the hook,
+//! and no outcome ever. Cancelling the caller before the append is confirmed
+//! still stops the command; after it, a deletion commit runs to its end.
 //!
 //! # Retries
 //!
@@ -224,22 +236,34 @@ where
                 .await
                 .map_err(|_| PortError::Unavailable("recovery record unavailable".to_owned()))?;
         }
-        let result = self.inner.commit(batch).await;
-        if let Some(settling) = settling {
-            let committed = result.as_ref().map(|_| ()).map_err(Clone::clone);
-            if self.detached {
-                let inner = Arc::clone(&self.inner);
-                let recorder = Arc::clone(&self.recorder);
-                let task = tokio::spawn(async move {
-                    record_outcome(&*inner, &*recorder, committed, settling).await;
-                });
+        let Some(settling) = settling else {
+            return self.inner.commit(batch).await;
+        };
+        if self.detached {
+            let inner = Arc::clone(&self.inner);
+            let recorder = Arc::clone(&self.recorder);
+            let (answer, answered) = tokio::sync::oneshot::channel();
+            let task = tokio::spawn(async move {
+                let result = inner.commit(batch).await;
+                let committed = result.as_ref().map(|_| ()).map_err(Clone::clone);
+                // The caller may be gone; the outcome is written regardless.
+                let _ = answer.send(result);
+                record_outcome(&*inner, &*recorder, committed, settling).await;
+            });
+            {
                 let mut pending = self.pending.lock();
                 pending.retain(|handle| !handle.is_finished());
                 pending.push(task);
-            } else {
-                record_outcome(&*self.inner, &*self.recorder, committed, settling).await;
             }
+            return answered.await.unwrap_or_else(|_| {
+                Err(PortError::Unavailable(
+                    "deletion commit task did not finish".to_owned(),
+                ))
+            });
         }
+        let result = self.inner.commit(batch).await;
+        let committed = result.as_ref().map(|_| ()).map_err(Clone::clone);
+        record_outcome(&*self.inner, &*self.recorder, committed, settling).await;
         result
     }
 

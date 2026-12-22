@@ -503,7 +503,7 @@ impl<T: LedgerWriterPort + 'static> LedgerWriterPort for Offloaded<T> {
 #[allow(clippy::disallowed_methods, clippy::disallowed_types)]
 mod tests {
     use super::*;
-    use crate::{offload::hops, turso::TursoCommit};
+    use crate::{offload::HopCount, turso::TursoCommit};
 
     struct TempDatabase(std::path::PathBuf);
 
@@ -530,30 +530,35 @@ mod tests {
         (guard, Arc::new(database))
     }
 
-    /// `load_events_after_global` reads the head, a page and the stream heads:
-    /// three statements. Unwrapped, each hops to the pool; wrapped, the call is
-    /// one hop and gives the same answer.
+    /// `load_events_after_global` runs several statements. Unwrapped, each
+    /// hops to the pool; wrapped, the call is one hop, nested submissions from
+    /// the pool thread included, and gives the same answer.
     #[tokio::test(flavor = "current_thread")]
     async fn a_port_call_is_one_pool_hop_however_many_statements_it_runs() {
         let (_files, database) = migrated().await;
         let ledger = TursoCommit::new(database).ledger();
         let wrapped = Offloaded::new(Arc::new(ledger.clone()));
 
-        let before = hops();
+        let count = HopCount::start();
         let direct = ledger
             .load_events_after_global(LedgerPosition(0), &EventScope::All)
             .await
             .expect("direct read");
-        let direct_hops = hops() - before;
+        let direct_hops = count.hops();
+        drop(count);
 
-        let before = hops();
+        let count = HopCount::start();
         let through = wrapped
             .load_events_after_global(LedgerPosition(0), &EventScope::All)
             .await
             .expect("wrapped read");
-        let through_hops = hops() - before;
+        let through_hops = count.hops();
+        drop(count);
 
-        assert_eq!(direct_hops, 3, "the unwrapped call hops once per statement");
+        assert!(
+            direct_hops > 1,
+            "the unwrapped call hops once per statement"
+        );
         assert_eq!(through_hops, 1, "the wrapped call is one hop");
         assert_eq!(direct.watermark, through.watermark);
         assert_eq!(direct.events.len(), through.events.len());

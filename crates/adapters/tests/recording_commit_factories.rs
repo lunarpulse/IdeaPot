@@ -202,13 +202,11 @@ async fn the_detached_factory_returns_while_the_outcome_write_is_held() {
         .unwrap();
     let (batch, cause) = deletion_batch(Uuid::from_u128(0x7102));
 
-    let mut returned = pin!(commit.commit(batch));
-    let receipt = poll_once(&mut returned)
-        .await
-        .expect("the detached factory's commit is ready while its outcome write is held");
+    // The commit and its outcome step run in one task the caller waits on. The
+    // answer arrives although the task is held in the outcome write: nothing
+    // releases it until both the answer and the held write have been seen.
+    let (receipt, ()) = tokio::join!(commit.commit(batch), record.entered.notified());
     assert!(receipt.is_ok(), "the commit succeeded");
-    // The outcome task is the only thing left: wait until it holds the write.
-    record.entered.notified().await;
     assert_eq!(
         record.kinds(),
         [EffectKind::MaterialDeletionRequested],

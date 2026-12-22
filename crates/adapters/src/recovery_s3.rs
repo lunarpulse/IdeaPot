@@ -687,6 +687,7 @@ mod tests {
     struct FlakyStore {
         inner: InMemory,
         fail_puts: AtomicBool,
+        panic_puts: AtomicBool,
     }
 
     impl std::fmt::Display for FlakyStore {
@@ -703,6 +704,10 @@ mod tests {
             payload: PutPayload,
             opts: PutOptions,
         ) -> object_store::Result<PutResult> {
+            assert!(
+                !self.panic_puts.load(Ordering::SeqCst),
+                "put failed for key {SECRET}"
+            );
             if self.fail_puts.load(Ordering::SeqCst) {
                 return Err(object_store::Error::Generic {
                     store: "flaky",
@@ -763,6 +768,7 @@ mod tests {
         Arc::new(FlakyStore {
             inner: InMemory::new(),
             fail_puts: AtomicBool::new(false),
+            panic_puts: AtomicBool::new(false),
         })
     }
 
@@ -1083,6 +1089,21 @@ mod tests {
             record.read_all().await,
             Err(RecoveryRecordError::Corrupt(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn a_panicking_store_is_unavailable_and_its_panic_text_is_not_echoed() {
+        let store = flaky();
+        let record = record(store.clone());
+        record.init(uuid(9)).await.unwrap();
+        store.panic_puts.store(true, Ordering::SeqCst);
+        let error = record.append(&[effect(1)]).await.unwrap_err();
+        assert!(matches!(error, RecoveryRecordError::Unavailable(_)));
+        let shown = format!("{error:?} {error}");
+        assert!(!shown.contains(SECRET), "{shown}");
+        assert!(!shown.contains("put failed"), "{shown}");
+        store.panic_puts.store(false, Ordering::SeqCst);
+        record.append(&[effect(1)]).await.unwrap();
     }
 
     #[tokio::test]

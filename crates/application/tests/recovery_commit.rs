@@ -669,3 +669,79 @@ async fn detached_outcomes_are_written_by_a_task_the_caller_can_wait_for() {
         ]
     );
 }
+
+/// An inner port that finishes its commit as a job of its own, as the Turso
+/// offload does: the job completes whether or not the caller is polled again.
+struct JobCommit {
+    ledger: Arc<MemoryCommitPort>,
+    job_done: Arc<Notify>,
+}
+
+#[async_trait]
+impl CommitPort for JobCommit {
+    async fn acquire_command_guard(
+        &self,
+        key: &IdempotencyKey,
+    ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
+        self.ledger.acquire_command_guard(key).await
+    }
+
+    async fn lookup_idempotent(
+        &self,
+        key: &IdempotencyKey,
+        request_digest: [u8; 32],
+    ) -> Result<Option<CommitReceipt>, PortError> {
+        self.ledger.lookup_idempotent(key, request_digest).await
+    }
+
+    async fn commit(&self, batch: CommitBatch) -> Result<CommitReceipt, PortError> {
+        let ledger = self.ledger.clone();
+        let job_done = self.job_done.clone();
+        tokio::spawn(async move {
+            let result = ledger.commit(batch).await;
+            job_done.notify_one();
+            result
+        })
+        .await
+        .map_err(|_| PortError::Unavailable("job lost".into()))?
+    }
+}
+
+#[tokio::test]
+async fn a_caller_dropped_after_the_commit_job_finished_still_gets_its_outcome() {
+    let w = World::new().await;
+    let job_done = Arc::new(Notify::new());
+    let inner = Arc::new(JobCommit {
+        ledger: w.ledger.clone(),
+        job_done: job_done.clone(),
+    });
+    let hook = RecordingCommitPort::new(inner, w.inspecting.clone()).with_detached_outcomes();
+    let (batch, cause) = deletion_batch(&w, Uuid::from_u128(0x7300), 0, 0xd3);
+
+    {
+        let mut caller = std::pin::pin!(hook.commit(batch));
+        tokio::select! {
+            biased;
+            () = job_done.notified() => {}
+            _ = &mut caller => panic!("the commit returned before its job was observed"),
+        }
+        // The job has committed; the caller is dropped before it is polled
+        // again, so before it could hand the commit to an outcome task.
+    }
+    hook.settled().await;
+
+    assert_eq!(w.ledger.event_count(), 2, "the commit landed");
+    assert_eq!(
+        kinds(&w),
+        [
+            EffectKind::MaterialDeletionRequested,
+            EffectKind::RequestAccepted
+        ],
+        "a committed deletion request is never left without its outcome"
+    );
+    assert!(w
+        .record
+        .appended_effects()
+        .iter()
+        .all(|effect| effect.cause_event_id == cause));
+}
