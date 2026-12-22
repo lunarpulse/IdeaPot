@@ -19,6 +19,18 @@ pub enum WorkbenchActionWire {
         purpose: String,
         reason: String,
     },
+    /// Replaces requirements, constraints, desired outputs and the product
+    /// owner together; `profile_version` is the version the author read (0
+    /// before the first revision). The owner is named by handle and may differ
+    /// from the current one only when the current owner asks.
+    ReviseProfile {
+        profile_version: u64,
+        requirements: String,
+        constraints: String,
+        desired_outputs: String,
+        product_owner: String,
+        reason: String,
+    },
     ProposeInvariant {
         statement: String,
         source: String,
@@ -56,6 +68,12 @@ pub enum WorkbenchActionWire {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         offline: Option<OfflineRecordWire>,
     },
+    /// A new version of a material. For a direct offline record or a recorder
+    /// explanation (a missing record is never revised) `body` is the corrected
+    /// direct quote (empty for an explanation), `interpretation` the corrected
+    /// recorder interpretation, `filename` and `attachment` the optional
+    /// original of any channel (a scan, a photo), and `position` stays absent;
+    /// the participation context is the registration's.
     ReviseMaterial {
         material_id: Uuid,
         version: u64,
@@ -63,10 +81,12 @@ pub enum WorkbenchActionWire {
         body: String,
         reason: String,
         /// Uploaded original of the new version; required for, and only for,
-        /// a non-Markdown material, in the material's own channel.
+        /// a non-Markdown material, in the material's own channel. A corrected
+        /// offline record may carry one in any channel, or none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attachment: Option<MaterialAttachmentWire>,
-        /// The new image's interpretation; required for, and only for, an image.
+        /// The new image's interpretation; required for, and only for, an
+        /// image. For an offline record: the recorder's interpretation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         interpretation: Option<String>,
         /// The new interpretation's position in the image; required for, and
@@ -236,6 +256,9 @@ pub struct TopicWorkbenchWire {
     pub purpose: String,
     pub purpose_version: u64,
     pub purpose_change: Option<ChangeReasonWire>,
+    /// Requirements, constraints, desired outputs and the product owner.
+    #[serde(default)]
+    pub profile: TopicProfileWire,
     pub topic_version: u64,
     pub read_at_micros: i64,
     pub related_members: Vec<RelatedMemberWire>,
@@ -390,6 +413,31 @@ pub struct InvariantWire {
     pub latest_change: Option<ChangeReasonWire>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<InvariantHistoryWire>,
+}
+/// The current profile; before any revision the texts are empty, the version
+/// is 0 and the product owner is the topic's opening owner.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TopicProfileWire {
+    pub version: u64,
+    pub requirements: String,
+    pub constraints: String,
+    pub desired_outputs: String,
+    pub product_owner: String,
+    pub change: Option<ChangeReasonWire>,
+    /// Every revision, oldest first; empty before the first one.
+    #[serde(default)]
+    pub history: Vec<ProfileHistoryWire>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileHistoryWire {
+    pub version: u64,
+    pub requirements: String,
+    pub constraints: String,
+    pub desired_outputs: String,
+    pub product_owner: String,
+    pub reason: String,
+    pub changed_by: String,
+    pub changed_at_micros: i64,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeReasonWire {
@@ -831,6 +879,7 @@ mod tests {
             purpose: "Purpose".into(),
             purpose_version: 1,
             purpose_change: None,
+            profile: TopicProfileWire::default(),
             topic_version: 1,
             read_at_micros: 0,
             related_members: Vec::new(),

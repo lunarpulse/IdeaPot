@@ -335,6 +335,10 @@ fn ReusedExpertAnswer(id_prefix: String, candidate: ExpertAnswerCandidateWire) -
     }
 }
 
+/// How long a lookup may take before it counts as failed.
+#[cfg(feature = "web")]
+const LOOKUP_TIMEOUT_MS: u32 = 15_000;
+
 /// How the lookup for one question text ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LookupOutcome {
@@ -355,6 +359,7 @@ pub(crate) fn ExpertAnswerReuse(
     question: String,
     recipient_id: Option<String>,
     #[props(default)] recipient_handle: Option<String>,
+    #[props(default)] onstarted: EventHandler<()>,
     #[props(default)] onsettled: EventHandler<LookupOutcome>,
 ) -> Element {
     let t = use_text();
@@ -389,9 +394,26 @@ pub(crate) fn ExpertAnswerReuse(
             }
         }
     });
+    // A lookup that never returns ends as a failure, so the person can go on.
+    let mut timed_out = use_signal(|| false);
+    use_hook(move || {
+        spawn(async move {
+            #[cfg(feature = "web")]
+            {
+                gloo_timers::future::TimeoutFuture::new(LOOKUP_TIMEOUT_MS).await;
+                timed_out.set(true);
+            }
+            #[cfg(not(feature = "web"))]
+            {
+                let _ = &mut timed_out;
+            }
+        });
+    });
     // The composer holds its preview until this lookup has ended, either way.
+    use_effect(move || onstarted.call(()));
     use_effect(move || {
         let outcome = match &*candidates.read() {
+            None if timed_out() && !*dismissed.peek() => LookupOutcome::Failed,
             None => return,
             Some(Ok(found)) if found.is_empty() => LookupOutcome::Empty,
             Some(Ok(_)) => LookupOutcome::Found,
@@ -399,6 +421,11 @@ pub(crate) fn ExpertAnswerReuse(
         };
         onsettled.call(outcome);
     });
+    let lookup_failed = match &*candidates.read_unchecked() {
+        Some(Err(_)) => true,
+        None => timed_out() && !dismissed(),
+        Some(Ok(_)) => false,
+    };
     let heading = match &recipient_handle {
         Some(handle) => t
             .get(Msg::ExpertReuseWith {
@@ -446,7 +473,7 @@ pub(crate) fn ExpertAnswerReuse(
                 }
             }
         }
-        if matches!(&*candidates.read_unchecked(), Some(Err(_))) {
+        if lookup_failed {
             FeedbackMessage {
                 id: "{id_prefix}-expert-reuse-lookup-failed",
                 tone: Tone::Error,

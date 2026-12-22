@@ -467,6 +467,11 @@ pub fn reconstruct_event(
                 .map(DomainEvent::TopicPurposeRevised)
                 .map_err(|error| error.to_string())
         }
+        "TopicProfileRevised" => {
+            serde_json::from_value::<ideapot_application::TopicProfileRevised>(event_json.clone())
+                .map(DomainEvent::TopicProfileRevised)
+                .map_err(|error| error.to_string())
+        }
         "TopicInvariantProposed" => serde_json::from_value::<
             ideapot_application::TopicInvariantProposed,
         >(event_json.clone())

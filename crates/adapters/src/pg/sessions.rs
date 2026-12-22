@@ -78,6 +78,26 @@ impl SessionStore for PgSessions {
         Ok(Some(parsed))
     }
 
+    async fn live_until(&self, token: &str, now_micros: i64) -> Result<Option<i64>, PortError> {
+        let Ok(raw) = hex::decode(token) else {
+            return Ok(None);
+        };
+        if raw.len() != 32 {
+            return Ok(None);
+        }
+        let digest = Sha256::digest(&raw);
+        sqlx::query_scalar::<_, i64>(
+            "SELECT (EXTRACT(EPOCH FROM expires_at) * 1000000)::bigint FROM auth_sessions \
+             WHERE session_hash = $1 AND revoked_at IS NULL \
+             AND expires_at > to_timestamp($2::double precision / 1000000.0)",
+        )
+        .bind(digest.as_slice())
+        .bind(now_micros)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(Self::storage_error)
+    }
+
     /// Revoke a session without exposing or storing its bearer token.
     async fn revoke(&self, token: &str) -> Result<bool, PortError> {
         let Ok(raw) = hex::decode(token) else {

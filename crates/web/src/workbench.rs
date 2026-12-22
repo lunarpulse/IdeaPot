@@ -712,6 +712,7 @@ pub(crate) fn EvidenceBody(
             // <12.29> The screen's one material gloss, at its first `title vN`.
             material_gloss: !data.materials.is_empty(),
         }
+        TopicProfileSection { data: data.clone(), reload }
         if !nothing_recorded {
             RelationsSection { data: data.clone() }
             InvariantsSection { data: data.clone(), reload }
@@ -764,6 +765,57 @@ fn RelationsSection(data: std::rc::Rc<TopicWorkbenchWire>) -> Element {
                     }
                 }
             }
+        }
+    }
+}
+
+/// The topic's requirements, constraints, desired outputs and product owner,
+/// the changes that made them and the form that revises them.
+#[component]
+fn TopicProfileSection(data: std::rc::Rc<TopicWorkbenchWire>, reload: u64) -> Element {
+    let t = use_text();
+    let profile = &data.profile;
+    let shown = |text: &str| {
+        if text.trim().is_empty() {
+            t.get(Msg::ProfileNotStated).into_owned()
+        } else {
+            text.to_owned()
+        }
+    };
+    rsx! {
+        section {
+            id: "topic-profile",
+            "aria-labelledby": "topic-profile-heading",
+            class: "section stack focus-target",
+            tabindex: "-1",
+            h2 { id: "topic-profile-heading", class: "type-heading", "{t.get(Msg::ProfileHeading)}" }
+            if profile.version > 0 {
+                p { class: "type-meta", "{t.get(Msg::ProfileVersionLine(profile.version))}" }
+            }
+            p { class: "pre-wrap", "{t.get(Msg::ProfileRequirements(shown(&profile.requirements)))}" }
+            p { class: "pre-wrap", "{t.get(Msg::ProfileConstraints(shown(&profile.constraints)))}" }
+            p { class: "pre-wrap", "{t.get(Msg::ProfileDesiredOutputs(shown(&profile.desired_outputs)))}" }
+            p { "{t.get(Msg::ProfileProductOwner(profile.product_owner.clone()))}" }
+            if !profile.history.is_empty() {
+                DetailDisclosure {
+                    id: "profile-history".to_owned(),
+                    summary: t.get(Msg::ChangeHistory).into_owned(),
+                    ol { class: "item-list",
+                        for change in &profile.history {
+                            li { key: "{change.version}",
+                                h4 { class: "type-heading", "{t.get(Msg::ChangeVersion(change.version))}" }
+                                p { class: "pre-wrap", "{t.get(Msg::ProfileRequirements(shown(&change.requirements)))}" }
+                                p { class: "pre-wrap", "{t.get(Msg::ProfileConstraints(shown(&change.constraints)))}" }
+                                p { class: "pre-wrap", "{t.get(Msg::ProfileDesiredOutputs(shown(&change.desired_outputs)))}" }
+                                p { "{t.get(Msg::ProfileProductOwner(change.product_owner.clone()))}" }
+                                p { class: "pre-wrap", "{t.get(Msg::ChangeReason(change.reason.clone()))}" }
+                                p { {t.get(Msg::ChangedBy { who: change.changed_by.clone(), at: utc(change.changed_at_micros, &t) }).into_owned()} }
+                            }
+                        }
+                    }
+                }
+            }
+            crate::topic_forms::ProfileForm { data: data.clone(), reload_generation: reload }
         }
     }
 }
@@ -1771,6 +1823,7 @@ mod interpretation_tests {
             purpose: "Purpose".into(),
             purpose_version: 1,
             purpose_change: None,
+            profile: Default::default(),
             topic_version: 4,
             read_at_micros: 0,
             related_members: vec![],

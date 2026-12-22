@@ -103,6 +103,17 @@ pub(crate) struct ChangeRefs {
     /// transition on it.
     pub(crate) event_id: Uuid,
 }
+/// One revision of the topic profile, by reference.
+#[derive(Clone)]
+struct ProfileRevisionRefs {
+    requirements: ContentRef,
+    constraints: ContentRef,
+    desired_outputs: ContentRef,
+    product_owner: Uuid,
+    reason: ContentRef,
+    by: Uuid,
+    at: i64,
+}
 #[derive(Clone)]
 struct InvariantHistoryRefs {
     version: u64,
@@ -193,21 +204,11 @@ pub(crate) struct MaterialVersionRefs {
     pub(crate) event_id: Uuid,
     /// This version's binary original; `None` for Markdown.
     pub(crate) attachment: Option<MaterialAttachment>,
-    /// The offline record of the only version an offline material has.
+    /// The offline record of the registered version; a corrected version
+    /// carries none (the registration's record applies to every version).
     pub(crate) offline: Option<OfflineRecord>,
     /// The online source of the only version an online material has.
     pub(crate) connector: Option<ConnectorSource>,
-}
-impl MaterialVersionRefs {
-    /// This version's extraction/offline/online-source status; material-wide
-    /// availability participates in `MaterialRefs::excluded`.
-    pub(crate) fn is_unconfirmed(&self) -> bool {
-        crate::version_is_unconfirmed(
-            self.attachment.as_ref(),
-            self.offline.as_ref(),
-            self.connector.as_ref(),
-        )
-    }
 }
 /// A restoration that closed the registrant's own access loss.
 #[derive(Clone)]
@@ -338,8 +339,15 @@ impl MaterialRefs {
     }
     /// AI context and shared derivatives judge the current version.
     pub(crate) fn is_unconfirmed(&self) -> bool {
-        self.at_version(self.version)
-            .is_some_and(MaterialVersionRefs::is_unconfirmed)
+        // A corrected version of an offline record carries no offline record
+        // of its own; the registration's kind judges every version.
+        self.at_version(self.version).is_some_and(|entry| {
+            crate::version_is_unconfirmed(
+                entry.attachment.as_ref(),
+                self.registration.offline.as_ref(),
+                entry.connector.as_ref(),
+            )
+        })
     }
     /// Withdrawn or its original location lost. A requested deletion is not
     /// one of these: it blocks reading and reuse (`text_blocked`) without
@@ -465,7 +473,13 @@ impl MaterialRefs {
         }
         let current = self.current_attachment();
         let offline = self.registration.offline.as_ref();
-        let (extraction, extraction_reason) = extraction_labels(current);
+        // An original attached to an offline record is kept as the record's
+        // scan, never extracted: it has no extraction to label.
+        let (extraction, extraction_reason) = if offline.is_some() {
+            (None, None)
+        } else {
+            extraction_labels(current)
+        };
         let online_kind = self
             .registration
             .connector
@@ -473,10 +487,10 @@ impl MaterialRefs {
             .map(|source| source.kind);
         Ok(MaterialStatus {
             channel: match current.map(|a| a.channel) {
+                _ if offline.is_some() => OFFLINE_CHANNEL,
                 None if online_kind == Some(crate::ConnectorKind::Git) => GIT_CHANNEL,
                 None if online_kind == Some(crate::ConnectorKind::Slack) => CONVERSATION_CHANNEL,
                 None if online_kind.is_some() => ONLINE_CHANNEL,
-                None if offline.is_some() => OFFLINE_CHANNEL,
                 None => "Markdown",
                 Some(InputChannel::Pdf) => "PDF",
                 Some(InputChannel::Docx) => "DOCX",
@@ -510,6 +524,10 @@ pub(crate) struct Fold {
     title: Option<ContentRef>,
     purpose: Option<ContentRef>,
     purpose_change: Option<ChangeRefs>,
+    /// The opening owner, the product owner until a revision names another.
+    opening_owner: Option<Uuid>,
+    /// Profile revisions, oldest first; the profile version is their count.
+    profile_history: Vec<ProfileRevisionRefs>,
     pub(crate) invariants: BTreeMap<Uuid, InvariantRefs>,
     pub(crate) materials: BTreeMap<Uuid, MaterialRefs>,
     pub(crate) claims: BTreeMap<Uuid, ClaimRefs>,
@@ -531,6 +549,8 @@ impl Fold {
             title: None,
             purpose: None,
             purpose_change: None,
+            opening_owner: None,
+            profile_history: Vec::new(),
             invariants: BTreeMap::new(),
             materials: BTreeMap::new(),
             claims: BTreeMap::new(),
@@ -551,6 +571,18 @@ impl Fold {
                 DomainEvent::TopicOpened(e) => {
                     fold.title = Some(e.title.clone());
                     fold.purpose = Some(e.purpose.clone());
+                    fold.opening_owner = Some(e.owner_id);
+                }
+                DomainEvent::TopicProfileRevised(e) => {
+                    fold.profile_history.push(ProfileRevisionRefs {
+                        requirements: e.requirements.clone(),
+                        constraints: e.constraints.clone(),
+                        desired_outputs: e.desired_outputs.clone(),
+                        product_owner: e.product_owner,
+                        reason: e.reason.clone(),
+                        by: e.revised_by,
+                        at: recorded.header.recorded_at,
+                    });
                 }
                 DomainEvent::TopicPurposeRevised(e) => {
                     fold.purpose = Some(e.purpose.clone());
@@ -1115,7 +1147,11 @@ impl TopicWorkbenchService {
             .map(|id| handle(snapshot, id)).collect();
         let mut versions = Vec::with_capacity(refs.history.len());
         for version in &refs.history {
-            let (extraction, extraction_reason) = extraction_labels(version.attachment.as_ref());
+            let (extraction, extraction_reason) = if material.offline.is_some() {
+                (None, None)
+            } else {
+                extraction_labels(version.attachment.as_ref())
+            };
             versions.push(MaterialVersionWire {
                 version: version.version,
                 recorded_by: handle(snapshot, version.by),
@@ -1172,9 +1208,12 @@ impl TopicWorkbenchService {
             can_share: principal == material.registered_by
                 && material.audience == MaterialAudience::Registrant
                 && (material.connector.is_none() || !refs.excluded()),
-            // An offline record is never revised; a new record is registered.
+            // A missing record is never revised; a new record is registered.
             can_revise: principal == material.registered_by
-                && material.offline.is_none()
+                && material
+                    .offline
+                    .as_ref()
+                    .is_none_or(|record| record.kind != OfflineKind::Missing)
                 && material.connector.is_none()
                 && refs.withdrawal.is_none(),
             versions,
@@ -1687,6 +1726,54 @@ impl TopicWorkbenchService {
             correction,
         })
     }
+    async fn profile_wire(
+        &self,
+        snapshot: &WorkbenchSnapshot,
+        fold: &Fold,
+    ) -> Result<TopicProfileWire, WorkbenchError> {
+        let mut history = Vec::with_capacity(fold.profile_history.len());
+        for (index, revision) in fold.profile_history.iter().enumerate() {
+            history.push(ProfileHistoryWire {
+                version: index as u64 + 1,
+                requirements: self.body(&revision.requirements).await?,
+                constraints: self.body(&revision.constraints).await?,
+                desired_outputs: self.body(&revision.desired_outputs).await?,
+                product_owner: super::member_name(snapshot, revision.product_owner),
+                reason: self.body(&revision.reason).await?,
+                changed_by: handle(snapshot, revision.by),
+                changed_at_micros: revision.at,
+            });
+        }
+        let owner = fold
+            .profile_history
+            .last()
+            .map(|revision| revision.product_owner)
+            .or(fold.opening_owner)
+            .ok_or(WorkbenchError::Unavailable)?;
+        let (requirements, constraints, desired_outputs, change) = match history.last() {
+            Some(latest) => (
+                latest.requirements.clone(),
+                latest.constraints.clone(),
+                latest.desired_outputs.clone(),
+                Some(ChangeReasonWire {
+                    reason: latest.reason.clone(),
+                    changed_by: latest.changed_by.clone(),
+                    changed_at_micros: latest.changed_at_micros,
+                }),
+            ),
+            None => Default::default(),
+        };
+        Ok(TopicProfileWire {
+            version: history.len() as u64,
+            requirements,
+            constraints,
+            desired_outputs,
+            product_owner: super::member_name(snapshot, owner),
+            change,
+            history,
+        })
+    }
+
     pub async fn read(
         &self,
         principal: Uuid,
@@ -1724,6 +1811,7 @@ impl TopicWorkbenchService {
                 }),
                 None => None,
             },
+            profile: self.profile_wire(&snapshot, &fold).await?,
             topic_version: snapshot.access.facts.version,
             read_at_micros: self.clock.now_micros(),
             related_members: Vec::new(),
@@ -2603,18 +2691,47 @@ fn offline_record(
         "Missing" => OfflineKind::Missing,
         _ => return invalid("Choose the kind of offline record"),
     };
-    let text = |value: Option<String>| {
-        value
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
-    };
     let context = record.participation_context.trim().to_owned();
-    let quote = text(record.quote);
-    let interpretation = text(record.interpretation);
-    let reason = text(record.reason);
+    let quote = trimmed_text(record.quote);
+    let interpretation = trimmed_text(record.interpretation);
+    let reason = trimmed_text(record.reason);
     if context.is_empty() {
         return invalid("Enter who took part and in which role");
     }
+    let body = offline_blocks(kind, Some(&context), quote, interpretation, reason)?;
+    Ok((kind, context, body))
+}
+
+fn trimmed_text(value: Option<String>) -> Option<String> {
+    value
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+/// The corrected body of a direct record or recorder explanation (a new
+/// version of the same material): the quote travels in `body` and the
+/// recorder's interpretation beside it, under the same blocks and limits as
+/// the registration. The participation context is the registration's.
+fn offline_correction(
+    kind: OfflineKind,
+    quote: &str,
+    interpretation: Option<String>,
+) -> Result<String, WorkbenchError> {
+    let quote = trimmed_text(Some(quote.to_owned()));
+    offline_blocks(kind, None, quote, trimmed_text(interpretation), None)
+}
+
+/// The version body of an offline record: validates the fields of `kind`
+/// against its rules and the input budget (and `context`, when it is being
+/// registered) and joins them as marked blocks.
+fn offline_blocks(
+    kind: OfflineKind,
+    context: Option<&String>,
+    quote: Option<String>,
+    interpretation: Option<String>,
+    reason: Option<String>,
+) -> Result<String, WorkbenchError> {
+    let invalid = |reason: &str| Err(WorkbenchError::Invalid(reason.into()));
     match kind {
         OfflineKind::Record if reason.is_some() => {
             return invalid("Only a missing record takes a reason")
@@ -2639,11 +2756,7 @@ fn offline_record(
     }
     let budget = &crate::input_budget::input_budget().offline;
     for (name, value, limit) in [
-        (
-            "participation context",
-            Some(&context),
-            budget.max_context_chars,
-        ),
+        ("participation context", context, budget.max_context_chars),
         ("quote", quote.as_ref(), budget.max_quote_chars),
         (
             "interpretation",
@@ -2681,7 +2794,25 @@ fn offline_record(
     .into_iter()
     .filter_map(|(marker, value)| value.map(|value| format!("{marker}\n{value}")))
     .collect();
-    Ok((kind, context, blocks.join("\n\n")))
+    Ok(blocks.join("\n\n"))
+}
+
+/// The original attached to a corrected offline record: kept as the record's
+/// scan and never extracted. An image stays a contributor's reading, as any
+/// image does; its text is the record's own blocks.
+fn recorded_scan(
+    channel: InputChannel,
+    media_type: &'static str,
+    blob: BlobRef,
+) -> MaterialAttachment {
+    MaterialAttachment {
+        channel,
+        blob,
+        media_type: media_type.into(),
+        extraction: ExtractionState::Unconfirmed,
+        extraction_issue: (channel == InputChannel::Image)
+            .then_some(crate::ExtractionIssue::ContributorInterpretation),
+    }
 }
 
 /// Records a verified original. An image keeps its contributor's
@@ -2845,6 +2976,7 @@ async fn handle_workbench_routed(
 ) -> Result<WorkbenchResultWire, WorkbenchError> {
     let command_type = match &request.action {
         WorkbenchActionWire::RevisePurpose { .. } => "RevisePurpose",
+        WorkbenchActionWire::ReviseProfile { .. } => "ReviseProfile",
         WorkbenchActionWire::ProposeInvariant { .. } => "ProposeInvariant",
         WorkbenchActionWire::ReviseInvariant { .. } => "ReviseInvariant",
         WorkbenchActionWire::RegisterMaterial { .. } => "RegisterMaterial",
@@ -3053,6 +3185,84 @@ async fn handle_workbench_inner(
             )
             .map_err(domain_error)?;
             (request.topic_id, DomainEvent::TopicPurposeRevised(event))
+        }
+        WorkbenchActionWire::ReviseProfile {
+            profile_version,
+            requirements,
+            constraints,
+            desired_outputs,
+            product_owner,
+            reason,
+        } => {
+            required(&reason, "A change reason is required")?;
+            if fold.profile_history.len() as u64 != profile_version {
+                return Err(WorkbenchError::Conflict);
+            }
+            // The owner is named as the screen shows them: the current owner
+            // by their displayed name (so edits that keep the owner never need
+            // membership), anyone else by handle among the current members.
+            let current_owner = topic_state.product_owner.ok_or(WorkbenchError::NotFound)?;
+            let owner = if super::member_name(&snapshot, current_owner) == product_owner {
+                current_owner
+            } else {
+                snapshot
+                    .access
+                    .facts
+                    .members
+                    .iter()
+                    .copied()
+                    .find(|member| {
+                        snapshot
+                            .handles
+                            .get(member)
+                            .is_some_and(|name| *name == product_owner)
+                    })
+                    .ok_or_else(|| {
+                        WorkbenchError::Invalid(
+                            "The product owner must be a current topic member".into(),
+                        )
+                    })?
+            };
+            let previous = topic_state.profile.as_ref();
+            let mut next = |current: Option<&ContentRef>, body: String| {
+                let reference = match current {
+                    Some(current) => ContentRef {
+                        content_id: current.content_id,
+                        version: current
+                            .version
+                            .checked_add(1)
+                            .ok_or(WorkbenchError::Conflict)?,
+                    },
+                    None => ContentRef {
+                        content_id: ids.next_uuid(),
+                        version: 1,
+                    },
+                };
+                writes.push(ContentWrite {
+                    reference: reference.clone(),
+                    body,
+                });
+                Ok::<_, WorkbenchError>(reference)
+            };
+            let requirements = next(previous.map(|p| &p.requirements), requirements)?;
+            let constraints = next(previous.map(|p| &p.constraints), constraints)?;
+            let desired_outputs = next(previous.map(|p| &p.desired_outputs), desired_outputs)?;
+            let reason = content(&mut writes, ids, reason);
+            let event = topic::decide_profile(
+                &topic_state,
+                &snapshot.access.facts.members,
+                topic::ReviseProfile {
+                    topic_id: request.topic_id,
+                    requirements,
+                    constraints,
+                    desired_outputs,
+                    product_owner: owner,
+                    reason,
+                    revised_by: principal_id,
+                },
+            )
+            .map_err(domain_error)?;
+            (request.topic_id, DomainEvent::TopicProfileRevised(event))
         }
         WorkbenchActionWire::ProposeInvariant {
             statement,
@@ -3275,10 +3485,13 @@ async fn handle_workbench_inner(
             if material.registration.connector.is_some() {
                 return Err(domain_error(source::SourceError::ConnectorRevision));
             }
-            if material.registration.offline.is_some() {
-                return Err(WorkbenchError::Invalid(
-                    "Offline records cannot be revised; register a new record".into(),
-                ));
+            let offline_kind = material
+                .registration
+                .offline
+                .as_ref()
+                .map(|record| record.kind);
+            if offline_kind == Some(OfflineKind::Missing) {
+                return Err(domain_error(source::SourceError::MissingRecordRevision));
             }
             if material.registration.registered_by != principal_id {
                 return Err(WorkbenchError::Invalid(
@@ -3297,10 +3510,40 @@ async fn handle_workbench_inner(
             }
             // A new version keeps the material's channel: Markdown stays
             // Markdown, an original is replaced by one of the same channel.
+            // A corrected offline record keeps its text blocks and may carry
+            // its original (a scan, a photo) of any channel.
             let current = material.current_attachment().map(|a| a.channel);
             let kind = crate::original_kind(&filename);
-            let upload = match current {
-                None => {
+            let mut offline_body = None;
+            let upload = match (offline_kind, current) {
+                (Some(offline), _) => {
+                    if position.is_some() {
+                        return Err(WorkbenchError::Invalid(
+                            "Only an image takes an interpretation and position".into(),
+                        ));
+                    }
+                    offline_body =
+                        Some(offline_correction(offline, &body, interpretation.clone())?);
+                    match (kind, attachment) {
+                        (Some((channel, media_type)), Some(upload)) => {
+                            Some((channel, media_type, upload))
+                        }
+                        (Some((channel, _)), None) => {
+                            return Err(WorkbenchError::Invalid(format!(
+                                "Upload the {} original before registering",
+                                channel_label(channel)
+                            )))
+                        }
+                        (None, Some(_)) => {
+                            return Err(WorkbenchError::Invalid(
+                                "Choose a .pdf, .docx, .png, .jpg or .webp file for an uploaded original"
+                                    .into(),
+                            ))
+                        }
+                        (None, None) => None,
+                    }
+                }
+                (None, None) => {
                     if kind.is_some()
                         || !filename.to_ascii_lowercase().ends_with(".md")
                         || attachment.is_some()
@@ -3310,7 +3553,7 @@ async fn handle_workbench_inner(
                     required(&body, "The Markdown file must not be empty")?;
                     None
                 }
-                Some(channel) => {
+                (None, Some(channel)) => {
                     let Some((_, media_type)) = kind.filter(|(named, _)| *named == channel) else {
                         return Err(choose_channel(channel));
                     };
@@ -3323,7 +3566,11 @@ async fn handle_workbench_inner(
                     Some((channel, media_type, upload))
                 }
             };
-            let interpreted = interpreted_body(current, interpretation, position)?;
+            let interpreted = if offline_kind.is_some() {
+                None
+            } else {
+                interpreted_body(current, interpretation, position)?
+            };
             required(&reason, "Reason for new version is required")?;
             let (attachment, body) = match upload {
                 Some((channel, media_type, upload)) => {
@@ -3336,18 +3583,25 @@ async fn handle_workbench_inner(
                         request.topic_id,
                     )
                     .await?;
-                    let (attachment, body) = recorded_original(
-                        extraction,
-                        channel,
-                        media_type,
-                        upload.blob,
-                        bytes,
-                        interpreted,
-                    )
-                    .await;
-                    (Some(attachment), body)
+                    if let Some(blocks) = offline_body {
+                        (
+                            Some(recorded_scan(channel, media_type, upload.blob)),
+                            blocks,
+                        )
+                    } else {
+                        let (attachment, body) = recorded_original(
+                            extraction,
+                            channel,
+                            media_type,
+                            upload.blob,
+                            bytes,
+                            interpreted,
+                        )
+                        .await;
+                        (Some(attachment), body)
+                    }
                 }
-                None => (None, body),
+                None => (None, offline_body.unwrap_or(body)),
             };
             let mut state = source::MaterialState::default();
             for recorded in snapshot

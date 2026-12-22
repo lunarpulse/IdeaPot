@@ -744,11 +744,73 @@ impl SessionLifetimePort for FlippingGate {
     }
 }
 
+/// Session gate whose checks never complete once `stalled` is set (a hung
+/// session store).
+struct StallingGate(Arc<std::sync::atomic::AtomicBool>);
+
+#[async_trait::async_trait]
+impl SessionLifetimePort for StallingGate {
+    async fn session_active(&self, _token: &str) -> bool {
+        if self.0.load(std::sync::atomic::Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        true
+    }
+}
+
+/// Records every cursor the delivery task reads from, so a test can wait for
+/// a read that can only happen after a frame was enqueued.
+struct ReadProbe {
+    inner: Arc<ScriptedRealtimeEventReader>,
+    reads: tokio::sync::watch::Sender<Vec<LedgerPosition>>,
+}
+
+#[async_trait::async_trait]
+impl LedgerReaderPort for ReadProbe {
+    async fn load_events(
+        &self,
+        stream_id: Uuid,
+    ) -> Result<Vec<RecordedDomainEvent>, ideapot_application::PortError> {
+        self.inner.load_events(stream_id).await
+    }
+    async fn load_events_from(
+        &self,
+        stream_id: Uuid,
+        after_version: u64,
+    ) -> Result<Vec<RecordedDomainEvent>, ideapot_application::PortError> {
+        self.inner.load_events_from(stream_id, after_version).await
+    }
+    async fn load_events_after_global(
+        &self,
+        after_cursor: LedgerPosition,
+        scope: &EventScope,
+    ) -> Result<ideapot_application::ports::realtime::ReplayBatch, ideapot_application::PortError>
+    {
+        self.reads.send_modify(|reads| reads.push(after_cursor));
+        self.inner
+            .load_events_after_global(after_cursor, scope)
+            .await
+    }
+}
+
 fn gated_fixture(
     events: Vec<SequencedEvent>,
     head: u64,
     active: Arc<std::sync::atomic::AtomicBool>,
 ) -> (Arc<SseState>, Arc<ScriptedRealtimeEventReader>) {
+    let (state, reader, _) = probed_fixture(events, head, Arc::new(FlippingGate(active)));
+    (state, reader)
+}
+
+fn probed_fixture(
+    events: Vec<SequencedEvent>,
+    head: u64,
+    gate: Arc<dyn SessionLifetimePort>,
+) -> (
+    Arc<SseState>,
+    Arc<ScriptedRealtimeEventReader>,
+    tokio::sync::watch::Receiver<Vec<LedgerPosition>>,
+) {
     let reads = Arc::new(NotificationReads::default());
     reads.topics.lock().insert(
         Uuid::from_u128(100),
@@ -768,18 +830,23 @@ fn gated_fixture(
         },
     );
     let reader = Arc::new(ScriptedRealtimeEventReader::new(events, head));
+    let (reads_tx, reads_rx) = tokio::sync::watch::channel(Vec::new());
+    let probe = Arc::new(ReadProbe {
+        inner: reader.clone(),
+        reads: reads_tx,
+    });
     let state = Arc::new(
         SseState::new(
             Arc::new(SseHub::new(1)),
-            reader.clone(),
+            probe,
             Arc::new(DevStubIdentity::new(&Uuid::from_u128(1).to_string())),
             reads,
             Arc::new(ChaChaCursorToken::new([7; 32])),
         )
         .with_reconcile_interval(Duration::from_millis(1))
-        .with_session_lifetime(Arc::new(FlippingGate(active))),
+        .with_session_lifetime(gate),
     );
-    (state, reader)
+    (state, reader, reads_rx)
 }
 
 fn session_headers() -> HeaderMap {
@@ -822,7 +889,11 @@ async fn revoked_session_closes_the_open_connection_and_stops_notifications() {
 #[tokio::test]
 async fn frame_queued_before_revocation_is_not_delivered() {
     let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let (state, reader) = gated_fixture(vec![material(1, false)], 0, Arc::clone(&active));
+    let (state, reader, mut reads) = probed_fixture(
+        vec![material(1, false)],
+        0,
+        Arc::new(FlippingGate(Arc::clone(&active))),
+    );
     let mut body = subscribe(Extension(state), session_headers())
         .await
         .unwrap()
@@ -833,7 +904,14 @@ async fn frame_queued_before_revocation_is_not_delivered() {
     // The material frame (with its topic id) is queued; the client is not
     // reading while the session is revoked.
     reader.set_watermark(1);
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // A read after cursor 1 happens only once the material frame is queued.
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        reads.wait_for(|reads| reads.contains(&LedgerPosition(1))),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     active.store(false, std::sync::atomic::Ordering::SeqCst);
     assert!(
         matches!(
@@ -847,17 +925,45 @@ async fn frame_queued_before_revocation_is_not_delivered() {
 #[tokio::test]
 async fn initial_frame_queued_before_revocation_is_not_delivered() {
     let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let (state, _) = gated_fixture(Vec::new(), 0, Arc::clone(&active));
+    let (state, _, mut reads) =
+        probed_fixture(Vec::new(), 0, Arc::new(FlippingGate(Arc::clone(&active))));
     let mut body = subscribe(Extension(state), session_headers())
         .await
         .unwrap()
         .into_response()
         .into_body()
         .into_data_stream();
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Read 1 is subscribe's head read; read 2 follows the first enqueue.
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        reads.wait_for(|reads| reads.len() >= 2),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     active.store(false, std::sync::atomic::Ordering::SeqCst);
     assert!(matches!(
         tokio::time::timeout(Duration::from_secs(1), body.next()).await,
+        Ok(None)
+    ));
+}
+
+/// A hung session store must end the body (fail closed), not hold it open.
+#[tokio::test(start_paused = true)]
+async fn stalled_session_check_ends_the_stream() {
+    let stalled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (state, _, mut reads) =
+        probed_fixture(Vec::new(), 0, Arc::new(StallingGate(Arc::clone(&stalled))));
+    let mut body = subscribe(Extension(state), session_headers())
+        .await
+        .unwrap()
+        .into_response()
+        .into_body()
+        .into_data_stream();
+    reads.wait_for(|reads| reads.len() >= 2).await.unwrap();
+    stalled.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(60), body.next()).await,
         Ok(None)
     ));
 }

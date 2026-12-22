@@ -33,9 +33,11 @@ use super::ai_session::{
 };
 use super::context_assembler::{
     AutomaticAnswerReviewInput, AutomaticContextCheckInput, AutomaticExchange, AutomaticNote,
-    AutomaticQuestionInput, ContextAssembler, AUTOMATIC_ANSWER_REVIEW_ASSEMBLY_VERSION,
-    AUTOMATIC_CONTEXT_CHECK_ASSEMBLY_VERSION, AUTOMATIC_QUESTION_ASSEMBLY_VERSION,
+    AutomaticOffer, AutomaticQuestionInput, ContextAssembler,
+    AUTOMATIC_ANSWER_REVIEW_ASSEMBLY_VERSION, AUTOMATIC_CONTEXT_CHECK_ASSEMBLY_VERSION,
+    AUTOMATIC_QUESTION_ASSEMBLY_VERSION,
 };
+use super::existing_evidence::{self, EvidenceOffer};
 use super::model_admission::{call_model, charged, ModelCallSlot};
 use super::reuse_candidates::{normalize_question, ReuseCandidates};
 use super::workbench::Fold;
@@ -55,15 +57,16 @@ use ideapot_domain::ai_session::{
     AUTOMATIC_ANSWER_REVIEW_PURPOSE, AUTOMATIC_CONTEXT_CHECK_PURPOSE, AUTOMATIC_QUESTION_PURPOSE,
 };
 use ideapot_domain::automatic_questions::{
-    decide_continue, decide_end, decide_propose_question, decide_record_answer,
-    decide_record_check_target, decide_record_step, decide_reuse_answer, decide_start, decide_stop,
-    AutomaticAnswer, AutomaticQuestionState, AutomaticRunEnd, AutomaticRunError, AutomaticRunEvent,
-    AutomaticRunState, AutomaticRunStatus, AutomaticRunsState, CheckStep, CheckTarget,
+    decide_continue, decide_cover_question, decide_end, decide_propose_question,
+    decide_record_answer, decide_record_check_target, decide_record_step, decide_reuse_answer,
+    decide_start, decide_stop, AutomaticAnswer, AutomaticQuestionState, AutomaticRunEnd,
+    AutomaticRunError, AutomaticRunEvent, AutomaticRunState, AutomaticRunStatus,
+    AutomaticRunsState, CheckStep, CheckTarget, CoveringEvidence,
 };
 use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_wire::{
     AiStaleReasonWire, AutomaticQuestionWire, AutomaticRunStatusWire, AutomaticRunWire,
-    CheckStepWire, JobKindWire, ProgressStageWire,
+    CheckStepWire, CoveredByWire, JobKindWire, ProgressStageWire,
 };
 
 const NOT_A_PERSON: &str = "Only a person can run automatic questions.";
@@ -133,7 +136,8 @@ fn run_error(error: AutomaticRunError) -> AiSessionCommandError {
         | AutomaticRunError::CheckTargetInvalid
         | AutomaticRunError::CheckTargetAlreadyRecorded
         | AutomaticRunError::CheckTargetRecorded
-        | AutomaticRunError::ContinuationInvalid => AiSessionCommandError::Conflict,
+        | AutomaticRunError::ContinuationInvalid
+        | AutomaticRunError::CoverInvalid => AiSessionCommandError::Conflict,
     }
 }
 
@@ -1753,7 +1757,20 @@ async fn run_step(
             .chain(review.as_ref().map(|(turn, _)| turn.answer_ref.content_id))
             .collect(),
     };
-    let history_materials = impact.material_dependencies_for(&history_outputs);
+    let mut history_materials = impact.material_dependencies_for(&history_outputs);
+    // Existing evidence only a question prompt may offer: the readable
+    // materials and the owner's own current check, with every offered
+    // material's stream guarded like the history's.
+    let mut offered: Vec<EvidenceOffer> = if step == CheckStep::NextQuestion {
+        existing_evidence::offers(owner, &s1, &fold)
+    } else {
+        Vec::new()
+    };
+    for offer in &offered {
+        if let CoveringEvidence::Material { material_id, .. } = offer.evidence {
+            history_materials.push(material_id);
+        }
+    }
     let context_versions =
         ContextAssembler::context_stream_versions_with_fold(&s1, &fold, owner, &history_materials);
     let carried = ContextAssembler::perspectives_unrequested(&s1, owner, &fold);
@@ -1886,8 +1903,36 @@ async fn run_step(
         }
         perspectives.push((record, bodies));
     }
+    let mut offer_texts = Vec::with_capacity(offered.len());
+    let mut loaded = Vec::with_capacity(offered.len());
+    for offer in std::mem::take(&mut offered) {
+        let mut bodies = Vec::with_capacity(offer.refs.len());
+        for reference in &offer.refs {
+            match content.get(reference).await.map_err(map_commit)? {
+                Some(body) => bodies.push(body),
+                None => break,
+            }
+        }
+        // An offer whose text cannot be read is simply not offered.
+        if bodies.len() == offer.refs.len() {
+            offer_texts.push(existing_evidence::render(&offer, &bodies));
+            loaded.push(offer);
+        }
+    }
+    offered = loaded;
     let mut context = match step {
         CheckStep::NextQuestion => {
+            let offers: Vec<AutomaticOffer<'_>> = offered
+                .iter()
+                .zip(&offer_texts)
+                .map(|(offer, text)| AutomaticOffer {
+                    handle: &offer.handle,
+                    label: offer.label,
+                    text,
+                    refs: &offer.refs,
+                    event_id: offer.event_id,
+                })
+                .collect();
             let exchanges: Vec<AutomaticExchange<'_>> = earlier
                 .iter()
                 .map(|exchange| AutomaticExchange {
@@ -1915,6 +1960,7 @@ async fn run_step(
                 step: question_number,
                 exchanges: &exchanges,
                 notes: &notes,
+                offers: &offers,
                 input_budget,
                 approval: &approval,
                 model_id,
@@ -1954,6 +2000,13 @@ async fn run_step(
             })?
         }
     };
+    // Only what actually reached the provider was offered.
+    offered.retain(|offer| {
+        offer
+            .refs
+            .first()
+            .is_some_and(|primary| context.used_content.contains(primary))
+    });
     // Report the model wait before the last checks, never between them and
     // the provider call.
     progress
@@ -2258,6 +2311,20 @@ async fn run_step(
                         .await
                         .map_err(map_commit)?,
                 };
+                // Otherwise the model may have judged existing, readable and
+                // current evidence it was offered sufficient. Judged on the
+                // same fresh snapshot, never before the call.
+                let covering = if reuse.is_some() {
+                    None
+                } else {
+                    existing_evidence::covering(
+                        owner,
+                        &s2,
+                        &s2_fold,
+                        &offered,
+                        &proposal.sufficient_evidence,
+                    )
+                };
                 let question_ref = ContentRef {
                     content_id: ids.next_uuid(),
                     version: 1,
@@ -2302,12 +2369,28 @@ async fn run_step(
                     }
                     run_events.extend(reused);
                 }
+                if let Some(evidence) = covering.clone() {
+                    let covered = decide_cover_question(
+                        &run_state,
+                        session_id,
+                        run_id,
+                        owner,
+                        s2.access.facts.version,
+                        question_id,
+                        evidence,
+                    )
+                    .map_err(run_error)?;
+                    for event in &covered {
+                        run_state.apply(event).map_err(run_error)?;
+                    }
+                    run_events.extend(covered);
+                }
                 // The admitted call may have used the last slot; the proposal
                 // is then recorded first and the run ends exhausted, its
                 // question still open.
                 let end = if output_view.state.questions_used >= output_view.state.question_limit {
                     Some(AutomaticRunEnd::Exhausted)
-                } else if reuse.is_some() {
+                } else if reuse.is_some() || covering.is_some() {
                     Some(AutomaticRunEnd::Completed)
                 } else {
                     None
@@ -2454,6 +2537,36 @@ pub fn present_automatic_runs(
         return Vec::new();
     }
     let revoked = revoked_questions(view, impact);
+    // Judged again as the owner can read it now: evidence that is withdrawn,
+    // revised, unreadable or of an older topic version is no longer shown.
+    let fold = view
+        .automatic_runs
+        .iter()
+        .any(|run| run.state.questions.iter().any(|q| q.covered.is_some()))
+        .then(|| Fold::from_snapshot(snapshot));
+    let covered_by = |covered: &[CoveringEvidence]| -> Vec<CoveredByWire> {
+        let Some(fold) = &fold else {
+            return Vec::new();
+        };
+        covered
+            .iter()
+            .filter(|evidence| existing_evidence::verify(viewer, snapshot, fold, evidence))
+            .map(|evidence| match evidence {
+                CoveringEvidence::Material {
+                    material_id,
+                    version,
+                } => CoveredByWire::Material {
+                    material_id: *material_id,
+                    version: *version,
+                },
+                CoveringEvidence::UnderstandingCheck { topic_version, .. } => {
+                    CoveredByWire::UnderstandingCheck {
+                        topic_version: *topic_version,
+                    }
+                }
+            })
+            .collect()
+    };
     let step_wire = |step: CheckStep| match step {
         CheckStep::AnswerReview => CheckStepWire::AnswerReview,
         CheckStep::ContextCheck => CheckStepWire::ContextCheck,
@@ -2490,10 +2603,11 @@ pub fn present_automatic_runs(
                         && shown.question.is_some()
                         && state.answer.is_none()
                         && run.state.topic_version == snapshot.access.facts.version
-                        && matches!(
+                        && (matches!(
                             run.state.status,
                             AutomaticRunStatus::WaitingForAnswer | AutomaticRunStatus::Exhausted
-                        )
+                        ) || (run.state.status == AutomaticRunStatus::Completed
+                            && state.covered.is_some()))
                         && !impact.is_stale(state.reason.content_id);
                     AutomaticQuestionWire {
                         question_id: shown.question_id,
@@ -2505,6 +2619,11 @@ pub fn present_automatic_runs(
                         reason: if readable { shown.reason.clone() } else { None },
                         answer: if readable { shown.answer.clone() } else { None },
                         reused: shown.reused,
+                        covered_by: if readable {
+                            state.covered.as_deref().map(covered_by).unwrap_or_default()
+                        } else {
+                            Vec::new()
+                        },
                         answerable,
                         steps: state.steps.iter().map(|step| step_wire(*step)).collect(),
                     }

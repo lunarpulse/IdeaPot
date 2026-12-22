@@ -388,6 +388,7 @@ pub fn notification_topic(event: &crate::DomainEvent) -> Option<Uuid> {
     match event {
         TopicOpened(e) => Some(e.topic_id),
         TopicPurposeRevised(e) => Some(e.topic_id),
+        TopicProfileRevised(e) => Some(e.topic_id),
         TopicInvariantProposed(e) => Some(e.topic_id),
         TopicInvariantRevised(e) => Some(e.topic_id),
         TopicKeyQuestionPosed(e) => Some(e.topic_id),
@@ -495,6 +496,7 @@ pub fn notification_decision(
         }
         TopicOpened(_)
         | TopicPurposeRevised(_)
+        | TopicProfileRevised(_)
         | TopicInvariantProposed(_)
         | TopicInvariantRevised(_)
         | TopicKeyQuestionPosed(_)
@@ -836,6 +838,9 @@ pub fn evolve_topic_access(facts: &mut TopicAccessFacts, event: &crate::DomainEv
             facts.version = version;
         }
         crate::DomainEvent::TopicPurposeRevised(e) if e.topic_id == facts.topic_id => {
+            facts.version = version;
+        }
+        crate::DomainEvent::TopicProfileRevised(e) if e.topic_id == facts.topic_id => {
             facts.version = version;
         }
         crate::DomainEvent::TopicInvariantProposed(e) if e.topic_id == facts.topic_id => {

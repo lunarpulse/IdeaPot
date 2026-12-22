@@ -142,6 +142,7 @@ impl ModelPort for Model {
                 AutomaticModelQuestion {
                     question: "Automatic question sentinel?".into(),
                     reason: "Automatic reason sentinel".into(),
+                    sufficient_evidence: Vec::new(),
                 }
             }),
             automatic_review: (request.purpose == "automatic-answer-review").then(|| {
@@ -159,6 +160,7 @@ impl ModelPort for Model {
                     findings: vec!["Finding sentinel".into()],
                 }
             }),
+            expert_suggestion: None,
         })
     }
 }

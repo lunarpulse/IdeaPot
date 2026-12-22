@@ -1091,6 +1091,7 @@ impl ModelPort for CaptureModel {
             automatic_question: None,
             automatic_review: None,
             automatic_context_check: None,
+            expert_suggestion: None,
             evidence: Vec::new(),
             hypotheses: vec!["A hypothesis".into()],
             unknowns: vec!["Still unknown".into()],
@@ -3945,9 +3946,10 @@ async fn direct_offline_record_keeps_quote_and_interpretation_apart_and_is_evide
         f.body_of(record).await,
         format!("[quote]\n{QUOTE}\n\n[interpretation]\n{READ_AS}")
     );
-    // The registrant cannot revise it either.
+    // Only its registrant is offered a correction.
     let owner = f.service().read(f.owner, f.topic).await.unwrap();
-    assert!(!Fixture::material_wire(&owner, record).can_revise);
+    assert!(Fixture::material_wire(&owner, record).can_revise);
+    assert!(!material.can_revise);
     // A direct record with a quote is claim evidence.
     f.claim("Uncertainty", "Cites the minutes", vec![cite(record)])
         .await;
@@ -4171,8 +4173,28 @@ async fn offline_record_fields_follow_the_input_budget() {
     .await;
 }
 
+fn correction(
+    material_id: Uuid,
+    version: u64,
+    filename: &str,
+    quote: &str,
+    interpretation: Option<&str>,
+    attachment: Option<MaterialAttachmentWire>,
+) -> WorkbenchActionWire {
+    WorkbenchActionWire::ReviseMaterial {
+        material_id,
+        version,
+        filename: filename.into(),
+        body: quote.into(),
+        reason: "Checked against the paper record".into(),
+        attachment,
+        interpretation: interpretation.map(Into::into),
+        position: None,
+    }
+}
+
 #[tokio::test]
-async fn offline_records_are_never_revised_and_retries_replay() {
+async fn missing_records_are_never_revised_and_retries_replay() {
     let f = Fixture::new().await;
     let request = f.request(offline_action(
         "Missing",
@@ -4187,28 +4209,243 @@ async fn offline_records_are_never_revised_and_retries_replay() {
     assert_eq!(replay.target_id, first.target_id);
     assert_eq!(f.store.event_count(), after);
     assert_eq!(f.material_count().await, 1);
-    // A missing record later found is registered as a new record.
+    // A missing record later found is registered as a new record: the marker
+    // is never converted into a direct record, with or without a file.
+    let view = f.service().read(f.owner, f.topic).await.unwrap();
+    assert!(!Fixture::material_wire(&view, first.target_id).can_revise);
+    let scan = f.upload(1450, PILOT_PDF).await;
     let before = f.store.event_count();
+    for action in [
+        correction(first.target_id, 1, "", QUOTE, None, None),
+        correction(
+            first.target_id,
+            1,
+            "minutes.pdf",
+            QUOTE,
+            None,
+            pdf_upload(scan),
+        ),
+    ] {
+        assert_eq!(
+            f.execute(f.owner, action).await,
+            Err(WorkbenchError::Invalid(
+                "A missing record cannot be revised; register a new record".into()
+            ))
+        );
+    }
+    assert_eq!(f.store.event_count(), before);
+}
+
+#[tokio::test]
+async fn a_direct_record_is_corrected_with_its_scan_under_one_id() {
+    let f = Fixture::new().await;
+    let record = f
+        .offline(offline_action(
+            "Record",
+            PRESENT,
+            Some(QUOTE),
+            Some(READ_AS),
+            None,
+        ))
+        .await;
+    f.claim("Uncertainty", "Cites the minutes", vec![cite(record)])
+        .await;
+    let scan = f.upload(1400, PILOT_PDF).await;
+    let corrected = "\"We circulate the draft by Friday\" — minutes p.2 (corrected)";
+    let revised = f
+        .execute(
+            f.owner,
+            correction(
+                record,
+                1,
+                "minutes-scan.pdf",
+                corrected,
+                Some("Corrected reading"),
+                pdf_upload(scan),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(revised.target_id, record, "one id for both versions");
+    let view = f.service().read(f.member, f.topic).await.unwrap();
+    let material = Fixture::material_wire(&view, record);
+    assert_eq!(material.version, 2);
+    assert_eq!(material.channel, "Offline record");
+    assert!(material.has_original && !material.unconfirmed);
+    assert_eq!(material.extraction, None);
+    assert!(!material.can_revise, "only the registrant is offered it");
+    assert_eq!(
+        material.offline,
+        Some(OfflineMaterialWire {
+            kind: "Direct record".into(),
+            participation_context: PRESENT.into(),
+            status: None,
+        })
+    );
+    let kept = material
+        .versions
+        .iter()
+        .map(|version| (version.version, version.has_original))
+        .collect::<Vec<_>>();
+    assert_eq!(kept, vec![(1, false), (2, true)]);
+    // Both versions stay readable, each with its own text and provenance.
+    let read = |version| {
+        let f = &f;
+        async move {
+            f.service()
+                .material(f.member, f.topic, record, Some(version))
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(
+        read(1).await.body,
+        format!("[quote]\n{QUOTE}\n\n[interpretation]\n{READ_AS}")
+    );
+    assert_eq!(
+        read(2).await.body,
+        format!("[quote]\n{corrected}\n\n[interpretation]\nCorrected reading")
+    );
+    let (attachment, _, bytes) = f
+        .service()
+        .original(&f.blobs, f.member, f.topic, record, Some(2))
+        .await
+        .unwrap();
+    assert_eq!(bytes, PILOT_PDF);
+    assert_eq!(attachment.extraction, ExtractionState::Unconfirmed);
+    assert_eq!(
+        f.service()
+            .original(&f.blobs, f.member, f.topic, record, Some(1))
+            .await
+            .map(|_| ()),
+        Err(WorkbenchError::NotFound)
+    );
+    // The corrected record is still citable evidence; the older citation
+    // names the version it read.
+    f.execute(
+        f.owner,
+        claim_action(
+            "Uncertainty",
+            "Cites the corrected minutes",
+            vec![MaterialCitationWire {
+                material_id: record,
+                version: 2,
+            }],
+        ),
+    )
+    .await
+    .unwrap();
+    // A correction without a file keeps the text path and needs none.
+    let plain = f
+        .execute(f.owner, correction(record, 2, "", QUOTE, None, None))
+        .await
+        .unwrap();
+    assert_eq!(plain.target_id, record);
+    assert_eq!(read(3).await.body, format!("[quote]\n{QUOTE}"));
+    let view = f.service().read(f.owner, f.topic).await.unwrap();
+    assert!(!Fixture::material_wire(&view, record).has_original);
+}
+
+#[tokio::test]
+async fn a_correction_of_an_offline_record_follows_authorization_and_validation() {
+    let f = Fixture::new().await;
+    let shared = f
+        .offline(offline_action("Record", PRESENT, Some(QUOTE), None, None))
+        .await;
+    let private = f
+        .offline(amended!(
+            offline_action("Record", PRESENT, Some(QUOTE), None, None),
+            audience = "Only me".into()
+        ))
+        .await;
+    let explanation = f
+        .offline(offline_action(
+            "Explanation",
+            PRESENT,
+            None,
+            Some(READ_AS),
+            None,
+        ))
+        .await;
+    let scan = f.upload(1500, PILOT_PDF).await;
+    let before = f.store.event_count();
+    // Another member of the topic is not the registrant; one who cannot see
+    // the record gets the same answer as for a record that does not exist.
     assert_eq!(
         f.execute(
-            f.owner,
-            WorkbenchActionWire::ReviseMaterial {
-                material_id: first.target_id,
-                version: 1,
-                filename: "minutes.md".into(),
-                body: "# Minutes found".into(),
-                reason: "The notes turned up".into(),
-                attachment: None,
-                interpretation: None,
-                position: None,
-            }
+            f.member,
+            correction(shared, 1, "", "Mine instead", None, None)
         )
         .await,
         Err(WorkbenchError::Invalid(
-            "Offline records cannot be revised; register a new record".into()
+            "Only the registrant can register a new version of material".into()
         ))
     );
-    assert_eq!(f.store.event_count(), before);
+    assert_eq!(
+        f.execute(
+            f.member,
+            correction(private, 1, "", "Mine instead", None, None)
+        )
+        .await,
+        Err(WorkbenchError::NotFound)
+    );
+    let invalid = |message: &str| Err(WorkbenchError::Invalid(message.into()));
+    for (action, expected) in [
+        (
+            correction(shared, 1, "", "  ", None, None),
+            "Enter the direct quote of the record",
+        ),
+        (
+            correction(explanation, 1, "", "A quote", Some(READ_AS), None),
+            "A recorder explanation has no direct quote; choose a direct record",
+        ),
+        (
+            correction(explanation, 1, "", "", None, None),
+            "Enter the recorder's interpretation",
+        ),
+        (
+            correction(shared, 1, "minutes.pdf", QUOTE, None, None),
+            "Upload the PDF original before registering",
+        ),
+        (
+            correction(shared, 1, "minutes.txt", QUOTE, None, pdf_upload(scan)),
+            "Choose a .pdf, .docx, .png, .jpg or .webp file for an uploaded original",
+        ),
+        (
+            correction(shared, 1, "minutes.docx", QUOTE, None, pdf_upload(scan)),
+            "The file is not a DOCX",
+        ),
+    ] {
+        assert_eq!(
+            f.execute(f.owner, action).await,
+            invalid(expected),
+            "{expected}"
+        );
+    }
+    assert_eq!(
+        f.execute(f.owner, correction(shared, 7, "", QUOTE, None, None))
+            .await,
+        Err(WorkbenchError::Conflict)
+    );
+    assert_eq!(f.store.event_count(), before, "nothing was committed");
+    // A recorder explanation is corrected too, and stays unconfirmed.
+    f.execute(
+        f.owner,
+        correction(explanation, 1, "", "", Some("Rephrased"), None),
+    )
+    .await
+    .unwrap();
+    let view = f.service().read(f.owner, f.topic).await.unwrap();
+    let material = Fixture::material_wire(&view, explanation);
+    assert!(material.unconfirmed && material.version == 2);
+    assert_eq!(
+        f.service()
+            .material(f.owner, f.topic, explanation, None)
+            .await
+            .unwrap()
+            .body,
+        "[interpretation]\nRephrased"
+    );
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -5746,4 +5983,195 @@ async fn sm_c2_state_and_history_after_a_material_revision_per_role() {
         );
     }
     sm_c2_outsider_is_refused(&f).await;
+}
+
+fn profile_action(
+    version: u64,
+    requirements: &str,
+    owner: &str,
+    reason: &str,
+) -> WorkbenchActionWire {
+    WorkbenchActionWire::ReviseProfile {
+        profile_version: version,
+        requirements: requirements.into(),
+        constraints: format!("Constraints after {requirements}"),
+        desired_outputs: format!("Outputs after {requirements}"),
+        product_owner: owner.into(),
+        reason: reason.into(),
+    }
+}
+
+#[tokio::test]
+async fn profile_revisions_are_versioned_shared_and_visible_to_every_member() {
+    let f = Fixture::new().await;
+    // Before any revision the profile is empty and the creator is the product owner.
+    let view = f.service().read(f.member, f.topic).await.unwrap();
+    assert_eq!(view.profile.version, 0);
+    assert_eq!(view.profile.product_owner, "junho");
+    assert!(view.profile.requirements.is_empty() && view.profile.history.is_empty());
+    let before = view.topic_version;
+
+    // Any authorized member may update the three texts; the owner stays.
+    f.execute(
+        f.member,
+        profile_action(0, "Ship in Q1", "junho", "Scope call"),
+    )
+    .await
+    .unwrap();
+    let view = f.service().read(f.owner, f.topic).await.unwrap();
+    assert_eq!(view.profile.version, 1);
+    assert_eq!(view.profile.requirements, "Ship in Q1");
+    assert_eq!(view.profile.constraints, "Constraints after Ship in Q1");
+    assert_eq!(view.profile.desired_outputs, "Outputs after Ship in Q1");
+    assert_eq!(view.profile.product_owner, "junho");
+    let change = view.profile.change.as_ref().unwrap();
+    assert_eq!(
+        (change.reason.as_str(), change.changed_by.as_str()),
+        ("Scope call", "jimin")
+    );
+    // The revision is shared context: it advances the topic version like a purpose revision.
+    assert_eq!(view.topic_version, before + 1);
+
+    // A revision drafted against an older read is a conflict and records nothing.
+    let events = f.store.event_count();
+    assert_eq!(
+        f.execute(f.owner, profile_action(0, "Stale", "junho", "Stale"))
+            .await,
+        Err(WorkbenchError::Conflict)
+    );
+    assert_eq!(f.store.event_count(), events);
+
+    // The same command retried replays; the content identity is kept across versions.
+    let request = f.request(profile_action(1, "Ship in Q2", "junho", "Moved"));
+    let first = f.retry(f.owner, request.clone()).await.unwrap();
+    assert_eq!(first, f.retry(f.owner, request).await.unwrap());
+    let profile_events: Vec<_> = f
+        .store
+        .events()
+        .into_iter()
+        .filter_map(|recorded| match recorded.event {
+            DomainEvent::TopicProfileRevised(event) => Some(event),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(profile_events.len(), 2);
+    assert_eq!(
+        profile_events[1].requirements.content_id,
+        profile_events[0].requirements.content_id
+    );
+    assert_eq!(profile_events[1].requirements.version, 2);
+
+    // Every member reads the new values and the whole history.
+    let view = f.service().read(f.member, f.topic).await.unwrap();
+    assert_eq!(view.profile.version, 2);
+    assert_eq!(view.profile.requirements, "Ship in Q2");
+    let history: Vec<_> = view
+        .profile
+        .history
+        .iter()
+        .map(|entry| {
+            (
+                entry.version,
+                entry.requirements.as_str(),
+                entry.reason.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        history,
+        [(1, "Ship in Q1", "Scope call"), (2, "Ship in Q2", "Moved")]
+    );
+
+    // A person outside the topic reads nothing and cannot write.
+    let outsider = Uuid::from_u128(9);
+    assert!(f.service().read(outsider, f.topic).await.is_err());
+    assert_eq!(
+        f.execute(outsider, profile_action(2, "No", "junho", "No"))
+            .await,
+        Err(WorkbenchError::NotFound)
+    );
+    // Texts may be cleared, a reason may not be missing.
+    f.execute(f.owner, profile_action(2, "", "junho", "Dropped"))
+        .await
+        .unwrap();
+    assert!(matches!(
+        f.execute(f.owner, profile_action(3, "x", "junho", " "))
+            .await,
+        Err(WorkbenchError::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn only_the_current_owner_reassigns_the_product_owner_to_a_current_member() {
+    let f = Fixture::new().await;
+    let outsider = Uuid::from_u128(3);
+    f.store.set_handle(outsider, "outsider");
+    let events = f.store.event_count();
+    // A member who is not the owner cannot take or hand over the ownership.
+    for target in ["jimin", "outsider"] {
+        let refused = f
+            .execute(f.member, profile_action(0, "Q", target, "Take over"))
+            .await;
+        assert!(
+            matches!(refused, Err(WorkbenchError::Invalid(_))),
+            "{target}: {refused:?}"
+        );
+    }
+    // The owner cannot name a person who is not a member, or an unknown handle.
+    for target in ["outsider", "nobody"] {
+        let refused = f
+            .execute(f.owner, profile_action(0, "Q", target, "Hand over"))
+            .await;
+        assert_eq!(
+            refused,
+            Err(WorkbenchError::Invalid(
+                "The product owner must be a current topic member".into()
+            )),
+            "{target}"
+        );
+    }
+    assert_eq!(f.store.event_count(), events);
+    let view = f.service().read(f.owner, f.topic).await.unwrap();
+    assert_eq!(
+        (view.profile.version, view.profile.product_owner.as_str()),
+        (0, "junho")
+    );
+
+    // The owner hands the ownership to a member; access does not change.
+    let members_before = f
+        .store
+        .topic_access_snapshot(f.topic)
+        .await
+        .unwrap()
+        .unwrap()
+        .facts
+        .members;
+    f.execute(f.owner, profile_action(0, "Q", "jimin", "Jimin leads"))
+        .await
+        .unwrap();
+    let snapshot = f
+        .store
+        .topic_access_snapshot(f.topic)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(snapshot.facts.members, members_before);
+    let view = f.service().read(f.owner, f.topic).await.unwrap();
+    assert_eq!(view.profile.product_owner, "jimin");
+    assert_eq!(view.profile.history[0].product_owner, "jimin");
+
+    // The former owner is an ordinary member now: they may edit the texts but not the owner.
+    f.execute(f.owner, profile_action(1, "Q2", "jimin", "Wording"))
+        .await
+        .unwrap();
+    assert!(matches!(
+        f.execute(f.owner, profile_action(2, "Q3", "junho", "Take back"))
+            .await,
+        Err(WorkbenchError::Invalid(_))
+    ));
+    f.execute(f.member, profile_action(2, "Q3", "junho", "Back to junho"))
+        .await
+        .unwrap();
+    let view = f.service().read(f.member, f.topic).await.unwrap();
+    assert_eq!(view.profile.product_owner, "junho");
 }

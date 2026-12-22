@@ -593,6 +593,7 @@ async fn derivative_requires_each_input_grant_and_disappears_when_source_stops()
         automatic_question: None,
         automatic_review: None,
         automatic_context_check: None,
+        expert_suggestion: None,
         evidence: vec!["Derived protected output".into()],
         hypotheses: vec![],
         unknowns: vec![],
@@ -1190,6 +1191,7 @@ async fn share_summary_of(
                 automatic_question: None,
                 automatic_review: None,
                 automatic_context_check: None,
+                expert_suggestion: None,
             })
             .unwrap(),
         }],
@@ -1652,6 +1654,7 @@ impl StaleSharingFixture {
             automatic_question: None,
             automatic_review: None,
             automatic_context_check: None,
+            expert_suggestion: None,
             evidence: vec!["Historical generated output".into()],
             hypotheses: vec![],
             unknowns: vec![],

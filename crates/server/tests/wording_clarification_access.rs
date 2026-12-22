@@ -125,6 +125,7 @@ impl ModelPort for ClarifyModel {
             automatic_question: None,
             automatic_review: None,
             automatic_context_check: None,
+            expert_suggestion: None,
             evidence: vec![if clarify {
                 CLARIFICATION_EVIDENCE.into()
             } else {

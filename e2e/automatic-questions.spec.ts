@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 import {
   answerAutomatic, answeredSession, ask, askButton, automaticContinued, automaticField, automaticAnswerForm, automaticNextCheck, automaticOpenMark, automaticQuestionItem, automaticQuestionItems, automaticQuestions, automaticRequestOf,
   automaticRunItem, automaticRunItems, automaticSession, automaticSteps, events, jobDirectly, jobRefusal, noLeaks, noUnderstanding, openEvidence,
-  openMembersFixture, openPrivatePanel, openSession, privatePanel, privateSession, probe, remaining, run as runCli, seedTopicAccounts, signInMembers, startAutomatic, startAutomaticButton,
+  openMembersFixture, openPrivatePanel, openSession, privatePanel, privateSession, probe, registerMaterial, remaining, run as runCli, seedTopicAccounts, signInMembers, startAutomatic, startAutomaticButton,
   workbenchValue,
 } from "./support";
 import type { Page } from "@playwright/test";
@@ -373,6 +373,56 @@ test("an answer that runs out between its review and the next question stops at 
     for (const secret of [one.question!, one.question_id, run.run_id, after.run_id, first.session_id, answerText]) expect(text).not.toContain(secret);
     await noUnderstanding(owner);
     await noUnderstanding(observer);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("a question the model judges already answered by a material the owner can read is not asked; the evidence is shown and the owner can still answer it", async ({ browser }) => {
+  test.setTimeout(300_000);
+  const fixture = await openMembersFixture(browser, "automatic-covered");
+  try {
+    const { directory, unique } = fixture;
+    // The marker makes the fake model name every evidence item it was offered (crates/server/src/test_model.rs `COVERED_BY_EVIDENCE`).
+    const seeded = seedTopicAccounts(directory, `automatic-covered-${unique}`, {
+      owner: "tracer_owner", title: `Automatic covered [ip-test:covered-by-evidence] ${unique}`, purpose: "Skip what existing material already answers", members: ["tracer_observer"],
+      related: [{ handle: "tracer_owner", reason: `Owns the pilot ${unique}` }],
+    });
+    const { topic } = seeded;
+    const [owner, observer] = fixture.pages;
+    const materialTitle = `Covering material ${unique}`;
+    registerMaterial(directory, topic, "tracer_owner", { filename: "covering.md", title: materialTitle, body: `# ${materialTitle}\nThe answer is already written here.`, audience: "Topic members" });
+    await signInMembers([owner, observer]);
+    await openEvidence(owner, topic);
+    await openSession(owner);
+
+    // One explicit start spends one unit for the call, and the question is not asked: the run is complete, the evidence is shown, no answer form is open.
+    const started = await startAutomatic(owner);
+    const first = await automaticSession(owner, started.response, 1, questionLimit - 1);
+    const run = runOf(first);
+    expect(run.status).toBe("completed");
+    const [covered] = run.questions;
+    expect(covered.question).toMatch(questionText);
+    expect(covered.answer).toBeNull();
+    expect(covered.reused).toBe(false);
+    expect(covered.covered_by).toEqual([{ material: { material_id: expect.any(String), version: 1 } }]);
+    const item = automaticQuestionItem(owner, covered.question_id);
+    await expect(item).toHaveAttribute("data-question-state", "covered");
+    await expect(item.locator('[data-component="automatic-question-covered"]')).toBeVisible();
+    await expect(item.locator('[data-component="automatic-question-covered-by"]')).toContainText(`${materialTitle} (version 1)`);
+    await expect(automaticOpenMark(item, "unresolved")).toHaveCount(0);
+    await expect(automaticAnswerForm(item)).toHaveCount(0);
+
+    // The owner can still take the question: the answer form opens on request, the answer is recorded, and no model call follows (the balance holds).
+    await item.getByRole("button", { name: "Ask me this question anyway", exact: true }).click();
+    await expect(automaticAnswerForm(item)).toBeVisible();
+    const answered = await answerAutomatic(owner, covered.question_id, `Owner answer ${unique}`);
+    const after = await automaticSession(owner, answered.response, 1, questionLimit - 1);
+    const [recorded] = runOf(after).questions;
+    expect(recorded).toMatchObject({ question_id: covered.question_id, answer: `Owner answer ${unique}`, reused: false });
+    expect(runOf(after).status).toBe("completed");
+    await expect(remaining(owner)).toHaveText(`Remaining questions: ${questionLimit - 1}`);
+    await noUnderstanding(owner);
   } finally {
     await fixture.close();
   }

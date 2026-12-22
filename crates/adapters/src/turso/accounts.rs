@@ -229,6 +229,26 @@ impl SessionStore for TursoSessions {
         Ok(Some(parsed))
     }
 
+    async fn live_until(&self, token: &str, now_micros: i64) -> Result<Option<i64>, PortError> {
+        let Ok(raw) = hex::decode(token) else {
+            return Ok(None);
+        };
+        if raw.len() != 32 {
+            return Ok(None);
+        }
+        let digest = Sha256::digest(&raw);
+        query(
+            &super::connect(&self.database)?,
+            "SELECT expires_at FROM auth_sessions \
+             WHERE session_hash = ? AND revoked_at IS NULL AND expires_at > ?",
+            vec![B(digest.as_slice().to_vec()), I(now_micros)],
+        )
+        .await?
+        .first()
+        .map(|row| row.integer(0))
+        .transpose()
+    }
+
     async fn revoke(&self, token: &str) -> Result<bool, PortError> {
         let Ok(raw) = hex::decode(token) else {
             return Ok(false);

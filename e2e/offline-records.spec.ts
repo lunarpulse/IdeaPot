@@ -4,8 +4,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import type { Request } from "@playwright/test";
-import { commit, form, materialAction, openEvidence, openSession, permissionPanel, readAgainButton, recordAnchor, reloadWorkbench, sharingPreview, signIn } from "./support";
+import type { Locator, Page, Request } from "@playwright/test";
+import { commit, deletionStage, form, materialAction, materialState, openEvidence, openSession, originalHref, pendingDeletionHeading, permissionPanel, readAgainButton, recordAnchor, reloadWorkbench, requestName, sharingPreview, signIn, versionReason, workbench } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const memberPassword = process.env.TRACER_OBSERVER_PASSWORD;
@@ -108,7 +108,7 @@ test("S-05 offline records: recorder, known time and participation context, quot
     await expect(missingGroup.getByRole("group", { name: "Direct quote", exact: true })).toHaveCount(0);
     await expect(missingGroup.getByRole("group", { name: "Recorder interpretation", exact: true })).toHaveCount(0);
     await expect(missingRecord).not.toContainText("[missing record]");
-    // An offline record is never revised; a new record is registered instead (its other action is offered).
+    // A missing record is never converted into a direct record: it is not revised, and a new record is registered instead (its other action is offered).
     await expect(materialAction(missingRecord, "Withdraw this material", { title: missingTitle })).toBeVisible();
     await expect(materialAction(missingRecord, "Register a new version", { title: missingTitle })).toHaveCount(0);
 
@@ -220,6 +220,134 @@ test("S-05 offline records: recorder, known time and participation context, quot
     await expect(sharedGroup.getByText(`Participation context: ${context}`, { exact: true })).toBeVisible();
     await expect(sharedRecord.getByRole("group", { name: "Reason no record exists", exact: true }).locator("pre")).toHaveText(sharedReason);
     await expect(sharedRecord).not.toContainText("[missing record]");
+  } finally {
+    await ownerContext.close(); await memberContext.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+/** A real 1×1 PNG: the scan of a paper record. */
+const onePixelPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=", "base64");
+
+/** Registers a direct offline record through the CLI as `tracer_observer`. */
+function registerDirectRecord(directory: string, topic: string, title: string, audience: string, context: string, quote: string, interpretation: string): string {
+  return workbench(directory, topic, "tracer_observer", {
+    RegisterMaterial: { filename: "", title, body: "", audience, original_location: null, source_revision: null, authored_at_micros: null, offline: { kind: "Record", participation_context: context, quote, interpretation, reason: null } },
+  }).target_id;
+}
+
+/** Corrects a direct record in the browser: the corrected quote and interpretation, the scan and why. Returns once the new version is registered. */
+async function correctWithScan(page: Page, topic: string, record: Locator, title: string, correction: { quote: string; interpretation: string; reason: string }): Promise<void> {
+  const revision = await form(record, "Register new version", { title });
+  await revision.getByLabel("Direct quote", { exact: true }).fill(correction.quote);
+  await revision.getByLabel("Recorder interpretation", { exact: true }).fill(correction.interpretation);
+  const file = revision.getByLabel("Material file", { exact: true });
+  await expect(file).toHaveAttribute("accept", ".pdf,.docx,.png,.jpg,.jpeg,.webp");
+  await file.setInputFiles({ name: "minutes-scan.png", mimeType: "image/png", buffer: onePixelPng });
+  await expect(revision.getByText("Image original: minutes-scan.png", { exact: false })).toBeVisible();
+  await versionReason(revision, { title }).fill(correction.reason);
+  const upload = page.waitForResponse(response => response.request().method() === "POST" && response.url().includes(`/api/topics/${topic}/attachments`));
+  await commit(page, revision, "Register new version");
+  expect((await upload).status()).toBe(200);
+}
+
+test("S-05 a direct record is corrected as a new version carrying its scan under one ID; unauthorized members see nothing and deletion covers the scan", async ({ browser }) => {
+  test.setTimeout(240_000);
+  const directory = mkdtempSync(join(tmpdir(), "ideapot-offline-correction-"));
+  const unique = randomUUID();
+  const title = `Signed minutes ${unique}`;
+  const privateTitle = `Private minutes ${unique}`;
+  const context = `Mina (chair), Joon (note-taker) ${unique}`;
+  const quote = `"Ship on Friday" (minutes p. 2) ${unique}`;
+  const interpretation = `Read as a firm date ${unique}`;
+  const correctedQuote = `"Ship on Monday" (minutes p. 2, signed copy) ${unique}`;
+  const correctedInterpretation = `Read as the agreed date ${unique}`;
+  const reason = `Checked against the signed paper minutes ${unique}`;
+  const ownerContext = await browser.newContext();
+  const memberContext = await browser.newContext();
+  try {
+    const topic = seedTopic(directory, `offline-correction-${unique}`, `Offline correction ${unique}`);
+    const recordId = registerDirectRecord(directory, topic, title, "Topic members", context, quote, interpretation);
+    const privateId = registerDirectRecord(directory, topic, privateTitle, "Only me", context, quote, interpretation);
+    const owner = await ownerContext.newPage();
+    const member = await memberContext.newPage();
+    await signIn(owner, "tracer_owner", ownerPassword, { defaultTimeout: null });
+    await signIn(member, "tracer_observer", memberPassword, { defaultTimeout: null });
+    for (const page of [owner, member]) { await openEvidence(page, topic); }
+
+    // Its recorder is offered a correction; another member of the topic is not.
+    const record = member.locator(`#${recordAnchor("material", recordId)}`);
+    const ownerView = owner.locator(`#${recordAnchor("material", recordId)}`);
+    await expect(materialAction(record, "Register a new version", { title })).toBeVisible();
+    await expect(ownerView.getByRole("heading", { name: title, exact: true })).toBeVisible();
+    await expect(materialAction(ownerView, "Register a new version", { title })).toHaveCount(0);
+
+    // The corrected quote is required; nothing is sent without it.
+    const revision = await form(record, "Register new version", { title });
+    await versionReason(revision, { title }).fill(reason);
+    await revision.getByRole("button", { name: "Register new version", exact: true }).click();
+    await expect(revision.getByLabel("Direct quote", { exact: true })).toHaveAttribute("aria-invalid", "true");
+    await expect(revision.getByLabel("Direct quote", { exact: true })).toHaveAccessibleDescription("Enter the direct quote of the record");
+    // A file that is not an original is refused in the form.
+    const scanField = revision.getByLabel("Material file", { exact: true });
+    await scanField.setInputFiles({ name: "minutes.md", mimeType: "text/markdown", buffer: Buffer.from("# minutes") });
+    await expect(scanField).toHaveAttribute("aria-invalid", "true");
+    await expect(scanField).toHaveAccessibleDescription("Only .pdf, .docx, .png, .jpg or .webp files are supported.");
+    await scanField.setInputFiles([]);
+
+    await correctWithScan(member, topic, record, title, { quote: correctedQuote, interpretation: correctedInterpretation, reason });
+    await correctWithScan(member, topic, member.locator(`#${recordAnchor("material", privateId)}`), privateTitle, { quote: correctedQuote, interpretation: correctedInterpretation, reason });
+
+    // Both versions are one record: version 2 is current with its scan, still a direct record and still evidence.
+    if (await materialAction(record, "Open material", { title }).count()) await materialAction(record, "Open material", { title }).click();
+    await expect(record).toContainText("tracer_observer · Version 2");
+    await expect(record.getByText("Channel: Offline record", { exact: true })).toBeVisible();
+    const group = record.getByRole("group", { name: "Offline record", exact: true });
+    await expect(group.getByText("Kind: Direct record", { exact: true })).toBeVisible();
+    await expect(group.getByText(`Participation context: ${context}`, { exact: true })).toBeVisible();
+    await expect(group).not.toContainText("not evidence");
+    await expect(group.getByRole("group", { name: "Direct quote", exact: true }).locator("pre")).toHaveText(correctedQuote);
+    await expect(group.getByRole("group", { name: "Recorder interpretation", exact: true }).locator("pre")).toHaveText(correctedInterpretation);
+    await expect(group.getByRole("link", { name: "Open original", exact: true })).toHaveAttribute("href", originalHref(topic, recordId));
+    await expect(record).not.toContainText("[quote]");
+    await record.getByText("Version history", { exact: true }).click();
+    await expect(record.getByRole("link", { name: "Open original version 2", exact: true })).toBeVisible();
+    await expect(record.getByRole("link", { name: "Open original version 1", exact: true })).toHaveCount(0);
+    await record.getByRole("button", { name: "Open version 1", exact: true }).click();
+    await expect(record.getByText("Showing version 1; the current version is 2.", { exact: true })).toBeVisible();
+    await expect(group.getByRole("group", { name: "Direct quote", exact: true }).locator("pre")).toHaveText(quote);
+    await expect(group.getByRole("group", { name: "Recorder interpretation", exact: true }).locator("pre")).toHaveText(interpretation);
+    await expect(group.getByText(`Participation context: ${context}`, { exact: true })).toBeVisible();
+    await expect(group.getByRole("link", { name: "Open original", exact: true })).toHaveCount(0);
+    // The scan is served with its version; version 1 never had one.
+    const scan = await member.request.get(originalHref(topic, recordId, 2));
+    expect(scan.status()).toBe(200);
+    expect((await scan.body()).equals(onePixelPng)).toBe(true);
+    expect((await member.request.get(originalHref(topic, recordId, 1))).status()).toBe(404);
+
+    // The corrected record is still offered as claim evidence.
+    const claim = await form(member, "Record claim");
+    await expect(claim.getByLabel(`${title} v2`, { exact: true })).toBeVisible();
+
+    // Another member reads the corrected record, with its scan.
+    await reloadWorkbench(owner);
+    await expect(ownerView).toContainText("tracer_observer · Version 2");
+    expect((await owner.request.get(originalHref(topic, recordId, 2))).status()).toBe(200);
+    // A record kept to its recorder stays unseen through the correction, text and scan alike.
+    await expect(owner.locator(`#${recordAnchor("material", privateId)}`)).toHaveCount(0);
+    await expect(owner.locator("main")).not.toContainText(privateTitle);
+    expect((await owner.request.get(originalHref(topic, privateId, 2))).status()).toBe(404);
+    expect((await owner.request.get(originalHref(topic, privateId))).status()).toBe(404);
+
+    // Deletion covers the corrected version: the request turns the record into the progress row and the scan is no longer served.
+    const request = await form(record, requestName, { title });
+    await commit(member, request, requestName);
+    await expect(record.getByRole("heading", { name: pendingDeletionHeading, exact: true })).toBeVisible();
+    await expect(materialState(record)).toContainText(deletionStage.en.remaining);
+    expect((await member.request.get(originalHref(topic, recordId, 2))).status()).toBe(404);
+    await reloadWorkbench(owner);
+    await expect(ownerView).toHaveCount(0);
+    expect((await owner.request.get(originalHref(topic, recordId, 2))).status()).toBe(404);
   } finally {
     await ownerContext.close(); await memberContext.close();
     rmSync(directory, { recursive: true, force: true });

@@ -78,6 +78,8 @@ pub(crate) enum Expect {
     Markdown,
     /// A new version of an original keeps the material's channel.
     Original(OriginalKind),
+    /// A corrected offline record may carry an original of any channel.
+    Originals,
 }
 
 /// What the name of a picked file settles: the channel it is an original of
@@ -98,6 +100,7 @@ pub(crate) fn pick_name(name: &str, expect: Expect) -> Result<Option<OriginalKin
                 Err(wanted.only())
             }
         }
+        Expect::Originals => named.map(Some).ok_or(Msg::OnlyOriginalFiles),
         Expect::Markdown => {
             if name.to_ascii_lowercase().ends_with(".md") {
                 Ok(None)
@@ -255,6 +258,16 @@ impl OfflineKind {
         Self::ALL
             .into_iter()
             .find(|candidate| candidate.wire() == kind)
+    }
+
+    /// The kind a material read names (`OfflineMaterialWire::kind`) of a
+    /// record that can be corrected: a missing record never is.
+    pub(crate) fn correctable_of_label(label: &str) -> Option<Self> {
+        match label {
+            crate::machine_text::OFFLINE_LABEL_RECORD => Some(Self::Record),
+            crate::machine_text::OFFLINE_LABEL_EXPLANATION => Some(Self::Explanation),
+            _ => None,
+        }
     }
 
     pub(crate) fn wire(self) -> &'static str {
@@ -765,6 +778,10 @@ impl FormSpec for RegisterSpec {
 /// The fields of a new version; the declaration order is the screen order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum VersionField {
+    /// A corrected offline record's direct quote and the recorder's
+    /// interpretation come before its optional file.
+    Quote,
+    RecorderInterpretation,
     File,
     Interpretation,
     Position,
@@ -774,6 +791,8 @@ pub(crate) enum VersionField {
 impl VersionField {
     fn slug(self) -> &'static str {
         match self {
+            Self::Quote => "quote",
+            Self::RecorderInterpretation => "recorder-interpretation",
             Self::File => "file",
             Self::Interpretation => "interpretation",
             Self::Position => "position",
@@ -791,9 +810,13 @@ pub(crate) struct VersionDraft {
     /// through an explicit read again: the next touch pins the current one.
     pub(crate) version: Option<u64>,
     pub(crate) original: Option<OriginalKind>,
+    /// The kind of the direct record or recorder explanation being corrected.
+    pub(crate) offline: Option<OfflineKind>,
     pub(crate) file: FilePart,
     pub(crate) interpretation: String,
     pub(crate) position: String,
+    pub(crate) quote: String,
+    pub(crate) recorder_interpretation: String,
     pub(crate) reason: String,
 }
 
@@ -803,6 +826,9 @@ impl VersionDraft {
     }
 
     fn expects(&self) -> Expect {
+        if self.offline.is_some() {
+            return Expect::Originals;
+        }
         self.original.map_or(Expect::Markdown, Expect::Original)
     }
 }
@@ -817,6 +843,8 @@ pub(crate) enum VersionEdit {
     },
     Interpretation(String),
     Position(String),
+    Quote(String),
+    RecorderInterpretation(String),
     Reason(String),
 }
 
@@ -827,6 +855,9 @@ pub(crate) struct VersionCtx {
     pub(crate) material_id: Uuid,
     pub(crate) version: u64,
     pub(crate) original: Option<OriginalKind>,
+    /// A direct record or recorder explanation is corrected with its text
+    /// fields and an optional file of any channel.
+    pub(crate) offline: Option<OfflineKind>,
 }
 
 impl VersionCtx {
@@ -835,6 +866,10 @@ impl VersionCtx {
             material_id: material.material_id,
             version: material.version,
             original: OriginalKind::of_channel(&material.channel),
+            offline: material
+                .offline
+                .as_ref()
+                .and_then(|record| OfflineKind::correctable_of_label(&record.kind)),
         }
     }
 }
@@ -844,6 +879,30 @@ pub(crate) fn version_validate(draft: &VersionDraft) -> Issues<VersionField> {
     let mut issues = Vec::new();
     let mut add = |field, message| issues.push(Issue { field, message });
     let blank = |text: &str| text.trim().is_empty();
+    if let Some(kind) = draft.offline {
+        // A corrected offline record keeps its text fields; its file is optional.
+        if kind.takes_quote() && blank(&draft.quote) {
+            add(VersionField::Quote, Msg::QuoteRequired);
+        }
+        if kind == OfflineKind::Explanation && blank(&draft.recorder_interpretation) {
+            add(
+                VersionField::RecorderInterpretation,
+                Msg::RecorderInterpretationRequired,
+            );
+        }
+        if let Some(problem) = draft
+            .file
+            .problem
+            .clone()
+            .or_else(|| draft.file.reading.then_some(Msg::ReadingFile))
+        {
+            add(VersionField::File, problem);
+        }
+        if blank(&draft.reason) {
+            add(VersionField::Reason, Msg::VersionReasonRequired);
+        }
+        return Issues::new(issues);
+    }
     let required = draft
         .original
         .map_or(Msg::ChooseMarkdownFile, OriginalKind::choose);
@@ -870,10 +929,14 @@ impl VersionSpec {
     /// is named for what the material takes.
     fn renders(draft: &VersionDraft, name: &str) -> Option<VersionField> {
         match name {
-            crate::machine_text::MATERIAL_FILE if draft.original.is_some() => {
+            crate::machine_text::MATERIAL_FILE
+                if draft.original.is_some() || draft.offline.is_some() =>
+            {
                 Some(VersionField::File)
             }
-            crate::machine_text::MARKDOWN_FILE if draft.original.is_none() => {
+            crate::machine_text::MARKDOWN_FILE
+                if draft.original.is_none() && draft.offline.is_none() =>
+            {
                 Some(VersionField::File)
             }
             crate::machine_text::INTERPRETATION if draft.applies_interpretation() => {
@@ -901,6 +964,7 @@ impl FormSpec for VersionSpec {
             material_id: ctx.material_id,
             version: Some(ctx.version),
             original: ctx.original,
+            offline: ctx.offline,
             // A new version of the material is a new file control: the read
             // that holds the confirmed revision empties the one that held its file.
             file: FilePart {
@@ -933,6 +997,14 @@ impl FormSpec for VersionSpec {
                 draft.position = text;
                 VersionField::Position
             }
+            VersionEdit::Quote(text) => {
+                draft.quote = text;
+                VersionField::Quote
+            }
+            VersionEdit::RecorderInterpretation(text) => {
+                draft.recorder_interpretation = text;
+                VersionField::RecorderInterpretation
+            }
             VersionEdit::Reason(text) => {
                 draft.reason = text;
                 VersionField::Reason
@@ -950,16 +1022,33 @@ impl FormSpec for VersionSpec {
 
     fn request(topic_id: Uuid, draft: &VersionDraft) -> WorkbenchCommandWire {
         let image = draft.applies_interpretation();
+        // A corrected offline record sends its quote as the version's text and
+        // the recorder's interpretation beside it.
+        let (body, interpretation) = match draft.offline {
+            Some(kind) => (
+                if kind.takes_quote() {
+                    draft.quote.clone()
+                } else {
+                    String::new()
+                },
+                (!draft.recorder_interpretation.trim().is_empty())
+                    .then(|| draft.recorder_interpretation.clone()),
+            ),
+            None => (
+                draft.file.body(),
+                image.then(|| draft.interpretation.clone()),
+            ),
+        };
         workbench_request(
             topic_id,
             WorkbenchActionWire::ReviseMaterial {
                 material_id: draft.material_id,
                 version: draft.version.unwrap_or_default(),
                 filename: draft.file.filename(),
-                body: draft.file.body(),
+                body,
                 reason: draft.reason.clone(),
                 attachment: draft.file.attachment.clone(),
-                interpretation: image.then(|| draft.interpretation.clone()),
+                interpretation,
                 position: image.then(|| draft.position.clone()),
             },
         )
@@ -1760,6 +1849,12 @@ pub(crate) fn VersionFormView(
     };
     let id = |field: VersionField| VersionSpec::field_id(field, &base);
     let image = original == Some(OriginalKind::Image);
+    let offline = draft.offline;
+    let accept = if offline.is_some() {
+        crate::machine_text::ACCEPT_ORIGINALS
+    } else {
+        original.map_or(ACCEPT_MARKDOWN, OriginalKind::accept)
+    };
     rsx! {
         ActionControl {
             id: "{base}-read-again",
@@ -1776,15 +1871,36 @@ pub(crate) fn VersionFormView(
             status,
             onsubmit,
             p { class: "type-meta", "{t.get(Msg::MaterialAudienceNote)}" }
+            if let Some(kind) = offline {
+                p { class: "type-meta", "{t.get(Msg::OfflineCorrectionHelp)}" }
+                if kind.takes_quote() {
+                    InputControl {
+                        id: id(VersionField::Quote),
+                        label: t.get(Msg::OfflineQuoteLabel).into_owned(),
+                        multiline: true,
+                        value: Some(draft.quote.clone()),
+                        error: error(VersionField::Quote),
+                        oninput: move |event: FormEvent| onedit.call(VersionEdit::Quote(event.value())),
+                    }
+                }
+                InputControl {
+                    id: id(VersionField::RecorderInterpretation),
+                    label: t.get(Msg::OfflineInterpretationLabel).into_owned(),
+                    multiline: true,
+                    value: Some(draft.recorder_interpretation.clone()),
+                    error: error(VersionField::RecorderInterpretation),
+                    oninput: move |event: FormEvent| onedit.call(VersionEdit::RecorderInterpretation(event.value())),
+                }
+            }
             FileControl {
                 id: id(VersionField::File),
-                label: if original.is_some() { t.get(Msg::MaterialFileLabel).into_owned() } else { t.get(Msg::MarkdownFileLabel).into_owned() },
-                accept: original.map_or(ACCEPT_MARKDOWN, OriginalKind::accept).to_owned(),
+                label: if original.is_some() || offline.is_some() { t.get(Msg::MaterialFileLabel).into_owned() } else { t.get(Msg::MarkdownFileLabel).into_owned() },
+                accept: accept.to_owned(),
                 generation: draft.file.control,
                 error: error(VersionField::File).or_else(|| file_problem(&draft.file, t)),
                 onchange: move |event: FormEvent| onpick.call(event),
             }
-            FileNotes { base: base.clone(), file: draft.file.clone(), markdown_preview: original.is_none() }
+            FileNotes { base: base.clone(), file: draft.file.clone(), markdown_preview: original.is_none() && offline.is_none() }
             if image {
                 p { class: "type-meta", "{t.get(Msg::ImageHelp)}" }
                 InputControl {
@@ -2977,11 +3093,14 @@ pub(crate) mod tests {
             material_id: Uuid::from_u128(5),
             version,
             original,
+            offline: None,
         }
     }
 
     fn version_fields(issues: &Issues<VersionField>) -> Vec<VersionField> {
         [
+            VersionField::Quote,
+            VersionField::RecorderInterpretation,
             VersionField::File,
             VersionField::Interpretation,
             VersionField::Position,

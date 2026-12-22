@@ -64,23 +64,24 @@ pub(crate) async fn ensure_not_admitted(
     }
 }
 
-/// The dispatch gate of one approval key: a command guard of the commit port
-/// that a withdrawal holds from its read to its commit and a dispatch holds
-/// from its approval re-check until the provider future was entered. It is
-/// never held across the provider's response, so a slow provider does not
-/// delay a withdrawal. It is as wide as the commit port's command guard: all
-/// instances sharing a Postgres database (advisory lock), all processes
-/// sharing a Turso guard directory, or one process for process-local locking
-/// and the memory store.
+/// The dispatch gate of one `(provider, purpose)`: a lock a withdrawal or
+/// replacement of an approval of that pair holds from its read to its commit
+/// and a dispatch holds from its approval re-check until the provider future
+/// was entered. It is never held across the provider's response, so a slow
+/// provider does not delay a withdrawal. It is not per topic so one operator
+/// approval of many topics takes one gate. The commit port draws it from a
+/// pool apart from the command guards the caller holds (PG), and it is as
+/// wide as they are: all instances sharing a Postgres database (advisory
+/// lock), all processes sharing a Turso guard directory, or one process for
+/// process-local locking and the memory store.
 pub(crate) async fn acquire_dispatch_gate(
     commit: &dyn CommitPort,
-    topic_id: Uuid,
     provider: &str,
     purpose: &str,
 ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
     commit
-        .acquire_command_guard(&IdempotencyKey {
-            principal_id: topic_id,
+        .acquire_dispatch_gate(&IdempotencyKey {
+            principal_id: Uuid::nil(),
             command_type: "ModelDispatchGate".into(),
             scope_marker: format!("{provider}/{purpose}"),
             key: Uuid::nil(),
@@ -194,7 +195,7 @@ pub(crate) async fn call_model(
     // The gate orders this dispatch against a withdrawal of the same key.
     // The provider future is entered (polled once) under the gate and then
     // awaited without it.
-    let gate = acquire_dispatch_gate(ports.commit, topic_id, &provider, &purpose)
+    let gate = acquire_dispatch_gate(ports.commit, &provider, &purpose)
         .await
         .map_err(|_| AiSessionCommandError::CallInterrupted)?;
     let in_force = ports

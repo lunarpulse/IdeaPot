@@ -3152,6 +3152,7 @@ impl ModelPort for AnyModel {
         answer.automatic_question = Some(AutomaticModelQuestion {
             question: format!("{FRESH_ANSWER}: what is still open at call {number}?"),
             reason: format!("{FRESH_ANSWER}: reason {number}"),
+            sufficient_evidence: Vec::new(),
         });
         answer.automatic_review = Some(AutomaticAnswerReview {
             settled: vec![format!("{FRESH_ANSWER}: settled")],
@@ -3367,7 +3368,7 @@ impl OtherWorld {
 
     /// How many of the requests of [`OtherWorld::not_fenced`] the service has.
     fn control_count(service: OtherService) -> usize {
-        if service == OtherService::BreadthDepth {
+        if lists_every_readable_original(service) {
             2
         } else {
             3
@@ -3379,7 +3380,7 @@ impl OtherWorld {
     /// readable original, so only the hidden one is outside its prompt.
     fn not_fenced(&self) -> Vec<(&'static str, WorkbenchActionWire)> {
         let mut controls = Vec::new();
-        if self.service != OtherService::BreadthDepth {
+        if !lists_every_readable_original(self.service) {
             controls.push((
                 "a readable original no prompt of the service is made from is requested",
                 delete(self.unrelated),
@@ -3690,8 +3691,8 @@ impl OtherWorld {
     fn assert_carried(&self, ran: &Ran, what: &str) {
         let (visible, unrelated) = match self.service {
             OtherService::ClaimDraft => (true, false),
-            OtherService::BreadthDepth => (true, true),
-            OtherService::Wording | OtherService::Automatic => (false, false),
+            OtherService::BreadthDepth | OtherService::Automatic => (true, true),
+            OtherService::Wording => (false, false),
         };
         assert_eq!(
             ran.prompt.contains(VISIBLE_TEXT),
@@ -3708,6 +3709,16 @@ impl OtherWorld {
             "{what}: the text of an original the owner cannot read reached the prompt"
         );
     }
+}
+
+/// Whether the service's prompt is made of every readable original of the
+/// topic (a breadth and depth check lists them; an automatic question offers
+/// them as existing evidence), so a request for any of them fences its call.
+fn lists_every_readable_original(service: OtherService) -> bool {
+    matches!(
+        service,
+        OtherService::BreadthDepth | OtherService::Automatic
+    )
 }
 
 /// Every window with each request that must not fail a call of `service`.
@@ -3735,7 +3746,12 @@ async fn assert_revised_cited_refused_in_every_window(service: OtherService) {
         let ran = f.call(Some((window, delete(f.visible)))).await;
         let what = format!("{service:?}, {window:?}, the revised cited original is requested");
         f.assert_refused(&ran, window, &what).await;
-        if service != OtherService::BreadthDepth {
+        // An automatic question offers every readable original as existing
+        // evidence, so a request that lands after the prompt was built finds
+        // its text sent; a request that lands before any send finds none.
+        if !lists_every_readable_original(service)
+            || (service == OtherService::Automatic && window != Window::BeforeCommit)
+        {
             assert!(
                 !ran.prompt.contains(VISIBLE_TEXT) && !ran.prompt.contains(REVISED_TEXT),
                 "{what}: text of the original reached the prompt"
@@ -3891,7 +3907,8 @@ async fn assert_automatic_answer_step_refused(window: Window) {
 }
 
 /// Control: the same fixture without the revision, the original requested
-/// before the call, is answered; a breadth and depth check no longer lists it.
+/// before the call, is answered; a service that lists every readable original
+/// no longer lists it.
 async fn assert_unrevised_requested_up_front_answered(service: OtherService) {
     let f = OtherWorld::build(service, false).await;
     f.request_up_front(f.visible).await;
@@ -3899,7 +3916,7 @@ async fn assert_unrevised_requested_up_front_answered(service: OtherService) {
     let what = format!("{service:?}, requested before the call, the unrevised original");
     assert_eq!(ran.fired, 0, "{what}: nothing landed during the call");
     f.assert_answered(&ran, &what).await;
-    if service == OtherService::BreadthDepth {
+    if lists_every_readable_original(service) {
         assert!(
             !ran.prompt.contains(VISIBLE_TEXT),
             "{what}: the requested original is listed in the prompt"

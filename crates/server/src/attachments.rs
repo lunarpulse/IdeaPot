@@ -222,7 +222,6 @@ pub async fn upload(
                 principal_id: principal,
                 topic_id,
                 bytes: bytes.to_vec(),
-                target_material_id: None,
             },
         )
         .await

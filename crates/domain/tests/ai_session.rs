@@ -1146,6 +1146,7 @@ fn every_model_call_kind_has_its_frozen_canonical_tag() {
             ModelCallKind::AutomaticContextCheck,
             "AutomaticContextCheck",
         ),
+        (ModelCallKind::ExpertSuggestion, "ExpertSuggestion"),
     ] {
         let mut encoder = CanonicalEncoder::new();
         kind.encode(&mut encoder);

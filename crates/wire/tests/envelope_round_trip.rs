@@ -4681,6 +4681,7 @@ fn claim_citations_are_statement_numbers_and_omitted_when_absent() {
         purpose: "Purpose".into(),
         purpose_version: 1,
         purpose_change: None,
+        profile: Default::default(),
         topic_version: 3,
         read_at_micros: 5,
         related_members: vec![],
@@ -7460,6 +7461,7 @@ fn claim_drafts_and_ai_origin_add_only_their_keys_and_expose_no_private_referenc
             reason: None,
             answer: None,
             reused: false,
+            covered_by: Vec::new(),
             answerable: true,
             steps: Vec::new(),
         }],
@@ -7514,6 +7516,7 @@ fn claim_drafts_and_ai_origin_add_only_their_keys_and_expose_no_private_referenc
             reason: None,
             answer: Some("Because".into()),
             reused: false,
+            covered_by: Vec::new(),
             answerable: false,
             steps: vec![
                 ideapot_wire::CheckStepWire::AnswerReview,

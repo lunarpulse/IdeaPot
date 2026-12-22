@@ -543,7 +543,7 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::OfflineKindRecord => "Direct record".into(),
         Msg::OfflineKindExplanation => "Recorder explanation".into(),
         Msg::OfflineKindMissing => "Missing record".into(),
-        Msg::OfflineNote => "An offline record is a meeting or paper record you hold, entered as text. It takes no file: register a scan or file of it separately. You are recorded as its recorder; Authored on is its known time, or blank for Unknown. A direct record with its quote can be cited as evidence. A recorder explanation or a missing record is recorded but never offered as evidence or AI context. Offline records are not revised: register a new record instead.".into(),
+        Msg::OfflineNote => "An offline record is a meeting or paper record you hold, entered as text. It takes no file when registered; attach its scan or file when you correct it. You are recorded as its recorder; Authored on is its known time, or blank for Unknown. A direct record with its quote can be cited as evidence. A recorder explanation or a missing record is recorded but never offered as evidence or AI context. A direct record or recorder explanation can be corrected as a new version, which can carry the original file; a missing record is not revised: register a new record instead.".into(),
         Msg::OfflineContextHelp => "Who took part and in which role, for example \"Mina (chair), Joon (note-taker)\".".into(),
         Msg::OfflineRecordHelp => "The direct quote is the record's own words. The recorder interpretation is optional and is shown apart from the quote.".into(),
         Msg::OfflineExplanationHelp => "Without a direct quote, the explanation is shown as not verified.".into(),
@@ -2766,6 +2766,48 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::ExpertLookupPending => "Checking for earlier answers first. The preview opens when that finishes, unless earlier answers are found.".into(),
         Msg::ExpertLookupContinue => "Choose Preview request again to continue.".into(),
         // </4.12>
+        // <3.18>
+        Msg::ProfileHeading => "Topic profile".into(),
+        Msg::ProfileVersionLine(version) => format!("Profile v{version}").into(),
+        Msg::ProfileRequirements(text) => format!("Requirements: {text}").into(),
+        Msg::ProfileConstraints(text) => format!("Constraints: {text}").into(),
+        Msg::ProfileDesiredOutputs(text) => format!("Desired outputs: {text}").into(),
+        Msg::ProfileProductOwner(who) => format!("Product owner: {who}").into(),
+        Msg::ProfileNotStated => "Not stated".into(),
+        Msg::ProfileRequirementsLabel => "Requirements".into(),
+        Msg::ProfileConstraintsLabel => "Constraints".into(),
+        Msg::ProfileDesiredOutputsLabel => "Desired outputs".into(),
+        Msg::ProfileProductOwnerLabel => "Product owner".into(),
+        Msg::ProfileOwnerRequired => "A product owner is required".into(),
+        Msg::ProfileOwnerNote => "Only the current product owner can name a different product owner, who must be a current topic member. Naming one changes no one's access.".into(),
+        Msg::ProfileOpen => "Revise the profile".into(),
+        Msg::ProfileFormName => "Revise profile".into(),
+        Msg::ProfileSubmit => "Revise profile".into(),
+        Msg::OutcomeProfileRevised => "Profile revised.".into(),
+        // </3.18>
+        // <4.13>
+        Msg::ExpertSuggestAsk => "Suggest an order with AI".into(),
+        Msg::ExpertSuggestBusy => "Asking the AI…".into(),
+        Msg::ExpertSuggestHelp => "Optional. After you write the question, the AI orders only the related members listed above, using your question and the reasons they were added. It uses 1 question of this private session. It never picks anyone for you.".into(),
+        Msg::ExpertSuggestHeading => "AI-suggested order".into(),
+        Msg::ExpertSuggestPosition { position, handle, reason } => format!("{position}. {handle}: {reason}").into(),
+        Msg::ExpertSuggestChoose { remaining } => format!("Nothing is selected. Choose who receives the request yourself. {remaining} questions left in this private session.").into(),
+        Msg::ExpertSuggestNeedQuestion => "Write the question first, then ask for a suggestion.".into(),
+        Msg::ExpertSuggestNotApproved => "No AI suggestion: processing is not approved for this topic.".into(),
+        Msg::ExpertSuggestLimit => "No AI suggestion: the question limit of this private session is used up.".into(),
+        Msg::ExpertSuggestUnavailable => "No AI suggestion: the AI could not suggest an order this time.".into(),
+        Msg::ExpertSuggestFallback => "The related members stay listed as before; choose one yourself.".into(),
+        // </4.13>
+        // <4.14>
+        Msg::AutomaticCovered => "Not asked: the AI judged that the evidence below already answers this question.".into(),
+        Msg::AutomaticCoveredMaterial { title, version } => format!("Material you can read: {title} (version {version})").into(),
+        Msg::AutomaticCoveredCheck { topic_version } => format!("Your own understanding check of topic version {topic_version}").into(),
+        Msg::AutomaticAskAnyway => "Ask me this question anyway".into(),
+        // </4.14>
+        // <3.17>
+        Msg::OnlyOriginalFiles => "Only .pdf, .docx, .png, .jpg or .webp files are supported.".into(),
+        Msg::OfflineCorrectionHelp => "Correct the record as a new version under the same record. Enter the corrected text in full; you may attach the original (a scan or photo of the record). The earlier versions and who recorded them stay readable.".into(),
+        // </3.17>
     }
 }
 

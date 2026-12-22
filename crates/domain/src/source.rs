@@ -944,15 +944,19 @@ impl CanonicalEncode for ConnectorSource {
 /// Whether one material version is excluded as claim evidence, AI context
 /// and shared derivative input: its original's extraction is unconfirmed, it
 /// is an offline explanation or missing record, or its online source could
-/// not be fetched.
+/// not be fetched. An offline record's text is what its recorder entered; an
+/// original attached to a correction of it is never extracted, so only the
+/// record's kind decides.
 pub fn version_is_unconfirmed(
     attachment: Option<&MaterialAttachment>,
     offline: Option<&OfflineRecord>,
     connector: Option<&ConnectorSource>,
 ) -> bool {
-    attachment.is_some_and(MaterialAttachment::is_unconfirmed)
-        || offline.is_some_and(|record| record.kind.is_unconfirmed())
-        || connector.is_some_and(|source| source.issue.is_some())
+    let original_unconfirmed = match offline {
+        Some(record) => record.kind.is_unconfirmed(),
+        None => attachment.is_some_and(MaterialAttachment::is_unconfirmed),
+    };
+    original_unconfirmed || connector.is_some_and(|source| source.issue.is_some())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1119,7 +1123,8 @@ pub struct RegisterMaterial {
     pub audience: MaterialAudience,
     pub registered_by: Uuid,
     pub attachment: Option<MaterialAttachment>,
-    /// An offline record carries no attachment.
+    /// An offline record is registered without an attachment; its original
+    /// is attached to a later version.
     pub offline: Option<OfflineRecord>,
     /// An online material is always registrant-only, has no attachment and
     /// records where and when it was fetched.
@@ -1183,7 +1188,7 @@ pub enum SourceError {
     InvalidContentReference,
     InvalidOfflineRecord,
     NotRegistered,
-    OfflineRevision,
+    MissingRecordRevision,
     RevisionDenied,
     VersionMismatch,
     Withdrawn,
@@ -1199,9 +1204,13 @@ impl core::fmt::Display for SourceError {
             Self::InvalidAttachment => {
                 "an attachment needs a non-empty original whose media type matches its channel"
             }
-            Self::InvalidOfflineRecord => "an offline record carries no attachment",
+            Self::InvalidOfflineRecord => {
+                "an offline record is registered without an attachment; attach its original to a corrected version"
+            }
             Self::NotRegistered => "material not registered",
-            Self::OfflineRevision => "Offline records cannot be revised; register a new record",
+            Self::MissingRecordRevision => {
+                "A missing record cannot be revised; register a new record"
+            }
             Self::RevisionDenied => "only the registrant may revise a material",
             Self::VersionMismatch => "material version does not match",
             Self::Withdrawn => "Withdrawn material cannot be revised or withdrawn again",
@@ -1456,7 +1465,8 @@ pub struct ReviseMaterial {
     pub reason: ContentRef,
     pub revised_by: Uuid,
     /// Required for, and only for, a material whose current version has an
-    /// original; it must keep the material's channel.
+    /// original; it must keep the material's channel. A correction of an
+    /// offline record may attach an original of any channel, or none.
     pub attachment: Option<MaterialAttachment>,
     /// Required for, and only for, a revision of an online material: the
     /// source of the document fetched again (same kind and connection, no
@@ -1475,8 +1485,14 @@ pub fn decide_revise_material(
     if state.withdrawn {
         return Err(SourceError::Withdrawn);
     }
-    if material.offline.is_some() {
-        return Err(SourceError::OfflineRevision);
+    // A missing-record marker stays its own history; a direct record or a
+    // recorder explanation is corrected as a new version of the same material.
+    if material
+        .offline
+        .as_ref()
+        .is_some_and(|record| record.kind == OfflineKind::Missing)
+    {
+        return Err(SourceError::MissingRecordRevision);
     }
     match (&material.connector, &command.connector) {
         (Some(_), None) => return Err(SourceError::ConnectorRevision),
@@ -1501,14 +1517,26 @@ pub fn decide_revise_material(
     if command.body.version == 0 || command.reason.version == 0 {
         return Err(SourceError::InvalidContentReference);
     }
-    match (&state.attachment, &command.attachment) {
-        (None, None) => {}
-        (Some(current), Some(next)) if current.channel == next.channel => {
-            if !next.is_valid() {
-                return Err(SourceError::InvalidAttachment);
-            }
+    if material.offline.is_some() {
+        // A correction of an offline record may attach its original (a scan,
+        // a photo) in any channel, or none.
+        if command
+            .attachment
+            .as_ref()
+            .is_some_and(|attachment| !attachment.is_valid())
+        {
+            return Err(SourceError::InvalidAttachment);
         }
-        _ => return Err(SourceError::ChannelChanged),
+    } else {
+        match (&state.attachment, &command.attachment) {
+            (None, None) => {}
+            (Some(current), Some(next)) if current.channel == next.channel => {
+                if !next.is_valid() {
+                    return Err(SourceError::InvalidAttachment);
+                }
+            }
+            _ => return Err(SourceError::ChannelChanged),
+        }
     }
     Ok(MaterialRevised {
         schema_version: 1,

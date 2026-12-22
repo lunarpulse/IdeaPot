@@ -22,3 +22,8 @@ risk: 'high'
 
 ## Residual risk
 요청당 프레임마다 세션 조회 1회 추가(세션 저장소 읽기). 확인 중 저장소 오류는 폐기로 취급(기존 포트 계약).
+
+## Review follow-up
+- `SessionStore::live_until`(pg, turso, 테스트 fake)가 만료 시각을 반환하고, `AuthState::session_active`는 읽기 완료 후의 시계와 비교한다(대기 중 만료 차단).
+- 전달 시점 세션 확인에 5초 데드라인(`SESSION_CHECK_DEADLINE`): 초과 시 스트림 종료(fail closed).
+- 테스트는 sleep 대신 `ReadProbe`(후속 페이지 읽기 = enqueue 이후)로 동기화. 추가: `session_that_expires_while_the_store_read_waits_is_not_active`, `stalled_session_check_ends_the_stream`.

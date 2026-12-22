@@ -87,10 +87,15 @@ impl Stream for SessionBoundStream {
                         let lifetime = Arc::clone(lifetime);
                         let token = token.clone();
                         this.held = Some(frame);
-                        this.check =
-                            Some(Box::pin(
-                                async move { lifetime.session_active(&token).await },
-                            ));
+                        // A stalled store must not keep the body open: fail closed.
+                        this.check = Some(Box::pin(async move {
+                            tokio::time::timeout(
+                                SESSION_CHECK_DEADLINE,
+                                lifetime.session_active(&token),
+                            )
+                            .await
+                            .unwrap_or(false)
+                        }));
                     }
                 },
             }
@@ -100,6 +105,7 @@ impl Stream for SessionBoundStream {
 
 const DEFAULT_RECONCILE_INTERVAL: Duration = Duration::from_millis(250);
 const SEND_DEADLINE: Duration = Duration::from_secs(5);
+const SESSION_CHECK_DEADLINE: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SseSignal {

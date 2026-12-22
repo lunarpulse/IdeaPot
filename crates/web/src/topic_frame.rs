@@ -42,7 +42,7 @@ use crate::objection_forms::{MaintainSpec, RaiseSpec, ResolveSpec};
 use crate::refusal::{topic_read_refusal, Refusal};
 use crate::relation_form::RelateSpec;
 use crate::review_form::ReviewSpec;
-use crate::topic_forms::{ProposeSpec, PurposeSpec, ReviseInvariantSpec};
+use crate::topic_forms::{ProfileSpec, ProposeSpec, PurposeSpec, ReviseInvariantSpec};
 
 /// A request for a record of the topic (an AI answer's link, the official
 /// view's way to exploration). Every request is its own: asking for the same
@@ -2009,6 +2009,7 @@ pub(crate) struct WorkbenchForms {
     pub(crate) maintain: FormStore<MaintainSpec>,
     pub(crate) resolve: FormStore<ResolveSpec>,
     pub(crate) purpose: FormStore<PurposeSpec>,
+    pub(crate) profile: FormStore<ProfileSpec>,
     pub(crate) propose: FormStore<ProposeSpec>,
     pub(crate) revise_invariant: FormStore<ReviseInvariantSpec>,
     pub(crate) relate: FormStore<RelateSpec>,
@@ -2023,6 +2024,7 @@ pub(crate) fn use_workbench_forms(workbench_revision: Signal<u64>) -> WorkbenchF
         maintain: use_form_store(workbench_revision),
         resolve: use_form_store(workbench_revision),
         purpose: use_form_store(workbench_revision),
+        profile: use_form_store(workbench_revision),
         propose: use_form_store(workbench_revision),
         revise_invariant: use_form_store(workbench_revision),
         relate: use_form_store(workbench_revision),
@@ -2038,6 +2040,7 @@ impl WorkbenchForms {
         self.maintain.observe_reload(generation);
         self.resolve.observe_reload(generation);
         self.purpose.observe_reload(generation);
+        self.profile.observe_reload(generation);
         self.propose.observe_reload(generation);
         self.revise_invariant.observe_reload(generation);
         self.relate.observe_reload(generation);
@@ -2052,6 +2055,7 @@ impl WorkbenchForms {
         self.maintain.reset();
         self.resolve.reset();
         self.purpose.reset();
+        self.profile.reset();
         self.propose.reset();
         self.revise_invariant.reset();
         self.relate.reset();

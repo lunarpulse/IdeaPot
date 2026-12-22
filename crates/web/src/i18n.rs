@@ -4467,6 +4467,70 @@ pub(crate) enum Msg {
     /// The lookup is done (answers shown or failed); the preview is asked again.
     ExpertLookupContinue,
     // </4.12>
+    // <4.13>
+    ExpertSuggestAsk,
+    ExpertSuggestBusy,
+    ExpertSuggestHelp,
+    ExpertSuggestHeading,
+    ExpertSuggestPosition {
+        position: usize,
+        handle: String,
+        reason: String,
+    },
+    ExpertSuggestChoose {
+        remaining: u32,
+    },
+    ExpertSuggestNeedQuestion,
+    ExpertSuggestNotApproved,
+    ExpertSuggestLimit,
+    ExpertSuggestUnavailable,
+    ExpertSuggestFallback,
+    // </4.13>
+    // <3.18>
+    /// The heading of the topic profile section.
+    ProfileHeading,
+    /// The profile version the section shows.
+    ProfileVersionLine(u64),
+    ProfileRequirements(String),
+    ProfileConstraints(String),
+    ProfileDesiredOutputs(String),
+    ProfileProductOwner(String),
+    /// A profile text nobody has stated yet.
+    ProfileNotStated,
+    ProfileRequirementsLabel,
+    ProfileConstraintsLabel,
+    ProfileDesiredOutputsLabel,
+    ProfileProductOwnerLabel,
+    ProfileOwnerRequired,
+    /// Who may name a different product owner, and that it changes no access.
+    ProfileOwnerNote,
+    ProfileOpen,
+    ProfileFormName,
+    ProfileSubmit,
+    OutcomeProfileRevised,
+    // </3.18>
+    // <4.14>
+    /// An automatic question the AI judged already covered by existing
+    /// evidence: it was recorded but not asked.
+    AutomaticCovered,
+    /// One material that covers it, with its title and version.
+    AutomaticCoveredMaterial {
+        title: String,
+        version: u64,
+    },
+    /// The owner's own understanding check that covers it.
+    AutomaticCoveredCheck {
+        topic_version: u64,
+    },
+    /// Reveals the answer form of a covered question.
+    AutomaticAskAnyway,
+    // </4.14>
+    // <3.17>
+    /// A corrected offline record's file picker refused a name that is no original.
+    OnlyOriginalFiles,
+    /// What correcting a direct record or recorder explanation does.
+    OfflineCorrectionHelp,
+    // </3.17>
 }
 
 impl Msg {
@@ -8423,6 +8487,55 @@ impl Msg {
         Msg::ExpertLookupPending,
         Msg::ExpertLookupContinue,
         // </4.12>
+        // <4.13>
+        Msg::ExpertSuggestAsk,
+        Msg::ExpertSuggestBusy,
+        Msg::ExpertSuggestHelp,
+        Msg::ExpertSuggestHeading,
+        Msg::ExpertSuggestPosition {
+            position: 0,
+            handle: String::new(),
+            reason: String::new(),
+        },
+        Msg::ExpertSuggestChoose { remaining: 0 },
+        Msg::ExpertSuggestNeedQuestion,
+        Msg::ExpertSuggestNotApproved,
+        Msg::ExpertSuggestLimit,
+        Msg::ExpertSuggestUnavailable,
+        Msg::ExpertSuggestFallback,
+        // </4.13>
+        // <3.18>
+        Msg::ProfileHeading,
+        Msg::ProfileVersionLine(0),
+        Msg::ProfileRequirements(String::new()),
+        Msg::ProfileConstraints(String::new()),
+        Msg::ProfileDesiredOutputs(String::new()),
+        Msg::ProfileProductOwner(String::new()),
+        Msg::ProfileNotStated,
+        Msg::ProfileRequirementsLabel,
+        Msg::ProfileConstraintsLabel,
+        Msg::ProfileDesiredOutputsLabel,
+        Msg::ProfileProductOwnerLabel,
+        Msg::ProfileOwnerRequired,
+        Msg::ProfileOwnerNote,
+        Msg::ProfileOpen,
+        Msg::ProfileFormName,
+        Msg::ProfileSubmit,
+        Msg::OutcomeProfileRevised,
+        // </3.18>
+        // <4.14>
+        Msg::AutomaticCovered,
+        Msg::AutomaticCoveredMaterial {
+            title: String::new(),
+            version: 0,
+        },
+        Msg::AutomaticCoveredCheck { topic_version: 0 },
+        Msg::AutomaticAskAnyway,
+        // </4.14>
+        // <3.17>
+        Msg::OnlyOriginalFiles,
+        Msg::OfflineCorrectionHelp,
+        // </3.17>
     ];
 }
 
@@ -11107,6 +11220,48 @@ fn example_index(msg: &Msg) -> usize {
         Msg::ExpertLookupPending => 2552,
         Msg::ExpertLookupContinue => 2553,
         // </4.12>
+        // <4.13>
+        Msg::ExpertSuggestAsk => 2554,
+        Msg::ExpertSuggestBusy => 2555,
+        Msg::ExpertSuggestHelp => 2556,
+        Msg::ExpertSuggestHeading => 2557,
+        Msg::ExpertSuggestPosition { .. } => 2558,
+        Msg::ExpertSuggestChoose { .. } => 2559,
+        Msg::ExpertSuggestNeedQuestion => 2560,
+        Msg::ExpertSuggestNotApproved => 2561,
+        Msg::ExpertSuggestLimit => 2562,
+        Msg::ExpertSuggestUnavailable => 2563,
+        Msg::ExpertSuggestFallback => 2564,
+        // </4.13>
+        // <3.18>
+        Msg::ProfileHeading => 2565,
+        Msg::ProfileVersionLine(_) => 2566,
+        Msg::ProfileRequirements(_) => 2567,
+        Msg::ProfileConstraints(_) => 2568,
+        Msg::ProfileDesiredOutputs(_) => 2569,
+        Msg::ProfileProductOwner(_) => 2570,
+        Msg::ProfileNotStated => 2571,
+        Msg::ProfileRequirementsLabel => 2572,
+        Msg::ProfileConstraintsLabel => 2573,
+        Msg::ProfileDesiredOutputsLabel => 2574,
+        Msg::ProfileProductOwnerLabel => 2575,
+        Msg::ProfileOwnerRequired => 2576,
+        Msg::ProfileOwnerNote => 2577,
+        Msg::ProfileOpen => 2578,
+        Msg::ProfileFormName => 2579,
+        Msg::ProfileSubmit => 2580,
+        Msg::OutcomeProfileRevised => 2581,
+        // </3.18>
+        // <4.14>
+        Msg::AutomaticCovered => 2582,
+        Msg::AutomaticCoveredMaterial { .. } => 2583,
+        Msg::AutomaticCoveredCheck { .. } => 2584,
+        Msg::AutomaticAskAnyway => 2585,
+        // </4.14>
+        // <3.17>
+        Msg::OnlyOriginalFiles => 2586,
+        Msg::OfflineCorrectionHelp => 2587,
+        // </3.17>
     }
 }
 
@@ -11133,6 +11288,8 @@ mod tests {
                 | Msg::PremiseCandidate { .. }
                 | Msg::VersionShort { .. }
                 | Msg::ChangePointLine { .. }
+                // 4.13's ranked candidate: position, handle and reason only.
+                | Msg::ExpertSuggestPosition { .. }
                 // S-09's lines that are arguments and punctuation only.
                 | Msg::PersonLine { .. }
                 | Msg::ScopePartyHead { .. }
@@ -11937,7 +12094,7 @@ mod tests {
             (Msg::OfflineKindRecord, "Direct record"),
             (Msg::OfflineKindExplanation, "Recorder explanation"),
             (Msg::OfflineKindMissing, "Missing record"),
-            (Msg::OfflineNote, "An offline record is a meeting or paper record you hold, entered as text. It takes no file: register a scan or file of it separately. You are recorded as its recorder; Authored on is its known time, or blank for Unknown. A direct record with its quote can be cited as evidence. A recorder explanation or a missing record is recorded but never offered as evidence or AI context. Offline records are not revised: register a new record instead."),
+            (Msg::OfflineNote, "An offline record is a meeting or paper record you hold, entered as text. It takes no file when registered; attach its scan or file when you correct it. You are recorded as its recorder; Authored on is its known time, or blank for Unknown. A direct record with its quote can be cited as evidence. A recorder explanation or a missing record is recorded but never offered as evidence or AI context. A direct record or recorder explanation can be corrected as a new version, which can carry the original file; a missing record is not revised: register a new record instead."),
             (Msg::OfflineContextHelp, "Who took part and in which role, for example \"Mina (chair), Joon (note-taker)\"."),
             (Msg::OfflineRecordHelp, "The direct quote is the record's own words. The recorder interpretation is optional and is shown apart from the quote."),
             (Msg::OfflineExplanationHelp, "Without a direct quote, the explanation is shown as not verified."),

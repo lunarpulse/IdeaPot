@@ -99,6 +99,7 @@ impl ProjectionFold for ArtifactSummary {
                 | DomainEvent::TopicMemberRemoved(_)
                 | DomainEvent::TopicMemberRelated(_)
                 | DomainEvent::TopicPurposeRevised(_)
+                | DomainEvent::TopicProfileRevised(_)
                 | DomainEvent::TopicInvariantProposed(_)
                 | DomainEvent::TopicInvariantRevised(_)
                 | DomainEvent::MaterialRegistered(_)

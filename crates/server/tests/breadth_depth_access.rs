@@ -106,6 +106,7 @@ impl ModelPort for CheckModel {
             automatic_question: None,
             automatic_review: None,
             automatic_context_check: None,
+            expert_suggestion: None,
             evidence: vec![if check {
                 "Check answer sentinel".into()
             } else {

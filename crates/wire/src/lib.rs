@@ -611,6 +611,12 @@ pub struct AutomaticQuestionWire {
     pub reason: Option<String>,
     pub answer: Option<String>,
     pub reused: bool,
+    /// The existing evidence the question was judged already covered by, as it
+    /// still stands: only evidence the owner may rely on now is listed. A
+    /// covered question was recorded but not asked; the owner may still answer
+    /// it. Omitted when the question was asked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub covered_by: Vec<CoveredByWire>,
     /// This owner may record an answer against the current question.
     pub answerable: bool,
     /// The steps run for this question, in the order they finished; empty (and
@@ -618,6 +624,17 @@ pub struct AutomaticQuestionWire {
     /// record and is never part of this payload.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<CheckStepWire>,
+}
+
+/// One piece of existing evidence that covered an automatic question. Identity
+/// only: titles come from the owner's own material list.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CoveredByWire {
+    /// An exact material version the owner can read.
+    Material { material_id: Uuid, version: u64 },
+    /// The owner's own understanding check of the current topic version.
+    UnderstandingCheck { topic_version: u64 },
 }
 
 /// Explicit start of automatic questions for the owner's session.
@@ -1158,6 +1175,33 @@ pub struct ExpertCandidateWire {
     pub member_id: String,
     pub handle: String,
     pub reason: String,
+}
+
+/// The author's explicit ask for an AI order over the request candidates,
+/// after writing the question. `command_id` identifies the one ask: a retry
+/// with it is never charged or sent to the provider again.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExpertSuggestionRequestWire {
+    pub session_id: String,
+    pub command_id: String,
+    pub question: String,
+}
+
+/// One candidate in the model's order, with its short reason. Only ids of
+/// current candidates appear; nothing is selected by it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SuggestedExpertWire {
+    pub member_id: String,
+    pub handle: String,
+    pub reason: String,
+}
+
+/// The model's order for the requester only, and the questions left in the
+/// private session after the one this ask used.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExpertSuggestionWire {
+    pub suggestions: Vec<SuggestedExpertWire>,
+    pub remaining: u32,
 }
 
 /// What a recipient may read about a request sent to them: no session, turn,

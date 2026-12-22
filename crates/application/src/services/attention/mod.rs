@@ -720,6 +720,7 @@ fn empty_workbench(topic_id: Uuid, topic_version: u64, now: i64) -> TopicWorkben
         purpose: String::new(),
         purpose_version: 0,
         purpose_change: None,
+        profile: Default::default(),
         topic_version,
         read_at_micros: now,
         related_members: Vec::new(),

@@ -35,6 +35,7 @@ pub(crate) mod execution_records;
 pub(crate) mod expert_forms;
 pub(crate) mod expert_records;
 pub mod expert_request;
+pub(crate) mod expert_suggestion;
 pub(crate) mod form;
 pub mod git_material;
 pub(crate) mod handoff_area;

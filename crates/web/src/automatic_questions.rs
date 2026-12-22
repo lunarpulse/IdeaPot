@@ -22,8 +22,8 @@ use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::{
     AiSessionWire, AnswerAutomaticQuestionWire, AutomaticQuestionWire, AutomaticRunStatusWire,
-    AutomaticRunWire, AutomationLimitPolicyWire, CheckStepWire, StartAutomaticQuestionsWire,
-    StopAutomaticQuestionsWire,
+    AutomaticRunWire, AutomationLimitPolicyWire, CheckStepWire, CoveredByWire,
+    StartAutomaticQuestionsWire, StopAutomaticQuestionsWire,
 };
 
 use crate::controls::{ActionControl, ActionKind, FeedbackMessage, InputControl, Tone};
@@ -207,13 +207,19 @@ pub(crate) fn answerable(
     session: &AiSessionWire,
 ) -> Option<(&AutomaticRunWire, &AutomaticQuestionWire)> {
     session.automatic_runs.iter().find_map(|run| {
-        if !matches!(
-            run.status,
-            AutomaticRunStatusWire::WaitingForAnswer | AutomaticRunStatusWire::Exhausted
-        ) {
+        let last = run.questions.last()?;
+        // A completed run still takes the answer of a question it covered
+        // with existing evidence but did not ask.
+        let covered =
+            run.status == AutomaticRunStatusWire::Completed && !last.covered_by.is_empty();
+        if !covered
+            && !matches!(
+                run.status,
+                AutomaticRunStatusWire::WaitingForAnswer | AutomaticRunStatusWire::Exhausted
+            )
+        {
             return None;
         }
-        let last = run.questions.last()?;
         (last.answer.is_none() && last.question.is_some() && last.answerable).then_some((run, last))
     })
 }
@@ -867,10 +873,44 @@ fn AutomaticQuestionItem(
     // Unresolved: waiting for the owner. Exhausted: the run ended with this
     // question unanswered; the answer may still be recorded, nothing follows.
     // A question covered by an existing answer of the owner's is answered.
-    let unanswered = question.answer.is_none() && !question.reused;
+    let covered = !question.covered_by.is_empty() && question.answer.is_none();
+    let mut asked_anyway = use_signal(|| false);
+    let materials: Vec<ideapot_wire::workbench::MaterialWire> = use_context::<TopicFrameState>()
+        .workbench
+        .snapshot()
+        .map(|snapshot| snapshot.data.materials.clone())
+        .unwrap_or_default();
+    let covered_lines: Vec<String> = question
+        .covered_by
+        .iter()
+        .map(|evidence| match evidence {
+            CoveredByWire::Material {
+                material_id,
+                version,
+            } => {
+                let title = materials
+                    .iter()
+                    .find(|material| material.material_id == *material_id)
+                    .map(|material| material.title.clone())
+                    .unwrap_or_else(|| material_id.to_string());
+                t.get(Msg::AutomaticCoveredMaterial {
+                    title,
+                    version: *version,
+                })
+                .into_owned()
+            }
+            CoveredByWire::UnderstandingCheck { topic_version } => t
+                .get(Msg::AutomaticCoveredCheck {
+                    topic_version: *topic_version,
+                })
+                .into_owned(),
+        })
+        .collect();
+    let unanswered = question.answer.is_none() && !question.reused && !covered;
     let show_pending = is_last && unanswered && question.question.is_some();
     let state_attr = match (&question.question, unanswered, status) {
         (None, _, _) => "unreadable",
+        (_, false, _) if covered => "covered",
         (_, false, _) => "answered",
         (_, true, AutomaticRunStatusWire::Exhausted) if is_last => "exhausted",
         (_, true, AutomaticRunStatusWire::WaitingForAnswer) if is_last => "unresolved",
@@ -902,6 +942,25 @@ fn AutomaticQuestionItem(
                     "{t.get(Msg::AutomaticReused)}"
                 }
             }
+            if covered {
+                p { class: "type-meta", "data-component": "automatic-question-covered",
+                    "{t.get(Msg::AutomaticCovered)}"
+                }
+                ul { class: "item-list", "data-component": "automatic-question-covered-by",
+                    for line in covered_lines.iter() {
+                        li { "{line}" }
+                    }
+                }
+                if takes_answer && !asked_anyway() {
+                    ActionControl {
+                        id: "automatic-ask-anyway-{question.question_id}",
+                        label: t.get(Msg::AutomaticAskAnyway).into_owned(),
+                        kind: ActionKind::Secondary,
+                        steady: true,
+                        onclick: move |_| asked_anyway.set(true),
+                    }
+                }
+            }
             if !question.steps.is_empty() {
                 p { class: "type-meta", "data-component": "automatic-question-steps",
                     {
@@ -928,7 +987,7 @@ fn AutomaticQuestionItem(
                     "{t.get(Msg::AutomaticExhaustedPending)}"
                 }
             }
-            if takes_answer {
+            if takes_answer && (!covered || asked_anyway()) {
                 AutomaticAnswerForm { run_id, question_id: question.question_id, session_id }
             }
         }

@@ -220,11 +220,16 @@ struct UnauthenticatedWire {
 #[async_trait::async_trait]
 impl crate::sse::SessionLifetimePort for AuthState {
     async fn session_active(&self, token: &str) -> bool {
-        self.sessions
-            .resolve(token, self.clock.now_micros())
+        // The store read may wait (pool checkout) past the expiry it returns,
+        // so the expiry is compared with the clock after the read completes.
+        match self
+            .sessions
+            .live_until(token, self.clock.now_micros())
             .await
-            .unwrap_or(None)
-            .is_some()
+        {
+            Ok(Some(expires_at)) => self.clock.now_micros() < expires_at,
+            _ => false,
+        }
     }
 }
 
@@ -483,9 +488,65 @@ mod identity_tests {
         async fn resolve(&self, token: &str, _: i64) -> Result<Option<Uuid>, PortError> {
             Ok((token == TOKEN).then(account))
         }
+        async fn live_until(&self, token: &str, _: i64) -> Result<Option<i64>, PortError> {
+            Ok((token == TOKEN).then_some(i64::MAX))
+        }
         async fn revoke(&self, _: &str) -> Result<bool, PortError> {
             Ok(true)
         }
+    }
+
+    /// A session store whose read "waits" until the clock has passed the
+    /// session's expiry, like a pool checkout that outlasts the session.
+    struct SlowSessions {
+        clock: Arc<FakeClock>,
+        expires_at_micros: i64,
+        wait_until_millis: i64,
+    }
+
+    #[async_trait::async_trait]
+    impl SessionStore for SlowSessions {
+        async fn issue(&self, _: Uuid, _: i64) -> Result<String, PortError> {
+            Ok(TOKEN.to_owned())
+        }
+        async fn resolve(&self, _: &str, _: i64) -> Result<Option<Uuid>, PortError> {
+            Ok(Some(account()))
+        }
+        async fn live_until(&self, _: &str, _: i64) -> Result<Option<i64>, PortError> {
+            self.clock.set_time(self.wait_until_millis);
+            Ok(Some(self.expires_at_micros))
+        }
+        async fn revoke(&self, _: &str) -> Result<bool, PortError> {
+            Ok(true)
+        }
+    }
+
+    async fn session_active_after_read(wait_until_millis: i64) -> bool {
+        use crate::sse::SessionLifetimePort;
+        let clock = Arc::new(FakeClock::new(0));
+        let auth = AuthState::new(
+            Arc::new(FakeAccounts {
+                lookup_fails: false,
+                calls: Arc::new(AtomicUsize::new(0)),
+            }),
+            Arc::new(SlowSessions {
+                clock: Arc::clone(&clock),
+                expires_at_micros: 1_000_000,
+                wait_until_millis,
+            }),
+            clock,
+            false,
+        );
+        auth.session_active(TOKEN).await
+    }
+
+    #[tokio::test]
+    async fn session_that_expires_while_the_store_read_waits_is_not_active() {
+        // Live at the sampled time (0), but the read returns after expiry.
+        assert!(!session_active_after_read(1_000).await);
+        assert!(!session_active_after_read(2_000).await);
+        // Control: the read returns before expiry.
+        assert!(session_active_after_read(999).await);
     }
 
     /// The downstream handler reports what the middleware left in the request

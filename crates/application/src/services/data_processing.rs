@@ -115,6 +115,11 @@ pub async fn approve_data_processing(
     {
         return Ok(());
     }
+    // An approval may replace one in force: ordered against model dispatches
+    // of its key until it is committed.
+    let _dispatch_gate = acquire_dispatch_gate(commit, &command.provider, &command.purpose)
+        .await
+        .map_err(map_commit)?;
     let mut expected_versions = Vec::new();
     let mut events = Vec::new();
     for approval in ideapot_domain::data_processing::decide(command) {
@@ -183,10 +188,9 @@ pub async fn revoke_data_processing(
         .map_err(|error| AiSessionCommandError::Invalid(error.to_string()))?;
     // Ordered against model dispatches of the key until the withdrawal is
     // committed (or found unnecessary).
-    let _dispatch_gate =
-        acquire_dispatch_gate(commit, event.topic_id, &event.provider, &event.purpose)
-            .await
-            .map_err(map_commit)?;
+    let _dispatch_gate = acquire_dispatch_gate(commit, &event.provider, &event.purpose)
+        .await
+        .map_err(map_commit)?;
     let keys = reader
         .data_processing_keys(event.topic_id)
         .await
@@ -412,20 +416,10 @@ async fn commit_change(
         return Ok(());
     }
     let authority = authorize_admin(ports, actor, change.topic_id()).await?;
-    // A withdrawal is ordered against model dispatches of its key until it
-    // is committed.
-    let _dispatch_gate = match &change {
-        DataProcessingChange::Revoke(command) => Some(
-            acquire_dispatch_gate(
-                ports.commit,
-                command.topic_id,
-                &command.provider,
-                &command.purpose,
-            )
-            .await?,
-        ),
-        DataProcessingChange::Set(_) => None,
-    };
+    // A withdrawal or replacement is ordered against model dispatches of its
+    // key until it is committed.
+    let (provider, purpose) = change.key();
+    let _dispatch_gate = acquire_dispatch_gate(ports.commit, provider, purpose).await?;
     let event = match (judge(&change, actor)?, &change) {
         (Some(approval), _) => DomainEvent::DataProcessingApprovalSet(approval),
         (None, DataProcessingChange::Revoke(command)) => {

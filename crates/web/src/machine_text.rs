@@ -35,6 +35,14 @@ pub(crate) const PURPOSE: &str = "Purpose";
 
 pub(crate) const CHANGE_REASON: &str = "Change reason";
 
+/// The server's refusals of a product owner change, in its words (tied to the
+/// profile form's owner field by [`crate::topic_forms::ProfileSpec`]).
+pub(crate) const PROFILE_OWNER_NOT_MEMBER: &str =
+    "The product owner must be a current topic member";
+
+pub(crate) const PROFILE_OWNER_NOT_ALLOWED: &str =
+    "Only the current product owner can reassign the product owner";
+
 pub(crate) const STATEMENT: &str = "Statement";
 
 pub(crate) const SOURCE: &str = "Source";
@@ -243,6 +251,11 @@ pub(crate) const OFFLINE_KIND_RECORD: &str = "Record";
 pub(crate) const OFFLINE_KIND_EXPLANATION: &str = "Explanation";
 
 pub(crate) const OFFLINE_KIND_MISSING: &str = "Missing";
+
+/// The kind labels a material read names (`OfflineMaterialWire::kind`).
+pub(crate) const OFFLINE_LABEL_RECORD: &str = "Direct record";
+
+pub(crate) const OFFLINE_LABEL_EXPLANATION: &str = "Recorder explanation";
 
 /// Mirror the server's messages for a missing kind or a blank required field.
 pub(crate) const KIND_REQUIRED: &str = "Choose the kind of offline record";
@@ -1265,6 +1278,9 @@ pub(crate) const JS_LOCATION_HASH_SCRIPT: &str = "const id = decodeURIComponent(
 pub(crate) const JS_REVEAL_SCRIPT: &str = "window.__ipReveal = (explicit) => { const id = explicit || decodeURIComponent(location.hash.slice(1)); if (!(id.startsWith('claim-') || id.startsWith('objection-'))) return; const details = document.getElementById('relied-evidence'); if (!details) return; if (details.closest('[hidden]')) { if (details.closest('[data-work-mode-hidden]')) return; document.getElementById('view-exploration')?.click(); } details.open = true; let tries = 0; const timer = setInterval(() => { const target = document.getElementById(id); if (target) { for (let d = target.closest('details'); d; d = d.parentElement && d.parentElement.closest('details')) d.open = true; } if (target && target.getClientRects().length > 0) { target.scrollIntoView(); clearInterval(timer); } else if (++tries > 40) { clearInterval(timer); } }, 50); }; if (!window.__ipRevealBound) { window.__ipRevealBound = true; window.addEventListener('hashchange', () => window.__ipReveal && window.__ipReveal()); } window.__ipReveal();";
 
 pub(crate) const ACCEPT_IMAGE: &str = ".png,.jpg,.jpeg,.webp";
+
+/// The files a corrected offline record may carry: any original (a scan or photo).
+pub(crate) const ACCEPT_ORIGINALS: &str = ".pdf,.docx,.png,.jpg,.jpeg,.webp";
 pub(crate) const REGISTRATION_ACCEPT: &str = ".md,.pdf,.docx,.png,.jpg,.jpeg,.webp";
 
 /// The automation limit's DOM tokens: whether the deployment value is set

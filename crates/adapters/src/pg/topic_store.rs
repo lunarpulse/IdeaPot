@@ -114,6 +114,10 @@ pub struct PgTopicStore {
     command_guards: PgPool,
     /// One permit per allowed guard backend; the authoritative bound.
     guard_slots: Arc<Semaphore>,
+    /// Pool and permits of the model dispatch gates, sized like the command
+    /// guards but never shared with them.
+    dispatch_gates: PgPool,
+    dispatch_slots: Arc<Semaphore>,
     cursor: ChaChaCursorToken,
 }
 
@@ -134,17 +138,23 @@ impl PgTopicStore {
             .clone()
             .application_name(PG_COMMAND_GUARD_APPLICATION_NAME)
             .options([("client_connection_check_interval", "1000")]);
-        let command_guards = PgPoolOptions::new()
-            .max_connections(limit.get())
-            .min_connections(0)
-            .idle_timeout(None)
-            .max_lifetime(None)
-            .acquire_timeout(pool.options().get_acquire_timeout())
-            .connect_lazy_with(options);
+        let guard_pool = || {
+            PgPoolOptions::new()
+                .max_connections(limit.get())
+                .min_connections(0)
+                .idle_timeout(None)
+                .max_lifetime(None)
+                .acquire_timeout(pool.options().get_acquire_timeout())
+                .connect_lazy_with(options.clone())
+        };
+        let command_guards = guard_pool();
+        let dispatch_gates = guard_pool();
         Self {
             pool,
             command_guards,
             guard_slots: Arc::new(Semaphore::new(limit.get() as usize)),
+            dispatch_gates,
+            dispatch_slots: Arc::new(Semaphore::new(limit.get() as usize)),
             cursor: ChaChaCursorToken::new(cursor_key),
         }
     }
@@ -326,19 +336,14 @@ struct PgCommandExecutionGuard {
 
 impl CommandExecutionGuard for PgCommandExecutionGuard {}
 
-#[async_trait::async_trait]
-impl CommitPort for PgTopicStore {
-    #[tracing::instrument(
-        skip(self, key),
-        fields(
-            command_type = %key.command_type,
-            topic_id = %key.scope_marker,
-            guard_wait_ms = tracing::field::Empty,
-        )
-    )]
-    async fn acquire_command_guard(
+impl PgTopicStore {
+    /// Takes the advisory lock of `key` on a session opened from `pool`, one
+    /// permit of `slots` held for the session's life.
+    async fn acquire_guard(
         &self,
         key: &ideapot_application::IdempotencyKey,
+        pool: &PgPool,
+        slots: &Arc<Semaphore>,
     ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
         // A slot bounds the guard backends; a full store waits (FIFO) up to the
         // main pool's acquire timeout, then refuses through the existing
@@ -350,22 +355,18 @@ impl CommitPort for PgTopicStore {
         let waited = tokio::time::Instant::now();
         let limit = self.command_guard_limit_value();
         let acquire_timeout = self.pool.options().get_acquire_timeout();
-        let permit = match tokio::time::timeout(
-            acquire_timeout,
-            Arc::clone(&self.guard_slots).acquire_owned(),
-        )
-        .await
-        {
-            Ok(Ok(permit)) => permit,
-            Ok(Err(_closed)) => return Err(database_error(sqlx::Error::PoolClosed)),
-            Err(_elapsed) => {
-                tracing::Span::current()
-                    .record("guard_wait_ms", waited.elapsed().as_millis() as u64);
-                tracing::warn!(limit, "command guard pool exhausted");
-                return Err(database_error(sqlx::Error::PoolTimedOut));
-            }
-        };
-        let acquired = self.command_guards.acquire().await;
+        let permit =
+            match tokio::time::timeout(acquire_timeout, Arc::clone(slots).acquire_owned()).await {
+                Ok(Ok(permit)) => permit,
+                Ok(Err(_closed)) => return Err(database_error(sqlx::Error::PoolClosed)),
+                Err(_elapsed) => {
+                    tracing::Span::current()
+                        .record("guard_wait_ms", waited.elapsed().as_millis() as u64);
+                    tracing::warn!(limit, "command guard pool exhausted");
+                    return Err(database_error(sqlx::Error::PoolTimedOut));
+                }
+            };
+        let acquired = pool.acquire().await;
         tracing::Span::current().record("guard_wait_ms", waited.elapsed().as_millis() as u64);
         let mut connection = acquired.map_err(|error| {
             if matches!(error, sqlx::Error::PoolTimedOut) {
@@ -405,6 +406,35 @@ impl CommitPort for PgTopicStore {
             .map_err(database_error)?;
         }
         Ok(Box::new(PgCommandExecutionGuard { _session: session }))
+    }
+}
+
+#[async_trait::async_trait]
+impl CommitPort for PgTopicStore {
+    #[tracing::instrument(
+        skip(self, key),
+        fields(
+            command_type = %key.command_type,
+            topic_id = %key.scope_marker,
+            guard_wait_ms = tracing::field::Empty,
+        )
+    )]
+    async fn acquire_command_guard(
+        &self,
+        key: &ideapot_application::IdempotencyKey,
+    ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
+        self.acquire_guard(key, &self.command_guards, &self.guard_slots)
+            .await
+    }
+    async fn acquire_dispatch_gate(
+        &self,
+        key: &ideapot_application::IdempotencyKey,
+    ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
+        // A pool and slots of their own: the caller usually holds a command
+        // guard slot already, so taking the gate from the same bounded pool
+        // could wait on itself.
+        self.acquire_guard(key, &self.dispatch_gates, &self.dispatch_slots)
+            .await
     }
     async fn lookup_idempotent(
         &self,
@@ -2235,6 +2265,7 @@ async fn apply_topic_projection(
             .map_err(database_error)?;
         }
         DomainEvent::TopicPurposeRevised(_)
+        | DomainEvent::TopicProfileRevised(_)
         | DomainEvent::TopicInvariantProposed(_)
         | DomainEvent::TopicInvariantRevised(_)
         | DomainEvent::TopicKeyQuestionPosed(_)
@@ -2292,6 +2323,7 @@ async fn apply_topic_projection(
             | DomainEvent::TopicMemberRemoved(_)
             | DomainEvent::TopicMemberRelated(_)
             | DomainEvent::TopicPurposeRevised(_)
+            | DomainEvent::TopicProfileRevised(_)
             | DomainEvent::TopicInvariantProposed(_)
             | DomainEvent::TopicInvariantRevised(_)
             | DomainEvent::TopicKeyQuestionPosed(_)

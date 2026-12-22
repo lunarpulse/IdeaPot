@@ -46,6 +46,10 @@ pub trait SessionStore: Send + Sync {
     async fn issue(&self, account_id: Uuid, expires_at_micros: i64) -> Result<String, PortError>;
     /// Resolve a live session token to its account. Malformed tokens fail closed.
     async fn resolve(&self, token: &str, now_micros: i64) -> Result<Option<Uuid>, PortError>;
+    /// Absolute expiry of a session that is live (not revoked, not expired) at
+    /// `now_micros`; `None` otherwise. Lets a caller that waited on this read
+    /// compare the expiry with the clock at the moment it acts.
+    async fn live_until(&self, token: &str, now_micros: i64) -> Result<Option<i64>, PortError>;
     /// Revoke a session without exposing or storing its bearer token.
     async fn revoke(&self, token: &str) -> Result<bool, PortError>;
 }

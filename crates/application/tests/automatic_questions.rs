@@ -63,6 +63,16 @@ fn human(n: u128) -> Principal {
     }
 }
 
+/// What the fake model puts in `sufficient_evidence` of its one proposal.
+#[derive(Clone, PartialEq)]
+enum Names {
+    Nothing,
+    /// Every handle its prompt offered.
+    Offered,
+    /// These handles, offered or not.
+    Fixed(Vec<String>),
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     /// A different question for each step.
@@ -83,6 +93,8 @@ struct Recorder {
     fail_purpose: Mutex<Option<&'static str>>,
     /// When set, the scope check finds nothing for the open items.
     empty_findings: Mutex<bool>,
+    /// The evidence the proposal names as sufficient.
+    names: Mutex<Names>,
     entered: tokio::sync::Notify,
     release: tokio::sync::Notify,
 }
@@ -121,6 +133,21 @@ fn frame_body<'a>(prompt: &'a str, prefix: &str) -> Option<&'a str> {
     rest.get(..bytes.parse::<usize>().ok()?)
 }
 
+/// The handles the assembler printed after its `Existing evidence:` header.
+fn offered_handles(prompt: &str) -> Vec<String> {
+    prompt
+        .split_once("\nExisting evidence:\n")
+        .map(|(_, offered)| {
+            offered
+                .lines()
+                .filter_map(|line| line.strip_prefix("Evidence ["))
+                .filter_map(|line| line.split_once(']'))
+                .map(|(handle, _)| handle.to_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// The answer text that makes the fake review leave a scope open.
 const MARKER: &str = "[ip-test:open-scope]";
 
@@ -128,6 +155,7 @@ const MARKER: &str = "[ip-test:open-scope]";
 impl ModelPort for Recorder {
     async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
         let step = step_of(&request.data).unwrap_or(0);
+        let data = request.data.clone();
         let purpose = request.purpose.clone();
         let open_scope = frame_body(&request.data, AUTOMATIC_ANSWER_REVIEW_PREFIX)
             .is_some_and(|body| body.contains(MARKER));
@@ -135,6 +163,11 @@ impl ModelPort for Recorder {
         let mode = *self.mode.lock();
         let failing = *self.fail_purpose.lock() == Some(purpose.as_str());
         let empty_findings = *self.empty_findings.lock();
+        let sufficient_evidence = match &*self.names.lock() {
+            Names::Nothing => Vec::new(),
+            Names::Fixed(handles) => handles.clone(),
+            Names::Offered => offered_handles(&data),
+        };
         if *self.held.lock() {
             self.entered.notify_one();
             self.release.notified().await;
@@ -162,6 +195,7 @@ impl ModelPort for Recorder {
                         format!("What is unclear at step {step}?")
                     },
                     reason: format!("Reason for step {step}"),
+                    sufficient_evidence,
                 },
             ),
             automatic_review: (purpose == "automatic-answer-review").then(|| {
@@ -187,6 +221,7 @@ impl ModelPort for Recorder {
                     },
                 }
             }),
+            expert_suggestion: None,
         })
     }
 }
@@ -254,6 +289,7 @@ impl World {
                 held: Mutex::new(false),
                 fail_purpose: Mutex::new(None),
                 empty_findings: Mutex::new(false),
+                names: Mutex::new(Names::Nothing),
                 entered: tokio::sync::Notify::new(),
                 release: tokio::sync::Notify::new(),
             },
@@ -1856,12 +1892,14 @@ async fn request_and_erase(w: &World, material: Uuid) {
 async fn erased_automatic_outputs_read_without_text_and_an_unrelated_run_is_unchanged() {
     let w = World::new(true, 6).await;
     let unrelated = register_memo(&w, "Unrelated memo", "UNRELATED-MEMO-BODY").await;
-    let erased = register_memo(&w, "Erased memo", "ERASED-MEMO-BODY").await;
-    // Run A asks one question and is stopped. Run B is asked, answered
+    // Run A asks one question and is stopped. The memo to be erased is
+    // registered afterwards, so run A's prompt (which offers every readable
+    // memo as existing evidence) never carried it. Run B is asked, answered
     // (review and scope check) and asks a second question that stays open.
     w.start().await.expect("start run A");
     let (run_a, ..) = w.run().await;
     w.stop(run_a, w.command()).await.expect("stop run A");
+    let erased = register_memo(&w, "Erased memo", "ERASED-MEMO-BODY").await;
     w.start().await.expect("start run B");
     let (run_b, first, _) = w.run().await;
     let answer = format!("ERASED-ANSWER-SENTINEL {MARKER}");
@@ -2506,4 +2544,294 @@ async fn a_scope_check_whose_review_rested_on_a_connector_material_is_not_contin
         .state
         .continued
         .is_none());
+}
+
+// ── Existing evidence that makes a proposed question unnecessary ────────────
+
+use ideapot_domain::automatic_questions::CoveringEvidence;
+use ideapot_wire::{
+    understanding::{
+        KeyQuestionAnswerInputWire, UnderstandingActionWire, UnderstandingCommandWire,
+    },
+    CoveredByWire,
+};
+
+async fn register_material(w: &World, who: u128, title: &str, audience: &str) -> Uuid {
+    w.wb(
+        who,
+        WorkbenchActionWire::RegisterMaterial {
+            filename: "evidence.md".into(),
+            title: title.into(),
+            body: format!("BODY-OF-{title}"),
+            audience: audience.into(),
+            original_location: None,
+            source_revision: None,
+            authored_at_micros: None,
+            attachment: None,
+            interpretation: None,
+            position: None,
+            offline: None,
+        },
+    )
+    .await
+}
+
+async fn topic_version(w: &World) -> u64 {
+    w.store
+        .workbench_snapshot(w.topic)
+        .await
+        .unwrap()
+        .expect("topic")
+        .access
+        .facts
+        .version
+}
+
+async fn understand(w: &World, who: u128, action: UnderstandingActionWire) -> Uuid {
+    ideapot_application::handle_understanding(
+        w.store.as_ref(),
+        ideapot_application::UnderstandingReads {
+            reads: w.store.clone(),
+            access: w.store.clone(),
+            sessions: None,
+        },
+        &w.ids,
+        w.clock.as_ref(),
+        &human(who),
+        UnderstandingCommandWire {
+            command_id: w.command(),
+            topic_id: w.topic,
+            action,
+        },
+    )
+    .await
+    .expect("understanding record")
+    .target_id
+}
+
+/// `who`'s understanding check at the topic version of this moment.
+async fn align(w: &World, who: u128) -> Uuid {
+    let question = understand(
+        w,
+        who,
+        UnderstandingActionWire::PoseKeyQuestion {
+            question: "What is settled?".into(),
+        },
+    )
+    .await;
+    let version = topic_version(w).await;
+    understand(
+        w,
+        who,
+        UnderstandingActionWire::RecordAlignment {
+            topic_version: version,
+            answers: vec![KeyQuestionAnswerInputWire {
+                question_id: question,
+                answer: "CHECK-ANSWER".into(),
+                meaning_unclear: false,
+            }],
+            reason: "CHECK-REASON".into(),
+            personal: None,
+        },
+    )
+    .await
+}
+
+fn material_handle(material: Uuid) -> String {
+    format!("material:{material}:1")
+}
+
+fn check_handle(alignment: Uuid) -> String {
+    format!("understanding-check:{alignment}")
+}
+
+/// Starts a run on which the model proposes one question and names `names`,
+/// then returns the run as the owner reads it.
+async fn proposed_with(w: &World, names: Names) -> ideapot_wire::AutomaticQuestionWire {
+    *w.model.names.lock() = names;
+    w.start().await.expect("start");
+    let shown = w.present().await;
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].questions.len(), 1);
+    shown[0].questions[0].clone()
+}
+
+/// The run's one question was recorded for the model call but is not asked.
+async fn assert_covered(w: &World, shown: &ideapot_wire::AutomaticQuestionWire) {
+    let run = w.present().await.remove(0);
+    assert_eq!(run.status, ideapot_wire::AutomaticRunStatusWire::Completed);
+    assert_eq!(shown.answer, None);
+    assert!(!shown.reused);
+    assert!(shown.answerable, "the owner can still answer it");
+    let view = w.view().await;
+    assert!(
+        view.automatic_runs[0].state.pending().is_none(),
+        "a covered question is not left waiting"
+    );
+    assert!(w
+        .run_events()
+        .iter()
+        .any(|event| matches!(event, AutomaticRunEvent::QuestionCovered { .. })));
+    assert_eq!(w.model.calls(), 1);
+    assert_eq!(w.used().await, 1, "the one call stays charged");
+}
+
+/// The run's one question is asked as ever.
+async fn assert_asked(w: &World, shown: &ideapot_wire::AutomaticQuestionWire) {
+    assert!(shown.covered_by.is_empty());
+    assert!(shown.answerable);
+    let (_, _, status) = w.run().await;
+    assert_eq!(status, AutomaticRunStatus::WaitingForAnswer);
+    assert!(w.view().await.automatic_runs[0].state.pending().is_some());
+    assert!(!w
+        .run_events()
+        .iter()
+        .any(|event| matches!(event, AutomaticRunEvent::QuestionCovered { .. })));
+}
+
+#[tokio::test]
+async fn a_material_the_owner_can_read_covers_a_question_the_model_names_it_for() {
+    let w = World::new(true, 5).await;
+    let material = register_material(&w, OWNER, "Covering", "Topic members").await;
+    let shown = proposed_with(&w, Names::Offered).await;
+    assert_eq!(
+        shown.covered_by,
+        vec![CoveredByWire::Material {
+            material_id: material,
+            version: 1
+        }]
+    );
+    assert_covered(&w, &shown).await;
+    let prompt = w.model.requests.lock()[0].data.clone();
+    assert!(
+        prompt.contains("BODY-OF-Covering"),
+        "the material was offered"
+    );
+    // The owner can still take the question: answering records it and calls nothing.
+    let (run, question, _) = w.run().await;
+    w.answer_with(w.command(), run, question, "my own answer")
+        .await
+        .expect("answer");
+    assert_eq!(w.model.calls(), 1);
+    let shown = w.present().await.remove(0).questions.remove(0);
+    assert_eq!(shown.answer.as_deref(), Some("my own answer"));
+}
+
+#[tokio::test]
+async fn the_owners_own_current_understanding_check_covers_a_question_the_model_names_it_for() {
+    let w = World::new(true, 5).await;
+    let alignment = align(&w, OWNER).await;
+    let shown = proposed_with(&w, Names::Offered).await;
+    assert_eq!(
+        shown.covered_by,
+        vec![CoveredByWire::UnderstandingCheck {
+            topic_version: topic_version(&w).await
+        }]
+    );
+    assert_covered(&w, &shown).await;
+    let named = w.run_events().into_iter().find_map(|event| match event {
+        AutomaticRunEvent::QuestionCovered { evidence, .. } => Some(evidence),
+        _ => None,
+    });
+    assert!(matches!(
+        named.as_deref(),
+        Some([CoveringEvidence::UnderstandingCheck { alignment_id, .. }]) if *alignment_id == alignment
+    ));
+    let prompt = w.model.requests.lock()[0].data.clone();
+    assert!(prompt.contains("CHECK-REASON"));
+}
+
+#[tokio::test]
+async fn a_withdrawn_material_is_no_evidence_and_the_question_is_asked() {
+    let w = World::new(true, 5).await;
+    let material = register_material(&w, OWNER, "Withdrawn", "Topic members").await;
+    w.wb(
+        OWNER,
+        WorkbenchActionWire::WithdrawMaterial {
+            material_id: material,
+            reason: "Retracted".into(),
+        },
+    )
+    .await;
+    // The same proposal naming it: it was never offered, so it is ignored.
+    let shown = proposed_with(&w, Names::Fixed(vec![material_handle(material)])).await;
+    assert_asked(&w, &shown).await;
+    assert!(!w.model.requests.lock()[0]
+        .data
+        .contains("BODY-OF-Withdrawn"));
+}
+
+#[tokio::test]
+async fn a_check_of_an_older_topic_version_is_no_evidence_and_the_question_is_asked() {
+    let w = World::new(true, 5).await;
+    let alignment = align(&w, OWNER).await;
+    // The topic moves on: the check no longer speaks for the current version.
+    w.store
+        .set_handle(id(3), String::from("member-handle-3-zq"));
+    let before = topic_version(&w).await;
+    handle_membership(
+        w.store.as_ref(),
+        w.store.clone(),
+        &w.ids,
+        w.clock.as_ref(),
+        &human(OWNER),
+        MembershipRequest {
+            command_id: w.command(),
+            topic_id: w.topic,
+            member_id: id(3),
+            action: MembershipAction::Admit,
+        },
+    )
+    .await
+    .expect("admit");
+    assert!(topic_version(&w).await > before);
+    let shown = proposed_with(&w, Names::Fixed(vec![check_handle(alignment)])).await;
+    assert_asked(&w, &shown).await;
+    assert!(!w.model.requests.lock()[0].data.contains("CHECK-REASON"));
+}
+
+#[tokio::test]
+async fn another_members_understanding_check_is_never_evidence() {
+    let w = World::new(true, 5).await;
+    let other = align(&w, OTHER).await;
+    let shown = proposed_with(&w, Names::Fixed(vec![check_handle(other)])).await;
+    assert_asked(&w, &shown).await;
+    assert!(!w.model.requests.lock()[0].data.contains("CHECK-REASON"));
+}
+
+#[tokio::test]
+async fn evidence_the_prompt_never_offered_is_ignored_even_beside_offered_evidence() {
+    let w = World::new(true, 5).await;
+    let material = register_material(&w, OWNER, "Visible", "Topic members").await;
+    let hidden = register_material(&w, OTHER, "Hidden", "Only me").await;
+    let invented = Uuid::from_u128(0xDEAD);
+    let shown = proposed_with(
+        &w,
+        Names::Fixed(vec![
+            material_handle(material),
+            material_handle(invented),
+            material_handle(hidden),
+        ]),
+    )
+    .await;
+    assert_asked(&w, &shown).await;
+    let prompt = w.model.requests.lock()[0].data.clone();
+    assert!(prompt.contains("BODY-OF-Visible"));
+    assert!(!prompt.contains("BODY-OF-Hidden"), "never offered");
+    // Naming only what is not offered is ignored as well.
+    let w = World::new(true, 5).await;
+    let hidden = register_material(&w, OTHER, "Hidden", "Only me").await;
+    let shown = proposed_with(&w, Names::Fixed(vec![material_handle(hidden)])).await;
+    assert_asked(&w, &shown).await;
+}
+
+#[tokio::test]
+async fn evidence_that_is_merely_present_does_not_cover_the_question() {
+    let w = World::new(true, 5).await;
+    register_material(&w, OWNER, "Present", "Topic members").await;
+    align(&w, OWNER).await;
+    let shown = proposed_with(&w, Names::Nothing).await;
+    assert_asked(&w, &shown).await;
+    // Offered, not relied on.
+    assert!(w.model.requests.lock()[0].data.contains("BODY-OF-Present"));
 }

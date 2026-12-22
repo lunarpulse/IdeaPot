@@ -134,6 +134,7 @@ fn wire(claims: Vec<ClaimWire>, summary: Vec<SummarySectionWire>) -> TopicWorkbe
         purpose: "Ship the pilot".into(),
         purpose_version: 2,
         purpose_change: None,
+        profile: Default::default(),
         topic_version: 5,
         read_at_micros: 0,
         related_members: vec![],

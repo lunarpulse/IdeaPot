@@ -45,19 +45,13 @@ pub struct StoreAttachmentPorts<'a> {
     pub lifecycle: &'a AttachmentLifecycle,
 }
 
-/// One upload: who stores which bytes for which topic.
+/// One untargeted upload: who stores which bytes for which topic. A revision
+/// of a material goes through [`store_revision_attachment`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreAttachmentRequest {
     pub principal_id: Uuid,
     pub topic_id: Uuid,
     pub bytes: Vec<u8>,
-    /// The material this upload is a revision of, when the caller names one.
-    /// Recorded on the reservation so a deletion request for that material
-    /// refuses the later revision commit and names the key for removal;
-    /// `None` keeps a registration or untargeted upload as it was. A caller
-    /// that names a material goes through [`store_revision_attachment`],
-    /// which judges and serializes the target before it is recorded.
-    pub target_material_id: Option<Uuid>,
 }
 
 /// Stores upload bytes for `principal_id` in `topic_id`: records an expiring
@@ -71,9 +65,11 @@ pub async fn store_attachment(
         principal_id,
         topic_id,
         bytes,
-        target_material_id,
     } = request;
-    let key = reserve_upload(ports, principal_id, topic_id, target_material_id).await?;
+    // An upload that names a material is a revision: only
+    // `store_revision_attachment` stores it (key write guard, unsettled-put
+    // record), so this path never records a target.
+    let key = reserve_upload(ports, principal_id, topic_id, None).await?;
     put_upload(ports, key, bytes).await
 }
 

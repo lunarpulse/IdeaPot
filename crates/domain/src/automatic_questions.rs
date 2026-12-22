@@ -51,6 +51,44 @@ impl CanonicalEncode for CheckStep {
     }
 }
 
+/// Existing evidence a question was judged already covered by. Identity only:
+/// the facts it names are re-judged whenever they are read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CoveringEvidence {
+    /// An exact material version the owner can read.
+    Material { material_id: Uuid, version: u64 },
+    /// The owner's own understanding check, recorded at `topic_version`.
+    UnderstandingCheck {
+        alignment_id: Uuid,
+        topic_version: u64,
+    },
+}
+
+impl CanonicalEncode for CoveringEvidence {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        match self {
+            Self::Material {
+                material_id,
+                version,
+            } => {
+                enc.field("kind", "Material");
+                enc.field("material_id", material_id);
+                enc.field("version", version);
+            }
+            Self::UnderstandingCheck {
+                alignment_id,
+                topic_version,
+            } => {
+                enc.field("alignment_id", alignment_id);
+                enc.field("kind", "UnderstandingCheck");
+                enc.field("topic_version", topic_version);
+            }
+        }
+        enc.finish_map();
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AutomaticRunEvent {
     Started {
@@ -80,6 +118,15 @@ pub enum AutomaticRunEvent {
         run_id: Uuid,
         question_id: Uuid,
         source: ContentRef,
+    },
+    /// The proposed question is not asked: the model judged the named existing
+    /// evidence sufficient and the server verified it. The question stays
+    /// recorded and the owner may still answer it.
+    QuestionCovered {
+        session_id: Uuid,
+        run_id: Uuid,
+        question_id: Uuid,
+        evidence: Vec<CoveringEvidence>,
     },
     /// One finished `AnswerReview` or `ContextCheck` of a question, with the
     /// admitted call and the output it produced. `NextQuestion` is recorded by
@@ -123,6 +170,7 @@ impl AutomaticRunEvent {
             | Self::QuestionProposed { session_id, .. }
             | Self::AnswerRecorded { session_id, .. }
             | Self::AnswerReused { session_id, .. }
+            | Self::QuestionCovered { session_id, .. }
             | Self::StepRecorded { session_id, .. }
             | Self::CheckTargetRecorded { session_id, .. }
             | Self::Continued { session_id, .. }
@@ -136,6 +184,7 @@ impl AutomaticRunEvent {
             | Self::QuestionProposed { run_id, .. }
             | Self::AnswerRecorded { run_id, .. }
             | Self::AnswerReused { run_id, .. }
+            | Self::QuestionCovered { run_id, .. }
             | Self::StepRecorded { run_id, .. }
             | Self::CheckTargetRecorded { run_id, .. }
             | Self::Continued { run_id, .. }
@@ -201,6 +250,18 @@ impl CanonicalEncode for AutomaticRunEvent {
                 enc.field("run_id", run_id);
                 enc.field("session_id", session_id);
                 enc.field("source", source);
+            }
+            Self::QuestionCovered {
+                session_id,
+                run_id,
+                question_id,
+                evidence,
+            } => {
+                enc.field("event_type", "AutomaticQuestionCovered");
+                enc.field("evidence", evidence);
+                enc.field("question_id", question_id);
+                enc.field("run_id", run_id);
+                enc.field("session_id", session_id);
             }
             Self::StepRecorded {
                 session_id,
@@ -291,6 +352,9 @@ pub struct AutomaticQuestionState {
     pub question: ContentRef,
     pub reason: ContentRef,
     pub answer: Option<AutomaticAnswer>,
+    /// The existing evidence that covered this question instead of asking it;
+    /// `None` for a question that was asked.
+    pub covered: Option<Vec<CoveringEvidence>>,
     /// The steps finished for this question, in the order they finished. The
     /// review and scope check come from `StepRecorded`; `NextQuestion` is added
     /// when the question that follows it is proposed.
@@ -337,8 +401,11 @@ pub struct AutomaticRunState {
 
 impl AutomaticRunState {
     /// The one question still waiting for its answer, if any.
+    /// A covered question is not asked, so it never waits.
     pub fn pending(&self) -> Option<&AutomaticQuestionState> {
-        self.questions.iter().find(|q| q.answer.is_none())
+        self.questions
+            .iter()
+            .find(|q| q.answer.is_none() && q.covered.is_none())
     }
 
     /// An answered question of this run or the one it carried: its question,
@@ -416,6 +483,8 @@ pub enum AutomaticRunError {
     CheckTargetRecorded,
     /// The run cannot take over that question and step from the previous run.
     ContinuationInvalid,
+    /// A cover names no evidence, or the question is already covered.
+    CoverInvalid,
 }
 
 /// All automatic runs of one session, keyed by run id.
@@ -512,8 +581,17 @@ impl AutomaticRunsState {
             } => {
                 let run = self.run_in_session(*session_id, *run_id)?;
                 // Only an active run or an exhausted one answers, and only a
-                // question that was already proposed.
-                if !run.status.is_active() && run.status != AutomaticRunStatus::Exhausted {
+                // question that was already proposed. A completed run still
+                // takes the answer of a question it covered but did not ask.
+                let covered_open = run.status == AutomaticRunStatus::Completed
+                    && run
+                        .questions
+                        .iter()
+                        .any(|q| q.question_id == *question_id && q.covered.is_some());
+                if !run.status.is_active()
+                    && run.status != AutomaticRunStatus::Exhausted
+                    && !covered_open
+                {
                     return Err(AutomaticRunError::RunNotActive);
                 }
                 if run.status.is_active() && run.next_check.is_some() {
@@ -526,6 +604,32 @@ impl AutomaticRunsState {
                     .ok_or(AutomaticRunError::QuestionMissing)?;
                 if question.answer.is_some() {
                     return Err(AutomaticRunError::QuestionAlreadyAnswered);
+                }
+                Ok(())
+            }
+            AutomaticRunEvent::QuestionCovered {
+                session_id,
+                run_id,
+                question_id,
+                evidence,
+            } => {
+                let run = self.run_in_session(*session_id, *run_id)?;
+                if !run.status.is_active() {
+                    return Err(AutomaticRunError::RunNotActive);
+                }
+                if run.next_check.is_some() {
+                    return Err(AutomaticRunError::CheckTargetRecorded);
+                }
+                let question = run
+                    .questions
+                    .iter()
+                    .find(|q| q.question_id == *question_id)
+                    .ok_or(AutomaticRunError::QuestionMissing)?;
+                if question.answer.is_some() {
+                    return Err(AutomaticRunError::QuestionAlreadyAnswered);
+                }
+                if evidence.is_empty() || question.covered.is_some() {
+                    return Err(AutomaticRunError::CoverInvalid);
                 }
                 Ok(())
             }
@@ -691,6 +795,7 @@ impl AutomaticRunsState {
                     question: question.clone(),
                     reason: reason.clone(),
                     answer: None,
+                    covered: None,
                     steps: Vec::new(),
                 });
                 run.status = AutomaticRunStatus::WaitingForAnswer;
@@ -715,6 +820,23 @@ impl AutomaticRunsState {
                 *question_id,
                 AutomaticAnswer::Reused(source.clone()),
             )?,
+            AutomaticRunEvent::QuestionCovered {
+                run_id,
+                question_id,
+                evidence,
+                ..
+            } => {
+                let run = self
+                    .runs
+                    .get_mut(run_id)
+                    .ok_or(AutomaticRunError::RunMissing)?;
+                let question = run
+                    .questions
+                    .iter_mut()
+                    .find(|q| q.question_id == *question_id)
+                    .ok_or(AutomaticRunError::QuestionMissing)?;
+                question.covered = Some(evidence.clone());
+            }
             AutomaticRunEvent::StepRecorded {
                 run_id,
                 question_id,
@@ -940,6 +1062,30 @@ pub fn decide_reuse_answer(
             run_id,
             question_id,
             source,
+        },
+    )
+}
+
+/// The just proposed question is covered by existing evidence the caller
+/// verified (offered, readable, current); it is recorded but not asked. The
+/// caller ends the run in the same batch.
+pub fn decide_cover_question(
+    state: &AutomaticRunsState,
+    session_id: Uuid,
+    run_id: Uuid,
+    owner_id: Uuid,
+    topic_version: u64,
+    question_id: Uuid,
+    evidence: Vec<CoveringEvidence>,
+) -> Result<Vec<AutomaticRunEvent>, AutomaticRunError> {
+    owned_run(state, session_id, run_id, owner_id, Some(topic_version))?;
+    checked(
+        state,
+        AutomaticRunEvent::QuestionCovered {
+            session_id,
+            run_id,
+            question_id,
+            evidence,
         },
     )
 }

@@ -528,7 +528,7 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::OfflineKindRecord => "직접 기록".into(),
         Msg::OfflineKindExplanation => "기록자 설명".into(),
         Msg::OfflineKindMissing => "기록 없음".into(),
-        Msg::OfflineNote => "오프라인 기록은 내가 가진 회의 기록이나 종이 기록을 글로 입력한 것입니다. 파일은 받지 않으니 스캔본이나 파일은 따로 등록하세요. 나는 그 기록자로 남고, 작성일은 알려진 시각이며 비워 두면 알 수 없음입니다. 인용문이 있는 직접 기록은 근거로 인용할 수 있습니다. 기록자 설명과 기록 없음은 기록되지만 근거나 AI 맥락으로 쓰이지 않습니다. 오프라인 기록은 고치지 않으니 새 기록을 등록하세요.".into(),
+        Msg::OfflineNote => "오프라인 기록은 내가 가진 회의 기록이나 종이 기록을 글로 입력한 것입니다. 등록할 때는 파일을 받지 않으며, 스캔본이나 파일은 정정할 때 붙입니다. 나는 그 기록자로 남고, 작성일은 알려진 시각이며 비워 두면 알 수 없음입니다. 인용문이 있는 직접 기록은 근거로 인용할 수 있습니다. 기록자 설명과 기록 없음은 기록되지만 근거나 AI 맥락으로 쓰이지 않습니다. 직접 기록과 기록자 설명은 새 버전으로 정정할 수 있고 정정 버전에는 원본 파일을 붙일 수 있습니다. 기록 없음은 고치지 않으니 새 기록을 등록하세요.".into(),
         Msg::OfflineContextHelp => "누가 어떤 역할로 참여했는지, 예를 들어 \"Mina(의장), Joon(서기)\"처럼 적으세요.".into(),
         Msg::OfflineRecordHelp => "직접 인용은 기록 자체의 말입니다. 기록자 해석은 선택이며 인용과 따로 보여 줍니다.".into(),
         Msg::OfflineExplanationHelp => "직접 인용이 없으면 설명은 검증되지 않은 것으로 보입니다.".into(),
@@ -2744,6 +2744,48 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::ExpertLookupPending => "먼저 이전 답을 찾는 중입니다. 이전 답이 없으면 찾기가 끝나는 대로 미리보기가 열립니다.".into(),
         Msg::ExpertLookupContinue => "계속하려면 요청 미리보기를 다시 선택하세요.".into(),
         // </4.12>
+        // <3.18>
+        Msg::ProfileHeading => "사안 프로필".into(),
+        Msg::ProfileVersionLine(version) => format!("프로필 v{version}").into(),
+        Msg::ProfileRequirements(text) => format!("요구: {text}").into(),
+        Msg::ProfileConstraints(text) => format!("제약: {text}").into(),
+        Msg::ProfileDesiredOutputs(text) => format!("원하는 산출물: {text}").into(),
+        Msg::ProfileProductOwner(who) => format!("제품 오너: {who}").into(),
+        Msg::ProfileNotStated => "아직 적지 않음".into(),
+        Msg::ProfileRequirementsLabel => "요구".into(),
+        Msg::ProfileConstraintsLabel => "제약".into(),
+        Msg::ProfileDesiredOutputsLabel => "원하는 산출물".into(),
+        Msg::ProfileProductOwnerLabel => "제품 오너".into(),
+        Msg::ProfileOwnerRequired => "제품 오너를 정해야 합니다".into(),
+        Msg::ProfileOwnerNote => "현재 제품 오너만 다른 제품 오너를 정할 수 있고, 그 사람은 현재 사안 구성원이어야 합니다. 제품 오너를 정해도 누구의 접근 권한도 바뀌지 않습니다.".into(),
+        Msg::ProfileOpen => "프로필 수정하기".into(),
+        Msg::ProfileFormName => "프로필 수정".into(),
+        Msg::ProfileSubmit => "프로필 수정".into(),
+        Msg::OutcomeProfileRevised => "프로필을 수정했습니다.".into(),
+        // </3.18>
+        // <4.13>
+        Msg::ExpertSuggestAsk => "AI로 순서 제안받기".into(),
+        Msg::ExpertSuggestBusy => "AI에 묻는 중…".into(),
+        Msg::ExpertSuggestHelp => "선택 사항입니다. 질문을 쓴 뒤, AI가 위에 나열된 관련 구성원만 질문과 그들이 추가된 이유를 바탕으로 순서를 매깁니다. 이 비공개 세션의 질문 1개를 사용합니다. AI가 대신 고르지는 않습니다.".into(),
+        Msg::ExpertSuggestHeading => "AI가 제안한 순서".into(),
+        Msg::ExpertSuggestPosition { position, handle, reason } => format!("{position}. {handle}: {reason}").into(),
+        Msg::ExpertSuggestChoose { remaining } => format!("선택된 사람은 없습니다. 요청을 받을 사람은 직접 고르세요. 이 비공개 세션에 남은 질문은 {remaining}개입니다.").into(),
+        Msg::ExpertSuggestNeedQuestion => "먼저 질문을 쓴 뒤 제안을 요청하세요.".into(),
+        Msg::ExpertSuggestNotApproved => "AI 제안이 없습니다. 이 사안에 대한 처리 승인이 없습니다.".into(),
+        Msg::ExpertSuggestLimit => "AI 제안이 없습니다. 이 비공개 세션의 질문 한도를 모두 사용했습니다.".into(),
+        Msg::ExpertSuggestUnavailable => "AI 제안이 없습니다. 이번에는 AI가 순서를 제안하지 못했습니다.".into(),
+        Msg::ExpertSuggestFallback => "관련 구성원은 이전처럼 나열되어 있습니다. 직접 한 명을 고르세요.".into(),
+        // </4.13>
+        // <4.14>
+        Msg::AutomaticCovered => "묻지 않았습니다. AI가 아래 근거로 이 질문에 이미 답할 수 있다고 판단했습니다.".into(),
+        Msg::AutomaticCoveredMaterial { title, version } => format!("내가 볼 수 있는 자료: {title} (버전 {version})").into(),
+        Msg::AutomaticCoveredCheck { topic_version } => format!("내 이해 확인(사안 버전 {topic_version})").into(),
+        Msg::AutomaticAskAnyway => "그래도 이 질문을 받기".into(),
+        // </4.14>
+        // <3.17>
+        Msg::OnlyOriginalFiles => ".pdf, .docx, .png, .jpg, .webp 파일만 지원합니다.".into(),
+        Msg::OfflineCorrectionHelp => "같은 기록 아래 새 버전으로 정정합니다. 정정한 내용을 전부 입력하고, 원본(기록의 스캔본이나 사진)을 붙일 수 있습니다. 이전 버전과 기록한 사람은 그대로 읽을 수 있습니다.".into(),
+        // </3.17>
     }
 }
 

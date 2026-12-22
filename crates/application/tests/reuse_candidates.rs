@@ -58,6 +58,7 @@ impl ModelPort for Model {
             automatic_question: None,
             automatic_review: None,
             automatic_context_check: None,
+            expert_suggestion: None,
             evidence: vec!["Review the accessible evidence with a person".into()],
             hypotheses: Vec::new(),
             unknowns: vec!["The decision remains the member's".into()],

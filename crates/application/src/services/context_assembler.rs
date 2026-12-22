@@ -33,6 +33,10 @@ const CLAIM_DRAFT_TOO_LARGE: &str =
 pub const AUTOMATIC_QUESTION_ASSEMBLY_VERSION: &str = "automatic-question-v1";
 /// Assembler-owned; follows the topic frame and never carries participant text.
 pub const AUTOMATIC_QUESTION_INSTRUCTIONS: &str = "Using only the records provided in the input, propose exactly one next question for the member who will read it, and a short reason that names what in the provided records makes the question worth asking. Fit the question to that member's own recorded perspective and earlier answers when they are provided. Do not name, count or guess at people or records that are not provided. Do not judge people or infer anyone's understanding, position or agreement, and do not treat recorded statements as established facts. Do not decide who the question is for, how widely it is visible, or what any answer means: the reader is the member who asked for these questions, and a person decides everything else.";
+/// Added to the instructions only when the prompt carries existing evidence.
+/// Sufficiency is the model's judgment and it must name what it relied on;
+/// that the evidence is merely present or related never makes it sufficient.
+pub const AUTOMATIC_QUESTION_EVIDENCE_INSTRUCTIONS: &str = "Some existing evidence follows the earlier questions, each item under a bracketed handle. Set sufficient_evidence to the handles of the items that already fully answer the question you propose, and only those, copied exactly. An item that is merely present, related to the question or partly relevant does not answer it; when no item fully answers it, leave sufficient_evidence empty. Never name a handle that is not shown.";
 pub const AUTOMATIC_ANSWER_REVIEW_ASSEMBLY_VERSION: &str = "automatic-answer-review-v1";
 pub const AUTOMATIC_CONTEXT_CHECK_ASSEMBLY_VERSION: &str = "automatic-context-check-v1";
 /// Assembler-owned; follows the answer frame and never carries participant text.
@@ -649,6 +653,18 @@ pub(crate) struct AutomaticExchange<'a> {
     pub answer: &'a str,
 }
 
+/// One piece of existing evidence an automatic question prompt may carry,
+/// already judged readable and current by the caller.
+pub(crate) struct AutomaticOffer<'a> {
+    pub handle: &'a str,
+    pub label: &'a str,
+    pub text: &'a str,
+    /// The stored contents `text` renders; recorded as used when it fits, so
+    /// the question depends on them. The first is the primary one.
+    pub refs: &'a [ContentRef],
+    pub event_id: EventId,
+}
+
 /// Inputs of one automatic question assembly. The prompt carries only the
 /// authorized topic title and purpose, the viewer's authorized perspective
 /// records and the owner's own earlier answers of the run, oldest first.
@@ -666,6 +682,8 @@ pub(crate) struct AutomaticQuestionInput<'a> {
     pub exchanges: &'a [AutomaticExchange<'a>],
     /// Earlier review and context-check notes, oldest first.
     pub notes: &'a [AutomaticNote<'a>],
+    /// Existing evidence the model may name as already answering the question.
+    pub offers: &'a [AutomaticOffer<'a>],
     pub input_budget: u32,
     pub approval: &'a DataProcessingApprovalSet,
     pub model_id: &'a str,
@@ -1939,6 +1957,7 @@ impl ContextAssembler {
             step,
             exchanges,
             notes,
+            offers,
             input_budget,
             approval,
             model_id,
@@ -2021,6 +2040,29 @@ impl ContextAssembler {
             for block in &rendered {
                 result.data.push_str(block);
             }
+        }
+        let mut shown = Vec::new();
+        for offer in offers {
+            let block = format!(
+                "Evidence [{}] ({}): {}\n",
+                offer.handle, offer.label, offer.text
+            );
+            let cost = block.chars().count();
+            if cost > remaining {
+                continue;
+            }
+            remaining -= cost;
+            for reference in offer.refs {
+                include(reference, Some(offer.event_id), &mut result);
+            }
+            shown.push(block);
+        }
+        if !shown.is_empty() {
+            result.data.push_str("\nExisting evidence:\n");
+            for block in &shown {
+                result.data.push_str(block);
+            }
+            add_instruction(&mut result, AUTOMATIC_QUESTION_EVIDENCE_INSTRUCTIONS);
         }
         add_omission_notes(&mut result);
         Ok(result)
@@ -3576,6 +3618,7 @@ mod tests {
                 step: 1,
                 exchanges: &[],
                 notes: &[note(7), note(9)],
+                offers: &[],
                 input_budget: budget,
                 approval: &approval(),
                 model_id: "model",
@@ -3922,6 +3965,7 @@ mod tests {
                 step: 2,
                 exchanges: &exchanges,
                 notes: &notes,
+                offers: &[],
                 input_budget: 100_000,
                 approval: &approval(),
                 model_id: "model",

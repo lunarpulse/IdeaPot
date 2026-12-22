@@ -361,6 +361,80 @@ impl World {
         material
     }
 
+    /// Registers a direct offline record (no file) and corrects it as a second
+    /// version that carries `scan`, as the workbench command does.
+    async fn register_corrected_record(&self, number: u128, scan: BlobRef) -> Uuid {
+        let material = id(0xA000 + number);
+        let base = 0xA100 + number * 10;
+        self.append(
+            material,
+            0,
+            DomainEvent::MaterialRegistered(MaterialRegistered {
+                schema_version: 1,
+                material_id: material,
+                topic_id: self.topic,
+                title: reference(base + 1),
+                body: reference(base + 2),
+                original_location: None,
+                source_revision: None,
+                authored_at_micros: None,
+                audience: MaterialAudience::TopicMembers,
+                registered_by: id(OWNER),
+                attachment: None,
+                offline: Some(OfflineRecord {
+                    kind: OfflineKind::Record,
+                    participation_context: reference(base + 3),
+                }),
+                connector: None,
+            }),
+            vec![
+                ContentWrite {
+                    reference: reference(base + 1),
+                    body: format!("Title {number}"),
+                },
+                ContentWrite {
+                    reference: reference(base + 2),
+                    body: "[quote]\nFirst reading".into(),
+                },
+                ContentWrite {
+                    reference: reference(base + 3),
+                    body: "Mina (chair)".into(),
+                },
+            ],
+        )
+        .await;
+        self.append(
+            material,
+            1,
+            DomainEvent::MaterialRevised(MaterialRevised {
+                schema_version: 1,
+                material_id: material,
+                topic_id: self.topic,
+                version: 2,
+                body: reference(base + 4),
+                reason: reference(base + 5),
+                revised_by: id(OWNER),
+                attachment: Some(MaterialAttachment {
+                    extraction: ExtractionState::Unconfirmed,
+                    ..pdf(scan)
+                }),
+                connector: None,
+            }),
+            vec![
+                ContentWrite {
+                    reference: reference(base + 4),
+                    body: "[quote]\nCorrected reading".into(),
+                },
+                ContentWrite {
+                    reference: reference(base + 5),
+                    body: "Checked the paper record".into(),
+                },
+            ],
+        )
+        .await;
+        material
+    }
+
     /// Requests the deletion of `material` and derives its removal list the
     /// way every retry does: from the ledger.
     async fn request(&self, command: u128, material: Uuid) -> Uuid {
@@ -461,6 +535,30 @@ fn states(report: &BlobErasureReport) -> Vec<(BlobRef, BlobState)> {
         .iter()
         .map(|blob| (blob.blob, blob.state))
         .collect()
+}
+
+#[tokio::test]
+async fn the_scan_of_a_corrected_direct_record_is_listed_and_removed_with_it() {
+    let w = World::new().await;
+    let blobs = Faulty::default();
+    let scan = blobs.put(key(1), payload("scan")).await.unwrap();
+    blobs.watched.lock().push(scan);
+    let record = w.register_corrected_record(1, scan).await;
+    let cause = w.request(0x7001, record).await;
+    let targets = w.targets(cause).await;
+    assert!(
+        targets
+            .targets()
+            .iter()
+            .any(|target| target.blob == Some(scan) && target.material_version == 2),
+        "the corrected version's file is a removal target"
+    );
+    let report = erase_blobs(&blobs, &targets).await;
+    assert_eq!(states(&report), vec![(scan, BlobState::Removed)]);
+    assert_eq!(
+        blobs.stored(&scan).await,
+        Err(BlobStoreError::Missing(scan.key))
+    );
 }
 
 #[tokio::test]
@@ -1522,4 +1620,85 @@ async fn outstanding_put_of_a_writer_that_is_gone_keeps_the_deletion_incomplete_
         .unwrap();
     assert!(!case.pass(cause).await.blobs_removed());
     case.assert_bystander_untouched().await;
+}
+
+/// A commit port whose write-guard probe of one upload key first lets that
+/// key's writer record its put and die: the writer took the guard, marked its
+/// put and released the guard between the pass reading the reservation and
+/// probing the guard.
+struct WriterDiesAtProbe {
+    store: Arc<MemoryCommitPort>,
+    key: BlobKey,
+}
+
+#[async_trait]
+impl CommitPort for WriterDiesAtProbe {
+    async fn acquire_command_guard(
+        &self,
+        guard_key: &IdempotencyKey,
+    ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
+        if guard_key.command_type == "AttachmentUploadWrite" {
+            self.store.begin_upload_put(&self.key).await?;
+        }
+        self.store.acquire_command_guard(guard_key).await
+    }
+
+    async fn lookup_idempotent(
+        &self,
+        key: &IdempotencyKey,
+        request_digest: [u8; 32],
+    ) -> Result<Option<CommitReceipt>, PortError> {
+        self.store.lookup_idempotent(key, request_digest).await
+    }
+
+    async fn commit(&self, batch: CommitBatch) -> Result<CommitReceipt, PortError> {
+        self.store.commit(batch).await
+    }
+}
+
+#[tokio::test]
+async fn a_put_marked_between_the_reservation_read_and_the_guard_probe_is_not_confirmed() {
+    let case = PutCase::new().await;
+    let upload_key = key(31);
+    case.w
+        .store
+        .reserve_attachment(&AttachmentReservation {
+            key: upload_key,
+            principal_id: id(OWNER),
+            topic_id: case.w.topic,
+            state: ReservationState::Reserved,
+            reserved_at_micros: 1,
+            expires_at_micros: 3_000_000,
+            target_material_id: Some(case.material),
+        })
+        .await
+        .unwrap();
+    let cause = case.w.request(0x7001, case.material).await;
+    case.w.clock.set_time(10_000);
+    let commit = WriterDiesAtProbe {
+        store: case.w.store.clone(),
+        key: upload_key,
+    };
+
+    let targets = case
+        .w
+        .targets(cause)
+        .await
+        .with_reserved_uploads(case.w.store.as_ref(), &commit, case.w.clock.now_micros())
+        .await
+        .unwrap();
+    let report = erase_blobs(&case.gated, &targets).await;
+
+    let state = UploadCase::upload_states(&report)
+        .into_iter()
+        .find(|(found, _)| *found == upload_key)
+        .map(|(_, state)| state);
+    assert_eq!(
+        state,
+        Some(BlobState::Unconfirmed(
+            BlobUnconfirmed::UploadOutcomeUnknown
+        )),
+        "a marker recorded before the probe released the guard must be seen"
+    );
+    assert!(!report.blobs_removed());
 }

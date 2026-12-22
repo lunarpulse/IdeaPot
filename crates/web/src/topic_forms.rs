@@ -227,6 +227,260 @@ pub(crate) fn PurposeForm(data: Rc<TopicWorkbenchWire>, reload_generation: u64) 
     }
 }
 
+// ── Revise profile ────────────────────────────────────────────────────────
+
+/// The fields of the profile form; the declaration order is the screen order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ProfileField {
+    Requirements,
+    Constraints,
+    DesiredOutputs,
+    ProductOwner,
+    Reason,
+}
+
+impl ProfileField {
+    fn slug(self) -> &'static str {
+        match self {
+            ProfileField::Requirements => "requirements",
+            ProfileField::Constraints => "constraints",
+            ProfileField::DesiredOutputs => "desired-outputs",
+            ProfileField::ProductOwner => "product-owner",
+            ProfileField::Reason => "reason",
+        }
+    }
+}
+
+/// What is being written and the profile version it replaces (0 before the
+/// first revision). The owner is named as the screen shows them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ProfileDraft {
+    pub(crate) version: u64,
+    pub(crate) requirements: String,
+    pub(crate) constraints: String,
+    pub(crate) desired_outputs: String,
+    pub(crate) product_owner: String,
+    pub(crate) reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ProfileEdit {
+    Requirements(String),
+    Constraints(String),
+    DesiredOutputs(String),
+    ProductOwner(String),
+    Reason(String),
+}
+
+pub(crate) fn profile_validate(draft: &ProfileDraft) -> Issues<ProfileField> {
+    let mut issues = Vec::new();
+    if draft.product_owner.trim().is_empty() {
+        issues.push(Issue {
+            field: ProfileField::ProductOwner,
+            message: Msg::ProfileOwnerRequired,
+        });
+    }
+    if draft.reason.trim().is_empty() {
+        issues.push(Issue {
+            field: ProfileField::Reason,
+            message: Msg::ChangeReasonRequired,
+        });
+    }
+    Issues::new(issues)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ProfileSpec;
+
+impl FormSpec for ProfileSpec {
+    type Draft = ProfileDraft;
+    type Field = ProfileField;
+    type Edit = ProfileEdit;
+    type Ctx = Rc<TopicWorkbenchWire>;
+    type Request = WorkbenchCommandWire;
+    const FOLLOWS_READ: bool = true;
+
+    fn initial(data: &Rc<TopicWorkbenchWire>) -> ProfileDraft {
+        ProfileDraft {
+            version: data.profile.version,
+            requirements: data.profile.requirements.clone(),
+            constraints: data.profile.constraints.clone(),
+            desired_outputs: data.profile.desired_outputs.clone(),
+            product_owner: data.profile.product_owner.clone(),
+            reason: String::new(),
+        }
+    }
+
+    fn apply(draft: &mut ProfileDraft, edit: ProfileEdit) -> ProfileField {
+        match edit {
+            ProfileEdit::Requirements(text) => {
+                draft.requirements = text;
+                ProfileField::Requirements
+            }
+            ProfileEdit::Constraints(text) => {
+                draft.constraints = text;
+                ProfileField::Constraints
+            }
+            ProfileEdit::DesiredOutputs(text) => {
+                draft.desired_outputs = text;
+                ProfileField::DesiredOutputs
+            }
+            ProfileEdit::ProductOwner(text) => {
+                draft.product_owner = text;
+                ProfileField::ProductOwner
+            }
+            ProfileEdit::Reason(text) => {
+                draft.reason = text;
+                ProfileField::Reason
+            }
+        }
+    }
+
+    fn validate(draft: &ProfileDraft) -> Issues<ProfileField> {
+        profile_validate(draft)
+    }
+
+    fn revalidates(_: ProfileField) -> bool {
+        false
+    }
+
+    fn request(topic_id: Uuid, draft: &ProfileDraft) -> WorkbenchCommandWire {
+        workbench_request(
+            topic_id,
+            WorkbenchActionWire::ReviseProfile {
+                profile_version: draft.version,
+                requirements: draft.requirements.clone(),
+                constraints: draft.constraints.clone(),
+                desired_outputs: draft.desired_outputs.clone(),
+                product_owner: draft.product_owner.trim().to_owned(),
+                reason: draft.reason.clone(),
+            },
+        )
+    }
+
+    fn field_id(field: ProfileField, base: &str) -> String {
+        format!("{base}-{}", field.slug())
+    }
+
+    fn server_field(message: &str) -> Option<ProfileField> {
+        match message {
+            crate::machine_text::PROFILE_OWNER_NOT_MEMBER
+            | crate::machine_text::PROFILE_OWNER_NOT_ALLOWED => Some(ProfileField::ProductOwner),
+            _ => server_field_name(message, |name| name == crate::machine_text::CHANGE_REASON)
+                .map(|_| ProfileField::Reason),
+        }
+    }
+}
+
+/// The form as drawn: the four profile values starting from the current
+/// ones, and why they change.
+#[component]
+pub(crate) fn ProfileFormView(
+    base: String,
+    draft: ProfileDraft,
+    issues: Issues<ProfileField>,
+    status: Option<FormStatus>,
+    busy: bool,
+    #[props(default)] onedit: EventHandler<ProfileEdit>,
+    #[props(default)] onsubmit: EventHandler<()>,
+) -> Element {
+    let t = use_text();
+    let error = |field: ProfileField| {
+        issues
+            .message_of(field)
+            .map(|message| t.get(message.clone()).into_owned())
+    };
+    rsx! {
+        FormShell {
+            base: base.clone(),
+            name: t.get(Msg::ProfileFormName).into_owned(),
+            submit: t.get(Msg::ProfileSubmit).into_owned(),
+            working: t.get(Msg::FormSubmitting).into_owned(),
+            busy,
+            status,
+            onsubmit,
+            p { class: "type-meta", "{t.get(Msg::ContributionAudienceNote)}" }
+            InputControl {
+                id: ProfileSpec::field_id(ProfileField::Requirements, &base),
+                label: t.get(Msg::ProfileRequirementsLabel).into_owned(),
+                multiline: true,
+                value: Some(draft.requirements.clone()),
+                error: error(ProfileField::Requirements),
+                oninput: move |event: FormEvent| onedit.call(ProfileEdit::Requirements(event.value())),
+            }
+            InputControl {
+                id: ProfileSpec::field_id(ProfileField::Constraints, &base),
+                label: t.get(Msg::ProfileConstraintsLabel).into_owned(),
+                multiline: true,
+                value: Some(draft.constraints.clone()),
+                error: error(ProfileField::Constraints),
+                oninput: move |event: FormEvent| onedit.call(ProfileEdit::Constraints(event.value())),
+            }
+            InputControl {
+                id: ProfileSpec::field_id(ProfileField::DesiredOutputs, &base),
+                label: t.get(Msg::ProfileDesiredOutputsLabel).into_owned(),
+                multiline: true,
+                value: Some(draft.desired_outputs.clone()),
+                error: error(ProfileField::DesiredOutputs),
+                oninput: move |event: FormEvent| onedit.call(ProfileEdit::DesiredOutputs(event.value())),
+            }
+            p { class: "type-meta", "{t.get(Msg::ProfileOwnerNote)}" }
+            InputControl {
+                id: ProfileSpec::field_id(ProfileField::ProductOwner, &base),
+                label: t.get(Msg::ProfileProductOwnerLabel).into_owned(),
+                value: Some(draft.product_owner.clone()),
+                error: error(ProfileField::ProductOwner),
+                oninput: move |event: FormEvent| onedit.call(ProfileEdit::ProductOwner(event.value())),
+            }
+            InputControl {
+                id: ProfileSpec::field_id(ProfileField::Reason, &base),
+                label: t.get(Msg::ChangeReasonLabel).into_owned(),
+                multiline: true,
+                value: Some(draft.reason.clone()),
+                error: error(ProfileField::Reason),
+                oninput: move |event: FormEvent| onedit.call(ProfileEdit::Reason(event.value())),
+            }
+        }
+    }
+}
+
+/// The "Revise the profile" form on the frame's state.
+#[component]
+pub(crate) fn ProfileForm(data: Rc<TopicWorkbenchWire>, reload_generation: u64) -> Element {
+    let frame = use_context::<TopicFrameState>();
+    let base = "revise-profile".to_owned();
+    let form = use_form(
+        frame.workbench_forms.profile,
+        Uuid::nil(),
+        data.topic_id,
+        base.clone(),
+        reload_generation,
+    );
+    let (draft, issues, status, busy) = form.shown(&data);
+    let on_demand = form.slot.on_demand;
+    let (editing, submitting) = (form.clone(), form.clone());
+    let (edit_data, submit_data) = (data.clone(), data.clone());
+    rsx! {
+        FormDisclosure {
+            base: base.clone(),
+            label: Msg::ProfileOpen,
+            outcome: Msg::OutcomeProfileRevised,
+            offered: true,
+            on_demand,
+            data: data.clone(),
+            ProfileFormView {
+                base,
+                draft,
+                issues,
+                status,
+                busy,
+                onedit: move |edit| editing.edit(&edit_data, edit),
+                onsubmit: move |_| submitting.submit(&submit_data),
+            }
+        }
+    }
+}
+
 // ── Propose and revise an invariant ───────────────────────────────────────
 
 /// The fields of both invariant forms; the declaration order is the screen
@@ -1130,5 +1384,77 @@ pub(crate) mod tests {
             .count();
         assert_eq!(proposal_rows, 3, "statement, source, applicability");
         assert!(!server_message_is_linked("Claim body is required"));
+    }
+    #[test]
+    fn profile_form_starts_from_the_read_and_ties_refusals_to_their_fields() {
+        let mut data = fixtures::topic_data(vec![]);
+        data.profile.version = 2;
+        data.profile.requirements = "Ship".into();
+        data.profile.constraints = "Budget".into();
+        data.profile.desired_outputs = "PRD".into();
+        data.profile.product_owner = "owner".into();
+        let draft = ProfileSpec::initial(&Rc::new(data.clone()));
+        assert_eq!(
+            (
+                draft.version,
+                draft.requirements.as_str(),
+                draft.product_owner.as_str()
+            ),
+            (2, "Ship", "owner")
+        );
+        // A reason and an owner are required; the three texts may be cleared.
+        let blank = ProfileDraft {
+            product_owner: " ".into(),
+            ..draft.clone()
+        };
+        let issues = profile_validate(&blank);
+        assert_eq!(
+            issues.message_of(ProfileField::ProductOwner),
+            Some(&Msg::ProfileOwnerRequired)
+        );
+        assert_eq!(
+            issues.message_of(ProfileField::Reason),
+            Some(&Msg::ChangeReasonRequired)
+        );
+        assert!(profile_validate(&ProfileDraft {
+            requirements: String::new(),
+            constraints: String::new(),
+            desired_outputs: String::new(),
+            reason: "Dropped".into(),
+            ..draft.clone()
+        })
+        .is_empty());
+        // The request carries the pinned version and the trimmed owner name.
+        let request = ProfileSpec::request(
+            Uuid::from_u128(1),
+            &ProfileDraft {
+                product_owner: " jimin ".into(),
+                reason: "Hand over".into(),
+                ..draft
+            },
+        );
+        let WorkbenchActionWire::ReviseProfile {
+            profile_version,
+            product_owner,
+            ..
+        } = request.action
+        else {
+            panic!("a profile revision");
+        };
+        assert_eq!((profile_version, product_owner.as_str()), (2, "jimin"));
+        for message in [
+            crate::machine_text::PROFILE_OWNER_NOT_MEMBER,
+            crate::machine_text::PROFILE_OWNER_NOT_ALLOWED,
+        ] {
+            assert_eq!(
+                ProfileSpec::server_field(message),
+                Some(ProfileField::ProductOwner)
+            );
+        }
+        assert_eq!(
+            ProfileSpec::server_field("A change reason is required"),
+            Some(ProfileField::Reason)
+        );
+        assert_eq!(ProfileSpec::server_field("Purpose is required"), None);
     }
 }

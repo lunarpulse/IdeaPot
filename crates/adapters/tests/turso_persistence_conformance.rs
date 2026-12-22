@@ -1994,3 +1994,44 @@ async fn checkpoint_read_rejects_noncanonical_stream_id_text() {
     );
     drop(guard);
 }
+
+#[tokio::test]
+async fn upgrade_marks_existing_revision_uploads_unsettled_once() {
+    let (_file, database) = UpgradeDb::open().await;
+    migrate(&database).await.expect("initial migrations");
+    let connection = connect(&database).expect("upgrade connection");
+    let (revision, committed, untargeted, material) = (
+        Uuid::from_u128(0x61),
+        Uuid::from_u128(0x62),
+        Uuid::from_u128(0x63),
+        Uuid::from_u128(0x64),
+    );
+    let (owner, topic) = (Uuid::from_u128(0x65), Uuid::from_u128(0x66));
+    // Reservations an older writer left: it recorded no put marker.
+    connection
+        .execute_batch(&format!(
+            "INSERT INTO attachment_reservation(blob_key,principal_id,topic_id,state,\
+                 reserved_at_micros,expires_at_micros,material_id,target_material_id) VALUES \
+             ('{revision}','{owner}','{topic}','reclaiming',1,2,NULL,'{material}'), \
+             ('{committed}','{owner}','{topic}','committed',1,2,'{material}','{material}'), \
+             ('{untargeted}','{owner}','{topic}','reserved',1,2,NULL,NULL); \
+             DROP TABLE attachment_put_unsettled;"
+        ))
+        .await
+        .expect("populate pre-0013 database");
+    migrate(&database).await.expect("upgrade migrations");
+    let count = |key: Uuid| {
+        format!("SELECT COUNT(*) FROM attachment_put_unsettled WHERE blob_key = '{key}'")
+    };
+    let connection = connect(&database).expect("verification connection");
+    assert_eq!(upgrade_scalar(&connection, &count(revision)).await, 1);
+    assert_eq!(upgrade_scalar(&connection, &count(committed)).await, 0);
+    assert_eq!(upgrade_scalar(&connection, &count(untargeted)).await, 0);
+    // A writer settles it; a later start must not mark it again.
+    connection
+        .execute_batch("DELETE FROM attachment_put_unsettled;")
+        .await
+        .expect("settle");
+    migrate(&database).await.expect("re-run migrations");
+    assert_eq!(upgrade_scalar(&connection, &count(revision)).await, 0);
+}

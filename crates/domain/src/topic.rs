@@ -220,9 +220,45 @@ pub fn decide_member(
 pub struct TopicWorkbenchState {
     pub topic_id: Option<Uuid>,
     pub purpose: Option<ContentRef>,
+    /// The current product owner: the opening owner until a revision names another.
+    pub product_owner: Option<Uuid>,
+    /// The latest requirements, constraints and desired outputs; none until first revised.
+    pub profile: Option<TopicProfile>,
     pub invariants: std::collections::BTreeMap<Uuid, TopicInvariant>,
     /// Required understanding questions in ledger (posed) order.
     pub key_questions: Vec<Uuid>,
+}
+
+/// The three profile texts, written together so they share one version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopicProfile {
+    pub requirements: ContentRef,
+    pub constraints: ContentRef,
+    pub desired_outputs: ContentRef,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviseProfile {
+    pub topic_id: Uuid,
+    pub requirements: ContentRef,
+    pub constraints: ContentRef,
+    pub desired_outputs: ContentRef,
+    pub product_owner: Uuid,
+    pub reason: ContentRef,
+    pub revised_by: Uuid,
+}
+/// A versioned update of requirements, constraints, desired outputs and the
+/// product owner. Always carries all four so the latest event is the current profile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TopicProfileRevised {
+    pub schema_version: u32,
+    pub topic_id: Uuid,
+    pub requirements: ContentRef,
+    pub constraints: ContentRef,
+    pub desired_outputs: ContentRef,
+    pub product_owner: Uuid,
+    pub reason: ContentRef,
+    pub revised_by: Uuid,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -388,6 +424,20 @@ impl CanonicalEncode for TopicPurposeRevised {
         enc.finish_map();
     }
 }
+impl CanonicalEncode for TopicProfileRevised {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("constraints", &self.constraints);
+        enc.field("desired_outputs", &self.desired_outputs);
+        enc.field("product_owner", &self.product_owner);
+        enc.field("reason", &self.reason);
+        enc.field("requirements", &self.requirements);
+        enc.field("revised_by", &self.revised_by);
+        enc.field("schema_version", &self.schema_version);
+        enc.field("topic_id", &self.topic_id);
+        enc.finish_map();
+    }
+}
 impl CanonicalEncode for TopicInvariantProposed {
     fn encode(&self, enc: &mut CanonicalEncoder) {
         enc.begin_map();
@@ -424,6 +474,9 @@ pub enum TopicWorkbenchError {
     InvariantMissing,
     KeyQuestionExists,
     InvalidContentReference,
+    ProfileVersion,
+    OwnerChangeNotByOwner,
+    OwnerNotMember,
 }
 impl core::fmt::Display for TopicWorkbenchError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -435,6 +488,13 @@ impl core::fmt::Display for TopicWorkbenchError {
             Self::InvariantExists => "invariant already proposed",
             Self::InvariantMissing => "invariant not found",
             Self::KeyQuestionExists => "key question already posed",
+            Self::ProfileVersion => {
+                "requirements, constraints and desired outputs must retain their content IDs and advance exactly one version"
+            }
+            Self::OwnerChangeNotByOwner => {
+                "Only the current product owner can reassign the product owner"
+            }
+            Self::OwnerNotMember => "The product owner must be a current topic member",
             Self::InvalidContentReference => {
                 "content and reason references require a positive version"
             }
@@ -466,6 +526,59 @@ pub fn decide_purpose(
         schema_version: 1,
         topic_id: command.topic_id,
         purpose: command.purpose,
+        reason: command.reason,
+        revised_by: command.revised_by,
+    })
+}
+
+/// Revises the topic profile. Reassigning the product owner is the current
+/// owner's decision and only to a current member; it grants no access.
+pub fn decide_profile(
+    state: &TopicWorkbenchState,
+    members: &std::collections::BTreeSet<Uuid>,
+    command: ReviseProfile,
+) -> Result<TopicProfileRevised, TopicWorkbenchError> {
+    if state.topic_id != Some(command.topic_id) {
+        return Err(TopicWorkbenchError::TopicMismatch);
+    }
+    let next = |current: Option<&ContentRef>, proposed: &ContentRef| match current {
+        Some(current) => {
+            proposed.content_id == current.content_id
+                && current.version.checked_add(1) == Some(proposed.version)
+        }
+        None => proposed.version == 1,
+    };
+    let profile = state.profile.as_ref();
+    if !next(profile.map(|p| &p.requirements), &command.requirements)
+        || !next(profile.map(|p| &p.constraints), &command.constraints)
+        || !next(
+            profile.map(|p| &p.desired_outputs),
+            &command.desired_outputs,
+        )
+    {
+        return Err(TopicWorkbenchError::ProfileVersion);
+    }
+    if command.reason.version == 0 {
+        return Err(TopicWorkbenchError::InvalidContentReference);
+    }
+    let current_owner = state
+        .product_owner
+        .ok_or(TopicWorkbenchError::TopicMismatch)?;
+    if command.product_owner != current_owner {
+        if command.revised_by != current_owner {
+            return Err(TopicWorkbenchError::OwnerChangeNotByOwner);
+        }
+        if !members.contains(&command.product_owner) {
+            return Err(TopicWorkbenchError::OwnerNotMember);
+        }
+    }
+    Ok(TopicProfileRevised {
+        schema_version: 1,
+        topic_id: command.topic_id,
+        requirements: command.requirements,
+        constraints: command.constraints,
+        desired_outputs: command.desired_outputs,
+        product_owner: command.product_owner,
         reason: command.reason,
         revised_by: command.revised_by,
     })
@@ -559,6 +672,15 @@ pub fn evolve_workbench(state: &mut TopicWorkbenchState, event: &crate::DomainEv
         crate::DomainEvent::TopicOpened(e) => {
             state.topic_id = Some(e.topic_id);
             state.purpose = Some(e.purpose.clone());
+            state.product_owner = Some(e.owner_id);
+        }
+        crate::DomainEvent::TopicProfileRevised(e) if state.topic_id == Some(e.topic_id) => {
+            state.product_owner = Some(e.product_owner);
+            state.profile = Some(TopicProfile {
+                requirements: e.requirements.clone(),
+                constraints: e.constraints.clone(),
+                desired_outputs: e.desired_outputs.clone(),
+            });
         }
         crate::DomainEvent::TopicPurposeRevised(e) if state.topic_id == Some(e.topic_id) => {
             state.purpose = Some(e.purpose.clone());

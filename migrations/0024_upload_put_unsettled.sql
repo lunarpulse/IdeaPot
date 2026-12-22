@@ -11,3 +11,9 @@
 CREATE TABLE attachment_put_unsettled (
     blob_key TEXT PRIMARY KEY REFERENCES attachment_reservation(blob_key)
 );
+-- A writer of an earlier version recorded nothing: every uncommitted revision
+-- upload that exists at the upgrade may have a put in flight, so each is
+-- treated as unsettled (conservative; new writers settle their own).
+INSERT INTO attachment_put_unsettled (blob_key)
+SELECT blob_key FROM attachment_reservation
+WHERE target_material_id IS NOT NULL AND state <> 'committed';

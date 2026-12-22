@@ -190,6 +190,7 @@ enum Extra {
     Automatic,
     AutomaticReview,
     AutomaticContextCheck,
+    ExpertSuggestion,
 }
 
 /// The exact request body for data `prompt`, with the given extra schema
@@ -267,9 +268,10 @@ fn expected_body(body: &str, extra: Extra) -> String {
             "type": "object", "additionalProperties": false,
             "properties": {
                 "question": {"type": "string"},
-                "reason": {"type": "string"}
+                "reason": {"type": "string"},
+                "sufficient_evidence": {"type": "array", "items": {"type": "string"}}
             },
-            "required": ["question", "reason"]
+            "required": ["question", "reason", "sufficient_evidence"]
         });
         required = serde_json::json!([
             "evidence",
@@ -310,6 +312,32 @@ fn expected_body(body: &str, extra: Extra) -> String {
             "unknowns",
             "follow_up",
             "automatic_context_check"
+        ]);
+    }
+    if let Extra::ExpertSuggestion = extra {
+        properties["expert_suggestion"] = serde_json::json!({
+            "type": "object", "additionalProperties": false,
+            "properties": {
+                "ranked": {
+                    "type": "array",
+                    "items": {
+                        "type": "object", "additionalProperties": false,
+                        "properties": {
+                            "member_id": {"type": "string"},
+                            "reason": {"type": "string"}
+                        },
+                        "required": ["member_id", "reason"]
+                    }
+                }
+            },
+            "required": ["ranked"]
+        });
+        required = serde_json::json!([
+            "evidence",
+            "hypotheses",
+            "unknowns",
+            "follow_up",
+            "expert_suggestion"
         ]);
     }
     if let Extra::Check = extra {
@@ -537,7 +565,7 @@ async fn only_the_automatic_question_asks_for_and_parses_a_question() {
     };
 
     let plain = r#"{"evidence":["e"],"hypotheses":[],"unknowns":[],"follow_up":null}"#;
-    let automatic = r#"{"evidence":["e"],"hypotheses":[],"unknowns":[],"follow_up":null,"automatic_question":{"question":"Q","reason":"R"}}"#;
+    let automatic = r#"{"evidence":["e"],"hypotheses":[],"unknowns":[],"follow_up":null,"automatic_question":{"question":"Q","reason":"R","sufficient_evidence":["material:m:1"]}}"#;
 
     let (endpoint, server) = serve_once(automatic).await;
     let answer = ask(endpoint, AUTOMATIC_QUESTION_PURPOSE).await;
@@ -548,6 +576,7 @@ async fn only_the_automatic_question_asks_for_and_parses_a_question() {
         Some(AutomaticModelQuestion {
             question: "Q".into(),
             reason: "R".into(),
+            sufficient_evidence: vec!["material:m:1".into()],
         })
     );
     assert!(answer.follow_up.is_none());
@@ -727,5 +756,45 @@ async fn instructions_carry_product_sentences_and_input_carries_only_data() {
             !body.input[0].content[0].text.contains(PRODUCT),
             "{purpose}"
         );
+    }
+}
+
+#[tokio::test]
+async fn only_the_expert_suggestion_asks_for_and_parses_a_ranking() {
+    use ideapot_application::{
+        ExpertSuggestionItem, ExpertSuggestionProposal, EXPERT_SUGGESTION_PURPOSE,
+    };
+
+    let plain = r#"{"evidence":["e"],"hypotheses":[],"unknowns":[],"follow_up":null}"#;
+    let ranked = r#"{"evidence":[],"hypotheses":[],"unknowns":[],"follow_up":null,"expert_suggestion":{"ranked":[{"member_id":"m1","reason":"R1 한글"},{"member_id":"m2","reason":"R2"}]}}"#;
+
+    let (endpoint, server) = serve_once(ranked).await;
+    let answer = ask(endpoint, EXPERT_SUGGESTION_PURPOSE).await;
+    let body = server.await.expect("mock server");
+    assert_eq!(body, expected_body(&body, Extra::ExpertSuggestion));
+    assert_eq!(
+        answer.expert_suggestion,
+        Some(ExpertSuggestionProposal {
+            ranked: vec![
+                ExpertSuggestionItem {
+                    member_id: "m1".into(),
+                    reason: "R1 한글".into()
+                },
+                ExpertSuggestionItem {
+                    member_id: "m2".into(),
+                    reason: "R2".into()
+                },
+            ],
+        })
+    );
+
+    // Every other purpose keeps its exact body and never asks for the field.
+    for purpose in ["private-question", "share-summary", "expert-request"] {
+        let (endpoint, server) = serve_once(plain).await;
+        let answer = ask(endpoint, purpose).await;
+        let body = server.await.expect("mock server");
+        assert_eq!(body, expected_body(&body, Extra::Plain), "{purpose}");
+        assert!(!body.contains("expert_suggestion"), "{purpose}");
+        assert_eq!(answer.expert_suggestion, None, "{purpose}");
     }
 }

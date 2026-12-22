@@ -1159,8 +1159,10 @@ pub(crate) fn SourceRecord(
                     }
                 }
                 // The original first, then its position-marked extraction or, for
-                // an image, the contributor's unverified interpretation.
-                if has_original {
+                // an image, the contributor's unverified interpretation. A
+                // corrected offline record shows its blocks in its own group
+                // and offers the original beside them.
+                if has_original && material.offline.is_none() {
                     div {
                         role: "group",
                         "aria-label": if image { t.get(Msg::OriginalAndInterpretationGroup).into_owned() } else { t.get(Msg::OriginalAndExtractionGroup).into_owned() },
@@ -1229,6 +1231,17 @@ pub(crate) fn SourceRecord(
                         p { class: "source-record__row", {t.get(Msg::OfflineKnownTimeLine { time: known_time.clone() }).into_owned()} }
                         p { class: "source-record__row source-record__body",
                             {t.get(Msg::OfflineContextLine { context: offline.participation_context.clone() }).into_owned()}
+                        }
+                        if has_original {
+                            div { class: "source-record__original",
+                                h4 { class: "type-label", "{t.get(Msg::OriginalHeading)}" }
+                                a {
+                                    class: "link-control",
+                                    href: original_href(topic_id, material_id, original_version),
+                                    download: "",
+                                    "{t.get(Msg::OpenOriginalLink)}"
+                                }
+                            }
                         }
                         if let Some(value) = &shown {
                             MaterialBody { channel: material.channel.clone(), body: value.body.clone() }

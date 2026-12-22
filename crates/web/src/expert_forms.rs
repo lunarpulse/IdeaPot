@@ -714,6 +714,8 @@ pub(crate) fn ExpertRequestComposer(
                         busy,
                         onsend: move |_| sending.submit(&send_ctx),
                         onedit: move |_| {
+                            // The form draws its lookup anew.
+                            looked_up.set(None);
                             let mut previewing = expert.previewing;
                             previewing.set(false);
                         },
@@ -731,6 +733,10 @@ pub(crate) fn ExpertRequestComposer(
                     cancel_blocked,
                     onedit: move |edit| {
                         intent.set(PreviewIntent::Idle);
+                        // A new recipient or question is a new lookup; a reason keeps it.
+                        if !matches!(edit, ExpertEdit::Reason(_)) {
+                            looked_up.set(None);
+                        }
                         editing.edit(&edit_ctx, edit)
                     },
                     onsubmit: move |_| {
@@ -749,6 +755,10 @@ pub(crate) fn ExpertRequestComposer(
                         }
                     },
                     oncancel: move |_| expert.cancel_composer(&turn_id, &opener),
+                    crate::expert_suggestion::ExpertSuggestion {
+                        session_id: session.session_id.clone(),
+                        question: shown.question.clone(),
+                    }
                     if intent() == PreviewIntent::Waiting {
                         FeedbackMessage {
                             id: "expert-request-lookup-notice",
@@ -767,6 +777,7 @@ pub(crate) fn ExpertRequestComposer(
                         for key in [key] {
                             crate::answer_reuse::ExpertAnswerReuse {
                                 key: "{key}",
+                                onstarted: move |_| looked_up.set(None),
                                 onsettled: {
                                     let key = key.clone();
                                     move |outcome| {

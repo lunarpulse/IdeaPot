@@ -15,7 +15,8 @@ use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::{
     ExpertAnswerCandidateWire, ExpertAnswerWire, ExpertCandidateWire, ExpertDeclineWire,
-    ExpertExchangeCommandWire, ExpertRequestWire, IncomingExpertRequestWire,
+    ExpertExchangeCommandWire, ExpertRequestWire, ExpertSuggestionRequestWire,
+    ExpertSuggestionWire, IncomingExpertRequestWire,
 };
 #[cfg(feature = "server")]
 use ideapot_wire::{ExpertResponseStateWire, ExpertResponseWire};
@@ -147,6 +148,71 @@ pub async fn list_expert_candidates(
             reason: candidate.reason,
         })
         .collect())
+}
+
+/// The author's explicit ask for an AI order over the candidates, after
+/// writing the question. It runs on the existing model admission path
+/// (processing approval, one question of the session limit) and is refused
+/// like any other model call; the order is returned to the requester only and
+/// never stored. Not found for anyone who does not own the session.
+#[server]
+pub async fn suggest_expert_recipients(
+    request: ExpertSuggestionRequestWire,
+) -> Result<ExpertSuggestionWire, ServerFnError> {
+    let (state, _) = crate::routes::owned_ai_session(&request.session_id).await?;
+    let principal = crate::routes::request_principal(state.identity.as_ref())
+        .await
+        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+    let unavailable = || ServerFnError::new("session unavailable");
+    let model_id = state
+        .ai_model_id
+        .as_deref()
+        .filter(|model| !model.trim().is_empty())
+        .ok_or_else(|| ServerFnError::new("AI response unavailable"))?;
+    if state.ai_question_limit.is_none() {
+        return Err(ServerFnError::new("request denied"));
+    }
+    let session_id =
+        Uuid::parse_str(&request.session_id).map_err(|_| ServerFnError::new("not found"))?;
+    let command_id =
+        Uuid::parse_str(&request.command_id).map_err(|_| ServerFnError::new("invalid request"))?;
+    let ports = ideapot_application::AiSessionModelPorts {
+        commit: state.topic_commit.as_deref().ok_or_else(unavailable)?,
+        reader: state.ai_session_read.as_deref().ok_or_else(unavailable)?,
+        workbench: state.workbench_read.as_deref().ok_or_else(unavailable)?,
+        content: state.topic_content.as_deref().ok_or_else(unavailable)?,
+        model: state
+            .ai_model
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("AI response unavailable"))?,
+        ids: state.id_port.as_ref(),
+        clock: state.clock_port.as_ref(),
+    };
+    let suggestion = ideapot_application::suggest_expert_recipients(
+        &ports,
+        &principal,
+        ideapot_application::SuggestExpertRecipientsRequest {
+            session_id,
+            command_id,
+            question: request.question,
+            model_id,
+            input_budget: state.ai_context_input_budget,
+        },
+    )
+    .await
+    .map_err(crate::routes::ai_session_failure)?;
+    Ok(ExpertSuggestionWire {
+        suggestions: suggestion
+            .suggestions
+            .into_iter()
+            .map(|expert| ideapot_wire::SuggestedExpertWire {
+                member_id: expert.member_id.to_string(),
+                handle: expert.handle,
+                reason: expert.reason,
+            })
+            .collect(),
+        remaining: suggestion.remaining,
+    })
 }
 
 /// Requests sent to the viewer in this topic. A member with nothing addressed

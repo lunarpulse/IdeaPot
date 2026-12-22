@@ -326,6 +326,65 @@ test("the request preview waits for the earlier-answer lookup of the current que
   } finally { await fixture.close(); }
 });
 
+test("a settled lookup of an earlier text does not open the preview of the same text looked up anew, and a lookup that never returns ends as a failure", async ({ browser }) => {
+  test.setTimeout(180_000);
+  const fixture = await setup(browser);
+  try {
+    const [owner] = fixture.pages;
+    await openSession(owner);
+    await ask<Session>(owner, `Private stale lookup question ${fixture.unique}`);
+    const questionA = `Qa-${fixture.unique}`;
+    const questionB = `Qb-${fixture.unique}`;
+    const pattern = "**/*find_expert_answer_candidates*";
+    let mode: "pass" | "hold" | "hang" = "pass";
+    const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+    const { promise: intercepted, resolve: held } = Promise.withResolvers<void>();
+    await owner.route(pattern, async route => {
+      if (mode === "pass") return route.continue();
+      if (mode === "hold") {
+        held();
+        await gate;
+        return route.continue();
+      }
+      // "hang": the response never arrives.
+    });
+    const listed = owner.waitForResponse(response => response.request().method() === "POST" && response.url().includes("list_expert_candidates"));
+    await opener(owner, 1).click();
+    expect((await listed).ok()).toBe(true);
+    const expertForm = composer(owner).getByRole("form", { name: "Expert request", exact: true });
+    const questionBox = expertForm.getByRole("textbox", { name: "Question for the expert", exact: true });
+    const preview = expertForm.getByRole("button", { name: "Preview request", exact: true });
+    await questionBox.fill(questionA);
+    await expertForm.getByRole("textbox", { name: "Reason for asking", exact: true }).fill(`Reason ${fixture.unique}`);
+    const settledA = owner.waitForResponse(response => response.request().method() === "POST" && response.url().includes("find_expert_answer_candidates") && (response.request().postDataJSON() as FindBody).question === questionA);
+    await expertForm.getByRole("radio", { name: handles[1], exact: true }).check();
+    expect((await settledA).ok()).toBe(true);
+
+    // A settled, then B, then A again: the second lookup of A is held and Preview waits for it.
+    mode = "hold";
+    await questionBox.fill(questionB);
+    await questionBox.fill(questionA);
+    await intercepted;
+    await preview.click();
+    await expect(composer(owner).getByRole("status").filter({ hasText: "Checking for earlier answers first." })).toBeVisible();
+    await expect(requestPreview(owner)).toHaveCount(0);
+    release();
+    await expect(requestPreview(owner).getByText(`Question: ${questionA}`, { exact: true })).toBeVisible();
+
+    // A lookup that never returns ends as a failure and the person can continue.
+    mode = "hang";
+    await requestPreview(owner).getByRole("button", { name: "Edit request", exact: true }).click();
+    await questionBox.fill(questionB);
+    await preview.click();
+    await expect(composer(owner).getByRole("status").filter({ hasText: "Checking for earlier answers first." })).toBeVisible();
+    await expect(requestPreview(owner)).toHaveCount(0);
+    await expect(composer(owner).getByRole("alert").filter({ hasText: "Earlier answers could not be loaded." })).toBeVisible({ timeout: 30_000 });
+    await expect(requestPreview(owner)).toHaveCount(0);
+    await preview.click();
+    await expect(requestPreview(owner).getByText(`Question: ${questionB}`, { exact: true })).toBeVisible();
+  } finally { await fixture.close(); }
+});
+
 test("declines, withdrawals and responder removal leave only states, never answer bodies", async ({ browser }) => {
   test.setTimeout(240_000);
   const fixture = await setup(browser);

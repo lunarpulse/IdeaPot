@@ -1134,3 +1134,68 @@ fn new_events_round_trip_through_json() {
         );
     }
 }
+
+#[test]
+fn a_covered_question_is_not_asked_but_the_owner_may_still_answer_it() {
+    let evidence = || {
+        vec![CoveringEvidence::Material {
+            material_id: id(70),
+            version: 1,
+        }]
+    };
+    let mut s = started();
+    let ev = propose(&s, 10, 20).unwrap();
+    apply(&mut s, ev);
+    assert_eq!(
+        decide_cover_question(&s, id(1), id(2), id(3), 7, id(10), Vec::new()),
+        Err(AutomaticRunError::CoverInvalid),
+        "a cover names its evidence"
+    );
+    let ev = decide_cover_question(&s, id(1), id(2), id(3), 7, id(10), evidence()).unwrap();
+    apply(&mut s, ev);
+    assert_eq!(
+        decide_cover_question(&s, id(1), id(2), id(3), 7, id(10), evidence()),
+        Err(AutomaticRunError::CoverInvalid)
+    );
+    assert!(s.run(id(2)).unwrap().pending().is_none(), "nothing waits");
+    let ev = decide_end(&s, id(1), id(2), id(3), AutomaticRunEnd::Completed).unwrap();
+    apply(&mut s, ev);
+    assert_eq!(s.run(id(2)).unwrap().status, AutomaticRunStatus::Completed);
+    // Still answerable once, and the run stays completed.
+    let ev = decide_record_answer(&s, id(1), id(2), id(3), 7, id(10), c(50)).unwrap();
+    apply(&mut s, ev);
+    assert_eq!(s.run(id(2)).unwrap().status, AutomaticRunStatus::Completed);
+    assert_eq!(
+        decide_record_answer(&s, id(1), id(2), id(3), 7, id(10), c(51)),
+        Err(AutomaticRunError::QuestionAlreadyAnswered)
+    );
+}
+
+#[test]
+fn a_question_that_was_asked_is_not_answerable_after_the_run_completed() {
+    let mut s = started();
+    let ev = propose(&s, 10, 20).unwrap();
+    apply(&mut s, ev);
+    let ev = decide_record_answer(&s, id(1), id(2), id(3), 7, id(10), c(50)).unwrap();
+    apply(&mut s, ev);
+    let ev = propose(&s, 11, 21).unwrap();
+    apply(&mut s, ev);
+    let ev = decide_reuse_answer(&s, id(1), id(2), id(3), 7, id(11), c(60)).unwrap();
+    apply(&mut s, ev);
+    let ev = decide_end(&s, id(1), id(2), id(3), AutomaticRunEnd::Completed).unwrap();
+    apply(&mut s, ev);
+    // A question already answered is not covered, and covering needs an active run.
+    assert!(decide_cover_question(
+        &s,
+        id(1),
+        id(2),
+        id(3),
+        7,
+        id(11),
+        vec![CoveringEvidence::UnderstandingCheck {
+            alignment_id: id(71),
+            topic_version: 7
+        }]
+    )
+    .is_err());
+}

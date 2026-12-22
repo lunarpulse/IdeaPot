@@ -246,6 +246,7 @@ impl ModelPort for Model {
             automatic_question: None,
             automatic_review: None,
             automatic_context_check: None,
+            expert_suggestion: None,
             evidence: vec![evidence.into()],
             hypotheses: Vec::new(),
             unknowns: Vec::new(),

@@ -154,6 +154,7 @@ async fn detail_read_removed_during_content_await_matches_missing_topic() {
         automatic_question: None,
         automatic_review: None,
         automatic_context_check: None,
+        expert_suggestion: None,
         evidence: vec!["Protected private answer".into()],
         hypotheses: vec![],
         unknowns: vec![],

@@ -75,6 +75,26 @@ pub struct ModelAnswer {
     /// existing answers keep their bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automatic_context_check: Option<AutomaticContextCheck>,
+    /// Only an expert recipient suggestion call fills this: an order and a
+    /// short reason over the candidates the prompt named, for the requester
+    /// only. Never stored. Cleared on every other path; `None` is not
+    /// serialized, so existing answers keep their bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expert_suggestion: Option<ExpertSuggestionProposal>,
+}
+
+/// The model's proposed order of expert request recipients. `member_id` is
+/// read back as written by the model: an id outside the candidate set the
+/// prompt named is discarded by the caller.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExpertSuggestionProposal {
+    pub ranked: Vec<ExpertSuggestionItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExpertSuggestionItem {
+    pub member_id: String,
+    pub reason: String,
 }
 
 impl ModelAnswer {
@@ -100,6 +120,7 @@ impl ModelAnswer {
             automatic_question: None,
             automatic_review: None,
             automatic_context_check: None,
+            expert_suggestion: None,
         }
     }
 }
@@ -157,6 +178,11 @@ pub const AUTOMATIC_QUESTION_TOPIC_PREFIX: &str = "Automatic question topic (";
 pub struct AutomaticModelQuestion {
     pub question: String,
     pub reason: String,
+    /// Handles of the offered existing evidence the model judged sufficient to
+    /// make this question unnecessary; empty when it judged none. Only the
+    /// handles the prompt offered count, and the server verifies each again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sufficient_evidence: Vec<String>,
 }
 
 /// Byte-0 prefix of an automatic answer-review prompt's assembler-owned

@@ -118,6 +118,31 @@ impl<H: PersistenceHarness> Suite<'_, H> {
         target_material_id: Option<Uuid>,
     ) -> BlobRef {
         self.clock.set_time(at_ms);
+        if let Some(target) = target_material_id {
+            // A targeted upload is a finished revision put (reserved, put,
+            // settled): the product's writer path needs the deletion guard and
+            // a topic snapshot, which this suite does not set up.
+            let key = BlobKey(self.ids.next_uuid());
+            let reserved_at_micros = at_ms * 1_000;
+            self.p
+                .content
+                .reserve_attachment(&AttachmentReservation {
+                    key,
+                    principal_id: principal,
+                    topic_id: topic,
+                    state: ReservationState::Reserved,
+                    reserved_at_micros,
+                    expires_at_micros: reserved_at_micros + TTL_MICROS,
+                    target_material_id: Some(target),
+                })
+                .await
+                .expect("attachment_lifecycle: reserve targeted upload");
+            return self
+                .blobs
+                .put(key, pdf(marker))
+                .await
+                .expect("attachment_lifecycle: put targeted upload");
+        }
         store_attachment(
             &StoreAttachmentPorts {
                 content: self.p.content.as_ref(),
@@ -130,7 +155,6 @@ impl<H: PersistenceHarness> Suite<'_, H> {
                 principal_id: principal,
                 topic_id: topic,
                 bytes: pdf(marker),
-                target_material_id,
             },
         )
         .await

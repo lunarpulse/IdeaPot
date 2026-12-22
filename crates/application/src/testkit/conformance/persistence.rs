@@ -55,6 +55,7 @@ mod online_material;
 mod scope_objection;
 mod store_order;
 mod stored_derivative;
+mod topic_profile;
 
 use artifact_attention::artifact_attention;
 use artifact_generated::{
@@ -88,6 +89,7 @@ use officialization::{
 use online_material::online_material;
 use scope_objection::participation_scope_objection;
 use store_order::store_order;
+use topic_profile::topic_profile;
 
 pub use ai_receipt::run_ai_receipt;
 pub use stored_derivative::run_stored_derivative;
@@ -1322,6 +1324,7 @@ async fn scenarios(h: &impl PersistenceHarness) -> String {
     notification_policy_snapshot(h, owner, second_principal, &mut transcript).await;
     objection_correction(h, owner, &mut transcript).await;
     artifact_links(h, owner, second_principal, &mut transcript).await;
+    topic_profile(h, owner, second_principal, &mut transcript).await;
     sharing_policy(h, owner, &mut transcript).await;
     sharing_policy_conflicts(h, owner, &mut transcript).await;
     expert_request_budget(h, owner, &mut transcript).await;

@@ -505,6 +505,7 @@ fn owner_of(event: &DomainEvent) -> Owner {
     match event {
         DomainEvent::TopicOpened(_)
         | DomainEvent::TopicPurposeRevised(_)
+        | DomainEvent::TopicProfileRevised(_)
         | DomainEvent::GeneratedArtifact(_) => Owner::Other,
         DomainEvent::Concept(ConceptEvent::ConceptCreated(event)) => Owner::Concept(event.concept),
         DomainEvent::Concept(ConceptEvent::MeaningAdded(event)) => Owner::Concept(event.concept),

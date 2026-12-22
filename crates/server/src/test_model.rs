@@ -44,6 +44,9 @@ const MODEL_TIMEOUT: &str = "[ip-test:model-timeout]";
 /// An owner's answer with this marker makes the synthetic answer review leave
 /// one scope open, which makes the pipeline run the context check.
 const OPEN_SCOPE: &str = "[ip-test:open-scope]";
+/// A topic title with this marker makes the synthetic automatic question name
+/// every existing evidence item its prompt offers as sufficient.
+const COVERED_BY_EVIDENCE: &str = "[ip-test:covered-by-evidence]";
 /// The purposes of the two automatic step calls.
 const ANSWER_REVIEW_PURPOSE: &str = ideapot_application::AUTOMATIC_ANSWER_REVIEW_PURPOSE;
 const CONTEXT_CHECK_PURPOSE: &str = ideapot_application::AUTOMATIC_CONTEXT_CHECK_PURPOSE;
@@ -550,10 +553,60 @@ fn automatic_question(request: &ModelRequest) -> Option<AutomaticModelQuestion> 
     } else {
         format!("Synthetic automatic question: what is still unclear about {topic} at step {step}?")
     };
+    // The handles the assembler printed after its `Existing evidence:` header.
+    let sufficient_evidence = if topic.contains(COVERED_BY_EVIDENCE) {
+        request
+            .data
+            .split_once("\nExisting evidence:\n")
+            .map(|(_, offered)| {
+                offered
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("Evidence ["))
+                    .filter_map(|line| line.split_once(']'))
+                    .map(|(handle, _)| handle.to_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     Some(AutomaticModelQuestion {
         question,
         reason: format!("Synthetic reason: the recorded context of {topic} leaves this open."),
+        sufficient_evidence,
     })
+}
+
+/// The deterministic synthetic order of an expert recipient suggestion: the
+/// candidates the assembler's data lines name, in reverse of the order it
+/// listed them, each with a synthetic reason. Any other purpose has none.
+fn expert_suggestion(
+    request: &ModelRequest,
+) -> Option<ideapot_application::ExpertSuggestionProposal> {
+    use ideapot_application::{
+        ExpertSuggestionItem, ExpertSuggestionProposal, EXPERT_SUGGESTION_CANDIDATE_PREFIX,
+        EXPERT_SUGGESTION_PURPOSE,
+    };
+    if request.purpose != EXPERT_SUGGESTION_PURPOSE {
+        return None;
+    }
+    let ranked: Vec<ExpertSuggestionItem> = request
+        .data
+        .lines()
+        .filter_map(|line| line.strip_prefix(EXPERT_SUGGESTION_CANDIDATE_PREFIX))
+        .filter_map(|rest| {
+            let (member_id, rest) = rest.split_once(" (")?;
+            let (handle, _) = rest.split_once("): ")?;
+            Some(ExpertSuggestionItem {
+                member_id: member_id.to_owned(),
+                reason: format!(
+                    "Synthetic suggestion: {handle} is the closest related member for this question."
+                ),
+            })
+        })
+        .rev()
+        .collect();
+    (!ranked.is_empty()).then_some(ExpertSuggestionProposal { ranked })
 }
 
 struct TestModel(Scenario);
@@ -641,6 +694,7 @@ impl ModelPort for TestModel {
                 automatic_question: automatic_question(&request),
                 automatic_review: automatic_review(&request),
                 automatic_context_check: automatic_context_check(&request),
+                expert_suggestion: expert_suggestion(&request),
             }),
             Scenario::Failure => Err(ModelError::Unavailable),
         }

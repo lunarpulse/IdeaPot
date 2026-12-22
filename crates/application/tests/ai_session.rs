@@ -815,6 +815,7 @@ impl ModelPort for Model {
             automatic_question: None,
             automatic_review: None,
             automatic_context_check: None,
+            expert_suggestion: None,
             evidence: vec!["evidence".into()],
             hypotheses: vec!["hypothesis".into()],
             unknowns: vec!["unknown".into()],
@@ -848,6 +849,7 @@ impl ModelPort for BlockingFirstModel {
             automatic_question: None,
             automatic_review: None,
             automatic_context_check: None,
+            expert_suggestion: None,
             evidence: vec!["evidence".into()],
             hypotheses: vec!["hypothesis".into()],
             unknowns: vec!["unknown".into()],
@@ -1222,6 +1224,7 @@ async fn summary_uses_selected_turn_only_and_debits_once_on_retry() {
                 automatic_question: None,
                 automatic_review: None,
                 automatic_context_check: None,
+                expert_suggestion: None,
                 evidence: vec![text.into()],
                 hypotheses: vec![],
                 unknowns: vec![],
@@ -2358,6 +2361,7 @@ impl ModelPort for EmptyModel {
             automatic_question: None,
             automatic_review: None,
             automatic_context_check: None,
+            expert_suggestion: None,
             evidence: Vec::new(),
             hypotheses: Vec::new(),
             unknowns: Vec::new(),
@@ -5651,6 +5655,175 @@ async fn withdrawal_completes_while_a_dispatched_provider_call_is_pending() {
             ideapot_application::AskQuestionRequest {
                 session_id: session,
                 ..progress_question(86, "slow provider")
+            },
+        ),
+        withdraw
+    );
+    assert_eq!(model.calls.load(Ordering::SeqCst), 1);
+}
+
+/// Reads through `store`, but the first approval read after the admission
+/// commit captures the approval in force, announces it and returns only when
+/// released: a dispatch caught between reading the approval and entering the
+/// provider.
+struct HoldingApprovalReader {
+    store: Arc<MemoryCommitPort>,
+    armed: AtomicBool,
+    captured: tokio::sync::mpsc::UnboundedSender<()>,
+    release: tokio::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+}
+#[async_trait]
+impl AiSessionReadPort for HoldingApprovalReader {
+    async fn session_content(&self, session_id: Uuid) -> Result<Option<AiSessionView>, PortError> {
+        self.store.session_content(session_id).await
+    }
+    async fn session_facts_for_topic(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Vec<(Uuid, Uuid)>, PortError> {
+        self.store.session_facts_for_topic(topic_id).await
+    }
+    async fn session_facts(
+        &self,
+        session_id: Uuid,
+    ) -> Result<Option<(AiSessionState, u64)>, PortError> {
+        self.store.session_facts(session_id).await
+    }
+    async fn topic_content(&self, topic_id: Uuid) -> Result<Option<TopicAiContext>, PortError> {
+        self.store.topic_content(topic_id).await
+    }
+    async fn current_data_processing(
+        &self,
+        topic_id: Uuid,
+        provider: &str,
+        purpose: &str,
+    ) -> Result<
+        Option<(
+            DataProcessingApprovalSet,
+            ideapot_application::LedgerPosition,
+        )>,
+        PortError,
+    > {
+        let admitted = admitted_debits(&self.store) > 0;
+        let current = self
+            .store
+            .current_data_processing(topic_id, provider, purpose)
+            .await;
+        if admitted && self.armed.swap(false, Ordering::SeqCst) {
+            self.captured.send(()).expect("the test waits for the read");
+            let release = { self.release.lock().await.take() };
+            if let Some(release) = release {
+                let _ = release.await;
+            }
+        }
+        current
+    }
+    async fn expert_request_recipient(
+        &self,
+        session_id: Uuid,
+        request_id: Uuid,
+    ) -> Result<Option<Uuid>, PortError> {
+        self.store
+            .expert_request_recipient(session_id, request_id)
+            .await
+    }
+    async fn expert_exchanges_for(
+        &self,
+        topic_id: Uuid,
+        recipient: Uuid,
+    ) -> Result<ideapot_application::ParticipantExpertExchanges, PortError> {
+        self.store.expert_exchanges_for(topic_id, recipient).await
+    }
+}
+#[async_trait]
+impl ideapot_application::AccessReadPort for HoldingApprovalReader {
+    async fn topic_access_snapshot(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<ideapot_application::TopicAccessSnapshot>, PortError> {
+        ideapot_application::AccessReadPort::topic_access_snapshot(self.store.as_ref(), topic_id)
+            .await
+    }
+    async fn topic_access_snapshots(
+        &self,
+        principal: Uuid,
+    ) -> Result<Vec<ideapot_application::TopicAccessSnapshot>, PortError> {
+        ideapot_application::AccessReadPort::topic_access_snapshots(self.store.as_ref(), principal)
+            .await
+    }
+}
+
+/// A withdrawal that starts while the dispatch holds the approval it read but
+/// has not entered the provider cannot complete until the dispatch crosses
+/// that boundary: the dispatch is linearized before the withdrawal, and the
+/// provider is entered exactly once. Without the dispatch gate the withdrawal
+/// completes at once.
+#[tokio::test]
+async fn withdrawal_cannot_complete_between_the_approval_read_and_provider_entry() {
+    let (store, reader, ids, session) = approved_store_session().await;
+    let (captured, mut captured_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (release, release_rx) = tokio::sync::oneshot::channel();
+    let holding = HoldingApprovalReader {
+        store: Arc::clone(&store),
+        armed: AtomicBool::new(true),
+        captured,
+        release: tokio::sync::Mutex::new(Some(release_rx)),
+    };
+    let model = Model {
+        calls: AtomicUsize::new(0),
+        fail: false,
+    };
+    let clock = FakeClock::new(1);
+    let withdraw = async {
+        captured_rx
+            .recv()
+            .await
+            .expect("the dispatch read the approval");
+        let revoke_ids = FakeId::new(9_000, 90_000);
+        let revoke_clock = FakeClock::new(1);
+        let revoker = principal(reader.owner);
+        let withdrawal = ideapot_application::revoke_data_processing(
+            store.as_ref(),
+            store.as_ref(),
+            &revoke_ids,
+            &revoke_clock,
+            &revoker,
+            ideapot_application::RevokeDataProcessingApproval {
+                topic_id: reader.topic,
+                provider: "openai".into(),
+                purpose: "demo".into(),
+                revoked_by: reader.owner,
+            },
+            revoke_ids.next_uuid(),
+        );
+        tokio::pin!(withdrawal);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(300), &mut withdrawal)
+                .await
+                .is_err(),
+            "the withdrawal waits for the dispatch"
+        );
+        assert_eq!(model.calls.load(Ordering::SeqCst), 0);
+        release.send(()).expect("the dispatch still waits");
+        assert!(withdrawal.await.expect("approval withdrawn"));
+    };
+    let ports = ideapot_application::AiSessionModelPorts {
+        commit: store.as_ref(),
+        reader: &holding,
+        workbench: store.as_ref(),
+        content: store.as_ref(),
+        model: &model,
+        ids: &ids,
+        clock: &clock,
+    };
+    let asker = principal(reader.owner);
+    let (_, _) = tokio::join!(
+        ask_question(
+            &ports,
+            &asker,
+            ideapot_application::AskQuestionRequest {
+                session_id: session,
+                ..progress_question(87, "dispatch holds the approval it read")
             },
         ),
         withdraw

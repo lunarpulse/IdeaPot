@@ -616,7 +616,7 @@ fn original_kinds_follow_extension_and_signature() {
     }
 }
 #[test]
-fn offline_records_register_without_attachment_and_never_revise() {
+fn offline_records_register_without_attachment_and_missing_records_never_revise() {
     use ideapot_domain::source::{
         decide_revise_material, version_is_unconfirmed, ExtractionState, InputChannel,
         MaterialAttachment, OfflineKind, OfflineRecord, ReviseMaterial, PDF_MEDIA_TYPE,
@@ -652,11 +652,19 @@ fn offline_records_register_without_attachment_and_never_revise() {
         let json = serde_json::to_value(&event).unwrap();
         assert_eq!(json["offline"]["kind"], tag);
         assert!(json.get("attachment").is_none());
-        // An offline record is never revised; a new record is registered.
+        // A direct record or explanation is corrected as a new version of the
+        // same material, with or without its original; a missing record is not.
         let mut state = MaterialState::default();
         ideapot_domain::source::evolve(&mut state, &DomainEvent::MaterialRegistered(event));
-        assert_eq!(
-            decide_revise_material(
+        let scan = MaterialAttachment {
+            channel: InputChannel::Pdf,
+            blob: BlobRef::of(BlobKey(id(9)), b"%PDF-1.4"),
+            media_type: PDF_MEDIA_TYPE.into(),
+            extraction: ExtractionState::Unconfirmed,
+            extraction_issue: None,
+        };
+        for attachment in [None, Some(scan)] {
+            let revised = decide_revise_material(
                 &state,
                 ReviseMaterial {
                     material_id: id(3),
@@ -665,16 +673,21 @@ fn offline_records_register_without_attachment_and_never_revise() {
                     body: r(7, 1),
                     reason: r(8, 1),
                     revised_by: id(2),
-                    attachment: None,
+                    attachment: attachment.clone(),
                     connector: None,
-                }
-            ),
-            Err(SourceError::OfflineRevision)
-        );
+                },
+            );
+            if kind == OfflineKind::Missing {
+                assert_eq!(revised, Err(SourceError::MissingRecordRevision));
+            } else {
+                let revised = revised.unwrap();
+                assert_eq!((revised.version, revised.attachment), (2, attachment));
+            }
+        }
     }
     assert_eq!(
-        SourceError::OfflineRevision.to_string(),
-        "Offline records cannot be revised; register a new record"
+        SourceError::MissingRecordRevision.to_string(),
+        "A missing record cannot be revised; register a new record"
     );
     // A Markdown registration keeps no offline key in its stored JSON.
     let markdown = ideapot_domain::source::decide(
@@ -738,6 +751,13 @@ fn offline_records_register_without_attachment_and_never_revise() {
     assert!(version_is_unconfirmed(Some(&unconfirmed_pdf), None, None));
     assert!(!version_is_unconfirmed(None, Some(&direct), None));
     assert!(version_is_unconfirmed(None, Some(&explanation), None));
+    // A scan attached to a correction never downgrades a direct record.
+    assert!(!version_is_unconfirmed(
+        Some(&unconfirmed_pdf),
+        Some(&direct),
+        None
+    ));
+    assert!(version_is_unconfirmed(Some(&pdf), Some(&explanation), None));
 }
 
 fn online_command(failed: bool) -> RegisterMaterial {
@@ -1670,4 +1690,109 @@ fn git_locations_and_formats_follow_the_fixed_rules() {
     ] {
         assert_eq!(git_format_for_path(path), format, "{path}");
     }
+}
+
+fn opened_state() -> TopicWorkbenchState {
+    let mut state = TopicWorkbenchState::default();
+    evolve_workbench(
+        &mut state,
+        &DomainEvent::TopicOpened(decide(OpenTopic {
+            topic_id: id(1),
+            owner_id: id(2),
+            title: r(3, 1),
+            purpose: r(4, 1),
+        })),
+    );
+    state
+}
+
+fn profile_command(version: u64, product_owner: Uuid, revised_by: Uuid) -> ReviseProfile {
+    ReviseProfile {
+        topic_id: id(1),
+        requirements: r(20, version),
+        constraints: r(21, version),
+        desired_outputs: r(22, version),
+        product_owner,
+        reason: r(23 + u128::from(version), 1),
+        revised_by,
+    }
+}
+
+#[test]
+fn profile_revisions_are_versioned_and_the_opening_owner_is_the_first_product_owner() {
+    let mut state = opened_state();
+    assert_eq!(state.product_owner, Some(id(2)));
+    assert_eq!(state.profile, None);
+    let members: std::collections::BTreeSet<Uuid> = [id(2), id(7)].into_iter().collect();
+    // The first revision writes version 1 of all three texts; anything else is stale.
+    for stale in [2, 0] {
+        assert_eq!(
+            decide_profile(&state, &members, profile_command(stale, id(2), id(7))),
+            Err(TopicWorkbenchError::ProfileVersion)
+        );
+    }
+    let first = decide_profile(&state, &members, profile_command(1, id(2), id(7))).unwrap();
+    evolve_workbench(&mut state, &DomainEvent::TopicProfileRevised(first));
+    assert_eq!(state.product_owner, Some(id(2)));
+    // The next revision keeps the content ids and advances exactly one version.
+    assert_eq!(
+        decide_profile(&state, &members, profile_command(1, id(2), id(7))),
+        Err(TopicWorkbenchError::ProfileVersion)
+    );
+    let mut other_content = profile_command(2, id(2), id(7));
+    other_content.constraints = r(99, 2);
+    assert_eq!(
+        decide_profile(&state, &members, other_content),
+        Err(TopicWorkbenchError::ProfileVersion)
+    );
+    let mut no_reason = profile_command(2, id(2), id(7));
+    no_reason.reason = r(30, 0);
+    assert_eq!(
+        decide_profile(&state, &members, no_reason),
+        Err(TopicWorkbenchError::InvalidContentReference)
+    );
+    assert_eq!(
+        decide_profile(
+            &TopicWorkbenchState::default(),
+            &members,
+            profile_command(1, id(2), id(7))
+        ),
+        Err(TopicWorkbenchError::TopicMismatch)
+    );
+    let second = decide_profile(&state, &members, profile_command(2, id(2), id(7))).unwrap();
+    assert_eq!(second.requirements, r(20, 2));
+    evolve_workbench(&mut state, &DomainEvent::TopicProfileRevised(second));
+    assert_eq!(state.profile.as_ref().unwrap().requirements, r(20, 2));
+}
+
+#[test]
+fn only_the_current_owner_reassigns_the_product_owner_and_only_to_a_member() {
+    let mut state = opened_state();
+    let members: std::collections::BTreeSet<Uuid> = [id(2), id(7), id(8)].into_iter().collect();
+    // A member who is not the owner cannot hand the ownership to anyone, themselves included.
+    for target in [id(7), id(8)] {
+        assert_eq!(
+            decide_profile(&state, &members, profile_command(1, target, id(7))),
+            Err(TopicWorkbenchError::OwnerChangeNotByOwner)
+        );
+    }
+    // The owner cannot name a non-member.
+    assert_eq!(
+        decide_profile(&state, &members, profile_command(1, id(9), id(2))),
+        Err(TopicWorkbenchError::OwnerNotMember)
+    );
+    // The owner names another member.
+    let handed = decide_profile(&state, &members, profile_command(1, id(7), id(2))).unwrap();
+    assert_eq!(handed.product_owner, id(7));
+    evolve_workbench(&mut state, &DomainEvent::TopicProfileRevised(handed));
+    assert_eq!(state.product_owner, Some(id(7)));
+    // The former owner is an ordinary member now; the new owner decides.
+    assert_eq!(
+        decide_profile(&state, &members, profile_command(2, id(8), id(2))),
+        Err(TopicWorkbenchError::OwnerChangeNotByOwner)
+    );
+    assert!(decide_profile(&state, &members, profile_command(2, id(8), id(7))).is_ok());
+    // Keeping the owner needs no ownership and no membership of the owner.
+    let without_owner: std::collections::BTreeSet<Uuid> = [id(2), id(8)].into_iter().collect();
+    assert!(decide_profile(&state, &without_owner, profile_command(2, id(7), id(2))).is_ok());
 }

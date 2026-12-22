@@ -447,7 +447,6 @@ impl RemovalTargets {
         now_micros: i64,
     ) -> Result<Self, PortError> {
         let reserved = content.reserved_uploads(self.material_id).await?;
-        let unsettled = content.unsettled_uploads(self.material_id).await?;
         let mut uploads = Vec::new();
         for reservation in reserved {
             if reservation.principal_id != self.registrant || reservation.topic_id != self.topic_id
@@ -460,8 +459,18 @@ impl RemovalTargets {
             uploads.push(ReservedUpload {
                 key: reservation.key,
                 write_ended,
-                outcome_unknown: unsettled.contains(&reservation.key),
+                outcome_unknown: false,
             });
+        }
+        // Read only after every guard probe: a writer marks its put while
+        // holding the key's write guard, so a probe that found the guard free
+        // guarantees the marker (if any) is already recorded, and a writer
+        // that starts after the probe is refused (the reservation is no
+        // longer `Reserved`). Read before, a marker written between the read
+        // and the probe would be missed.
+        let unsettled = content.unsettled_uploads(self.material_id).await?;
+        for upload in &mut uploads {
+            upload.outcome_unknown = unsettled.contains(&upload.key);
         }
         self.uploads = uploads;
         Ok(self)

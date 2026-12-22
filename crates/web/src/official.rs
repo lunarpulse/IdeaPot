@@ -554,6 +554,7 @@ pub(crate) mod tests {
             purpose: "Purpose".into(),
             purpose_version: 1,
             purpose_change: None,
+            profile: Default::default(),
             topic_version: 8,
             read_at_micros: 0,
             related_members: vec![],

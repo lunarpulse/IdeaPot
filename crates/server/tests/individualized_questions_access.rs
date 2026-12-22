@@ -114,6 +114,7 @@ impl ModelPort for ProposalModel {
             automatic_question: None,
             automatic_review: None,
             automatic_context_check: None,
+            expert_suggestion: None,
             evidence: vec!["Check answer sentinel".into()],
             hypotheses: Vec::new(),
             unknowns: vec!["An uncertainty is not a point to mark".into()],

@@ -275,6 +275,7 @@ pub fn evolve(state: &mut ConstitutionState, event: &crate::DomainEvent) -> Resu
         | crate::DomainEvent::TopicMemberRemoved(_)
         | crate::DomainEvent::TopicMemberRelated(_)
         | crate::DomainEvent::TopicPurposeRevised(_)
+        | crate::DomainEvent::TopicProfileRevised(_)
         | crate::DomainEvent::TopicInvariantProposed(_)
         | crate::DomainEvent::TopicInvariantRevised(_)
         | crate::DomainEvent::MaterialRegistered(_)

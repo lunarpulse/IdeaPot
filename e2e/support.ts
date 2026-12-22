@@ -1429,6 +1429,7 @@ const WORKBENCH_FORMS: Record<string, OnDemandForm> = {
     removesOpener: action => action.ResolveObjection.status === "Accepted" || action.ResolveObjection.status === "Rejected",
   },
   "Revise purpose": { opener: "Revise the purpose", first: "Purpose", outcome: "Purpose revised.", landing: () => "context-purpose" },
+  "Revise profile": { opener: "Revise the profile", first: "Requirements", outcome: "Profile revised.", landing: () => "topic-profile" },
   "Propose invariant": { opener: "Propose an invariant", first: "Statement", outcome: "Invariant proposed.", landing: (_, result) => recordAnchor("invariant", result.target_id!) },
   "Revise invariant": { opener: "Revise this invariant", first: "Statement", outcome: "Invariant revised.", landing: action => recordAnchor("invariant", String(action.ReviseInvariant.invariant_id)) },
   "Relate claims": {
@@ -1440,7 +1441,7 @@ const WORKBENCH_FORMS: Record<string, OnDemandForm> = {
     outcome: "Material registered.", landing: (_, result) => recordAnchor("material", result.target_id!),
   },
   "Register new version": {
-    opener: "Register a new version", material: true, first: region => region.locator('input[type="file"]'), outcome: "New version registered.",
+    opener: "Register a new version", material: true, first: region => region.locator('input[type="file"], textarea').first(), outcome: "New version registered.",
     landing: action => recordAnchor("material", String(action.ReviseMaterial.material_id)),
   },
   "Withdraw material": {
@@ -7283,7 +7284,7 @@ export async function homeViaNavigation(page: Page): Promise<void> {
 // question an `li#automatic-question-{tail}` with `data-question-state` (`answered` once recorded) holding its text, reason and `Your answer: …`;
 // the open question holds the answer form (textbox `Your answer`, button `Record answer`).
 export type AutomaticStep = "answer_review" | "context_check" | "next_question";
-export type AutomaticQuestion = { question_id: string; question: string | null; reason: string | null; answer: string | null; reused: boolean; steps?: AutomaticStep[] };
+export type AutomaticQuestion = { question_id: string; question: string | null; reason: string | null; answer: string | null; reused: boolean; covered_by?: ({ material: { material_id: string; version: number } } | { understanding_check: { topic_version: number } })[]; steps?: AutomaticStep[] };
 export type AutomaticRun = { run_id: string; status: "generating" | "waiting_for_answer" | "exhausted" | "stopped" | "interrupted" | "completed"; topic_version: number; questions: AutomaticQuestion[]; next_check?: AutomaticStep; continued?: AutomaticStep };
 /** The part of the owner's private session (`AiSessionWire`) the automatic runs add; absent for a session without a run. */
 export type AutomaticSession = { session_id: string; remaining: number; automatic_runs?: AutomaticRun[] };

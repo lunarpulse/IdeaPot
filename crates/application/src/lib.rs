@@ -143,7 +143,8 @@ pub use services::impact::{ImpactChange, ImpactCurrent, ImpactReview, ImpactRevi
 // Re-export determinism port traits (adapters and composition root depend on application).
 pub use ideapot_domain::ai_session::{
     AUTOMATIC_ANSWER_REVIEW_PURPOSE, AUTOMATIC_CONTEXT_CHECK_PURPOSE, AUTOMATIC_QUESTION_PURPOSE,
-    BREADTH_DEPTH_CHECK_PURPOSE, CLAIM_DRAFT_PROPOSAL_PURPOSE, WORDING_CLARIFICATION_PURPOSE,
+    BREADTH_DEPTH_CHECK_PURPOSE, CLAIM_DRAFT_PROPOSAL_PURPOSE, EXPERT_SUGGESTION_PURPOSE,
+    WORDING_CLARIFICATION_PURPOSE,
 };
 pub use ideapot_domain::automatic_questions::AutomaticRunStatus;
 pub use ideapot_domain::connector::{
@@ -184,7 +185,8 @@ pub use ports::ai_session::{
 pub use ports::ai_session::{
     split_automatic_question_outputs, split_automatic_step_outputs, split_claim_drafts,
     AutomaticAnswerReview, AutomaticContextCheck, AutomaticModelQuestion, ClaimDraftModelCitation,
-    ClaimDraftModelProposal, AUTOMATIC_ANSWER_REVIEW_PREFIX, AUTOMATIC_CONTEXT_CHECK_PREFIX,
+    ClaimDraftModelProposal, ExpertSuggestionItem, ExpertSuggestionProposal,
+    AUTOMATIC_ANSWER_REVIEW_PREFIX, AUTOMATIC_CONTEXT_CHECK_PREFIX,
     AUTOMATIC_QUESTION_TOPIC_PREFIX, CLAIM_DRAFT_SOURCE_FRAME_PREFIX,
 };
 pub use ports::ai_session::{DataProcessingKeys, DataProcessingReadPort};
@@ -348,6 +350,10 @@ pub use services::expert_request_delivery::{
     ExpertCandidate, ExpertRequestDelivery, ExpertResponseSummary, IncomingExpertRequest,
     SentExpertRequest,
 };
+pub use services::expert_suggestion::{
+    suggest_expert_recipients, ExpertRecipientSuggestion, SuggestExpertRecipientsRequest,
+    SuggestedExpert, EXPERT_SUGGESTION_CANDIDATE_PREFIX,
+};
 pub use services::key_questions::{
     adopt_key_questions, AdoptKeyQuestionsPorts, AdoptKeyQuestionsRequest, KeyQuestionAdoption,
     KeyQuestionSelection, ProposalSource, SetStatus,
@@ -438,7 +444,8 @@ pub use ideapot_domain::topic::scope_objection::{
     ScopeOutcome, ScopePending,
 };
 pub use ideapot_domain::topic::{
-    TopicContextAdvanced, TopicInvariantProposed, TopicInvariantRevised, TopicPurposeRevised,
+    TopicContextAdvanced, TopicInvariantProposed, TopicInvariantRevised, TopicProfileRevised,
+    TopicPurposeRevised,
 };
 pub use ideapot_kernel::blob::{BlobKey, BlobRef, ContentDigest};
 pub use ports::workbench::{WorkbenchReadPort, WorkbenchSnapshot};

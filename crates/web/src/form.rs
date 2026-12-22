@@ -285,6 +285,9 @@ pub(crate) enum Landing {
     Purpose {
         past: u64,
     },
+    Profile {
+        past: u64,
+    },
     Relation {
         from: Uuid,
         to: Uuid,
@@ -599,6 +602,7 @@ impl Landing {
             | Landing::Objection { .. }
             | Landing::Invariant { .. }
             | Landing::Purpose { .. }
+            | Landing::Profile { .. }
             | Landing::Relation { .. }
             | Landing::Material { .. }
             | Landing::MaterialWithdrawn { .. }
@@ -658,6 +662,7 @@ impl Landing {
             Landing::Objection { id, .. } => record_anchor("objection", id),
             Landing::Invariant { id, .. } => record_anchor("invariant", id),
             Landing::Purpose { .. } => "context-purpose".to_owned(),
+            Landing::Profile { .. } => "topic-profile".to_owned(),
             Landing::Relation { from, to, kind } => relation_anchor(kind, *from, *to),
             Landing::Material { id, .. }
             | Landing::MaterialWithdrawn { id }
@@ -1077,6 +1082,7 @@ impl Landing {
                 .find(|invariant| invariant.invariant_id == *id)
                 .is_some_and(|invariant| newer(invariant.version, past)),
             Landing::Purpose { past } => data.purpose_version > *past,
+            Landing::Profile { past } => data.profile.version > *past,
             Landing::Relation { from, to, kind } => data.relations.iter().any(|relation| {
                 relation.claim_id == *from
                     && relation.related_claim_id == *to
@@ -1180,6 +1186,11 @@ pub(crate) fn landing_of(action: &WorkbenchActionWire, recorded: Uuid) -> Option
             purpose_version, ..
         } => Landing::Purpose {
             past: *purpose_version,
+        },
+        Action::ReviseProfile {
+            profile_version, ..
+        } => Landing::Profile {
+            past: *profile_version,
         },
         Action::ProposeInvariant { .. } => Landing::Invariant {
             id: recorded,
@@ -7708,6 +7719,7 @@ pub(crate) mod tests {
                 purpose: "Ship the pilot".into(),
                 purpose_version: 1,
                 purpose_change: None,
+                profile: Default::default(),
                 topic_version: 1,
                 read_at_micros: 0,
                 related_members: vec![],

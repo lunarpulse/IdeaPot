@@ -91,12 +91,7 @@ pub async fn migrate(database: &::turso::Database) -> Result<(), PortError> {
         .await
         .map_err(commit::storage_error)?;
     reservation_target(database).await?;
-    connect(database)?
-        .execute_batch(include_str!(
-            "../../../../migrations-turso/0013_upload_put_unsettled.sql"
-        ))
-        .await
-        .map_err(commit::storage_error)?;
+    upload_put_unsettled(database).await?;
     seed_data_processing_keys(database).await?;
     version_material_attachment(database).await?;
     // Files written by the first adapter (f003219) still carry numeric event
@@ -241,6 +236,41 @@ async fn reservation_target(database: &::turso::Database) -> Result<(), PortErro
         transaction
             .execute_batch(include_str!(
                 "../../../../migrations-turso/0011_reservation_target.sql"
+            ))
+            .await
+            .map_err(commit::storage_error)
+    }
+    .await;
+    match outcome {
+        Ok(()) => transaction.commit().await.map_err(commit::storage_error),
+        Err(error) => {
+            transaction
+                .rollback()
+                .await
+                .map_err(commit::storage_error)?;
+            Err(error)
+        }
+    }
+}
+
+/// Runs `0013_upload_put_unsettled.sql` once: the file backfills markers, so a
+/// second run would mark settled uploads again.
+async fn upload_put_unsettled(database: &::turso::Database) -> Result<(), PortError> {
+    let mut connection = connect(database)?;
+    let transaction = commit::begin_immediate(&mut connection).await?;
+    let outcome = async {
+        let columns = commit::query(
+            &transaction,
+            "PRAGMA table_info(attachment_put_unsettled)",
+            vec![],
+        )
+        .await?;
+        if !columns.is_empty() {
+            return Ok(());
+        }
+        transaction
+            .execute_batch(include_str!(
+                "../../../../migrations-turso/0013_upload_put_unsettled.sql"
             ))
             .await
             .map_err(commit::storage_error)

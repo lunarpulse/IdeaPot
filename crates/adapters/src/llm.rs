@@ -251,9 +251,10 @@ impl OpenAiModel {
                 "type": "object", "additionalProperties": false,
                 "properties": {
                     "question": {"type": "string"},
-                    "reason": {"type": "string"}
+                    "reason": {"type": "string"},
+                    "sufficient_evidence": {"type": "array", "items": {"type": "string"}}
                 },
-                "required": ["question", "reason"]
+                "required": ["question", "reason", "sufficient_evidence"]
             });
             schema["required"] = serde_json::json!([
                 "evidence",
@@ -294,6 +295,32 @@ impl OpenAiModel {
                 "unknowns",
                 "follow_up",
                 "automatic_context_check"
+            ]);
+        }
+        if request.purpose == ideapot_application::EXPERT_SUGGESTION_PURPOSE {
+            schema["properties"]["expert_suggestion"] = serde_json::json!({
+                "type": "object", "additionalProperties": false,
+                "properties": {
+                    "ranked": {
+                        "type": "array",
+                        "items": {
+                            "type": "object", "additionalProperties": false,
+                            "properties": {
+                                "member_id": {"type": "string"},
+                                "reason": {"type": "string"}
+                            },
+                            "required": ["member_id", "reason"]
+                        }
+                    }
+                },
+                "required": ["ranked"]
+            });
+            schema["required"] = serde_json::json!([
+                "evidence",
+                "hypotheses",
+                "unknowns",
+                "follow_up",
+                "expert_suggestion"
             ]);
         }
         let instructions = format!("{GLOBAL_INSTRUCTIONS}\n\n{}", request.instructions);

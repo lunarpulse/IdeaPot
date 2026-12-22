@@ -319,6 +319,67 @@ test("a request blocked by the question limit stays unresolved and private until
   } finally { await fixture.close(); }
 });
 
+test("an explicit AI suggestion orders only the related candidates, selects nobody and leaves the choice to the author", async ({ browser }) => {
+  test.setTimeout(180_000);
+  const fixture = await setup(browser);
+  try {
+    const [owner, observer] = fixture.pages;
+    await openSession(owner);
+    const { session } = await ask(owner, `Private pilot question ${fixture.unique}`);
+    const listed = owner.waitForResponse(response => response.request().method() === "POST" && response.url().includes("list_expert_candidates"));
+    await opener(owner, 1).click();
+    expect((await listed).ok()).toBe(true);
+    const draft = composer(owner);
+    const expertForm = draft.getByRole("form", { name: "Expert request", exact: true });
+    const recipient = expertForm.getByRole("radio", { name: handles[1], exact: true });
+    const questionBox = expertForm.getByRole("textbox", { name: "Question for the expert", exact: true });
+    const question = `Who can confirm the pilot numbers ${fixture.unique}?`;
+    await questionBox.fill(question);
+
+    // Never automatic: nothing was asked and nothing is shown before the press.
+    const suggest = expertForm.getByRole("button", { name: "Suggest an order with AI", exact: true });
+    await expect(suggest).toBeVisible();
+    await expect(draft.getByRole("region", { name: "AI-suggested order", exact: true })).toHaveCount(0);
+    await expect(remaining(owner)).toHaveText(`Remaining questions: ${session.remaining}`);
+
+    const answered = owner.waitForResponse(response => response.request().method() === "POST" && response.url().includes("suggest_expert_recipients"));
+    await suggest.click();
+    const response = await answered;
+    expect(response.ok()).toBe(true);
+    const payload = response.request().postDataJSON() as { request: { session_id: string; command_id: string; question: string } };
+    expect(payload.request).toEqual({ session_id: session.session_id, command_id: expect.stringMatching(/^[0-9a-f-]{36}$/), question });
+    const body = await response.json() as { suggestions: Candidate[]; remaining: number };
+    expect(body.suggestions).toEqual([{ member_id: fixture.observerId, handle: handles[1], reason: expect.stringContaining(handles[1]) }]);
+    expect(body.remaining).toBe(session.remaining - 1);
+    const suggestion = draft.getByRole("region", { name: "AI-suggested order", exact: true });
+    await expect(suggestion.getByRole("listitem")).toHaveText([`1. ${handles[1]}: ${body.suggestions[0].reason}`]);
+    await expect(suggestion.getByText(`Nothing is selected. Choose who receives the request yourself. ${body.remaining} questions left in this private session.`, { exact: true })).toBeVisible();
+    await expect(remaining(owner)).toHaveText(`Remaining questions: ${body.remaining}`);
+
+    // The order selected nobody: sending still needs the human's choice.
+    await expect(recipient).not.toBeChecked();
+    await expect(expertForm.getByRole("radio", { checked: true })).toHaveCount(0);
+    const writes = observeWrites(owner);
+    await expertForm.getByRole("button", { name: "Preview request", exact: true }).click();
+    await expect(draft.getByRole("alert")).toHaveText("Not submitted: 1 field needs attention.");
+    await expect(preview(owner)).toHaveCount(0);
+    expect(writes.requests).toEqual([]);
+    writes.stop();
+    await recipient.check();
+    await expect(recipient).toBeChecked();
+
+    // The suggestion is the requester's alone and is not kept: the recipient sees nothing.
+    await expect(incoming(observer)).toHaveCount(0);
+    await expect(observer.getByText(body.suggestions[0].reason, { exact: false })).toHaveCount(0);
+
+    // Editing the question hides an order made for the old text.
+    await questionBox.fill(`${question} again`);
+    await expect(suggestion).toHaveCount(0);
+  } finally {
+    await fixture.close();
+  }
+});
+
 async function setup(browser: Browser) {
   const directory = mkdtempSync(join(tmpdir(), "ideapot-expert-request-"));
   const contexts = await Promise.all(handles.map(() => browser.newContext()));

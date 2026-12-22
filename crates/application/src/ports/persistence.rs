@@ -353,6 +353,17 @@ pub trait CommitPort: Send + Sync {
         key: &IdempotencyKey,
     ) -> Result<Box<dyn CommandExecutionGuard>, PortError>;
 
+    /// Acquires a model dispatch gate: a command guard that is taken while the
+    /// caller already holds a command guard, so a bounded backend must not
+    /// draw it from the pool of the command guards. The default is for ports
+    /// whose guards are unbounded.
+    async fn acquire_dispatch_gate(
+        &self,
+        key: &IdempotencyKey,
+    ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
+        self.acquire_command_guard(key).await
+    }
+
     async fn lookup_idempotent(
         &self,
         key: &IdempotencyKey,
@@ -556,6 +567,7 @@ pub fn workbench_topic_of(event: &crate::DomainEvent) -> Option<Uuid> {
         DomainEvent::TopicMemberRemoved(event) => Some(event.topic_id),
         DomainEvent::TopicMemberRelated(event) => Some(event.topic_id),
         DomainEvent::TopicPurposeRevised(event) => Some(event.topic_id),
+        DomainEvent::TopicProfileRevised(event) => Some(event.topic_id),
         DomainEvent::TopicInvariantProposed(event) => Some(event.topic_id),
         DomainEvent::TopicInvariantRevised(event) => Some(event.topic_id),
         DomainEvent::ArtifactLinkedToTopic(event) => Some(event.topic_id),

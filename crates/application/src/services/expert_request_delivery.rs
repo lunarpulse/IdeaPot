@@ -124,7 +124,16 @@ impl ExpertRequestDelivery<'_> {
         {
             return Err(AiSessionCommandError::NotFound);
         }
-        let fold = Fold::from_snapshot(&snapshot);
+        self.candidates_in(owner, &snapshot).await
+    }
+
+    /// The eligible related members of `snapshot` for `owner`, in handle order.
+    pub(super) async fn candidates_in(
+        &self,
+        owner: Uuid,
+        snapshot: &crate::WorkbenchSnapshot,
+    ) -> Result<Vec<ExpertCandidate>, AiSessionCommandError> {
+        let fold = Fold::from_snapshot(snapshot);
         let mut candidates = Vec::new();
         for member_id in &snapshot.access.facts.related {
             if !expert_recipient_eligible(&snapshot.access.facts, owner, *member_id) {
@@ -142,7 +151,7 @@ impl ExpertRequestDelivery<'_> {
                 .ok_or(AiSessionCommandError::Storage)?;
             candidates.push(ExpertCandidate {
                 member_id: *member_id,
-                handle: handle(&snapshot, *member_id),
+                handle: handle(snapshot, *member_id),
                 reason,
             });
         }

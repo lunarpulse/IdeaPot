@@ -173,6 +173,7 @@ pub enum ModelCallKind {
     AutomaticQuestions,
     AutomaticAnswerReview,
     AutomaticContextCheck,
+    ExpertSuggestion,
 }
 
 impl CanonicalEncode for ModelCallKind {
@@ -186,6 +187,7 @@ impl CanonicalEncode for ModelCallKind {
             Self::AutomaticQuestions => "AutomaticQuestions",
             Self::AutomaticAnswerReview => "AutomaticAnswerReview",
             Self::AutomaticContextCheck => "AutomaticContextCheck",
+            Self::ExpertSuggestion => "ExpertSuggestion",
         });
     }
 }
@@ -662,6 +664,11 @@ pub fn decide_wording_clarification(
         WORDING_CLARIFICATION_PURPOSE,
     )
 }
+
+/// Provider `purpose` of an AI expert recipient suggestion. The call is
+/// admitted against the session budget and records nothing else: its output
+/// is returned to the requester only and never stored.
+pub const EXPERT_SUGGESTION_PURPOSE: &str = "expert-recipient-suggestion";
 
 /// `EvidenceUsed.purpose` of a private AI claim draft proposal.
 pub const CLAIM_DRAFT_PROPOSAL_PURPOSE: &str = "claim-draft-proposal";
