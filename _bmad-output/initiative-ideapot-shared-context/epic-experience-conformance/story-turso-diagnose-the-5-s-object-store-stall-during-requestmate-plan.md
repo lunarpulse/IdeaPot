@@ -3,7 +3,7 @@ title: '12.38 Turso: diagnose the 5 s object-store stall during RequestMaterialD
 type: 'bugfix'
 ticket: '38'
 created: '2026-12-20'
-status: blocked
+status: done
 baseline_revision: 'f13c0bc7c1ad1c115752e9ec221db78b0eb5f9b4'
 route: 'full'
 route_source: 'auto'
@@ -36,8 +36,6 @@ deferred:
     location: >-
       crates/application/src/recovery_commit.rs (with_detached_outcomes), crates/web deletion progress row
     severity: medium
-blocked_at: "2026-12-21"
-blocked_reason: "burning code identified in 12.40 (ledger_head table scan on serve-pool threads), but per-stall owner attribution, the recovery-record client's dependency on busy serve threads and the detached-outcome race (material-deletion:326/:330, deferred) remain open"
 ---
 
 <intent-contract>
@@ -214,4 +212,5 @@ In the three long cases the app logged nothing else for 4.2-5.0 s (one log line 
 - Full Turso runs of this ticket (the ticket's budget counts e4-e6; e7 and e8 were the two instrumented runs allowed to this continuation): e4 clean, e5 `:92`, e6 invalid, e7 `:92`, e8 `:326`; 12.37's 7 completed: 3 with `material-deletion` failures. Closing runs (three consecutive clean Turso runs and one PG run at one revision) were not started: there is no fix to prove, and a clean run proves nothing about a stall that occurs in 1 of 2 runs. No fix is claimed.
 - Residuals: the burning code (deferred entry); Finding B (deferred entry, own ticket and failing test first); `/tmp/t1238/wt/e2e/test-results` holds root-owned files from the 12.38 containers and cannot be removed without root (left in place).
 - Note added by 12.40 (2026-12-21, plan state unchanged): the burning code is identified in the 12.40 plan (Dioxus serve threads running Turso's scan for `ledger_head`, about 69 % of the burn stack samples of three instrumented full runs); the statement was changed at `23b7bed`, and three consecutive clean full Turso runs and one clean full PG run followed at that commit (12.40 Auto Run Result).
-- Status note (2026-12-21, still blocked): 12.40 identified the dominant burning code (the `ledger_head` full table scan inside Turso `step` on the Dioxus serve-pool threads, about 69 % of the burn samples), but this ticket's open parts remain: the per-stall attribution of a stalled call to the thread that owns its connection (five fully traced stalls and a production stall matched to its connection owner are open in the 12.40 plan), the structural dependency of the recovery-record client on busy serve threads (unchanged, no held-work independence regression can pass yet), and the detached-outcome race of Finding B (`material-deletion:326`/`:330`, deferred).
+- Close (2026-12-22, by supersession, not as met): the epic's `Assumption (2026-12-22)` decides that 12.41's independence test and latency measurements replace per-stall attribution for 12.38 and 12.40. Acceptance criterion 1 (each stall traced with operation, timing and attribution) and the per-stall owner attribution are superseded by 12.41 (independence tests red on the baseline `04267c1`, green after `5a55b02`, `e3b0312`, `7915c58`; latency before/after numbers in the 12.41 plan; full Turso 374/374 and PG 374/374 at `7915c58`). They were not met here. The closing-runs task stays unticked: the runs that count are 12.41's. Still unexplained: `claim-drafts:235` and the first 12.40 smoke run (4 of 9 failed); the remaining `read_attention_reflected` stalls of 1 s or more (unchanged by 12.41; per-topic loop, deferred); the detached-outcome race on `material-deletion:326`/`:330` (Finding B, a separate finding, deferred; the first progress read can see the request before its `RequestAccepted` is appended, and it showed once more in the 12.41 review runs as a known flake in the README).
+- Earlier status note (2026-12-21, then blocked): 12.40 identified the dominant burning code (the `ledger_head` full table scan inside Turso `step` on the Dioxus serve-pool threads, about 69 % of the burn samples), but this ticket's open parts remain: the per-stall attribution of a stalled call to the thread that owns its connection (five fully traced stalls and a production stall matched to its connection owner are open in the 12.40 plan), the structural dependency of the recovery-record client on busy serve threads (unchanged, no held-work independence regression can pass yet), and the detached-outcome race of Finding B (`material-deletion:326`/`:330`, deferred).

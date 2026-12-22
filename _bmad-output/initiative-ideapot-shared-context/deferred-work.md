@@ -1128,3 +1128,31 @@
 - 사용자가 고른 입력은 바뀌지 않았다: 요청된 원자료를 쓴 답변(변경 사건을 출처로 가진 답변)을 고르면 호출 전에 거절되고(공급자 호출·과금·저장 없음), 삭제가 요청된 자료를 고르면 `Denied`다. 거절은 자료 ID도 삭제 사실도 담지 않는다. 8.28의 기존 요약 의존 문구 가드와 호출 중 삭제 가드도 그대로다. 요청은 있지만 개정·철회가 없는 단순 인용은 독립적인 주장을 가리지도 요약을 거절하지도 않는다.
 - 구분: 질문자가 읽을 수 없는 원자료는 8.38과 같은 이유로 반증 대상이다(계보 사건은 읽을 수 있는 인용 자료에서만 모은다). 시험 `summary_requested_lineage_an_original_the_asker_cannot_read_is_classified_by_a_real_prompt`가 실제 프롬프트로 확인한다.
 - 검증 상태: 고치기 전 코드에서 `cargo test -p ideapot-application --test deletion_dependents summary_requested_lineage`는 11개 중 5개 실패했다(`RUST_LOG=warn`, `/tmp/b839/red-3.log`, 종료 101; 개정·철회된 인용 자료의 주장, 분쟁 양쪽, 무관 관점 시험이 "요청된 원자료의 주장이 프롬프트에 있다"로 실패 — 조회 시 가림이 아니라 공급자 입력과 출처로 판정한다). 통제 사례(요청 없음: 프롬프트·저장 본문·`used_content`의 주장 본문 참조·`used_event_ids`의 변경 사건), 단순 인용, 읽을 수 없는 자료(반증), 고른 답변의 통제, 고른 뿌리 답변(`Invalid("Evidence changed — regenerate before use")`)과 고른 요청 자료(`Denied`) 거절은 고치기 전에도 통과했다. 고친 뒤 11개 통과, `deletion_dependents` 85개와 `hidden_root` 11개 통과, `cargo test -p ideapot-application --tests` 93개 대상 통과, 서비스 재현과 별개로 저장소 가드 `model_admission`은 메모리·Turso·PG 각 1개 통과, 서버 `ask_progress_access`(10)·`ai_jobs_progress_access`(15)·`ai_input_budget_config`(1)·`individualized_questions_access`(1)·`material_deletion_access`(1) 통과, `cargo clippy ... -D warnings`와 `cargo xtask verify` 종료 0. 마지막에 `cargo test --workspace --no-fail-fast` 종료 0, 292개 대상 통과, 5207개 통과·0 실패. 자세한 명령과 로그는 계획 `epic-audit-and-deletion/story-untitled-39-plan.md`의 Auto Run Result.
+
+## 12.41 Turso serve-thread independence: deferred items (2026-12-22)
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-experience-conformance/story-turso-keep-recovery-record-calls-and-other-async-i-o-indepen-plan.md`
+  summary: `read_attention_reflected` calls of 1 s or more remain (15-25 per full Turso run, longest 2.2-3.6 s, the same before and after 12.41); they now run on the pool and cost the same wall time.
+  evidence: runs b1, c1-c3, k1, k2, d1-d3 in the 12.41 plan; the slow calls cluster in a few 5-minute windows, which fits the per-topic loop growing with the topics the shared database holds (not measured per call).
+  location: `crates/adapters/src/turso/topic_store.rs` (the per-topic reads behind `read_attention_reflected`)
+  severity: medium
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-experience-conformance/story-turso-diagnose-the-5-s-object-store-stall-during-requestmate-plan.md`
+  summary: Detached-outcome race on `material-deletion.spec.ts:326`/`:330` (12.38 Finding B): the first progress read after a deletion answer can list the request before its `RequestAccepted` is appended, so the page keeps "does not yet durably hold this deletion" until the person presses check.
+  evidence: reproduced in 5 of 12 runs under `--repeat-each=6` (12.38), once in a full run (12.38 e8), and once more as `:334` in a 12.41 review run (t-del; passed alone and in both full runs). 12.41 keeps the answer sent before the outcome write, so it neither fixes nor demonstrably changes this window. A fix changes the timing of the answer or the page, so it needs its own ticket and a failing test first.
+  location: `crates/application/src/recovery_commit.rs` (`with_detached_outcomes`), `crates/web` deletion progress row
+  severity: medium
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-experience-conformance/story-turso-keep-recovery-record-calls-and-other-async-i-o-indepen-plan.md`
+  summary: Serve-thread dependencies that remain: the attachment store's S3 client, the connector and LLM HTTP clients, and the accounts and sessions stores (their statements still hop one by one).
+  evidence: not traced to a stall in any run; the recovery-record calls and the Turso port calls were the measured ones.
+  location: `crates/adapters/src/s3_blob.rs`, `crates/adapters/src/turso/accounts.rs`
+  severity: low
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-experience-conformance/story-turso-keep-recovery-record-calls-and-other-async-i-o-indepen-plan.md`
+  summary: Residual scheduling risks of the pool: FIFO admission does not reserve capacity for writes, so a deletion write can wait behind long read polls once the 8-jobs-per-thread bound is reached; `LedgerWriterPort::append` through the wrapper is not separately contended in a test.
+  evidence: no slot or queue wait of 100 ms or more was logged in the suite's load (d1-d3); not shown under a heavier load.
+  location: `crates/adapters/src/offload.rs`, `crates/adapters/src/turso/offloaded.rs`
+  severity: medium
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-experience-conformance/story-turso-identify-the-code-behind-the-100-cpu-server-thread-dur-plan.md`
+  summary: Stalls without an explanation: `claim-drafts.spec.ts:235` and the first 12.40 smoke run of `material-deletion` (4 of 9 failed, not reproduced); 12.38 and 12.40 were closed by supersession (12.41's independence test and latency numbers), not by per-stall attribution.
+  evidence: 12.40 plan, Auto Run Result.
+  location: e2e suite
+  severity: low

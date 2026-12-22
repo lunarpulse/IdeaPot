@@ -3,7 +3,7 @@ title: '12.41 Turso: keep recovery-record calls and other async I/O independent 
 type: 'bugfix'
 ticket: '41'
 created: '2026-12-21'
-status: built
+status: done
 baseline_revision: '04267c180144f4f66e1849e369203adf1c9f6c27'
 route: 'full'
 route_source: 'auto'
@@ -287,6 +287,8 @@ Closing e2e on the committed tree `7915c58` (clean worktree, run-owned `.env` an
 Classification of t-del `:334`: a known flake of the README table (the first progress read after the answer can see the request before its `RequestAccepted` is appended; row "`material-deletion.spec.ts:326`/`:330`", and `:334` failed once in 12.40's instrumented runs); passed alone in t-del2 (9 of 9) and in t-full and p-full; the server log of the failing run holds no slow request (slowest: `retry_workbench_deletion` 0.375 s, `submit_workbench` at most 0.24 s) and no record-call warning, so it is not a stall of this change. It is not claimed that the new task layout does not shorten or lengthen that window: the answer is still sent before the outcome write, as before. Server timing of t-full: slowest `read_attention_reflected` 3.8 s (the deferred item), logins 4.2-4.6 s at the suite's start under load. No compose project, container or worktree was left (`/mnt/build` 83-85 % used).
 
 **Residual risk (follow-up).** FIFO admission: a deletion write can wait behind long read polls once the 8-jobs-per-thread bound is reached (16-128 in-flight polls); no priority lane (not measured under heavier load than the suite's). A cancelled caller no longer stops a deletion commit after its effect append (intended). `LedgerWriterPort::append` through the wrapper is not separately contended.
+
+**Closed done (2026-12-22).** The follow-up review this plan recommended has been done (`82a6ac3` reviewed, blocker fixed at `7915c58`, record at `e55d407`). Evidence for the close: red independence tests on the baseline and green after; full Turso 374/374 and full PG 374/374 at `7915c58`, three consecutive clean full Turso runs at `e3b0312` (d1-d3); at HEAD `e55d407` `cargo fmt --all -- --check` 0, `cargo xtask verify` 0, `cargo test --workspace --no-fail-fast` 0 (293 targets, 5232 passed, 0 failed). Residual risks above and the deferred items are carried in `deferred-work.md` (section 12.41); no new ticket was created.
 
 ## First run result (`e1e915b`, superseded by the result above)
 
