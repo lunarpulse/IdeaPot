@@ -123,6 +123,13 @@ pub struct TopicSnapshotGuard {
     pub deletion_position: Option<LedgerPosition>,
     /// Provenance roots watched with `deletion_position`.
     pub deletion_roots: BTreeSet<Uuid>,
+    /// A claim recorded or reviewed after this position that cites any of
+    /// `cited_statements` of `topic_id` trips the guard, wherever the claim's
+    /// stream is. Claims that cite other statements or none never do; set
+    /// together with `cited_statements`.
+    pub citation_position: Option<LedgerPosition>,
+    /// Client statements watched with `citation_position`.
+    pub cited_statements: BTreeSet<Uuid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,7 +139,8 @@ pub enum TopicSnapshotGuardScope {
         recipient_id: Uuid,
         material_ids: BTreeSet<Uuid>,
     },
-    /// No topic-scoped match; only `approval_position` is checked.
+    /// No topic-scoped match; only the approval, deletion and citation
+    /// watches are checked.
     ApprovalOnly,
 }
 
@@ -146,6 +154,8 @@ impl TopicSnapshotGuard {
             approval_key: None,
             deletion_position: None,
             deletion_roots: BTreeSet::new(),
+            citation_position: None,
+            cited_statements: BTreeSet::new(),
         }
     }
 
@@ -166,6 +176,8 @@ impl TopicSnapshotGuard {
             approval_key: None,
             deletion_position: None,
             deletion_roots: BTreeSet::new(),
+            citation_position: None,
+            cited_statements: BTreeSet::new(),
         }
     }
 
@@ -183,7 +195,50 @@ impl TopicSnapshotGuard {
             approval_key: Some((provider.to_owned(), purpose.to_owned())),
             deletion_position: None,
             deletion_roots: BTreeSet::new(),
+            citation_position: None,
+            cited_statements: BTreeSet::new(),
         }
+    }
+
+    /// Only the claims citing one of `statements` of `topic_id` that are
+    /// recorded or reviewed after `position`: a correction or later statement
+    /// judged on a snapshot without them must not commit over them.
+    pub fn statement_citations(
+        topic_id: Uuid,
+        position: LedgerPosition,
+        statements: BTreeSet<Uuid>,
+    ) -> Self {
+        Self {
+            topic_id,
+            snapshot_position: position,
+            scope: TopicSnapshotGuardScope::ApprovalOnly,
+            approval_position: None,
+            approval_key: None,
+            deletion_position: None,
+            deletion_roots: BTreeSet::new(),
+            citation_position: Some(position),
+            cited_statements: statements,
+        }
+    }
+
+    /// Whether `event` records or reviews a claim of this guard's topic that
+    /// cites a watched statement.
+    pub fn matches_statement_citation(&self, event: &crate::DomainEvent) -> bool {
+        let (topic_id, cited) = match event {
+            crate::DomainEvent::ClaimRecorded(recorded) => {
+                (recorded.topic_id, recorded.interprets.as_deref())
+            }
+            crate::DomainEvent::ClaimReviewed(reviewed) => {
+                (reviewed.topic_id, reviewed.interprets.as_deref())
+            }
+            _ => return false,
+        };
+        topic_id == self.topic_id
+            && cited.is_some_and(|cited| {
+                cited
+                    .iter()
+                    .any(|citation| self.cited_statements.contains(&citation.statement_id))
+            })
     }
 
     /// Also fence the deletion requests of `roots` committed after
@@ -351,6 +406,24 @@ pub trait ContentStorePort: Send + Sync {
 
     /// The reservation recorded for `key`, if any.
     async fn reservation(&self, key: &BlobKey) -> Result<Option<AttachmentReservation>, PortError>;
+
+    /// Records, durably and before the put is sent, that a put under `key`
+    /// may be in flight and its outcome is not yet known. The writer calls
+    /// [`ContentStorePort::settle_upload_put`] once it has learned the
+    /// outcome; a writer that dies in between leaves the record behind, and
+    /// the removal of the key's material is then never confirmed
+    /// ([`ContentEraserPort::unsettled_uploads`]). An unknown key is a
+    /// `Conflict`; recording twice is idempotent. A port that does not keep
+    /// the record (a test double) never reports an unsettled upload.
+    async fn begin_upload_put(&self, _key: &BlobKey) -> Result<(), PortError> {
+        Ok(())
+    }
+
+    /// The writer learned the outcome of its put under `key`: the record of
+    /// [`ContentStorePort::begin_upload_put`] is removed. Idempotent.
+    async fn settle_upload_put(&self, _key: &BlobKey) -> Result<(), PortError> {
+        Ok(())
+    }
 }
 
 /// One stored body that was removed on a deletion request: the reference and
@@ -406,6 +479,14 @@ pub trait ContentEraserPort: ContentStorePort {
         &self,
         material_id: Uuid,
     ) -> Result<Vec<AttachmentReservation>, PortError>;
+
+    /// The keys among `reserved_uploads(material_id)` whose put began and
+    /// whose writer never settled it ([`ContentStorePort::begin_upload_put`]
+    /// without [`ContentStorePort::settle_upload_put`]): the store may still
+    /// apply that put, so the key's absence is not final, ever.
+    async fn unsettled_uploads(&self, _material_id: Uuid) -> Result<Vec<BlobKey>, PortError> {
+        Ok(Vec::new())
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

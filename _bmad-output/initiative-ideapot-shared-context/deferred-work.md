@@ -241,7 +241,7 @@
 
 ## Deferred from: epic-client-relay 6.5 review (2026-11-06)
 
-- 진술 정정·대체와 새 인용 사이의 phantom 경합: 인용이 없던 무표시 진술의 정정이 snapshot을 잡은 뒤 같은 진술을 처음 인용하는 claim 기록·검토가 먼저 commit되면, 정정은 충돌 없이 commit되어 맥락 전진·재논의·실행 정지가 일어나지 않는다. 인용 주장은 읽기 계산 재검토 사유(`CitedClientStatementChanged`)로 여전히 표시된다. 해결에는 진술 범위 commit guard(새 guard 종류)와 승인된 `topic_guard: None` 계약 변경이 필요하다. 에픽 6 sweep(6.10)이나 별도 스토리에서 다룬다. source_plan: `epic-client-relay/story-statement-correction-plan.md`
+- **해결됨(6.12, 2026-12-22)**: 진술 정정·대체와 새 인용 사이의 phantom 경합: 인용이 없던 무표시 진술의 정정이 snapshot을 잡은 뒤 같은 진술을 처음 인용하는 claim 기록·검토가 먼저 commit되면, 정정은 충돌 없이 commit되어 맥락 전진·재논의·실행 정지가 일어나지 않는다. 인용 주장은 읽기 계산 재검토 사유(`CitedClientStatementChanged`)로 여전히 표시된다. 해결에는 진술 범위 commit guard(새 guard 종류)와 승인된 `topic_guard: None` 계약 변경이 필요하다. 정정·대체 commit에 진술 범위 인용 guard(`TopicSnapshotGuard::statement_citations`)를 붙여 해결했다. source_plan: `epic-client-relay/story-statement-correction-plan.md`, `epic-client-relay/story-citation-correction-fence-plan.md`
 
 ## Deferred from: epic-client-relay 6.6/6.7 gates (2026-11-07)
 
@@ -251,7 +251,7 @@
 
 - 6.1 웹 부품 통합 후보는 **relay와 scope_objection에 동일하게 복제된 명령 장치(`Controller`/`use_controller`/`settle`/`Recovery`/`OutcomeLine`)만** `crate::command`로 해결했다. execution `OutcomeSlot`, reconsideration no-change settle/DOM은 변형이 달라 그대로 둔다(5.11 Design Notes 유지). source_plan: `epic-client-relay/story-refactor-sweep-plan.md`
 - relay raw-input 제어문자 검사의 **복제**는 `ideapot_wire::client_text_has_controls`로 해결했다. 그러나 6.1에서 기록한 **공유 `one_line`/`text_block`/web `command::check`의 trim-first 결함은 해결되지 않았다**(기존 execution·scope objection 등이 앞뒤 제어문자를 조용히 trim한다). 이 결함은 열린 상태이며 별도 bugfix가 모든 caller·경계 표를 고정해야 한다.
-- 6.5 진술 phantom-citation race는 6.10에서도 **미해결 보류**다(새 guard 종류 필요).
+- 6.5 진술 phantom-citation race는 6.10에서도 미해결 보류였고 **6.12에서 해결됐다**(진술 범위 인용 guard).
 - 6.6/6.7 `topic-workbench` 응답 유실 flake는 **원인 미확정, 열린 결함**이다. 6.10 조사: PG compose에서 임시 trace spec(EventSource 래핑, 폼 DOM 교체·메시지 25 ms 폴링, 요청 타임스탬프, CDP `Emulation.setCPUThrottlingRate` rate 4·8)으로 두 응답 유실 구간을 관찰했고, abort를 live `read_topic_workbench` 응답 적용 뒤로 보류한 live-before-abort(rate 1·8)와 기본 abort-before-live 모두에서 폼이 교체되지 않고 draft·command id·“Outcome unknown” 알림이 보존되며 동일 본문이 재전송되어 이벤트가 1회였다(전부 통과). 즉 `workbench.rs`의 live refresh가 폼/메시지를 reset한다는 증거는 없다. 남은 가설: 부하 중 SSE stream 종료 뒤 재연결의 첫 `AccessRecheck`(`crates/server/src/sse/mod.rs`, `resume` 시 `first = AccessRecheck`)가 `live.epoch`를 올려 보호 route 전체를 설계대로 unmount하는 경우(빈 `<p role=alert>`와 일치). `setOffline` blip으로 재연결 강제는 stream이 끊기지 않아 검증하지 못했다. 전체-suite 원순서·기본/제한 CPU 실행과 기존 실패 trace는 orchestrator가 확보해야 한다. `partial-perspective`/`facilitation-mode`/`objection`의 단발 실패는 이번 조사 범위 밖이다. trace 스크립트는 남기지 않았다.
 
 ## Deferred from: epic-artifacts-and-handoff inception (2026-11-07, 사용자 승인 2026-11-08)

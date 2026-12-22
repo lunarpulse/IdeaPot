@@ -4461,6 +4461,12 @@ pub(crate) enum Msg {
     /// A sent share whose material's text was blocked (deletion requested).
     OwnShareMaterialUnavailable,
     // </8.34>
+    // <4.12>
+    /// The request composer's preview waits for the earlier-answer lookup.
+    ExpertLookupPending,
+    /// The lookup is done (answers shown or failed); the preview is asked again.
+    ExpertLookupContinue,
+    // </4.12>
 }
 
 impl Msg {
@@ -8413,6 +8419,10 @@ impl Msg {
         // <8.34>
         Msg::OwnShareMaterialUnavailable,
         // </8.34>
+        // <4.12>
+        Msg::ExpertLookupPending,
+        Msg::ExpertLookupContinue,
+        // </4.12>
     ];
 }
 
@@ -11093,6 +11103,10 @@ fn example_index(msg: &Msg) -> usize {
         // <8.34>
         Msg::OwnShareMaterialUnavailable => 2551,
         // </8.34>
+        // <4.12>
+        Msg::ExpertLookupPending => 2552,
+        Msg::ExpertLookupContinue => 2553,
+        // </4.12>
     }
 }
 

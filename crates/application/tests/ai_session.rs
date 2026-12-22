@@ -5465,3 +5465,195 @@ async fn summary_decides_session_access_again_right_before_the_model_call() {
     );
     assert_eq!(store.event_count(), before, "nothing recorded or charged");
 }
+
+/// Commits through `store` and, when armed, completes a withdrawal of the
+/// topic's approval right after the model-call admission commit returned:
+/// the window between the admission and the provider dispatch.
+struct WithdrawAfterAdmission {
+    store: Arc<MemoryCommitPort>,
+    armed: AtomicBool,
+    owner: Uuid,
+    topic: Uuid,
+}
+#[async_trait]
+impl CommitPort for WithdrawAfterAdmission {
+    async fn acquire_command_guard(
+        &self,
+        key: &IdempotencyKey,
+    ) -> Result<Box<dyn ideapot_application::CommandExecutionGuard>, PortError> {
+        self.store.acquire_command_guard(key).await
+    }
+    async fn lookup_idempotent(
+        &self,
+        key: &IdempotencyKey,
+        digest: [u8; 32],
+    ) -> Result<Option<ideapot_application::CommitReceipt>, PortError> {
+        self.store.lookup_idempotent(key, digest).await
+    }
+    async fn commit(
+        &self,
+        batch: CommitBatch,
+    ) -> Result<ideapot_application::CommitReceipt, PortError> {
+        let admission = batch.events.iter().any(|recorded| {
+            matches!(
+                recorded.event,
+                DomainEvent::AiSession(AiSessionEvent::ModelCallAdmitted(_))
+            )
+        });
+        let receipt = self.store.commit(batch).await?;
+        if admission && self.armed.swap(false, Ordering::SeqCst) {
+            let ids = FakeId::new(9_000, 90_000);
+            ideapot_application::revoke_data_processing(
+                self.store.as_ref(),
+                self.store.as_ref(),
+                &ids,
+                &FakeClock::new(1),
+                &principal(self.owner),
+                ideapot_application::RevokeDataProcessingApproval {
+                    topic_id: self.topic,
+                    provider: "openai".into(),
+                    purpose: "demo".into(),
+                    revoked_by: self.owner,
+                },
+                ids.next_uuid(),
+            )
+            .await
+            .expect("approval withdrawn");
+        }
+        Ok(receipt)
+    }
+}
+
+async fn ask_with_withdrawal_after_admission(
+    withdraw: bool,
+    command: u128,
+) -> (
+    Result<ideapot_application::AiSessionResult, AiSessionCommandError>,
+    usize,
+    Arc<MemoryCommitPort>,
+) {
+    let (store, reader, ids, session) = approved_store_session().await;
+    let commit = WithdrawAfterAdmission {
+        store: Arc::clone(&store),
+        armed: AtomicBool::new(withdraw),
+        owner: reader.owner,
+        topic: reader.topic,
+    };
+    let model = Model {
+        calls: AtomicUsize::new(0),
+        fail: false,
+    };
+    let clock = FakeClock::new(1);
+    let result = ask_question(
+        &ideapot_application::AiSessionModelPorts {
+            commit: &commit,
+            reader: store.as_ref(),
+            workbench: store.as_ref(),
+            content: store.as_ref(),
+            model: &model,
+            ids: &ids,
+            clock: &clock,
+        },
+        &principal(reader.owner),
+        ideapot_application::AskQuestionRequest {
+            session_id: session,
+            ..progress_question(command, "is the approval still in force at dispatch?")
+        },
+    )
+    .await;
+    let calls = model.calls.load(Ordering::SeqCst);
+    (result, calls, store)
+}
+
+fn admitted_debits(store: &MemoryCommitPort) -> usize {
+    store
+        .events()
+        .iter()
+        .filter(|recorded| {
+            matches!(
+                recorded.event,
+                DomainEvent::AiSession(AiSessionEvent::ModelCallAdmitted(_))
+            )
+        })
+        .count()
+}
+
+/// A withdrawal that completes after the admission commit and before the
+/// dispatch leaves the provider uncalled; the admission stays charged like any
+/// other failed call.
+#[tokio::test]
+async fn withdrawal_between_admission_and_dispatch_calls_no_provider_and_stays_charged() {
+    let (result, calls, store) = ask_with_withdrawal_after_admission(true, 85).await;
+    assert_eq!(result, Err(AiSessionCommandError::CallDenied));
+    assert_eq!(calls, 0, "the provider was never entered");
+    assert_eq!(admitted_debits(&store), 1, "the debit is kept");
+    assert!(
+        !store.events().iter().any(|recorded| matches!(
+            recorded.event,
+            DomainEvent::AiSession(AiSessionEvent::QuestionAnswered { .. })
+        )),
+        "no answer was recorded"
+    );
+}
+
+#[tokio::test]
+async fn without_a_withdrawal_the_admitted_call_reaches_the_provider_once() {
+    let (result, calls, store) = ask_with_withdrawal_after_admission(false, 85).await;
+    result.expect("answered");
+    assert_eq!(calls, 1);
+    assert_eq!(admitted_debits(&store), 1);
+}
+
+/// The dispatch gate is not held while the provider answers: a withdrawal
+/// completes during a slow provider response.
+#[tokio::test]
+async fn withdrawal_completes_while_a_dispatched_provider_call_is_pending() {
+    let (store, reader, ids, session) = approved_store_session().await;
+    let (entered, mut entered_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (release, release_rx) = tokio::sync::oneshot::channel();
+    let model = BlockingFirstModel {
+        calls: AtomicUsize::new(0),
+        entered,
+        release_first: tokio::sync::Mutex::new(Some(release_rx)),
+    };
+    let clock = FakeClock::new(1);
+    let withdraw = async {
+        entered_rx.recv().await.expect("the provider was entered");
+        let revoke_ids = FakeId::new(9_000, 90_000);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            ideapot_application::revoke_data_processing(
+                store.as_ref(),
+                store.as_ref(),
+                &revoke_ids,
+                &FakeClock::new(1),
+                &principal(reader.owner),
+                ideapot_application::RevokeDataProcessingApproval {
+                    topic_id: reader.topic,
+                    provider: "openai".into(),
+                    purpose: "demo".into(),
+                    revoked_by: reader.owner,
+                },
+                revoke_ids.next_uuid(),
+            ),
+        )
+        .await
+        .expect("the withdrawal is not blocked by the pending provider call")
+        .expect("approval withdrawn");
+        release.send(()).expect("the call still waits");
+    };
+    let ports = store_ports(store.as_ref(), &model, &ids, &clock);
+    let owner = principal(reader.owner);
+    let (_, _) = tokio::join!(
+        ask_question(
+            &ports,
+            &owner,
+            ideapot_application::AskQuestionRequest {
+                session_id: session,
+                ..progress_question(86, "slow provider")
+            },
+        ),
+        withdraw
+    );
+    assert_eq!(model.calls.load(Ordering::SeqCst), 1);
+}

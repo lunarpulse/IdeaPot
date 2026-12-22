@@ -151,14 +151,27 @@ pub(super) async fn client_relay_correction(
     }
     /// Every event of one command: the stream it lands on, its causation
     /// (the command key, else the relay event it reacts to) and the AD-7
-    /// envelope; no topic-wide guard.
+    /// envelope; and the one narrow guard: the citation watch of a single
+    /// statement, no topic-wide, approval or deletion effect.
     fn assert_headers(
         candidate: &CommitBatch,
         who: Uuid,
         command: u128,
         placement: &[(Uuid, Uuid)],
     ) {
-        assert!(candidate.topic_guard.is_none());
+        let fence = candidate
+            .topic_guard
+            .as_ref()
+            .expect("client_relay_correction: a correction fences new citations");
+        assert_eq!(fence.topic_id, TOPIC);
+        assert!(matches!(
+            fence.scope,
+            crate::TopicSnapshotGuardScope::ApprovalOnly
+        ));
+        assert_eq!(fence.citation_position, Some(fence.snapshot_position));
+        assert_eq!(fence.cited_statements.len(), 1);
+        assert!(fence.approval_position.is_none() && fence.approval_key.is_none());
+        assert!(fence.deletion_position.is_none() && fence.deletion_roots.is_empty());
         assert_eq!(candidate.events.len(), placement.len());
         for (recorded, (stream, causation)) in candidate.events.iter().zip(placement) {
             assert_eq!(recorded.header.stream_id, *stream);
@@ -883,6 +896,14 @@ pub(super) async fn client_relay_correction(
         correction_digest(&first_correction())
     );
     let fix_event_id = fix_batch.events[0].header.event_id;
+    assert_eq!(
+        fix_batch
+            .topic_guard
+            .as_ref()
+            .map(|fence| &fence.cited_statements),
+        Some(&BTreeSet::from([first.statement_id])),
+        "client_relay_correction: the correction fences exactly its statement"
+    );
     assert_headers(
         &fix_batch,
         member,
@@ -1207,6 +1228,14 @@ pub(super) async fn client_relay_correction(
         supersede_digest(1, QUOTE_LATER, SPEAKER_TWO)
     );
     let later_event_id = later_batch.events[0].header.event_id;
+    assert_eq!(
+        later_batch
+            .topic_guard
+            .as_ref()
+            .map(|fence| &fence.cited_statements),
+        Some(&BTreeSet::from([first.statement_id])),
+        "client_relay_correction: the later statement fences the superseded one"
+    );
     assert_headers(
         &later_batch,
         owner,
@@ -1295,6 +1324,7 @@ pub(super) async fn client_relay_correction(
         .await
         .unwrap()
         .unwrap();
+    let pinned_position = pinned.access.authorization_position;
     clear_citations(&p, owner, claim_p, 1).await;
     let before = replay(&p, "client_relay_correction: claim conflict").await;
     let again = Correction {
@@ -1311,7 +1341,15 @@ pub(super) async fn client_relay_correction(
         Err(WorkbenchError::Conflict)
     );
     let failed = observed.last();
-    assert!(failed.topic_guard.is_none());
+    assert_eq!(
+        failed.topic_guard,
+        Some(TopicSnapshotGuard::statement_citations(
+            TOPIC,
+            pinned_position,
+            BTreeSet::from([first.statement_id])
+        )),
+        "client_relay_correction: a correction fences new citations of its statement"
+    );
     assert_eq!(
         declarations(&failed),
         [(TOPIC, 5), (relay, 6), (claim_p, 1), (official, 2)]
@@ -1561,7 +1599,136 @@ pub(super) async fn client_relay_correction(
             .validate_gap_free()
             .unwrap();
     }
+
+    // The first citation of an unmarked answer and its correction race, in
+    // both orders. Citation first: the correction judged on the snapshot
+    // taken before it conflicts on the citation fence (no stream version
+    // moved) and writes nothing; judged again it sees the citing claim,
+    // advances the topic and declares the claim's stream. Correction first:
+    // the citation judged before it conflicts on the relay stream; judged
+    // again it cites the corrected wording and commits.
+    for (citation_first, base) in [(true, 0x6A5A0_u128), (false, 0x6A5B0)] {
+        let p = h.fresh().await;
+        seed(&p, owner, member).await;
+        let ids = FakeId::new(0x6A600, 0x6A600);
+        let live = ObservedCommit::new(p.commit.clone(), false);
+        let race = Commands {
+            p: &p,
+            commit: &live,
+            ids: &ids,
+            clock: &clock,
+            owner,
+            member,
+        };
+        race.register(&FakeId::new(0x6A580, 0x6A580), base)
+            .await
+            .expect("client_relay_correction: race fixture");
+        race.pose(base + 1)
+            .await
+            .expect("client_relay_correction: race question");
+        race.answer(base + 2, QUOTE_ONE, SPEAKER_ONE)
+            .await
+            .expect("client_relay_correction: race answer");
+        let pinned = p
+            .workbench
+            .workbench_snapshot(TOPIC)
+            .await
+            .unwrap()
+            .unwrap();
+        let name = if citation_first {
+            "citation_first"
+        } else {
+            "correction_first"
+        };
+        if citation_first {
+            let claim = race
+                .workbench(
+                    None,
+                    owner,
+                    base + 3,
+                    record_claim(CLAIM_P, cite(&[(1, 1)])),
+                )
+                .await
+                .expect("client_relay_correction: race citation")
+                .target_id;
+            let before = replay(&p, "client_relay_correction: race").await;
+            assert_eq!(
+                race.correct(Some(pinned), member, base + 4, first_correction())
+                    .await
+                    .map(|receipt| corrected(&receipt)),
+                Err(WorkbenchError::Conflict),
+                "client_relay_correction {name}: stale correction conflicts"
+            );
+            assert_eq!(
+                declarations(&live.last()),
+                [(TOPIC, 3), (relay, 2)],
+                "client_relay_correction {name}: only the fence can refuse it"
+            );
+            assert_eq!(
+                replay(&p, "client_relay_correction: race").await.events,
+                before.events,
+                "client_relay_correction {name}: nothing written"
+            );
+            assert_eq!(
+                race.correct(None, member, base + 4, first_correction())
+                    .await
+                    .map(|receipt| corrected(&receipt)),
+                Ok((1, 2, Some(4))),
+                "client_relay_correction {name}: judged again with the cited claim"
+            );
+            assert_eq!(
+                declarations(&live.last())
+                    .iter()
+                    .filter(|(stream, _)| *stream == claim)
+                    .count(),
+                1,
+                "client_relay_correction {name}: the cited claim is reviewed again"
+            );
+            assert_eq!(
+                race.causes().await.len(),
+                1,
+                "client_relay_correction {name}: reconsideration opened"
+            );
+        } else {
+            assert_eq!(
+                race.correct(None, member, base + 4, first_correction())
+                    .await
+                    .map(|receipt| corrected(&receipt)),
+                Ok((1, 2, None))
+            );
+            let before = replay(&p, "client_relay_correction: race").await;
+            assert_eq!(
+                race.workbench(
+                    Some(pinned),
+                    owner,
+                    base + 3,
+                    record_claim(CLAIM_P, cite(&[(1, 1)]))
+                )
+                .await
+                .map(|result| result.target_id),
+                Err(WorkbenchError::Conflict),
+                "client_relay_correction {name}: stale citation conflicts"
+            );
+            assert_eq!(
+                replay(&p, "client_relay_correction: race").await.events,
+                before.events,
+                "client_relay_correction {name}: nothing written"
+            );
+            race.workbench(
+                None,
+                owner,
+                base + 3,
+                record_claim(CLAIM_P, cite(&[(1, 2)])),
+            )
+            .await
+            .expect("client_relay_correction: citation of the corrected wording");
+        }
+        replay(&p, "client_relay_correction: race")
+            .await
+            .validate_gap_free()
+            .unwrap();
+    }
     transcript.push_str(
-        "client_relay_correction: citing_claim_declares_relay not_recorder corrected_batch caused_advance reconsideration_opened execution_halted replay digest_conflict stale_version no_such_statement unrelated_unchanged s02_review_need superseded_batch cause_joins already_superseded claim_conflict relay_conflict s11_alike rollback\n",
+        "client_relay_correction: citing_claim_declares_relay not_recorder corrected_batch caused_advance reconsideration_opened execution_halted replay digest_conflict stale_version no_such_statement unrelated_unchanged s02_review_need superseded_batch cause_joins already_superseded claim_conflict relay_conflict s11_alike rollback citation_first correction_first\n",
     );
 }

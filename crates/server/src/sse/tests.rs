@@ -816,6 +816,52 @@ async fn revoked_session_closes_the_open_connection_and_stops_notifications() {
     );
 }
 
+/// A frame already queued for delivery (client not yet reading) must not be
+/// handed over once the session is revoked: delivery is bound to the live
+/// session, not only to the page fetch that produced the frame.
+#[tokio::test]
+async fn frame_queued_before_revocation_is_not_delivered() {
+    let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (state, reader) = gated_fixture(vec![material(1, false)], 0, Arc::clone(&active));
+    let mut body = subscribe(Extension(state), session_headers())
+        .await
+        .unwrap()
+        .into_response()
+        .into_body()
+        .into_data_stream();
+    assert_eq!(next_notification(&mut body).await.kind, ChangeKind::Resync);
+    // The material frame (with its topic id) is queued; the client is not
+    // reading while the session is revoked.
+    reader.set_watermark(1);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    active.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        matches!(
+            tokio::time::timeout(Duration::from_secs(1), body.next()).await,
+            Ok(None)
+        ),
+        "queued frame must not reach a revoked session; stream must end"
+    );
+}
+
+#[tokio::test]
+async fn initial_frame_queued_before_revocation_is_not_delivered() {
+    let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (state, _) = gated_fixture(Vec::new(), 0, Arc::clone(&active));
+    let mut body = subscribe(Extension(state), session_headers())
+        .await
+        .unwrap()
+        .into_response()
+        .into_body()
+        .into_data_stream();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    active.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(1), body.next()).await,
+        Ok(None)
+    ));
+}
+
 #[tokio::test]
 async fn expired_session_token_and_missing_cookie_are_refused_at_subscribe() {
     let active = Arc::new(std::sync::atomic::AtomicBool::new(false));

@@ -360,7 +360,91 @@ pub async fn run(h: &impl PersistenceHarness, blobs: &dyn BlobEraserPort) -> Str
     commit_faults(&suite, &mut transcript).await;
     target(&suite, &mut transcript).await;
     upload_write_guard(&suite, &mut transcript).await;
+    unsettled_put(&suite, &mut transcript).await;
     transcript
+}
+
+/// A put whose writer never recorded its outcome stays listed for its
+/// material, through reclaim and for every backend alike, until the writer
+/// settles it; recording and settling are idempotent and an unknown key is a
+/// conflict. Only the material's own, non-committed reservations are listed.
+async fn unsettled_put<H: PersistenceHarness>(s: &Suite<'_, H>, transcript: &mut String) {
+    let start = scenario_start_ms(10);
+    let material = Uuid::from_u128(0xA170_0100);
+    let other_material = Uuid::from_u128(0xA170_0101);
+    let reserve = |key: BlobKey, target: Uuid| AttachmentReservation {
+        key,
+        principal_id: s.owner,
+        topic_id: s.topic,
+        state: ReservationState::Reserved,
+        reserved_at_micros: start * 1_000,
+        expires_at_micros: start * 1_000 + TTL_MICROS,
+        target_material_id: Some(target),
+    };
+    let (dead, settled, other) = (
+        BlobKey(Uuid::from_u128(0xA170_0001)),
+        BlobKey(Uuid::from_u128(0xA170_0002)),
+        BlobKey(Uuid::from_u128(0xA170_0003)),
+    );
+    for (key, target) in [
+        (dead, material),
+        (settled, material),
+        (other, other_material),
+    ] {
+        s.p.content
+            .reserve_attachment(&reserve(key, target))
+            .await
+            .expect("attachment_lifecycle_unsettled_put: reserve");
+    }
+    assert_eq!(
+        s.p.content
+            .begin_upload_put(&BlobKey(Uuid::from_u128(0xA170_00FF)))
+            .await,
+        Err(PortError::Conflict),
+        "attachment_lifecycle_unsettled_put: an unknown key is a conflict"
+    );
+    for key in [dead, settled, other] {
+        for _ in 0..2 {
+            s.p.content
+                .begin_upload_put(&key)
+                .await
+                .expect("attachment_lifecycle_unsettled_put: begin is idempotent");
+        }
+    }
+    for _ in 0..2 {
+        s.p.content
+            .settle_upload_put(&settled)
+            .await
+            .expect("attachment_lifecycle_unsettled_put: settle is idempotent");
+    }
+    let eraser = s.harness.content_eraser().await;
+    let listed = eraser
+        .unsettled_uploads(material)
+        .await
+        .expect("attachment_lifecycle_unsettled_put: list");
+    assert_eq!(
+        listed,
+        vec![dead],
+        "attachment_lifecycle_unsettled_put: only the material's unsettled put is listed"
+    );
+    // Reclaiming the expired reservation does not settle the put: the key's
+    // absence proves nothing about a put the store may still apply.
+    s.reclaim_at(start + TTL_MS).await;
+    assert_eq!(
+        s.state(dead, "attachment_lifecycle_unsettled_put").await,
+        ReservationState::Reclaimed
+    );
+    assert_eq!(
+        eraser
+            .unsettled_uploads(material)
+            .await
+            .expect("attachment_lifecycle_unsettled_put: list after reclaim"),
+        vec![dead],
+        "attachment_lifecycle_unsettled_put: reclaim keeps the put unsettled"
+    );
+    transcript.push_str(
+        "attachment_lifecycle_unsettled_put: listed_until_settled survives_reclaim unknown_conflict\n",
+    );
 }
 
 /// The write guard of an upload key blocks the removal pass's probe while a

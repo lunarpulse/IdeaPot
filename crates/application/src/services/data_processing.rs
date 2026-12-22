@@ -15,6 +15,7 @@
 //!   version the preview showed.
 
 use super::ai_session::{hash, map_commit, principal_id, record, AiSessionCommandError};
+use super::model_admission::acquire_dispatch_gate;
 use super::sharing_policy::{load_policy, SharingPolicyError};
 use crate::{
     sharing_policy::workspace_policy_stream_id, AccessReadPort, ActorKind, ApprovalKeyState,
@@ -180,6 +181,12 @@ pub async fn revoke_data_processing(
     }
     let event = ideapot_domain::data_processing::decide_revoke(command)
         .map_err(|error| AiSessionCommandError::Invalid(error.to_string()))?;
+    // Ordered against model dispatches of the key until the withdrawal is
+    // committed (or found unnecessary).
+    let _dispatch_gate =
+        acquire_dispatch_gate(commit, event.topic_id, &event.provider, &event.purpose)
+            .await
+            .map_err(map_commit)?;
     let keys = reader
         .data_processing_keys(event.topic_id)
         .await
@@ -405,6 +412,20 @@ async fn commit_change(
         return Ok(());
     }
     let authority = authorize_admin(ports, actor, change.topic_id()).await?;
+    // A withdrawal is ordered against model dispatches of its key until it
+    // is committed.
+    let _dispatch_gate = match &change {
+        DataProcessingChange::Revoke(command) => Some(
+            acquire_dispatch_gate(
+                ports.commit,
+                command.topic_id,
+                &command.provider,
+                &command.purpose,
+            )
+            .await?,
+        ),
+        DataProcessingChange::Set(_) => None,
+    };
     let event = match (judge(&change, actor)?, &change) {
         (Some(approval), _) => DomainEvent::DataProcessingApprovalSet(approval),
         (None, DataProcessingChange::Revoke(command)) => {

@@ -3,12 +3,17 @@
 //! admission per unique server call id (AD-10), then exactly one provider
 //! dispatch. The debit is kept whatever the provider or the later result
 //! write does; nothing here retries either.
+//!
+//! Dispatch is ordered against a withdrawal of the same approval key by a
+//! dispatch gate (see `acquire_dispatch_gate`): once a withdrawal has
+//! succeeded, no call of that key that has not yet entered the provider
+//! reaches it.
 
 use super::ai_session::{map_commit, principal_id, record, AiSessionCommandError};
 use crate::{
     ports::{
-        CommitBatch, CommitPort, ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord,
-        ModelRequest, PortError, TopicSnapshotGuard,
+        CommandExecutionGuard, CommitBatch, CommitPort, ExpectedStreamVersion, IdempotencyKey,
+        IdempotencyRecord, ModelRequest, PortError, TopicSnapshotGuard,
     },
     AiSessionModelPorts, DomainEvent, ModelAnswer, ModelError, Principal,
 };
@@ -17,6 +22,7 @@ use ideapot_domain::ai_session::{
     ModelCallKind,
 };
 use ideapot_kernel::Uuid;
+use std::task::Poll;
 
 /// Everything one admission commits, frozen by the caller before the call.
 ///
@@ -58,10 +64,36 @@ pub(crate) async fn ensure_not_admitted(
     }
 }
 
+/// The dispatch gate of one approval key: a command guard of the commit port
+/// that a withdrawal holds from its read to its commit and a dispatch holds
+/// from its approval re-check until the provider future was entered. It is
+/// never held across the provider's response, so a slow provider does not
+/// delay a withdrawal. It is as wide as the commit port's command guard: all
+/// instances sharing a Postgres database (advisory lock), all processes
+/// sharing a Turso guard directory, or one process for process-local locking
+/// and the memory store.
+pub(crate) async fn acquire_dispatch_gate(
+    commit: &dyn CommitPort,
+    topic_id: Uuid,
+    provider: &str,
+    purpose: &str,
+) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
+    commit
+        .acquire_command_guard(&IdempotencyKey {
+            principal_id: topic_id,
+            command_type: "ModelDispatchGate".into(),
+            scope_marker: format!("{provider}/{purpose}"),
+            key: Uuid::nil(),
+        })
+        .await
+}
+
 /// Admits one call (one atomic debit of the session budget) and, only when
 /// that commit succeeded and its receipt carries the call id just attempted,
-/// enters the provider once. No await sits between the successful commit and
-/// the provider call. Every error after a positive admission is charged.
+/// enters the provider once. Under the approval key's dispatch gate it first
+/// re-reads the approval: a withdrawal (or change) that committed after the
+/// admission refuses the call, charged, without a provider call. Every error
+/// after a positive admission is charged.
 pub(crate) async fn call_model(
     ports: &AiSessionModelPorts<'_>,
     principal: &Principal,
@@ -80,6 +112,12 @@ pub(crate) async fn call_model(
         before_admission,
     } = slot;
     let owner = principal_id(principal)?;
+    let topic_id = guard.topic_id;
+    let (provider, purpose) = guard
+        .approval_key
+        .clone()
+        .ok_or(AiSessionCommandError::Storage)?;
+    let model_id = request.model_id.clone();
     let call_id = ports.ids.next_uuid();
     let events =
         decide_admit_model_call(state, owner, call_id, key.key, kind, run_id).map_err(|error| {
@@ -153,15 +191,33 @@ pub(crate) async fn call_model(
         // A prior attempt under this key was charged; its outcome is unknown.
         return Err(AiSessionCommandError::CallInterrupted);
     }
-    let answer = ports
-        .model
-        .answer(request)
+    // The gate orders this dispatch against a withdrawal of the same key.
+    // The provider future is entered (polled once) under the gate and then
+    // awaited without it.
+    let gate = acquire_dispatch_gate(ports.commit, topic_id, &provider, &purpose)
         .await
-        .map_err(|error| match error {
-            ModelError::Unavailable | ModelError::InvalidResponse => {
-                AiSessionCommandError::CallUnavailable
-            }
-        })?;
+        .map_err(|_| AiSessionCommandError::CallInterrupted)?;
+    let in_force = ports
+        .reader
+        .current_data_processing(topic_id, &provider, &purpose)
+        .await
+        .map_err(|_| AiSessionCommandError::CallInterrupted)?
+        .is_some_and(|(approval, _)| approval.permits(&provider, &model_id, &purpose, topic_id));
+    if !in_force {
+        return Err(AiSessionCommandError::CallDenied);
+    }
+    let mut dispatch = ports.model.answer(request);
+    let entered = std::future::poll_fn(|cx| Poll::Ready(dispatch.as_mut().poll(cx))).await;
+    drop(gate);
+    let answer = match entered {
+        Poll::Ready(outcome) => outcome,
+        Poll::Pending => dispatch.await,
+    }
+    .map_err(|error| match error {
+        ModelError::Unavailable | ModelError::InvalidResponse => {
+            AiSessionCommandError::CallUnavailable
+        }
+    })?;
     Ok((admitted, answer))
 }
 

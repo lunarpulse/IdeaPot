@@ -2762,6 +2762,10 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         // <8.34>
         Msg::OwnShareMaterialUnavailable => "The original text of this material is no longer available.".into(),
         // </8.34>
+        // <4.12>
+        Msg::ExpertLookupPending => "Checking for earlier answers first. The preview opens when that finishes, unless earlier answers are found.".into(),
+        Msg::ExpertLookupContinue => "Choose Preview request again to continue.".into(),
+        // </4.12>
     }
 }
 

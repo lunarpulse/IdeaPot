@@ -198,9 +198,32 @@ async fn publish_revision_upload(
     if !reservation_is_open(ports.content, &key).await? {
         return Err(RevisionUploadError::NotRevisable);
     }
-    let blob = put_upload(ports, key, bytes)
+    // Recorded before the put is sent and removed only once the writer knows
+    // its outcome: a writer that dies in between leaves the record, and the
+    // removal of the material is then never confirmed (the store may still
+    // apply the put after any check).
+    ports
+        .content
+        .begin_upload_put(&key)
         .await
-        .map_err(RevisionUploadError::Store)?;
+        .map_err(RevisionUploadError::Unavailable)?;
+    let put = put_upload(ports, key, bytes).await;
+    // An answer that proves the put did not publish anything under the key
+    // settles it: a stored object (`Ok`) is found and deleted by the removal
+    // pass, and different bytes already under the key (`Integrity`) mean this
+    // put wrote nothing. A storage failure may be a timeout of a put the
+    // store still applies, so it stays unsettled.
+    if matches!(
+        put,
+        Ok(_) | Err(AttachmentStoreError::Blob(BlobStoreError::Integrity(_)))
+    ) {
+        ports
+            .content
+            .settle_upload_put(&key)
+            .await
+            .map_err(RevisionUploadError::Unavailable)?;
+    }
+    let blob = put.map_err(RevisionUploadError::Store)?;
     let still_open = match reservation_is_open(ports.content, &key).await {
         Ok(open) => open,
         Err(error) => {

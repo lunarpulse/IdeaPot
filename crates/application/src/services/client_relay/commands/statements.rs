@@ -380,7 +380,7 @@ async fn correct_inner(
         events.extend(reaction.events);
         stored.context_topic_version = Some(reaction.topic_version);
     }
-    let committed = commit_judged(
+    let committed = commit_fenced(
         ports,
         principal,
         key,
@@ -392,6 +392,8 @@ async fn correct_inner(
             expected_versions,
             content_writes,
         },
+        &snapshot,
+        statement_id,
     )
     .await?;
     Ok((
@@ -537,7 +539,7 @@ async fn supersede_inner(
         events.extend(reaction.events);
         stored.context_topic_version = Some(reaction.topic_version);
     }
-    let committed = commit_judged(
+    let committed = commit_fenced(
         ports,
         principal,
         key,
@@ -549,6 +551,8 @@ async fn supersede_inner(
             expected_versions,
             content_writes,
         },
+        &snapshot,
+        superseded_id,
     )
     .await?;
     Ok((

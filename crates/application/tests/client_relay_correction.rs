@@ -51,9 +51,9 @@ use ideapot_application::{
     PartialPerspective, PortError, PoseClientQuestionRequest, Principal, ReconsiderationEvent,
     RecordClientAnswerRequest, RecordClientOpinionRequest, RecordedDomainEvent,
     RegisterExecutionRequest, Reversibility, SupersedeClientStatementRequest, TopicAccessSnapshot,
-    TopicAgreementService, TopicCommandPorts, TopicUnderstandingService, TopicWorkbenchService,
-    UnderstandingReads, Uuid, WorkbenchCommandPorts, WorkbenchError, WorkbenchReadPort,
-    WorkbenchSnapshot,
+    TopicAgreementService, TopicCommandPorts, TopicSnapshotGuard, TopicUnderstandingService,
+    TopicWorkbenchService, UnderstandingReads, Uuid, WorkbenchCommandPorts, WorkbenchError,
+    WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_wire::{
@@ -1065,6 +1065,17 @@ impl Fixture {
         supersede_client_statement(&self.ports(), &human(who), request).await
     }
 
+    /// The only guard a command on statement `number` may submit: the
+    /// citation watch of that statement from the current ledger head, with no
+    /// topic-wide, approval or deletion effect.
+    async fn fence(&self, number: u64) -> TopicSnapshotGuard {
+        TopicSnapshotGuard::statement_citations(
+            self.topic,
+            self.snapshot().await.access.authorization_position,
+            BTreeSet::from([self.statement(number).1.statement_id]),
+        )
+    }
+
     async fn snapshot(&self) -> WorkbenchSnapshot {
         self.store
             .workbench_snapshot(self.topic)
@@ -1264,6 +1275,7 @@ async fn a_cited_answer_corrected_by_its_recorder_advances_opens_and_halts_in_on
     let (recorded_event, recorded) = f.statement(1);
     let request = f.correct_request(1, 1);
     let command = request.command_id;
+    let fence = f.fence(1).await;
     let recording = Recording::new(&f);
     let receipt = correct_client_statement(&recording.ports(), &human(C), request.clone())
         .await
@@ -1299,7 +1311,11 @@ async fn a_cited_answer_corrected_by_its_recorder_advances_opens_and_halts_in_on
     );
 
     let batch = recording.batch();
-    assert!(batch.topic_guard.is_none(), "no topic-wide guard");
+    assert_eq!(
+        batch.topic_guard,
+        Some(fence),
+        "only the corrected statement's citations are fenced"
+    );
     assert_eq!(
         batch.expected_versions, declared_before,
         "topic, relay, each citing claim in record order, then the reaction streams"
@@ -1507,6 +1523,7 @@ async fn an_unrelated_correction_writes_only_the_relay_stream() {
     let relay = f.relay_stream();
     let relay_version = f.stream_version(relay);
     let official = f.stream_version(official_stream_id(f.topic));
+    let fence = f.fence(1).await;
     let recording = Recording::new(&f);
     let receipt = correct_client_statement(&recording.ports(), &human(C), f.correct_request(1, 1))
         .await
@@ -1522,6 +1539,7 @@ async fn an_unrelated_correction_writes_only_the_relay_stream() {
     let json = serde_json::to_string(&receipt).unwrap();
     assert!(!json.contains("context_topic_version"), "{json}");
     let batch = recording.batch();
+    assert_eq!(batch.topic_guard, Some(fence));
     assert_eq!(
         batch.expected_versions,
         vec![expected(f.topic, a), expected(relay, relay_version)],
@@ -1551,12 +1569,14 @@ async fn a_marked_statement_correction_advances_without_declaring_its_marked_str
     assert_eq!(f.answer(C, ANSWER, marks).await, 1);
     let a = f.version().await;
     let relay_version = f.stream_version(f.relay_stream());
+    let fence = f.fence(1).await;
     let recording = Recording::new(&f);
     let receipt = correct_client_statement(&recording.ports(), &human(C), f.correct_request(1, 1))
         .await
         .unwrap();
     assert_eq!(receipt.context_topic_version, Some(a + 1));
     let batch = recording.batch();
+    assert_eq!(batch.topic_guard, Some(fence));
     assert_eq!(
         batch.expected_versions[..2],
         [
@@ -1862,6 +1882,7 @@ async fn a_later_statement_supersedes_a_marked_answer_in_the_same_batch() {
     let relay_version = f.stream_version(relay);
     let request = f.supersede_request(1, Vec::new());
     let command = request.command_id;
+    let fence = f.fence(1).await;
     let recording = Recording::new(&f);
     // Any member may record what the client said later.
     let receipt = supersede_client_statement(&recording.ports(), &human(D), request.clone())
@@ -1882,7 +1903,11 @@ async fn a_later_statement_supersedes_a_marked_answer_in_the_same_batch() {
         "the statement id, the quote and speaker references, then the event id"
     );
     let batch = recording.batch();
-    assert!(batch.topic_guard.is_none());
+    assert_eq!(
+        batch.topic_guard,
+        Some(fence),
+        "only the superseded statement's citations are fenced"
+    );
     assert_eq!(
         batch.expected_versions[..2],
         [expected(f.topic, t1), expected(relay, relay_version)]
@@ -2003,6 +2028,7 @@ async fn an_unrelated_later_statement_is_one_relay_event() {
     assert_eq!(f.answer(C, ANSWER, Vec::new()).await, 1);
     let a = f.version().await;
     let relay_version = f.stream_version(f.relay_stream());
+    let fence = f.fence(1).await;
     let recording = Recording::new(&f);
     let receipt = supersede_client_statement(
         &recording.ports(),
@@ -2022,6 +2048,7 @@ async fn an_unrelated_later_statement_is_one_relay_event() {
     let json = serde_json::to_string(&receipt).unwrap();
     assert!(!json.contains("context_topic_version"), "{json}");
     let batch = recording.batch();
+    assert_eq!(batch.topic_guard, Some(fence));
     assert_eq!(
         batch.expected_versions,
         vec![
@@ -2042,12 +2069,14 @@ async fn a_later_statement_marking_a_claim_takes_the_marked_batch() {
     let a = f.version().await;
     let claim_version = f.stream_version(f.claim_a);
     let request = f.supersede_request(1, vec![f.claim_mark(f.claim_a)]);
+    let fence = f.fence(1).await;
     let recording = Recording::new(&f);
     let receipt = supersede_client_statement(&recording.ports(), &human(C), request.clone())
         .await
         .unwrap();
     assert_eq!(receipt.context_topic_version, Some(a + 1));
     let batch = recording.batch();
+    assert_eq!(batch.topic_guard, Some(fence));
     assert_eq!(
         batch.expected_versions[..3],
         [
@@ -2133,6 +2162,55 @@ async fn a_correction_conflicts_with_a_citing_claim_review_committed_after_its_s
     // Judged again, it reacts on the claim's new stream version.
     let receipt = f.correct(C, request).await.unwrap();
     assert!(receipt.context_topic_version.is_some());
+}
+
+#[tokio::test]
+async fn a_correction_conflicts_with_the_first_citation_of_its_statement_committed_after_its_snapshot(
+) {
+    let f = Arc::new(Fixture::official().await);
+    assert_eq!(f.answer(C, ANSWER, Vec::new()).await, 1);
+    let request = f.correct_request(1, 1);
+    let hold = f.store.hold_next_commit_at(CommitStage::TransactionCommit);
+    let writer = f.clone();
+    let pending_request = request.clone();
+    let pending = tokio::spawn(async move { writer.correct(C, pending_request).await });
+    hold.wait_held().await;
+    // Nothing cited the answer when the correction took its snapshot.
+    let p = f
+        .workbench(OWNER, record_claim(P_TEXT, UNCERTAINTY, vec![cite(1, 1)]))
+        .await;
+    let count = f.store.event_count();
+    hold.release();
+    assert_eq!(pending.await.unwrap(), Err(WorkbenchError::Conflict));
+    assert_eq!(f.store.event_count(), count, "only the citation committed");
+    // Judged again, the cited claim is part of the reaction.
+    let receipt = f.correct(C, request).await.unwrap();
+    assert!(receipt.context_topic_version.is_some());
+    assert_eq!(f.openings(), 1);
+    assert_eq!(
+        review_need(&f.s02(OWNER).await, p),
+        Some(ClaimReviewNeedWire::CitedClientStatementChanged)
+    );
+}
+
+#[tokio::test]
+async fn a_citation_of_another_statement_does_not_conflict_with_a_correction() {
+    let f = Arc::new(Fixture::official().await);
+    assert_eq!(f.answer(C, ANSWER, Vec::new()).await, 1);
+    assert_eq!(f.answer(C, ANSWER, Vec::new()).await, 2);
+    let hold = f.store.hold_next_commit_at(CommitStage::TransactionCommit);
+    let writer = f.clone();
+    let request = f.correct_request(1, 1);
+    let pending = tokio::spawn(async move { writer.correct(C, request).await });
+    hold.wait_held().await;
+    f.workbench(OWNER, record_claim(P_TEXT, UNCERTAINTY, vec![cite(2, 1)]))
+        .await;
+    hold.release();
+    let receipt = pending.await.unwrap().unwrap();
+    assert_eq!(
+        receipt.context_topic_version, None,
+        "answer 1 stays unrelated"
+    );
 }
 
 #[tokio::test]

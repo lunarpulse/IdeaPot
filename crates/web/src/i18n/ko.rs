@@ -2740,6 +2740,10 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         // <8.34>
         Msg::OwnShareMaterialUnavailable => "이 자료의 원문은 더 이상 이용할 수 없습니다.".into(),
         // </8.34>
+        // <4.12>
+        Msg::ExpertLookupPending => "먼저 이전 답을 찾는 중입니다. 이전 답이 없으면 찾기가 끝나는 대로 미리보기가 열립니다.".into(),
+        Msg::ExpertLookupContinue => "계속하려면 요청 미리보기를 다시 선택하세요.".into(),
+        // </4.12>
     }
 }
 

@@ -233,6 +233,17 @@ pub(crate) struct ExpertRequestDraft {
     pub(crate) reason: String,
 }
 
+/// What a press of "Preview request" is waiting for: the earlier-answer lookup
+/// of the current question text. `Waiting` opens the preview when the lookup
+/// ends empty; when it ends with answers or a failure they are shown first and
+/// the press is `Held` for the person to repeat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PreviewIntent {
+    Idle,
+    Waiting,
+    Held,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ExpertEdit {
     Recipient(String),
@@ -580,6 +591,8 @@ pub(crate) fn ExpertRequestComposer(
         reason: draft.reason.clone(),
     };
     let form = use_form(expert.forms.request, turn_key, topic, BASE.to_owned(), 0);
+    let mut intent = use_signal(|| PreviewIntent::Idle);
+    let mut looked_up = use_signal(|| None::<String>);
     let (shown, issues, status, busy) = form.shown(&ctx);
     let candidates = match &*read.read() {
         Some(Ok(list)) => Candidates {
@@ -676,6 +689,7 @@ pub(crate) fn ExpertRequestComposer(
                 chosen.clone(),
             )
         });
+    let lookup_key = reuse.as_ref().map(|(key, _)| key.clone());
     let opener = format!("expert-request-opener-{}", draft.index);
     let turn_id = draft.turn_id.clone();
     rsx! {
@@ -715,18 +729,59 @@ pub(crate) fn ExpertRequestComposer(
                     candidates,
                     prefilled: draft.prefilled,
                     cancel_blocked,
-                    onedit: move |edit| editing.edit(&edit_ctx, edit),
+                    onedit: move |edit| {
+                        intent.set(PreviewIntent::Idle);
+                        editing.edit(&edit_ctx, edit)
+                    },
                     onsubmit: move |_| {
                         if reviewing.review(&review_ctx) {
-                            let mut previewing = expert.previewing;
-                            previewing.set(true);
+                            // The preview waits for the lookup of this question text.
+                            let resolved = lookup_key
+                                .as_ref()
+                                .is_none_or(|key| looked_up.peek().as_ref() == Some(key));
+                            if resolved {
+                                intent.set(PreviewIntent::Idle);
+                                let mut previewing = expert.previewing;
+                                previewing.set(true);
+                            } else {
+                                intent.set(PreviewIntent::Waiting);
+                            }
                         }
                     },
                     oncancel: move |_| expert.cancel_composer(&turn_id, &opener),
+                    if intent() == PreviewIntent::Waiting {
+                        FeedbackMessage {
+                            id: "expert-request-lookup-notice",
+                            tone: Tone::Info,
+                            text: t.get(Msg::ExpertLookupPending).into_owned(),
+                        }
+                    }
+                    if intent() == PreviewIntent::Held {
+                        FeedbackMessage {
+                            id: "expert-request-lookup-notice",
+                            tone: Tone::Info,
+                            text: t.get(Msg::ExpertLookupContinue).into_owned(),
+                        }
+                    }
                     if let Some((key, chosen)) = reuse {
                         for key in [key] {
                             crate::answer_reuse::ExpertAnswerReuse {
                                 key: "{key}",
+                                onsettled: {
+                                    let key = key.clone();
+                                    move |outcome| {
+                                        looked_up.set(Some(key.clone()));
+                                        if *intent.peek() == PreviewIntent::Waiting {
+                                            if outcome == crate::answer_reuse::LookupOutcome::Empty {
+                                                intent.set(PreviewIntent::Idle);
+                                                let mut previewing = expert.previewing;
+                                                previewing.set(true);
+                                            } else {
+                                                intent.set(PreviewIntent::Held);
+                                            }
+                                        }
+                                    }
+                                },
                                 id_prefix: "composer",
                                 topic_id: session.topic_id.clone(),
                                 question: shown.question.clone(),

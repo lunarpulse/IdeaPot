@@ -268,6 +268,64 @@ test("earlier expert answers are offered only between the two parties, with attr
   } finally { await fixture.close(); }
 });
 
+test("the request preview waits for the earlier-answer lookup of the current question and shows what it finds first", async ({ browser }) => {
+  test.setTimeout(180_000);
+  const fixture = await setup(browser);
+  try {
+    const [owner, observer] = fixture.pages;
+    await openSession(owner);
+    await ask<Session>(owner, `Private held lookup question ${fixture.unique}`);
+    const question = `Q-${fixture.unique}`;
+    const answer = `A-${fixture.unique}`;
+    const sent = await sendRequest(owner, handles[1], question, `Reason-${fixture.unique}`);
+    await answerRequest(observer, sent, answer);
+    await expect(sentItem(owner, question).getByText(`Answer: ${answer}`, { exact: true })).toBeVisible();
+
+    const pattern = "**/*find_expert_answer_candidates*";
+    const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+    const { promise: intercepted, resolve: held } = Promise.withResolvers<void>();
+    await owner.route(pattern, async route => {
+      held();
+      await gate;
+      await route.continue();
+    });
+    const listed = owner.waitForResponse(response => response.request().method() === "POST" && response.url().includes("list_expert_candidates"));
+    await opener(owner, 1).click();
+    expect((await listed).ok()).toBe(true);
+    const expertForm = composer(owner).getByRole("form", { name: "Expert request", exact: true });
+    await expertForm.getByRole("textbox", { name: "Question for the expert", exact: true }).fill(question);
+    await expertForm.getByRole("textbox", { name: "Reason for asking", exact: true }).fill(`Reason again ${fixture.unique}`);
+    await expertForm.getByRole("radio", { name: handles[1], exact: true }).check();
+    await intercepted;
+
+    // Preview is pressed while the lookup is held: nothing opens and the person is told why.
+    await expertForm.getByRole("button", { name: "Preview request", exact: true }).click();
+    await expect(composer(owner).getByRole("status").filter({ hasText: "Checking for earlier answers first." })).toBeVisible();
+    await expect(requestPreview(owner)).toHaveCount(0);
+    const reuse = composer(owner).getByRole("region", { name: `Earlier expert answers you and ${handles[1]} can see`, exact: true });
+    await expect(reuse).toHaveCount(0);
+
+    // Released with a prior answer: it is shown first and the preview still waits for a second press.
+    release();
+    await expect(reuse.getByText(`Answer: ${answer}`, { exact: true })).toBeVisible();
+    await expect(composer(owner).getByText("Choose Preview request again to continue.", { exact: true })).toBeVisible();
+    await expect(requestPreview(owner)).toHaveCount(0);
+    await expertForm.getByRole("button", { name: "Preview request", exact: true }).click();
+    await expect(requestPreview(owner).getByText(`Question: ${question}`, { exact: true })).toBeVisible();
+
+    // A failed lookup is shown and the person can continue.
+    await owner.unroute(pattern);
+    await requestPreview(owner).getByRole("button", { name: "Edit request", exact: true }).click();
+    await owner.route(pattern, route => route.fulfill({ status: 500, body: "lookup failed" }));
+    await expertForm.getByRole("textbox", { name: "Question for the expert", exact: true }).fill(`${question} changed`);
+    await expertForm.getByRole("button", { name: "Preview request", exact: true }).click();
+    await expect(composer(owner).getByRole("alert").filter({ hasText: "Earlier answers could not be loaded." })).toBeVisible();
+    await expect(requestPreview(owner)).toHaveCount(0);
+    await expertForm.getByRole("button", { name: "Preview request", exact: true }).click();
+    await expect(requestPreview(owner).getByText(`Question: ${question} changed`, { exact: true })).toBeVisible();
+  } finally { await fixture.close(); }
+});
+
 test("declines, withdrawals and responder removal leave only states, never answer bodies", async ({ browser }) => {
   test.setTimeout(240_000);
   const fixture = await setup(browser);

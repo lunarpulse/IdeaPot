@@ -1456,7 +1456,8 @@ async fn outstanding_put_expired_reservation_that_is_still_reserved_is_not_ended
 }
 
 #[tokio::test]
-async fn outstanding_put_of_a_writer_that_is_gone_does_not_hold_back_the_expired_upload() {
+async fn outstanding_put_of_a_writer_that_is_gone_keeps_the_deletion_incomplete_whatever_the_store_does_later(
+) {
     let case = PutCase::new().await;
     let upload_key = case.watched;
 
@@ -1474,17 +1475,51 @@ async fn outstanding_put_of_a_writer_that_is_gone_does_not_hold_back_the_expired
     // The writer dies with its put outstanding.
     drop(writer);
     case.w.clock.set_time(10_000);
-    let report = case.pass(cause).await;
+    let unknown = BlobState::Unconfirmed(BlobUnconfirmed::UploadOutcomeUnknown);
 
+    // The remote put had not landed yet: the key reads absent, and still the
+    // deletion is not complete, because the put may be applied later.
+    let first = case.pass(cause).await;
     assert_eq!(
-        UploadCase::upload_states(&report),
-        vec![(upload_key, BlobState::Removed)],
-        "nothing can publish any more: the expired upload is confirmed"
+        UploadCase::upload_states(&first),
+        vec![(upload_key, unknown)],
+        "an upload whose put outcome is unknown is never confirmed removed"
     );
-    assert!(report.blobs_removed());
+    assert!(!first.blobs_removed());
+
+    // The store completes the dead writer's put after the pass ran.
+    case.gated
+        .inner
+        .put(upload_key, payload("late revision"))
+        .await
+        .unwrap();
+    // The probe carries no digest, so a stored object reads as `Integrity`.
+    assert!(
+        !matches!(
+            case.gated.inner.stored(&case.probe()).await,
+            Err(BlobStoreError::Missing(_))
+        ),
+        "the late put published the object"
+    );
+    let second = case.pass(cause).await;
+    assert_eq!(
+        UploadCase::upload_states(&second),
+        vec![(upload_key, unknown)],
+        "the pass removes the late object and still does not call the deletion complete"
+    );
+    assert!(!second.blobs_removed());
     assert_eq!(
         case.gated.inner.stored(&case.probe()).await,
-        Err(BlobStoreError::Missing(upload_key))
+        Err(BlobStoreError::Missing(upload_key)),
+        "the next pass removed the late object"
     );
+
+    // A put that lands after the last pass is again not reported as removed.
+    case.gated
+        .inner
+        .put(upload_key, payload("late revision"))
+        .await
+        .unwrap();
+    assert!(!case.pass(cause).await.blobs_removed());
     case.assert_bystander_untouched().await;
 }

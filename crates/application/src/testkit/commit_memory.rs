@@ -101,6 +101,8 @@ struct State {
     erased: HashMap<(Uuid, u64), Uuid>,
     attachments: HashMap<(Uuid, u64), MaterialAttachment>,
     reservations: HashMap<BlobKey, AttachmentReservation>,
+    /// Keys whose put began and was not settled by its writer (8.40).
+    unsettled_puts: HashSet<BlobKey>,
     idempotency: HashMap<IdempotencyKey, ([u8; 32], CommitReceipt)>,
     versions: HashMap<Uuid, u64>,
     /// First-topic attribution for ordinary streams; additive topics for
@@ -376,6 +378,9 @@ impl CommitPort for MemoryCommitPort {
                     || guard.deletion_position.is_some_and(|requested| {
                         position.0 > requested.0 && guard.matches_deletion_request(&event.event)
                     })
+                    || guard.citation_position.is_some_and(|cited| {
+                        position.0 > cited.0 && guard.matches_statement_citation(&event.event)
+                    })
             });
             if tripped {
                 return Err(PortError::Conflict);
@@ -578,6 +583,22 @@ impl ContentEraserPort for MemoryCommitPort {
         uploads.sort_by_key(|reservation| (reservation.reserved_at_micros, reservation.key.0));
         Ok(uploads)
     }
+
+    async fn unsettled_uploads(&self, material_id: Uuid) -> Result<Vec<BlobKey>, PortError> {
+        let state = self.state.lock();
+        let mut keys: Vec<BlobKey> = state
+            .reservations
+            .values()
+            .filter(|reservation| {
+                reservation.target_material_id == Some(material_id)
+                    && reservation.state != ReservationState::Committed
+                    && state.unsettled_puts.contains(&reservation.key)
+            })
+            .map(|reservation| reservation.key)
+            .collect();
+        keys.sort();
+        Ok(keys)
+    }
 }
 
 #[async_trait]
@@ -667,6 +688,20 @@ impl ContentStorePort for MemoryCommitPort {
 
     async fn reservation(&self, key: &BlobKey) -> Result<Option<AttachmentReservation>, PortError> {
         Ok(self.state.lock().reservations.get(key).cloned())
+    }
+
+    async fn begin_upload_put(&self, key: &BlobKey) -> Result<(), PortError> {
+        let mut state = self.state.lock();
+        if !state.reservations.contains_key(key) {
+            return Err(PortError::Conflict);
+        }
+        state.unsettled_puts.insert(*key);
+        Ok(())
+    }
+
+    async fn settle_upload_put(&self, key: &BlobKey) -> Result<(), PortError> {
+        self.state.lock().unsettled_puts.remove(key);
+        Ok(())
     }
 }
 

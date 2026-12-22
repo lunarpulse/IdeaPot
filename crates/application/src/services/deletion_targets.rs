@@ -177,6 +177,12 @@ pub struct ReservedUpload {
     /// re-read the reservation). Expiry alone does not end a write: it only
     /// ends the right to commit. Only then can the key's absence be final.
     pub write_ended: bool,
+    /// The upload's put began and its writer never recorded the outcome (the
+    /// writer died, or lost the answer, with the put possibly in flight).
+    /// The store can apply such a put after any check, whether or not the
+    /// key reads absent now, so the key is never confirmed removed and the
+    /// deletion stays incomplete. There is no override.
+    pub outcome_unknown: bool,
 }
 
 /// Everything one request makes removable, read from one snapshot.
@@ -441,6 +447,7 @@ impl RemovalTargets {
         now_micros: i64,
     ) -> Result<Self, PortError> {
         let reserved = content.reserved_uploads(self.material_id).await?;
+        let unsettled = content.unsettled_uploads(self.material_id).await?;
         let mut uploads = Vec::new();
         for reservation in reserved {
             if reservation.principal_id != self.registrant || reservation.topic_id != self.topic_id
@@ -453,6 +460,7 @@ impl RemovalTargets {
             uploads.push(ReservedUpload {
                 key: reservation.key,
                 write_ended,
+                outcome_unknown: unsettled.contains(&reservation.key),
             });
         }
         self.uploads = uploads;

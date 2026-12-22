@@ -1,6 +1,13 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! AD-15: one bounded, ledger-backed notification channel per connection.
-use std::{convert::Infallible, sync::Arc, time::Duration};
+use std::{
+    convert::Infallible,
+    future::Future,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+    time::Duration,
+};
 
 use axum::{
     extract::Extension,
@@ -19,7 +26,7 @@ use ideapot_application::{
 };
 use ideapot_wire::{ChangeKind, ChangeNotificationWire};
 use tokio::sync::{broadcast, mpsc};
-use tokio_stream::wrappers::ReceiverStream;
+use tokio_stream::Stream;
 
 pub const SSE_PATH: &str = "/api/events";
 pub const LAST_EVENT_ID: &str = "last-event-id";
@@ -31,6 +38,64 @@ pub trait SessionLifetimePort: Send + Sync {
     /// Whether the session token is still active. A storage failure must
     /// read as revoked: the safe direction is to close the connection.
     async fn session_active(&self, token: &str) -> bool;
+}
+
+type Frame = Result<Event, Infallible>;
+type SessionCheck = Pin<Box<dyn Future<Output = bool> + Send>>;
+
+/// Frame queue consumer that re-validates the session after a frame is
+/// dequeued and before it is handed to the client. A frame queued while the
+/// session was live is dropped, and the stream ends, once the session is no
+/// longer active: no topic id or notification outlives its session.
+struct SessionBoundStream {
+    rx: mpsc::Receiver<Frame>,
+    session: Option<(Arc<dyn SessionLifetimePort>, String)>,
+    held: Option<Frame>,
+    check: Option<SessionCheck>,
+    ended: bool,
+}
+
+impl Stream for SessionBoundStream {
+    type Item = Frame;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Frame>> {
+        let this = &mut *self;
+        loop {
+            if this.ended {
+                return Poll::Ready(None);
+            }
+            if let Some(check) = this.check.as_mut() {
+                let Poll::Ready(active) = check.as_mut().poll(cx) else {
+                    return Poll::Pending;
+                };
+                this.check = None;
+                let frame = this.held.take();
+                if active {
+                    return Poll::Ready(frame);
+                }
+                tracing::info!("sse session expired or revoked before delivery");
+                this.ended = true;
+                this.rx.close();
+                return Poll::Ready(None);
+            }
+            match this.rx.poll_recv(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(None) => return Poll::Ready(None),
+                Poll::Ready(Some(frame)) => match &this.session {
+                    None => return Poll::Ready(Some(frame)),
+                    Some((lifetime, token)) => {
+                        let lifetime = Arc::clone(lifetime);
+                        let token = token.clone();
+                        this.held = Some(frame);
+                        this.check =
+                            Some(Box::pin(
+                                async move { lifetime.session_active(&token).await },
+                            ));
+                    }
+                },
+            }
+        }
+    }
 }
 
 const DEFAULT_RECONCILE_INTERVAL: Duration = Duration::from_millis(250);
@@ -292,6 +357,7 @@ pub async fn subscribe(
             return Err(StatusCode::UNAUTHORIZED);
         }
     }
+    let session = state.session_lifetime.clone().zip(session_token.clone());
     let (tx, rx) = mpsc::channel(1);
     let span = tracing::info_span!("sse.connection", principal_id = %principal_id);
     tokio::spawn(tracing::Instrument::instrument(
@@ -394,8 +460,14 @@ pub async fn subscribe(
         },
         span,
     ));
-    Ok(Sse::new(ReceiverStream::new(rx))
-        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
+    Ok(Sse::new(SessionBoundStream {
+        rx,
+        session,
+        held: None,
+        check: None,
+        ended: false,
+    })
+    .keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
 }
 
 #[cfg(test)]

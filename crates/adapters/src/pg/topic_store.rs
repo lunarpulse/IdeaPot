@@ -652,7 +652,39 @@ impl CommitPort for PgTopicStore {
                 }
                 _ => false,
             };
-            let tripped = tripped || approval_tripped || deletion_tripped;
+            let citation_tripped = match guard.citation_position {
+                Some(cited) if !guard.cited_statements.is_empty() => {
+                    let cited = i64::try_from(cited.0).map_err(storage_error)?;
+                    let rows = sqlx::query(
+                        "SELECT stream_id, schema_version, event_type, actor_kind, actor_id, \
+                                payload, metadata, event_id, causation_id, correlation_id, \
+                                (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis, \
+                                (EXTRACT(EPOCH FROM recorded_at) * 1000000)::bigint AS recorded_at_micros \
+                         FROM events WHERE sequence_number > $1 \
+                           AND event_type IN ('ClaimRecorded', 'ClaimReviewed') \
+                           AND metadata->'event'->>'topic_id' = $2 \
+                         ORDER BY sequence_number",
+                    )
+                    .bind(cited)
+                    .bind(guard.topic_id.to_string())
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(database_error)?;
+                    let mut matched = false;
+                    for row in rows {
+                        // Never trust metadata without checking its canonical
+                        // event against the hash-bound payload.
+                        let record = super::ledger::decode_recorded_row(&row)?;
+                        if guard.matches_statement_citation(&record.event) {
+                            matched = true;
+                            break;
+                        }
+                    }
+                    matched
+                }
+                _ => false,
+            };
+            let tripped = tripped || approval_tripped || deletion_tripped || citation_tripped;
             if tripped {
                 tracing::Span::current().record("conflict", true);
                 return Err(PortError::Conflict);
@@ -950,6 +982,22 @@ impl ContentEraserPort for PgTopicStore {
         .map_err(database_error)?
         .iter()
         .map(reservation_row)
+        .collect()
+    }
+
+    async fn unsettled_uploads(&self, material_id: Uuid) -> Result<Vec<BlobKey>, PortError> {
+        sqlx::query_scalar::<_, String>(
+            "SELECT r.blob_key FROM attachment_reservation r \
+             JOIN attachment_put_unsettled u ON u.blob_key = r.blob_key \
+             WHERE r.target_material_id = $1 AND r.state <> 'committed' \
+             ORDER BY r.blob_key",
+        )
+        .bind(material_id.to_string())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(database_error)?
+        .iter()
+        .map(|key| super::ledger::parse_canonical_uuid("blob_key", key).map(BlobKey))
         .collect()
     }
 }
@@ -1336,6 +1384,33 @@ impl ContentStorePort for PgTopicStore {
             claimed.append(&mut fresh);
         }
         Ok(claimed)
+    }
+
+    async fn begin_upload_put(&self, key: &BlobKey) -> Result<(), PortError> {
+        let recorded = sqlx::query(
+            "INSERT INTO attachment_put_unsettled (blob_key) \
+             SELECT blob_key FROM attachment_reservation WHERE blob_key = $1 \
+             ON CONFLICT (blob_key) DO UPDATE SET blob_key = EXCLUDED.blob_key",
+        )
+        .bind(key.0.to_string())
+        .execute(&self.pool)
+        .await
+        .map_err(database_error)?
+        .rows_affected();
+        if recorded == 1 {
+            Ok(())
+        } else {
+            Err(PortError::Conflict)
+        }
+    }
+
+    async fn settle_upload_put(&self, key: &BlobKey) -> Result<(), PortError> {
+        sqlx::query("DELETE FROM attachment_put_unsettled WHERE blob_key = $1")
+            .bind(key.0.to_string())
+            .execute(&self.pool)
+            .await
+            .map_err(database_error)?;
+        Ok(())
     }
 
     async fn finish_reclaim(&self, key: &BlobKey) -> Result<(), PortError> {

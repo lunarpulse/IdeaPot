@@ -559,7 +559,35 @@ async fn commit_batch(
             }
             _ => false,
         };
-        let tripped = tripped || approval_tripped || deletion_tripped;
+        let citation_tripped = match guard.citation_position {
+            Some(cited) if !guard.cited_statements.is_empty() => {
+                let cited = i64::try_from(cited.0).map_err(storage_error)?;
+                let rows = query(
+                    connection,
+                    "SELECT sequence_number,stream_id,stream_version,schema_version,event_type,\
+                            actor_kind,actor_id,payload,metadata,recorded_at \
+                     FROM events WHERE sequence_number > ? \
+                     AND event_type IN ('ClaimRecorded', 'ClaimReviewed') \
+                     AND json_extract(metadata, '$.event.topic_id') = ? \
+                     ORDER BY sequence_number",
+                    vec![I(cited), T(guard.topic_id.to_string())],
+                )
+                .await?;
+                let mut matched = false;
+                for row in rows {
+                    // Decode checks the reconstructed metadata event against
+                    // the canonical, hash-bound payload before matching.
+                    let record = super::ledger::decode(&row)?;
+                    if guard.matches_statement_citation(&record.event) {
+                        matched = true;
+                        break;
+                    }
+                }
+                matched
+            }
+            _ => false,
+        };
+        let tripped = tripped || approval_tripped || deletion_tripped || citation_tripped;
         if tripped {
             return Err(PortError::Conflict);
         }
@@ -864,6 +892,21 @@ impl ContentEraserPort for TursoCommit {
         )
         .await?;
         rows.iter().map(reservation_row).collect()
+    }
+
+    async fn unsettled_uploads(&self, material_id: Uuid) -> Result<Vec<BlobKey>, PortError> {
+        let connection = super::connect(&self.database)?;
+        query(
+            &connection,
+            "SELECT r.blob_key FROM attachment_reservation r \
+             JOIN attachment_put_unsettled u ON u.blob_key=r.blob_key \
+             WHERE r.target_material_id=? AND r.state<>'committed' ORDER BY r.blob_key",
+            vec![T(material_id.to_string())],
+        )
+        .await?
+        .iter()
+        .map(|row| super::topic_store::canonical_uuid("blob_key", &row.text(0)?).map(BlobKey))
+        .collect()
     }
 }
 
@@ -1242,6 +1285,46 @@ impl ContentStorePort for TursoCommit {
             }
             Ok(claimed)
         }
+        .await;
+        settle(transaction, outcome).await
+    }
+
+    async fn begin_upload_put(&self, key: &BlobKey) -> Result<(), PortError> {
+        let _barrier = self.barrier.lock().await;
+        let mut connection = super::connect(&self.database)?;
+        let transaction = begin_immediate(&mut connection).await?;
+        let outcome = async {
+            if query(
+                &transaction,
+                "SELECT 1 FROM attachment_reservation WHERE blob_key=?",
+                vec![T(key.0.to_string())],
+            )
+            .await?
+            .is_empty()
+            {
+                return Err(PortError::Conflict);
+            }
+            execute(
+                &transaction,
+                "INSERT INTO attachment_put_unsettled(blob_key) VALUES (?) \
+                 ON CONFLICT(blob_key) DO NOTHING",
+                vec![T(key.0.to_string())],
+            )
+            .await
+        }
+        .await;
+        settle(transaction, outcome).await
+    }
+
+    async fn settle_upload_put(&self, key: &BlobKey) -> Result<(), PortError> {
+        let _barrier = self.barrier.lock().await;
+        let mut connection = super::connect(&self.database)?;
+        let transaction = begin_immediate(&mut connection).await?;
+        let outcome = execute(
+            &transaction,
+            "DELETE FROM attachment_put_unsettled WHERE blob_key=?",
+            vec![T(key.0.to_string())],
+        )
         .await;
         settle(transaction, outcome).await
     }

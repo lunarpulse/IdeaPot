@@ -31,7 +31,10 @@
 //! `Removed` until the upload's write has ended
 //! ([`BlobUnconfirmed::RetentionUnverified`] until then): its reservation has
 //! expired and is no longer `Reserved`, so no revision upload can start a put,
-//! and the key's write guard can be taken, so none is outstanding.
+//! and the key's write guard can be taken, so none is outstanding. A put whose
+//! writer never recorded its outcome (`ReservedUpload::outcome_unknown`: the
+//! writer died with the put in flight) is [`BlobUnconfirmed::UploadOutcomeUnknown`]
+//! on every pass, even when the key reads absent: the store may apply it later.
 //!
 //! The `material_attachment` rows (key, digest, size) are not touched: they
 //! are how a retry finds the keys. Only the stored bytes are this pass's
@@ -59,6 +62,10 @@ pub enum BlobUnconfirmed {
     /// ended (reservation unexpired or still `Reserved`, or its write guard
     /// held), so a write that began under it may still land.
     RetentionUnverified,
+    /// The key belongs to an upload whose put began and whose writer never
+    /// learned the outcome. The store may still publish that put, so no read
+    /// of the key can confirm it removed; the deletion stays incomplete.
+    UploadOutcomeUnknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,10 +168,17 @@ pub async fn erase_blobs(
                 absent_uploads.push(uploads.len());
                 // A write that has not ended (see `ReservedUpload::write_ended`)
                 // may still land after this read: the absence is not final yet.
-                if upload.write_ended {
-                    BlobState::Removed
-                } else {
+                // While the write is outstanding the writer may still settle
+                // it, so the operator's action is to run the check again
+                // (`RetentionUnverified`). Once the write has ended without a
+                // recorded outcome the writer is gone: the put may land at any
+                // time and the absence is never final.
+                if !upload.write_ended {
                     BlobState::Unconfirmed(BlobUnconfirmed::RetentionUnverified)
+                } else if upload.outcome_unknown {
+                    BlobState::Unconfirmed(BlobUnconfirmed::UploadOutcomeUnknown)
+                } else {
+                    BlobState::Removed
                 }
             }
             Err(reason) => BlobState::Unconfirmed(reason),
@@ -228,6 +242,7 @@ pub(crate) async fn upload_read_removed(
     upload: &crate::services::deletion_targets::ReservedUpload,
 ) -> bool {
     upload.write_ended
+        && !upload.outcome_unknown
         && confirm_removed(blobs, &BlobRef::of(upload.key, &[]))
             .await
             .is_ok()

@@ -152,6 +152,18 @@ impl<T: ContentStorePort + 'static> ContentStorePort for Offloaded<T> {
         self.hop(move |inner| async move { inner.reservation(&key).await })
             .await?
     }
+
+    async fn begin_upload_put(&self, key: &BlobKey) -> Result<(), PortError> {
+        let key = *key;
+        self.hop(move |inner| async move { inner.begin_upload_put(&key).await })
+            .await?
+    }
+
+    async fn settle_upload_put(&self, key: &BlobKey) -> Result<(), PortError> {
+        let key = *key;
+        self.hop(move |inner| async move { inner.settle_upload_put(&key).await })
+            .await?
+    }
 }
 
 #[async_trait::async_trait]
@@ -186,6 +198,11 @@ impl<T: ContentEraserPort + 'static> ContentEraserPort for Offloaded<T> {
         material_id: Uuid,
     ) -> Result<Vec<AttachmentReservation>, PortError> {
         self.hop(move |inner| async move { inner.reserved_uploads(material_id).await })
+            .await?
+    }
+
+    async fn unsettled_uploads(&self, material_id: Uuid) -> Result<Vec<BlobKey>, PortError> {
+        self.hop(move |inner| async move { inner.unsettled_uploads(material_id).await })
             .await?
     }
 }

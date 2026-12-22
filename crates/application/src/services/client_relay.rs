@@ -90,8 +90,8 @@ use super::{body, member_name, optional_body, recheck_topic_access};
 use crate::{
     AccessReadPort, AccessService, ClockPort, CommitBatch, CommitPort, ContentRef,
     ContentStorePort, ContentWrite, DomainEvent, ExpectedStreamVersion, IdPort, IdempotencyKey,
-    IdempotencyRecord, LedgerPosition, Principal, RecordedDomainEvent, TopicAccessFacts, Uuid,
-    WorkbenchReadPort, WorkbenchSnapshot,
+    IdempotencyRecord, LedgerPosition, Principal, RecordedDomainEvent, TopicAccessFacts,
+    TopicSnapshotGuard, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_domain::{
     agreement::{decision_stream_id, official_stream_id},
@@ -906,6 +906,38 @@ async fn commit_judged<R: Serialize>(
     digest: [u8; 32],
     judged: Judged<R>,
 ) -> Result<crate::CommitReceipt, WorkbenchError> {
+    commit_guarded(ports, principal, key, digest, judged, None).await
+}
+
+/// `commit_judged` that also fences the claims citing `statement` committed
+/// after `snapshot`: a correction or later statement judged on a snapshot
+/// without a first citation must not commit over it. The citation side needs
+/// no guard; it declares the relay stream, which the correction advances.
+async fn commit_fenced<R: Serialize>(
+    ports: &TopicCommandPorts<'_>,
+    principal: &Principal,
+    key: IdempotencyKey,
+    digest: [u8; 32],
+    judged: Judged<R>,
+    snapshot: &WorkbenchSnapshot,
+    statement: Uuid,
+) -> Result<crate::CommitReceipt, WorkbenchError> {
+    let guard = TopicSnapshotGuard::statement_citations(
+        snapshot.access.facts.topic_id,
+        snapshot.access.authorization_position,
+        std::collections::BTreeSet::from([statement]),
+    );
+    commit_guarded(ports, principal, key, digest, judged, Some(guard)).await
+}
+
+async fn commit_guarded<R: Serialize>(
+    ports: &TopicCommandPorts<'_>,
+    principal: &Principal,
+    key: IdempotencyKey,
+    digest: [u8; 32],
+    judged: Judged<R>,
+    topic_guard: Option<TopicSnapshotGuard>,
+) -> Result<crate::CommitReceipt, WorkbenchError> {
     let correlation_id = key.key;
     let recorded_at = judged.recorded_at;
     let events = judged
@@ -931,7 +963,7 @@ async fn commit_judged<R: Serialize>(
         .commit
         .commit(CommitBatch {
             expected_versions: judged.expected_versions,
-            topic_guard: None,
+            topic_guard,
             events,
             content_writes: judged.content_writes,
             attachment_writes: Vec::new(),

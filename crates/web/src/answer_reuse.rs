@@ -335,6 +335,14 @@ fn ReusedExpertAnswer(id_prefix: String, candidate: ExpertAnswerCandidateWire) -
     }
 }
 
+/// How the lookup for one question text ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LookupOutcome {
+    Empty,
+    Found,
+    Failed,
+}
+
 /// Earlier expert answers for the question being written. The question box
 /// passes no recipient (viewer = the asker); the request composer passes the
 /// chosen recipient (viewers = the asker and that recipient). Keyed by the
@@ -347,6 +355,7 @@ pub(crate) fn ExpertAnswerReuse(
     question: String,
     recipient_id: Option<String>,
     #[props(default)] recipient_handle: Option<String>,
+    #[props(default)] onsettled: EventHandler<LookupOutcome>,
 ) -> Element {
     let t = use_text();
     let mut dismissed = use_signal(|| false);
@@ -379,6 +388,16 @@ pub(crate) fn ExpertAnswerReuse(
                 Ok::<_, ServerFnError>(Vec::<ExpertAnswerCandidateWire>::new())
             }
         }
+    });
+    // The composer holds its preview until this lookup has ended, either way.
+    use_effect(move || {
+        let outcome = match &*candidates.read() {
+            None => return,
+            Some(Ok(found)) if found.is_empty() => LookupOutcome::Empty,
+            Some(Ok(_)) => LookupOutcome::Found,
+            Some(Err(_)) => LookupOutcome::Failed,
+        };
+        onsettled.call(outcome);
     });
     let heading = match &recipient_handle {
         Some(handle) => t
@@ -425,6 +444,13 @@ pub(crate) fn ExpertAnswerReuse(
                         notice.set(None);
                     },
                 }
+            }
+        }
+        if matches!(&*candidates.read_unchecked(), Some(Err(_))) {
+            FeedbackMessage {
+                id: "{id_prefix}-expert-reuse-lookup-failed",
+                tone: Tone::Error,
+                text: t.get(Msg::ReuseLoadFailed).into_owned(),
             }
         }
         if let Some(candidate) = selected() {

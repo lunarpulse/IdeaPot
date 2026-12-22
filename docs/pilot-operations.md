@@ -617,8 +617,13 @@ its whole put; a guard held, or not obtainable within 200 ms, keeps the key open
 the request committed deletes its own bytes and is refused with the same `404`. The key stays open with the same refusal
 as an unreadable retention setting (`blobs-not-removed`, no separate code); run the check again once the reservation
 has expired (one hour by default for an upload) and the upload has ended; a key whose write guard stays held (a stuck
-writer process) stays open until that process ends. A put that a dead writer had already sent completely may still be
-applied by the store afterwards; no check in the product can see it. An upload that names no material, another
+writer process) stays open until that process ends. An upload whose writer died, or never learned the answer of its
+put, with the put possibly in flight (the writer records the key before it sends the put and removes the record when the
+put has returned, or when it failed with a plain refusal) is different: the store may apply that put later, after any
+check, and nothing in the product can see it. The key is never reported removed for that upload, whatever the clock and
+whatever the bucket shows (`blobs-not-removed` stays, with the removal pass deleting an object that appeared late on
+every run), so the deletion of that material stays incomplete. There is no operator override and no way to mark it
+confirmed; the status is the honest one. An upload that names no material, another
 person's upload, and an upload for another material are never touched (only the registrant's uploads under the
 material's own topic count: nobody else can revise the material, so another person's upload naming it can never become a
 revision and never holds up the request). An upload for a revision is accepted only from the material's registrant: for
