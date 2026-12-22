@@ -144,3 +144,14 @@ after = [10]
 hitl = false
 risk = "medium"
 references = ["_bmad-output/initiative-ideapot-shared-context/epic-officialization-and-impact/story-kf3-integration-suite-plan.md"]
+
+[[entry]]
+id = 12
+type = "story"
+title = "고객 답의 첫 인용과 답 정정의 경합을 막는다"
+description = "고객 답을 처음 인용하는 commit이 정정 snapshot과 정정 commit 사이에 들어오면 둘 중 하나가 충돌로 다시 판정돼 인용한 주장의 재검토가 빠지지 않는다. 좁은 guard 계약의 변경을 사용자가 승인했다(2026-12-22)."
+verify = "conformance 시나리오가 두 순서를 강제로 만들고 어느 쪽이든 인용 주장이 재검토 대상에 있거나 인용이 거부됨을 memory·PG·Turso에서 보인다."
+covers = ["CAP-25"]
+after = [11]
+hitl = false
+risk = "high"

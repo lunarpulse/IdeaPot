@@ -11,3 +11,25 @@ after = ["1.8", "1.3", "1.2", "10.2"]
 hitl = false
 risk = "high"
 references = ["epic-team-demo/epic-team-demo-retrospective.md"]
+
+[[entry]]
+id = 2
+type = "story"
+title = "SSE 프레임 전달을 살아 있는 세션에 묶는다"
+description = "replay 페이지 조회나 큐 대기 중에 logout·만료·철회된 세션은 그 뒤 어떤 SSE 프레임(topic ID·알림 포함)도 받지 않는다. 종료 검사에서 확인한 crates/server/src/sse/mod.rs의 전달 시점 판정 공백."
+verify = "전달 직전에 세션을 철회하는 시험이 수정 전 경로에서는 프레임이 나가고 수정 후에는 나가지 않음을 고정한다. 정상 세션의 replay·live 전달은 그대로다."
+covers = []
+after = [1]
+hitl = false
+risk = "high"
+
+[[entry]]
+id = 3
+type = "story"
+title = "provider 호출과 같은 승인 key의 철회를 순서화한다"
+description = "data processing 승인 철회 명령이 성공한 뒤에는 그 key로 admission만 끝난 요청도 provider를 호출하지 않는다. admission commit과 dispatch 사이의 공백을 닫는다."
+verify = "admission commit 뒤·dispatch 전에 철회를 완료시키는 시험에서 provider 호출이 0이고 세션 기록이 기존 실패 경로와 일치한다. 철회가 없으면 호출은 한 번이다."
+covers = ["AD-11"]
+after = [1]
+hitl = false
+risk = "high"

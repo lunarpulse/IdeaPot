@@ -6,6 +6,7 @@ covers: [CAP-22, CAP-23, CAP-24, I6, CAP-7, CAP-4]
 after: []
 assignee: ""
 risk: high
+status: done
 ---
 
 # 공식화, 영향 공유·재논의와 부분 실행
@@ -67,3 +68,4 @@ S-08 공식화, S-09 영향·재논의, 부분 실행 기록이다. 고객 중�
 - Decision: 여는 정리(엔트리 2)로 명령 인자 묶음 규약을 통일하고 agreement wire에 구성원 id를 싣는다 (2026-11-01 인셉션).
 - Decision: KF-3 e2e(엔트리 12)는 1–6·8단계와 3.13 산출물 영향 사실 표시까지다. 7단계(S-10 부분 갱신)는 epic 7 통합 e2e다 (Boundaries, 2026-11-01 인셉션).
 - Decision: plan_checkpoint는 고위험 엔트리 1·3·4·7·8·9·10에 둔다 (2026-11-01 인셉션).
+- Decision: 이 epic을 닫는다. 2026-12-22 종료 검사를 통과했다 (사용자 결정).

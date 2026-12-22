@@ -10,3 +10,14 @@ covers = []
 after = ["12.32"]
 hitl = false
 risk = "medium"
+
+[[entry]]
+id = 2
+type = "story"
+title = "서버 거절을 닫힌 코드로 전달하고 화면 문구는 catalog가 고른다"
+description = "L1: HTTP와 server function 경계가 서버 문장 대신 닫힌 코드와 타입 있는 인자를 전달하고 web은 문자열로 오류를 분류하지 않는다. 모르는 코드는 일반 문구가 되며 없음·범위 밖의 동일 응답은 유지한다. 14.8의 coded facilitation message를 소비한다."
+verify = "한국어 화면의 낡은 handoff 재전달 거절이 코드와 export 번호만 받고 한국어로 보이며, 모르는 코드 fallback과 비접근·부재 동일 응답을 시험한다. 서버 문장이 화면에 그대로 나오는 경로가 없음을 gate로 고정한다."
+covers = []
+after = ["14.8"]
+hitl = false
+risk = "high"

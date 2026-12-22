@@ -6,6 +6,7 @@ covers: [CAP-26, CAP-27, CAP-28, CAP-29]
 after: []
 assignee: ""
 risk: high
+status: done
 ---
 
 # 산출물 생성·갱신, 개념 온톨로지와 외부 에이전트 전달
@@ -56,3 +57,4 @@ S-06 개념·관계와 S-10 산출물·전달이다. 외부 에이전트의 실�
 - 공통 계약: 산출물·묶음은 파생물로 입력 ContentRef·이벤트 ID·권한 판정 위치를 보존하고 입력 변경·철회·삭제 시 stale로 표시해 현재 내용이나 새 전달에 사용하지 않는다(AD-5). 조건부 가정·if 전제·불확실성·초안과 공식 내용은 별도 상태로 보존한다. AI를 쓰기로 변경하면 `ContextAssembler`·AD-9–11·비공개 세션·Only-me 경계·`ai_impact` stale 규칙을 따른다.
 - 공통 계약: 새 명령은 `services/topic_command.rs`의 사람 확인 → 원문 입력 검증 → `member_snapshot`·해당 행동 권한 → 멱등 replay → decide → 원자 commit 순서를 따른다. `ideapot_wire::client_text_has_controls`로 trim 전 원문 제어문자를 검사하고 DTO·DOM·SSE·알림에 구성원 UUID 대신 handle을 쓴다. 새 `serde_json::Value`와 새 `#[allow(clippy::...)]`는 금지한다.
 - 공통 계약: 새 영속 이벤트마다 domain canonical·새 golden만, 모든 exhaustive/no-op match, `event_wire`·`ledger_codec`·legacy identity, `workbench_topic_of`·memory `belongs`의 fallback, PG/Turso topic attribution·projection, access notification·wire `ChangeKind`·SSE, cause/impact와 `_` fallback 및 conformance를 6.1 체크리스트에 따라 확인한다. 과거 golden을 갱신하지 않는다.
+- Decision: 이 epic을 닫는다. 2026-12-22 종료 검사를 통과했다 (사용자 결정).

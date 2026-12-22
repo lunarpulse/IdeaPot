@@ -500,3 +500,14 @@ after = [38]
 hitl = false
 risk = "medium"
 references = ["_bmad-output/initiative-ideapot-shared-context/epic-audit-and-deletion/story-untitled-38-plan.md", "_bmad-output/initiative-ideapot-shared-context/deferred-work.md#838-개인-질문에서-삭제-요청된-원자료에-의존하는-주장과-분쟁을-제외한다-2026-12-19"]
+
+[[entry]]
+id = 40
+type = "story"
+title = "결과를 알 수 없는 업로드가 남은 삭제는 완료로 표시하지 않는다"
+description = "writer가 죽어 PUT 결과를 알 수 없는 업로드 예약이 있으면 삭제를 확인 완료로 만들지 않는다. 늦게 도착한 PUT이 확인 뒤에 객체를 게시하지 못하게 한다. 결정(사용자, 2026-12-22): 운영자 확인으로 넘기는 우회는 두지 않고 삭제 미완료로 남긴다."
+verify = "원격 PUT이 writer 종료 뒤 늦게 완료되는 fake로 삭제가 완료로 표시되지 않음과 객체가 남지 않거나 다음 실행에서 제거됨을 보인다. PG·Turso·memory가 같은 결과를 낸다."
+covers = ["AD-4", "AD-12"]
+after = [39]
+hitl = false
+risk = "high"
