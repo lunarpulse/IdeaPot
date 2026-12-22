@@ -34,7 +34,7 @@ Every ticket an agent can build is done. All ten remaining tickets wait for a hu
 | audit-and-deletion | 39 / 39 | done |
 | facilitation-initiative | 9 / 10 | in progress (14.10) |
 | pilot-readiness | 14 / 20 | in progress (13.8, 13.15, 13.16, 13.20; 13.17 and 13.10 planned) |
-| connector-inputs | 11 / 14 (+1 dropped) | in progress (11.14; 11.12 planned) |
+| connector-inputs | 11 / 13 (+1 dropped) | in progress (11.14; 11.12 planned) |
 | pilot-run | 0 / 1 | planned (16.1) |
 
 The `status` field inside some epic files is empty; the table above is computed from ticket states.
