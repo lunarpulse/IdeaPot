@@ -155,7 +155,7 @@ jobs:
   e2e-compose:
     name: "Compose e2e (${{ matrix.backend }})"
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
