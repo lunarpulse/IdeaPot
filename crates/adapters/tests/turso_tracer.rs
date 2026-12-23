@@ -1541,3 +1541,349 @@ async fn dev_runtime_dispatch_gate_never_waits_on_the_callers_own_command_guard(
             .unwrap();
     }
 }
+
+// ── 17.4: the home attention read and the topics the viewer cannot see ──────
+
+#[allow(clippy::disallowed_types, clippy::disallowed_methods)] // measures real elapsed time
+mod attention_growth {
+    use super::*;
+    use ideapot_adapters::{
+        determinism::{SystemClock, UuidV7Id},
+        turso::{Offloaded, TursoTopicStore},
+    };
+    use ideapot_application::{
+        handle_open_topic,
+        ports::{AccessReadPort, AiSessionReadPort, TopicListPort, WorkbenchReadPort},
+        AttentionReadPorts, AttentionService, OpenTopicRequest, Principal,
+    };
+    use std::time::Instant;
+
+    /// The production composition of `compose_turso`: the development
+    /// database file, migrations, and every port behind `Offloaded`.
+    pub struct Env {
+        _file: FileDb,
+        commit: Arc<Offloaded<TursoCommit>>,
+        store: Arc<Offloaded<TursoTopicStore>>,
+        ledger: Offloaded<ideapot_adapters::turso::TursoLedger>,
+        database: Arc<turso::Database>,
+        pub viewer: Uuid,
+        pub topics: usize,
+    }
+
+    fn principal(id: Uuid) -> Principal {
+        Principal {
+            actor: Actor {
+                kind: ActorKind::Human,
+                id: id.to_string(),
+            },
+        }
+    }
+
+    impl Env {
+        pub async fn open() -> Self {
+            std::env::set_var("CURSOR_KEY", hex::encode([9u8; 32]));
+            let path = std::env::temp_dir().join(format!("ideapot-turso-{}.db", Uuid::new_v4()));
+            let file = FileDb { path };
+            let path = file.path.to_str().expect("utf-8 temp path").to_owned();
+            let database = ideapot_adapters::turso::open_dev_database(&path)
+                .await
+                .unwrap();
+            migrate(&database).await.unwrap();
+            let commit = TursoCommit::new_dev(database.clone(), &path)
+                .unwrap()
+                .with_cursor_codec(Arc::new(
+                    ideapot_adapters::cursor::ChaChaCursorToken::from_env().unwrap(),
+                ));
+            let store = Arc::new(Offloaded::new(Arc::new(
+                TursoTopicStore::new(commit.clone()).unwrap(),
+            )));
+            let ledger = Offloaded::new(Arc::new(commit.ledger()));
+            Self {
+                _file: file,
+                commit: Arc::new(Offloaded::new(Arc::new(commit))),
+                store,
+                ledger,
+                database,
+                viewer: Uuid::new_v4(),
+                topics: 0,
+            }
+        }
+
+        /// Opens `count` topics through the real handler, owned by `owner`.
+        pub async fn open_topics(&mut self, owner: Uuid, count: usize) {
+            for index in 0..count {
+                handle_open_topic(
+                    self.commit.as_ref(),
+                    &UuidV7Id,
+                    &SystemClock::default(),
+                    &principal(owner),
+                    OpenTopicRequest {
+                        command_id: Uuid::new_v4(),
+                        title: format!("Topic {index}"),
+                        purpose: "Measure the attention read".into(),
+                    },
+                )
+                .await
+                .unwrap();
+                self.topics += 1;
+            }
+        }
+
+        /// Fills the database to `total` topics: the viewer's own are already
+        /// there, the rest belong to other people and each also holds
+        /// `events_per_topic` further events, committed through the real
+        /// commit port on a stream of their own.
+        pub async fn fill_to(&mut self, total: usize, events_per_topic: usize) {
+            use ideapot_application::ports::CommitPort;
+            let others: Vec<Uuid> = (0..20).map(|_| Uuid::new_v4()).collect();
+            let mut index = 0;
+            while self.topics < total {
+                let owner = others[index % others.len()];
+                index += 1;
+                self.open_topics(owner, 1).await;
+                if events_per_topic > 0 {
+                    let mut candidate = batch(Uuid::new_v4(), 0, events_per_topic);
+                    for event in &mut candidate.events {
+                        event.header.event_id = Uuid::new_v4();
+                    }
+                    self.commit.commit(candidate).await.unwrap();
+                }
+            }
+        }
+
+        pub async fn events(&self) -> i64 {
+            let connection = connect(&self.database).unwrap();
+            scalar(&connection, "SELECT COUNT(*) FROM events").await
+        }
+
+        /// The engine's plan for the snapshot's events query.
+        pub async fn snapshot_plan(&self) -> Result<Vec<String>, String> {
+            let connection = connect(&self.database).unwrap();
+            let sql = "EXPLAIN QUERY PLAN SELECT sequence_number FROM events \
+                WHERE stream_id = ?1 OR stream_id IN \
+                (SELECT stream_id FROM topic_workbench_stream_projection WHERE topic_id = ?1) \
+                OR stream_id IN (SELECT stream_id FROM events \
+                    WHERE event_type = 'ArtifactLinkedToTopic' \
+                    AND json_extract(metadata, '$.event.topic_id') = ?1) \
+                ORDER BY sequence_number";
+            match connection.query(sql, [Uuid::new_v4().to_string()]).await {
+                Ok(mut rows) => {
+                    let mut out = Vec::new();
+                    while let Some(row) = rows.next().await.unwrap() {
+                        let cells: Vec<String> = (0..row.column_count())
+                            .map(|i| format!("{:?}", row.get_value(i).unwrap()))
+                            .collect();
+                        out.push(cells.join(" | "));
+                    }
+                    Ok(out)
+                }
+                Err(error) => Err(error.to_string()),
+            }
+        }
+
+        /// The plan must be a real one that uses the event-type index and
+        /// scans no table.
+        pub async fn assert_snapshot_plan(&self) -> Vec<String> {
+            let plan = self
+                .snapshot_plan()
+                .await
+                .unwrap_or_else(|error| panic!("EXPLAIN QUERY PLAN failed: {error}"));
+            assert!(!plan.is_empty(), "EXPLAIN QUERY PLAN returned no rows");
+            assert!(
+                plan.iter()
+                    .any(|line| line.contains("idx_events_type_stream")),
+                "the artifact-link lookup does not use idx_events_type_stream: {plan:?}"
+            );
+            assert!(
+                !plan.iter().any(|line| line.contains("SCAN events")),
+                "the artifact-link lookup scans every event: {plan:?}"
+            );
+            plan
+        }
+
+        fn service(&self) -> AttentionService<'_> {
+            AttentionService {
+                ports: AttentionReadPorts {
+                    topic_list: self.store.clone(),
+                    access: self.store.clone(),
+                    workbench: self.store.clone(),
+                    sessions: Some(self.store.clone()),
+                    content: self.commit.clone(),
+                    ledger: &self.ledger,
+                    clock: Arc::new(SystemClock::default()),
+                },
+            }
+        }
+
+        /// One home read of the viewer's attention: seconds and item count.
+        pub async fn home_read(&self) -> (f64, usize) {
+            let start = Instant::now();
+            let (list, _) = self
+                .service()
+                .read_reflected(&principal(self.viewer), None)
+                .await
+                .unwrap();
+            (start.elapsed().as_secs_f64(), list.items.len())
+        }
+
+        /// Seconds spent in each port the read calls, summed over the
+        /// viewer's topics, for one pass of the read's port sequence.
+        pub async fn port_breakdown(&self) -> Vec<(&'static str, f64)> {
+            let mut out = Vec::new();
+            let start = Instant::now();
+            let (listed, _) = self.store.list_topics(self.viewer).await.unwrap();
+            out.push(("list_topics", start.elapsed().as_secs_f64()));
+            let ids: Vec<Uuid> = listed.iter().map(|(item, _)| item.topic_id).collect();
+            let start = Instant::now();
+            for id in &ids {
+                self.store.workbench_snapshot(*id).await.unwrap();
+            }
+            out.push((
+                "workbench_snapshot x member topics",
+                start.elapsed().as_secs_f64(),
+            ));
+            let start = Instant::now();
+            for id in &ids {
+                self.store.session_facts_for_topic(*id).await.unwrap();
+            }
+            out.push((
+                "session_facts_for_topic x member topics",
+                start.elapsed().as_secs_f64(),
+            ));
+            let start = Instant::now();
+            for id in &ids {
+                self.store.topic_access_snapshot(*id).await.unwrap();
+            }
+            out.push((
+                "topic_access_snapshot x member topics",
+                start.elapsed().as_secs_f64(),
+            ));
+            let start = Instant::now();
+            self.ledger
+                .load_events(ideapot_application::notification_preferences_stream_id(
+                    self.viewer,
+                ))
+                .await
+                .unwrap();
+            out.push((
+                "preferences load_events (once)",
+                start.elapsed().as_secs_f64(),
+            ));
+            out
+        }
+    }
+
+    pub fn median(samples: &mut [f64]) -> f64 {
+        samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        samples[samples.len() / 2]
+    }
+}
+
+/// 17.4, fast guard: the snapshot's artifact-link lookup uses the
+/// `events(event_type, stream_id)` index and scans no table. Without it the
+/// lookup scans every event once per member topic.
+#[tokio::test]
+async fn workbench_snapshot_artifact_link_lookup_uses_the_event_type_index() {
+    attention_growth::Env::open()
+        .await
+        .assert_snapshot_plan()
+        .await;
+}
+
+/// 17.4: the home read of a viewer with fixed membership must not grow with
+/// the topics and events the viewer cannot see (ratio of medians at 200 and 20
+/// topics; the 200-topic database holds 11,000 events). Medians, the per-port
+/// breakdown, member growth and replay time are printed with `--nocapture`;
+/// member growth and replay are diagnostics, not asserted. About 45 s, so it
+/// is ignored in the default run; CI runs it in the `conformance` job.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "about 45 s timing measurement; run: cargo test -p ideapot-adapters --features turso --test turso_tracer reflected_attention_fixed_membership_topic_growth -- --ignored --nocapture"]
+async fn reflected_attention_fixed_membership_topic_growth() {
+    use attention_growth::{median, Env};
+    const SAMPLES: usize = 15;
+    const MEMBER_TOPICS: usize = 20;
+    const SMALL: usize = 20;
+    const LARGE: usize = 200;
+    // Topics the viewer cannot see hold realistic histories: 180 x 60 events.
+    const EVENTS_PER_HIDDEN_TOPIC: usize = 60;
+
+    // Two databases, the viewer in the same 20 topics in both; one holds 20
+    // topics in all, the other 200. Samples alternate between them so a
+    // machine-load change hits both.
+    let mut small = Env::open().await;
+    let mut large = Env::open().await;
+    for env in [&mut small, &mut large] {
+        let viewer = env.viewer;
+        env.open_topics(viewer, MEMBER_TOPICS).await;
+    }
+    small.fill_to(SMALL, 0).await;
+    large.fill_to(LARGE, EVENTS_PER_HIDDEN_TOPIC).await;
+    println!(
+        "events in the database: {SMALL} topics {}, {LARGE} topics {}",
+        small.events().await,
+        large.events().await
+    );
+
+    // The first read of each folds the projection; it is not a sample.
+    let (_, small_items) = small.home_read().await;
+    let (_, large_items) = large.home_read().await;
+    assert_eq!(
+        small_items, large_items,
+        "the same membership yields the same items"
+    );
+
+    let (mut small_times, mut large_times) = (Vec::new(), Vec::new());
+    for _ in 0..SAMPLES {
+        small_times.push(small.home_read().await.0);
+        large_times.push(large.home_read().await.0);
+    }
+    let small_median = median(&mut small_times);
+    let large_median = median(&mut large_times);
+    let ratio = large_median / small_median;
+    println!(
+        "fixed membership ({MEMBER_TOPICS} topics), {SAMPLES} samples each: \
+         {SMALL} topics median {small_median:.4}s, {LARGE} topics median {large_median:.4}s, \
+         ratio {ratio:.2}"
+    );
+    for (label, env) in [("20", &small), ("200", &large)] {
+        for (port, seconds) in env.port_breakdown().await {
+            println!("  breakdown at {label} topics: {port}: {seconds:.4}s");
+        }
+    }
+
+    for line in large.assert_snapshot_plan().await {
+        println!("  snapshot events query plan: {line}");
+    }
+
+    // Diagnostic: the returned work grows with membership (not asserted).
+    let mut wide = Env::open().await;
+    let viewer = wide.viewer;
+    wide.open_topics(viewer, LARGE).await;
+    wide.home_read().await;
+    let mut wide_times: Vec<f64> = Vec::new();
+    for _ in 0..5 {
+        wide_times.push(wide.home_read().await.0);
+    }
+    println!(
+        "member growth: viewer in {LARGE} of {LARGE} topics, 5 samples, median {:.4}s",
+        median(&mut wide_times)
+    );
+
+    // Diagnostic: a read behind the head replays the unfolded commits first.
+    let viewer = large.viewer;
+    large.open_topics(viewer, 10).await;
+    let (lagged, _) = large.home_read().await;
+    let (caught_up, _) = large.home_read().await;
+    println!(
+        "projection behind by 10 topic commits: first read {lagged:.4}s, next read {caught_up:.4}s"
+    );
+
+    // The bound is 2.0, not looser: the read measured 3.85 without the index
+    // and 1.06 to 1.07 with it, so a bound of 4 would have accepted the bug.
+    assert!(
+        ratio <= 2.0,
+        "home read grows with topics the viewer cannot see: \
+         {SMALL} topics median {small_median:.4}s, {LARGE} topics median {large_median:.4}s, \
+         ratio {ratio:.2} (bound 2)"
+    );
+}

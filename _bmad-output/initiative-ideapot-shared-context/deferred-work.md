@@ -1174,3 +1174,16 @@
   evidence: `crates/cli/src/main.rs` builds the shared Turso adapter and maps the port error to `workbench request failed`; the server logs the same warning. The missing subscriber predates 17.3 and hides every adapter warning in the CLI.
   location: `crates/cli/src/main.rs`
   severity: low
+
+## 17.4 Reflected attention read on Turso: deferred items (2026-12-23)
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-turso-dev-cost/story-reflected-attention-read-does-not-grow-with-topic-count-on-t-plan.md`
+  summary: The home attention read still costs one set of reads for each topic the viewer belongs to (about 2 s at 200 member topics in a debug build), on both backends' application path.
+  evidence: member-growth line of `reflected_attention_fixed_membership_topic_growth`: about 10 ms per member topic, linear. A multi-topic snapshot needs a port change, which epic 17 excludes.
+  location: `crates/application/src/services/attention/mod.rs`
+  severity: low
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-turso-dev-cost/story-reflected-attention-read-does-not-grow-with-topic-count-on-t-plan.md`
+  summary: The artifact-link lookup of the Turso workbench snapshot still examines every `ArtifactLinkedToTopic` event once per member topic.
+  evidence: the index of 17.4 narrows by event type, then `json_extract` filters by topic; the growth test holds no artifact links, so this part is not measured.
+  location: `crates/adapters/src/turso/topic_store.rs` (`workbench_snapshot`)
+  severity: low

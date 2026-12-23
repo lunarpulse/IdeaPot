@@ -162,6 +162,8 @@ jobs:
         run: cargo test -p ideapot-adapters --features pg --test pg_sharing --test pg_context_change -- --ignored --nocapture
       - name: S3 BlobStorePort and attachment lifecycle suites (ignored tests, RustFS)
         run: cargo test -p ideapot-adapters --features s3 --test s3_blob_store -- --ignored --nocapture
+      - name: Reflected attention read growth (ignored timing test, Turso)
+        run: cargo test -p ideapot-adapters --features turso --test turso_tracer reflected_attention_fixed_membership_topic_growth -- --ignored --nocapture
 
   # Push and pull request: PostgreSQL full suite + Turso smoke set. The full Turso suite runs only on the
   # daily schedule and manual dispatch and gates nothing (a failure becomes a bug ticket).
