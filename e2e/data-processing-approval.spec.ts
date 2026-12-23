@@ -6,7 +6,7 @@ import { getPolicy } from "./sharing-policy";
 import {
   approvalAfter, approvalBefore, approvalButton, approvalConflict, approvalDirect, approvalField, approvalForms, approvalNoCriteria, approvalNone, approvalOnlyAdmins, approvalOutcome,
   approvalPreview, approvalPreviewSection, approvalRow, approvalWhoCanEdit, approvalsPanel, ask, askDenied, confirmApproval, countPosts, expectFieldProblems, fillApprovalForm,
-  openApprovalForm, openApprovals, openEvidence, openMembersFixture, openSession, permissionRow, seedMembersTopic, seedTopicAccounts, setSharingAdmin, signIn, signInMembers, refusalCode,
+  openApprovalForm, openApprovals, openEvidence, openMembersFixture, openSession, permissionRow, seedMembersTopic, seedTopicAccounts, setSharingAdmin, signIn, signInMembers, refusalCode, expectUnknownTarget,
 } from "./support";
 import type { ApprovalDraft } from "./support";
 
@@ -214,7 +214,7 @@ test("a member without authority sees the approvals and no control, the server r
     }
     const unknown = await approvalDirect(observer, "apply_data_processing_change", { request: { ...request, topic_id: randomUUID() } }, owner);
     expect(unknown.ok).toBe(false);
-    for (const text of [...refusals, unknown.text]) expect(text).toContain("not found");
+    for (const text of [...refusals, unknown.text]) expectUnknownTarget(text);
     expect(new Set([...refusals, unknown.text]).size).toBe(1);
     const unchanged = await openApprovals(observer, a);
     expect(unchanged.keys[0]).toMatchObject({ version: 1, approver_handle: "tracer_owner" });

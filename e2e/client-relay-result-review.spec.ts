@@ -402,20 +402,20 @@ test("refused result relays write nothing: a topic without official content has 
 
     // The server refuses every changed request and writes nothing; each request is sent only after the previous refusal returned.
     const refuse = (change: Partial<ResultRelayRequest>) => replay(consultant, relayReq.request, freshCommand(relayReq.payload, change));
-    const refusals: [Partial<ResultRelayRequest>, string][] = [
-      [{ topic_id: unofficial.topic }, noOfficialToRelay],
-      [{ official_version: 2 }, resultRelayConflict],
-      [{ official_version: 0 }, previewFirst],
-      [{ agreement: { under_reconsideration: { reconsideration: 1, since_topic_version: a } } }, resultRelayConflict],
-      [{ agreement: { under_reconsideration: { reconsideration: 0, since_topic_version: a } } }, previewFirst],
-      [{ relayed_on_micros: utcMidnight(today) + 1 }, relayDate],
-      [{ relayed_on_micros: utcMidnight(utcDay(3)) }, relayedLater],
-      [{ relayed_on_micros: utcMidnight(old) }, relayedBeforeOfficialization],
+    const refusals: [Partial<ResultRelayRequest>, unknown][] = [
+      [{ topic_id: unofficial.topic }, "RelayNeedsOfficial"],
+      [{ official_version: 2 }, "ContextChanged"],
+      [{ official_version: 0 }, "PreviewFirst"],
+      [{ agreement: { under_reconsideration: { reconsideration: 1, since_topic_version: a } } }, "ContextChanged"],
+      [{ agreement: { under_reconsideration: { reconsideration: 0, since_topic_version: a } } }, "PreviewFirst"],
+      [{ relayed_on_micros: utcMidnight(today) + 1 }, { DateFormat: { field: "ClientRelayedOn" } }],
+      [{ relayed_on_micros: utcMidnight(utcDay(3)) }, "ResultRelayedInFuture"],
+      [{ relayed_on_micros: utcMidnight(old) }, "ResultRelayedBeforeOfficial"],
     ];
-    for (const [change, message] of refusals) {
+    for (const [change, code] of refusals) {
       const refused = await refuse(change);
       expect(refused.ok, JSON.stringify(change)).toBe(false);
-      expect(refused.text, JSON.stringify(change)).toContain(message);
+      expect(refusalCode(refused.text), JSON.stringify(change)).toEqual(code);
       expect(refused.text).not.toMatch(uuid);
     }
     expect((await reloadClientRelay<ClientRelayView>(consultant)).result_relays).toHaveLength(1);

@@ -1790,8 +1790,10 @@ export async function submitForm<R = { target_id: string }>(page: Page, target: 
     if (wait.streamed) expect(response.ok()).toBe(true);
     else expect(response.ok(), await response.text()).toBe(true);
     const submitted = response.request().timing();
-    // `afterPost`: only a read first issued after the POST response finished counts (it holds the commit); otherwise any read from the click on.
-    const after = wait.refresh?.afterPost ? submitted.startTime + Math.max(submitted.responseEnd, 0) - 1 : -Infinity;
+    // `afterPost`: only a read first issued after the server answered the POST counts (it holds the commit: the server answers once it has committed);
+    // otherwise any read from the click on. The answer's first byte is the mark, not the end of its body: the page reads again as soon as it has the
+    // whole body, which for a small answer (a replayed receipt) is before the network stack reports the response finished.
+    const after = wait.refresh?.afterPost ? submitted.startTime + Math.max(submitted.responseStart, 0) : -Infinity;
     const result = wait.streamed ? await jobSession(page, response, () => expect(target).toBeHidden()) : await response.json();
     const sent: SentBody = response.request().postDataJSON();
     // A command's action; the private panel's forms send named arguments, not an action.
@@ -4753,9 +4755,13 @@ export const notSubmitted = (count: number) => `Not submitted: ${count} ${count 
  * never a sentence. The payload's `message` is only the code's name and is not read.
  */
 export function refusalCode(text: string): unknown {
-  const answer = JSON.parse(text) as { details?: { schema_version?: number; code?: unknown } };
-  expect(answer.details?.schema_version, text).toBe(1);
-  return answer.details?.code;
+  // A server function nests the payload under `data.ServerError`; the auth
+  // layer carries `details`; an attachment route answers the payload itself.
+  type Payload = { schema_version?: number; code?: unknown };
+  const answer = JSON.parse(text) as Payload & { details?: Payload; data?: { ServerError?: { details?: Payload } } };
+  const payload = answer.data?.ServerError?.details ?? answer.details ?? answer;
+  expect(payload.schema_version, text).toBe(1);
+  return payload.code;
 }
 /** The two codes by which a missing and an out-of-scope target answer; the response of one is the response of the other. */
 const unknownTargetCodes = ["NotFound", "TopicUnavailable"];

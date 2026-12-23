@@ -408,8 +408,8 @@ test("a question the model judges already answered by a material the owner can r
     expect(covered.covered_by).toEqual([{ material: { material_id: expect.any(String), version: 1 } }]);
     const item = automaticQuestionItem(owner, covered.question_id);
     await expect(item).toHaveAttribute("data-question-state", "covered");
-    await expect(item.locator('[data-component="automatic-question-covered"]')).toBeVisible();
-    await expect(item.locator('[data-component="automatic-question-covered-by"]')).toContainText(`${materialTitle} (version 1)`);
+    await expect(item.getByText("Not asked: the AI judged that the evidence below already answers this question.", { exact: true })).toBeVisible();
+    await expect(item.getByRole("listitem").filter({ hasText: `${materialTitle} (version 1)` })).toBeVisible();
     await expect(automaticOpenMark(item, "unresolved")).toHaveCount(0);
     await expect(automaticAnswerForm(item)).toHaveCount(0);
 

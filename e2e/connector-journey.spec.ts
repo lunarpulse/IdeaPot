@@ -288,7 +288,7 @@ async function watch(journey: Journey): Promise<Fence> {
 }
 
 /**
- * The nonmember reads nothing of the topic: the refusal is a 500 `not found` with the closed code `TopicUnavailable`, and its read, every answer, the
+ * The nonmember reads nothing of the topic: the refusal is a 500 with the closed code `TopicUnavailable`, and its read, every answer, the
  * page, its accessibility tree and its title carry none of `secrets` and no identifier but the topic's; each of the granted scope `values` (a Web prefix, a
  * repository path, a channel id) is scanned singly on the settings screen's answers and page.
  */
@@ -298,8 +298,7 @@ async function expectDenied(journey: Journey, secrets: string[], values: string[
   const bodies = captureResponses(denied);
   const refused = await refusedTopicRead(denied, routes.evidence(topic), topic);
   expect(refused).toMatch(/^500 /);
-  expect(refused).toContain("not found");
-  expect(refused).toContain("TopicUnavailable");
+  expect(refusalCode(refused.slice("500 ".length))).toBe("TopicUnavailable");
   const seen = await surfacesOf(denied);
   expect(() => onlyIds(`${seen.html} ${randomUUID()}`, unique, [topic])).toThrow();
   for (const surface of [seen.html, seen.tree, seen.title, refused]) onlyIds(surface, unique, [topic]);
@@ -311,7 +310,7 @@ async function expectDenied(journey: Journey, secrets: string[], values: string[
   const captured = await bodies.settled();
   const answers = [...captured, settings.html, settings.tree, settings.title];
   expectNoneOf("nonmember answers", answers, [...secrets, ...people], "TopicUnavailable");
-  expect(captured.some(text => text.includes("not found")), "the settings refusal was captured").toBe(true);
+  expect(captured.some(text => text.includes("TopicUnavailable")), "the settings refusal was captured").toBe(true);
   for (const value of values) expectNoneOf("nonmember settings value", answers, [value]);
   await noLeaks(denied, [...secrets, ...values, ...people]);
 }

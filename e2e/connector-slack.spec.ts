@@ -321,7 +321,7 @@ test("a member previews an allowed private thread and registers it for themselve
     const denied = await Promise.all(answers);
     expect(denied.length).toBeGreaterThan(0);
     expect(denied.filter(text => text === null), "an unreadable answer is no evidence").toEqual([]);
-    expect(denied.some(text => text?.includes("not found")), "the denial is among the answers").toBe(true);
+    expect(denied.some(text => text?.includes("TopicUnavailable")), "the denial is among the answers").toBe(true);
     const deniedSurfaces = [...(denied as string[]).map((text, index) => [`denied answer ${index}`, text] as const), ["denial", denial.text] as const];
     for (const [surface, text] of deniedSurfaces) expect(carried(surface, [...identifiers, ...contentSecrets, fenceTitle], secret => text.includes(secret))).toEqual([]);
     await noLeaks(consultant, [...identifiers, ...contentSecrets]);

@@ -247,7 +247,7 @@ fn a_denied_default_is_said_in_the_catalogs_words_and_keeps_no_request() {
         html.contains("Not saved: only designated sharing administrators can change defaults."),
         "{html}"
     );
-    assert!(!html.contains("This request is not allowed"), "{html}");
+    assert!(!html.contains("request denied"), "{html}");
     // Positive control: any other refusal is worded from its code.
     let not_found = crate::test_support::refusal(ideapot_wire::MessageCodeWire::NotFound);
     let other = render(

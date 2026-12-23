@@ -1064,7 +1064,7 @@ test("an Only-me source and a private AI session reach no other member through d
       const denied = await replay(cw, bytes.candidatesHttp, readBody);
       expect(denied.ok).toBe(false);
       const deniedText = denied.text;
-      expect(deniedText).toContain("not found");
+      expectUnknownTarget(deniedText);
       const absent = await replay(cw, bytes.candidatesHttp, { ...readBody, topic_id: randomUUID() });
       expect(absent).toMatchObject({ ok: false });
       expect(absent.text).toBe(deniedText);

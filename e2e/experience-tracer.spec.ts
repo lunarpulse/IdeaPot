@@ -12,8 +12,8 @@ if (accounts.some(({ password }) => !password)) {
 }
 
 const [owner, observer] = accounts;
-// Dioxus wraps the serialized server error in the payload `data`; the coded refusal is its `details`.
-const refusalError = { message: "not found", code: 500, details: { schema_version: 1, code: "TopicUnavailable" } };
+// Dioxus wraps the serialized server error in the payload `data`; the coded refusal is its `details` (the `message` is only the code's name, never read).
+const refusalError = { code: 500, details: { schema_version: 1, code: "TopicUnavailable" } };
 
 /** Opens `target` as the signed-in `page` and returns what the coded refusal of its read looks like on the wire and on the screen. */
 async function visitRefused(page: Page, target: string) {
@@ -133,9 +133,10 @@ test("inaccessible, missing and malformed topics get the same coded refusal", as
 
     for (const refusal of [denied, missing, malformed]) {
       expect(refusal.status).toBe(500);
-      expect(JSON.parse(refusal.body).data.ServerError).toEqual(refusalError);
+      expect(JSON.parse(refusal.body).data.ServerError).toMatchObject(refusalError);
+      expect(refusalCode(refusal.body)).toEqual("TopicUnavailable");
       expect(refusal.title).toBe("IdeaPot");
-      expect(refusalCode(refusal.text)).toEqual("NotFound");
+      expect(refusal.text).toContain("Topic unavailable");
       expect(refusal.text).not.toContain(title);
       expect(refusal.text).not.toContain(topic);
     }

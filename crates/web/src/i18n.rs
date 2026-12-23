@@ -11411,7 +11411,7 @@ mod tests {
             en.get(Msg::OpenTopicRejected(Rejection::of(
                 MessageCodeWire::Denied
             ))),
-            "The topic was not opened: This request is not allowed."
+            "The topic was not opened: request denied"
         );
         assert_eq!(
             ko.get(Msg::OpenTopicRejected(Rejection::of(
@@ -11809,7 +11809,7 @@ mod tests {
             (Msg::FormInvalid(2), "Not submitted: 2 fields need attention."),
             (
                 Msg::FormRejected(Rejection::of(MessageCodeWire::Denied)),
-                "Not committed: This request is not allowed. Your inputs are retained.",
+                "Not committed: request denied. Your inputs are retained.",
             ),
             (
                 Msg::FormUnknown,
@@ -11999,8 +11999,12 @@ mod tests {
         let en = Text::new(UiLocale::En);
         let ko = Text::new(UiLocale::Ko);
         assert_eq!(
+            en.get(Msg::FormRejected(Rejection::of(MessageCodeWire::NotRelated))),
+            "Not committed: Only related members can request an AI wording suggestion. Your inputs are retained."
+        );
+        assert_eq!(
             en.get(Msg::FormRejected(Rejection::of(MessageCodeWire::Denied))),
-            "Not committed: This request is not allowed. Your inputs are retained."
+            "Not committed: request denied. Your inputs are retained."
         );
         assert_eq!(
             en.get(Msg::FormRejectedText(

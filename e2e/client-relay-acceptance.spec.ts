@@ -388,27 +388,27 @@ test("a non-acceptance changes nothing unmarked; a marked change request opens r
     // Every changed request is refused and writes nothing. The base replaces the current response 3 so the later steps are judged.
     const base = { request: { ...review3.payload.request, replaces: { later_response: { review: 3 } } as ReplacesRequest } };
     const refuse = (change: Partial<ReviewRequest>, page: Page = consultant) => replay(page, review3.request, freshCommand(base, change));
-    const refusals: [Partial<ReviewRequest>, string][] = [
-      [{ replaces: null }, conflict],
-      [{ replaces: { later_response: { review: 2 } } }, conflict],
-      [{ replaces: { later_response: { review: 9 } } }, noSuchReview],
-      [{ result_relay: 9 }, noSuchResultRelay],
-      [{ outcome: "accepted", changes: [{ decision: { wording_version: 1 } }] }, marksNotAllowed],
-      [{ outcome: "conditionally_accepted", conditions: null }, conditionsRequired],
-      [{ outcome: "accepted", conditions: "x" }, conditionsOnlyForConditional],
-      [{ source_time_micros: utcMidnight(utcDay(-30)) }, saidBeforeRelay],
-      [{ source_time_micros: utcMidnight(utcDay(3)) }, saidLater],
-      [{ source_time_micros: utcMidnight(today) + 1 }, reviewDateFormat],
-      [{ quote: `${corrected}\u0007` }, quoteControl],
-      [{ speaker: "Ms.\nHan" }, speakerControl],
-      [{ outcome: "conditionally_accepted", conditions: "Only\u0000finance" }, conditionsControl],
-      [{ replaces: { correction: { review: 3, reason: "Misheard\u0007" } } }, reasonControl],
-      [{ evidence: { material_id: ids.evidence, version: 2 } }, conflict],
+    const refusals: [Partial<ReviewRequest>, unknown][] = [
+      [{ replaces: null }, "ContextChanged"],
+      [{ replaces: { later_response: { review: 2 } } }, "ContextChanged"],
+      [{ replaces: { later_response: { review: 9 } } }, "NoSuchClientResponse"],
+      [{ result_relay: 9 }, "NoSuchResultRelay"],
+      [{ outcome: "accepted", changes: [{ decision: { wording_version: 1 } }] }, "ClientMarksNotAllowed"],
+      [{ outcome: "conditionally_accepted", conditions: null }, { Required: { field: "ClientConditions" } }],
+      [{ outcome: "accepted", conditions: "x" }, "ConditionsOnlyWithAcceptance"],
+      [{ source_time_micros: utcMidnight(utcDay(-30)) }, "ClientReviewBeforeRelay"],
+      [{ source_time_micros: utcMidnight(utcDay(3)) }, "ClientSaidInFuture"],
+      [{ source_time_micros: utcMidnight(today) + 1 }, { DateFormat: { field: "ClientSaidOn" } }],
+      [{ quote: `${corrected}\u0007` }, { ControlCharacters: { field: "ClientQuote" } }],
+      [{ speaker: "Ms.\nHan" }, { ControlCharacters: { field: "ClientSpeaker" } }],
+      [{ outcome: "conditionally_accepted", conditions: "Only\u0000finance" }, { ControlCharacters: { field: "ClientConditions" } }],
+      [{ replaces: { correction: { review: 3, reason: "Misheard\u0007" } } }, { ControlCharacters: { field: "ClientReviewReason" } }],
+      [{ evidence: { material_id: ids.evidence, version: 2 } }, "ContextChanged"],
     ];
-    for (const [change, message] of refusals) {
+    for (const [change, code] of refusals) {
       const refused = await refuse(change);
       expect(refused.ok, JSON.stringify(change)).toBe(false);
-      expect(refused.text, JSON.stringify(change)).toContain(message);
+      expect(refusalCode(refused.text), JSON.stringify(change)).toEqual(code);
       expect(refused.text).not.toMatch(uuid);
     }
 
@@ -545,7 +545,7 @@ test("a response whose reply was lost is confirmed by sending the exact request 
     const noneRefused = await reviewPosted(observer, pinnedNone.getByRole("button", { name: "Record client response", exact: true }));
     expect(noneRefused.ok()).toBe(false);
     const noneText = await noneRefused.text();
-    expect(noneText).toContain(conflict);
+    expect(refusalCode(noneText)).toEqual("ContextChanged");
     expect(noneText).not.toMatch(uuid);
     const noneSent = noneRefused.request().postDataJSON() as { request: ReviewRequest };
     expect(Object.keys(noneSent.request).sort()).toEqual(requestKeys);
@@ -582,7 +582,7 @@ test("a response whose reply was lost is confirmed by sending the exact request 
     const staleRefused = await reviewPosted(observer, pinnedFirst.getByRole("button", { name: "Record client response", exact: true }));
     expect(staleRefused.ok()).toBe(false);
     const staleText = await staleRefused.text();
-    expect(staleText).toContain(conflict);
+    expect(refusalCode(staleText)).toEqual("ContextChanged");
     expect(staleText).not.toMatch(uuid);
     const staleSent = staleRefused.request().postDataJSON() as { request: ReviewRequest };
     expect(Object.keys(staleSent.request).sort()).toEqual(requestKeys);

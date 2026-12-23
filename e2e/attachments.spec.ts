@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
-import { commit, form, materialAction, openEvidence, openSession, originalHref, recordAnchor, reloadWorkbench, signIn, versionReason } from "./support";
+import { commit, form, materialAction, openEvidence, openSession, originalHref, recordAnchor, refusalCode, reloadWorkbench, signIn, versionReason } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const memberPassword = process.env.TRACER_OBSERVER_PASSWORD;
@@ -417,12 +417,14 @@ test("S-05 image originals: contributor interpretation beside the original, neve
     }
     member.off("request", countBlocked);
     // The upload route checks the name and the signature again and stores nothing.
-    for (const [name, buffer, rejection] of [
-      ["fake.png", Buffer.from("not a png"), notImage],
-      ["photo.png", jpeg("renamed"), notImage],
-      ["anim.gif", Buffer.from("GIF89a"), "The file is not a PDF, DOCX, PNG, JPEG or WebP original"],
+    for (const [name, buffer, code] of [
+      ["fake.png", Buffer.from("not a png"), { NotOriginalOf: { kind: "Image" } }],
+      ["photo.png", jpeg("renamed"), { NotOriginalOf: { kind: "Image" } }],
+      ["anim.gif", Buffer.from("GIF89a"), "UnsupportedOriginal"],
     ] as const) {
-      expect(await postAttachment(member, topic, name, buffer)).toEqual({ status: 422, text: rejection });
+      const refused = await postAttachment(member, topic, name, buffer);
+      expect(refused.status).toBe(422);
+      expect(refusalCode(refused.text)).toEqual(code);
     }
 
     // A missing interpretation or position, or an image over its budget, commits nothing.

@@ -1,6 +1,10 @@
 //! English wording of every refusal code. Each code is one sentence; a code with
-//! arguments names them in the sentence. The match has no wildcard arm: a new
-//! code without a sentence does not compile.
+//! arguments names them in the sentence. The wording is the English the screens
+//! showed before refusals were codes: the sentence the service or the browser
+//! said for the code (a token such as `request denied` where that was all the
+//! screen had). The match has no wildcard arm: a new code without a sentence
+//! does not compile; the per-field sentences of the shared input codes come
+//! first, and a field they do not name takes the generic template.
 
 use std::borrow::Cow;
 
@@ -10,39 +14,37 @@ use ideapot_wire::{
 };
 
 pub(super) fn text(code: C) -> Cow<'static, str> {
-    use RefusalFieldWire as F;
+    if let Some(sentence) = field_sentence(code) {
+        return sentence;
+    }
     match code {
-        C::Required { field: F::DraftKind } => "Choose the kind of artifact to generate.".into(),
-        C::Choose { field: F::KeyQuestion } => "Include at least one question".into(),
-        C::Choose { field: F::WorkspaceAudience } => "Choose Only me or Topic members.".into(),
-        C::Choose { field: F::TopicAudience } => "Choose Only me or Topic members.".into(),
         C::NotOriginalOf { kind: OriginalKindWire::Image } => "The file is not a PNG, JPEG or WebP image".into(),
         C::ChooseOriginalOf { kind: OriginalKindWire::Image } => "Choose a .png, .jpg or .webp file".into(),
         C::ChooseOriginalOf { kind: OriginalKindWire::Pdf } => "Choose a .pdf file".into(),
         C::ChooseOriginalOf { kind: OriginalKindWire::Docx } => "Choose a .docx file".into(),
-        C::TopicUnavailable => "This topic is not available to you.".into(),
+        C::TopicUnavailable => "Topic unavailable".into(),
         C::NotFound => "Topic unavailable".into(),
-        C::Unauthenticated => "Sign in again to continue.".into(),
-        C::Denied => "This request is not allowed.".into(),
-        C::RequestConflict => "This request conflicts with the current state. Reload and try again.".into(),
+        C::Unauthenticated => "unauthenticated".into(),
+        C::Denied => "request denied".into(),
+        C::RequestConflict => "request conflicts with current state".into(),
         C::ContextChanged => "Context changed since you loaded it; reload to compare".into(),
-        C::Unavailable => "The service is unavailable right now. Try again shortly.".into(),
-        C::ReflectionPending => "The change is not shown yet. Try again shortly.".into(),
-        C::InvalidRequest => "The request could not be accepted.".into(),
+        C::Unavailable => "unavailable".into(),
+        C::ReflectionPending => "reflection pending".into(),
+        C::InvalidRequest => "invalid request".into(),
         C::PersonRequired => "Only a person can do this.".into(),
         C::NotTopicMember => "Only a current topic member can do this.".into(),
         C::RelatedMembersOnly => "Only related members can propose wording or state on this decision.".into(),
-        C::BudgetExhausted => "The question budget of this private session is used up.".into(),
-        C::AiUnavailable => "The AI could not answer this time.".into(),
+        C::BudgetExhausted => "question budget exhausted".into(),
+        C::AiUnavailable => "AI response unavailable".into(),
         C::EvidenceChanged => "Evidence changed — regenerate before use".into(),
         C::NotRelated => "Only related members can request an AI wording suggestion.".into(),
         C::NoWording => "There is no decision wording to clarify.".into(),
         C::SourceNotSent => "This request used material whose source cannot be sent to the AI.".into(),
-        C::CallInterrupted => "The model call was interrupted. Its outcome is not confirmed; send the same request again to confirm.".into(),
-        C::CallConflict => "The model call ended because the context changed before it was recorded. Ask again.".into(),
-        C::CallDenied => "The model call ended because permission was lost before it was recorded.".into(),
-        C::CallUnavailable => "The model call did not return a usable result. Ask again.".into(),
-        C::SessionUnavailable => "The private session is unavailable. Try again shortly.".into(),
+        C::CallInterrupted => "One question may have been used. The result could not be confirmed. Check this request again; it will not ask the AI twice.".into(),
+        C::CallConflict => "The topic changed after the AI call started. One question was used. No result was added.".into(),
+        C::CallDenied => "Access changed after the AI call started. One question was used. No result was added.".into(),
+        C::CallUnavailable => "The AI call did not produce a usable result. One question was used. Your input is kept.".into(),
+        C::SessionUnavailable => "session unavailable".into(),
         C::Required { field } => format!("Enter {field}.", field = field_en(field)).into(),
         C::Choose { field } => format!("Choose {field}.", field = field_en(field)).into(),
         C::ControlCharacters { field } => format!("Remove control characters from {field}.", field = field_en(field)).into(),
@@ -72,9 +74,9 @@ pub(super) fn text(code: C) -> Cow<'static, str> {
         C::MaterialWithdrawn => "Withdrawn material cannot be revised or withdrawn again".into(),
         C::WithdrawNotRegistrant => "Only the registrant can withdraw this material".into(),
         C::AccessLossAlreadyReported => "You have already reported original location access loss".into(),
-        C::DeletionAlreadyRequested => "Deletion of this material is already requested".into(),
+        C::DeletionAlreadyRequested => "deletion of this material is already requested".into(),
         C::OnlineChangesThroughSource => "Online material changes only through its source".into(),
-        C::ChannelChanged => "A new version must keep the input channel of the material".into(),
+        C::ChannelChanged => "a new version must keep the input channel of the material".into(),
         C::MissingRecordNoRevision => "A missing record cannot be revised; register a new record".into(),
         C::EvidenceWithdrawn => "Withdrawn or unavailable material cannot be cited as evidence".into(),
         C::EvidenceNotFetched => "Online material whose source was not fetched cannot be cited as evidence".into(),
@@ -82,18 +84,18 @@ pub(super) fn text(code: C) -> Cow<'static, str> {
         C::EvidenceUnconfirmed => "Material with unconfirmed extraction cannot be cited as evidence".into(),
         C::OwnerNotMember => "The product owner must be a current topic member".into(),
         C::OwnerChangeNotAllowed => "Only the current product owner can reassign the product owner".into(),
-        C::InvariantExists => "This invariant is already proposed.".into(),
-        C::KeyQuestionExists => "This key question is already posed.".into(),
-        C::ReadableEvidenceRequired => "A verified fact requires readable evidence".into(),
+        C::InvariantExists => "invariant already proposed".into(),
+        C::KeyQuestionExists => "key question already posed".into(),
+        C::ReadableEvidenceRequired => "verified facts require at least one readable evidence item".into(),
         C::ObjectionAcceptNeedsEvidence => "Accepting an objection requires readable evidence".into(),
         C::ObjectionEvidenceNotVisible => "Use evidence that every topic member can see to accept an objection".into(),
-        C::ObjectionEvidenceNotCited => "Objection evidence must be cited by the target claim".into(),
-        C::ObjectionAlreadyResolved => "Accepted and rejected objections cannot be resolved again".into(),
-        C::ObjectionPositionMaintained => "This member already maintained a position".into(),
-        C::IfPremiseNotVerifiable => "An if-premise cannot become a verified fact directly".into(),
-        C::ClaimSelfRelation => "A claim cannot relate to itself".into(),
-        C::ClaimRelationExists => "This claim relation already exists".into(),
-        C::NoKeyQuestions => "At least one key question is required".into(),
+        C::ObjectionEvidenceNotCited => "objection evidence must be cited by the target claim".into(),
+        C::ObjectionAlreadyResolved => "accepted and rejected objections cannot be resolved again".into(),
+        C::ObjectionPositionMaintained => "this member already maintained a position".into(),
+        C::IfPremiseNotVerifiable => "an if-premise cannot become a verified fact directly".into(),
+        C::ClaimSelfRelation => "a claim cannot relate to itself".into(),
+        C::ClaimRelationExists => "this claim relation already exists".into(),
+        C::NoKeyQuestions => "at least one key question is required".into(),
         C::NoDecisionWording => "Propose decision wording before revising or recording a statement.".into(),
         C::DecisionWordingExists => "Decision wording already exists; revise the current wording instead.".into(),
         C::AlignRequired { topic_version } => format!("Agreeing requires your aligned understanding check at Topic v{topic_version}.", topic_version = topic_version).into(),
@@ -135,14 +137,14 @@ pub(super) fn text(code: C) -> Cow<'static, str> {
         C::SourceUnavailable => "The selected source is unavailable.".into(),
         C::TargetUnavailable => "The selected target is unavailable.".into(),
         C::UnknownDraftKind => "Choose PRD, UX, Architecture, Epic or Story.".into(),
-        C::DraftNeedsOfficial { kind } => format!("Official content is required before generating the {kind} draft.", kind = draft_en(kind)).into(),
-        C::DraftCannotBeComposed { kind } => format!("The {kind} draft cannot be composed from the current topic input.", kind = draft_en(kind)).into(),
+        C::DraftNeedsOfficial { kind } => format!("Official content is required before generating {kind} draft.", kind = draft_article_en(kind)).into(),
+        C::DraftCannotBeComposed { kind } => format!("{kind} draft cannot be composed from the current topic input.", kind = cap(draft_article_en(kind))).into(),
         C::NoDraftYet { kind } => format!("There is no {kind} draft yet.", kind = draft_en(kind)).into(),
         C::DraftBoundariesLost { kind } => format!("The stored {kind} draft text no longer has the template's section boundaries; generate a new {kind} draft instead.", kind = draft_en(kind)).into(),
         C::DraftLineageLimit { kind } => format!("The updated {kind} draft would exceed the lineage limit; generate a new {kind} draft instead.", kind = draft_en(kind)).into(),
         C::DraftUpToDate { kind } => format!("The {kind} draft already reflects the current topic input; there is nothing to update.", kind = draft_en(kind)).into(),
         C::DraftSourceUnavailable => "Source unavailable; draft cannot be displayed.".into(),
-        C::AffectedPartUndetermined => "Affected part: undetermined. This cannot proceed until the affected part is known.".into(),
+        C::AffectedPartUndetermined => "Affected part: undetermined. The draft cannot be updated until the affected part is known.".into(),
         C::ReviewNeededBeforeMark => "Review needed: update the draft before marking it as an official artifact.".into(),
         C::ArtifactNotRelated => "Only related members can mark an artifact version as official.".into(),
         C::ArtifactVersionMissing => "No such artifact version.".into(),
@@ -201,14 +203,14 @@ pub(super) fn text(code: C) -> Cow<'static, str> {
         C::OnlineChanged => "The document changed since your preview. Preview it again.".into(),
         C::OnlineNowFetchable => "The document can be fetched now. Preview it again before registering.".into(),
         C::OnlineMaterialUnavailable => "The material is not available. Reload the workbench.".into(),
-        C::OnlineNotRegistrant => "Only the member who registered this material can do this.".into(),
+        C::OnlineNotRegistrant => "Only the member who registered this material can refresh it.".into(),
         C::OnlineNotUnconfirmed => "This material's current version is not an unconfirmed import.".into(),
         C::OnlineScopeRevoked => "The connector scope for this material was revoked.".into(),
         C::OnlineRefetchFailed { issue } => format!("The document could not be fetched again: {issue}. Preview it again.", issue = issue_en(issue)).into(),
         C::OnlineNoSource => "This material has no online source to refresh.".into(),
         C::OnlineRefreshUnconfirmed => "This material's current version is unconfirmed. Use Import again.".into(),
         C::OnlineAdoptUnavailable => "The source is unavailable to you. Refresh it before adopting a newer version.".into(),
-        C::OnlineNoNewer => "There is no newer version.".into(),
+        C::OnlineNoNewer => "There is no newer version to compare.".into(),
         C::OnlineAdoptStale => "A newer version was found since you reviewed it. Review it before adopting.".into(),
         C::GitRefNameInvalid => "Enter a valid branch or tag name.".into(),
         C::GitRefCommitInvalid => "Enter the full commit SHA (40 or 64 hexadecimal characters).".into(),
@@ -235,13 +237,13 @@ pub(super) fn text(code: C) -> Cow<'static, str> {
         C::SharingRecipientCannot => "Not shared: a recipient cannot access every input. Review the preview again.".into(),
         C::SharingChanged => "Sharing changed since the preview; review again.".into(),
         C::SharingUnavailable => "Sharing unavailable".into(),
-        C::NotSharer => "Only the sharer can stop sharing.".into(),
-        C::InvalidRecipients => "Sharing requires recipients other than the sharer.".into(),
-        C::DataApprovalConflict => "The approval changed since you loaded it. Reload and review again.".into(),
-        C::NoApprovalToWithdraw => "There is no approval to withdraw.".into(),
-        C::DataApprovalEmpty { part } => format!("The {part} must not be empty.", part = approval_part_en(part)).into(),
-        C::DataApprovalCriterion { part } => format!("The approval criterion \"{part}\" is required.", part = approval_part_en(part)).into(),
-        C::AccountMismatch => "The change must be made by the signed-in account.".into(),
+        C::NotSharer => "only the sharer can stop sharing".into(),
+        C::InvalidRecipients => "sharing requires recipients other than the sharer".into(),
+        C::DataApprovalConflict => "The approval changed after this preview, so nothing was recorded. The approvals were read again: preview the change again.".into(),
+        C::NoApprovalToWithdraw => "there is no approval to withdraw".into(),
+        C::DataApprovalEmpty { part } => format!("{part} must not be empty", part = approval_token(part)).into(),
+        C::DataApprovalCriterion { part } => format!("approval criteria {part} is required", part = approval_token(part)).into(),
+        C::AccountMismatch => "the approver must be the signed-in account".into(),
         C::TooManyKeyQuestions => "Include at most 5 questions".into(),
         C::KeyQuestionBlank => "Write each question you include".into(),
         C::KeyQuestionMultiline => "Keep each question on one line".into(),
@@ -265,6 +267,222 @@ pub(super) fn text(code: C) -> Cow<'static, str> {
         C::ExchangeNotOpen => "This request is no longer open".into(),
         C::NoAnswerToWithdraw => "There is no answer to withdraw".into(),
     }
+}
+
+/// The sentences the services and the browser gave an input of one field
+/// before refusals became codes. Their wording differs per field (and carries
+/// no closing period where the service had none), so the generic templates of
+/// [`text`] only word a field this table does not name.
+fn field_sentence(code: C) -> Option<Cow<'static, str>> {
+    Some(match code {
+        C::Required { field } => required_en(field)?.into(),
+        C::Choose { field } => choose_en(field)?.into(),
+        C::ControlCharacters { field } => control_en(field)?,
+        C::OneLine { field } => one_line_en(field)?.into(),
+        C::TooLong { field, limit } => too_long_en(field, limit)?,
+        C::DateFormat { field } => date_format_en(field)?.into(),
+        C::MarkerLine { field } => format!(
+            "The {name} must not contain a [quote], [interpretation] or [missing record] line",
+            name = marker_name_en(field)?
+        )
+        .into(),
+        _ => return None,
+    })
+}
+
+fn required_en(field: RefusalFieldWire) -> Option<&'static str> {
+    use RefusalFieldWire as F;
+    Some(match field {
+        F::Purpose => "Purpose is required",
+        F::ChangeReason => "A change reason is required",
+        F::Reason => "A reason is required",
+        F::InvariantStatement => "Invariant statement is required",
+        F::InvariantSource => "Invariant source is required",
+        F::InvariantApplicability => "Invariant applicability is required",
+        F::MaterialTitle => "Material title is required",
+        F::VersionReason => "Reason for new version is required",
+        F::ParticipationContext => "Enter who took part and in which role",
+        F::DirectQuote => "Enter the direct quote of the record",
+        F::RecorderInterpretation => "Enter the recorder's interpretation",
+        F::MissingReason => "Enter why no record exists",
+        F::ClaimBody => "Claim body is required",
+        F::ConfirmationCondition => {
+            "A confirmation condition is required for a conditional assumption"
+        }
+        F::ReviewResult => "A review result is required",
+        F::ObjectionReason => "An objection reason is required",
+        F::KeyQuestion => "Key question is required",
+        F::AlignmentReason => "Reason is required",
+        F::DecisionWording => "Decision wording is required",
+        F::RevisionReason => "Reason for revision is required",
+        F::Term => "Enter the term.",
+        F::Meaning => "Enter the meaning.",
+        F::CorrectionReason => "Enter why the meaning is corrected.",
+        F::ConceptCondition => "Enter the condition.",
+        F::ConceptChangeReason => "Enter why this is changed.",
+        F::ObjectionImpact => "Describe how the decision affects you.",
+        F::ObjectionParticipationReason => "Explain why you should take part in the decision.",
+        F::ObjectionJudgeReason | F::ExecutionReason => "Give a reason for your judgment.",
+        F::ExecutionName => "Name the execution.",
+        F::ExecutionDescription => "Describe the execution.",
+        F::ExecutionProgressNote => "Write a progress note.",
+        F::ExecutionCompletionNote => "Write a completion note.",
+        F::ExecutionConditions => "State the risk and conditions for this judgment.",
+        F::ExecutionReviewCondition => "State when this judgment should be reviewed.",
+        F::ReconsiderationReason => "Give a reason why no change is needed.",
+        F::DraftKind => "Choose the kind of artifact to generate.",
+        F::HandoffTarget => "Enter the external target.",
+        F::HandoffPurpose => "Enter the purpose.",
+        F::HandoffItems => "Choose at least one item.",
+        F::DeliveryDate => "Enter the delivery date.",
+        F::ClientQuestion => "Enter the question for the client.",
+        F::ClientQuote => "Enter the client's words.",
+        F::ClientSpeaker => "Enter who said it.",
+        F::ClientCorrectionReason => "Give the reason for the correction.",
+        F::ClientNoResponseReason => "Enter why you are recording no response.",
+        F::ClientConditions => "Enter the conditions the client stated.",
+        F::ClientReviewReason => "Enter why the record is corrected.",
+        F::OnlineAddress => "Enter the address of the document.",
+        F::GitPath => "Enter the path of the document.",
+        F::GitRef => "Enter a branch, tag or commit.",
+        F::Question => "Write the question and the reason",
+        F::Answer => "Write your answer",
+        _ => return None,
+    })
+}
+
+fn choose_en(field: RefusalFieldWire) -> Option<&'static str> {
+    use RefusalFieldWire as F;
+    Some(match field {
+        F::KeyQuestion => "Include at least one question",
+        F::WorkspaceAudience | F::TopicAudience => "Choose Only me or Topic members.",
+        F::Audience => "Choose who can access this material",
+        F::OfflineKind => "Choose the kind of offline record",
+        F::ContributionForm => "Choose a contribution form",
+        F::VerificationState => "Choose a verification state",
+        F::RelationKind => "Choose a relation kind",
+        F::Resolution => "Choose an objection resolution",
+        F::StancePosition | F::StatementPosition => "Choose a position",
+        F::Visibility => "Choose who can see your stance",
+        F::ReasonVisibility => "Choose who can see your reason",
+        F::ConceptTo => "Choose a meaning.",
+        F::ExecutionAssignee => "Choose a related member as the assignee.",
+        F::ExecutionJudgment => "Choose a judgment.",
+        F::HandoffItems => "Choose at least one item.",
+        F::ClientChannel => "Choose the channel.",
+        F::ClientOutcome => "Choose the client's response.",
+        F::DraftMaterials => "Select at least one material for the claim draft.",
+        F::ShareItems => "Select at least one item to share.",
+        F::AttentionItem => "Choose an item to mark as read",
+        _ => return None,
+    })
+}
+
+/// What an input of `field` is called in "Remove control characters from …"
+/// and "Keep … to N characters or fewer".
+fn limit_name_en(field: RefusalFieldWire) -> Option<&'static str> {
+    use RefusalFieldWire as F;
+    Some(match field {
+        F::Term => "the term",
+        F::Meaning => "the meaning",
+        F::ConceptCondition => "the condition",
+        F::CorrectionReason
+        | F::ConceptChangeReason
+        | F::ObjectionParticipationReason
+        | F::ObjectionJudgeReason
+        | F::ExecutionReason
+        | F::ReconsiderationReason
+        | F::ClientCorrectionReason
+        | F::ClientNoResponseReason
+        | F::ClientReviewReason => "the reason",
+        F::ObjectionImpact => "the impact",
+        F::ExecutionName => "the execution name",
+        F::ExecutionDescription => "the description",
+        F::ExecutionProgressNote | F::ExecutionCompletionNote => "the note",
+        F::ExecutionConditions => "the risk and conditions",
+        F::ExecutionReviewCondition => "the review condition",
+        F::ClientQuestion => "the question",
+        F::ClientQuote => "the client's words",
+        F::ClientSpeaker => "who said it",
+        F::ClientConditions => "the conditions",
+        _ => return None,
+    })
+}
+
+fn control_en(field: RefusalFieldWire) -> Option<Cow<'static, str>> {
+    use RefusalFieldWire as F;
+    Some(match field {
+        F::Term => "Remove control characters and line breaks from the term.".into(),
+        F::ClientSpeaker => "Remove control characters and line breaks from who said it.".into(),
+        F::DraftKind => "Remove control characters from the artifact kind.".into(),
+        F::HandoffTarget => {
+            "The external target must be one line without control characters.".into()
+        }
+        F::HandoffPurpose => "The purpose can't contain control characters.".into(),
+        F::OnlineAddress => "Remove control characters from the address.".into(),
+        F::MaterialTitle => "Remove control characters from the material title.".into(),
+        F::GitPath => "Remove control characters from the path.".into(),
+        F::GitRef => "Remove control characters from the reference.".into(),
+        _ => format!("Remove control characters from {}.", limit_name_en(field)?).into(),
+    })
+}
+
+fn one_line_en(field: RefusalFieldWire) -> Option<&'static str> {
+    use RefusalFieldWire as F;
+    Some(match field {
+        F::ExecutionName => "Keep the execution name on one line.",
+        F::Position => "Enter the position on one line",
+        F::HandoffTarget => "The external target must be one line without control characters.",
+        _ => return None,
+    })
+}
+
+fn too_long_en(field: RefusalFieldWire, limit: u64) -> Option<Cow<'static, str>> {
+    use RefusalFieldWire as F;
+    let at_most = |what: &str| format!("{what} is too long ({limit} characters at most).");
+    let exceeds = |name: &str| format!("The {name} exceeds {limit} characters");
+    Some(
+        match field {
+            F::HandoffTarget => at_most("The external target"),
+            F::HandoffPurpose => at_most("The purpose"),
+            F::OnlineAddress => at_most("The address"),
+            F::MaterialTitle => at_most("The material title"),
+            F::GitPath => at_most("The path"),
+            F::Interpretation | F::RecorderInterpretation => exceeds("interpretation"),
+            F::Position => exceeds("position"),
+            F::ParticipationContext => exceeds("participation context"),
+            F::DirectQuote => exceeds("quote"),
+            F::MissingReason => exceeds("reason"),
+            _ => format!(
+                "Keep {name} to {limit} characters or fewer.",
+                name = limit_name_en(field)?
+            ),
+        }
+        .into(),
+    )
+}
+
+fn date_format_en(field: RefusalFieldWire) -> Option<&'static str> {
+    use RefusalFieldWire as F;
+    Some(match field {
+        F::ClientSaidOn => "Enter the date the client said it as YYYY-MM-DD.",
+        F::ClientRelayedOn => "Enter the date the question was relayed as YYYY-MM-DD.",
+        F::ClientCheckedOn => "Enter the date you checked for a response as YYYY-MM-DD.",
+        F::DeliveryDate => "Enter the delivery date.",
+        _ => return None,
+    })
+}
+
+/// What a marker-line refusal calls the field that held the line.
+fn marker_name_en(field: RefusalFieldWire) -> Option<&'static str> {
+    use RefusalFieldWire as F;
+    Some(match field {
+        F::ParticipationContext => "participation context",
+        F::DirectQuote => "quote",
+        F::RecorderInterpretation => "interpretation",
+        F::MissingReason => "reason",
+        _ => return None,
+    })
 }
 
 fn field_en(field: RefusalFieldWire) -> &'static str {
@@ -395,15 +613,16 @@ fn issue_en(issue: ConnectorIssueWire) -> &'static str {
         ConnectorIssueWire::DirectConversation => "The conversation is a direct message",
     }
 }
-fn approval_part_en(part: DataApprovalPartWire) -> &'static str {
+/// The name the approval's domain refusal gave the part.
+fn approval_token(part: DataApprovalPartWire) -> &'static str {
     match part {
         DataApprovalPartWire::Provider => "provider",
-        DataApprovalPartWire::ModelId => "model",
+        DataApprovalPartWire::ModelId => "model_id",
         DataApprovalPartWire::Purpose => "purpose",
-        DataApprovalPartWire::TrainingUseExcluded => "training use exclusion",
-        DataApprovalPartWire::AbuseLogRetentionAccepted => "abuse-log retention acceptance",
-        DataApprovalPartWire::AbuseLogNote => "abuse-log note",
-        DataApprovalPartWire::SubprocessorsReviewedOn => "subprocessor review date",
+        DataApprovalPartWire::TrainingUseExcluded => "training_use_excluded",
+        DataApprovalPartWire::AbuseLogRetentionAccepted => "abuse_log_retention_accepted",
+        DataApprovalPartWire::AbuseLogNote => "abuse_log_note",
+        DataApprovalPartWire::SubprocessorsReviewedOn => "subprocessors_reviewed_on",
     }
 }
 fn original_en(kind: OriginalKindWire) -> &'static str {
@@ -411,6 +630,15 @@ fn original_en(kind: OriginalKindWire) -> &'static str {
         OriginalKindWire::Pdf => "PDF",
         OriginalKindWire::Docx => "DOCX",
         OriginalKindWire::Image => "image",
+    }
+}
+fn draft_article_en(kind: DraftKindWire) -> &'static str {
+    match kind {
+        DraftKindWire::Prd => "a PRD",
+        DraftKindWire::Ux => "a UX",
+        DraftKindWire::Architecture => "an Architecture",
+        DraftKindWire::Epic => "an Epic",
+        DraftKindWire::Story => "a Story",
     }
 }
 fn draft_en(kind: DraftKindWire) -> &'static str {
