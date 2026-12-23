@@ -495,7 +495,7 @@ impl CommitPort for HarnessCommitPort {
         &self,
         topic_guard: Option<&TopicSnapshotGuard>,
         expected_versions: &[ideapot_application::ExpectedStreamVersion],
-    ) -> Result<(), PortError> {
+    ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
         self.inner
             .verify_snapshot(topic_guard, expected_versions)
             .await

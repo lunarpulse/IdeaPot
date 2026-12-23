@@ -2595,7 +2595,7 @@ impl CommitPort for AfterAdmission {
         &self,
         topic_guard: Option<&TopicSnapshotGuard>,
         expected_versions: &[ExpectedStreamVersion],
-    ) -> Result<(), PortError> {
+    ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
         self.world
             .store
             .verify_snapshot(topic_guard, expected_versions)

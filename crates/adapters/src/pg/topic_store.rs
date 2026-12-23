@@ -336,6 +336,15 @@ struct PgCommandExecutionGuard {
 
 impl CommandExecutionGuard for PgCommandExecutionGuard {}
 
+/// The open transaction that holds the ledger barrier shared. Dropping it
+/// (the provider entered, an error, a cancelled call) rolls the transaction
+/// back, which releases the lock.
+struct PgSnapshotHold {
+    _tx: sqlx::Transaction<'static, Postgres>,
+}
+
+impl CommandExecutionGuard for PgSnapshotHold {}
+
 impl PgTopicStore {
     /// Takes the advisory lock of `key` on a session opened from `pool`, one
     /// permit of `slots` held for the session's life.
@@ -584,14 +593,28 @@ impl CommitPort for PgTopicStore {
         &self,
         topic_guard: Option<&ideapot_application::TopicSnapshotGuard>,
         expected_versions: &[ideapot_application::ExpectedStreamVersion],
-    ) -> Result<(), PortError> {
-        let mut connection = self.pool.acquire().await.map_err(database_error)?;
+    ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
+        // The ledger barrier a commit takes exclusively, taken here shared
+        // inside one transaction that the returned guard keeps open: no commit
+        // lands between these reads and the drop of the guard. READ COMMITTED,
+        // so the reads after the lock see every commit the lock waited behind.
+        let mut tx = self.pool.begin().await.map_err(database_error)?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            .execute(&mut *tx)
+            .await
+            .map_err(database_error)?;
+        sqlx::query("SELECT pg_advisory_xact_lock_shared($1, $2)")
+            .bind(PG_ADVISORY_LEDGER_NS)
+            .bind(PG_ADVISORY_LEDGER_BARRIER)
+            .execute(&mut *tx)
+            .await
+            .map_err(database_error)?;
         for expected in expected_versions {
             let current: i64 = sqlx::query_scalar(
                 "SELECT COALESCE(MAX(stream_version), 0) FROM events WHERE stream_id = $1",
             )
             .bind(expected.stream_id.to_string())
-            .fetch_one(&mut *connection)
+            .fetch_one(&mut *tx)
             .await
             .map_err(database_error)?;
             if u64::try_from(current).map_err(storage_error)? != expected.version {
@@ -599,11 +622,11 @@ impl CommitPort for PgTopicStore {
             }
         }
         if let Some(guard) = topic_guard {
-            if guard_tripped(&mut connection, guard).await? {
+            if guard_tripped(&mut tx, guard).await? {
                 return Err(PortError::Conflict);
             }
         }
-        Ok(())
+        Ok(Box::new(PgSnapshotHold { _tx: tx }))
     }
     async fn lookup_idempotent(
         &self,

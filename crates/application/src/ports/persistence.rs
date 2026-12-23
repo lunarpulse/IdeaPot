@@ -379,11 +379,19 @@ pub trait CommitPort: Send + Sync {
     /// before the provider is entered, so a deletion request or a share stop
     /// committed after the admission reaches no provider. There is no
     /// default: a wrapper forwards it to its inner store.
+    ///
+    /// On success it returns a held guard that excludes every ledger commit
+    /// of the store (the same barrier a commit takes) until it is dropped, so
+    /// the caller can enter the provider before anything commits after the
+    /// check. The caller keeps it only across the first poll of the provider
+    /// future, never across the response await, and takes no ledger write
+    /// while holding it. Dropping the guard, on any path, releases it. A
+    /// failed check holds nothing.
     async fn verify_snapshot(
         &self,
         topic_guard: Option<&TopicSnapshotGuard>,
         expected_versions: &[ExpectedStreamVersion],
-    ) -> Result<(), PortError>;
+    ) -> Result<Box<dyn CommandExecutionGuard>, PortError>;
 
     /// Whether every restricting batch committed through this port is first
     /// appended to a verified recovery record. A command whose restriction

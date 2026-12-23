@@ -293,7 +293,7 @@ pub(super) async fn client_relay_correction(
             &self,
             topic_guard: Option<&crate::TopicSnapshotGuard>,
             expected_versions: &[crate::ExpectedStreamVersion],
-        ) -> Result<(), crate::ports::PortError> {
+        ) -> Result<Box<dyn CommandExecutionGuard>, crate::ports::PortError> {
             self.inner
                 .verify_snapshot(topic_guard, expected_versions)
                 .await

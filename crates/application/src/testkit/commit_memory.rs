@@ -9,7 +9,9 @@ use std::{
 use async_trait::async_trait;
 use ideapot_kernel::{blob::BlobKey, LedgerPosition, Uuid};
 use parking_lot::Mutex;
-use tokio::sync::{oneshot, Mutex as AsyncMutex, Notify, OwnedMutexGuard};
+use tokio::sync::{
+    oneshot, Mutex as AsyncMutex, Notify, OwnedMutexGuard, OwnedRwLockReadGuard, RwLock,
+};
 
 use super::conformance::persistence::{
     CommitHold, CommitStage, PersistenceHarness, PersistencePorts,
@@ -169,12 +171,17 @@ struct State {
 #[derive(Default)]
 pub struct MemoryCommitPort {
     state: Mutex<State>,
+    /// The commit barrier in a form that can be held across an await: a
+    /// commit takes it exclusively; the dispatch recheck holds it shared, so
+    /// no commit lands between the check and the provider entry.
+    commit_barrier: Arc<RwLock<()>>,
     command_guards: Mutex<HashMap<IdempotencyKey, Weak<AsyncMutex<()>>>>,
     failure: Mutex<Option<CommitStage>>,
     hold: Mutex<Option<PendingHold>>,
 }
 
 impl CommandExecutionGuard for OwnedMutexGuard<()> {}
+impl CommandExecutionGuard for OwnedRwLockReadGuard<()> {}
 
 struct PendingHold {
     reached: Arc<Notify>,
@@ -344,8 +351,10 @@ impl CommitPort for MemoryCommitPort {
         &self,
         topic_guard: Option<&TopicSnapshotGuard>,
         expected_versions: &[ExpectedStreamVersion],
-    ) -> Result<(), PortError> {
-        check_snapshot(&self.state.lock(), expected_versions, topic_guard)
+    ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
+        let hold = Arc::clone(&self.commit_barrier).read_owned().await;
+        check_snapshot(&self.state.lock(), expected_versions, topic_guard)?;
+        Ok(Box::new(hold))
     }
 
     async fn lookup_idempotent(
@@ -369,6 +378,7 @@ impl CommitPort for MemoryCommitPort {
             hold.reached.notify_one();
             let _ = hold.released.await;
         }
+        let _barrier = self.commit_barrier.write().await;
         let mut state = self.state.lock();
         if let Some((digest, receipt)) = state.idempotency.get(&batch.idempotency.key) {
             if digest != &batch.idempotency.request_digest {

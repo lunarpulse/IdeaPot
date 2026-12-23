@@ -1285,7 +1285,7 @@ async fn another_topic_is_unchanged_and_unmarked_commit_between_s0_and_s2_is_not
             &self,
             topic_guard: Option<&ideapot_application::TopicSnapshotGuard>,
             expected_versions: &[ideapot_application::ExpectedStreamVersion],
-        ) -> Result<(), ideapot_application::ports::PortError> {
+        ) -> Result<Box<dyn CommandExecutionGuard>, ideapot_application::ports::PortError> {
             self.1.verify_snapshot(topic_guard, expected_versions).await
         }
 

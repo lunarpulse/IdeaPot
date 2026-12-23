@@ -22,11 +22,24 @@ risk: 'high'
 
 ## Code Map
 
-- `crates/application/src/ports/persistence.rs` -- `CommitPort::verify_snapshot(topic_guard, expected_versions)`: reads, writes nothing, `Conflict` when a commit with them would conflict. The default accepts (a wrapper that does not forward it); memory, PG and Turso implement it.
+- `crates/application/src/ports/persistence.rs` -- `CommitPort::verify_snapshot(topic_guard, expected_versions)`: reads, writes nothing, `Conflict` when a commit with them would conflict. There is no default: a wrapper forwards it. On success it returns a held guard (`Box<dyn CommandExecutionGuard>`) that excludes ledger commits until dropped (see Dispatch atomicity).
 - `crates/application/src/services/model_admission.rs` -- `call_model` keeps a clone of the guard and the pins less the session stream, and calls `verify_snapshot` under the gate.
 - `crates/application/src/testkit/commit_memory.rs` -- `check_snapshot` is the commit's version and guard check, now shared by `commit` and `verify_snapshot`.
 - `crates/adapters/src/pg/topic_store.rs`, `crates/adapters/src/turso/commit.rs` -- `guard_tripped` extracted from `commit` and shared with `verify_snapshot`; the stream version comparison is the commit's.
 - Conformance: `testkit/conformance/persistence.rs` (topic guard block) checks `verify_snapshot` on every backend; the PG and Turso harness wrappers forward it.
+
+## Dispatch atomicity (ticket 8.41, atomic round)
+
+**Invariant:** between the successful snapshot check and the first poll of the provider future, no ledger commit of the store lands. `verify_snapshot` returns the hold; `call_model` drops it right after the first poll (`poll_fn`) and before the response await, so the hold never spans the provider's response. An error, a panic or a cancelled call drops it with the locals; a failed check returns no hold.
+
+**Per backend:**
+- Memory (`commit_memory.rs`): `commit` takes `commit_barrier` (a tokio `RwLock`) exclusively after the injected-hold wait and before the state mutex; `verify_snapshot` takes it shared (`read_owned`, a `Send` guard) and keeps it in the hold. The state mutex (a non-`Send` parking_lot guard) is never held by the hold.
+- PostgreSQL (`pg/topic_store.rs`): `verify_snapshot` opens a READ COMMITTED transaction, takes `pg_advisory_xact_lock_shared` on the ledger barrier (`PG_ADVISORY_LEDGER_NS`/`PG_ADVISORY_LEDGER_BARRIER`, which every writer takes exclusively), runs its reads in it and returns the open transaction as the hold; dropping it rolls back and releases the lock.
+- Turso (`turso/commit.rs`): the hold is the owned single-writer `barrier` mutex that commit, ledger append, ledger writer and erasure all take. Owned, so releasing it from the `Offloaded` pool thread or another thread is fine; the `Offloaded` wrapper hops the call and returns the hold unchanged. Residual: the barrier is process-local, so a commit by another process on the same database file (shared dev runtime, CLI beside the server) is excluded only by the database's own write lock, not by this hold.
+
+**Lock order** (outer to inner): command guard, dispatch gate, ledger barrier (hold). A commit takes only the barrier (memory `commit_barrier` then state mutex; PG advisory barrier then row work; Turso barrier then the immediate transaction) and no commit path takes the command guard or the dispatch gate, so there is no reverse order. The hold is acquired last, held only across a poll that does no database call (the provider future's first poll sends the request; no port of the store is called), and released before the gate. The same task takes no commit while holding it.
+
+**Tests:** the topic-guard block of the persistence conformance (every backend: memory, PG, Turso) holds the `verify_snapshot` guard, attempts a commit, asserts it does not complete within a timeout, drops the guard and asserts the commit completes. The `dispatch_recheck_*` tests are unchanged.
 
 ## Tests
 

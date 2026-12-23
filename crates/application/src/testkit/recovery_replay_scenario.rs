@@ -920,7 +920,7 @@ impl CommitPort for ReplayLookupFault {
         &self,
         topic_guard: Option<&crate::TopicSnapshotGuard>,
         expected_versions: &[crate::ExpectedStreamVersion],
-    ) -> Result<(), crate::ports::PortError> {
+    ) -> Result<Box<dyn CommandExecutionGuard>, crate::ports::PortError> {
         self.inner
             .verify_snapshot(topic_guard, expected_versions)
             .await
@@ -1218,7 +1218,7 @@ impl CommitPort for FaultingCommit {
         &self,
         topic_guard: Option<&crate::TopicSnapshotGuard>,
         expected_versions: &[crate::ExpectedStreamVersion],
-    ) -> Result<(), crate::ports::PortError> {
+    ) -> Result<Box<dyn CommandExecutionGuard>, crate::ports::PortError> {
         self.inner
             .verify_snapshot(topic_guard, expected_versions)
             .await

@@ -303,7 +303,12 @@ impl CommitPort for TursoCommit {
         &self,
         topic_guard: Option<&ideapot_application::TopicSnapshotGuard>,
         expected_versions: &[ideapot_application::ExpectedStreamVersion],
-    ) -> Result<(), PortError> {
+    ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
+        // The single-writer barrier every adapter writer takes (commit, ledger
+        // append, erasure), held by the returned guard: no write lands between
+        // these reads and the drop of the guard. An owned guard, so it may be
+        // released from any thread (the `Offloaded` pool thread included).
+        let hold = Arc::clone(&self.barrier).lock_owned().await;
         let connection = super::connect(&self.database)?;
         for expected in expected_versions {
             let rows = query(
@@ -326,7 +331,7 @@ impl CommitPort for TursoCommit {
                 return Err(PortError::Conflict);
             }
         }
-        Ok(())
+        Ok(Box::new(CommandGuard { _guard: hold }))
     }
     async fn lookup_idempotent(
         &self,

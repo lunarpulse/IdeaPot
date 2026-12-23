@@ -120,7 +120,7 @@ impl CommitPort for Recording {
         &self,
         topic_guard: Option<&ideapot_application::TopicSnapshotGuard>,
         expected_versions: &[ideapot_application::ExpectedStreamVersion],
-    ) -> Result<(), ideapot_application::ports::PortError> {
+    ) -> Result<Box<dyn CommandExecutionGuard>, ideapot_application::ports::PortError> {
         self.store
             .verify_snapshot(topic_guard, expected_versions)
             .await

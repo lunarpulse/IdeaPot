@@ -1129,45 +1129,64 @@ async fn scenarios(h: &impl PersistenceHarness) -> String {
         );
         // The dispatch re-check makes the commit's own checks and writes
         // nothing (the event count below stays as committed).
-        assert_eq!(
-            p.commit
-                .verify_snapshot(Some(&TopicSnapshotGuard::for_topic(topic, head)), &[])
-                .await,
-            Err(PortError::Conflict),
+        assert!(
+            matches!(
+                p.commit
+                    .verify_snapshot(Some(&TopicSnapshotGuard::for_topic(topic, head)), &[])
+                    .await,
+                Err(PortError::Conflict)
+            ),
             "verify_snapshot: a topic event after the snapshot trips the guard"
         );
-        assert_eq!(
-            p.commit
-                .verify_snapshot(
-                    Some(&TopicSnapshotGuard::for_topic(
-                        topic,
-                        current_receipt.sequence_numbers[0],
-                    )),
-                    &[],
-                )
-                .await,
-            Ok(()),
-            "verify_snapshot: nothing after the snapshot passes"
+        let after_current =
+            TopicSnapshotGuard::for_topic(topic, current_receipt.sequence_numbers[0]);
+        let hold = p
+            .commit
+            .verify_snapshot(Some(&after_current), &[])
+            .await
+            .map_err(|error| format!("{error:?}"))
+            .expect("verify_snapshot: nothing after the snapshot passes");
+        // The returned guard excludes ledger commits until it is dropped: a
+        // commit attempted meanwhile (a deletion request, a share stop) does
+        // not complete, and completes once the guard is gone.
+        let mut blocked =
+            Box::pin(
+                p.commit
+                    .commit(attributed(owner, 304, topic, Uuid::from_u128(305))),
+            );
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(300), &mut blocked)
+                .await
+                .is_err(),
+            "verify_snapshot: a commit attempted while the guard is held must not complete"
         );
+        drop(hold);
+        blocked
+            .await
+            .expect("verify_snapshot: the commit completes once the guard is dropped");
         let pinned = |stream: u128, version: u64| ExpectedStreamVersion {
             stream_id: Uuid::from_u128(stream),
             version,
         };
-        assert_eq!(
+        assert!(
             p.commit
                 .verify_snapshot(None, &[pinned(301, 1), pinned(302, 1), pinned(399, 0)])
-                .await,
-            Ok(()),
+                .await
+                .is_ok(),
             "verify_snapshot: current stream versions pass"
         );
-        assert_eq!(
-            p.commit.verify_snapshot(None, &[pinned(302, 0)]).await,
-            Err(PortError::Conflict),
+        assert!(
+            matches!(
+                p.commit.verify_snapshot(None, &[pinned(302, 0)]).await,
+                Err(PortError::Conflict)
+            ),
             "verify_snapshot: an advanced stream conflicts"
         );
-        assert_eq!(
-            p.commit.verify_snapshot(None, &[pinned(399, 1)]).await,
-            Err(PortError::Conflict),
+        assert!(
+            matches!(
+                p.commit.verify_snapshot(None, &[pinned(399, 1)]).await,
+                Err(PortError::Conflict)
+            ),
             "verify_snapshot: a stream that was never written conflicts at a later version"
         );
         let mut other_topic = attributed(owner, 303, topic, Uuid::from_u128(304));
@@ -1181,7 +1200,7 @@ async fn scenarios(h: &impl PersistenceHarness) -> String {
             .expect("topic_guard_other_topic: a foreign topic guard must ignore this history");
         assert_eq!(
             replay(&p, "topic_guard").await.events.len(),
-            4,
+            5,
             "topic_guard: conflict must not append events"
         );
         assert_eq!(
@@ -5357,7 +5376,7 @@ async fn artifact_links(
             &self,
             topic_guard: Option<&crate::TopicSnapshotGuard>,
             expected_versions: &[crate::ExpectedStreamVersion],
-        ) -> Result<(), crate::ports::PortError> {
+        ) -> Result<Box<dyn CommandExecutionGuard>, crate::ports::PortError> {
             self.inner
                 .verify_snapshot(topic_guard, expected_versions)
                 .await
@@ -5766,7 +5785,7 @@ impl CommitPort for PausedSharingCommit {
         &self,
         topic_guard: Option<&crate::TopicSnapshotGuard>,
         expected_versions: &[crate::ExpectedStreamVersion],
-    ) -> Result<(), crate::ports::PortError> {
+    ) -> Result<Box<dyn CommandExecutionGuard>, crate::ports::PortError> {
         self.inner
             .verify_snapshot(topic_guard, expected_versions)
             .await
@@ -5811,7 +5830,7 @@ impl CommitPort for GatedCommit {
         &self,
         topic_guard: Option<&crate::TopicSnapshotGuard>,
         expected_versions: &[crate::ExpectedStreamVersion],
-    ) -> Result<(), crate::ports::PortError> {
+    ) -> Result<Box<dyn CommandExecutionGuard>, crate::ports::PortError> {
         self.inner
             .verify_snapshot(topic_guard, expected_versions)
             .await
@@ -5852,7 +5871,7 @@ impl CommitPort for CapturingCommit {
         &self,
         topic_guard: Option<&crate::TopicSnapshotGuard>,
         expected_versions: &[crate::ExpectedStreamVersion],
-    ) -> Result<(), crate::ports::PortError> {
+    ) -> Result<Box<dyn CommandExecutionGuard>, crate::ports::PortError> {
         self.inner
             .verify_snapshot(topic_guard, expected_versions)
             .await

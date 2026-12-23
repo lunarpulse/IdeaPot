@@ -99,7 +99,7 @@ impl<T: CommitPort + 'static> CommitPort for Offloaded<T> {
         &self,
         topic_guard: Option<&ideapot_application::TopicSnapshotGuard>,
         expected_versions: &[ideapot_application::ExpectedStreamVersion],
-    ) -> Result<(), PortError> {
+    ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
         let topic_guard = topic_guard.cloned();
         let expected_versions = expected_versions.to_vec();
         self.hop(move |inner| async move {

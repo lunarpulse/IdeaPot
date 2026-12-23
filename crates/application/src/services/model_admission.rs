@@ -224,7 +224,9 @@ pub(crate) async fn call_model(
     // are judged by: a deletion request, share stop or other change of what
     // the request carries, committed after the admission, refuses the call
     // here, charged, with no provider call.
-    ports
+    // The returned hold excludes ledger commits: it is released right after
+    // the first poll of the provider future, never across the response await.
+    let snapshot_hold = ports
         .commit
         .verify_snapshot(Some(&dispatch_guard), &dispatch_versions)
         .await
@@ -234,6 +236,7 @@ pub(crate) async fn call_model(
         })?;
     let mut dispatch = ports.model.answer(request);
     let entered = std::future::poll_fn(|cx| Poll::Ready(dispatch.as_mut().poll(cx))).await;
+    drop(snapshot_hold);
     drop(gate);
     let answer = match entered {
         Poll::Ready(outcome) => outcome,
