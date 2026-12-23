@@ -367,6 +367,7 @@ message_codes! {
     DraftUpToDate { kind: DraftKindWire };
     DraftSourceUnavailable;
     AffectedPartUndetermined;
+    AffectedPartUnmarkable;
     ReviewNeededBeforeMark;
     ArtifactNotRelated;
     ArtifactVersionMissing;

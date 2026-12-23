@@ -259,15 +259,15 @@ test("generation is refused without official content, for unsupported and contro
     expect(noOfficialRefusal.ok).toBe(false);
     expect(refusalCode(noOfficialRefusal.text)).toEqual({ DraftNeedsOfficial: {"kind": "Prd"} });
     // Unsupported, empty and control-character kinds are refused and write nothing.
-    const kindRefusals: [string, string][] = [
-      ...["PRD", "Ux", "design", "tasks", "prd ux"].map((kind): [string, string] => [kind, "Choose PRD, UX, Architecture, Epic or Story."]),
-      ["", "Choose the kind of artifact to generate."],
-      ...["prd\u0000", "p\nrd", "prd\u0007", "\tprd"].map((kind): [string, string] => [kind, "Remove control characters from the artifact kind."]),
+    const kindRefusals: [string, unknown][] = [
+      ...["PRD", "Ux", "design", "tasks", "prd ux"].map((kind): [string, unknown] => [kind, "UnknownDraftKind"]),
+      ["", { Required: { field: "DraftKind" } }],
+      ...["prd\u0000", "p\nrd", "prd\u0007", "\tprd"].map((kind): [string, unknown] => [kind, { ControlCharacters: { field: "DraftKind" } }]),
     ];
-    for (const [kind, message] of kindRefusals) {
+    for (const [kind, code] of kindRefusals) {
       const refused = await replay(owner, template.request, freshCommand(sent, { kind, generated_version: 1 }));
       expect(refused.ok, `kind ${JSON.stringify(kind)}: ${refused.text}`).toBe(false);
-      expect(refused.text, `kind ${JSON.stringify(kind)}`).toContain(message);
+      expect(refusalCode(refused.text), `kind ${JSON.stringify(kind)}`).toEqual(code);
     }
     // A member who is not in the topic and a topic that does not exist are the same "not found", with no word of the official content.
     const outsider = await replay(observer, template.request, emptyRequest);

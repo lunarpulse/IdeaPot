@@ -145,6 +145,7 @@ pub(super) fn text(code: C) -> Cow<'static, str> {
         C::DraftUpToDate { kind } => format!("The {kind} draft already reflects the current topic input; there is nothing to update.", kind = draft_en(kind)).into(),
         C::DraftSourceUnavailable => "Source unavailable; draft cannot be displayed.".into(),
         C::AffectedPartUndetermined => "Affected part: undetermined. The draft cannot be updated until the affected part is known.".into(),
+        C::AffectedPartUnmarkable => "Affected part: undetermined. This version cannot be marked as an official artifact until the affected part is known.".into(),
         C::ReviewNeededBeforeMark => "Review needed: update the draft before marking it as an official artifact.".into(),
         C::ArtifactNotRelated => "Only related members can mark an artifact version as official.".into(),
         C::ArtifactVersionMissing => "No such artifact version.".into(),
@@ -306,9 +307,7 @@ fn required_en(field: RefusalFieldWire) -> Option<&'static str> {
         F::RecorderInterpretation => "Enter the recorder's interpretation",
         F::MissingReason => "Enter why no record exists",
         F::ClaimBody => "Claim body is required",
-        F::ConfirmationCondition => {
-            "A confirmation condition is required for a conditional assumption"
-        }
+        F::ConfirmationCondition => "conditional assumptions require a confirmation condition",
         F::ReviewResult => "A review result is required",
         F::ObjectionReason => "An objection reason is required",
         F::KeyQuestion => "Key question is required",

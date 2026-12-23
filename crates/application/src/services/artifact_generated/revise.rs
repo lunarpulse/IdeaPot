@@ -387,7 +387,7 @@ async fn mark_inner(
         return Err(generated_error(kind, GeneratedArtifactError::AlreadyMarked));
     }
     if judged.judgement.undetermined {
-        return Err(invalid(MessageCodeWire::AffectedPartUndetermined));
+        return Err(invalid(MessageCodeWire::AffectedPartUnmarkable));
     }
     if !judged.judgement.affected.is_empty() {
         return Err(invalid(MessageCodeWire::ReviewNeededBeforeMark));

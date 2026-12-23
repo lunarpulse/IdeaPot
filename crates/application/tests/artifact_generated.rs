@@ -3652,7 +3652,7 @@ async fn a_draft_without_the_impact_lineage_has_an_undetermined_scope_and_is_nev
     assert!(matches!(
         f.mark_as(A).await,
         Err(WorkbenchError::Invalid(
-            MessageCodeWire::AffectedPartUndetermined
+            MessageCodeWire::AffectedPartUnmarkable
         ))
     ));
     // A new invariant the old draft never recorded cannot be ruled out either.
