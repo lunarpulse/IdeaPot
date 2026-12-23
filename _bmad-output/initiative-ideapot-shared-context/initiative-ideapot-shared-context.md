@@ -33,6 +33,8 @@ spec의 CAP-1–CAP-29를 그대로 쓴다. 두 epic이 나눠 맡는 capability
 
 ## Done when
 
+두 단계로 나눈다(사용자 결정, 2026-12-23). **개발 완료**는 1, 3, 4와 5의 경험 게이트다. **파일럿 확인**은 2와 5의 당사자 확인이고 epic-pilot-run이 맡는다. 개발 완료는 SM-1–SM-3이나 SM-C1–SM-C3이 확인됐다는 뜻이 아니며, initiative는 파일럿 확인이 끝나야 닫힌다.
+
 1. CAP-1–CAP-29가 파일럿 팀 환경에서 동작한다.
 2. 실제 사안 검토에서 SM-1–SM-3을 확인하고, 당사자가 SM-C1–SM-C3 역효과가 없음을 확인한다.
 3. PostgreSQL과 Turso adapter가 같은 conformance suite를 CI에서 통과한다.
@@ -78,5 +80,6 @@ spec capability 경계로 자른다. spec의 Non-goals는 범위 밖이다. Trac
 - Decision: epic-locale-completion을 거절·오류의 코드 전달(L1)만 맡도록 줄이고 한국어 기본 전환, 읽기 모델 문장의 코드 전달, 카탈로그 밖 문구 검사의 확장은 이월한다. 기본 로케일은 영어로 둔다. epic-pilot-readiness와 epic-pilot-run은 이 epic을 기다리지 않고 실자료 gate에서도 뺐다 (사용자 결정, 2026-11-22, 선택지 C).
 - Decision: 실제 사안 파일럿을 티켓 트리의 닫는 hitl 항목으로 둔다. epic-pilot-run이 맡고 epic-pilot-readiness, epic-connector-inputs, epic-audit-and-deletion을 기다린다(2026-11-22 이전에는 epic-locale-completion도 기다렸다). 순서는 12 → 14 → 15 → 13 → 11 → 8 → 16이다 (사용자 결정, 2026-11-12).
 - Decision: Turso 전체 브라우저 suite를 스토리의 차단 경로에서 뺀다. 스토리마다 Turso는 persistence conformance suite(memory·PostgreSQL·Turso 기록 동일)와 Turso 브라우저 smoke 묶음으로 확인한다. 전체 Turso 브라우저 suite는 `main`의 예약 실행과 epic 종료 때 돌리고, 그 실패는 스토리를 막지 않고 bug 티켓이 된다. PostgreSQL은 운영 backend이므로 전체 브라우저 suite가 계속 gate다. Turso 지원과 conformance 비교는 그대로다. smoke 묶음이 생기기 전에는 conformance와 변경이 닿는 spec의 Turso 실행으로 확인한다. 수단은 새 epic-turso-dev-cost(epic 17)가 맡고 epic-pilot-run은 그 epic을 기다리지 않는다 (사용자 결정, 2026-12-23).
+- Decision: 개발 완료와 파일럿 확인을 나눈다. 사람의 참여나 판단이 곧 증거인 일(SM-C1 세션, 점검표의 사람 확인 두 항목, 질문 한도 값, 실제 사안)은 epic-pilot-run에 모으고 "아직 확인되지 않음"으로 둔다. 나머지 운영자 단계는 사용자가 입력을 주면 에이전트가 수행하고 사용자가 기록에 서명한다. 에이전트가 참가자 역할을 대신한 결과는 증거가 아니다. 이전 기록의 14.10은 16.2, 13.21은 16.3이다 (사용자 결정, 2026-12-23).
 - Open question: DF-3 실제 팀 자료의 데이터 처리 승인 기준, OIDC, 검색 provider. 실제 팀 자료 전. 결정은 epic-pilot-readiness 엔트리 1이다.
 - Open question: OQ-1–OQ-9, OQ-11, DF-8, UX-1, UX-2는 spec의 open-decisions.md에 결정 주체와 시점이 있다.

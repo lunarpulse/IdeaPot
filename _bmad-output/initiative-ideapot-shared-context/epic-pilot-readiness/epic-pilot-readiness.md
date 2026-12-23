@@ -20,7 +20,7 @@ risk: high
 
 ## Requirements
 
-- P1: 실자료 전에 사용자가 정할 결정을 날짜와 함께 기록한다: DF-2(복구 뒤 현재 상태를 다시 적용하는 기준 포함), DF-3(승인 변경의 대체·추가 의미 포함), DF-8, OQ-1, OQ-3, OQ-4(실사용 한도 값), OQ-5(실제 입력 예산), OQ-7, UX-1, UX-2, connector 자료의 AI 맥락 포함 여부와 그 전제인 숨은 문자 거절 집합, OTel span 속성 거부 processor의 처리, hosted CI에 쓸 remote — `spec-ideapot-shared-context/open-decisions.md` 해당 행; change §4.4 E-3 rebase 규칙 4; deferred-work "epic-connector-inputs 11.2 review (2026-11-12)"·"epic-connector-inputs 11.3 (2026-11-11)".
+- P1: 실자료 전에 사용자가 정할 결정을 날짜와 함께 기록한다: DF-2(복구 뒤 현재 상태를 다시 적용하는 기준 포함), DF-3(승인 변경의 대체·추가 의미 포함), DF-8, OQ-1, OQ-3, OQ-4(실사용 한도 값은 2026-12-23에 epic-pilot-run R5로 옮겼고 그때까지 10), OQ-5(실제 입력 예산), OQ-7, UX-1, UX-2, connector 자료의 AI 맥락 포함 여부와 그 전제인 숨은 문자 거절 집합, OTel span 속성 거부 processor의 처리, hosted CI에 쓸 remote — `spec-ideapot-shared-context/open-decisions.md` 해당 행; change §4.4 E-3 rebase 규칙 4; deferred-work "epic-connector-inputs 11.2 review (2026-11-12)"·"epic-connector-inputs 11.3 (2026-11-11)".
 - P2: 파일럿 배포 프로필은 HTTPS로 제공하고 세션 쿠키에 Secure를 붙이며, RustFS endpoint(DF-8)와 결정된 한도·예산 값을 버전 있는 설정으로 주입한다. 환경 승격, 배포·롤백과 migration 순서·호환, 관측·alert 기준을 운영 문서로 둔다 — architecture Deferred "배포·운영 envelope", Consistency Conventions 인증·컨테이너·설정; D62.
 - P3: 백업 주기·보존·책임자를 정하고, 복구한 사본이 현재 권한·철회·삭제 상태를 다시 적용한 뒤에만 읽기를 제공함을 복구 연습으로 확인한다. secret의 발급·회전·폐기 절차를 둔다 — architecture Consistency Conventions 사본·백업·Secrets, Deferred "배포·운영 envelope".
 - P4: provider 데이터 처리 승인의 현재 범위·승인자·설정이 화면에 보이고 권한자만 바꾼다. 새 승인이 이전 허용 범위를 대체하는지 더하는지를 한 가지로 고정한다. 승인 없는 전송은 막는다 — open-decisions UX-2·DF-3; AD-11; architecture Deferred "provider 데이터 처리 승인"; change §4.4 E-6의 13.4 비고.
@@ -32,12 +32,12 @@ risk: high
 
 ## Done when
 
-1. open-decisions의 DF-2, DF-3, DF-8, OQ-1, OQ-4, OQ-5, OQ-7, UX-1, UX-2가 날짜 있는 결정이고 OQ-3의 평가 표본과 확인 방법이 정해져 있다.
+1. open-decisions의 DF-2, DF-3, DF-8, OQ-1, OQ-4(범위·단위와 임시 값 10), OQ-5, OQ-7, UX-1, UX-2가 날짜 있는 결정이고 OQ-3의 평가 표본과 확인 방법이 정해져 있다.
 2. 파일럿 배포 프로필이 HTTPS와 Secure 쿠키로 뜨고, 운영 문서의 절차대로 migration을 포함한 배포와 롤백을 한 번씩 수행했다.
 3. 백업을 뜬 뒤 생긴 철회와 구성원 제거가 복구 뒤에도 적용돼 있음을 복구 연습으로 확인했고, secret 회전을 한 번 수행했다.
 4. 데이터 처리 승인의 범위와 권한자가 화면에 보이고 승인 없는 범위의 모델 전송이 막힌다.
 5. 프롬프트 분리, 연결 bounding, 통지 스냅샷, legacy 접근면 축소가 테스트로 확인되고 hosted CI의 통과 기록이 있다.
-6. 평가 절차 문서가 있고 실제 모델 점검표를 합성 사안으로 한 번 수행했다.
+6. 평가 절차 문서가 있고 실제 모델 점검표를 합성 사안으로 한 번 수행했다. 사람이 답할 두 항목은 `not checked`로 남고 epic-pilot-run 엔트리 4가 맡는다.
 
 ## Boundaries
 
@@ -58,7 +58,7 @@ Not: 원문 삭제 완료와 서명된 checkpoint(epic-audit-and-deletion), conn
 ## Notes
 
 - Waits on epic-experience-conformance because: 승인 화면은 공용 컨트롤과 경험 게이트 위에 놓이고, legacy 접근면 축소는 a11y 게이트가 제품 화면으로 옮겨진 뒤(12.12)에 하며, hosted CI는 compose e2e job을 돌리고, 평가 절차는 내부 사용 기록(12.14)을 입력으로 쓴다.
-- Waits on epic-facilitation-initiative because: 프롬프트 분리는 그 epic이 더한 초안 제안·자동 질문 호출과 가짜 모델까지 덮어야 하고(14.8 뒤), 승인 화면은 그 epic이 바꾼 S-12(14.6, 14.7) 뒤에 놓이며, 실제 모델 점검표는 진행 상태와 한도 소진을 확인하고 평가 절차는 내부 사용 2회차 기록(14.10)을 입력으로 쓴다.
+- Waits on epic-facilitation-initiative because: 프롬프트 분리는 그 epic이 더한 초안 제안·자동 질문 호출과 가짜 모델까지 덮어야 하고(14.8 뒤), 승인 화면은 그 epic이 바꾼 S-12(14.6, 14.7) 뒤에 놓이며, 실제 모델 점검표는 진행 상태와 한도 소진을 확인한다.
 - Decision: 평가 절차와 실제 모델 점검(엔트리 9)은 기본 로케일(영어)로 한다. 한국어 기본 전환을 이월했으므로 epic-locale-completion을 기다리지 않는다 (사용자 결정, 2026-11-22).
 - Decision: 파일럿 배포(DF-8, DF-2, DF-3 실자료 gate)는 이 epic이 맡는다 (사용자 결정, 2026-11-12).
 - Decision: 화면 정합과 AI 주도성 뒤, connector의 남은 엔트리와 원문 삭제 앞에 둔다. 실제 팀 자료는 이 epic, epic-connector-inputs, epic-audit-and-deletion이 끝난 뒤에 넣는다. 2026-11-12 결정이 epic-locale-completion과 한국어 기본 로케일을 선행으로 뒀으나 2026-11-22에 이월해 뺐다 (사용자 결정).
@@ -90,4 +90,5 @@ Not: 원문 삭제 완료와 서명된 checkpoint(epic-audit-and-deletion), conn
 - Decision: 13.17의 에이전트 몫(기록 양식, 복구 뒤 접근 확인용 canary 절차, 양식 검사기)은 새 비 hitl 엔트리 13.19로 나누고 13.17은 운영자의 수행만 맡는다. 양식은 `docs/pilot-records.md`이고 운영 문서의 일부다 (사용자 승인, 2026-12-14).
 - Decision: P8의 compose e2e hosted 실행은 initiative Notes의 2026-12-23 결정을 따른다: Turso는 push·PR의 smoke 실행과 예약 전체 실행으로 나뉜다. `docs/hosted-ci-evidence.md`의 Turso 행은 epic-turso-dev-cost 엔트리 1이 고친다 (사용자 결정, 2026-12-23).
 - Decision: 13.8의 증거는 실행한 workflow의 revision을 적으면 epic-turso-dev-cost 엔트리 1 앞뒤 어느 모양의 workflow로 남겨도 된다. 13.8과 그 엔트리는 서로 기다리지 않는다 (사용자 결정, 2026-12-23).
-- Assumption (2026-12-19): 13.9 prepares the evaluation procedure, checklist and blank forms without waiting for 14.10. Only the user's synthetic-case run (13.20) needs the SM-C1 record from 14.10. The refactor sweep (13.10) waits for the recorded run before the real-case pilot (16.1).
+- Decision: 13.8, 13.15, 13.16, 13.17, 13.20의 기계적인 단계는 사용자가 접근·이름·인증서·credential·값을 주면 에이전트가 수행하고 관찰해 기록하며, 사용자는 기록마다 한 번 서명한다. "운영자 자신의 진술만 증거"라는 런북 규칙을 이것으로 바꾸고 새 엔트리 22가 문서와 검사기를 맞춘다. 비용·한도·담당 같은 값과 승인은 계속 사용자가 정한다. 13.21은 epic-pilot-run 엔트리 3으로, 13.20의 사람 확인 두 항목은 그 epic의 엔트리 4로 옮긴다 (사용자 결정, 2026-12-23).
+- Assumption (2026-12-19): 13.9 prepares the evaluation procedure, checklist and blank forms without waiting for 14.10. Only the user's synthetic-case run (13.20) needs the SM-C1 record from 14.10 (changed on 2026-12-23: 13.20 no longer waits for it, and 14.10 is now 16.2). The refactor sweep (13.10) waits for the recorded run before the real-case pilot (16.1).

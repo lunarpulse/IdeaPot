@@ -2,8 +2,6 @@
 title: "Real-model checklist run recorded (operator/user)"
 ticket: 20
 status: in-progress
-blocked_at: "2026-12-19"
-blocked_reason: "Agent run script and filled-copy checker done; 14.10's SM-C1 session has not been held and the user has not run the checklist with a real model yet"
 ---
 
 ## Implementation Notes

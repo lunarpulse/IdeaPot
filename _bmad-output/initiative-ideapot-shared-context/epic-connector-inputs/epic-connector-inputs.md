@@ -76,4 +76,5 @@ connector 인증·가져오기·동기화. Not: 파일·오프라인 입력(epic
 - Decision: connector 자료는 파일럿에서 AI 맥락에 넣지 않는다(13.1, D82). 엔트리 5는 지금의 제외를 유지하고 인용한 기록까지 넓히며 "일부 관점이 빠짐"으로 표시한다. connector 출처를 허용하는 opt-in과 숨은 문자 거절 집합은 어느 엔트리도 만들지 않는다. 엔트리 5의 `unknown`은 이 결정으로 닫았다 (사용자 결정, 2026-11-12).
 - Decision: 엔트리 6의 가져오기 진행 상태는 epic-facilitation-initiative 엔트리 1의 요청 응답 스트림 규약을 쓴다 (사용자 결정, 2026-11-12, D77).
 - Decision: 엔트리 4는 epic-pilot-readiness의 정리(13.10)를 더 기다리지 않는다 (사용자 결정, 2026-12-12, 2026-11-12의 "남은 엔트리는 epic-pilot-readiness 전체 뒤" 결정을 바꾼다). 가짜 connector로 하는 4–9·11은 사람 대기와 병행해 만든다(13은 12 뒤다). 시작 전에 draft 계획을 Rebase 규칙으로 다시 쓴다. 실제 GitHub·Slack 연결 확인(14)은 13.15·13.17·13.3과 9 뒤로 남고, 정리(12)와 통합 suite(13)의 순서는 그대로다. 같은 공유 파일 충돌 때문에 4–11은 계속 순차다.
+- Decision: 11.14의 실제 서비스 단계는 사용자가 시험용 secret과 저장소·workspace를 주면 에이전트가 수행하고 사용자가 기록에 서명한다. 런북은 epic-pilot-readiness 엔트리 22가 맞춘다 (사용자 결정, 2026-12-23).
 - Assumption (2026-12-19): 11.13 uses only the fake connector, so it need not wait for the live GitHub and Slack checks in 11.14. The refactor sweep (11.12) follows both: it must pass the compose suite that 11.13 delivers.

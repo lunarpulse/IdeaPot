@@ -1,7 +1,7 @@
 ---
 title: '합성 사안 내부 사용 2회차: 에이전트 준비와 승인 기록'
 type: 'chore'
-ticket: '10'
+ticket: '2'
 created: '2026-12-16'
 status: blocked
 baseline_revision: 'adc373608088b8697b52aea9192051d8e292971b'
@@ -14,7 +14,7 @@ lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
 context:
-  - '{project-root}/_bmad-output/initiative-ideapot-shared-context/epic-facilitation-initiative/story-2-sm-c1.md'
+  - '{project-root}/_bmad-output/initiative-ideapot-shared-context/epic-pilot-run/story-2-sm-c1.md'
   - '{project-root}/_bmad-output/initiative-ideapot-shared-context/epic-facilitation-initiative/internal-use-2/session-guide.md'
   - '{project-root}/docs/internal-use.md'
 warnings: ['human-steps-pending']

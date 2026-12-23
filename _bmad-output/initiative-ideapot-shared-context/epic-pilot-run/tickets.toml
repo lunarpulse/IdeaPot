@@ -1,12 +1,46 @@
 # tickets.toml — epic-pilot-run의 엔트리 (사용자 승인 2026-11-12, change-ux-conformance-pilot-first §5.4·부록 C)
 
 [[entry]]
+id = 2
+type = "story"
+title = "합성 사안 내부 사용 2회차: 초안 제안과 자동 질문의 SM-C1 확인 기록"
+description = "팀이 epic-experience-conformance 엔트리 14와 같은 준비(합성 사안, 팀 계정, 데이터 처리 승인, 쓴 모델 기록)로 초안 제안과 자동 질문을 직접 써 본 뒤, 참가자가 질문·알림 부담이 늘지 않았는지(SM-C1)와 진행 상태 표시가 기다림을 설명했는지를 확인한 결과를 기록한다."
+verify = "참가자별 SM-C1 확인 결과와 발견 사항, 쓴 모델, 쓴 질문 한도와 한도를 다 썼는지의 관찰이 이 epic의 Notes에 날짜와 함께 있다. 에픽 12의 12.32 보고서가 통과로 표시하지 않은 사람 확인 항목 중 실제 스크린리더의 라이브 영역 낭독과 Tab·읽기 순서, 한국어 문장의 뜻을 참가자가 확인한 결과도 함께 기록한다(확인하지 못한 항목은 못 했다고 적는다)."
+covers = ["R4"]
+after = ["14.8", "12.14"]
+hitl = true
+risk = "medium"
+refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "소진 기록을 보고 파일럿 질문 한도를 정해 기록한다"
+description = "OQ-4: 사용자가 엔트리 2의 소진 기록을 보고 파일럿 세션당 질문 한도를 정하면, 에이전트가 날짜·값·이유를 open-decisions에 남기고 파일럿 배포 프로필이 그 값을 쓰는지 확인한다. 값은 사람이 정한다."
+verify = "엔트리 2의 기록을 인용한 날짜 있는 결정이 있고 파일럿 프로필의 설정값이 결정과 같다."
+covers = ["R5"]
+after = [2, "13.11"]
+hitl = true
+risk = "low"
+
+[[entry]]
+id = 4
+type = "story"
+title = "실제 모델 점검표의 사람 확인 두 항목"
+description = "13.20이 `not checked`로 남긴 한국어 문장의 뜻 항목은 한국어를 읽는 사람이, SM-C2 당사자 항목은 그 이견·불확실성의 당사자가 합성 사안 화면을 보고 직접 답한다. 엔트리 2의 세션에서 함께 할 수 있다."
+verify = "점검표 사본의 두 항목에 그 사람이 준 가명과 결과가 있고 `scripts/check-pilot-evaluation.sh --filled`가 통과한다. 답하지 못한 항목은 `not checked`로 남고, 하나라도 남으면 이 티켓은 끝나지 않는다."
+covers = ["R6"]
+after = ["13.20"]
+hitl = true
+risk = "medium"
+
+[[entry]]
 id = 1
 type = "story"
 title = "실제 사안 파일럿 수행과 당사자 검토"
 description = "제품 오너와 파일럿 팀이 파일럿 배포 프로필에 실제 사안과 실제 팀 자료를 넣어 KF-1–KF-3을 수행하고, epic-pilot-readiness 엔트리 9의 평가 절차대로 SM-1–SM-3과 SM-C1–SM-C3을 당사자 검토로 확인해 기록하며 발견 사항을 티켓으로 옮긴다."
 verify = "평가 절차의 기록 양식에 참가자별 SM-1–SM-3, SM-C1–SM-C3 확인 결과가 날짜와 함께 있고 발견 사항마다 티켓이 있다."
 covers = ["R1", "R2", "R3"]
-after = ["13.10", "13.21", "epic-connector-inputs", "epic-audit-and-deletion"]
+after = [2, 3, 4, "13.10", "epic-connector-inputs", "epic-audit-and-deletion"]
 hitl = true
 risk = "high"

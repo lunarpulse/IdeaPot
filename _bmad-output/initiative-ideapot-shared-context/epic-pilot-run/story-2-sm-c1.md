@@ -1,10 +1,10 @@
 ---
-id: 10
+id: 2
 type: story
 title: "합성 사안 내부 사용 2회차: 초안 제안과 자동 질문의 SM-C1 확인 기록"
-parent: epic-facilitation-initiative
-covers: [E7]
-after: [8, 12.14]
+parent: epic-pilot-run
+covers: [R4]
+after: [14.8, 12.14]
 refined: true
 hitl: true
 risk: medium
@@ -24,7 +24,7 @@ risk: medium
 
 ## Acceptance Criteria
 
-Verify: 에픽 14 Notes에서 참가자별 확인과 발견 사항을 세션 날짜·모델과 함께 읽을 수 있다. 면제한 항목은 사람의 확인 결과와 구별된다.
+Verify: 이 에픽(epic-pilot-run) Notes에서 참가자별 확인과 발견 사항, 쓴 질문 한도와 한도를 다 썼는지의 관찰을 세션 날짜·모델과 함께 읽을 수 있다. 면제한 항목은 사람의 확인 결과와 구별된다.
 
 1. **승인한 환경에서만 시작한다**
    **Given** 진행자에게 합성 사안과 데모 사안에 한정한 서면 데이터 처리 승인이 있다.
@@ -67,7 +67,7 @@ Verify: 에픽 14 Notes에서 참가자별 확인과 발견 사항을 세션 날
 
 ## References
 
-- parent — _bmad-output/initiative-ideapot-shared-context/epic-facilitation-initiative/epic-facilitation-initiative.md, E7·Done when 6·Notes
+- parent — _bmad-output/initiative-ideapot-shared-context/epic-pilot-run/epic-pilot-run.md, R4·Done when 4·Notes
 - 세션 절차 — _bmad-output/initiative-ideapot-shared-context/epic-facilitation-initiative/internal-use-2/session-guide.md, 준비·참가자 쪽 단계·개인 확인표·진행자 쪽·기록
 - 운영 절차 — docs/internal-use.md, Step 0·Seed·Team accounts·Data processing approval·Clean up
 - 사람 확인 — _bmad-output/initiative-ideapot-shared-context/epic-experience-conformance/epic-experience-conformance-retrospective.md, A32
@@ -77,5 +77,6 @@ Verify: 에픽 14 Notes에서 참가자별 확인과 발견 사항을 세션 날
 
 - Decision (사용자, 2026-12-16): 실제 OpenAI `gpt-6-luna`와 직접 전송 경로를 승인한다. 범위는 두 합성 사안과 `demo` 목적에 한정하고, 응답 저장 끔·호스팅 도구 없음과 D82 최소 기준을 세션 전 사전 점검에서 확인한다.
 - Decision (사용자, 2026-12-16): 참가자는 가명 A, B, C(세 명), 세션은 90분, 질문 한도 10, 백엔드 PostgreSQL이다. 가이드 제안을 그대로 따른다. 세션 날짜는 아직 없다. 날짜를 잡기 전에는 스택을 띄우지 않는다. 가명 A·B·C는 실제 사람이 맡아야 사람 확인으로 센다. 에이전트가 대신 답한 확인표는 참가자 답이 아니다(Boundaries).
+- Decision (사용자, 2026-12-23): 이 티켓을 epic-facilitation-initiative 엔트리 10에서 epic-pilot-run 엔트리 2로 옮긴다. 위의 "에픽 14 Notes"는 epic-pilot-run의 Notes로, "에픽 완료 조건 6"은 그 epic의 Done when 4로 읽는다. 개발 완료는 이 세션을 기다리지 않는다.
 - Open question: 참석이 어렵다면 다시 일정을 잡을지, 미확인 항목을 어느 단계로 이월하고 면제할지는 사용자가 정한다.
 - Assumption: 일정을 잡지 못하면 에픽 12의 12.14 선례처럼 날짜 있는 `Decision:` 면제로 종료한다. 면제 문장에는 사유, 확인하지 못한 항목(SM-C1, 스크린리더 낭독·읽기 순서, 한국어 문장의 뜻)과 이월할 곳(파일럿)을 적고, 면제는 사람 확인 결과로 세지 않는다. 이 면제가 이 티켓의 종료 상태이면 13.9는 시작할 수 있다. (사용자 승인 전 가정, 2026-12-12)

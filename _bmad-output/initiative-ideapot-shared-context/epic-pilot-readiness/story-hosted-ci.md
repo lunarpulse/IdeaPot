@@ -4,7 +4,7 @@ type: story
 title: "hosted CI 실행 증거"
 parent: epic-pilot-readiness
 covers: [P8]
-after: [1, 12.12, 13, 14]
+after: [1, 12.12, 13, 14, 22]
 refined: true
 hitl: true
 risk: medium
@@ -76,6 +76,7 @@ Verify: 같은 커밋의 `CI`와 `Determinism Guards` 실행을 열어 필수 jo
 - `.git/config`에서 `main`은 GitHub `lunarpulse/IdeaPot`의 `origin/main`을 추적한다. 저장된 origin URL은 HTTPS이고 `old-origin`은 Gitea SSH다. 두 remote의 로컬 기록에 push가 있다. GitHub SSH push는 이 저장소 설정만으로 확인되지 않는다.
 - 2026-12-01 Gitea CI #5의 conformance는 `3dbcfc47cc1ba0b27fca7337f4fa160711f86ad8`에서 26분 12초에 통과했다. 같은 실행의 PG e2e는 시드에서, Turso e2e는 Playwright 전 lockfile 읽기에서 실패했다. format과 Determinism Guards #6의 license·positive controls는 Rust 설치 중 디스크 부족으로 검사 자체가 시작되지 않았다. 다른 job도 기록이 없다는 이유로 미실행이라고 단정하지 않는다.
 - Assumption: 새 승인 전에는 D81에 따라 `old-origin`의 Gitea 결과를 채택한다. `origin` 변경만으로 CI 결정이 바뀌지는 않는다.
+- Decision (사용자, 2026-12-23): 위 기준의 "관리자"가 하는 push, 실행 결과와 로그 읽기, 재실행은 사용자가 권한을 주면 에이전트가 하고, 사용자는 기록에 날짜와 함께 서명한다. 권한 부여와 runner 활성화는 사용자가 한다.
 - Open question: 관리자는 D81을 유지하는가, 아니면 GitHub Actions 결과를 공식 증거로 쓰도록 결정을 바꾸는가?
 - Open question: 선택한 저장소에서 현재 어느 Ubuntu·macOS runner, 여유 공간, 실행 시간과 접근 권한을 쓸 수 있는가? 이후 이미 통과한 실행이 있다면 어느 SHA와 실행 ID인가?
 - 위험: medium. 부분 통과를 전체 통과로 기록하면 파일럿 준비 여부를 잘못 판단한다.

@@ -1,5 +1,7 @@
 # tickets.toml — epic-pilot-readiness의 엔트리 (에픽 13 인셉션, 사용자 승인 2026-11-12, change-ux-conformance-pilot-first §4.4 E-6·부록 C)
 # 표의 순서가 build 순서다. id는 순서가 아니다.
+# 엔트리 21은 2026-12-23에 epic-pilot-run 엔트리 3으로 옮겼다. 21은 다시 쓰지 않는다.
+next_id = 23
 
 [[entry]]
 id = 1
@@ -127,13 +129,25 @@ risk = "high"
 plan_checkpoint = true
 
 [[entry]]
+id = 22
+type = "story"
+title = "Runbooks accept an agent-run record signed by the user"
+description = "Toward P2, P3, P8 and P9: the runbooks and record forms of 13.8, 13.15, 13.16, 13.17, 13.20 and 11.14 say that an agent may run and observe the machine steps once the user supplies the named inputs, that the record names who ran it and carries the user's signature and date, and that participant fields stay the participants' own; their checkers and the references to the tickets moved to epic-pilot-run follow."
+verify = "Each of the six documents names the agent-run steps, the inputs the user supplies and the signature field; the record checkers' self-tests pass and refuse a filled record without a signature; no document or script still names 14.10 or 13.21; and `cargo xtask verify` passes."
+covers = ["P2", "P3", "P8", "P9"]
+after = [9, 11, 19]
+hitl = false
+risk = "medium"
+references = ["docs/pilot-host-certificate.md", "docs/pilot-envelope-run.md", "docs/pilot-records.md", "docs/pilot-evaluation.md", "docs/hosted-ci-evidence.md", "docs/connector-live-check.md"]
+
+[[entry]]
 id = 8
 type = "story"
 title = "hosted CI 실행 증거"
-description = "사용자가 1에서 정한 remote에 저장소를 올리고 CI의 conformance(PG·Turso), 라이선스 gate, 경험 게이트와 compose e2e job을 hosted 환경에서 실행해 통과 기록을 남기며 hosted 환경에서만 드러난 실패를 고친다."
-verify = "hosted CI의 실행 기록에서 conformance, gate, compose e2e job이 통과하고 그 실행의 식별자가 deferred-work의 'hosted-CI evidence pending' 항목과 epic 2 회고의 hosted conformance 항목에 적혀 있다. 그 실행에서 e2e가 비결정적으로 실패하면 README의 'Known non-deterministic results' 표대로 단독 재실행으로 분류해 기록하고, `sharing-defaults`가 'did not run'이면 그 프로젝트를 따로 실행한 결과를 함께 적는다."
+description = "사용자가 1에서 정한 remote의 push와 Actions 읽기 권한을 주면, 에이전트가 CI의 conformance(PG·Turso), 라이선스 gate, 경험 게이트와 compose e2e job을 hosted 환경에서 실행하고 결과를 읽어 통과 기록을 남기며 hosted 환경에서만 드러난 실패를 고치고, 사용자가 기록에 서명한다."
+verify = "hosted CI의 실행 기록에서 conformance, gate, compose e2e job이 통과하고 그 실행의 식별자가 deferred-work의 'hosted-CI evidence pending' 항목과 epic 2 회고의 hosted conformance 항목에 적혀 있다. 그 실행에서 e2e가 비결정적으로 실패하면 README의 'Known non-deterministic results' 표대로 단독 재실행으로 분류해 기록하고, `sharing-defaults`가 'did not run'이면 그 프로젝트를 따로 실행한 결과를 함께 적는다. 기록에 수행자와 사용자의 날짜 있는 서명이 있다."
 covers = ["P8"]
-after = [1, "12.12", 13, 14]
+after = [1, "12.12", 13, 14, 22]
 hitl = true
 risk = "medium"
 refine = true
@@ -153,10 +167,10 @@ risk = "medium"
 id = 20
 type = "story"
 title = "Real-model checklist run recorded (operator/user)"
-description = "Using the SM-C1 record from 14.10, the user runs the checklist from 13.9 once with a real model on a synthetic case."
-verify = "The completed checklist records an outcome for every item in that run, including the human review of Korean sentence meaning and the affected person's own SM-C2 response; neither is marked passed without that person's confirmation."
+description = "An agent runs the checklist from 13.9 once with a real model on a synthetic case and the user signs the record. The Korean-meaning item and the affected person's SM-C2 item stay `not checked` here; epic-pilot-run entry 4 has people answer them."
+verify = "The completed checklist records an outcome for every item in that run, the two person items are `not checked` with `confirmed-by` set to `none`, the filled-copy checker passes, and the user's signature is on the record."
 covers = ["P9"]
-after = [9, "14.10"]
+after = [9, 22]
 hitl = true
 risk = "medium"
 
@@ -176,10 +190,10 @@ plan_checkpoint = true
 id = 15
 type = "story"
 title = "파일럿 프로필의 실제 호스트 이름·인증서 확인 (운영자)"
-description = "운영자가 파일럿 호스트의 사설망 호스트 이름과 내부 CA가 발급한 인증서 체인·개인 키를 준비해 13.2의 프로필에 지정하고, 참가자 브라우저에서 내부 CA를 신뢰한 상태로 연다. 지정 방법과 점검 명령은 13.2가 문서로 남기고, 에이전트는 이 단계의 기록 양식을 준비한다."
-verify = "실제 호스트 이름으로 인증서 경고 없이 로그인과 사안 열기가 되고 세션 쿠키에 Secure가 있음을 운영자가 실제 브라우저에서 확인한 기록이 배포 기록에 있다. 인증서·키·비밀번호는 기록하지 않는다."
+description = "사용자가 파일럿 호스트 접근, 사설망 호스트 이름, 내부 CA가 발급한 인증서 체인·개인 키와 시험 계정을 주면, 에이전트가 13.2의 프로필에 지정하고 내부 CA를 신뢰하는 실제 브라우저로 열어 확인하고 기록하며 사용자가 기록에 서명한다."
+verify = "실제 호스트 이름으로 인증서 경고 없이 로그인과 사안 열기가 되고 세션 쿠키에 Secure가 있음을 실제 브라우저에서 확인한 기록이 수행자와 사용자 서명과 함께 배포 기록에 있다. 인증서·키·비밀번호는 기록하지 않는다."
 covers = ["P2"]
-after = [2]
+after = [2, 22]
 hitl = true
 risk = "medium"
 
@@ -187,8 +201,8 @@ risk = "medium"
 id = 16
 type = "story"
 title = "운영 envelope 수행 기록: 자료 표본 측정, 파일럿 배포·롤백, alert 발생 (운영자)"
-description = "운영자가 파일럿에 넣을 자료의 표본을 재서 OQ-5 값을 정해 날짜 있는 결정으로 기록하고 파일럿 프로필의 설정에 적용하며, 13.11의 운영 문서 절차대로 파일럿 호스트에서 migration을 포함한 배포와 롤백을 한 번씩 수행하고, alert 기준 하나가 실제로 울린 것을 기록한다. 에이전트는 기록 양식과 측정 스크립트를 준비한다."
-verify = "자료 표본의 측정 기록과 그에서 정한 OQ-5 값의 날짜 있는 결정이 있고 파일럿 프로필이 실제로 그 값을 적용함이 확인되며, 운영 문서의 절차대로 migration을 포함한 배포와 롤백을 한 번씩 수행한 기록과 alert 기준 하나가 실제로 울린 기록이 운영 문서에 있다."
+description = "사용자가 자료 표본, 호스트와 Prometheus 접근을 주면 에이전트가 표본을 재고, 사용자가 그 측정으로 OQ-5 값과 alert 담당을 정한다. 에이전트가 값을 파일럿 프로필에 적용하고 13.11의 절차대로 migration을 포함한 배포와 롤백을 한 번씩 수행하고 alert 하나를 실제로 울려 기록하며 사용자가 기록에 서명한다."
+verify = "자료 표본의 측정 기록과 그에서 정한 OQ-5 값의 날짜 있는 결정이 있고 파일럿 프로필이 실제로 그 값을 적용함이 확인되며, 운영 문서의 절차대로 migration을 포함한 배포와 롤백을 한 번씩 수행한 기록과 alert 기준 하나가 실제로 울린 기록이 수행자와 사용자의 날짜 있는 서명과 함께 운영 문서에 있다."
 covers = ["P2"]
 after = [11, 15]
 hitl = true
@@ -198,13 +212,13 @@ risk = "medium"
 id = 17
 type = "story"
 title = "파일럿 환경의 백업 복구와 secret 회전 수행 기록 (운영자)"
-description = "운영자가 파일럿 환경에서 13.3의 절차대로 합성 자료의 백업·복구 연습과 secret 하나의 회전을 수행하고 결과를 운영 문서에 기록한다. 기록 양식과 검사기는 13.19가 준비한다."
-verify = "파일럿 환경에서 복구 뒤에도 철회된 공유와 제거된 구성원의 접근이 막혀 있음을 확인한 기록과, secret 하나를 회전해 이전 값이 거절됨을 확인한 기록이 운영 문서에 있다."
+description = "사용자가 호스트·백업 저장소 접근, 시험 계정과 새 credential을 주면, 에이전트가 파일럿 환경에서 13.3의 절차대로 합성 자료의 백업·복구 연습과 secret 회전을 수행하고 복구 뒤 접근이 막힘을 시험 계정의 실제 브라우저로 확인해 운영 문서에 기록하며 사용자가 서명한다. 기록 양식과 검사기는 13.19가 준비한다."
+verify = "파일럿 환경에서 복구 뒤에도 철회된 공유와 제거된 구성원의 접근이 막혀 있음을 확인한 기록과, secret 하나를 회전해 이전 값이 거절됨을 확인한 기록이 수행자와 사용자의 날짜 있는 서명과 함께 운영 문서에 있다."
 covers = ["P3"]
 after = [3, 16, 18, 19]
 hitl = true
 risk = "high"
-notes = ["위험 높음: 복구가 철회·삭제 상태를 되살리면 접근 권한이 되살아난다. 수용 기준과 별도로 운영자가 복구 뒤 철회된 공유를 실제 계정으로 열어 막힘을 확인한다."]
+notes = ["위험 높음: 복구가 철회·삭제 상태를 되살리면 접근 권한이 되살아난다. 수용 기준과 별도로 사용자가 서명하기 전에 복구 뒤 철회된 공유를 실제 계정으로 한 번 열어 막힘을 확인한다."]
 
 [[entry]]
 id = 19
@@ -224,18 +238,8 @@ title = "Refactor sweep"
 description = "이 epic에서 건드린 배포 프로필·서버 설정·모델 호출 계약·PG adapter·SSE 인가·승인 화면의 plan과 리뷰에 기록된 정리만 시작 시 범위를 정해 수행하며 미구현 기능은 포함하지 않는다."
 verify = "정리 후 fmt·clippy·workspace test·conformance·라이선스 gate·경험 게이트와 PG·Turso compose e2e suite가 통과한다."
 covers = []
-after = [1, 2, 11, 3, 4, 5, 6, 12, 13, 14, 7, 8, 9, 15, 16, 17, 18, 19, 20]
+after = [1, 2, 11, 3, 4, 5, 6, 12, 13, 14, 7, 8, 9, 15, 16, 17, 18, 19, 20, 22]
 hitl = false
 risk = "low"
 references = ["_bmad-output/initiative-ideapot-shared-context/deferred-work.md"]
 
-[[entry]]
-id = 21
-type = "story"
-title = "소진 기록을 보고 파일럿 질문 한도를 정해 기록한다"
-description = "OQ-4: 사용자가 14.10의 소진 기록을 보고 파일럿 세션당 질문 한도를 정해 날짜·값·이유를 open-decisions에 남기고 파일럿 배포 프로필이 그 값을 쓰는지 확인한다. 값은 사람이 정한다."
-verify = "14.10 기록을 인용한 날짜 있는 결정이 있고 파일럿 프로필의 설정값이 결정과 같다."
-covers = ["P1", "P2"]
-after = [11, "14.10"]
-hitl = true
-risk = "low"
