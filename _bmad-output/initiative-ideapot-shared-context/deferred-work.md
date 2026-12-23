@@ -1161,3 +1161,8 @@
   evidence: `epic-audit-and-deletion/story-dispatch-source-recheck-plan.md`; the `dispatch_recheck_*` tests in `deletion_dependents.rs` (`Window::AfterAdmission`) and the `verify_snapshot` conformance case.
   location: `crates/application/src/services/automatic_questions.rs` (offer text loading and the pre-send checks), `breadth_depth.rs`, `claim_drafts.rs`
   severity: medium
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-audit-and-deletion/story-dispatch-source-recheck-plan.md`
+  summary: On Turso the dispatch hold is process-local, so a deletion or share stop committed by another process sharing the database file (a CLI command beside the running server) between the recheck and the provider entry is not excluded. PostgreSQL, the operating backend, excludes it.
+  evidence: closure check of epic-audit-and-deletion, 2026-12-23.
+  location: `crates/adapters/src/turso/commit.rs`
+  severity: low
