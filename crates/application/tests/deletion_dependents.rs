@@ -2500,6 +2500,9 @@ enum Window {
     BeforeAdmission,
     /// Right after the Recording snapshot was read, before the result commit.
     BeforeCommit,
+    /// Right after the admission commit returned, before the dispatch: the
+    /// request is committed after the debit and before the provider is entered.
+    AfterAdmission,
 }
 
 /// Runs `action` as the members' registrant in the planned window of a call,
@@ -2558,6 +2561,137 @@ impl WorkbenchReadPort for Landing {
         }
         snapshot
     }
+}
+
+/// Commits through the store and, once, right after the model-call admission
+/// commit returned (the window between the debit and the dispatch), lands the
+/// request planned for [`Window::AfterAdmission`] or stops `stop_share`.
+struct AfterAdmission {
+    world: Arc<World>,
+    landing: Arc<Landing>,
+    stop_share: Option<Uuid>,
+}
+
+impl AfterAdmission {
+    fn new(world: &Arc<World>, landing: &Arc<Landing>, stop_share: Option<Uuid>) -> Self {
+        Self {
+            world: world.clone(),
+            landing: landing.clone(),
+            stop_share,
+        }
+    }
+}
+
+#[async_trait]
+impl CommitPort for AfterAdmission {
+    async fn acquire_command_guard(
+        &self,
+        key: &IdempotencyKey,
+    ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
+        self.world.store.acquire_command_guard(key).await
+    }
+
+    async fn verify_snapshot(
+        &self,
+        topic_guard: Option<&TopicSnapshotGuard>,
+        expected_versions: &[ExpectedStreamVersion],
+    ) -> Result<(), PortError> {
+        self.world
+            .store
+            .verify_snapshot(topic_guard, expected_versions)
+            .await
+    }
+
+    async fn lookup_idempotent(
+        &self,
+        key: &IdempotencyKey,
+        request_digest: [u8; 32],
+    ) -> Result<Option<CommitReceipt>, PortError> {
+        self.world
+            .store
+            .lookup_idempotent(key, request_digest)
+            .await
+    }
+
+    async fn commit(&self, batch: CommitBatch) -> Result<CommitReceipt, PortError> {
+        let admission = batch.events.iter().any(|recorded| {
+            matches!(
+                recorded.event,
+                DomainEvent::AiSession(AiSessionEvent::ModelCallAdmitted(_))
+            )
+        });
+        let receipt = self.world.store.commit(batch).await?;
+        if admission && self.landing.fired.load(Ordering::SeqCst) == 0 {
+            if self.landing.in_window(Window::AfterAdmission) {
+                self.landing.fire().await;
+            } else if let Some(share) = self.stop_share {
+                self.landing.fired.fetch_add(1, Ordering::SeqCst);
+                stop_share(&self.world, share).await;
+            }
+        }
+        Ok(receipt)
+    }
+}
+
+/// `material` (registered by the other member for themselves alone) shared
+/// with the owner; the id of the share.
+async fn share_material_to_owner(w: &World, material: Uuid) -> Uuid {
+    let items = vec![ShareSelectionWire::Material {
+        material_id: material,
+    }];
+    let preview = w
+        .sharing()
+        .preview(
+            id(MEMBER),
+            SharingPreviewRequestWire {
+                topic_id: w.topic,
+                items: items.clone(),
+                recipients: vec![id(OWNER)],
+            },
+        )
+        .await
+        .unwrap();
+    handle_share_items(
+        ShareItemsPorts {
+            commit: w.store.as_ref(),
+            reads: w.store.clone(),
+            sessions: w.store.clone(),
+            content: w.store.clone(),
+            ids: &w.ids,
+            clock: &w.clock,
+        },
+        &person(MEMBER),
+        ideapot_wire::sharing::ShareItemsWire {
+            command_id: w.ids.next_uuid(),
+            topic_id: w.topic,
+            items,
+            recipients: vec![id(OWNER)],
+            expected_versions: preview.expected_versions,
+        },
+    )
+    .await
+    .unwrap()
+    .remove(0)
+}
+
+/// The sharer stops `share`.
+async fn stop_share(w: &World, share: Uuid) {
+    handle_stop_sharing(
+        StopSharingPorts {
+            commit: w.store.as_ref(),
+            reads: w.store.clone(),
+            ids: &w.ids,
+            clock: &w.clock,
+        },
+        &person(MEMBER),
+        ideapot_wire::sharing::StopSharingWire {
+            command_id: w.ids.next_uuid(),
+            topic_id: w.topic,
+            share_id: share,
+        },
+    )
+    .await
+    .expect("the share stops during the call");
 }
 
 fn revision(material: Uuid) -> WorkbenchActionWire {
@@ -2703,13 +2837,26 @@ impl HiddenRoot {
         objection: Option<Uuid>,
         plan: Option<(Window, WorkbenchActionWire)>,
     ) -> Outcome {
+        self.question_with(objection, plan, None).await
+    }
+
+    /// [`HiddenRoot::question_about`] that also stops `stop_share` right after
+    /// the admission.
+    async fn question_with(
+        &self,
+        objection: Option<Uuid>,
+        plan: Option<(Window, WorkbenchActionWire)>,
+        stop_share: Option<Uuid>,
+    ) -> Outcome {
         let landing = self.landing(plan);
+        let hook = AfterAdmission::new(&self.w, &landing, stop_share);
         let model = CountingModel {
             calls: AtomicUsize::new(0),
         };
         let events_before = self.w.store.event_count();
         let result = ask_question_with_progress(
             &AiSessionModelPorts {
+                commit: &hook,
                 workbench: &*landing,
                 ..ports(&self.w, &model)
             },
@@ -2735,13 +2882,26 @@ impl HiddenRoot {
     }
 
     async fn summary(&self, plan: Option<(Window, WorkbenchActionWire)>) -> Outcome {
+        self.summary_with(plan, None, vec![]).await
+    }
+
+    /// [`HiddenRoot::summary`] over `materials` that also stops `stop_share`
+    /// right after the admission.
+    async fn summary_with(
+        &self,
+        plan: Option<(Window, WorkbenchActionWire)>,
+        stop_share: Option<Uuid>,
+        materials: Vec<Uuid>,
+    ) -> Outcome {
         let landing = self.landing(plan);
+        let hook = AfterAdmission::new(&self.w, &landing, stop_share);
         let model = CountingModel {
             calls: AtomicUsize::new(0),
         };
         let events_before = self.w.store.event_count();
         let result = compose_summary_with_progress(
             &AiSessionModelPorts {
+                commit: &hook,
                 workbench: &*landing,
                 ..ports(&self.w, &model)
             },
@@ -2750,7 +2910,7 @@ impl HiddenRoot {
                 self.session_id,
                 0x7d02,
                 vec![self.copy.answer.content_id],
-                vec![],
+                materials,
             ),
             &*landing,
         )
@@ -3406,6 +3566,17 @@ impl OtherWorld {
     /// [`OtherWorld::call`] with `selected` as the original a claim draft is
     /// asked to be made from.
     async fn call_on(&self, selected: Uuid, plan: Option<(Window, WorkbenchActionWire)>) -> Ran {
+        self.call_with(selected, plan, None).await
+    }
+
+    /// [`OtherWorld::call_on`] that also stops `stop_share` right after the
+    /// admission.
+    async fn call_with(
+        &self,
+        selected: Uuid,
+        plan: Option<(Window, WorkbenchActionWire)>,
+        stop_share: Option<Uuid>,
+    ) -> Ran {
         let landing = Arc::new(Landing {
             world: self.w.clone(),
             plan,
@@ -3414,7 +3585,9 @@ impl OtherWorld {
             skip: 0,
         });
         let model = AnyModel::new();
+        let hook = AfterAdmission::new(&self.w, &landing, stop_share);
         let model_ports = AiSessionModelPorts {
+            commit: &hook,
             workbench: &*landing,
             ..ports(&self.w, &model)
         };
@@ -3603,10 +3776,10 @@ impl OtherWorld {
     /// charged conflict with no stored output, for the last.
     async fn assert_refused(&self, ran: &Ran, window: Window, what: &str) {
         assert_eq!(ran.fired, 1, "{what}: the request landed");
-        let (expected, calls, debits) = if window == Window::BeforeCommit {
-            (AiSessionCommandError::CallConflict, 1, 1)
-        } else {
-            (AiSessionCommandError::Conflict, 0, 0)
+        let (expected, calls, debits) = match window {
+            Window::BeforeCommit => (AiSessionCommandError::CallConflict, 1, 1),
+            Window::AfterAdmission => (AiSessionCommandError::CallConflict, 0, 1),
+            Window::ModelWait | Window::BeforeAdmission => (AiSessionCommandError::Conflict, 0, 0),
         };
         assert_eq!(ran.result, Err(expected), "{what}: the refusal");
         assert_eq!(
@@ -3614,7 +3787,7 @@ impl OtherWorld {
             "{what}: how often the provider was entered"
         );
         assert_eq!(self.debited().await, debits, "{what}: the debit");
-        if window != Window::BeforeCommit {
+        if matches!(window, Window::ModelWait | Window::BeforeAdmission) {
             self.assert_only_requests_since(ran.events_before, what);
         }
         let view = self.w.view(self.session_id).await;
@@ -3724,7 +3897,11 @@ fn lists_every_readable_original(service: OtherService) -> bool {
 
 /// Every window with each request that must not fail a call of `service`.
 async fn assert_nothing_fenced(service: OtherService) {
-    for window in WINDOWS {
+    assert_nothing_fenced_in(service, &WINDOWS).await;
+}
+
+async fn assert_nothing_fenced_in(service: OtherService, windows: &[Window]) {
+    for &window in windows {
         for index in 0..OtherWorld::control_count(service) {
             let f = OtherWorld::build(service, false).await;
             let (named, action) = f.not_fenced().remove(index);
@@ -6168,4 +6345,276 @@ async fn stored_derivative_a_concept_state_that_cannot_be_folded_is_an_error_not
         result.is_err(),
         "a concept state that cannot be read is not 'no exports'"
     );
+}
+
+// ── The provider dispatch re-checks what the request carries (8.41) ─────────
+//
+// A deletion request or a share stop of a material of the built request, that
+// commits after the admission and before the provider is entered, refuses the
+// call at the dispatch: charged (`CallConflict`), no provider call, nothing
+// recorded. A change that nothing in the request depends on does not.
+
+impl HiddenRoot {
+    async fn debited(&self) -> u32 {
+        self.w.view(self.session_id).await.state.questions_used
+    }
+
+    /// The call ended at the dispatch: charged once, the provider never
+    /// entered, nothing of it recorded.
+    async fn assert_stopped_at_dispatch(&self, outcome: &Outcome, what: &str) {
+        assert_eq!(outcome.fired, 1, "{what}: the change landed");
+        assert_eq!(
+            outcome.result,
+            Err(AiSessionCommandError::CallConflict),
+            "{what}: the charged refusal"
+        );
+        assert_eq!(outcome.calls, 0, "{what}: the provider was never entered");
+        assert_eq!(self.debited().await, 1, "{what}: the debit is kept");
+        self.assert_nothing_recorded(what).await;
+    }
+}
+
+#[tokio::test]
+async fn dispatch_recheck_a_deletion_after_admission_calls_no_provider_for_a_question() {
+    let f = HiddenRoot::new().await;
+    let outcome = f
+        .question(Some((Window::AfterAdmission, delete(f.m))))
+        .await;
+    f.assert_stopped_at_dispatch(&outcome, "question").await;
+}
+
+/// The production recording wrapper forwards the re-check: through it a
+/// deletion after the admission still stops the call before the provider.
+#[tokio::test]
+async fn dispatch_recheck_holds_through_the_recording_commit_port() {
+    let f = HiddenRoot::new().await;
+    let landing = f.landing(Some((Window::AfterAdmission, delete(f.m))));
+    let hook = Arc::new(AfterAdmission::new(&f.w, &landing, None));
+    let recording = RecordingCommitPort::new(hook, f.w.recorder.clone());
+    let model = CountingModel {
+        calls: AtomicUsize::new(0),
+    };
+    let result = ask_question_with_progress(
+        &AiSessionModelPorts {
+            commit: &recording,
+            workbench: &*landing,
+            ..ports(&f.w, &model)
+        },
+        &person(OWNER),
+        AskQuestionRequest {
+            session_id: f.session_id,
+            command_id: id(0x7d01),
+            question: "What follows from the earlier answer?".into(),
+            objection_id: None,
+            facilitation_mode: None,
+            model_id: "gpt-6-luna",
+            input_budget: Some(12_000),
+        },
+        &*landing,
+    )
+    .await;
+    assert_eq!(
+        landing.fired.load(Ordering::SeqCst),
+        1,
+        "the request landed"
+    );
+    assert_eq!(result, Err(AiSessionCommandError::CallConflict));
+    assert_eq!(model.calls.load(Ordering::SeqCst), 0, "no provider call");
+    assert_eq!(f.debited().await, 1, "the debit is kept");
+    f.assert_nothing_recorded("question through the recording port")
+        .await;
+}
+
+#[tokio::test]
+async fn dispatch_recheck_a_deletion_after_admission_calls_no_provider_for_a_summary() {
+    let f = HiddenRoot::new().await;
+    let outcome = f.summary(Some((Window::AfterAdmission, delete(f.m)))).await;
+    f.assert_stopped_at_dispatch(&outcome, "summary").await;
+}
+
+#[tokio::test]
+async fn dispatch_recheck_a_share_stop_after_admission_calls_no_provider_for_a_question() {
+    // A private question depends on a shared material through the claim
+    // records of its prompt: a claim of the owner over the shared original
+    // pins the share's stream. (The copy turn of `HiddenRoot` alone records
+    // only a deletion root; it names no material the question is made from.)
+    const SHARED_CLAIM: &str = "Claim over the shared original";
+    async fn ask(f: &HiddenRoot, stop: Option<Uuid>) -> (Outcome, AnyModel) {
+        let landing = f.landing(None);
+        let hook = AfterAdmission::new(&f.w, &landing, stop);
+        let model = AnyModel::new();
+        let events_before = f.w.store.event_count();
+        let result = ask_question_with_progress(
+            &AiSessionModelPorts {
+                commit: &hook,
+                workbench: &*landing,
+                ..ports(&f.w, &model)
+            },
+            &person(OWNER),
+            AskQuestionRequest {
+                session_id: f.session_id,
+                command_id: id(0x7d01),
+                question: "What follows from the earlier answer?".into(),
+                objection_id: None,
+                facilitation_mode: None,
+                model_id: "gpt-6-luna",
+                input_budget: Some(12_000),
+            },
+            &*landing,
+        )
+        .await;
+        let outcome = Outcome {
+            result,
+            calls: model.calls(),
+            events_before,
+            fired: landing.fired.load(Ordering::SeqCst),
+        };
+        (outcome, model)
+    }
+    async fn fixture() -> (HiddenRoot, Uuid) {
+        let f = HiddenRoot::new().await;
+        let share = share_material_to_owner(&f.w, f.m).await;
+        OtherWorld::cite(&f.w, OWNER, SHARED_CLAIM, f.m).await;
+        (f, share)
+    }
+
+    let (control, _) = fixture().await;
+    let (answered, model) = ask(&control, None).await;
+    assert_eq!((answered.fired, answered.calls), (0, 1), "control");
+    assert!(
+        model.prompt().contains(SHARED_CLAIM),
+        "control: the claim over the shared original is in the prompt"
+    );
+    assert!(answered.result.expect("control answers").answer.is_some());
+
+    let (f, share) = fixture().await;
+    let (outcome, model) = ask(&f, Some(share)).await;
+    assert_eq!(model.calls(), 0, "the provider was never entered");
+    f.assert_stopped_at_dispatch(&outcome, "question").await;
+}
+
+#[tokio::test]
+async fn dispatch_recheck_a_share_stop_after_admission_calls_no_provider_for_a_summary() {
+    let control = HiddenRoot::new().await;
+    share_material_to_owner(&control.w, control.m).await;
+    let answered = control.summary_with(None, None, vec![control.m]).await;
+    assert_eq!((answered.fired, answered.calls), (0, 1), "control");
+    assert!(answered.result.expect("control answers").answer.is_some());
+
+    let f = HiddenRoot::new().await;
+    let share = share_material_to_owner(&f.w, f.m).await;
+    let outcome = f.summary_with(None, Some(share), vec![f.m]).await;
+    f.assert_stopped_at_dispatch(&outcome, "summary").await;
+}
+
+#[tokio::test]
+async fn dispatch_recheck_an_unrelated_change_after_admission_still_calls_the_provider_once() {
+    for index in 0..3 {
+        let f = HiddenRoot::new().await;
+        let (what, action) = f.harmless().remove(index);
+        let asked = f.question(Some((Window::AfterAdmission, action))).await;
+        assert_eq!((asked.fired, asked.calls), (1, 1), "question, {what}");
+        assert!(
+            asked
+                .result
+                .unwrap_or_else(|error| panic!("question, {what}: {error}"))
+                .answer
+                .is_some(),
+            "question, {what}"
+        );
+
+        let g = HiddenRoot::new().await;
+        let (what, action) = g.harmless().remove(index);
+        let summarized = g.summary(Some((Window::AfterAdmission, action))).await;
+        assert_eq!(
+            (summarized.fired, summarized.calls),
+            (1, 1),
+            "summary, {what}"
+        );
+        assert!(
+            summarized
+                .result
+                .unwrap_or_else(|error| panic!("summary, {what}: {error}"))
+                .answer
+                .is_some(),
+            "summary, {what}"
+        );
+        assert_eq!(g.w.view(g.session_id).await.summaries.len(), 1, "{what}");
+    }
+}
+
+#[tokio::test]
+async fn dispatch_recheck_the_stop_of_an_unrelated_share_still_calls_the_provider_once() {
+    let f = HiddenRoot::new().await;
+    let share = share_material_to_owner(&f.w, f.u).await;
+    let asked = f.question_with(None, None, Some(share)).await;
+    assert_eq!((asked.fired, asked.calls), (1, 1), "question");
+    assert!(asked.result.expect("question answers").answer.is_some());
+
+    let g = HiddenRoot::new().await;
+    let share = share_material_to_owner(&g.w, g.u).await;
+    let summarized = g.summary_with(None, Some(share), vec![]).await;
+    assert_eq!((summarized.fired, summarized.calls), (1, 1), "summary");
+    assert!(summarized.result.expect("summary answers").answer.is_some());
+}
+
+#[tokio::test]
+async fn dispatch_recheck_a_deletion_after_admission_calls_no_provider_for_the_other_services() {
+    for service in [
+        OtherService::ClaimDraft,
+        OtherService::BreadthDepth,
+        OtherService::Automatic,
+    ] {
+        let f = OtherWorld::build(service, false).await;
+        let ran = f
+            .call(Some((Window::AfterAdmission, delete(f.visible))))
+            .await;
+        f.assert_refused(
+            &ran,
+            Window::AfterAdmission,
+            &format!("{service:?}, after admission"),
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn dispatch_recheck_an_unrelated_change_after_admission_fails_no_other_service() {
+    for service in [
+        OtherService::ClaimDraft,
+        OtherService::BreadthDepth,
+        OtherService::Automatic,
+    ] {
+        assert_nothing_fenced_in(service, &[Window::AfterAdmission]).await;
+    }
+}
+
+#[tokio::test]
+async fn dispatch_recheck_a_share_stop_after_admission_calls_no_provider_for_breadth_depth_and_automatic(
+) {
+    for service in [OtherService::BreadthDepth, OtherService::Automatic] {
+        let control = OtherWorld::build(service, false).await;
+        let shared = control
+            .w
+            .register(MEMBER, "Only me", "Shared original S text")
+            .await;
+        share_material_to_owner(&control.w, shared).await;
+        let ran = control.call(None).await;
+        control
+            .assert_answered(&ran, &format!("{service:?}, control"))
+            .await;
+
+        let f = OtherWorld::build(service, false).await;
+        let shared =
+            f.w.register(MEMBER, "Only me", "Shared original S text")
+                .await;
+        let share = share_material_to_owner(&f.w, shared).await;
+        let ran = f.call_with(f.visible, None, Some(share)).await;
+        f.assert_refused(
+            &ran,
+            Window::AfterAdmission,
+            &format!("{service:?}, the share stops after admission"),
+        )
+        .await;
+    }
 }

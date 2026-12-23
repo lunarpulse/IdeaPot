@@ -137,6 +137,17 @@ pub async fn authenticate_request(
         {
             return Redirect::to("/login").into_response();
         }
+        // Attachment routes speak the one HTTP error envelope.
+        if is_attachment_path(request.uri().path()) {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(ErrorEnvelopeWire {
+                    schema_version: WIRE_SCHEMA_VERSION,
+                    code: MessageCodeWire::Unauthenticated,
+                }),
+            )
+                .into_response();
+        }
         // The JSON body matches the client-side error payload contract, so
         // the Dioxus client rebuilds a ServerFnError instead of treating the
         // empty-body 401 as a transient (decoding) refresh failure.
@@ -176,6 +187,19 @@ pub async fn authenticate_request(
         );
     }
     response
+}
+
+/// The attachment routes (`UPLOAD_PATH`, `ORIGINAL_PATH`), which answer with
+/// `ErrorEnvelopeWire` rather than the server-function error payload.
+fn is_attachment_path(path: &str) -> bool {
+    let segments: Vec<&str> = path.split('/').collect();
+    match segments.as_slice() {
+        ["", "api", "topics", topic, "attachments"] => !topic.is_empty(),
+        ["", "api", "topics", topic, "materials", material, "original"] => {
+            !topic.is_empty() && !material.is_empty()
+        }
+        _ => false,
+    }
 }
 
 fn is_protected_path(path: &str) -> bool {
@@ -388,6 +412,55 @@ mod tests {
             assert_eq!(envelope.code, MessageCodeWire::Denied);
         }
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_attachment_routes_answer_the_error_envelope() {
+        use tower::ServiceExt;
+
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://unused:unused@localhost/unused")
+            .expect("lazy pool");
+        let auth = AuthState::new(
+            Arc::new(ideapot_adapters::pg::accounts::PgAccounts::new(
+                pool.clone(),
+            )),
+            Arc::new(ideapot_adapters::pg::sessions::PgSessions::new(
+                pool.clone(),
+            )),
+            Arc::new(FakeClock::new(0)),
+            false,
+        );
+        let app = axum::Router::new().layer(axum::middleware::from_fn_with_state(
+            auth,
+            authenticate_request,
+        ));
+        for (method, uri) in [
+            (Method::POST, "/api/topics/t1/attachments"),
+            (Method::GET, "/api/topics/t1/materials/m1/original"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header(header::HOST, "example.test")
+                        .header(header::ORIGIN, "http://example.test")
+                        .body(Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("router response");
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
+            let body = axum::body::to_bytes(response.into_body(), 1_024)
+                .await
+                .expect("error body");
+            let envelope: ErrorEnvelopeWire =
+                serde_json::from_slice(&body).expect("versioned error envelope");
+            assert_eq!(envelope.schema_version, WIRE_SCHEMA_VERSION);
+            assert_eq!(envelope.code, MessageCodeWire::Unauthenticated);
+        }
     }
 
     #[tokio::test]

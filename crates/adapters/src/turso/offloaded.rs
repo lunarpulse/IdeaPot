@@ -88,6 +88,28 @@ impl<T: CommitPort + 'static> CommitPort for Offloaded<T> {
         self.0.acquire_command_guard(key).await
     }
 
+    async fn acquire_dispatch_gate(
+        &self,
+        key: &IdempotencyKey,
+    ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
+        self.0.acquire_dispatch_gate(key).await
+    }
+
+    async fn verify_snapshot(
+        &self,
+        topic_guard: Option<&ideapot_application::TopicSnapshotGuard>,
+        expected_versions: &[ideapot_application::ExpectedStreamVersion],
+    ) -> Result<(), PortError> {
+        let topic_guard = topic_guard.cloned();
+        let expected_versions = expected_versions.to_vec();
+        self.hop(move |inner| async move {
+            inner
+                .verify_snapshot(topic_guard.as_ref(), &expected_versions)
+                .await
+        })
+        .await?
+    }
+
     async fn lookup_idempotent(
         &self,
         key: &IdempotencyKey,

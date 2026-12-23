@@ -207,6 +207,23 @@ where
         self.inner.acquire_command_guard(key).await
     }
 
+    async fn acquire_dispatch_gate(
+        &self,
+        key: &IdempotencyKey,
+    ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
+        self.inner.acquire_dispatch_gate(key).await
+    }
+
+    async fn verify_snapshot(
+        &self,
+        topic_guard: Option<&crate::TopicSnapshotGuard>,
+        expected_versions: &[crate::ExpectedStreamVersion],
+    ) -> Result<(), crate::ports::PortError> {
+        self.inner
+            .verify_snapshot(topic_guard, expected_versions)
+            .await
+    }
+
     async fn lookup_idempotent(
         &self,
         key: &IdempotencyKey,

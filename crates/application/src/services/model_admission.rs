@@ -93,8 +93,10 @@ pub(crate) async fn acquire_dispatch_gate(
 /// that commit succeeded and its receipt carries the call id just attempted,
 /// enters the provider once. Under the approval key's dispatch gate it first
 /// re-reads the approval: a withdrawal (or change) that committed after the
-/// admission refuses the call, charged, without a provider call. Every error
-/// after a positive admission is charged.
+/// admission refuses the call, charged, without a provider call. It then
+/// re-checks the slot's guard and stream versions (`verify_snapshot`), so a
+/// deletion request or share stop of what the request carries refuses it the
+/// same way. Every error after a positive admission is charged.
 pub(crate) async fn call_model(
     ports: &AiSessionModelPorts<'_>,
     principal: &Principal,
@@ -150,6 +152,17 @@ pub(crate) async fn call_model(
             version: session_version,
         });
     }
+    // What the result commit will be judged against, less the session stream
+    // the admission itself advances: the dispatch re-checks it.
+    let dispatch_guard = guard.clone();
+    let dispatch_versions: Vec<ExpectedStreamVersion> = expected_versions
+        .iter()
+        .filter(|expected| expected.stream_id != session_id)
+        .map(|expected| ExpectedStreamVersion {
+            stream_id: expected.stream_id,
+            version: expected.version,
+        })
+        .collect();
     let recorded = before_admission
         .into_iter()
         .chain(events)
@@ -207,6 +220,18 @@ pub(crate) async fn call_model(
     if !in_force {
         return Err(AiSessionCommandError::CallDenied);
     }
+    // The same guard and stream versions the admission and the result commit
+    // are judged by: a deletion request, share stop or other change of what
+    // the request carries, committed after the admission, refuses the call
+    // here, charged, with no provider call.
+    ports
+        .commit
+        .verify_snapshot(Some(&dispatch_guard), &dispatch_versions)
+        .await
+        .map_err(|error| match error {
+            PortError::Conflict => AiSessionCommandError::CallConflict,
+            _ => AiSessionCommandError::CallInterrupted,
+        })?;
     let mut dispatch = ports.model.answer(request);
     let entered = std::future::poll_fn(|cx| Poll::Ready(dispatch.as_mut().poll(cx))).await;
     drop(gate);

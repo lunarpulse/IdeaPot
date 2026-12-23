@@ -353,6 +353,16 @@ impl CommitPort for CompetingFirst {
     ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
         self.inner.acquire_command_guard(key).await
     }
+    async fn verify_snapshot(
+        &self,
+        topic_guard: Option<&ideapot_application::TopicSnapshotGuard>,
+        expected_versions: &[ideapot_application::ExpectedStreamVersion],
+    ) -> Result<(), ideapot_application::ports::PortError> {
+        self.inner
+            .verify_snapshot(topic_guard, expected_versions)
+            .await
+    }
+
     async fn lookup_idempotent(
         &self,
         key: &IdempotencyKey,
@@ -487,6 +497,16 @@ impl CommitPort for OneGuardAtATime {
             _permit: permit,
         }))
     }
+    async fn verify_snapshot(
+        &self,
+        topic_guard: Option<&ideapot_application::TopicSnapshotGuard>,
+        expected_versions: &[ideapot_application::ExpectedStreamVersion],
+    ) -> Result<(), ideapot_application::ports::PortError> {
+        self.inner
+            .verify_snapshot(topic_guard, expected_versions)
+            .await
+    }
+
     async fn lookup_idempotent(
         &self,
         key: &IdempotencyKey,

@@ -1127,6 +1127,49 @@ async fn scenarios(h: &impl PersistenceHarness) -> String {
                 .is_none(),
             "topic_guard_stale: rejected batch must leave no receipt"
         );
+        // The dispatch re-check makes the commit's own checks and writes
+        // nothing (the event count below stays as committed).
+        assert_eq!(
+            p.commit
+                .verify_snapshot(Some(&TopicSnapshotGuard::for_topic(topic, head)), &[])
+                .await,
+            Err(PortError::Conflict),
+            "verify_snapshot: a topic event after the snapshot trips the guard"
+        );
+        assert_eq!(
+            p.commit
+                .verify_snapshot(
+                    Some(&TopicSnapshotGuard::for_topic(
+                        topic,
+                        current_receipt.sequence_numbers[0],
+                    )),
+                    &[],
+                )
+                .await,
+            Ok(()),
+            "verify_snapshot: nothing after the snapshot passes"
+        );
+        let pinned = |stream: u128, version: u64| ExpectedStreamVersion {
+            stream_id: Uuid::from_u128(stream),
+            version,
+        };
+        assert_eq!(
+            p.commit
+                .verify_snapshot(None, &[pinned(301, 1), pinned(302, 1), pinned(399, 0)])
+                .await,
+            Ok(()),
+            "verify_snapshot: current stream versions pass"
+        );
+        assert_eq!(
+            p.commit.verify_snapshot(None, &[pinned(302, 0)]).await,
+            Err(PortError::Conflict),
+            "verify_snapshot: an advanced stream conflicts"
+        );
+        assert_eq!(
+            p.commit.verify_snapshot(None, &[pinned(399, 1)]).await,
+            Err(PortError::Conflict),
+            "verify_snapshot: a stream that was never written conflicts at a later version"
+        );
         let mut other_topic = attributed(owner, 303, topic, Uuid::from_u128(304));
         other_topic.topic_guard = Some(TopicSnapshotGuard::for_topic(
             Uuid::from_u128(399),
@@ -5310,6 +5353,16 @@ async fn artifact_links(
         ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
             self.inner.acquire_command_guard(key).await
         }
+        async fn verify_snapshot(
+            &self,
+            topic_guard: Option<&crate::TopicSnapshotGuard>,
+            expected_versions: &[crate::ExpectedStreamVersion],
+        ) -> Result<(), crate::ports::PortError> {
+            self.inner
+                .verify_snapshot(topic_guard, expected_versions)
+                .await
+        }
+
         async fn lookup_idempotent(
             &self,
             key: &IdempotencyKey,
@@ -5709,6 +5762,16 @@ impl CommitPort for PausedSharingCommit {
         self.inner.acquire_command_guard(key).await
     }
 
+    async fn verify_snapshot(
+        &self,
+        topic_guard: Option<&crate::TopicSnapshotGuard>,
+        expected_versions: &[crate::ExpectedStreamVersion],
+    ) -> Result<(), crate::ports::PortError> {
+        self.inner
+            .verify_snapshot(topic_guard, expected_versions)
+            .await
+    }
+
     async fn lookup_idempotent(
         &self,
         key: &IdempotencyKey,
@@ -5744,6 +5807,16 @@ impl CommitPort for GatedCommit {
         self.inner.acquire_command_guard(key).await
     }
 
+    async fn verify_snapshot(
+        &self,
+        topic_guard: Option<&crate::TopicSnapshotGuard>,
+        expected_versions: &[crate::ExpectedStreamVersion],
+    ) -> Result<(), crate::ports::PortError> {
+        self.inner
+            .verify_snapshot(topic_guard, expected_versions)
+            .await
+    }
+
     async fn lookup_idempotent(
         &self,
         key: &IdempotencyKey,
@@ -5773,6 +5846,16 @@ impl CommitPort for CapturingCommit {
         key: &IdempotencyKey,
     ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
         self.inner.acquire_command_guard(key).await
+    }
+
+    async fn verify_snapshot(
+        &self,
+        topic_guard: Option<&crate::TopicSnapshotGuard>,
+        expected_versions: &[crate::ExpectedStreamVersion],
+    ) -> Result<(), crate::ports::PortError> {
+        self.inner
+            .verify_snapshot(topic_guard, expected_versions)
+            .await
     }
 
     async fn lookup_idempotent(

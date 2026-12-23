@@ -372,6 +372,19 @@ pub trait CommitPort: Send + Sync {
 
     async fn commit(&self, batch: CommitBatch) -> Result<CommitReceipt, PortError>;
 
+    /// Reads, without writing, whether a commit with this guard and these
+    /// expected stream versions would still pass its snapshot checks: the
+    /// same version comparison and guard evaluation `commit` makes before it
+    /// writes. `Conflict` when it would not. A model call re-checks it
+    /// before the provider is entered, so a deletion request or a share stop
+    /// committed after the admission reaches no provider. There is no
+    /// default: a wrapper forwards it to its inner store.
+    async fn verify_snapshot(
+        &self,
+        topic_guard: Option<&TopicSnapshotGuard>,
+        expected_versions: &[ExpectedStreamVersion],
+    ) -> Result<(), PortError>;
+
     /// Whether every restricting batch committed through this port is first
     /// appended to a verified recovery record. A command whose restriction
     /// must not exist unrecorded (the deletion request) is refused, before any

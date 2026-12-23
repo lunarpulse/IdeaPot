@@ -388,6 +388,16 @@ impl CommitPort for Recording {
         self.store.acquire_command_guard(key).await
     }
 
+    async fn verify_snapshot(
+        &self,
+        topic_guard: Option<&ideapot_application::TopicSnapshotGuard>,
+        expected_versions: &[ideapot_application::ExpectedStreamVersion],
+    ) -> Result<(), ideapot_application::ports::PortError> {
+        self.store
+            .verify_snapshot(topic_guard, expected_versions)
+            .await
+    }
+
     async fn lookup_idempotent(
         &self,
         key: &IdempotencyKey,

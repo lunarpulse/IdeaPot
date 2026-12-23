@@ -25,8 +25,61 @@ use crate::{
         PortError, ProjectionSnapshot, ProjectionStorePort, ProjectionVersion, ProjectionWrite,
         ReservationState, RetentionTrackerPort,
     },
+    ports::{ExpectedStreamVersion, TopicSnapshotGuard},
     ContentRef, MaterialAttachment, RecordedDomainEvent,
 };
+
+/// The stream-version and topic-guard checks a commit makes before it
+/// writes; the dispatch recheck makes exactly these.
+fn check_snapshot(
+    state: &State,
+    expected_versions: &[ExpectedStreamVersion],
+    topic_guard: Option<&TopicSnapshotGuard>,
+) -> Result<(), PortError> {
+    for expected in expected_versions {
+        if state
+            .versions
+            .get(&expected.stream_id)
+            .copied()
+            .unwrap_or(0)
+            != expected.version
+        {
+            return Err(PortError::Conflict);
+        }
+    }
+    if let Some(guard) = topic_guard {
+        let tripped = state.events.iter().any(|(position, event)| {
+            let scoped = position.0 > guard.snapshot_position.0
+                && match &guard.scope {
+                    crate::TopicSnapshotGuardScope::All => {
+                        event.header.stream_id == guard.topic_id
+                            || state
+                                .topic_streams
+                                .get(&event.header.stream_id)
+                                .is_some_and(|topics| topics.contains(&guard.topic_id))
+                    }
+                    crate::TopicSnapshotGuardScope::MaterialGrants { .. } => {
+                        guard.matches_material_grant(&event.event)
+                    }
+                    crate::TopicSnapshotGuardScope::ApprovalOnly => false,
+                };
+            scoped
+                || guard.approval_position.is_some_and(|approved| {
+                    position.0 > approved.0 && guard.matches_approval_key(&event.event)
+                })
+                || guard.deletion_position.is_some_and(|requested| {
+                    position.0 > requested.0 && guard.matches_deletion_request(&event.event)
+                })
+                || guard.citation_position.is_some_and(|cited| {
+                    position.0 > cited.0 && guard.matches_statement_citation(&event.event)
+                })
+        });
+        if tripped {
+            return Err(PortError::Conflict);
+        }
+    }
+    Ok(())
+}
 
 /// The answer receipts that hold their answer inline, each with the output
 /// its commit recorded. A receipt that cannot be read or whose output the
@@ -287,6 +340,14 @@ impl CommitPort for MemoryCommitPort {
         Ok(Box::new(lock.lock_owned().await))
     }
 
+    async fn verify_snapshot(
+        &self,
+        topic_guard: Option<&TopicSnapshotGuard>,
+        expected_versions: &[ExpectedStreamVersion],
+    ) -> Result<(), PortError> {
+        check_snapshot(&self.state.lock(), expected_versions, topic_guard)
+    }
+
     async fn lookup_idempotent(
         &self,
         key: &IdempotencyKey,
@@ -344,48 +405,7 @@ impl CommitPort for MemoryCommitPort {
                 ));
             }
         }
-        for expected in &batch.expected_versions {
-            if state
-                .versions
-                .get(&expected.stream_id)
-                .copied()
-                .unwrap_or(0)
-                != expected.version
-            {
-                return Err(PortError::Conflict);
-            }
-        }
-        if let Some(guard) = &batch.topic_guard {
-            let tripped = state.events.iter().any(|(position, event)| {
-                let scoped = position.0 > guard.snapshot_position.0
-                    && match &guard.scope {
-                        crate::TopicSnapshotGuardScope::All => {
-                            event.header.stream_id == guard.topic_id
-                                || state
-                                    .topic_streams
-                                    .get(&event.header.stream_id)
-                                    .is_some_and(|topics| topics.contains(&guard.topic_id))
-                        }
-                        crate::TopicSnapshotGuardScope::MaterialGrants { .. } => {
-                            guard.matches_material_grant(&event.event)
-                        }
-                        crate::TopicSnapshotGuardScope::ApprovalOnly => false,
-                    };
-                scoped
-                    || guard.approval_position.is_some_and(|approved| {
-                        position.0 > approved.0 && guard.matches_approval_key(&event.event)
-                    })
-                    || guard.deletion_position.is_some_and(|requested| {
-                        position.0 > requested.0 && guard.matches_deletion_request(&event.event)
-                    })
-                    || guard.citation_position.is_some_and(|cited| {
-                        position.0 > cited.0 && guard.matches_statement_citation(&event.event)
-                    })
-            });
-            if tripped {
-                return Err(PortError::Conflict);
-            }
-        }
+        check_snapshot(&state, &batch.expected_versions, batch.topic_guard.as_ref())?;
         for reference in references {
             // An erased reference is never written again.
             if state.content.contains_key(&reference) || state.erased.contains_key(&reference) {

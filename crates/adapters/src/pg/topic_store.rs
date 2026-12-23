@@ -409,6 +409,150 @@ impl PgTopicStore {
     }
 }
 
+/// Whether an event committed after the guard's snapshot trips it: the one
+/// evaluation the commit and the dispatch recheck share.
+async fn guard_tripped(
+    connection: &mut sqlx::PgConnection,
+    guard: &ideapot_application::TopicSnapshotGuard,
+) -> Result<bool, PortError> {
+    let snapshot_position = i64::try_from(guard.snapshot_position.0).map_err(storage_error)?;
+    let tripped = match &guard.scope {
+        TopicSnapshotGuardScope::All => {
+            let row: Option<i64> = sqlx::query_scalar(
+                "SELECT e.sequence_number FROM events e \
+                 WHERE e.sequence_number > $2 \
+                   AND (e.stream_id = $1 OR e.stream_id IN \
+                        (SELECT stream_id FROM topic_workbench_stream_projection \
+                         WHERE topic_id = $1) OR e.stream_id IN \
+                        (SELECT stream_id FROM events WHERE event_type = 'ArtifactLinkedToTopic' \
+                         AND metadata->'event'->>'topic_id' = $1)) \
+                 ORDER BY e.sequence_number LIMIT 1",
+            )
+            .bind(guard.topic_id.to_string())
+            .bind(snapshot_position)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(database_error)?;
+            row.is_some()
+        }
+        TopicSnapshotGuardScope::MaterialGrants { .. } => {
+            let rows = sqlx::query(
+                "SELECT stream_id, schema_version, event_type, actor_kind, actor_id, \
+                        payload, metadata, event_id, causation_id, correlation_id, \
+                        (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis, \
+                        (EXTRACT(EPOCH FROM recorded_at) * 1000000)::bigint AS recorded_at_micros \
+                 FROM events WHERE sequence_number > $1 AND event_type = 'ItemShared' \
+                 ORDER BY sequence_number",
+            )
+            .bind(snapshot_position)
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(database_error)?;
+            let mut matched = false;
+            for row in rows {
+                // Never trust metadata without checking its canonical
+                // event against the hash-bound payload.
+                let record = super::ledger::decode_recorded_row(&row)?;
+                if guard.matches_material_grant(&record.event) {
+                    matched = true;
+                    break;
+                }
+            }
+            matched
+        }
+        TopicSnapshotGuardScope::ApprovalOnly => false,
+    };
+    let approval_tripped = match (guard.approval_position, &guard.approval_key) {
+        (Some(approved), Some((provider, purpose))) => {
+            let approved = i64::try_from(approved.0).map_err(storage_error)?;
+            let row: Option<i64> = sqlx::query_scalar(
+                "SELECT sequence_number FROM events \
+                 WHERE sequence_number > $1 \
+                   AND event_type IN ('DataProcessingApprovalSet', \
+                                      'DataProcessingApprovalRevoked') \
+                   AND metadata->'event'->>'topic_id' = $2 \
+                   AND metadata->'event'->>'provider' = $3 \
+                   AND metadata->'event'->>'purpose' = $4 \
+                 ORDER BY sequence_number LIMIT 1",
+            )
+            .bind(approved)
+            .bind(guard.topic_id.to_string())
+            .bind(provider)
+            .bind(purpose)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(database_error)?;
+            row.is_some()
+        }
+        _ => false,
+    };
+    let deletion_tripped = match guard.deletion_position {
+        Some(requested) if !guard.deletion_roots.is_empty() => {
+            let requested = i64::try_from(requested.0).map_err(storage_error)?;
+            let rows = sqlx::query(
+                "SELECT stream_id, schema_version, event_type, actor_kind, actor_id, \
+                        payload, metadata, event_id, causation_id, correlation_id, \
+                        (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis, \
+                        (EXTRACT(EPOCH FROM recorded_at) * 1000000)::bigint AS recorded_at_micros \
+                 FROM events WHERE sequence_number > $1 \
+                   AND event_type = 'MaterialDeletionRequested' \
+                   AND metadata->'event'->>'topic_id' = $2 \
+                 ORDER BY sequence_number",
+            )
+            .bind(requested)
+            .bind(guard.topic_id.to_string())
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(database_error)?;
+            let mut matched = false;
+            for row in rows {
+                // Never trust metadata without checking its canonical
+                // event against the hash-bound payload.
+                let record = super::ledger::decode_recorded_row(&row)?;
+                if guard.matches_deletion_request(&record.event) {
+                    matched = true;
+                    break;
+                }
+            }
+            matched
+        }
+        _ => false,
+    };
+    let citation_tripped = match guard.citation_position {
+        Some(cited) if !guard.cited_statements.is_empty() => {
+            let cited = i64::try_from(cited.0).map_err(storage_error)?;
+            let rows = sqlx::query(
+                "SELECT stream_id, schema_version, event_type, actor_kind, actor_id, \
+                        payload, metadata, event_id, causation_id, correlation_id, \
+                        (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis, \
+                        (EXTRACT(EPOCH FROM recorded_at) * 1000000)::bigint AS recorded_at_micros \
+                 FROM events WHERE sequence_number > $1 \
+                   AND event_type IN ('ClaimRecorded', 'ClaimReviewed') \
+                   AND metadata->'event'->>'topic_id' = $2 \
+                 ORDER BY sequence_number",
+            )
+            .bind(cited)
+            .bind(guard.topic_id.to_string())
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(database_error)?;
+            let mut matched = false;
+            for row in rows {
+                // Never trust metadata without checking its canonical
+                // event against the hash-bound payload.
+                let record = super::ledger::decode_recorded_row(&row)?;
+                if guard.matches_statement_citation(&record.event) {
+                    matched = true;
+                    break;
+                }
+            }
+            matched
+        }
+        _ => false,
+    };
+    Ok(tripped || approval_tripped || deletion_tripped || citation_tripped)
+}
+
 #[async_trait::async_trait]
 impl CommitPort for PgTopicStore {
     #[tracing::instrument(
@@ -435,6 +579,31 @@ impl CommitPort for PgTopicStore {
         // could wait on itself.
         self.acquire_guard(key, &self.dispatch_gates, &self.dispatch_slots)
             .await
+    }
+    async fn verify_snapshot(
+        &self,
+        topic_guard: Option<&ideapot_application::TopicSnapshotGuard>,
+        expected_versions: &[ideapot_application::ExpectedStreamVersion],
+    ) -> Result<(), PortError> {
+        let mut connection = self.pool.acquire().await.map_err(database_error)?;
+        for expected in expected_versions {
+            let current: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(MAX(stream_version), 0) FROM events WHERE stream_id = $1",
+            )
+            .bind(expected.stream_id.to_string())
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(database_error)?;
+            if u64::try_from(current).map_err(storage_error)? != expected.version {
+                return Err(PortError::Conflict);
+            }
+        }
+        if let Some(guard) = topic_guard {
+            if guard_tripped(&mut connection, guard).await? {
+                return Err(PortError::Conflict);
+            }
+        }
+        Ok(())
     }
     async fn lookup_idempotent(
         &self,
@@ -578,144 +747,7 @@ impl CommitPort for PgTopicStore {
         // Check the requested scope after expected versions and before writes,
         // while holding the ledger ordering barrier.
         if let Some(guard) = &batch.topic_guard {
-            let snapshot_position =
-                i64::try_from(guard.snapshot_position.0).map_err(storage_error)?;
-            let tripped = match &guard.scope {
-                TopicSnapshotGuardScope::All => {
-                    let row: Option<i64> = sqlx::query_scalar(
-                        "SELECT e.sequence_number FROM events e \
-                         WHERE e.sequence_number > $2 \
-                           AND (e.stream_id = $1 OR e.stream_id IN \
-                                (SELECT stream_id FROM topic_workbench_stream_projection \
-                                 WHERE topic_id = $1) OR e.stream_id IN \
-                                (SELECT stream_id FROM events WHERE event_type = 'ArtifactLinkedToTopic' \
-                                 AND metadata->'event'->>'topic_id' = $1)) \
-                         ORDER BY e.sequence_number LIMIT 1",
-                    )
-                    .bind(guard.topic_id.to_string())
-                    .bind(snapshot_position)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(database_error)?;
-                    row.is_some()
-                }
-                TopicSnapshotGuardScope::MaterialGrants { .. } => {
-                    let rows = sqlx::query(
-                        "SELECT stream_id, schema_version, event_type, actor_kind, actor_id, \
-                                payload, metadata, event_id, causation_id, correlation_id, \
-                                (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis, \
-                                (EXTRACT(EPOCH FROM recorded_at) * 1000000)::bigint AS recorded_at_micros \
-                         FROM events WHERE sequence_number > $1 AND event_type = 'ItemShared' \
-                         ORDER BY sequence_number",
-                    )
-                    .bind(snapshot_position)
-                    .fetch_all(&mut *tx)
-                    .await
-                    .map_err(database_error)?;
-                    let mut matched = false;
-                    for row in rows {
-                        // Never trust metadata without checking its canonical
-                        // event against the hash-bound payload.
-                        let record = super::ledger::decode_recorded_row(&row)?;
-                        if guard.matches_material_grant(&record.event) {
-                            matched = true;
-                            break;
-                        }
-                    }
-                    matched
-                }
-                TopicSnapshotGuardScope::ApprovalOnly => false,
-            };
-            let approval_tripped = match (guard.approval_position, &guard.approval_key) {
-                (Some(approved), Some((provider, purpose))) => {
-                    let approved = i64::try_from(approved.0).map_err(storage_error)?;
-                    let row: Option<i64> = sqlx::query_scalar(
-                        "SELECT sequence_number FROM events \
-                         WHERE sequence_number > $1 \
-                           AND event_type IN ('DataProcessingApprovalSet', \
-                                              'DataProcessingApprovalRevoked') \
-                           AND metadata->'event'->>'topic_id' = $2 \
-                           AND metadata->'event'->>'provider' = $3 \
-                           AND metadata->'event'->>'purpose' = $4 \
-                         ORDER BY sequence_number LIMIT 1",
-                    )
-                    .bind(approved)
-                    .bind(guard.topic_id.to_string())
-                    .bind(provider)
-                    .bind(purpose)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(database_error)?;
-                    row.is_some()
-                }
-                _ => false,
-            };
-            let deletion_tripped = match guard.deletion_position {
-                Some(requested) if !guard.deletion_roots.is_empty() => {
-                    let requested = i64::try_from(requested.0).map_err(storage_error)?;
-                    let rows = sqlx::query(
-                        "SELECT stream_id, schema_version, event_type, actor_kind, actor_id, \
-                                payload, metadata, event_id, causation_id, correlation_id, \
-                                (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis, \
-                                (EXTRACT(EPOCH FROM recorded_at) * 1000000)::bigint AS recorded_at_micros \
-                         FROM events WHERE sequence_number > $1 \
-                           AND event_type = 'MaterialDeletionRequested' \
-                           AND metadata->'event'->>'topic_id' = $2 \
-                         ORDER BY sequence_number",
-                    )
-                    .bind(requested)
-                    .bind(guard.topic_id.to_string())
-                    .fetch_all(&mut *tx)
-                    .await
-                    .map_err(database_error)?;
-                    let mut matched = false;
-                    for row in rows {
-                        // Never trust metadata without checking its canonical
-                        // event against the hash-bound payload.
-                        let record = super::ledger::decode_recorded_row(&row)?;
-                        if guard.matches_deletion_request(&record.event) {
-                            matched = true;
-                            break;
-                        }
-                    }
-                    matched
-                }
-                _ => false,
-            };
-            let citation_tripped = match guard.citation_position {
-                Some(cited) if !guard.cited_statements.is_empty() => {
-                    let cited = i64::try_from(cited.0).map_err(storage_error)?;
-                    let rows = sqlx::query(
-                        "SELECT stream_id, schema_version, event_type, actor_kind, actor_id, \
-                                payload, metadata, event_id, causation_id, correlation_id, \
-                                (EXTRACT(EPOCH FROM recorded_at) * 1000)::bigint AS recorded_at_millis, \
-                                (EXTRACT(EPOCH FROM recorded_at) * 1000000)::bigint AS recorded_at_micros \
-                         FROM events WHERE sequence_number > $1 \
-                           AND event_type IN ('ClaimRecorded', 'ClaimReviewed') \
-                           AND metadata->'event'->>'topic_id' = $2 \
-                         ORDER BY sequence_number",
-                    )
-                    .bind(cited)
-                    .bind(guard.topic_id.to_string())
-                    .fetch_all(&mut *tx)
-                    .await
-                    .map_err(database_error)?;
-                    let mut matched = false;
-                    for row in rows {
-                        // Never trust metadata without checking its canonical
-                        // event against the hash-bound payload.
-                        let record = super::ledger::decode_recorded_row(&row)?;
-                        if guard.matches_statement_citation(&record.event) {
-                            matched = true;
-                            break;
-                        }
-                    }
-                    matched
-                }
-                _ => false,
-            };
-            let tripped = tripped || approval_tripped || deletion_tripped || citation_tripped;
-            if tripped {
+            if guard_tripped(&mut tx, guard).await? {
                 tracing::Span::current().record("conflict", true);
                 return Err(PortError::Conflict);
             }

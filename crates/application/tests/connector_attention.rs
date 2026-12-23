@@ -1360,6 +1360,14 @@ async fn a_share_stopped_between_the_snapshot_and_the_recheck_never_tells_the_re
         ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
             self.1.acquire_command_guard(key).await
         }
+        async fn verify_snapshot(
+            &self,
+            topic_guard: Option<&ideapot_application::TopicSnapshotGuard>,
+            expected_versions: &[ideapot_application::ExpectedStreamVersion],
+        ) -> Result<(), ideapot_application::ports::PortError> {
+            self.1.verify_snapshot(topic_guard, expected_versions).await
+        }
+
         async fn lookup_idempotent(
             &self,
             key: &IdempotencyKey,

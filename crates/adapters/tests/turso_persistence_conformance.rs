@@ -491,6 +491,16 @@ impl CommitPort for HarnessCommitPort {
         self.inner.acquire_command_guard(key).await
     }
 
+    async fn verify_snapshot(
+        &self,
+        topic_guard: Option<&TopicSnapshotGuard>,
+        expected_versions: &[ideapot_application::ExpectedStreamVersion],
+    ) -> Result<(), PortError> {
+        self.inner
+            .verify_snapshot(topic_guard, expected_versions)
+            .await
+    }
+
     async fn lookup_idempotent(
         &self,
         key: &IdempotencyKey,

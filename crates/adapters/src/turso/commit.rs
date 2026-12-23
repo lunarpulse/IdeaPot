@@ -299,6 +299,35 @@ impl CommitPort for TursoCommit {
             }
         }
     }
+    async fn verify_snapshot(
+        &self,
+        topic_guard: Option<&ideapot_application::TopicSnapshotGuard>,
+        expected_versions: &[ideapot_application::ExpectedStreamVersion],
+    ) -> Result<(), PortError> {
+        let connection = super::connect(&self.database)?;
+        for expected in expected_versions {
+            let rows = query(
+                &connection,
+                "SELECT stream_version FROM events WHERE stream_id=? \
+                 ORDER BY stream_version DESC LIMIT 1",
+                vec![T(expected.stream_id.to_string())],
+            )
+            .await?;
+            let actual = match rows.first() {
+                None => 0,
+                Some(row) => u64::try_from(row.integer(0)?).map_err(storage_error)?,
+            };
+            if actual != expected.version {
+                return Err(PortError::Conflict);
+            }
+        }
+        if let Some(guard) = topic_guard {
+            if guard_tripped(&connection, guard).await? {
+                return Err(PortError::Conflict);
+            }
+        }
+        Ok(())
+    }
     async fn lookup_idempotent(
         &self,
         key: &IdempotencyKey,
@@ -397,6 +426,141 @@ async fn file_command_guard(
     }
 }
 
+/// Whether an event committed after the guard's snapshot trips it: the one
+/// evaluation the commit and the dispatch recheck share.
+async fn guard_tripped(
+    connection: &::turso::Connection,
+    guard: &ideapot_application::TopicSnapshotGuard,
+) -> Result<bool, PortError> {
+    let snapshot_position = i64::try_from(guard.snapshot_position.0).map_err(storage_error)?;
+    let tripped = match &guard.scope {
+        TopicSnapshotGuardScope::All => {
+            let rows = query(
+                connection,
+                "SELECT sequence_number FROM events WHERE sequence_number > ? \
+                 AND (stream_id = ? OR stream_id IN \
+                      (SELECT stream_id FROM topic_workbench_stream_projection \
+                       WHERE topic_id = ?) OR stream_id IN \
+                      (SELECT stream_id FROM events WHERE event_type = 'ArtifactLinkedToTopic' \
+                       AND json_extract(metadata, '$.event.topic_id') = ?)) \
+                 ORDER BY sequence_number LIMIT 1",
+                vec![
+                    I(snapshot_position),
+                    T(guard.topic_id.to_string()),
+                    T(guard.topic_id.to_string()),
+                    T(guard.topic_id.to_string()),
+                ],
+            )
+            .await?;
+            !rows.is_empty()
+        }
+        TopicSnapshotGuardScope::MaterialGrants { .. } => {
+            let rows = query(
+                connection,
+                "SELECT sequence_number,stream_id,stream_version,schema_version,event_type,\
+                        actor_kind,actor_id,payload,metadata,recorded_at \
+                 FROM events WHERE sequence_number > ? AND event_type = 'ItemShared' \
+                 ORDER BY sequence_number",
+                vec![I(snapshot_position)],
+            )
+            .await?;
+            let mut matched = false;
+            for row in rows {
+                // Decode checks the reconstructed metadata event against
+                // the canonical, hash-bound payload before matching.
+                let record = super::ledger::decode(&row)?;
+                if guard.matches_material_grant(&record.event) {
+                    matched = true;
+                    break;
+                }
+            }
+            matched
+        }
+        TopicSnapshotGuardScope::ApprovalOnly => false,
+    };
+    let approval_tripped = match (guard.approval_position, &guard.approval_key) {
+        (Some(approved), Some((provider, purpose))) => {
+            let approved = i64::try_from(approved.0).map_err(storage_error)?;
+            !query(
+                connection,
+                "SELECT sequence_number FROM events WHERE sequence_number > ? \
+                 AND event_type IN ('DataProcessingApprovalSet', \
+                                    'DataProcessingApprovalRevoked') \
+                 AND json_extract(metadata, '$.event.topic_id') = ? \
+                 AND json_extract(metadata, '$.event.provider') = ? \
+                 AND json_extract(metadata, '$.event.purpose') = ? \
+                 ORDER BY sequence_number LIMIT 1",
+                vec![
+                    I(approved),
+                    T(guard.topic_id.to_string()),
+                    T(provider.clone()),
+                    T(purpose.clone()),
+                ],
+            )
+            .await?
+            .is_empty()
+        }
+        _ => false,
+    };
+    let deletion_tripped = match guard.deletion_position {
+        Some(requested) if !guard.deletion_roots.is_empty() => {
+            let requested = i64::try_from(requested.0).map_err(storage_error)?;
+            let rows = query(
+                connection,
+                "SELECT sequence_number,stream_id,stream_version,schema_version,event_type,\
+                        actor_kind,actor_id,payload,metadata,recorded_at \
+                 FROM events WHERE sequence_number > ? \
+                 AND event_type = 'MaterialDeletionRequested' \
+                 AND json_extract(metadata, '$.event.topic_id') = ? \
+                 ORDER BY sequence_number",
+                vec![I(requested), T(guard.topic_id.to_string())],
+            )
+            .await?;
+            let mut matched = false;
+            for row in rows {
+                // Decode checks the reconstructed metadata event against
+                // the canonical, hash-bound payload before matching.
+                let record = super::ledger::decode(&row)?;
+                if guard.matches_deletion_request(&record.event) {
+                    matched = true;
+                    break;
+                }
+            }
+            matched
+        }
+        _ => false,
+    };
+    let citation_tripped = match guard.citation_position {
+        Some(cited) if !guard.cited_statements.is_empty() => {
+            let cited = i64::try_from(cited.0).map_err(storage_error)?;
+            let rows = query(
+                connection,
+                "SELECT sequence_number,stream_id,stream_version,schema_version,event_type,\
+                        actor_kind,actor_id,payload,metadata,recorded_at \
+                 FROM events WHERE sequence_number > ? \
+                 AND event_type IN ('ClaimRecorded', 'ClaimReviewed') \
+                 AND json_extract(metadata, '$.event.topic_id') = ? \
+                 ORDER BY sequence_number",
+                vec![I(cited), T(guard.topic_id.to_string())],
+            )
+            .await?;
+            let mut matched = false;
+            for row in rows {
+                // Decode checks the reconstructed metadata event against
+                // the canonical, hash-bound payload before matching.
+                let record = super::ledger::decode(&row)?;
+                if guard.matches_statement_citation(&record.event) {
+                    matched = true;
+                    break;
+                }
+            }
+            matched
+        }
+        _ => false,
+    };
+    Ok(tripped || approval_tripped || deletion_tripped || citation_tripped)
+}
+
 async fn commit_batch(
     connection: &::turso::Connection,
     batch: CommitBatch,
@@ -461,134 +625,7 @@ async fn commit_batch(
     // Check the requested scope after expected versions and before writes,
     // inside the immediate transaction under the single-writer barrier.
     if let Some(guard) = &batch.topic_guard {
-        let snapshot_position = i64::try_from(guard.snapshot_position.0).map_err(storage_error)?;
-        let tripped = match &guard.scope {
-            TopicSnapshotGuardScope::All => {
-                let rows = query(
-                    connection,
-                    "SELECT sequence_number FROM events WHERE sequence_number > ? \
-                     AND (stream_id = ? OR stream_id IN \
-                          (SELECT stream_id FROM topic_workbench_stream_projection \
-                           WHERE topic_id = ?) OR stream_id IN \
-                          (SELECT stream_id FROM events WHERE event_type = 'ArtifactLinkedToTopic' \
-                           AND json_extract(metadata, '$.event.topic_id') = ?)) \
-                     ORDER BY sequence_number LIMIT 1",
-                    vec![
-                        I(snapshot_position),
-                        T(guard.topic_id.to_string()),
-                        T(guard.topic_id.to_string()),
-                        T(guard.topic_id.to_string()),
-                    ],
-                )
-                .await?;
-                !rows.is_empty()
-            }
-            TopicSnapshotGuardScope::MaterialGrants { .. } => {
-                let rows = query(
-                    connection,
-                    "SELECT sequence_number,stream_id,stream_version,schema_version,event_type,\
-                            actor_kind,actor_id,payload,metadata,recorded_at \
-                     FROM events WHERE sequence_number > ? AND event_type = 'ItemShared' \
-                     ORDER BY sequence_number",
-                    vec![I(snapshot_position)],
-                )
-                .await?;
-                let mut matched = false;
-                for row in rows {
-                    // Decode checks the reconstructed metadata event against
-                    // the canonical, hash-bound payload before matching.
-                    let record = super::ledger::decode(&row)?;
-                    if guard.matches_material_grant(&record.event) {
-                        matched = true;
-                        break;
-                    }
-                }
-                matched
-            }
-            TopicSnapshotGuardScope::ApprovalOnly => false,
-        };
-        let approval_tripped = match (guard.approval_position, &guard.approval_key) {
-            (Some(approved), Some((provider, purpose))) => {
-                let approved = i64::try_from(approved.0).map_err(storage_error)?;
-                !query(
-                    connection,
-                    "SELECT sequence_number FROM events WHERE sequence_number > ? \
-                     AND event_type IN ('DataProcessingApprovalSet', \
-                                        'DataProcessingApprovalRevoked') \
-                     AND json_extract(metadata, '$.event.topic_id') = ? \
-                     AND json_extract(metadata, '$.event.provider') = ? \
-                     AND json_extract(metadata, '$.event.purpose') = ? \
-                     ORDER BY sequence_number LIMIT 1",
-                    vec![
-                        I(approved),
-                        T(guard.topic_id.to_string()),
-                        T(provider.clone()),
-                        T(purpose.clone()),
-                    ],
-                )
-                .await?
-                .is_empty()
-            }
-            _ => false,
-        };
-        let deletion_tripped = match guard.deletion_position {
-            Some(requested) if !guard.deletion_roots.is_empty() => {
-                let requested = i64::try_from(requested.0).map_err(storage_error)?;
-                let rows = query(
-                    connection,
-                    "SELECT sequence_number,stream_id,stream_version,schema_version,event_type,\
-                            actor_kind,actor_id,payload,metadata,recorded_at \
-                     FROM events WHERE sequence_number > ? \
-                     AND event_type = 'MaterialDeletionRequested' \
-                     AND json_extract(metadata, '$.event.topic_id') = ? \
-                     ORDER BY sequence_number",
-                    vec![I(requested), T(guard.topic_id.to_string())],
-                )
-                .await?;
-                let mut matched = false;
-                for row in rows {
-                    // Decode checks the reconstructed metadata event against
-                    // the canonical, hash-bound payload before matching.
-                    let record = super::ledger::decode(&row)?;
-                    if guard.matches_deletion_request(&record.event) {
-                        matched = true;
-                        break;
-                    }
-                }
-                matched
-            }
-            _ => false,
-        };
-        let citation_tripped = match guard.citation_position {
-            Some(cited) if !guard.cited_statements.is_empty() => {
-                let cited = i64::try_from(cited.0).map_err(storage_error)?;
-                let rows = query(
-                    connection,
-                    "SELECT sequence_number,stream_id,stream_version,schema_version,event_type,\
-                            actor_kind,actor_id,payload,metadata,recorded_at \
-                     FROM events WHERE sequence_number > ? \
-                     AND event_type IN ('ClaimRecorded', 'ClaimReviewed') \
-                     AND json_extract(metadata, '$.event.topic_id') = ? \
-                     ORDER BY sequence_number",
-                    vec![I(cited), T(guard.topic_id.to_string())],
-                )
-                .await?;
-                let mut matched = false;
-                for row in rows {
-                    // Decode checks the reconstructed metadata event against
-                    // the canonical, hash-bound payload before matching.
-                    let record = super::ledger::decode(&row)?;
-                    if guard.matches_statement_citation(&record.event) {
-                        matched = true;
-                        break;
-                    }
-                }
-                matched
-            }
-            _ => false,
-        };
-        let tripped = tripped || approval_tripped || deletion_tripped || citation_tripped;
-        if tripped {
+        if guard_tripped(connection, guard).await? {
             return Err(PortError::Conflict);
         }
     }
