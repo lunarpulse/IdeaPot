@@ -1,0 +1,71 @@
+# tickets.toml — entries of epic-turso-dev-cost (epic 17; user's decision 2026-12-23).
+# The order of the tables is the build order. An id is not an order.
+
+[[entry]]
+id = 2
+type = "story"
+title = "Turso conformance leaves the default test run"
+description = "Toward T2: the slow Turso persistence conformance test no longer runs in the default workspace test run, as the PostgreSQL ones already do not, and `cargo xtask conformance` still runs it and compares the three transcripts."
+verify = "`cargo test --workspace` passes and lists the Turso conformance test as ignored, `cargo xtask conformance` prints that all three backends passed with identical transcripts, and `cargo xtask verify` passes."
+covers = ["T2"]
+after = ["2.9"]
+hitl = false
+risk = "low"
+
+[[entry]]
+id = 1
+type = "story"
+title = "Turso smoke set and the scheduled full Turso suite"
+description = "Toward T1: one command runs a named Turso browser smoke set; CI runs that set on push and pull request and the full Turso suite on a schedule on main; the workflow guard in `cargo xtask verify` accepts exactly that shape; and the runner documents and the hosted CI evidence form say which run gates what and that a failed scheduled run becomes a bug ticket. It edits the xtask source after entry 2."
+verify = "The smoke command passes on Turso in under 10 minutes after the images are built; the workflow triggers the smoke job on push and pull request and the full Turso job only on the schedule or by hand; the PostgreSQL job is unchanged; and `cargo xtask verify` passes and rejects a workflow without the smoke job."
+covers = ["T1"]
+after = ["12.12", 2]
+hitl = false
+risk = "medium"
+references = ["docs/hosted-ci-evidence.md", "README.md"]
+
+[[entry]]
+id = 3
+type = "story"
+title = "Deadline on Turso process-shared lock waits"
+description = "Toward T4: a wait on a Turso command-guard or dispatch-gate lock file ends within a deadline with an error naming the lock family and file, and a legitimate wait behind a long hold still succeeds. Its conformance check uses the command entry 2 changes."
+verify = "Adapter tests show a named error within the deadline for a lock another holder keeps and for a lock the caller already holds, a wait shorter than the deadline succeeds, and `cargo xtask conformance` passes."
+covers = ["T4"]
+after = ["9.3", 2]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 4
+type = "story"
+title = "Reflected attention read does not grow with topic count on Turso"
+description = "Toward T5: measures the reflected attention read on Turso at two topic counts ten times apart, then removes the per-topic cost if the measurement confirms it, or records the cause it found and cuts a ticket for it. Its conformance check uses the command entry 2 changes."
+verify = "The plan records the read time at both topic counts; then either a test fails if the ratio exceeds the bound the plan sets and `cargo xtask conformance` and the attention browser specs pass on Turso, or the plan shows topic count is not the cause and names the new ticket."
+covers = ["T5"]
+after = ["12.41", 2]
+hitl = false
+risk = "medium"
+references = ["_bmad-output/initiative-ideapot-shared-context/deferred-work.md"]
+
+[[entry]]
+id = 5
+type = "story"
+title = "Sharded full browser suite in parallel Compose projects"
+description = "Toward T3: the local runner and the CI e2e jobs can split the full browser suite into shards, each in its own Compose project with its own database and volumes, on both backends, using the selection mechanism and the workflow guard entry 1 adds."
+verify = "A sharded full run on PostgreSQL and one on Turso each pass with the same total of passed tests as the serial run at that revision, the summary records each shard's time and the wall time, and `cargo xtask verify` passes."
+covers = ["T3"]
+after = [1]
+hitl = false
+risk = "medium"
+references = ["README.md"]
+
+[[entry]]
+id = 6
+type = "story"
+title = "Refactor sweep"
+description = "Cleanup only: removes duplication and leftovers found in the plans and deferred review findings of entries 1 to 5, and carries the epic-close runs on both backends."
+verify = "The workspace tests, `cargo xtask verify`, `cargo xtask conformance` and the runner self-tests pass with no behaviour of entries 1 to 5 changed; the full PostgreSQL browser suite passes at this revision; and the full Turso browser suite runs once at this revision with its result recorded, a failure filed as a bug ticket."
+covers = []
+after = [1, 2, 3, 4, 5]
+hitl = false
+risk = "low"

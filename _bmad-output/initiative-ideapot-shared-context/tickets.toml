@@ -1,5 +1,6 @@
 # IdeaPot Shared Context 파일럿 — epics in build order (approved 2026-10-14, D59)
 # 2026-11-12 change-ux-conformance-pilot-first: epic 12·14·15·13·16 추가, epic 11 rebase, 순서 12 → 14 → 15 → 13 → 11 → 8 → 16
+# 2026-12-23 사용자 결정: epic 17(epic-turso-dev-cost) 추가. epic 16은 epic 17을 기다리지 않는다.
 
 [[epic]]
 id = 1
@@ -104,6 +105,13 @@ slug = "epic-audit-and-deletion"
 title = "원문 삭제 완료와 ledger 변조 탐지"
 covers = []
 after = [{ epic = 3, needs = "RustFS BlobStorePort adapter와 파일·오프라인 입력의 의존 파생물 추적" }, { epic = 2, needs = "Turso adapter(두 backend 동일 해시)" }, { epic = 11, needs = "connector 입력의 의존 파생물 추적" }, { epic = 13, needs = "OQ-7·UX-1 결정(13.1)·배포 프로필(13.2)·백업 절차(13.3)" }, { epic = 12, needs = "문구 카탈로그·공용 컨트롤·경험 게이트(12.12)" }]
+
+[[epic]]
+id = 17
+slug = "epic-turso-dev-cost"
+title = "Turso development cost: fast gates, full suite off the blocking path"
+covers = []
+after = [{ epic = 2, needs = "Turso adapter와 세 backend conformance 비교(2.9)" }, { epic = 12, needs = "CI compose e2e job(12.12)과 Turso port 호출의 blocking pool(12.41)" }, { epic = 9, needs = "dispatch gate의 process-shared lock(9.3)" }]
 
 [[epic]]
 id = 16

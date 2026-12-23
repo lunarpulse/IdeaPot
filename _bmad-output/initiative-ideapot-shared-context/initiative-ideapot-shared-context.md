@@ -50,7 +50,7 @@ spec capability 경계로 자른다. spec의 Non-goals는 범위 밖이다. Trac
 - Touch point: 온라인 자료 출처 — 웹 자료 가져오기; owner: epic-connector-inputs
 - Touch point: 사설망 Docker 호스트 — 데모 compose 배포; owner: epic-team-demo
 - Touch point: 파일럿 배포 호스트와 TLS 인증서 — HTTPS 파일럿 프로필; owner: epic-pilot-readiness
-- Touch point: hosted CI — epic-pilot-readiness 엔트리 1에서 정할 remote; owner: epic-pilot-readiness
+- Touch point: hosted CI — epic-pilot-readiness 엔트리 1에서 정할 remote; owner: epic-pilot-readiness(실행 증거), epic-turso-dev-cost(e2e·conformance job의 workflow 변경)
 
 ## References
 
@@ -77,5 +77,6 @@ spec capability 경계로 자른다. spec의 Non-goals는 범위 밖이다. Trac
 - Decision: 구조를 먼저 발표한다. 서버가 만드는 문장의 코드 전달과 한국어 기본 전환은 epic-locale-completion으로 나눠 epic-facilitation-initiative 뒤, epic-pilot-readiness 앞에 둔다. 그 전까지 기본 로케일은 영어다 (사용자 결정, 2026-11-12).
 - Decision: epic-locale-completion을 거절·오류의 코드 전달(L1)만 맡도록 줄이고 한국어 기본 전환, 읽기 모델 문장의 코드 전달, 카탈로그 밖 문구 검사의 확장은 이월한다. 기본 로케일은 영어로 둔다. epic-pilot-readiness와 epic-pilot-run은 이 epic을 기다리지 않고 실자료 gate에서도 뺐다 (사용자 결정, 2026-11-22, 선택지 C).
 - Decision: 실제 사안 파일럿을 티켓 트리의 닫는 hitl 항목으로 둔다. epic-pilot-run이 맡고 epic-pilot-readiness, epic-connector-inputs, epic-audit-and-deletion을 기다린다(2026-11-22 이전에는 epic-locale-completion도 기다렸다). 순서는 12 → 14 → 15 → 13 → 11 → 8 → 16이다 (사용자 결정, 2026-11-12).
+- Decision: Turso 전체 브라우저 suite를 스토리의 차단 경로에서 뺀다. 스토리마다 Turso는 persistence conformance suite(memory·PostgreSQL·Turso 기록 동일)와 Turso 브라우저 smoke 묶음으로 확인한다. 전체 Turso 브라우저 suite는 `main`의 예약 실행과 epic 종료 때 돌리고, 그 실패는 스토리를 막지 않고 bug 티켓이 된다. PostgreSQL은 운영 backend이므로 전체 브라우저 suite가 계속 gate다. Turso 지원과 conformance 비교는 그대로다. smoke 묶음이 생기기 전에는 conformance와 변경이 닿는 spec의 Turso 실행으로 확인한다. 수단은 새 epic-turso-dev-cost(epic 17)가 맡고 epic-pilot-run은 그 epic을 기다리지 않는다 (사용자 결정, 2026-12-23).
 - Open question: DF-3 실제 팀 자료의 데이터 처리 승인 기준, OIDC, 검색 provider. 실제 팀 자료 전. 결정은 epic-pilot-readiness 엔트리 1이다.
 - Open question: OQ-1–OQ-9, OQ-11, DF-8, UX-1, UX-2는 spec의 open-decisions.md에 결정 주체와 시점이 있다.
