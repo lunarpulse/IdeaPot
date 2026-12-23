@@ -5,11 +5,27 @@ cd "$(dirname "$0")/.."
 # Read-only reference: /tmp/ideapot-32-gates.sh e2e_pg/e2e_turso.
 readonly PG_COMMANDS=$'docker compose --profile e2e down -v\ndocker compose --profile e2e run --rm --build playwright'
 readonly TURSO_COMMANDS=$'docker compose --profile turso-e2e down -v\ndocker compose --profile turso-e2e run --rm --build playwright-turso'
+# The smoke run: the readiness steps of the full run, then the named smoke set (`npm run test:smoke` in e2e/package.json).
+# scripts/verify-browser.sh sources this file and runs the same text, so local and CI smoke runs cannot drift.
+readonly SMOKE_SHELL=$(cat <<'SMOKE'
+npm ci --no-audit --no-fund
+npm run check:helpers
+npm run typecheck
+node -e '(async()=>{const until=Date.now()+90000; while(Date.now()<until){try{const r=await fetch(process.env.PLAYWRIGHT_BASE_URL,{signal:AbortSignal.timeout(1500)}); if(r.status<500){await r.body?.cancel(); return;}}catch{} await new Promise(r=>setTimeout(r,250));} throw Error("App not ready")})().catch(e=>{console.error(e);process.exitCode=1})'
+out=$(mktemp)
+rc=0
+npm run test:smoke > "$out" 2>&1 || rc=$?
+cat "$out"
+[ "$rc" -eq 0 ] || exit "$rc"
+# The set is selected by line number: fewer than five `existing` passes then one `sharing-defaults` pass is a failure.
+grep -Eq '^ +5 passed' "$out" && grep -Eq '^ +1 passed' "$out" || { echo 'smoke set did not run 5 existing + 1 sharing-defaults tests' >&2; exit 1; }
+SMOKE
+)
 readonly GATE_COMPOSE_FILE=docker-compose.yml:e2e/compose-gate-override.yml
 readonly DXTOOLS_CONTEXT=test-results/e2e-gate/dioxus-cli-0.7.10/tools
 
 usage() {
-  echo 'usage: e2e/compose-e2e.sh [--ci-env] [--dry-run] pg|turso | --self-test' >&2
+  echo 'usage: e2e/compose-e2e.sh [--ci-env] [--dry-run] [--smoke] pg|turso | --self-test' >&2
   return 2
 }
 
@@ -23,7 +39,11 @@ select_backend() {
 
 print_commands() {
   printf 'docker compose --profile %s down -v\n' "$profile"
-  printf 'docker compose --profile %s run --rm --build %s\n' "$profile" "$service"
+  if [[ "${1:-false}" == true ]]; then
+    printf 'docker compose --profile %s run --rm --build %s /bin/sh -ec %q\n' "$profile" "$service" "$SMOKE_SHELL"
+  else
+    printf 'docker compose --profile %s run --rm --build %s\n' "$profile" "$service"
+  fi
 }
 
 prepare_ci_env() {
@@ -194,9 +214,11 @@ resolve_bind_root() {
 # Local runs stop at the first failure. CI always attempts a project-scoped
 # teardown afterwards, keeps the first failure and fails if only teardown failed.
 compose_stages() {
-  local backend=$1 profile=$2 service=$3 ci_env=$4 status=0 cleanup_status=0
+  local backend=$1 profile=$2 service=$3 ci_env=$4 smoke=${5:-false} status=0 cleanup_status=0
   run_logged "${backend}-down" docker compose --profile "$profile" down -v || status=$?
-  if [[ "$status" == 0 ]]; then
+  if [[ "$status" == 0 && "$smoke" == true ]]; then
+    run_logged "${backend}-smoke" docker compose --profile "$profile" run --rm --build "$service" /bin/sh -ec "$SMOKE_SHELL" || status=$?
+  elif [[ "$status" == 0 ]]; then
     run_logged "${backend}-playwright" docker compose --profile "$profile" run --rm --build "$service" || status=$?
   fi
   if [[ "$ci_env" == true ]]; then
@@ -211,7 +233,7 @@ compose_stages() {
 }
 
 self_test() (
-  local mounts
+  local mounts parsed
   local directory script expected actual status backend original generated key value
   script="$PWD/e2e/compose-e2e.sh"
   directory=$(mktemp -d)
@@ -221,7 +243,26 @@ self_test() (
     actual=$("$script" --dry-run "$backend")
     [[ "$actual" == "$expected" ]] || { echo "self-test FAILED: $backend commands" >&2; return 1; }
   done
-  for actual in unknown '--dry-run' 'pg extra' '--self-test pg' '--unknown pg'; do
+  for backend in pg turso; do
+    if [[ "$backend" == pg ]]; then expected=$PG_COMMANDS; else expected=$TURSO_COMMANDS; fi
+    actual=$("$script" --dry-run --smoke "$backend")
+    [[ "${actual%%$'\n'*}" == "${expected%%$'\n'*}" ]] || { echo "self-test FAILED: $backend smoke down command" >&2; return 1; }
+    # The printed command must be pasteable: parse it back and compare the script argument.
+    eval "parsed=(${actual#*$'\n'})"
+    [[ ${#parsed[@]} == 11 && "${parsed[7]}" == "${expected##* }" && "${parsed[8]}" == /bin/sh && "${parsed[9]}" == -ec && "${parsed[10]}" == "$SMOKE_SHELL" ]] \
+      || { echo "self-test FAILED: $backend smoke command" >&2; return 1; }
+    [[ "$actual" == *'npm run test:smoke'* ]]
+    [[ $("$script" --smoke --dry-run "$backend") == "$actual" ]] || { echo 'self-test FAILED: smoke argument order' >&2; return 1; }
+  done
+  grep -Fq '"test:smoke": "playwright test --project=existing' e2e/package.json || { echo 'self-test FAILED: test:smoke script' >&2; return 1; }
+  # Every <spec>:<line> of the smoke set must still point at a test( line, so an edit above it cannot drop it silently.
+  local reference count=0
+  for reference in $(grep -o '"test:smoke": ".*"' e2e/package.json | grep -oE '[A-Za-z0-9-]+\.spec\.ts:[0-9]+'); do
+    [[ $(sed -n "${reference#*:}p" "e2e/${reference%:*}") == test\(* ]] || { echo "self-test FAILED: smoke reference $reference is not a test( line" >&2; return 1; }
+    count=$((count + 1))
+  done
+  [[ $count == 6 ]] || { echo "self-test FAILED: test:smoke names $count tests, not 6" >&2; return 1; }
+  for actual in unknown '--dry-run' 'pg extra' '--self-test pg' '--unknown pg' '--smoke' '--smoke --smoke pg' '--smoke pg turso' '--dry-run --smoke'; do
     status=0
     # Intentional splitting supplies the invalid argument lists, not an external command.
     "$script" $actual > /dev/null 2>&1 || status=$?
@@ -268,7 +309,7 @@ self_test() (
   mkdir -p "$directory/bin"
   cat > "$directory/bin/docker" <<'STUB'
 #!/usr/bin/env bash
-printf '%s\t%s\n' "${COMPOSE_PROJECT_NAME-}" "$*" >> "$STUB_LOG"
+printf '%s\t%s\n' "${COMPOSE_PROJECT_NAME-}" "${*//$'\n'/ }" >> "$STUB_LOG"
 read -ra codes <<< "$STUB_STATUSES"
 exit "${codes[$(( $(wc -l < "$STUB_LOG") - 1 ))]:-0}"
 STUB
@@ -286,6 +327,9 @@ STUB
     COMPOSE_PROJECT_NAME=$actual PATH="$directory/bin:$PATH" compose_stages pg e2e playwright "$expected" > /dev/null || status=$?
     [[ "$status" == "$value" && $(wc -l < "$STUB_LOG") == "$key" ]] \
       || { echo "self-test FAILED: compose stages ($original)" >&2; return 1; }
+    if [[ "$status" == 0 ]]; then
+      grep -Fq $'pg-playwright\t' "$LOG_DIR/summary.tsv" || { echo 'self-test FAILED: full stage name' >&2; return 1; }
+    fi
     [[ $(cut -f1 "$STUB_LOG" | sort -u) == "$actual" ]] || { echo 'self-test FAILED: compose project scope' >&2; return 1; }
     if [[ "$expected" == true ]]; then
       [[ $(tail -n 1 "$STUB_LOG") == "$actual"$'\t'compose\ --profile\ e2e\ down\ -v ]] \
@@ -301,6 +345,21 @@ STUB
     elif ! grep -Fq ' logs ' "$STUB_LOG" 2> /dev/null; then :
     else echo 'self-test FAILED: local run must not capture CI logs' >&2; return 1
     fi
+  done
+  # Smoke stage: same stub table, stage named <backend>-smoke, runs the shared shell script.
+  for original in '0 0 0:true:0:3' '0 7 0 0:true:7:4' '0 0 0:false:0:2' '0 7 0:false:7:2'; do
+    IFS=: read -r STUB_STATUSES expected value key <<< "$original"
+    export STUB_STATUSES
+    : > "$STUB_LOG"
+    : > "$LOG_DIR/summary.tsv"
+    status=0
+    COMPOSE_PROJECT_NAME=$actual PATH="$directory/bin:$PATH" compose_stages turso turso-e2e playwright-turso "$expected" true > /dev/null || status=$?
+    [[ "$status" == "$value" && $(wc -l < "$STUB_LOG") == "$key" ]] \
+      || { echo "self-test FAILED: smoke stages ($original)" >&2; return 1; }
+    grep -Fq $'turso-smoke\t' "$LOG_DIR/summary.tsv" && ! grep -Fq $'turso-playwright\t' "$LOG_DIR/summary.tsv" \
+      || { echo 'self-test FAILED: smoke stage name' >&2; return 1; }
+    sed -n 2p "$STUB_LOG" | grep -Fq -- 'run --rm --build playwright-turso /bin/sh -ec' \
+      || { echo 'self-test FAILED: smoke command' >&2; return 1; }
   done
   # Hosted checkout mapping: longest component-boundary mount, explicit rejection otherwise.
   mounts=$'volume\t/workspace\t/var/lib/docker/volumes/work/_data\nbind\t/workspace/repo\t/srv/checkout\nvolume\t/work\t/var/lib/docker/volumes/other/_data\ntmpfs\t/tmpfs\t'
@@ -330,12 +389,13 @@ STUB
 )
 
 main() {
-  local ci_env=false dry_run=false backend='' profile service
+  local ci_env=false dry_run=false smoke=false backend='' profile service
   if [[ $# == 1 && "$1" == --self-test ]]; then self_test; return; fi
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --ci-env) [[ "$ci_env" == false ]] || { usage; return 2; }; ci_env=true ;;
       --dry-run) [[ "$dry_run" == false ]] || { usage; return 2; }; dry_run=true ;;
+      --smoke) [[ "$smoke" == false ]] || { usage; return 2; }; smoke=true ;;
       pg|turso) [[ -z "$backend" ]] || { usage; return 2; }; backend=$1 ;;
       *) usage; return 2 ;;
     esac
@@ -344,7 +404,7 @@ main() {
   [[ -n "$backend" ]] || { usage; return 2; }
   select_backend "$backend"
   configure_environment
-  if [[ "$dry_run" == true ]]; then print_commands; return; fi
+  if [[ "$dry_run" == true ]]; then print_commands "$smoke"; return; fi
   IDEAPOT_E2E_BIND_ROOT=$(resolve_bind_root "$ci_env") || { echo 'Cannot determine the checkout path visible to the Docker daemon.' >&2; return 1; }
   export IDEAPOT_E2E_BIND_ROOT
   mkdir -p "$LOG_DIR"
@@ -357,7 +417,7 @@ main() {
     "$COMPOSE_FILE" "$BUILDX_BAKE_ENTITLEMENTS_FS" "$IDEAPOT_DXTOOLS_CONTEXT" "$LOG_DIR" "$IDEAPOT_E2E_BIND_ROOT" \
     "${COMPOSE_PROJECT_NAME:+COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME$'\n'}" | tee "$LOG_DIR/environment.log"
   run_logged prepare-dxtools prepare_dxtools
-  compose_stages "$backend" "$profile" "$service" "$ci_env"
+  compose_stages "$backend" "$profile" "$service" "$ci_env" "$smoke"
 }
 
 main "$@"

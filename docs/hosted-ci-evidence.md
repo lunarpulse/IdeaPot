@@ -42,14 +42,14 @@ the hosted run page for the target SHA.
 | `macos-latest` hosted runner | `Golden replay (canonical vectors, macos-latest)` | `<administrator>` |
 | Rust 1.99.0 with `wasm32-unknown-unknown`, Clippy, rustfmt (installed by the workflow) and network to fetch them | Rust jobs | `<administrator>` |
 | `jq` on `ubuntu-latest` | `Guard A: adapters !→ domain` | `<administrator>` |
-| Network to pull `postgres:18.6`, `rustfs/rustfs:1.0.4@sha256:ed9210d6…`, the compose images, crates.io, and the digest-pinned tool downloads in `e2e/compose-e2e.sh` (binaryen, wasm-bindgen, esbuild, tailwindcss; npm registry) | conformance, both e2e jobs | `<administrator>` |
-| Linux x86_64 runner with Docker daemon, Docker Compose, Buildx and OpenSSL; the checkout must be readable by the daemon (the e2e script refuses non-x86_64) | `Compose e2e (pg)`, `Compose e2e (turso)` | `<administrator>` |
-| Free disk: workspace / temporary directory / Docker storage (`df -h` of each, GiB) | all Rust jobs and both e2e jobs (the 2026-12-01 Gitea runs failed with `ENOSPC` while installing Rust) | workspace `<GiB>`, temp `<GiB>`, Docker `<GiB>` |
+| Network to pull `postgres:18.6`, `rustfs/rustfs:1.0.4@sha256:ed9210d6…`, the compose images, crates.io, and the digest-pinned tool downloads in `e2e/compose-e2e.sh` (binaryen, wasm-bindgen, esbuild, tailwindcss; npm registry) | conformance, the e2e jobs | `<administrator>` |
+| Linux x86_64 runner with Docker daemon, Docker Compose, Buildx and OpenSSL; the checkout must be readable by the daemon (the e2e script refuses non-x86_64) | `Compose e2e (pg)`, `Compose e2e (turso smoke)`, `Compose e2e (turso full)` | `<administrator>` |
+| Free disk: workspace / temporary directory / Docker storage (`df -h` of each, GiB) | all Rust jobs and the e2e jobs (the 2026-12-01 Gitea runs failed with `ENOSPC` while installing Rust) | workspace `<GiB>`, temp `<GiB>`, Docker `<GiB>` |
 | Concurrency: number of jobs the runner pool runs at once (the workflows declare no `concurrency` group) | whole run | `<administrator>` |
 
-Declared limits, so a timeout is read correctly: only `Compose e2e` declares a limit, **180 minutes per backend**. No other
+Declared limits, so a timeout is read correctly: only the three `Compose e2e` jobs declare a limit, **300 minutes per job**. No other
 job declares a time limit, CPU, memory or disk size. A full local e2e run takes about 35–45 minutes per backend; that is not
-a hosted guarantee. The two e2e jobs use different Compose project names (`ideapot-e2e-<backend>-…`) and only tear down their
+a hosted guarantee. The e2e jobs use different Compose project names (`ideapot-e2e-<backend>-…`) and only tear down their
 own project.
 
 ## 3. Target and trigger
@@ -74,12 +74,17 @@ own project.
 | Tests (workspace) | `<url>` | `<state>` |
 | Persistence conformance (memory + Turso + PostgreSQL 18.6 + RustFS 1.0.4) | `<url>` | `<state>` |
 | Compose e2e (pg) | `<url>` | `<state>` |
-| Compose e2e (turso) | `<url>` | `<state>` |
+| Compose e2e (turso smoke) | `<url>` | `<state>` |
 | Format check | `<url>` | `<state>` |
 
 The conformance job must have run, in order: the runner reachability check, `cargo xtask conformance` (memory, Turso and
 PostgreSQL transcripts identical), the ignored `pg_workbench`, `pg_ledger` + `pg_access_upgrade`, `pg_command_guard`,
 `pg_sharing` + `pg_context_change` and `s3_blob_store` suites. Open the log; a step that did not run is not a pass.
+
+Which run gates what: on push and pull request `Compose e2e (pg)` (full suite) and `Compose e2e (turso smoke)` (the six-test
+smoke set, `e2e/compose-e2e.sh --ci-env --smoke turso`) must be `success`. `Compose e2e (turso full)` runs only on the daily
+schedule and on manual dispatch and is not a required job: a failed scheduled run is read with section 6, becomes a bug
+ticket and blocks no story or push. The scheduled and dispatched runs start only the full Turso job.
 
 `Determinism Guards` — every job must show `success` for the same SHA.
 
@@ -98,17 +103,17 @@ The two commented-out jobs in `determinism.yml` (`drop-rebuild`, `panic-adapter`
 
 ## 5. e2e result per backend
 
-A pass needs the whole Playwright suite and the experience gate, read from the job log and the artifact — an upload that
-succeeded proves nothing. Download `e2e-<backend>-results` (14-day retention; save it before it expires) and read
+A full run (`pg`, `turso` full) passes only with the whole Playwright suite and the experience gate, read from the job log and the artifact. A smoke run (`turso` smoke) passes with five `existing` tests passed, then one `sharing-defaults` test passed (the log shows `5 passed` then `1 passed`); it has no suite-wide experience gate. An upload that
+succeeded proves nothing. Download `e2e-pg-results`, `e2e-turso-smoke-results` or `e2e-turso-full-results` (14-day retention; save it before it expires) and read
 `summary.tsv` (stage, exit status, seconds, log path) and `experience-report.md`.
 
-| Field | pg | turso |
-|---|---|---|
-| Run ID / job URL | `<url>` | `<url>` |
-| Stage exit statuses (`<backend>-down`, `<backend>-playwright`, `<backend>-cleanup`; `<backend>-service-logs` on failure) | `<statuses>` | `<statuses>` |
-| Playwright totals (passed / failed / did not run / skipped) | `<counts>` | `<counts>` |
-| Experience gate / report | `<result>` | `<result>` |
-| First failed stage (if any) | `<stage>` | `<stage>` |
+| Field | pg | turso (smoke) | turso (full, scheduled) |
+|---|---|---|---|
+| Run ID / job URL | `<url>` | `<url>` | `<url>` |
+| Stage exit statuses (`<backend>-down`, `<backend>-playwright` — `<backend>-smoke` for the smoke job —, `<backend>-cleanup`; `<backend>-service-logs` on failure) | `<statuses>` | `<statuses>` | `<statuses>` |
+| Playwright totals (passed / failed / did not run / skipped) | `<counts>` | `<counts>` | `<counts>` |
+| Experience gate / report | `<result>` | `<result>` | `<result>` |
+| First failed stage (if any) | `<stage>` | `<stage>` | `<stage>` |
 
 ## 6. A failed e2e spec: classify, do not excuse
 
@@ -143,7 +148,7 @@ log to the agent.
   result; the earlier failed run stays recorded).
 - Reruns (links): `<links>`
 - Verdict: `<both workflows green at the target SHA | not yet>` — "green" only when every job in section 4 is `success` and
-  both e2e rows in section 5 passed.
+  the `pg` and `turso (smoke)` columns in section 5 passed. The scheduled full Turso result is recorded but does not decide the verdict.
 
 ## 8. Where the IDs must be recorded
 

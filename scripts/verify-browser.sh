@@ -2,11 +2,14 @@
 # Local PG/Turso compose e2e for one IdeaPot worktree. Reuses the helper functions of the checkout's own
 # e2e/compose-e2e.sh (missing-only .env with random secrets, digest-pinned dxtools) so the inputs are the CI ones.
 #
-# usage: scripts/verify-browser.sh <worktree> <evidence-dir> <pg|turso|both> [playwright args...]
+# usage: scripts/verify-browser.sh <worktree> <evidence-dir> <pg|turso|both> [--smoke | playwright args...]
 #        scripts/verify-browser.sh --preflight <worktree>
 #        scripts/verify-browser.sh --self-test
 #   no playwright args  -> the compose service's own command (the whole suite, both Playwright projects)
 #   playwright args     -> only those: e.g.  --project=sharing-defaults --no-deps data-processing-approval.spec.ts
+#   --smoke             -> the named Turso smoke set (`npm run test:smoke` in e2e/): six tests, no retries; the same
+#                          shell script as `e2e/compose-e2e.sh --smoke`. It is the only argument after the backend.
+#                          It does not replace the full suite or `cargo xtask conformance`.
 # The evidence dir must already exist and contain a `.owned` file (create it in an earlier call).
 #
 # Start check (also `--preflight`): the file system holding the worktree must be below IDEAPOT_VERIFY_MAX_USED_PCT
@@ -56,6 +59,14 @@ self_test() {
   ! disk_ok 90 90 || { echo "self-test: 90 of 90 must fail" >&2; return 1; }
   ! IDEAPOT_VERIFY_MAX_USED_PCT=1 preflight / > /dev/null 2>&1 || { echo "self-test: a 1% limit must refuse to start" >&2; return 1; }
   IDEAPOT_VERIFY_MAX_USED_PCT=101 preflight / > /dev/null 2>&1 || { echo "self-test: a 101% limit must start" >&2; return 1; }
+  local err status
+  status=0
+  err=$(bash "$0" /nonexistent /nonexistent turso --smoke --project=existing 2>&1 > /dev/null) || status=$?
+  [[ $status == 2 && $err == *"--smoke takes no other arguments"* ]] || { echo "self-test: --smoke refusal message" >&2; return 1; }
+  status=0
+  err=$(bash "$0" /nonexistent /nonexistent turso --project=existing --smoke 2>&1 > /dev/null) || status=$?
+  [[ $status == 2 && $err == *"--smoke takes no other arguments"* ]] || { echo "self-test: --smoke after other arguments must exit 2 with usage" >&2; return 1; }
+  grep -Fq 'npm run test:smoke' "$(dirname "$0")/../e2e/compose-e2e.sh" || { echo "self-test: shared smoke script" >&2; return 1; }
   echo "verify-browser self-test ok"
 }
 
@@ -64,8 +75,16 @@ case ${1:-} in
   --preflight) preflight "${2:?worktree}"; exit ;;
 esac
 
-(($# >= 3)) || { echo "usage: $0 <worktree> <evidence-dir> <pg|turso|both> [playwright args...]" >&2; exit 2; }
+(($# >= 3)) || { echo "usage: $0 <worktree> <evidence-dir> <pg|turso|both> [--smoke | playwright args...]" >&2; exit 2; }
 worktree=$1 evidence=$2 which=$3; shift 3
+smoke=false
+for argument in "$@"; do
+  if [[ $argument == --smoke ]]; then
+    (($# == 1)) || { echo "--smoke takes no other arguments; usage: $0 <worktree> <evidence-dir> <pg|turso|both> --smoke" >&2; exit 2; }
+    smoke=true
+  fi
+done
+[[ $smoke == false ]] || shift
 case $which in pg | turso | both) ;; *) echo "backend must be pg, turso or both, not '$which'" >&2; exit 2 ;; esac
 [[ -d $worktree/e2e && -f $evidence/.owned ]] || { echo "need a worktree and an owned evidence dir" >&2; exit 2; }
 worktree=$(cd "$worktree" && pwd -P) evidence=$(cd "$evidence" && pwd -P)
@@ -91,8 +110,12 @@ for backend in $([[ $which == both ]] && echo pg turso || echo "$which"); do
   if [[ $backend == pg ]]; then profile=e2e; service=playwright; else profile=turso-e2e; service=playwright-turso; fi
   export COMPOSE_PROJECT_NAME="$prefix-$backend-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
   start=$SECONDS
+  label=$backend
+  [[ $smoke == false ]] || label=$backend-smoke
   docker compose --profile "$profile" down -v --remove-orphans > "$evidence/$backend-pre-down.log" 2>&1 || true
-  if (($# == 0)); then
+  if [[ $smoke == true ]]; then
+    docker compose --profile "$profile" run --rm --build "$service" /bin/sh -ec "$SMOKE_SHELL" > "$evidence/$label.log" 2>&1 || status=$?
+  elif (($# == 0)); then
     docker compose --profile "$profile" run --rm --build "$service" > "$evidence/$backend.log" 2>&1 || status=$?
   else
     docker compose --profile "$profile" run --rm --build "$service" /bin/sh -ec '
@@ -103,7 +126,7 @@ for backend in $([[ $which == both ]] && echo pg turso || echo "$which"); do
       exec npx --no-install playwright test "$@" --retries=0 --trace=retain-on-failure --output="test-results/$0"
     ' "$backend" "$@" > "$evidence/$backend.log" 2>&1 || status=$?
   fi
-  printf '%s\t%s\t%ss\t%s\n' "$backend" "$status" "$((SECONDS - start))" "$evidence/$backend.log" | tee -a "$summary"
+  printf '%s\t%s\t%ss\t%s\n' "$label" "$status" "$((SECONDS - start))" "$evidence/$label.log" | tee -a "$summary"
   docker compose --profile "$profile" logs --no-color > "$evidence/$backend-service.log" 2>&1 || true
   if ! docker compose --profile "$profile" down -v --remove-orphans > "$evidence/$backend-down.log" 2>&1; then
     echo "teardown of $COMPOSE_PROJECT_NAME failed; see $evidence/$backend-down.log" >&2

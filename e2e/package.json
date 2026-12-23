@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "scripts": {
     "test": "playwright test",
+    "test:smoke": "playwright test --project=existing --retries=0 ai-session.spec.ts:26 deletion-audit-flow.spec.ts:109 attachments.spec.ts:66 connector-credentials.spec.ts:100 live-updates.spec.ts:27 && playwright test --project=sharing-defaults --no-deps --retries=0 data-processing-approval.spec.ts:38",
     "check:helpers": "node check-helpers.mjs",
     "check:helpers:self-test": "node check-helpers.mjs --self-test",
     "report:self-test": "node experience-report.mjs --self-test",

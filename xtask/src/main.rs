@@ -1194,52 +1194,98 @@ fn assert_ci_e2e_job(
     compose: &str,
     dockerfile: &str,
 ) -> Result<(), String> {
-    let (_, tail) = workflow
-        .split_once("\n  e2e-compose:\n")
-        .ok_or("CI compose e2e job: missing e2e-compose job")?;
-    let job = tail
-        .lines()
-        .take_while(|line| {
-            !line.starts_with("  ")
-                || line.starts_with("   ")
-                || line.trim().is_empty()
-                || line.trim_start().starts_with('#')
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    for required in [
-        "fail-fast: false",
-        "backend: [pg, turso]",
-        "run: e2e/compose-e2e.sh --ci-env ${{ matrix.backend }}",
-        "COMPOSE_FILE: docker-compose.yml:e2e/compose-gate-override.yml",
-        "BUILDX_BAKE_ENTITLEMENTS_FS:",
-        "LOG_DIR=",
-        "RUNNER_TEMP",
-        "GITHUB_ENV",
-        "experience-report.md",
-        "GITHUB_STEP_SUMMARY",
-        "e2e/test-results/",
-    ] {
-        if !job.contains(required) {
-            return Err(format!("CI compose e2e job: missing {required}"));
+    for required in ["\n  schedule:\n", "cron:", "\n  workflow_dispatch:\n"] {
+        if !workflow.contains(required) {
+            return Err(format!(
+                "CI compose e2e job: missing trigger {}",
+                required.trim()
+            ));
         }
     }
-    let entitlement = job
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("BUILDX_BAKE_ENTITLEMENTS_FS:"))
-        .unwrap_or_default()
-        .trim()
-        .trim_matches(['\'', '"']);
-    if entitlement != "0" {
-        return Err("CI compose e2e job: build entitlements must be 0".into());
-    }
-    if !job.split("\n      - ").any(|step| {
-        step.contains("uses: actions/upload-artifact@")
-            && step.contains("if: always()")
-            && step.contains("e2e/test-results/")
-            && step.contains("LOG_DIR")
-    }) {
-        return Err("CI compose e2e job: results and logs must always be uploaded".into());
+    // (job key, command, `if:` that decides which events run it)
+    for (key, command, condition) in [
+        (
+            "e2e-compose",
+            "run: e2e/compose-e2e.sh --ci-env pg",
+            "github.event_name == 'push' || github.event_name == 'pull_request'",
+        ),
+        (
+            "e2e-turso-smoke",
+            "run: e2e/compose-e2e.sh --ci-env --smoke turso",
+            "github.event_name == 'push' || github.event_name == 'pull_request'",
+        ),
+        (
+            "e2e-turso-full",
+            "run: e2e/compose-e2e.sh --ci-env turso",
+            "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'",
+        ),
+    ] {
+        let (_, tail) = workflow
+            .split_once(&format!("\n  {key}:\n"))
+            .ok_or_else(|| format!("CI compose e2e job: missing {key} job"))?;
+        let job = tail
+            .lines()
+            .take_while(|line| {
+                !line.starts_with("  ")
+                    || line.starts_with("   ")
+                    || line.trim().is_empty()
+                    || line.trim_start().starts_with('#')
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let event_condition = job
+            .lines()
+            .find_map(|line| line.strip_prefix("    if:"))
+            .map(str::trim);
+        if event_condition != Some(condition) {
+            return Err(format!(
+                "CI compose e2e job: {key} must have `if: {condition}`"
+            ));
+        }
+        let active = format!("- {command}");
+        if !job
+            .lines()
+            .any(|line| line.trim() == command || line.trim() == active)
+        {
+            return Err(format!(
+                "CI compose e2e job: {key} missing active {command}"
+            ));
+        }
+        for required in [
+            "COMPOSE_FILE: docker-compose.yml:e2e/compose-gate-override.yml",
+            "BUILDX_BAKE_ENTITLEMENTS_FS:",
+            "LOG_DIR=",
+            "RUNNER_TEMP",
+            "GITHUB_ENV",
+            "experience-report.md",
+            "GITHUB_STEP_SUMMARY",
+            "e2e/test-results/",
+        ] {
+            if !job.contains(required) {
+                return Err(format!("CI compose e2e job: {key} missing {required}"));
+            }
+        }
+        let entitlement = job
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("BUILDX_BAKE_ENTITLEMENTS_FS:"))
+            .unwrap_or_default()
+            .trim()
+            .trim_matches(['\'', '"']);
+        if entitlement != "0" {
+            return Err(format!(
+                "CI compose e2e job: {key} build entitlements must be 0"
+            ));
+        }
+        if !job.split("\n      - ").any(|step| {
+            step.contains("uses: actions/upload-artifact@")
+                && step.contains("if: always()")
+                && step.contains("e2e/test-results/")
+                && step.contains("LOG_DIR")
+        }) {
+            return Err(format!(
+                "CI compose e2e job: {key} results and logs must always be uploaded"
+            ));
+        }
     }
     for (label, source, required) in [
         ("script", script, "COMPOSE_FILE"),
@@ -1282,17 +1328,42 @@ fn assert_ci_e2e_job(
 }
 
 fn pc_ci_e2e_job_check() -> Result<(), String> {
-    let workflow = "\n  e2e-compose:\n\
-        \x20   strategy:\n\
-        \x20     fail-fast: false\n\
-        \x20     matrix:\n\
-        \x20       backend: [pg, turso]\n\
+    let workflow = "on:\n\
+        \x20 schedule:\n\
+        \x20   - cron: \"0 18 * * *\"\n\
+        \x20 workflow_dispatch:\n\
+        \n  e2e-compose:\n\
+        \x20   if: github.event_name == 'push' || github.event_name == 'pull_request'\n\
         \x20   env:\n\
         \x20     COMPOSE_FILE: docker-compose.yml:e2e/compose-gate-override.yml\n\
         \x20     BUILDX_BAKE_ENTITLEMENTS_FS: \"0\"\n\
         \x20   steps:\n\
         \x20     - run: echo \"LOG_DIR=$RUNNER_TEMP/e2e-logs\" >> \"$GITHUB_ENV\"\n\
-        \x20     - run: e2e/compose-e2e.sh --ci-env ${{ matrix.backend }}\n\
+        \x20     - run: e2e/compose-e2e.sh --ci-env pg\n\
+        \x20     - run: cat e2e/test-results/experience-report.md >> \"$GITHUB_STEP_SUMMARY\"\n\
+        \x20     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02\n\
+        \x20       if: always()\n\
+        \x20       path: e2e/test-results/ ${{ env.LOG_DIR }}\n\
+        \n  e2e-turso-smoke:\n\
+        \x20   if: github.event_name == 'push' || github.event_name == 'pull_request'\n\
+        \x20   env:\n\
+        \x20     COMPOSE_FILE: docker-compose.yml:e2e/compose-gate-override.yml\n\
+        \x20     BUILDX_BAKE_ENTITLEMENTS_FS: \"0\"\n\
+        \x20   steps:\n\
+        \x20     - run: echo \"LOG_DIR=$RUNNER_TEMP/e2e-logs\" >> \"$GITHUB_ENV\"\n\
+        \x20     - run: e2e/compose-e2e.sh --ci-env --smoke turso\n\
+        \x20     - run: cat e2e/test-results/experience-report.md >> \"$GITHUB_STEP_SUMMARY\"\n\
+        \x20     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02\n\
+        \x20       if: always()\n\
+        \x20       path: e2e/test-results/ ${{ env.LOG_DIR }}\n\
+        \n  e2e-turso-full:\n\
+        \x20   if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'\n\
+        \x20   env:\n\
+        \x20     COMPOSE_FILE: docker-compose.yml:e2e/compose-gate-override.yml\n\
+        \x20     BUILDX_BAKE_ENTITLEMENTS_FS: \"0\"\n\
+        \x20   steps:\n\
+        \x20     - run: echo \"LOG_DIR=$RUNNER_TEMP/e2e-logs\" >> \"$GITHUB_ENV\"\n\
+        \x20     - run: e2e/compose-e2e.sh --ci-env turso\n\
         \x20     - run: cat e2e/test-results/experience-report.md >> \"$GITHUB_STEP_SUMMARY\"\n\
         \x20     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02\n\
         \x20       if: always()\n\
@@ -1311,13 +1382,44 @@ fn pc_ci_e2e_job_check() -> Result<(), String> {
             // Structural scaffolding is not itself a contract input.
             if matches!(
                 line.trim(),
-                "strategy:" | "matrix:" | "env:" | "steps:" | "services:" | "build:"
+                "on:" | "env:" | "steps:" | "services:" | "build:"
             ) {
                 continue;
             }
             if assert_ci_e2e_job(changed[0], changed[1], changed[2], changed[3]).is_ok() {
                 return Err(format!("did NOT reject removed CI input {line:?}"));
             }
+        }
+    }
+    // The two matrix mutants: no smoke job at all, and the full Turso job enabled on push and pull request.
+    let full_condition =
+        "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'";
+    let blocking_condition = "github.event_name == 'push' || github.event_name == 'pull_request'";
+    let (before, rest) = workflow
+        .split_once("\n  e2e-turso-smoke:\n")
+        .ok_or("fixture lost its smoke job")?;
+    let (_, after) = rest
+        .split_once("\n  e2e-turso-full:\n")
+        .ok_or("fixture lost its full Turso job")?;
+    let without_smoke = format!("{before}\n  e2e-turso-full:\n{after}");
+    let full_on_push = workflow.replace(
+        &format!("\x20   if: {full_condition}"),
+        &format!("\x20   if: {full_condition} || {blocking_condition}"),
+    );
+    let full_always = workflow.replace(
+        &format!("\x20   if: {full_condition}"),
+        "\x20   if: always()",
+    );
+    let smoke_command = "- run: e2e/compose-e2e.sh --ci-env --smoke turso";
+    let smoke_commented = workflow.replace(smoke_command, &format!("# {smoke_command}"));
+    for (what, mutant) in [
+        ("with the smoke step commented out", &smoke_commented),
+        ("without the smoke job", &without_smoke),
+        ("with the full Turso job on push", &full_on_push),
+        ("with the full Turso job unconditional", &full_always),
+    ] {
+        if mutant == workflow || assert_ci_e2e_job(mutant, script, compose, dockerfile).is_ok() {
+            return Err(format!("did NOT reject a workflow {what}"));
         }
     }
     Ok(())

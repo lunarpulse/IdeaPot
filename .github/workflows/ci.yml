@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    # Full Turso browser suite, daily; 18:00 UTC is 03:00 in Seoul.
+    - cron: "0 18 * * *"
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -15,6 +19,7 @@ env:
 
 jobs:
   build-server:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     name: "Build server"
     runs-on: ubuntu-latest
     steps:
@@ -26,6 +31,7 @@ jobs:
       - run: cargo build -p ideapot-server
 
   build-daemon:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     name: "Build daemon"
     runs-on: ubuntu-latest
     steps:
@@ -37,6 +43,7 @@ jobs:
       - run: cargo build -p ideapot-daemon
 
   build-web-wasm:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     name: "Build web (wasm32)"
     runs-on: ubuntu-latest
     steps:
@@ -51,6 +58,7 @@ jobs:
       - run: cargo clippy -p ideapot-web --features web --target wasm32-unknown-unknown -- -D warnings
 
   build-cli:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     name: "Build cli"
     runs-on: ubuntu-latest
     steps:
@@ -62,6 +70,7 @@ jobs:
       - run: cargo build -p ideapot-cli
 
   clippy:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     name: "Clippy (workspace)"
     runs-on: ubuntu-latest
     steps:
@@ -74,6 +83,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --features ideapot-adapters/pg -- -D warnings
 
   test:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     name: "Tests (workspace)"
     runs-on: ubuntu-latest
     steps:
@@ -85,6 +95,7 @@ jobs:
       - run: cargo test --workspace
 
   conformance:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     name: "Persistence conformance (memory + Turso + PostgreSQL 18.6 + RustFS 1.0.4)"
     runs-on: ubuntu-latest
     # Exact PostgreSQL pin required by the conformance harness; this matches
@@ -152,30 +163,83 @@ jobs:
       - name: S3 BlobStorePort and attachment lifecycle suites (ignored tests, RustFS)
         run: cargo test -p ideapot-adapters --features s3 --test s3_blob_store -- --ignored --nocapture
 
+  # Push and pull request: PostgreSQL full suite + Turso smoke set. The full Turso suite runs only on the
+  # daily schedule and manual dispatch and gates nothing (a failure becomes a bug ticket).
   e2e-compose:
-    name: "Compose e2e (${{ matrix.backend }})"
+    name: "Compose e2e (pg)"
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 300
-    strategy:
-      fail-fast: false
-      matrix:
-        backend: [pg, turso]
     env:
       COMPOSE_FILE: docker-compose.yml:e2e/compose-gate-override.yml
       BUILDX_BAKE_ENTITLEMENTS_FS: "0"
     steps:
       - uses: actions/checkout@v4
       - name: Set the Compose log directory
-        run: printf 'LOG_DIR=%s/e2e-compose-%s-logs\n' "$RUNNER_TEMP" '${{ matrix.backend }}' >> "$GITHUB_ENV"
-      - name: Compose e2e (same commands as the local gate)
-        run: e2e/compose-e2e.sh --ci-env ${{ matrix.backend }}
+        run: printf 'LOG_DIR=%s/e2e-compose-logs\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Compose e2e (pg)
+        run: e2e/compose-e2e.sh --ci-env pg
       - name: Experience report in the job summary
         if: always()
         run: if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f e2e/test-results/experience-report.md ]; then cat e2e/test-results/experience-report.md >> "$GITHUB_STEP_SUMMARY"; fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: e2e-${{ matrix.backend }}-results
+          name: e2e-pg-results
+          path: |
+            e2e/test-results/
+            ${{ env.LOG_DIR }}/
+          retention-days: 14
+          if-no-files-found: warn
+
+  e2e-turso-smoke:
+    name: "Compose e2e (turso smoke)"
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      COMPOSE_FILE: docker-compose.yml:e2e/compose-gate-override.yml
+      BUILDX_BAKE_ENTITLEMENTS_FS: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set the Compose log directory
+        run: printf 'LOG_DIR=%s/e2e-turso-smoke-logs\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Compose e2e (turso smoke)
+        run: e2e/compose-e2e.sh --ci-env --smoke turso
+      - name: Experience report in the job summary
+        if: always()
+        run: if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f e2e/test-results/experience-report.md ]; then cat e2e/test-results/experience-report.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: e2e-turso-smoke-results
+          path: |
+            e2e/test-results/
+            ${{ env.LOG_DIR }}/
+          retention-days: 14
+          if-no-files-found: warn
+
+  e2e-turso-full:
+    name: "Compose e2e (turso full)"
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      COMPOSE_FILE: docker-compose.yml:e2e/compose-gate-override.yml
+      BUILDX_BAKE_ENTITLEMENTS_FS: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set the Compose log directory
+        run: printf 'LOG_DIR=%s/e2e-turso-full-logs\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Compose e2e (turso full)
+        run: e2e/compose-e2e.sh --ci-env turso
+      - name: Experience report in the job summary
+        if: always()
+        run: if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f e2e/test-results/experience-report.md ]; then cat e2e/test-results/experience-report.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: e2e-turso-full-results
           path: |
             e2e/test-results/
             ${{ env.LOG_DIR }}/
@@ -183,6 +247,7 @@ jobs:
           if-no-files-found: warn
 
   fmt:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     name: "Format check"
     runs-on: ubuntu-latest
     steps:

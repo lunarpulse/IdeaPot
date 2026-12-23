@@ -478,16 +478,27 @@ scripts/check-pilot-alerts.sh --self-test
 scripts/check-pilot-alerts.sh
 e2e/compose-e2e.sh --dry-run pg
 e2e/compose-e2e.sh --dry-run turso
+e2e/compose-e2e.sh --dry-run --smoke turso
 # Dedicated test deployment only: each command first destroys its profile's volumes.
 e2e/compose-e2e.sh pg
 e2e/compose-e2e.sh turso
+e2e/compose-e2e.sh --smoke turso   # the Turso smoke set only
 ```
 
 The script owns the two local-gate Compose commands, repository-owned
 `e2e/compose-gate-override.yml` / `e2e/Dockerfile.gate`, pinned Dioxus build
 tools, environment and run logs; it needs no personal-home or `/tmp` build inputs.
-CI's **e2e-compose** job calls the same script with `--ci-env` for both `pg`
-and `turso`, without retries or image caching. It creates random secrets only
+CI calls the same script with `--ci-env`, without retries or image caching, in three jobs.
+On every push and pull request, **e2e-compose** runs the full suite on `pg` and
+**e2e-turso-smoke** runs the Turso smoke set (`--smoke turso`); these two gate a
+story. **e2e-turso-full** runs the full Turso suite only on the daily schedule
+(18:00 UTC) and on manual dispatch, and gates nothing: a failed scheduled Turso run
+becomes a bug ticket and blocks no story. The smoke set is `npm run test:smoke` in
+`e2e/package.json` (six tests, one per path only Turso has: `ai-session.spec.ts:26`,
+`deletion-audit-flow.spec.ts:109`, `attachments.spec.ts:66`,
+`connector-credentials.spec.ts:100`, `live-updates.spec.ts:27`, and
+`data-processing-approval.spec.ts:38` in the `sharing-defaults` project with
+`--no-deps`); it is not a substitute for `cargo xtask conformance`. Each job creates random secrets only
 when `.env` does not exist, runs each backend in a fresh, invocation-unique
 Compose project (an inherited project name is ignored), always runs that
 project's `down -v` afterwards (original failure kept; a cleanup failure alone
@@ -1690,11 +1701,14 @@ to loosen an assertion; classify a failure by rerunning that spec alone
 
 ### Local verification runner
 
-`scripts/verify-browser.sh <worktree> <evidence-dir> <pg|turso|both> [playwright args...]`
+`scripts/verify-browser.sh <worktree> <evidence-dir> <pg|turso|both> [--smoke | playwright args...]`
 runs the Compose e2e stack of one worktree with the CI inputs (it sources the
 checkout's own `e2e/compose-e2e.sh`). Without Playwright arguments it runs the
 whole suite; with them it runs only those specs after `npm ci`, `check:helpers`
-and `typecheck`. The evidence directory must exist and contain a `.owned` file.
+and `typecheck`. `--smoke`, which must be the only argument after the backend,
+runs the Turso smoke set (the same shell script as `e2e/compose-e2e.sh --smoke`;
+six tests, no retries; summary row `<backend>-smoke`; on Turso it should finish
+in under 600 seconds including the build). The evidence directory must exist and contain a `.owned` file.
 The Compose services mount the worktree's `e2e/` read-write: `npm ci` replaces
 `e2e/node_modules` and Playwright clears its output directory, so copy the traces
 you still need out of `e2e/test-results/` before the next run. A full run takes

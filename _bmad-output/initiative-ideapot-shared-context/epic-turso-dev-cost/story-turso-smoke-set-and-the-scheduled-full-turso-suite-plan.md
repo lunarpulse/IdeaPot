@@ -3,14 +3,14 @@ title: '17.1 Turso smoke set and the scheduled full Turso suite'
 type: 'feature'
 ticket: '1'
 created: '2026-12-23'
-status: 'draft'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '9b1020ccfe5f07d70b5c40784606da2e664a167c'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
-review: ''
-review_source: ''
-lenses_ran: []
+review: 'quick'
+review_source: 'pinned'
+lenses_ran: ['quick']
 review_loop_iteration: 0
 context: []
 ---
@@ -59,12 +59,12 @@ context: []
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `e2e/package.json` -- add `test:smoke`: the five `existing` tests with `--project=existing`, then the approval test with `--project=sharing-defaults --no-deps`, both `--retries=0` -- one authoritative list.
-- [ ] `scripts/verify-browser.sh` -- accept `--smoke` as the only argument after the backend, run `npm run test:smoke` in the existing container shell, document it in the header, extend `self_test` -- local command.
-- [ ] `e2e/compose-e2e.sh` -- accept `--smoke`, run the service with the same shell and script, extend `--dry-run` output and `self_test` (argument table, stage names `<backend>-smoke`) -- CI command.
-- [ ] `.github/workflows/ci.yml` -- add `schedule` (daily) and `workflow_dispatch`; `e2e-compose` becomes `pg` full only on push and pull request; add `e2e-turso-smoke` on push and pull request and `e2e-turso-full` with `if:` on schedule or dispatch; keep log directory, summary and artifact steps in all three; other jobs do not run on the schedule.
-- [ ] `xtask/src/main.rs` -- `assert_ci_e2e_job` checks the three jobs, their commands and the event condition; extend the fixture and `pc_ci_e2e_job_check` with the two mutants of the matrix.
-- [ ] `README.md`, `docs/hosted-ci-evidence.md` -- state which run gates what, the smoke command, that a failed scheduled Turso run becomes a bug ticket and blocks no story; correct the time limit to the workflow's value.
+- [x] `e2e/package.json` -- add `test:smoke`: the five `existing` tests with `--project=existing`, then the approval test with `--project=sharing-defaults --no-deps`, both `--retries=0` -- one authoritative list.
+- [x] `scripts/verify-browser.sh` -- accept `--smoke` as the only argument after the backend, run `npm run test:smoke` in the existing container shell, document it in the header, extend `self_test` -- local command.
+- [x] `e2e/compose-e2e.sh` -- accept `--smoke`, run the service with the same shell and script, extend `--dry-run` output and `self_test` (argument table, stage names `<backend>-smoke`) -- CI command.
+- [x] `.github/workflows/ci.yml` -- add `schedule` (daily) and `workflow_dispatch`; `e2e-compose` becomes `pg` full only on push and pull request; add `e2e-turso-smoke` on push and pull request and `e2e-turso-full` with `if:` on schedule or dispatch; keep log directory, summary and artifact steps in all three; other jobs do not run on the schedule.
+- [x] `xtask/src/main.rs` -- `assert_ci_e2e_job` checks the three jobs, their commands and the event condition; extend the fixture and `pc_ci_e2e_job_check` with the two mutants of the matrix.
+- [x] `README.md`, `docs/hosted-ci-evidence.md` -- state which run gates what, the smoke command, that a failed scheduled Turso run becomes a bug ticket and blocks no story; correct the time limit to the workflow's value.
 
 **Acceptance Criteria:**
 - Given built images, when the local smoke command runs on Turso, then all six tests pass and the summary row shows under 600 seconds.
@@ -74,9 +74,33 @@ context: []
 
 ## Implementation Notes
 
+- The container shell of the smoke run is one constant in `e2e/compose-e2e.sh`; `scripts/verify-browser.sh` sources it, so the local and the CI run cannot drift.
+- Smoke tests stay selected by `file:line`. The self-test checks that each points at a `test(` line, and the run fails unless it sees five passes and then one.
+- The ordinary CI jobs run on push and pull request only, so a manual dispatch starts only the full Turso job.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+Pass 1 (quick lens and the orchestrator's own read, 2026-12-23). All patched by the implementer.
+
+| Verdict | Finding | Evidence |
+|---|---|---|
+| medium | `--smoke` after another argument started Compose and was passed to Playwright | only the first argument was parsed; the self-test passed because the path did not exist |
+| low | the smoke `--dry-run` line could not be pasted into a shell | single quotes nested in single quotes |
+| medium | the workflow guard accepted a commented-out smoke command | it searched the job text for a substring |
+| medium | a manual dispatch also started eight ordinary jobs, against the evidence form | their condition excluded only `schedule` |
+| medium | the evidence form demanded the whole suite and the experience gate for the smoke column | section 5 had one rule for every column |
+| medium | the verdict of the evidence form named "both e2e rows", which no longer exist | section 7 was not updated |
+| medium | an edit above a smoke test could silently drop it | tests are selected by line number and the others still pass |
+
+## Auto Run Result
+
+**Summary.** CI runs PostgreSQL full and a six-test Turso smoke set on push and pull request, and Turso full daily and on manual dispatch. Both runners take `--smoke`.
+
+**Verification (2026-12-23, after the review fixes; exit status 0 for each).** `e2e/compose-e2e.sh --self-test`; `scripts/verify-browser.sh --self-test`; `scripts/verify-browser.sh . <evidence> turso --smoke`: 5 passed and 1 passed, 121 s for the stage; the same on `pg`: 5 and 1 passed, 79 s; `cargo fmt --all -- --check`; `cargo xtask verify`: `ALL GUARDS PASSED`.
+
+**Residual.** The workflow has not run on a hosted runner, so the schedule and the event conditions are checked by the guard only. This checkout's `.env` has no `TRACER_SCOPE_ADMIN_PASSWORD`; the local runs above set a throwaway value in the environment.
 
 ## Design Notes
 
