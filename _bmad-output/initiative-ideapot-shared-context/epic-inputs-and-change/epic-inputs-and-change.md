@@ -6,6 +6,7 @@ covers: [I2, CAP-3, I8, CAP-6, CAP-15]
 after: []
 assignee: ""
 risk: high
+status: done
 ---
 
 # 파일·오프라인 입력, 변경 추적과 이의
@@ -76,3 +77,4 @@ MD·PDF·DOCX·이미지·오프라인/직접 기록 입력을 원본·출처와
 - Decision: 파일럿 배포(DF-8 사용자 네트워크 RustFS endpoint, DF-2 HTTPS·운영, DF-3 실자료 gate)의 소유 에픽은 initiative 수준 Open question으로 두고, 첫 실팀 자료 파일럿 전에 정한다 (사용자 결정, 2026-10-28).
 - Assumption: hosted CI 실행은 remote 확보 시까지 로컬 CI 단계 실행으로 검증한다 (에픽 2의 2026-10-28 보류 결정과 같음).
 - Waits on epic-backend-parity because: PG·Turso conformance suite·CI job과 topic-scoped commit guard를 이어 쓴다.
+- Decision: 이 epic을 닫는다. 2026-12-23 종료 재검사 뒤 사용자 결정. 남는 waiver·deferral: 이미지 AI 해석, 운영 RustFS·HTTPS·실자료 승인(파일럿 단계).

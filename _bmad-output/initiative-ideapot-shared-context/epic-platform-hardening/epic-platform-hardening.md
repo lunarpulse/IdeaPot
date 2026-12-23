@@ -6,6 +6,7 @@ covers: []
 after: []
 assignee: ""
 risk: high
+status: done
 ---
 
 # 플랫폼 보안 경화: 세션 수명과 권한 재판정
@@ -44,3 +45,4 @@ epic-team-demo 회고(2026-10-23)의 심(seam) 리뷰가 발견한 세션 수명
 
 - Waits on epic-team-demo because: SSE·권한·AI 세션 구현이 그 에픽의 산출물이다.
 - Decision: 회고 액션 1–2를 이 에픽 하나·스토리 하나로 편성했다. 액션 3–4는 epic-backend-parity가, 액션 5–6·10은 deferred-work가 유지한다 (사용자 결정, 2026-10-24).
+- Decision: 이 epic을 닫는다. 2026-12-23 종료 재검사 뒤 사용자 결정. 남는 waiver·deferral: 이미 공급자에 전송된 호출은 취소하지 않음, SSE 재검사의 session 저장소 오류 전용 시험 없음.

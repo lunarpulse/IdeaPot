@@ -6,6 +6,7 @@ covers: []
 after: []
 assignee: ""
 risk: high
+status: done
 ---
 
 # 원문 삭제 완료와 ledger 변조 탐지
@@ -90,3 +91,4 @@ risk: high
 - Decision: 8.22와 8.23은 완료된 정리(8.21) 뒤에 추가하는 독립적인 회귀 시험이다. 두 시험은 제품 정책을 바꾸지 않으므로 위험은 낮다. 정리 티켓을 다시 열거나 추가하지 않는다 (2026-12-18).
 - Assumption (2026-12-18): 8.22는 별도 CI 작업이나 실환경 백업 대신 `xtask/src/main.rs`의 기존 셸 검사 방식으로 `scripts/pilot-backup.sh --self-test`를 실행한다. 자체 시험은 가짜 docker의 고정 응답을 사용한다. `.github/workflows/determinism.yml`의 `positive-controls`가 이미 `cargo xtask verify`를 실행하므로 워크플로는 바꾸지 않는다.
 - Assumption (2026-12-18): 8.23은 `crates/cli/tests/workbench_deletion_removal.rs`의 Turso 원장과 `crates/cli/tests/support/mod.rs`의 루프백 S3를 사용한다. 파일 자료를 등록하고 요청 프로세스가 보는 저장소에서 첨부의 부재 확인을 막는다. 빈 디렉터리로 바꾸기만 하면 그 프로세스는 첨부가 없다고 판단하므로 `removing`의 증거가 아니다. `unreadable`은 요청 커밋을 허용한 뒤 제거·판정 호출의 응답을 보류해 재현한다. 운영용 플래그나 환경 변수 대신 시험 바이너리에만 적용되는 시간 단축이 가능할 때만 사용하고, 그렇지 않으면 공유 제한 `REMOVAL_PASS_LIMIT`의 20초를 그대로 쓴다.
+- Decision: 이 epic을 닫는다. 2026-12-23 종료 재검사 뒤 사용자 결정. 남는 waiver·deferral: Turso(개발 backend)에서만 다른 프로세스의 삭제·공유 중지가 전송 직전 창에 들어오면 배제되지 않음(PostgreSQL은 배제; deferred-work).

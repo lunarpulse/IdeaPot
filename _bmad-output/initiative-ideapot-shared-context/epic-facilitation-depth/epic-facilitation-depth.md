@@ -6,6 +6,7 @@ covers: [CAP-8, I4, CAP-18, CAP-19, CAP-11]
 after: []
 assignee: ""
 risk: medium
+status: done
 ---
 
 # 퍼실리테이션 방식, 전문가 명료화 요청, 알림과 재질문 억제
@@ -46,3 +47,4 @@ S-03 확장, attention-list 알림, 전문가 대상 질문이다. 질문 한도
 - Decision: plan checkpoint는 프라이버시 위험이 큰 엔트리 3·5·6·7·9에만 둔다 (2026-10-31).
 - Note: tracer는 엔트리 1(비공개 질문 경로의 방식 선택). 전문가 요청·attention 계층은 4–7에서 처음 만들어지므로 tracer가 지나지 않는다. 순서는 1→2→3→4→5→6→7과 5→8→9이며 8은 5와 같은 AI 세션·assembler 코드를 건드려 5 뒤에 둔다.
 - Decision: 퍼실리테이션 방식은 미선택으로 시작하고 이전 답변은 방식 표시 없이 그대로 보인다 (사용자 결정 2026-10-31).
+- Decision: 이 epic을 닫는다. 2026-12-23 종료 재검사 뒤 사용자 결정. 남는 waiver·deferral: 3자 미만 정규화 질문은 재사용 대상에서 제외(story-answer-reuse-plan).

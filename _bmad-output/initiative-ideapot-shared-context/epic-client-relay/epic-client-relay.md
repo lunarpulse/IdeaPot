@@ -6,6 +6,7 @@ covers: [CAP-25]
 after: []
 assignee: ""
 risk: medium
+status: done
 ---
 
 # 고객 의도 확인과 결과 검토 중계
@@ -54,3 +55,4 @@ S-11 고객 중계다. 고객의 상시 참여나 고객용 화면은 만들지 
 - Decision: 여는 정리(엔트리 2)로 에픽 5가 미룬 topic 명령 `*Ports` 통합을 처리한다 (사용자 승인 2026-11-04).
 - Decision: KF-1 e2e(엔트리 11)는 2·5·9·10단계의 중계 부분까지다. S-10 산출물 생성·외부 맥락 전달은 epic-artifacts-and-handoff다 (Boundaries, 2026-11-04 인셉션).
 - Decision: plan_checkpoint는 고위험·설계 엔트리 1·3·4·5·7·8에 둔다 (사용자 승인 2026-11-04).
+- Decision: 이 epic을 닫는다. 2026-12-23 종료 재검사 뒤 사용자 결정. 남는 waiver·deferral: 고객 진술의 AI 사용, 외부 수신자 미리보기(deferred-work).
