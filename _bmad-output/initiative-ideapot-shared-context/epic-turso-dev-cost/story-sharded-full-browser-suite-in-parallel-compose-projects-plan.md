@@ -3,7 +3,7 @@ title: '17.5 Sharded full browser suite in parallel Compose projects'
 type: 'feature'
 ticket: '5'
 created: '2026-12-23'
-status: 'draft'
+status: 'ready-for-dev'
 baseline_revision: ''
 route: 'full'
 route_source: 'auto'
@@ -28,6 +28,8 @@ context: []
 **Always:** Without the new option, every command behaves as today. Every test of the serial run runs in exactly one shard. The `sharing-defaults` tests run after the `existing` tests of their shard, in the same project, because they write deployment-wide policy. A failed shard fails the run; the other shards finish and keep their logs. Each shard tears down only its own project.
 
 **Never:** No change to a spec, to `workers`, or to retries. No sharing of a database, volume or `e2e/` working directory between shards. No plain `--shard` on the whole configuration: `existing` is a dependency there and would run in full in every shard.
+
+**Decision (user, 2026-12-23):** hosted CI does not run sharded yet. The CI script accepts one shard of N; the workflow keeps one job per backend until a hosted run shows the image build time.
 
 ## I/O & Edge-Case Matrix
 
@@ -62,18 +64,11 @@ context: []
 - [ ] `e2e/compose-e2e.sh` -- `--shard i/N`: run `existing` with `--project=existing --shard=i/N`, and in shard N also `sharing-defaults --no-deps` after it; reuse the shared readiness shell; extend `--dry-run` and `self_test`.
 - [ ] `scripts/verify-browser.sh` -- `--shards N`: build the images once, copy `e2e/` (without `node_modules` and `test-results`), `demo/` and `config/` per shard under the evidence directory, run the shards in parallel with their own project names, wait for all, write shard rows and the total row, tear every project down also on interrupt; extend `self_test`.
 - [ ] `README.md` -- the option, its memory cost, and that a failure is still classified by rerunning the spec alone.
-- [ ] `xtask/src/main.rs`, `.github/workflows/ci.yml` -- only if the open question is answered with B.
 
 **Acceptance Criteria:**
 - Given the same revision, when the suite runs serially and with 4 shards on a backend, then both pass with the same total of passed tests.
 - Given a sharded run, when it ends, then the summary shows each shard's seconds and the wall time, and no Compose project, volume or container of the run is left.
 - Given no new option, when either script's `--dry-run` or self-test runs, then the full-run commands are unchanged.
-
-## Open Questions
-
-1. **Does hosted CI run sharded from the start?**
-   - **A. Not yet (recommended).** The CI script accepts `--shard i/N`, and the workflow keeps one job per backend. No hosted run has shown how long the uncached image build takes; every shard would repeat it and bill its minutes.
-   - **B. Yes, 4 shards for PostgreSQL full and Turso full.** Shorter wall time on push; about four times the build minutes, and the workflow guard changes with it.
 
 ## Implementation Notes
 
