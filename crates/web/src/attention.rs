@@ -3070,7 +3070,9 @@ mod tests {
             let mut held = held.borrow_mut();
             match held.answers[number] {
                 Some(1) => std::task::Poll::Ready(Ok(())),
-                Some(2) => std::task::Poll::Ready(Err(ServerFnError::new("not found"))),
+                Some(2) => std::task::Poll::Ready(Err(crate::test_support::coded(
+                    ideapot_wire::MessageCodeWire::NotFound,
+                ))),
                 Some(_) => std::task::Poll::Ready(Err(ServerFnError::Request(
                     dioxus::fullstack::RequestError::Request("offline".into()),
                 ))),

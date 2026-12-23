@@ -75,18 +75,27 @@ pub(crate) enum CommandFailure {
 }
 
 /// `conflict` words a definite conflict; `known` says which codes are the
-/// command's own refusals. Any other code and any transport failure leave the
-/// outcome unknown.
+/// command's own refusals. A versioned refusal whose code this build does not
+/// know is a definite refusal in the generic words; any other code, a bare
+/// server error and any transport failure leave the outcome unknown.
 pub(crate) fn command_failure(
     error: &ServerFnError,
     conflict: Msg,
     known: impl Fn(MessageCodeWire) -> bool,
 ) -> CommandFailure {
+    let coded = matches!(
+        error,
+        ServerFnError::ServerError {
+            details: Some(_),
+            ..
+        }
+    );
     if !matches!(error, ServerFnError::ServerError { .. }) {
         return CommandFailure::Unknown;
     }
     let refusal = rejection_of(error);
     match refusal.code() {
+        None if coded => CommandFailure::Refused(Msg::Refused(refusal)),
         Some(MessageCodeWire::NotFound) => CommandFailure::Lost,
         Some(MessageCodeWire::ContextChanged) => CommandFailure::Refused(conflict),
         Some(code) if known(code) => CommandFailure::Refused(Msg::Refused(refusal)),

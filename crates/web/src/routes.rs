@@ -163,7 +163,7 @@ pub(crate) async fn owned_ai_session(
     let reader = state
         .ai_session_read
         .as_deref()
-        .ok_or_else(crate::refusal::unavailable)?;
+        .ok_or_else(crate::refusal::session_unavailable)?;
     let (session_state, _) = reader
         .session_facts(session_id)
         .await

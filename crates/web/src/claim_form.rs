@@ -1200,11 +1200,7 @@ pub(crate) mod tests {
         let error = match status {
             FormStatus::Rejected(refusal) => match refusal.code() {
                 Some(code) => crate::test_support::coded(code),
-                None => ServerFnError::ServerError {
-                    message: "unknown".into(),
-                    code: 500,
-                    details: None,
-                },
+                None => crate::refusal::unrecognized(),
             },
             _ => lost(),
         };

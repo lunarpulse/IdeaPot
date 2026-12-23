@@ -53,7 +53,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::AiSessionWire;
+use crate::{AiSessionWire, MessageCodeWire};
 
 /// First bytes of every progress stream.
 pub const PROGRESS_MAGIC: [u8; 4] = *b"IPF1";
@@ -145,9 +145,44 @@ pub enum JobFailureWire {
     CallDenied,
     /// The call was admitted and debited, then its model was unavailable.
     CallUnavailable,
+    /// Any other refusal of the job's request, as the application code (and
+    /// typed arguments) its screen words, exactly as a server function
+    /// refuses before the stream. A reader of an older build sees this
+    /// variant as an unreadable frame and leaves the outcome unknown.
+    Coded(JobCodeWire),
     /// A code this build does not know.
     #[serde(other)]
     Unknown,
+}
+
+/// The refusal code of [`JobFailureWire::Coded`]. A code this build does not
+/// know (or whose arguments do not decode) still decodes, as a refusal
+/// without a code, so the frame stays readable and the refusal definite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobCodeWire(Option<MessageCodeWire>);
+
+impl JobCodeWire {
+    pub const fn new(code: MessageCodeWire) -> Self {
+        Self(Some(code))
+    }
+
+    /// The code, `None` for one this build does not know.
+    pub const fn code(self) -> Option<MessageCodeWire> {
+        self.0
+    }
+}
+
+impl Serialize for JobCodeWire {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for JobCodeWire {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(Self(MessageCodeWire::deserialize(value).ok()))
+    }
 }
 
 /// How a job ended.
@@ -577,6 +612,36 @@ mod tests {
                     "{first} {second}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_coded_refusal_carries_its_code_and_arguments_and_an_unknown_one_stays_readable() {
+        let coded = completed(JobOutcomeWire::Refused(JobFailureWire::Coded(
+            JobCodeWire::new(MessageCodeWire::TooManyAreas { limit: 5 }),
+        )));
+        let json = r#"{"frame":"Completed","schema_version":1,"outcome":{"Refused":{"Coded":{"TooManyAreas":{"limit":5}}}}}"#;
+        assert_eq!(serde_json::to_string(&coded).expect("json"), json);
+        assert_eq!(
+            serde_json::from_str::<ProgressFrameWire>(json).expect("frame"),
+            coded
+        );
+        for unknown in [
+            r#""SomethingNew""#,
+            r#"{"SomethingNew":{"export":1}}"#,
+            r#"{"TooManyAreas":{"limit":"five"}}"#,
+        ] {
+            let json = format!(
+                r#"{{"frame":"Completed","schema_version":1,"outcome":{{"Refused":{{"Coded":{unknown}}}}}}}"#
+            );
+            let ProgressFrameWire::Completed {
+                outcome: JobOutcomeWire::Refused(JobFailureWire::Coded(code)),
+                ..
+            } = serde_json::from_str::<ProgressFrameWire>(&json).expect("frame")
+            else {
+                panic!("{unknown}: not a coded refusal");
+            };
+            assert_eq!(code.code(), None, "{unknown}");
         }
     }
 

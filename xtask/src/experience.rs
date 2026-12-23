@@ -1487,11 +1487,10 @@ impl Walker<'_> {
             && colon(index + 1)
             && colon(index + 2)
             && matches!(trees.get(index + 3), Some(TokenTree::Ident(name)) if name == "new")
-            && matches!(trees.get(index + 4),
-                Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis)
         {
+            // Called, or handed over as a function value (`map_err(ServerFnError::new)`).
             self.hits
-                .push(Hit::new(self.path, line, "R1", "ServerFnError::new("));
+                .push(Hit::new(self.path, line, "R1", "ServerFnError::new"));
         }
         if ident == "ServerError" {
             if let Some(TokenTree::Group(group)) = trees.get(index + 1) {
@@ -2579,6 +2578,7 @@ fn binds_text(error: ServerFnError) { if let ServerFnError::ServerError { code: 
 fn builds_text(reason: String) -> ServerFnError { ServerFnError::ServerError { message: reason, code: 500, details: None } } // expect:R1
 fn reads_code(error: &ServerFnError) -> bool { matches!(error, ServerFnError::ServerError { code: 401, .. }) }
 fn reads_details(error: &ServerFnError) { if let ServerFnError::ServerError { details: Some(details), .. } = error { drop(details); } }
+fn as_function_value(result: Result<(), String>) -> Result<(), ServerFnError> { result.map_err(ServerFnError::new) } // expect:R1
 fn names_the_type(error: ServerFnError) -> ServerFnError { error }
 #[cfg(test)] mod tests { fn builds(reason: String) -> ServerFnError { ServerFnError::new(reason) } }
 "##;

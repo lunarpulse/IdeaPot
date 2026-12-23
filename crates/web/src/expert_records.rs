@@ -2417,8 +2417,11 @@ mod tests {
         assert!(emptied_by_refusal(&crate::test_support::coded(
             ideapot_wire::MessageCodeWire::NotFound
         )));
-        // The message alone is never read.
-        assert!(!emptied_by_refusal(&ServerFnError::new("not found")));
+        // The message alone is never read: an uncoded server error is a
+        // refusal that cannot say why, whatever its text, so the list is
+        // emptied (fail closed) rather than retried.
+        assert!(emptied_by_refusal(&ServerFnError::new("not found")));
+        assert!(emptied_by_refusal(&ServerFnError::new("unavailable")));
         let coded = ServerFnError::ServerError {
             message: "Topic unavailable".into(),
             code: 500,
@@ -2427,8 +2430,10 @@ mod tests {
             )),
         };
         assert!(emptied_by_refusal(&coded));
-        // Positive control: a transient failure is a failure to retry.
-        assert!(!emptied_by_refusal(&ServerFnError::new("unavailable")));
+        // Positive control: a transport failure is a failure to retry.
+        assert!(!emptied_by_refusal(&ServerFnError::Response(
+            "unavailable".into()
+        )));
         assert!(!emptied_by_refusal(&ServerFnError::Request(
             dioxus::fullstack::RequestError::Request("offline".into())
         )));

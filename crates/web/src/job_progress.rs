@@ -43,6 +43,10 @@ use crate::i18n::{use_text, Msg};
 pub(crate) fn refusal_error(code: JobFailureWire) -> ServerFnError {
     use ideapot_wire::MessageCodeWire as C;
     crate::refusal::refused(match code {
+        JobFailureWire::Coded(coded) => match coded.code() {
+            Some(code) => code,
+            None => return crate::refusal::unrecognized(),
+        },
         JobFailureWire::NotFound => C::NotFound,
         JobFailureWire::Unauthenticated => C::Unauthenticated,
         JobFailureWire::Denied => C::Denied,
@@ -287,7 +291,7 @@ mod server {
     };
     use ideapot_kernel::Uuid;
     use ideapot_wire::{
-        encode_frame, AiSessionWire, JobFailureWire, JobKindWire, JobOutcomeWire,
+        encode_frame, AiSessionWire, JobCodeWire, JobFailureWire, JobKindWire, JobOutcomeWire,
         MaterialCitationWire, ProgressFrameWire, ProgressStageWire, PROGRESS_MAGIC,
         WIRE_SCHEMA_VERSION,
     };
@@ -298,13 +302,17 @@ mod server {
     /// The code of a refusal a server function writes, the inverse of
     /// [`super::refusal_error`]. `None` when the refusal leaves the outcome
     /// unknown (`command::failure` reads an unreachable service that way):
-    /// the stream then ends without `Completed`. Any other code (a store that
-    /// failed, for one) is the general refusal.
+    /// the stream then ends without `Completed`. A code a screen words is
+    /// carried as it is; a store that failed (or a refusal without a code this
+    /// build knows) is the general refusal.
     pub(super) fn served_failure(error: &ServerFnError) -> Option<JobFailureWire> {
         use ideapot_wire::MessageCodeWire as C;
-        let ServerFnError::ServerError { .. } = error else {
+        // As `command::failure` reads it: an error without coded details
+        // (and no 401) and an unreachable service (`Unavailable`) leave the
+        // outcome unknown.
+        if crate::command::failure(error) == crate::command::Failure::Unknown {
             return None;
-        };
+        }
         Some(match crate::refusal::rejection_of(error).code() {
             Some(C::NotFound) => JobFailureWire::NotFound,
             Some(C::Unauthenticated) => JobFailureWire::Unauthenticated,
@@ -321,14 +329,15 @@ mod server {
             Some(C::CallConflict) => JobFailureWire::CallConflict,
             Some(C::CallDenied) => JobFailureWire::CallDenied,
             Some(C::CallUnavailable) => JobFailureWire::CallUnavailable,
-            Some(C::Unavailable) => return None,
-            _ => JobFailureWire::Unavailable,
+            Some(C::SessionUnavailable) | None => JobFailureWire::Unavailable,
+            Some(code) => JobFailureWire::Coded(JobCodeWire::new(code)),
         })
     }
 
-    /// The code of a job the application refused. A refusal a screen tells
-    /// apart has a code of its own; any other reason is the general invalid
-    /// request, which every form reads as it read the sentence.
+    /// The code of a job the application refused. A refusal every screen
+    /// tells apart has a code of its own; any other reason travels as its
+    /// application code and arguments, which every form words as it worded
+    /// the refusal before the stream.
     pub(super) fn failure_code(error: AiSessionCommandError) -> JobFailureWire {
         use ideapot_wire::MessageCodeWire as C;
         use AiSessionCommandError as E;
@@ -348,7 +357,8 @@ mod server {
             E::Invalid(C::NotRelated) => JobFailureWire::NotRelated,
             E::Invalid(C::NoWording) => JobFailureWire::NoWording,
             E::Invalid(C::SourceNotSent) => JobFailureWire::SourceNotSent,
-            E::Invalid(_) => JobFailureWire::InvalidRequest,
+            E::Invalid(C::InvalidRequest) => JobFailureWire::InvalidRequest,
+            E::Invalid(code) => JobFailureWire::Coded(JobCodeWire::new(code)),
         }
     }
 
@@ -866,7 +876,7 @@ mod tests {
     use crate::wording_suggestions::{clarification_failure, failure_resets_request};
     use dioxus::fullstack::body::Bytes;
     use ideapot_application::AiSessionCommandError;
-    use ideapot_wire::{encode_frame, PROGRESS_MAGIC};
+    use ideapot_wire::{encode_frame, JobCodeWire, PROGRESS_MAGIC};
 
     const JOBS: [JobKindWire; 8] = [
         JobKindWire::PrivateQuestion,
@@ -987,21 +997,6 @@ mod tests {
     fn every_job_reads_a_streamed_refusal_as_it_read_the_sentence() {
         for job in JOBS {
             for error in refusals(job) {
-                // The claim draft has no unframed path: it only ever reads
-                // the framed code, and a definite refusal of its request is
-                // `ClaimDraftFailRequest`.
-                if job == JobKindWire::ClaimDraftProposal
-                    && matches!(error, AiSessionCommandError::Invalid(_))
-                {
-                    let code = server::failure_code(error.clone());
-                    assert_eq!(code, JobFailureWire::InvalidRequest, "{error:?}");
-                    assert_eq!(
-                        shown(job, &refusal_error(code)),
-                        format!("{:?}", Msg::ClaimDraftFailRequest),
-                        "{error:?}"
-                    );
-                    continue;
-                }
                 let before = shown(job, &crate::routes::ai_session_failure(error.clone()));
                 let streamed = shown(job, &refusal_error(server::failure_code(error.clone())));
                 assert_eq!(streamed, before, "{job:?} {error:?}");
@@ -1015,10 +1010,35 @@ mod tests {
             (C::NotRelated, JobFailureWire::NotRelated),
             (C::NoWording, JobFailureWire::NoWording),
             (C::SourceNotSent, JobFailureWire::SourceNotSent),
-            (C::TooManyAreas { limit: 5 }, JobFailureWire::InvalidRequest),
+            (C::InvalidRequest, JobFailureWire::InvalidRequest),
         ] {
             assert_eq!(server::failure_code(E::Invalid(reason)), code);
         }
+        // Any other refusal of the request travels as its code and arguments,
+        // so the client words it as before the stream.
+        for reason in [
+            C::TooManyAreas { limit: 5 },
+            C::AreaTooLong { limit: 80 },
+            C::Choose {
+                field: ideapot_wire::RefusalFieldWire::DraftMaterials,
+            },
+        ] {
+            let code = server::failure_code(E::Invalid(reason));
+            assert_eq!(code, JobFailureWire::Coded(JobCodeWire::new(reason)));
+            assert_eq!(
+                crate::refusal::rejection_of(&refusal_error(code)),
+                crate::refusal::Rejection::of(reason)
+            );
+            assert_eq!(server::served_failure(&refusal_error(code)), Some(code));
+        }
+        // A coded refusal this build cannot read is the generic refusal.
+        let unrecognized = JobFailureWire::Coded(
+            serde_json::from_str(r#"{"SomethingNew":{"export":1}}"#).expect("code"),
+        );
+        assert_eq!(
+            crate::refusal::rejection_of(&refusal_error(unrecognized)),
+            crate::refusal::Rejection::unknown()
+        );
         // A request that used material the AI never receives is refused with
         // its own code, and every screen that starts such a job says so
         // definitely instead of leaving the outcome unknown.
@@ -1050,6 +1070,7 @@ mod tests {
                 JobFailureWire::Conflict => Msg::AskFailConflict,
                 JobFailureWire::AiUnavailable => Msg::AskFailUnavailable,
                 JobFailureWire::SourceNotSent => Msg::ConnectorSourceNotSent,
+                JobFailureWire::Coded(_) => unreachable!("CODES lists no coded refusal"),
                 JobFailureWire::NotFound
                 | JobFailureWire::Unauthenticated
                 | JobFailureWire::InvalidRequest
@@ -1281,6 +1302,56 @@ mod tests {
             .await
             .expect_err("unreadable");
         assert_eq!(classify(&error), FormStatus::Unknown);
+    }
+
+    /// A refusal a layer in front writes as the versioned envelope (an origin
+    /// mismatch's `Denied`) is the refusal it carries, definite; one whose
+    /// code this build does not know is the generic refusal.
+    #[tokio::test]
+    async fn an_unframed_refusal_envelope_is_read_as_a_definite_refusal() {
+        use ideapot_wire::MessageCodeWire as C;
+        let denied = ideapot_wire::refusal_details(C::Denied)
+            .to_string()
+            .into_bytes();
+        let (head, tail) = denied.split_at(3);
+        let error = read_job_stream(stream(vec![head.to_vec(), tail.to_vec()]), |_, _, _| {})
+            .await
+            .expect_err("denied before the function ran");
+        assert_eq!(
+            crate::refusal::rejection_of(&error),
+            crate::refusal::Rejection::of(C::Denied)
+        );
+        assert_eq!(said(&error), Ok(Msg::AskFailDenied));
+        let unknown = br#"{"schema_version":1,"code":"SomethingNew"}"#.to_vec();
+        let error = read_job_stream(stream(vec![unknown]), |_, _, _| {})
+            .await
+            .expect_err("refused");
+        assert_eq!(
+            classify(&error),
+            FormStatus::Rejected(crate::refusal::Rejection::unknown())
+        );
+    }
+
+    /// A refusal that carries its application code reaches the screen as the
+    /// code it words, arguments included.
+    #[tokio::test]
+    async fn a_coded_job_refusal_reaches_the_screen_with_its_arguments() {
+        use ideapot_wire::MessageCodeWire as C;
+        let code = C::TooManyAreas { limit: 5 };
+        let mut body = PROGRESS_MAGIC.to_vec();
+        body.extend(frame(&ProgressFrameWire::Completed {
+            schema_version: WIRE_SCHEMA_VERSION,
+            outcome: JobOutcomeWire::Refused(server::failure_code(AiSessionCommandError::Invalid(
+                code,
+            ))),
+        }));
+        let error = read_job_stream(stream(vec![body]), |_, _, _| {})
+            .await
+            .expect_err("refused");
+        assert_eq!(
+            classify(&error),
+            FormStatus::Rejected(crate::refusal::Rejection::of(code))
+        );
     }
 
     /// Every job's frames read alike: its own kind reported with each stage,

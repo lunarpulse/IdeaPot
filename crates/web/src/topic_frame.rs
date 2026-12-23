@@ -242,11 +242,18 @@ pub(crate) type WorkbenchResult = ReadResult<WorkbenchSnapshot>;
 /// Whether an error of a read is a refusal of the topic.
 pub(crate) type Refused = fn(&ServerFnError) -> Option<Refusal>;
 
-/// A refusal of an understanding or agreement read: the topic read's rule,
-/// then, because those two server functions refuse with the code `NotFound`,
-/// that code.
+/// A refusal of a panel read (the protected content of a topic): the topic
+/// read's rule, then, because those two server functions refuse with the code
+/// `NotFound`, that code. A server error that carries no coded details is a
+/// refusal of a server that cannot say why: the read fails closed (the
+/// snapshot is dropped, without reading any text), as an unrecognized
+/// refusal. A transport failure (no server answered) stays retryable and
+/// keeps what the panel shows.
 pub(crate) fn panel_read_refused(error: &ServerFnError) -> Option<Refusal> {
     topic_read_refusal(error).or_else(|| {
+        if matches!(error, ServerFnError::ServerError { details: None, .. }) {
+            return Some(Refusal::Unrecognized);
+        }
         crate::refusal::rejection_of(error)
             .is(ideapot_wire::MessageCodeWire::NotFound)
             .then_some(Refusal::TopicUnavailable)
@@ -2433,11 +2440,33 @@ mod tests {
         // does not take the bare message for one.
         for message in ["unavailable", "Topic workbench unavailable", "down", ""] {
             assert_eq!(
-                panel_read_refused(&ServerFnError::new(message)),
+                panel_read_refused(&ServerFnError::Response(message.into())),
+                None,
+                "{message}"
+            );
+            assert_eq!(
+                topic_read_refusal(&ServerFnError::new(message)),
                 None,
                 "{message}"
             );
         }
+        // A server error with no coded details cannot say why it refused: the
+        // panel read fails closed, whatever its text says (and an older
+        // server's sentence is no word to match).
+        for message in ["unavailable", "Topic workbench unavailable", "down", ""] {
+            assert_eq!(
+                panel_read_refused(&ServerFnError::new(message)),
+                Some(Refusal::Unrecognized),
+                "{message}"
+            );
+        }
+        // Transport failures stay retryable.
+        assert_eq!(
+            panel_read_refused(&ServerFnError::Request(
+                dioxus::fullstack::RequestError::Request("offline".into())
+            )),
+            None
+        );
         assert_eq!(
             topic_read_refusal(&crate::test_support::coded(
                 ideapot_wire::MessageCodeWire::NotFound
@@ -2455,7 +2484,7 @@ mod tests {
             reload: 0,
         });
         let ok: ReadResult<PanelSnapshot<u8>> = Ok(snapshot);
-        let transient: ReadResult<PanelSnapshot<u8>> = Err(ServerFnError::new("down"));
+        let transient: ReadResult<PanelSnapshot<u8>> = Err(ServerFnError::Response("down".into()));
         let refused: ReadResult<PanelSnapshot<u8>> = Err(crate::test_support::coded(
             ideapot_wire::MessageCodeWire::NotFound,
         ));
@@ -2472,6 +2501,36 @@ mod tests {
             state.refusal_in_force(Some(&transient), panel_read_refused),
             Some(Refusal::TopicUnavailable)
         );
+        // Only a fresh success ends it.
+        state.apply(&ok, panel_read_refused);
+        assert!(state.view(Some(&ok), panel_read_refused).is_some());
+    }
+
+    #[test]
+    fn an_uncoded_server_refusal_of_a_panel_read_drops_what_it_showed() {
+        let snapshot = Rc::new(PanelSnapshot {
+            data: Rc::new(7_u8),
+            cursor: "c1".into(),
+            minimum: None,
+            reload: 0,
+        });
+        let ok: ReadResult<PanelSnapshot<u8>> = Ok(snapshot);
+        let uncoded: ReadResult<PanelSnapshot<u8>> = Err(ServerFnError::new("down"));
+        let transport: ReadResult<PanelSnapshot<u8>> = Err(ServerFnError::Response("down".into()));
+        // A transport failure keeps the read; an uncoded server refusal drops
+        // it for good, whatever its text says.
+        let mut kept = ReadState::default();
+        kept.apply(&ok, panel_read_refused);
+        kept.apply(&transport, panel_read_refused);
+        assert!(kept.view(Some(&transport), panel_read_refused).is_some());
+        let mut state = ReadState::default();
+        state.apply(&ok, panel_read_refused);
+        state.apply(&uncoded, panel_read_refused);
+        assert!(state.view(Some(&uncoded), panel_read_refused).is_none());
+        assert!(state.last.is_none());
+        assert_eq!(state.refusal, Some(Refusal::Unrecognized));
+        state.apply(&transport, panel_read_refused);
+        assert!(state.view(Some(&transport), panel_read_refused).is_none());
         // Only a fresh success ends it.
         state.apply(&ok, panel_read_refused);
         assert!(state.view(Some(&ok), panel_read_refused).is_some());
@@ -2524,7 +2583,7 @@ mod tests {
         _topic: String,
         _minimum: Option<String>,
     ) -> Result<ideapot_wire::ReflectedReadWire<u8>, ServerFnError> {
-        Err(ServerFnError::new("down"))
+        Err(ServerFnError::Response("down".into()))
     }
 
     const KINDS: &[ideapot_wire::ChangeKind] = &[ideapot_wire::ChangeKind::Topic];
@@ -2895,7 +2954,7 @@ mod tests {
                 if *refusing.peek() == 6 {
                     Err(coded())
                 } else if *refusing.peek() == 7 {
-                    Err(ServerFnError::new("down"))
+                    Err(ServerFnError::Response("down".into()))
                 } else {
                     Ok(ideapot_wire::ReflectedReadWire::Ready {
                         value: crate::attention::fixtures::list(
@@ -2943,7 +3002,7 @@ mod tests {
                         ideapot_wire::MessageCodeWire::NotFound,
                     ))
                 } else if *refusing.peek() == 10 {
-                    Err(ServerFnError::new("down"))
+                    Err(ServerFnError::Response("down".into()))
                 } else {
                     Ok(ideapot_wire::ReflectedReadWire::Ready {
                         value: crate::form::tests::handoff_read(),
@@ -2965,7 +3024,7 @@ mod tests {
             move |_topic: String, _minimum: Option<String>| async move {
                 match *refusing.peek() {
                     11 => Err(coded()),
-                    15 => Err(ServerFnError::new("down")),
+                    15 => Err(ServerFnError::Response("down".into())),
                     _ => Ok(ideapot_wire::ReflectedReadWire::Ready {
                         value: crate::form::tests::client_relay_read(),
                         cursor: "c1".into(),
@@ -3034,7 +3093,7 @@ mod tests {
                         13 => Err(crate::test_support::coded(
                             ideapot_wire::MessageCodeWire::NotFound,
                         )),
-                        14 => Err(ServerFnError::new("denied")),
+                        14 => Err(ServerFnError::Response("denied".into())),
                         _ => Ok(crate::form::tests::sharing_policy_read()),
                     }
                 }
@@ -3862,9 +3921,9 @@ mod tests {
                 let mut calls = impact_calls;
                 calls += 1;
                 async move {
-                    Err::<ideapot_wire::ReflectedReadWire<ImpactReviewWire>, _>(ServerFnError::new(
-                        "down",
-                    ))
+                    Err::<ideapot_wire::ReflectedReadWire<ImpactReviewWire>, _>(
+                        ServerFnError::Response("down".into()),
+                    )
                 }
             },
         );
@@ -3876,9 +3935,9 @@ mod tests {
                 let mut calls = executions_calls;
                 calls += 1;
                 async move {
-                    Err::<ideapot_wire::ReflectedReadWire<ExecutionsWire>, _>(ServerFnError::new(
-                        "down",
-                    ))
+                    Err::<ideapot_wire::ReflectedReadWire<ExecutionsWire>, _>(
+                        ServerFnError::Response("down".into()),
+                    )
                 }
             },
         );
@@ -3999,7 +4058,7 @@ mod tests {
         _topic: String,
         _minimum: Option<String>,
     ) -> Result<ideapot_wire::ReflectedReadWire<ConceptsWire>, ServerFnError> {
-        Err(ServerFnError::new("down"))
+        Err(ServerFnError::Response("down".into()))
     }
 
     /// The frame's concepts read the way the frame makes it, with a fetch
@@ -4367,7 +4426,7 @@ mod tests {
                 calls += 1;
                 async move {
                     Err::<ideapot_wire::ReflectedReadWire<ideapot_wire::AttentionListWire>, _>(
-                        ServerFnError::new("down"),
+                        ServerFnError::Response("down".into()),
                     )
                 }
             },
@@ -4570,9 +4629,9 @@ mod tests {
                 let mut calls = artifacts_calls;
                 calls += 1;
                 async move {
-                    Err::<ideapot_wire::ReflectedReadWire<ArtifactsWire>, _>(ServerFnError::new(
-                        "down",
-                    ))
+                    Err::<ideapot_wire::ReflectedReadWire<ArtifactsWire>, _>(
+                        ServerFnError::Response("down".into()),
+                    )
                 }
             },
         );
@@ -4589,7 +4648,7 @@ mod tests {
                 calls += 1;
                 async move {
                     Err::<ideapot_wire::ReflectedReadWire<HandoffCandidatesWire>, _>(
-                        ServerFnError::new("down"),
+                        ServerFnError::Response("down".into()),
                     )
                 }
             },
@@ -5006,9 +5065,9 @@ mod tests {
                 let mut calls = relay_calls;
                 calls += 1;
                 async move {
-                    Err::<ideapot_wire::ReflectedReadWire<ClientRelayWire>, _>(ServerFnError::new(
-                        "down",
-                    ))
+                    Err::<ideapot_wire::ReflectedReadWire<ClientRelayWire>, _>(
+                        ServerFnError::Response("down".into()),
+                    )
                 }
             },
         );
@@ -5025,7 +5084,7 @@ mod tests {
                 calls += 1;
                 async move {
                     Err::<ideapot_wire::ReflectedReadWire<ClientRelaySummaryWire>, _>(
-                        ServerFnError::new("down"),
+                        ServerFnError::Response("down".into()),
                     )
                 }
             },
@@ -5044,7 +5103,7 @@ mod tests {
                 let failing = *policy_failing.peek();
                 async move {
                     if failing {
-                        Err(ServerFnError::new("unavailable"))
+                        Err(ServerFnError::Response("unavailable".into()))
                     } else {
                         Ok(crate::form::tests::sharing_policy_read())
                     }
@@ -6277,7 +6336,7 @@ mod tests {
             use_signal(|| true),
             || async {
                 if NOTIFICATIONS_FAIL.with(std::cell::Cell::get) {
-                    Err(ServerFnError::new("offline"))
+                    Err(ServerFnError::Response("offline".into()))
                 } else {
                     Ok(NotificationSettingsWire {
                         expert_requests: ideapot_wire::NotificationDeliveryWire::DailySummary,

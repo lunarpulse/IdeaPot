@@ -352,7 +352,7 @@ pub(crate) fn provide_frame_settings(
 #[cfg(feature = "server")]
 async fn pending_or_offline<T>(failed: bool) -> Result<T, ServerFnError> {
     if failed {
-        Err(ServerFnError::new("offline"))
+        Err(ServerFnError::Response("offline".into()))
     } else {
         std::future::pending().await
     }
@@ -409,7 +409,7 @@ pub(crate) fn provide_frame_artifacts(
     let expert = crate::expert_records::use_expert_state(assistant.session_revision);
     let suggestions = crate::wording_suggestions::use_suggestion_state(assistant.session);
     let resource: Resource<WorkbenchResult> =
-        use_resource(|| async { Err(ServerFnError::new("pending")) });
+        use_resource(|| async { Err(ServerFnError::Response("pending".into())) });
     let snapshot = Rc::new(WorkbenchSnapshot {
         requested: None,
         data: Rc::new(data.clone()),
@@ -421,7 +421,7 @@ pub(crate) fn provide_frame_artifacts(
         refusal: None,
     });
     let understanding_resource: Resource<ReadResult<UnderstandingSnapshot>> =
-        use_resource(|| async { Err(ServerFnError::new("pending")) });
+        use_resource(|| async { Err(ServerFnError::Response("pending".into())) });
     let understanding_state = use_signal(move || ReadState {
         last: understanding.map(|data| {
             Rc::new(PanelSnapshot {
@@ -434,7 +434,7 @@ pub(crate) fn provide_frame_artifacts(
         refusal: None,
     });
     let agreement_resource: Resource<ReadResult<AgreementSnapshot>> =
-        use_resource(|| async { Err(ServerFnError::new("pending")) });
+        use_resource(|| async { Err(ServerFnError::Response("pending".into())) });
     let agreement_state = use_signal(move || ReadState {
         last: agreement.map(|data| {
             Rc::new(PanelSnapshot {
@@ -527,7 +527,7 @@ pub(crate) fn provide_frame_artifacts(
     let handoff_resource: Resource<ReadResult<HandoffSnapshot>> =
         use_resource(move || async move {
             if handoff_failed {
-                Err(ServerFnError::new("offline"))
+                Err(ServerFnError::Response("offline".into()))
             } else {
                 std::future::pending().await
             }
@@ -622,7 +622,7 @@ pub(crate) fn provide_frame_artifacts(
     let notifications_resource: Resource<ReadResult<ideapot_wire::NotificationSettingsWire>> =
         use_resource(move || async move {
             match (notifications_failed, notifications) {
-                (true, _) => Err(ServerFnError::new("offline")),
+                (true, _) => Err(ServerFnError::Response("offline".into())),
                 (false, Some(settings)) => Ok(Rc::new(settings)),
                 (false, None) => std::future::pending().await,
             }
@@ -635,7 +635,7 @@ pub(crate) fn provide_frame_artifacts(
     let automation_resource: Resource<ReadResult<ideapot_wire::AutomationLimitPolicyWire>> =
         use_resource(move || async move {
             match (automation_policy_failed, automation_policy) {
-                (true, _) => Err(ServerFnError::new("offline")),
+                (true, _) => Err(ServerFnError::Response("offline".into())),
                 (false, Some(policy)) => Ok(Rc::new(policy)),
                 (false, None) => std::future::pending().await,
             }
@@ -658,7 +658,7 @@ pub(crate) fn provide_frame_artifacts(
             let data_processing = data_processing.clone();
             async move {
                 match (data_processing_failed, data_processing) {
-                    (true, _) => Err(ServerFnError::new("offline")),
+                    (true, _) => Err(ServerFnError::Response("offline".into())),
                     (false, Some(read)) => Ok(Rc::new(read)),
                     (false, None) => std::future::pending().await,
                 }

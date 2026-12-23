@@ -25,10 +25,22 @@ pub(crate) fn refused(code: MessageCodeWire) -> ServerFnError {
     }
 }
 
+/// A refusal whose code this build cannot read: a definite refusal that every
+/// screen words generically (a protected read of it is still refused).
+pub(crate) fn unrecognized() -> ServerFnError {
+    ServerFnError::ServerError {
+        message: String::new(),
+        code: 500,
+        details: Some(ErrorDetails::Null),
+    }
+}
+
 /// The error payload a layer in front of a server function writes as a body:
 /// the server error the browser would have decoded, carried over unread (the
 /// message stays the code's name, the code and details are what screens
-/// read). `None` when the body is not one.
+/// read), or the versioned `{schema_version, code}` envelope of an HTTP
+/// refusal (an origin mismatch's `Denied`, for one), whose code may be one
+/// this build does not know. `None` when the body is neither.
 pub(crate) fn from_error_body(body: &[u8]) -> Option<ServerFnError> {
     #[derive(serde::Deserialize)]
     struct Body {
@@ -37,16 +49,39 @@ pub(crate) fn from_error_body(body: &[u8]) -> Option<ServerFnError> {
         #[serde(default)]
         details: Option<ErrorDetails>,
     }
-    let Body {
+    if let Ok(Body {
         message,
         code,
         details,
-    } = serde_json::from_slice(body).ok()?;
+    }) = serde_json::from_slice(body)
+    {
+        return Some(ServerFnError::ServerError {
+            message,
+            code,
+            details,
+        });
+    }
+    let details: ErrorDetails = serde_json::from_slice(body).ok()?;
+    if !details
+        .get("schema_version")
+        .is_some_and(ErrorDetails::is_u64)
+        || details.get("code").is_none()
+    {
+        return None;
+    }
     Some(ServerFnError::ServerError {
-        message,
-        code,
-        details,
+        message: ideapot_wire::refusal_code(&details)
+            .map(ideapot_wire::refusal_token)
+            .unwrap_or_default(),
+        code: 500,
+        details: Some(details),
     })
+}
+
+/// The refusal an HTTP error body carries (see [`from_error_body`]); `None`
+/// when the body is no refusal at all (a proxy's page, a blank body).
+pub(crate) fn rejection_of_body(body: &str) -> Option<Rejection> {
+    from_error_body(body.as_bytes()).map(|error| rejection_of(&error))
 }
 
 /// The server's refusal of a target the member may not know, whatever the
@@ -60,6 +95,14 @@ pub(crate) fn not_found() -> ServerFnError {
 #[cfg(feature = "server")]
 pub(crate) fn unavailable() -> ServerFnError {
     refused(MessageCodeWire::Unavailable)
+}
+
+/// The private session the request needs cannot be reached before the
+/// command runs: nothing was recorded, a definite refusal (unlike
+/// [`unavailable`], which leaves the outcome unknown).
+#[cfg(feature = "server")]
+pub(crate) fn session_unavailable() -> ServerFnError {
+    refused(MessageCodeWire::SessionUnavailable)
 }
 
 #[cfg(feature = "server")]
@@ -219,6 +262,8 @@ pub(crate) enum Refusal {
 /// refusal without a code; a coded refusal is decided by its code only (an
 /// unknown code is `Unrecognized`); any other error is a transient failure.
 pub(crate) fn topic_read_refusal(error: &ServerFnError) -> Option<Refusal> {
+    // An uncoded server error is no refusal here: the workbench read keeps
+    // what it shows (see `topic_frame::panel_read_refused` for the panels).
     match error {
         ServerFnError::ServerError { code: 401, .. } => Some(Refusal::TopicUnavailable),
         ServerFnError::ServerError {
@@ -323,6 +368,51 @@ mod tests {
             coded("TopicUnavailable", MessageCodeWire::TopicUnavailable)
         );
         assert_eq!(topic_read_refusal(&error), Some(Refusal::TopicUnavailable));
+    }
+
+    #[test]
+    fn a_missing_session_is_a_definite_refusal_and_a_missing_service_an_unknown_outcome() {
+        use crate::command::{failure, Failure};
+        assert_eq!(
+            failure(&session_unavailable()),
+            Failure::Rejected(Rejection::of(MessageCodeWire::SessionUnavailable))
+        );
+        assert_eq!(failure(&unavailable()), Failure::Unknown);
+    }
+
+    #[test]
+    fn an_http_refusal_envelope_is_read_as_the_refusal_it_carries() {
+        // The versioned envelope of a layer in front (an origin mismatch).
+        let denied = serde_json::to_vec(&ideapot_wire::refusal_details(MessageCodeWire::Denied))
+            .expect("json");
+        let error = from_error_body(&denied).expect("an envelope");
+        assert_eq!(rejection_of(&error), Rejection::of(MessageCodeWire::Denied));
+        // A code this build does not know is still a refusal, the generic one.
+        for raw in [
+            r#"{"schema_version":1,"code":"SomethingNew"}"#,
+            r#"{"schema_version":2,"code":"Denied"}"#,
+        ] {
+            let error = from_error_body(raw.as_bytes()).expect(raw);
+            assert_eq!(rejection_of(&error), Rejection::unknown(), "{raw}");
+            assert!(matches!(
+                crate::command::failure(&error),
+                crate::command::Failure::Rejected(_)
+            ));
+        }
+        // The client error payload still reads as before; anything else is none.
+        let payload = br#"{"message":"unauthenticated","code":401}"#;
+        assert!(matches!(
+            from_error_body(payload),
+            Some(ServerFnError::ServerError { code: 401, .. })
+        ));
+        for raw in [
+            "<html>",
+            "",
+            r#"{"schema_version":"1","code":"Denied"}"#,
+            r#"{"code":"Denied"}"#,
+        ] {
+            assert!(from_error_body(raw.as_bytes()).is_none(), "{raw}");
+        }
     }
 
     #[test]

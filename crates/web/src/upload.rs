@@ -10,8 +10,10 @@ use crate::refusal::Rejection;
 /// Why posting an original to the upload route did not return an attachment.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum UploadFailure {
-    /// The server refused the file (413/422) with this refusal: the route's
-    /// JSON error envelope, the same body a server function's payload carries.
+    /// The server refused the request (401/403/413/422) with this refusal:
+    /// the route's JSON error envelope (a refused file), the auth layer's
+    /// (a session that ended, an origin that does not match) or the same body
+    /// a server function's payload carries.
     Rejected(Rejection),
     /// The topic is not accessible.
     NotFound,
@@ -19,19 +21,16 @@ pub(crate) enum UploadFailure {
     Unavailable,
 }
 
-/// Maps a non-success upload response to its form outcome. A refusal of the
-/// file is the route's JSON envelope; a code this build does not know is
-/// still a refusal (its generic sentence), and a body that is no envelope at
-/// all (a proxy's page, say) leaves the upload retryable.
+/// Maps a non-success upload response to its form outcome. A refusal is the
+/// JSON envelope of the route (413/422) or of the auth layer (401/403); a
+/// code this build does not know is still a refusal (its generic sentence),
+/// and a body that is no envelope at all (a proxy's page, say) leaves the
+/// upload retryable.
 pub(crate) fn upload_failure(status: u16, body: &str) -> UploadFailure {
     match status {
         404 => UploadFailure::NotFound,
-        413 | 422 => serde_json::from_str::<crate::refusal::ErrorDetails>(body)
-            .ok()
-            .filter(|details| details.get("schema_version").is_some())
-            .map_or(UploadFailure::Unavailable, |details| {
-                UploadFailure::Rejected(Rejection::of_details(&details))
-            }),
+        401 | 403 | 413 | 422 => crate::refusal::rejection_of_body(body)
+            .map_or(UploadFailure::Unavailable, UploadFailure::Rejected),
         _ => UploadFailure::Unavailable,
     }
 }
@@ -162,5 +161,31 @@ mod tests {
         );
         assert_eq!(upload_failure(404, ""), UploadFailure::NotFound);
         assert_eq!(upload_failure(500, "boom"), UploadFailure::Unavailable);
+    }
+
+    #[test]
+    fn the_auth_layers_refusals_are_the_members_to_read() {
+        // A session that ended: the client error payload shape the layer writes.
+        let unauthenticated = serde_json::json!({
+            "message": "Unauthenticated",
+            "code": 401,
+            "details": ideapot_wire::refusal_details(MessageCodeWire::Unauthenticated),
+        })
+        .to_string();
+        assert_eq!(
+            upload_failure(401, &unauthenticated),
+            UploadFailure::Rejected(Rejection::of(MessageCodeWire::Unauthenticated))
+        );
+        // An origin that does not match: the bare versioned envelope.
+        assert_eq!(
+            upload_failure(403, &envelope(MessageCodeWire::Denied)),
+            UploadFailure::Rejected(Rejection::of(MessageCodeWire::Denied))
+        );
+        assert_eq!(
+            upload_failure(403, r#"{"schema_version":1,"code":"SomethingNew"}"#),
+            UploadFailure::Rejected(Rejection::unknown())
+        );
+        assert_eq!(upload_failure(403, "Forbidden"), UploadFailure::Unavailable);
+        assert_eq!(upload_failure(401, ""), UploadFailure::Unavailable);
     }
 }

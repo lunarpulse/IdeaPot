@@ -39,8 +39,18 @@ pub(crate) enum Failure {
     Rejected(Rejection),
 }
 
+/// A server refusal that carries no coded details (an older server's bare
+/// sentence) says nothing about whether the command was recorded: its outcome
+/// is unknown. A coded payload is definite, a code this build does not know
+/// included (the generic refusal), and so is a 401 from the auth layer.
 pub(crate) fn failure(error: &ServerFnError) -> Failure {
-    if !matches!(error, ServerFnError::ServerError { .. }) {
+    if !matches!(
+        error,
+        ServerFnError::ServerError {
+            details: Some(_),
+            ..
+        } | ServerFnError::ServerError { code: 401, .. }
+    ) {
         return Failure::Unknown;
     }
     let rejection = rejection_of(error);
@@ -376,6 +386,51 @@ mod tests {
 
         // While it is in flight another submit sends nothing.
         assert_eq!(retry.resubmit(1, say("hello")), Ok(None));
+    }
+
+    #[test]
+    fn a_refusal_without_coded_details_is_an_unknown_outcome_and_a_coded_one_is_definite() {
+        let server = |code: u16, details: Option<&str>| ServerFnError::ServerError {
+            message: "anything".into(),
+            code,
+            details: details.map(|raw| serde_json::from_str(raw).expect("json")),
+        };
+        // An older server's bare sentence: whether it was recorded is unknown,
+        // so the command id is kept.
+        assert_eq!(failure(&server(500, None)), Failure::Unknown);
+        assert_eq!(
+            failure(&ServerFnError::new("Material title is required")),
+            Failure::Unknown
+        );
+        let mut retry = Retry::<Say>::new();
+        retry
+            .resubmit(1, say("hello"))
+            .expect("free")
+            .expect("not in flight");
+        retry.failed(&failure(&server(500, None)));
+        assert!(retry.unknown && retry.request.is_some());
+        // A coded payload this build cannot read is a definite generic refusal.
+        for raw in [
+            r#"{"schema_version":1,"code":"SomethingNew"}"#,
+            r#"{"schema_version":2,"code":"NotFound"}"#,
+            r#"{"unrelated":true}"#,
+        ] {
+            assert_eq!(
+                failure(&server(500, Some(raw))),
+                Failure::Rejected(Rejection::unknown()),
+                "{raw}"
+            );
+        }
+        // A 401 from the auth layer is the sign-in refusal.
+        assert_eq!(
+            failure(&server(401, None)),
+            Failure::Rejected(Rejection::of(MessageCodeWire::Unauthenticated))
+        );
+        // No answer at all stays unknown.
+        assert_eq!(
+            failure(&ServerFnError::Response("offline".into())),
+            Failure::Unknown
+        );
     }
 
     #[test]

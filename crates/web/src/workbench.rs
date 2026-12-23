@@ -135,6 +135,13 @@ pub async fn read_workbench_material(
         .map_err(crate::refusal::failed)
 }
 
+/// The topic of a topic read. An id that does not parse is the refusal a
+/// missing or inaccessible topic gets, so the three cannot be told apart.
+#[cfg(feature = "server")]
+fn parse_topic_id(topic_id: &str) -> Result<Uuid, ServerFnError> {
+    Uuid::parse_str(topic_id).map_err(|_| crate::routes::topic_refused())
+}
+
 /// A failed workbench read or command as the screen is told: a missing or
 /// inaccessible topic is the same coded refusal the topic read gives (so the
 /// screen never compares message text), every other failure stays a transient
@@ -156,7 +163,7 @@ pub async fn read_topic_workbench_reflected(
 ) -> Result<ideapot_wire::ReflectedReadWire<TopicWorkbenchWire>, ServerFnError> {
     let actor = principal().await?;
     let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| crate::refusal::not_found())?;
-    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
+    let topic_id = parse_topic_id(&topic_id)?;
     let (value, position) = service()?
         .read_reflected(actor_id, topic_id)
         .await
@@ -1227,6 +1234,22 @@ pub(crate) fn relation_anchor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn a_malformed_topic_id_is_refused_as_a_missing_or_inaccessible_topic_is() {
+        let topic = Uuid::from_u128(2);
+        assert_eq!(parse_topic_id(&topic.to_string()), Ok(topic));
+        let refused = crate::routes::topic_refused();
+        assert_eq!(
+            parse_topic_id("not-a-uuid").expect_err("does not parse"),
+            refused
+        );
+        assert_eq!(
+            workbench_failure(ideapot_application::services::workbench::WorkbenchError::NotFound),
+            refused
+        );
+    }
 
     #[cfg(feature = "server")]
     #[test]

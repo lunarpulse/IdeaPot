@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 fn delivery(
     state: &crate::app_state::AppState,
 ) -> Result<ideapot_application::ExpertRequestDelivery<'_>, ServerFnError> {
-    let unavailable = crate::refusal::unavailable;
+    let unavailable = crate::refusal::session_unavailable;
     Ok(ideapot_application::ExpertRequestDelivery {
         sessions: state.ai_session_read.as_deref().ok_or_else(unavailable)?,
         workbench: state.workbench_read.as_deref().ok_or_else(unavailable)?,
@@ -44,7 +44,7 @@ fn exchange_ports(
         commit: state
             .topic_commit
             .as_deref()
-            .ok_or_else(crate::refusal::unavailable)?,
+            .ok_or_else(crate::refusal::session_unavailable)?,
         sessions: reads.sessions,
         workbench: reads.workbench,
         content: reads.content,
@@ -163,7 +163,7 @@ pub async fn suggest_expert_recipients(
     let principal = crate::routes::request_principal(state.identity.as_ref())
         .await
         .ok_or_else(crate::refusal::unauthenticated)?;
-    let unavailable = crate::refusal::unavailable;
+    let unavailable = crate::refusal::session_unavailable;
     let model_id = state
         .ai_model_id
         .as_deref()

@@ -230,6 +230,28 @@ async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() 
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body, envelope(MessageCodeWire::InvalidRequest));
 
+    // A query the framework cannot read is the coded refusal, not its English
+    // text; a caller with no session still gets the not-found answer first.
+    for (who, status, code) in [
+        (
+            Some(owner),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            MessageCodeWire::InvalidRequest,
+        ),
+        (None, StatusCode::NOT_FOUND, MessageCodeWire::NotFound),
+    ] {
+        let request = Request::builder()
+            .uri(format!(
+                "/api/topics/{topic}/materials/{}/original?version=x",
+                Uuid::now_v7()
+            ))
+            .body(Body::empty())
+            .expect("request should build");
+        let (got, body, _) = call(who, request).await;
+        assert_eq!(got, status);
+        assert_eq!(body, envelope(code));
+    }
+
     // Uploads are refused without topic access, over budget, or for non-PDFs.
     let missing_topic = Uuid::now_v7();
     for (who, target) in [

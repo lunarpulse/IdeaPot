@@ -1402,8 +1402,8 @@ fn an_unknown_update_stays_resendable_when_its_kind_has_no_newest_row() {
         let generation = model.peek().generation;
         let _ = model.write().settle(
             generation,
-            Err(ServerFnError::new(
-                "Only the newest artifact version can be changed or marked.",
+            Err(crate::test_support::coded(
+                ideapot_wire::MessageCodeWire::InvalidRequest,
             )),
         );
     });

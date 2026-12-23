@@ -1047,6 +1047,20 @@ fn subject_of(view: &AiSessionView, run: &AutomaticRunState) -> Option<Subject> 
     })
 }
 
+/// The history outputs whose text actually reached the prompt: an output with
+/// no listed reference is a fixed input and always present, any other only when
+/// one of its references is in `used`. An exchange the budget left out is no
+/// input and must not bind the call to its materials.
+fn present_history(history: &[(Uuid, Vec<ContentRef>)], used: &[ContentRef]) -> Vec<Uuid> {
+    history
+        .iter()
+        .filter(|(_, refs)| {
+            refs.is_empty() || refs.iter().any(|reference| used.contains(reference))
+        })
+        .map(|(output, _)| *output)
+        .collect()
+}
+
 fn question_output<'v>(
     view: &'v AiSessionView,
     question_ref: &ContentRef,
@@ -1738,7 +1752,9 @@ async fn run_step(
         (CheckStep::NextQuestion, Some(subject)) => step_notes(&view, &impact, &revoked, subject),
         _ => Vec::new(),
     };
-    let history_outputs: Vec<Uuid> = match (step, &subject) {
+    // Each history output with the references whose presence in the prompt
+    // makes it an input; an empty list is a fixed input, always present.
+    let history_outputs: Vec<(Uuid, Vec<ContentRef>)> = match (step, &subject) {
         (CheckStep::NextQuestion, _) | (_, None) => view
             .automatic_question_outputs
             .iter()
@@ -1747,20 +1763,25 @@ async fn run_step(
                     .iter()
                     .any(|e| e.question_ref == output.question_ref)
             })
-            .map(|output| output.answer_ref.content_id)
+            .map(|output| {
+                (
+                    output.answer_ref.content_id,
+                    vec![output.question_ref.clone(), output.answer_ref.clone()],
+                )
+            })
             .chain(
                 note_texts
                     .iter()
-                    .map(|(reference, _, _)| reference.content_id),
+                    .map(|(reference, _, _)| (reference.content_id, vec![reference.clone()])),
             )
             .collect(),
         (_, Some(subject)) => question_output(&view, &subject.question_ref)
             .map(|output| output.answer_ref.content_id)
             .into_iter()
             .chain(review.as_ref().map(|(turn, _)| turn.answer_ref.content_id))
+            .map(|output| (output, Vec::new()))
             .collect(),
     };
-    let mut history_materials = impact.material_dependencies_for(&history_outputs);
     // Existing evidence only a question prompt may offer: the readable
     // materials and the owner's own current check. The streams of the ones
     // that went into the request are guarded once it is assembled.
@@ -2003,6 +2024,10 @@ async fn run_step(
             .first()
             .is_some_and(|primary| context.used_content.contains(primary))
     });
+    // Only history that reached the prompt was an input: an exchange the
+    // budget left out is not guarded.
+    let present = present_history(&history_outputs, &context.used_content);
+    let mut history_materials = impact.material_dependencies_for(&present);
     // An offered material left out of the prompt (too large for what the
     // budget left) is no input: its stream is not guarded.
     for offer in &offered {
@@ -2636,4 +2661,31 @@ pub fn present_automatic_runs(
                 .collect(),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reference(n: u128) -> ContentRef {
+        ContentRef {
+            content_id: Uuid::from_u128(n),
+            version: 1,
+        }
+    }
+
+    #[test]
+    fn a_budget_excluded_exchange_is_no_history_input_but_a_fixed_one_always_is() {
+        let included = Uuid::from_u128(1);
+        let excluded = Uuid::from_u128(2);
+        let fixed = Uuid::from_u128(3);
+        let history = vec![
+            (included, vec![reference(10), reference(11)]),
+            (excluded, vec![reference(20), reference(21)]),
+            (fixed, Vec::new()),
+        ];
+        // Only the answer of the first exchange reached the prompt.
+        let used = [reference(11), reference(99)];
+        assert_eq!(present_history(&history, &used), vec![included, fixed]);
+    }
 }

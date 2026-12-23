@@ -16,7 +16,10 @@
 
 use axum::{
     body::{to_bytes, Body},
-    extract::{Path, Query, Request},
+    extract::{
+        rejection::{PathRejection, QueryRejection},
+        Path, Query, Request,
+    },
     http::{header, Extensions, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -125,15 +128,28 @@ async fn principal_id(state: &AppState, extensions: &Extensions) -> Option<Uuid>
     Uuid::parse_str(&principal.actor.id).ok()
 }
 
+/// An extractor rejection (bad path or query) as the coded envelope, never
+/// the framework's English text. Callers answer it only after the person is
+/// authenticated, so the order of refusals is unchanged.
+fn invalid_request() -> Response {
+    refusal(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        MessageCodeWire::InvalidRequest,
+    )
+}
+
 pub async fn upload(
-    Path(topic_id): Path<String>,
-    Query(query): Query<UploadQuery>,
+    topic_id: Result<Path<String>, PathRejection>,
+    query: Result<Query<UploadQuery>, QueryRejection>,
     request: Request<Body>,
 ) -> Response {
     let state = app_state();
     let (parts, body) = request.into_parts();
     let Some(principal) = principal_id(state, &parts.extensions).await else {
         return not_found();
+    };
+    let (Ok(Path(topic_id)), Ok(Query(query))) = (topic_id, query) else {
+        return invalid_request();
     };
     let Ok(topic_id) = Uuid::parse_str(&topic_id) else {
         return not_found();
@@ -258,13 +274,16 @@ pub async fn upload(
 }
 
 pub async fn original(
-    Path((topic_id, material_id)): Path<(String, String)>,
-    Query(query): Query<OriginalQuery>,
+    ids: Result<Path<(String, String)>, PathRejection>,
+    query: Result<Query<OriginalQuery>, QueryRejection>,
     request: Request<Body>,
 ) -> Response {
     let state = app_state();
     let Some(principal) = principal_id(state, request.extensions()).await else {
         return not_found();
+    };
+    let (Ok(Path((topic_id, material_id))), Ok(Query(query))) = (ids, query) else {
+        return invalid_request();
     };
     let (Ok(topic_id), Ok(material_id)) =
         (Uuid::parse_str(&topic_id), Uuid::parse_str(&material_id))

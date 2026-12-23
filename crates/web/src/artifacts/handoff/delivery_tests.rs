@@ -595,6 +595,31 @@ fn export_failures_are_lost_refused_in_catalog_words_or_unknown() {
 }
 
 #[test]
+fn a_versioned_refusal_with_an_unknown_code_is_a_definite_generic_refusal() {
+    let versioned = |raw: &str| ServerFnError::ServerError {
+        message: "SomethingNew".into(),
+        code: 500,
+        details: Some(serde_json::from_str(raw).expect("json")),
+    };
+    let generic = CommandFailure::Refused(crate::i18n::Msg::Refused(
+        crate::refusal::Rejection::unknown(),
+    ));
+    for raw in [
+        r#"{"schema_version":1,"code":"SomethingNew"}"#,
+        r#"{"schema_version":1,"code":{"SomethingNew":{"export":1}}}"#,
+        r#"{"schema_version":2,"code":"NotFound"}"#,
+    ] {
+        assert_eq!(export_failure(&versioned(raw)), generic, "{raw}");
+        assert_eq!(delivery_failure(&versioned(raw)), generic, "{raw}");
+    }
+    // A server error with no versioned details says nothing definite.
+    assert_eq!(
+        export_failure(&ServerFnError::new("SomethingNew")),
+        CommandFailure::Unknown
+    );
+}
+
+#[test]
 fn delivery_failures_are_lost_refused_in_catalog_words_or_unknown() {
     use ideapot_wire::{MessageCodeWire as C, RefusalFieldWire as F};
     let coded = crate::test_support::coded;

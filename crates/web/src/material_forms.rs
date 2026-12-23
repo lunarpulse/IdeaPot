@@ -3374,7 +3374,12 @@ pub(crate) mod tests {
         refused.edit(SourceChangeEdit("Why".into()));
         let _ = refused.submit(TOPIC);
         let generation = refused.generation;
-        let _ = refused.settle(generation, Err(ServerFnError::new("A reason is required")));
+        let _ = refused.settle(
+            generation,
+            Err(crate::test_support::coded(
+                ideapot_wire::MessageCodeWire::InvalidRequest,
+            )),
+        );
         assert!(!action_offered(false, &refused));
         // An original being uploaded is a request under way too.
         let uploading = FormModel::<RegisterSpec> {
@@ -4288,7 +4293,9 @@ pub(crate) mod tests {
         let generation = refused.generation;
         let _ = refused.settle(
             generation,
-            Err(ServerFnError::new("Material title is required")),
+            Err(crate::test_support::coded(
+                ideapot_wire::MessageCodeWire::InvalidRequest,
+            )),
         );
         assert_eq!(refused.draft.file.control, before);
         // New version: the revised material is a new control.

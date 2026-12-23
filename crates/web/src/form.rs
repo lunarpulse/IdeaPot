@@ -35,7 +35,7 @@ use crate::command::{failure, Command, Edited, Failure, Retry};
 use crate::context_header::{ContentView, TopicContext};
 use crate::controls::{ActionControl, ActionKind, FeedbackMessage, Tone};
 use crate::i18n::{use_text, Msg};
-use crate::refusal::{topic_read_refusal, Rejection};
+use crate::refusal::{topic_read_refusal, Refusal, Rejection};
 use crate::upload::{upload_original, UploadFailure};
 use crate::workbench::{relation_anchor, submit_workbench};
 
@@ -156,7 +156,10 @@ impl FormStatus {
 /// How a failed submission is told: a coded refusal of the topic first (the
 /// code, never the message text, decides), then `command::failure`.
 pub(crate) fn classify(error: &ServerFnError) -> FormStatus {
-    if topic_read_refusal(error).is_some() {
+    // Only a refusal that says the topic is unavailable is told so (an
+    // unrecognized code is a generic refusal of the submission; reads that
+    // protect content still drop it).
+    if topic_read_refusal(error) == Some(Refusal::TopicUnavailable) {
         return FormStatus::TopicUnavailable;
     }
     match failure(error) {
@@ -3114,17 +3117,33 @@ pub(crate) mod tests {
                 "{message}"
             );
         }
-        // No code: the message is never read as a refusal of the topic.
-        assert_eq!(
-            classify(&plain("not found")),
-            FormStatus::Rejected(Rejection::unknown())
-        );
+        // No code: the message is never read as a refusal of the topic, and
+        // a sentence without a code (an older server's) says nothing of
+        // whether the request was recorded.
+        assert_eq!(classify(&plain("not found")), FormStatus::Unknown);
         assert_eq!(
             classify(&plain(
                 "Context changed since you loaded it; reload to compare"
             )),
-            FormStatus::Rejected(Rejection::unknown())
+            FormStatus::Unknown
         );
+        // A code this build does not know is a generic refusal of the
+        // submission, not "topic unavailable".
+        for raw in [
+            r#"{"schema_version":1,"code":"SomethingNew"}"#,
+            r#"{"schema_version":2,"code":"TopicUnavailable"}"#,
+        ] {
+            let error = ServerFnError::ServerError {
+                message: "SomethingNew".into(),
+                code: 500,
+                details: Some(serde_json::from_str(raw).expect("json")),
+            };
+            assert_eq!(
+                classify(&error),
+                FormStatus::Rejected(Rejection::unknown()),
+                "{raw}"
+            );
+        }
         // A code decides: the shared conflict, a refusal a screen words, and
         // an unreachable service (an unknown outcome).
         assert_eq!(
@@ -7603,7 +7622,7 @@ pub(crate) mod tests {
             store,
             generation,
             sent_visit,
-            Err(ServerFnError::new("refused")),
+            Err(crate::test_support::coded(MessageCodeWire::InvalidRequest)),
         );
         assert!(
             !dom.in_runtime(|| store.slot(id(5)).model.peek().busy()),
