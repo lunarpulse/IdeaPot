@@ -35,7 +35,7 @@ with a message when a required variable is missing.
 | `IDEAPOT_RECOVERY_S3_ENDPOINT`, `IDEAPOT_RECOVERY_S3_BUCKET` | The recovery record's store (see Recovery record): endpoint URL and bucket. **Required: Compose stops without them, so the pilot cannot start without a recovery record.** The bucket is **not** the attachment bucket. |
 | `IDEAPOT_RECOVERY_S3_ACCESS_KEY_ID`, `IDEAPOT_RECOVERY_S3_SECRET_ACCESS_KEY` | The recovery bucket's own key, separate from the attachment key. Required. |
 | `IDEAPOT_RECOVERY_S3_REGION`, `IDEAPOT_RECOVERY_S3_ALLOW_HTTP`, `IDEAPOT_RECOVERY_S3_PREFIX`, `IDEAPOT_RECOVERY_S3_TIMEOUT_MS` | Optional: region (default `us-east-1`), `true` only for a plain-HTTP endpoint (default `false`), key prefix (default `recovery/`), and the per-request timeout in milliseconds (default 5000). |
-| `IDEAPOT_QUESTION_LIMIT` | Questions per topic. Default 10: the demo value, kept (OQ-4) until the 14.10 evidence replaces it. |
+| `IDEAPOT_QUESTION_LIMIT` | Questions per topic. Default 10: the demo value, kept (OQ-4) until the SM-C1 evidence of 16.2 replaces it; the value is decided in 16.3. |
 | `IDEAPOT_CONTEXT_INPUT_BUDGET` | As in the base file (default 12000). |
 
 `app` and `daemon` get exactly the same S3, lifecycle and budget settings. The override sets
@@ -1374,6 +1374,10 @@ repository, with the real key and rules, is the operator's step below.
 
 ## What the operator does (13.16)
 
+An agent may run and observe the machine steps below instead of the operator; the user supplies the inputs first and signs
+the record once ([pilot-envelope-run.md](pilot-envelope-run.md), Who runs it). The user still decides the budget values,
+the thresholds, the alert owner and the channel.
+
 - Measure a sample of the pilot's documents, decide the OQ-5 values (dated decision), put them in
   `config/pilot/input-budget.json` and change its `basis`.
 - Set the S3 variables for the recorded endpoint and bucket; confirm no versioning and no object lock.
@@ -1382,6 +1386,10 @@ repository, with the real key and rules, is the operator's step below.
   `ideapot` scrape job and the rule file, and record one alert that actually fired.
 
 ## What the operator does (13.17)
+
+An agent may run and observe the machine steps below instead of the operator; the user supplies the storage access, the
+test accounts and the new credentials first and signs the record once ([pilot-records.md](pilot-records.md), Who runs it).
+The user still decides the retention and the `CURSOR_KEY` decision.
 
 - Choose the protected backup destination (outside the checkout and the RustFS volume, ideally another disk or host),
   install the weekly scheduled backup (keep 12) and make a pre-promotion backup (keep 5) part of every promotion; run one

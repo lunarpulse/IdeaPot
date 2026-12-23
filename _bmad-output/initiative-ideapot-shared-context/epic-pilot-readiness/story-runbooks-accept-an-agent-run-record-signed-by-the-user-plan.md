@@ -3,14 +3,14 @@ title: '13.22 Runbooks accept an agent-run record signed by the user'
 type: 'chore'
 ticket: '22'
 created: '2026-12-23'
-status: 'draft'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '7e03d8f39c4b2a519a60c03b0ba1513535d66a6a'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
-review: ''
-review_source: ''
-lenses_ran: []
+review: 'quick'
+review_source: 'pinned'
+lenses_ran: ['quick']
 review_loop_iteration: 0
 context: []
 ---
@@ -56,11 +56,11 @@ context: []
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] the six runbooks and `docs/connector-credentials.md` -- replace the operator-only sentences with the rule, and list under "Before you start" what the user supplies: host access, name, CA chain and key, bind address and test accounts (13.15); sample directory, Prometheus access, release images, and the values to decide (13.16); backup and recovery storage access, three test accounts and new credentials (13.17); approved model key, endpoint and purpose (13.20); push and Actions read access (13.8); test repository and token with `Contents` and `Metadata` read, Slack bot token with `channels:read`, `groups:read`, `channels:history`, `groups:history`, `users:read` (11.14).
-- [ ] the same documents -- say how an agent makes a browser observation: a real browser engine it drives, with the internal CA in that browser's trust store and the pilot test accounts; an HTTP client is not a browser check.
-- [ ] every record form -- add `run-by` and `user-signed` once per record.
-- [ ] `docs/pilot-evaluation.md`, `docs/pilot-operations.md` -- 13.20 no longer waits for the SM-C1 record; its two person items stay `not checked` and are answered in 16.4; cite 16.2 and 16.3.
-- [ ] `scripts/check-pilot-records.sh`, `scripts/check-pilot-evaluation.sh` -- enforce both fields on filled copies, keep templates valid, extend the self-tests with every refusal of the matrix.
+- [x] the six runbooks and `docs/connector-credentials.md` -- replace the operator-only sentences with the rule, and list under "Before you start" what the user supplies: host access, name, CA chain and key, bind address and test accounts (13.15); sample directory, Prometheus access, release images, and the values to decide (13.16); backup and recovery storage access, three test accounts and new credentials (13.17); approved model key, endpoint and purpose (13.20); push and Actions read access (13.8); test repository and token with `Contents` and `Metadata` read, Slack bot token with `channels:read`, `groups:read`, `channels:history`, `groups:history`, `users:read` (11.14).
+- [x] the same documents -- say how an agent makes a browser observation: a real browser engine it drives, with the internal CA in that browser's trust store and the pilot test accounts; an HTTP client is not a browser check.
+- [x] every record form -- add `run-by` and `user-signed` once per record.
+- [x] `docs/pilot-evaluation.md`, `docs/pilot-operations.md` -- 13.20 no longer waits for the SM-C1 record; its two person items stay `not checked` and are answered in 16.4; cite 16.2 and 16.3.
+- [x] `scripts/check-pilot-records.sh`, `scripts/check-pilot-evaluation.sh` -- enforce both fields on filled copies, keep templates valid, extend the self-tests with every refusal of the matrix.
 
 **Acceptance Criteria:**
 - Given each of the six documents, when it is read, then it names the steps an agent may run, the inputs the user supplies and the signature field.
@@ -70,9 +70,32 @@ context: []
 
 ## Implementation Notes
 
+The records sheet counts as one record, so its two fields sit in one `record` step. The four forms without a checker (13.8, 13.15, 13.16, 11.14) carry the fields but nothing enforces them. No checker can tell who typed a signature date: the rule that only the user fills it is a written rule.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+Pass 1 (quick lens, 2026-12-23). All ten findings were routed to `patch` and fixed.
+
+| Verdict | Finding | Fix |
+|---|---|---|
+| high | the restored project could be torn down and the sheet signed without the user trying the withdrawn share (13.17) | a user step before teardown |
+| high | the 13.20 run still allowed `passed` and a pseudonym for the two person items | `not checked` and `none` are unconditional for 13.20; confirmations belong to 16.4 |
+| medium | the copied form let an agent run the real-case checklist of 16.1 | operator only for the real case |
+| medium | "CA certificate chain and key" could be read as the CA's signing key | names the host chain, the leaf key and the public root; the CA key is never handed over |
+| medium | the read-only tokens cannot make the provider-side changes of 11.14 | the user or a test-resource administrator makes them |
+| medium | budget values were asked for before the measurement; host access was missing | order corrected, host access listed |
+| medium | an agent could start a hosted run without approval | the user approves the push and its run |
+| low | a placeholder in `run-by` or `user-signed` was printed back | fixed reason, with a self-test |
+| low | `user-signed` carried the facilitator's placeholder | `<user>`, accepted in the template only |
+| low | nobody owned an incident in an agent-run session | the agent stops and records time and kind |
+
+## Auto Run Result
+
+**Summary.** An agent may now run the machine steps of tickets 13.8, 13.15, 13.16, 13.17, 13.20 and 11.14 once the user has supplied the inputs. Every record names who ran it and stays open until the user dates it. Both checkers refuse an unsigned, future-dated or wrongly attributed record. Participant confirmations are untouched.
+
+**Verification (2026-12-23, after the review fixes; exit status 0 for each).** `scripts/check-pilot-records.sh --template` and `--self-test` (112 checks); `scripts/check-pilot-evaluation.sh --template` and `--self-test`; `scripts/check-connector-override.sh` and `--self-test` (27 checks); `cargo xtask verify`: `ALL GUARDS PASSED`. No text in `docs/` or `scripts/` names 14.10 or 13.21.
 
 ## Design Notes
 

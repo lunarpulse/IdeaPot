@@ -1,13 +1,28 @@
 # Live GitHub and Slack connection check
 
-Checklist for ticket 11.14: the operator connects IdeaPot to a **test** GitHub repository and a **test** Slack workspace,
-runs registration, refresh, access loss and secret rotation against the real services, and records every behavior that
-differs from the fake host and fake workspace (`connector-fake`) that all earlier connector tests used. The agent only
-prepared this document, the record form in [connector-credentials.md](connector-credentials.md) (section "Live connection
-check (ticket 11.14)") and `scripts/check-connector-override.sh`.
+Checklist for ticket 11.14: IdeaPot is connected to a **test** GitHub repository and a **test** Slack workspace, and
+registration, refresh, access loss and secret rotation are run against the real services, recording every behavior that
+differs from the fake host and fake workspace (`connector-fake`) that all earlier connector tests used. The record form is
+in [connector-credentials.md](connector-credentials.md) (section "Live connection check (ticket 11.14)"); the override is
+checked by `scripts/check-connector-override.sh`.
 
-The committed record form is an **unfilled template**. Nothing here is a pass. The evidence is the operator's own statement
-after seeing the real services answer: the product cannot verify it.
+The committed record form is an **unfilled template**. Nothing here is a pass. The evidence is what was observed when the
+real services answered, by an agent or by the operator, signed by the user once: the product cannot verify it.
+
+## Who runs it
+
+- An agent may run and observe every machine step of this check: the wiring, the registration, refresh, access-loss and
+  rotation scenarios and the read-only provider probes. The operator may run them instead; the record says which with
+  `run-by` (`agent` or `operator`). The connector tokens stay read-only, so they cannot make the provider-side changes of
+  G5 to G12, S5 to S9 and B1/B2 (commits, deletions, renames, removing the bot, revoking or rotating a token): the user, or
+  someone who administers the test resources, makes those changes while the agent observes.
+- The user supplies first (see Before you start): the test repository and a token with `Contents` and `Metadata` read, and
+  a Slack bot token with `channels:read`, `groups:read`, `channels:history`, `groups:history` and `users:read`.
+- The user signs the record once: `user-signed` is an ISO date, not in the future. An agent never fills it. A record
+  without it is complete as a run and is not a pass.
+- A browser observation (what a member sees in the product) is made in a real browser engine the agent drives, with the
+  internal CA in that browser's trust store and a pilot test account. An HTTP client is not a browser check.
+- A rehearsal on a throwaway host does not count for the pilot host.
 
 ## Rules
 
@@ -34,6 +49,7 @@ after seeing the real services answer: the product cannot verify it.
 
 ## 1. Before you start
 
+- [ ] The user supplied the test repository and token, and the Slack bot token, as described in the two items below.
 - [ ] Ticket 13.15 is done (the real host name and certificate are confirmed, [pilot-host-certificate.md](pilot-host-certificate.md))
   and 13.17 is done (`scripts/check-pilot-records.sh` passes on the filled [pilot-records.md](pilot-records.md)).
 - [ ] The pilot profile of 13.2 runs on the pilot host (`scripts/pilot-release.sh status`,
@@ -386,15 +402,14 @@ only fixed lines and the grant rows you made.
    arguments of `grant`). The synthetic topic, its grants and its registered and unconfirmed materials remain in the pilot's
    append-only ledger, content store and backups: that is why the check uses a synthetic topic.
 3. `git status --porcelain` shows only the filled record; `bash scripts/check-connector-override.sh` exits 0.
-4. Fill the record in [connector-credentials.md](connector-credentials.md) and **send the differences table back to the
-   agent**. Deleting the test repository and channel is optional; keep them if the agent's follow-up may need another live
-   run.
+4. Fill the record in [connector-credentials.md](connector-credentials.md) (`run-by` is set; `user-signed` is left for the
+   user) and hand the differences table to the agent's follow-up. Deleting the test repository and channel is optional;
+   keep them if the follow-up may need another live run.
 
 ## What happens next
 
-- The record is complete and its pass rule holds: ticket 11.14's operator step is done. **11.14 stays in progress** until
-  the agent has turned every `differs = yes` row into a fake-host fixture and an adapter test that make the adapter match the
-  real service, and those tests pass. That fixture and adapter-test work is the **agent's task, after the operator returns
-  the differences table**.
+- The record is complete and its pass rule holds, including the user's signature: ticket 11.14's live step is done. **11.14
+  stays in progress** until every `differs = yes` row is turned into a fake-host fixture and an adapter test that make the
+  adapter match the real service, and those tests pass. That fixture and adapter-test work follows the differences table.
 - Then 11.12 (the refactor sweep, which follows 11.13) and, after it, 16.1 (the real pilot) are unblocked from the connector
   side.

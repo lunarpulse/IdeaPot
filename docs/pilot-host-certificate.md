@@ -1,12 +1,26 @@
 # Pilot host name and certificate
 
-Checklist and result record form for ticket 13.15. The operator prepares the pilot host's private-network name and the
-certificate chain and key from the internal CA, points the pilot profile at them (ticket 13.2,
-[pilot-https.md](pilot-https.md)) and opens it from a participant browser. The agent only prepares this sheet.
+Checklist and result record form for ticket 13.15. The pilot host's private-network name and the certificate chain and key
+from the internal CA are pointed at by the pilot profile (ticket 13.2, [pilot-https.md](pilot-https.md)) and opened from a
+participant browser.
 
-This sheet is an **unfilled template**. Nothing here is a pass. The evidence is the operator's own statement, made after
-looking at a real browser: the product cannot verify it, and the throwaway test CA and `pilot.test` checks of
-`scripts/verify-pilot.sh` are not evidence for the real host.
+This sheet is an **unfilled template**. Nothing here is a pass. The evidence is what was observed on the real host and in a
+real browser, by an agent or by the operator, signed by the user once (see Who runs it): the product cannot verify it, and
+the throwaway test CA and `pilot.test` checks of `scripts/verify-pilot.sh` are not evidence for the real host.
+
+## Who runs it
+
+- An agent may run and observe every machine step of this sheet: the read-only checks of section 2 and the browser
+  confirmation of section 3. The operator may run them instead; the record says which with `run-by` (`agent` or
+  `operator`).
+- The user supplies first (see Before you start): access to the pilot host, the host name, the host certificate chain, the
+  matching leaf private key (placed on the host by path, never pasted), the public root certificate, the bind address and
+  the pilot test accounts. The CA's private key is never handed over.
+- The user signs the record once: `user-signed` is an ISO date, not in the future. An agent never fills it. A record
+  without it is complete as a run and is not a pass.
+- A browser observation is made in a real browser engine the agent drives, with the internal CA in that browser's trust
+  store and a pilot test account. An HTTP client is not a browser check.
+- A rehearsal on a throwaway host does not count for the pilot host.
 
 ## Rules
 
@@ -21,6 +35,9 @@ looking at a real browser: the product cannot verify it, and the throwaway test 
 
 ## 1. Before you start
 
+- [ ] The user supplied: access to the pilot host, the host name, the host certificate chain, the matching leaf private key
+  (placed on the host by path), the public root certificate, the bind address and the pilot test accounts. The CA's private
+  key is not handed over.
 - [ ] The pilot profile of 13.2 runs on the pilot host (`scripts/pilot-release.sh promote <tag>`,
   [pilot-operations.md](pilot-operations.md)).
 - [ ] The host name resolves on the private network, from the participant device, to `IDEAPOT_PILOT_BIND`.
@@ -88,7 +105,9 @@ failed record and add a new one; do not overwrite it.
 Fill one block per attempt. Copy it into the deployment record; this committed copy stays unfilled.
 
 - Date (ISO `YYYY-MM-DD`): `<operator>`
-- Operator (initials or pseudonym): `<operator>`
+- Run by (`agent` or `operator`): `<operator>`
+- Operator (initials or pseudonym, or `none` when an agent ran it): `<operator>`
+- Signed by the user on (ISO `YYYY-MM-DD`, filled by the user only, `user-signed`): `<user>`
 - Host name class: `private-network name recorded in the deployment record`
 - CA name label: `<operator>`
 - Certificate not-before / not-after: `<operator>`
@@ -108,7 +127,7 @@ Fill one block per attempt. Copy it into the deployment record; this committed c
 
 ## 6. Where to record it
 
-The operator's deployment record of the pilot host, the one that holds the host name, the endpoint and bucket and the
+The deployment record of the pilot host, the one that holds the host name, the endpoint and bucket and the
 release entries ([pilot-operations.md](pilot-operations.md), Release record and What the operator does (13.16)). It is kept
 outside the repository, never committed. Write a pass there with the date and the values above.
 

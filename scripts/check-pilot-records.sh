@@ -24,8 +24,10 @@ set -u
 #   pgrefused   exactly `verify-old-password exit 0` (the script exits 0 when the refusal is CONFIRMED)
 #   http403     HTTP status 401 or 403 (an S3 service refusing a signed request with the old key)
 #   http401     HTTP status 401 (the provider refusing the old key)
+#   runby       exactly `agent` or `operator` (who ran the steps; the refusal never echoes the value)
 #   decision    `not rotated in the pilot` or `migration plan: <reference>`
 SPEC=(
+  "record|run-by:runby user-signed:date"
   "backup-destination|destination:ident outside-checkout-and-rustfs:yes schedule:text keep-scheduled:n12 keep-pre-promotion:n5 date-installed:date"
   "backup-dry-run|backup-date:date backup-name:ident backup-outcome:ok verify-date:date verify-outcome:ok prune-date:date prune-outcome:ok"
   "secrets-backup|covered:text includes-cursor-key:yes includes-recovery-key:yes location:ident readers:text date:date tool:text"
@@ -42,7 +44,7 @@ SPEC=(
 )
 # Headings that are fixed text, not steps: the title (level 1) and these `##` sections.
 TITLE="Pilot records"
-PROSE_SECTIONS=("Rules" "Canary procedure")
+PROSE_SECTIONS=("Who runs it" "Rules" "Canary procedure")
 PLACEHOLDER='<operator>'
 HEAD_RE='^[0-9]+:[0-9a-f]{64}$'
 
@@ -103,6 +105,7 @@ validate() {
     pgrefused) [[ $v == "verify-old-password exit 0" ]] || { echo "must be exactly 'verify-old-password exit 0' (the refusal of the old password confirmed)"; return 1; } ;;
     http403) [[ $v == 401 || $v == 403 ]] || { echo "must be the HTTP status 401 or 403 the service answered to the old key"; return 1; } ;;
     http401) [[ $v == 401 ]] || { echo "must be the HTTP status 401 the provider answered to the old key"; return 1; } ;;
+    runby) [[ $v == agent || $v == operator ]] || { echo "must be agent or operator"; return 1; } ;;
     decision)
       [[ $v == "not rotated in the pilot" || $v =~ ^migration\ plan:\ .+ ]] \
         || { echo "must be 'not rotated in the pilot' or 'migration plan: <reference>'"; return 1; }
@@ -189,7 +192,7 @@ parse_sheet() { # parse_sheet <file>: also reports headings that are not allowed
         add "$file" "$n" "$cur" "subsection heading inside a step"
         cur='' kind=prose
       elif [[ -z $ok ]]; then
-        add "$file" "$n" "$s" "unknown section (not the title, Rules, Canary procedure or a step of the sheet)"
+        add "$file" "$n" "$s" "unknown section (not the title, Who runs it, Rules, Canary procedure or a step of the sheet)"
         cur='' kind=prose
       elif [[ $ok == step ]]; then
         if [[ -n ${step_line[$s]:-} ]]; then add "$file" "$n" "$s" "step appears twice (first at line ${step_line[$s]})"; fi
@@ -230,7 +233,8 @@ check_fields() {
       if [[ $mode == template ]]; then
         [[ $val == "$PLACEHOLDER" ]] || add "$file" "$vline" "$step.$name" "template field must be $PLACEHOLDER"
       elif is_placeholder "$val"; then
-        add "$file" "$vline" "$step.$name" "unfilled (placeholder $val)"
+        if [[ $step == record ]]; then add "$file" "$vline" "$step.$name" "unfilled (placeholder)"
+        else add "$file" "$vline" "$step.$name" "unfilled (placeholder $val)"; fi
       elif ! reason=$(validate "$type" "$val"); then
         add "$file" "$vline" "$step.$name" "$reason"
       fi
@@ -308,6 +312,7 @@ sample() { # sample <type> -> a valid value
     pgrefused) echo "verify-old-password exit 0" ;;
     http403) echo 403 ;;
     http401) echo 401 ;;
+    runby) echo agent ;;
     decision) echo "not rotated in the pilot" ;;
   esac
 }
@@ -427,6 +432,36 @@ self_test() {
   extra_template "template with a secret in prose" 1 'secret: contains a PEM block marker in text' "-----""BEGIN PRIVATE KEY-----"
   extra_template "template with a key in prose" 1 'secret: looks like an API key' "token sk""-abcdefgh"
   tmutate "template with a secret in a value" 'secret: looks like an API key' backup-destination.destination "sk""-abcdefgh"
+
+  # The record signature: who ran the steps and the date the user signed.
+  mutate "unsigned record" 'record.user-signed: unfilled' record.user-signed '<operator>'
+  mutate "empty signature" 'record.user-signed: not a valid ISO date' record.user-signed ''
+  mutate "marker in record.run-by is not echoed" 'record.run-by: unfilled \(placeholder\)$' record.run-by '<private-handle>'
+  mutate "marker in record.user-signed is not echoed" 'record.user-signed: unfilled \(placeholder\)$' record.user-signed '<private-handle>'
+  reset
+  OVR["record.user-signed"]="<private-handle>"
+  gen_sheet "$dir/m.md" fill
+  total=$((total + 1))
+  if bash "$me" --file "$dir/m.md" 2>&1 | grep -q 'private-handle'; then echo "self-test FAIL: placeholder marker echoed"; fails=$((fails + 1)); fi
+  reset
+  mutate "signature in the future" 'record.user-signed: date is in the future' record.user-signed '2999-01-01'
+  mutate "impossible signature date" 'record.user-signed: not a valid ISO date' record.user-signed '2026-02-30'
+  mutate "signature is a name" 'record.user-signed: not a valid ISO date' record.user-signed 'the user'
+  mutate "bad runner" 'record.run-by: must be agent or operator' record.run-by someone
+  mutate "runner unfilled" 'record.run-by: unfilled' record.run-by '<operator>'
+  accept "operator run" record.run-by operator
+  gen_sheet "$dir/m.md" fill "" "record.user-signed"
+  expect "missing signature field" 1 'record.user-signed: field missing' --file "$dir/m.md"
+  gen_sheet "$dir/m.md" fill "" "record.run-by"
+  expect "missing run-by field" 1 'record.run-by: field missing' --file "$dir/m.md"
+  gen_sheet "$dir/m.md" fill "record"
+  expect "missing record step" 1 'record: step missing' --file "$dir/m.md"
+  reset
+  OVR["record.run-by"]="somebody-zq"
+  gen_sheet "$dir/m.md" fill
+  total=$((total + 1))
+  if bash "$me" --file "$dir/m.md" 2>&1 | grep -q 'somebody-zq'; then echo "self-test FAIL: bad runner value echoed"; fails=$((fails + 1)); fi
+  reset
 
   # Default check: missing parts.
   gen_sheet "$dir/m.md" fill "rotation-openai-key"

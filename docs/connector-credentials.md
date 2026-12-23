@@ -307,8 +307,24 @@ logs and ledger are in [connector-live-check.md](connector-live-check.md). This
 section holds the **execution record**.
 
 The record below is an **unfilled template**: every `<operator>` is unobserved and
-nothing here is a pass. The evidence is the operator's own statement after seeing the
-real services answer; the product cannot verify it.
+nothing here is a pass. The evidence is what was observed when the real services
+answered, by an agent or by the operator, signed by the user once; the product cannot
+verify it.
+
+### Who runs it
+
+- An agent may run and observe every machine step of the check (see
+  [connector-live-check.md](connector-live-check.md)); the operator may run them
+  instead. `run-by` says which: `agent` or `operator`.
+- The user supplies first: the test repository and a token with `Contents` and
+  `Metadata` read, and a Slack bot token with `channels:read`, `groups:read`,
+  `channels:history`, `groups:history` and `users:read`.
+- The user signs the record once: `user-signed` is an ISO date, not in the future. An
+  agent never fills it. A record without it is complete as a run and is not a pass.
+- A browser observation is made in a real browser engine the agent drives, with the
+  internal CA in that browser's trust store and a pilot test account. An HTTP client is
+  not a browser check.
+- A rehearsal on a throwaway host does not count for the pilot host.
 
 ### Rules for the record
 
@@ -330,8 +346,11 @@ real services answer; the product cannot verify it.
   real service behaved differently from the fake host (a different status, shape,
   reason, ordering or a missing field), else `no`; every `yes` has a row in the
   differences table.
-- Operator (initials or pseudonym): `<operator>`. Dates (ISO `YYYY-MM-DD`): GitHub run
+- Run by (`agent` or `operator`): `<operator>`. Operator (initials or pseudonym, or
+  `none` when an agent ran it): `<operator>`. Dates (ISO `YYYY-MM-DD`): GitHub run
   `<operator>`, Slack run `<operator>`, cleanup `<operator>`.
+- Signed by the user on (ISO `YYYY-MM-DD`, filled by the user only, `user-signed`):
+  `<user>`.
 
 ### Scenario results
 
@@ -445,7 +464,7 @@ Anchors (a file with a line number): **DW** = `_bmad-output/initiative-ideapot-s
 
 ### Pass rule
 
-The operator's step passes only when **all** of these hold, observed by the operator:
+The live step passes only when **all** of these hold, observed by the agent or the operator:
 
 1. Every row of the scenario tables is `yes`, except G17 (probably `not-applicable`) and
    the rows G18, S14, S15 that may be `not-triggered`, each with its reason; no row is
@@ -460,7 +479,8 @@ The operator's step passes only when **all** of these hold, observed by the oper
 6. Cleanup is done (section 7 of the live check): tokens revoked, files removed, the
    pilot has no connector configured, `git status --porcelain` shows only this file, and
    `bash scripts/check-connector-override.sh` exits 0.
-7. The operator signs the record: initials and the dates above.
+7. The record names who ran it (`run-by`) and the dates above, and the user has signed it
+   (`user-signed`). An unsigned record is complete as a run and is not a pass.
 
 A difference is **not** a failure of the live check: it is the result the check exists to
 find. A row that was not observed is a `no`, and `no` is not a pass.
@@ -468,10 +488,10 @@ find. A row that was not observed is a `no`, and `no` is not a pass.
 ### Where this is recorded, and what follows
 
 Fill this section in place in `docs/connector-credentials.md` and commit it; it holds no
-identifier, secret or message text. The operator also returns the differences table to the
-agent (the file itself is enough).
+identifier, secret or message text. The differences table goes to the follow-up (the file
+itself is enough).
 
-Ticket 11.14 **stays in progress after the operator's run**. The follow-up is the agent's:
+Ticket 11.14 **stays in progress after the live run**. The follow-up is the agent's:
 for every difference marked `differs`, add a fixture to the fake host or workspace
 (`e2e/fixtures/connector-git.json`, `e2e/fixtures/connector-slack.json`,
 `crates/adapters/src/connector/fake_git.rs`, `fake_slack.rs`) and an adapter test

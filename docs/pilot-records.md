@@ -1,10 +1,22 @@
 # Pilot records
 
-The operator's record of the pilot's backup, restore and secret rotation runs (ticket 13.17), and the canary procedure that
-proves a restore keeps what was withdrawn. It is part of the operating documentation: the procedures are in
-[pilot-operations.md](pilot-operations.md) (Backups, Restore, Recovery record, Secrets); this file holds what the operator
-observed when running them on the pilot host. The committed file is an **unfilled template**; the operator fills it in
-place and the 13.17 acceptance is that `scripts/check-pilot-records.sh` passes on the filled sheet.
+The record of the pilot's backup, restore and secret rotation runs (ticket 13.17), and the canary procedure that proves a
+restore keeps what was withdrawn. It is part of the operating documentation: the procedures are in
+[pilot-operations.md](pilot-operations.md) (Backups, Restore, Recovery record, Secrets); this file holds what was observed
+when running them on the pilot host. The committed file is an **unfilled template**; the run is filled in place and the
+13.17 acceptance is that `scripts/check-pilot-records.sh` passes on the filled sheet, which the user has signed.
+
+## Who runs it
+
+- An agent may run and observe every machine step of this sheet: the backups, the restore, the rotations and the canary's
+  commands. The operator may run them instead; the `record` step says which with `run-by` (`agent` or `operator`).
+- The user supplies first: access to the pilot host, backup and recovery storage access, three test accounts (the owner, A and B of the canary) and the
+  new credentials the rotations install. The user decides the retention and the `CURSOR_KEY` decision.
+- The user signs the record once: `user-signed` in the `record` step is an ISO date, not in the future. An agent never fills
+  it. A sheet without it is refused by the checker; a record without it is complete as a run and is not a pass.
+- A browser observation (the canary's step 9) is made in a real browser engine the agent drives, with the internal CA in that
+  browser's trust store and the three test accounts. An HTTP client is not a browser check.
+- A rehearsal on a throwaway host does not count for the pilot host.
 
 ## Rules
 
@@ -42,8 +54,9 @@ place and the 13.17 acceptance is that `scripts/check-pilot-records.sh` passes o
 
 The restore's claim is that restrictions made **after** the backup are replayed: a stopped share stays stopped and a removed
 member stays removed. The canary proves it on the pilot's own data with real accounts. The check is **manual by design**:
-the product's read and share operations are web server functions reached by a signed-in browser session, so a script cannot
-show what a person sees; the checker only records the person's answer.
+the product's read and share operations are web server functions reached by a signed-in browser session, so a script
+without a browser cannot show what a signed-in member sees; step 9 is a browser observation (see Who runs it), and the
+checker only records the answer.
 
 You need three real, existing pilot accounts: the **owner**, **A** and **B**. All commands run from the checkout with the
 pilot's variables set, through the release wrapper as in Backups and Restore. Look the account ids up in the database the
@@ -94,7 +107,16 @@ explicitly with two recipients. **A** is removed from the topic after the backup
      `no`.)
    If either is not denied the replay failed in a way the gate did not catch: write `no`, do not reopen the restored project
    to anyone, and treat it as a defect.
-10. Fill the `canary` step (topic label, who opened it as A and as B, the date) and tear the isolated project down.
+10. **The user's own check.** The user opens the withdrawn share with a real account and sees the denial themselves. Do not
+    tear the isolated project down and do not sign the sheet before that.
+11. Fill the `canary` step (topic label, who opened it as A and as B, the date) and tear the isolated project down.
+
+## record
+
+_Who ran the steps of this sheet and when the user signed it. Once for the whole sheet. `run-by` is `agent` or `operator`; `user-signed` is filled by the user only, never by an agent, and is an ISO date that is not in the future. A sheet without it is refused._
+
+- run-by: <operator>
+- user-signed: <operator>
 
 ## backup-destination
 
@@ -163,7 +185,7 @@ _One real restore into a fresh isolated project (Restore), with the numbers it p
 
 ## canary
 
-_The manual check of the canary procedure, steps 9 and 10. `member-denied` is A's denial of the topic, `share-denied` is B's denial of the item while still a member. Record the topic by its label, never its content._
+_The manual check of the canary procedure, steps 9 to 11. `member-denied` is A's denial of the topic, `share-denied` is B's denial of the item while still a member. Record the topic by its label, never its content._
 
 - topic-label: <operator>
 - opened-by-a: <operator>

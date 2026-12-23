@@ -1,14 +1,34 @@
 # Pilot operations envelope run
 
-Checklist and record form for ticket 13.16. The operator measures a sample of the materials that will go into the pilot,
-decides the OQ-5 input budget values and applies them, performs one deployment with a migration and one rollback on the
-pilot host, and records one alert that actually fired. The agent only prepares this sheet and the measurement script
-`scripts/measure-pilot-sample.sh`. The procedures themselves are in [pilot-operations.md](pilot-operations.md); this sheet
-holds what the operator observed and never repeats them.
+Checklist and record form for ticket 13.16. A sample of the materials that will go into the pilot is measured, the OQ-5
+input budget values are decided and applied, one deployment with a migration and one rollback are performed on the pilot
+host, and one alert that actually fired is recorded. The measurement script is `scripts/measure-pilot-sample.sh`. The
+procedures themselves are in [pilot-operations.md](pilot-operations.md); this sheet holds what was observed and never
+repeats them.
 
-This sheet is an **unfilled template**. Nothing here is a pass. The evidence is the operator's own statement made after
-running the steps on the real host; the product cannot verify it, and the rehearsals of `scripts/verify-pilot-ops.sh` on
-synthetic data are not evidence for the pilot host.
+This sheet is an **unfilled template**. Nothing here is a pass. The evidence is what was observed when the steps ran on the
+real host, by an agent or by the operator, signed by the user once (see Who runs it); the product cannot verify it, and the
+rehearsals of `scripts/verify-pilot-ops.sh` on synthetic data are not evidence for the pilot host.
+
+## Who runs it
+
+- An agent may run and observe every machine step of this sheet: the measurement, applying the decided values, the
+  promotion, the rollback and the alert provocation. The operator may run them instead; the record says which with
+  `run-by` (`agent` or `operator`).
+- The user supplies first (see Before you start): access to the pilot host, the sample directory, Prometheus access and the
+  release images. The user then decides, after the measurement and before the values are applied: the OQ-5 budget values,
+  the alert thresholds, the alert owner and the notification channel. An agent never decides these.
+- The user signs the record once: `user-signed` is an ISO date, not in the future. An agent never fills it. A record
+  without it is complete as a run and is not a pass.
+- A browser observation (the participant-facing check of section 3) is made in a real browser engine the agent drives, with
+  the internal CA in that browser's trust store and a pilot test account. An HTTP client is not a browser check.
+- A rehearsal on a throwaway host does not count for the pilot host.
+
+## Before you start
+
+The user supplied: access to the pilot host, the sample directory, Prometheus access and the release images (tags A and B
+of section 3). The OQ-5 values (section 1b) are decided by the user after the measurement of section 1 and before section 2
+applies them; the alert thresholds, owner and channel (section 5) are decided by the user before the alert is provoked.
 
 ## Rules
 
@@ -45,7 +65,9 @@ checks the script itself (it runs in `cargo xtask verify`).
 ### 1a. Result form (copy the printed numbers)
 
 - Date (ISO `YYYY-MM-DD`): `<operator>`
-- Operator (initials or pseudonym): `<operator>`
+- Run by (`agent` or `operator`): `<operator>`
+- Operator (initials or pseudonym, or `none` when an agent ran it): `<operator>`
+- Signed by the user on (ISO `YYYY-MM-DD`, filled by the user only, `user-signed`; once for the whole record): `<user>`
 - Sample size label (how it was chosen, no names): `<operator>`
 - files / empty-files / symlinks-skipped: `<operator>`
 - all.bytes-p50 / p90 / p99 / max: `<operator>`
@@ -197,7 +219,8 @@ Record:
 
 ## 6. Pass rule
 
-13.16 passes when the operator states all of the following, each from the observations above:
+13.16 passes when the user has signed the record (`user-signed`) and the record states all of the following, each from the
+observations above:
 
 1. Section 1 has a measurement result and a dated decision for each OQ-5 key that changed, and a `kept` with a reason for the
    rest you reviewed; each decision names where it came from.
@@ -214,15 +237,15 @@ and run the step again.
 
 ## 7. Where to record it
 
-The operator's deployment record of the pilot host, the one that holds the host name, the endpoint and bucket and the
+The deployment record of the pilot host, the one that holds the host name, the endpoint and bucket and the
 release entries ([pilot-operations.md](pilot-operations.md), Release record and What the operator does (13.16); see also
 [pilot-records.md](pilot-records.md) for the conventions of the other pilot records). It is kept outside the repository and
 never committed. Copy the result and decision blocks there with their dates. The committed copy of this sheet stays
 unfilled; the only repository changes the run makes are the budget file's values and `basis`, with the decision date in
 the commit message.
 
-No script checks that the committed copy stays unfilled or that a filled copy is complete; the operator's statement is
-the evidence.
+No script checks that the committed copy stays unfilled or that a filled copy is complete; the observations and the user's
+signature are the evidence.
 
 This record unblocks ticket 13.17 (backup, restore and rotation records on the pilot host, which use the release and the
 budget this run left in place) and, through it, 11.14.

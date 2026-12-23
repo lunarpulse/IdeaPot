@@ -1,12 +1,24 @@
 # Hosted CI evidence
 
-Pre-run checklist and result record for ticket 13.8. The administrator runs `CI` and `Determinism Guards` on the hosted
-repository and reads the results; the agent only prepares this sheet, and fixes a failure that occurs only on the hosted
-runner when the administrator hands over its log. Decision D81 (2026-12-16): hosted CI is a **private GitHub repository
-with GitHub Actions**; a result from any other remote (for example the earlier Gitea runs) is not evidence for it.
+Pre-run checklist and result record for ticket 13.8. `CI` and `Determinism Guards` are run on the hosted repository and
+their results read. Decision D81 (2026-12-16): hosted CI is a **private GitHub repository with GitHub Actions**; a result
+from any other remote (for example the earlier Gitea runs) is not evidence for it.
 
 This sheet is an **unfilled template**. Nothing here is a pass: a run counts only when its job states below are read from
-the hosted run page for the target SHA.
+the hosted run page for the target SHA, and the record is signed by the user once.
+
+## Who runs it
+
+- An agent may run and observe every machine step of this sheet: push, read the Actions runs and job logs, download the
+  artifacts and fix a failure that occurs only on the hosted runner. The agent pushes only after the user has approved
+  that push and its run; reading an existing run needs no approval. The administrator may do it instead; the record says
+  which with `run-by` (`agent` or `operator`).
+- The user supplies first: push access and Actions read access to the private GitHub repository.
+- The user signs the record once: `user-signed` is an ISO date, not in the future. An agent never fills it. A record
+  without it is complete as a run and is not a pass.
+- The e2e jobs' browser results are read from the job log and artifact of a run in a real browser engine; an HTTP client
+  is not a browser check.
+- A rehearsal or a result on a throwaway host or other remote does not count for the pilot.
 
 ## Rules
 
@@ -138,14 +150,16 @@ log to the agent.
 ## 7. Result record (fill after the runs)
 
 - Date: `<date>`
+- Run by (`agent` or `operator`): `<operator>`
+- Signed by the user on (ISO `YYYY-MM-DD`, filled by the user only, `user-signed`): `<user>`
 - Remote: `<remote>`
 - Target SHA: `<sha>`
 - `CI` run ID and URL: `<id> <url>`
 - `Determinism Guards` run ID and URL: `<id> <url>`
 - Outcome per job and backend: the two tables above; for a remaining failure write only the last failed step and the action
   needed, not a log dump.
-- Fix at a hosted-only failure: the fixing SHA and its run IDs (the administrator reruns the fixed commit and reads its
-  result; the earlier failed run stays recorded).
+- Fix at a hosted-only failure: the fixing SHA and its run IDs (the fixed commit is rerun and its result read; the earlier
+  failed run stays recorded).
 - Reruns (links): `<links>`
 - Verdict: `<both workflows green at the target SHA | not yet>` — "green" only when every job in section 4 is `success` and
   the `pg` and `turso (smoke)` columns in section 5 passed. The scheduled full Turso result is recorded but does not decide the verdict.

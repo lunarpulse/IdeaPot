@@ -11,7 +11,8 @@ fill the copy. `scripts/check-pilot-evaluation.sh --template` checks that this c
 unfilled template; `--self-test` tests the checker. Both run in `cargo xtask verify`. Filled copies are not part of
 `cargo xtask verify`: `scripts/check-pilot-evaluation.sh --filled <path>` checks a filled copy of the real-model
 checklist (the copy of that section alone, or the whole document) when the operator runs it: every item has exactly one
-outcome, no placeholder is left, the two person items are not `passed` without a confirming pseudonym, and no field
+outcome, no placeholder is left, `run-by` is `agent` or `operator`, `user-signed` is an ISO date that is not in the future,
+the two person items are not `passed` without a confirming pseudonym, and no field
 holds a handle, e-mail, key, token or URL. Its problem lines name the line, the field and a fixed reason, never the
 content. The checker is offline and only reads the file. The run itself is described in "Real-model run (ticket 13.20)".
 
@@ -46,8 +47,9 @@ content. The checker is offline and only reads the file. The run itself is descr
 ## Procedure
 
 1. **Sample and when.**
-   - The real-model checklist (below) is run **once on a synthetic case** by the operator as 13.20, with the real model,
-     after the SM-C1 record of 14.10 exists.
+   - The real-model checklist (below) is run **once on a synthetic case** as 13.20, with the real model, by an agent or by
+     the operator. It does not wait for the SM-C1 record: the SM-C1 session is ticket 16.2, and the two person items stay
+     `not checked` here and are answered in 16.4.
    - The evaluation of the **real case** is run as 16.1, after the pilot readiness steps (13.15, 13.16, 13.17), the
      13.20 checklist run, the connector inputs epic (including the live GitHub and Slack check, 11.14) and the audit and
      deletion epic are done, and the DF-3 data processing approval for the topic is recorded.
@@ -101,15 +103,25 @@ content. The checker is offline and only reads the file. The run itself is descr
 
 ## Real-model run (ticket 13.20)
 
-The one run of the real-model checklist on a synthetic case, after the SM-C1 record of 14.10 exists. The run records
-what the real model did on the screens; it never retries toward a good result and never scores a person.
+The one run of the real-model checklist on a synthetic case. It does not wait for the SM-C1 record (ticket 16.2). The run
+records what the real model did on the screens; it never retries toward a good result and never scores a person.
 
-**Who.** The user runs it, as the operator, with a facilitator who observes and keeps the copy. The facilitator fills only
-the run fields and the notes the operator dictates; the facilitator is not a participant. The affected person for the SM-C2
+**Who.** An agent may run every machine step and observe the screens in a real browser engine it drives (the internal CA in
+that browser's trust store, the synthetic case's test accounts; an HTTP client is not a browser check), and the record says
+so with `run-by: agent`. The operator may run it instead (`run-by: operator`), with a facilitator who observes and keeps the
+copy. The user supplies first: the approved model key, the endpoint and the purpose, and decides the data processing
+approval. The user signs the record once: `user-signed` is an ISO date, not in the future; an agent never fills it, and a
+record without it is complete as a run and is not a pass. A rehearsal on a throwaway host does not count for the pilot host.
+The facilitator fills only the notes the operator dictates; the facilitator is not a participant. The affected person for the SM-C2
 item and the Korean reader for the Korean-meaning item are **real people** who take part and answer in their own words,
 on their own copy or aloud. An agent or the facilitator never answers for either of them and never fills `confirmed-by`
-for them: that field receives only the pseudonym the person gives themselves, written by the person or dictated by them.
-If either person is not present, the item stays `not checked` with `confirmed-by` set to `none`.
+for them. In the 13.20 run, whoever runs it, both items are always `not checked` with `confirmed-by: none`: no person
+takes part in this synthetic run, and nobody is recorded as confirming. The items are answered in 16.4 with the same
+checklist: there that field receives only the pseudonym the person gives themselves, written by the person or dictated by
+them, and the item may be `passed` only then.
+
+In the agent-run path (`run-by: agent`) the agent drives and no facilitator is present. It stops at the first incident
+(the stop conditions of Rules), records its time and kind only, and applies the stop and disposal rules below.
 
 **Outcome words.** Exactly one per item. `passed`: the screen did what the check says, seen in this run. `failed`: it did
 not. `not checked`: nobody looked, for example no Korean reader took part. `not run`: the situation the check needs could
@@ -118,13 +130,11 @@ not be produced in this run, for example the limit was not run out. `not sure`: 
 
 **Prerequisites** (stop and do not start if one is missing):
 
-1. The SM-C1 record of 14.10 exists (the Notes entry of the epic that ran the session, made with
-   `epic-facilitation-initiative/internal-use-2/record-template.md`). Cite it in the run notes only as
-   `SM-C1 record: <date or reference label>`, for example the session date; copy none of its content.
+1. The user supplied the approved model key, the endpoint and the purpose (see Who).
 2. A real model is configured, by variable **name** only; never write or paste a value: `OPENAI_API_KEY`, `OPENAI_MODEL`
    (default `gpt-6-luna`) and `OPENAI_BASE_URL` (the direct endpoint named in the data processing approval). A written
-   data processing approval that names the topic, the model and the purpose exists (the 14.10 approval covers the two
-   synthetic topics, `gpt-6-luna` and purpose `demo`; a different model or purpose needs a new approval first). The running
+   data processing approval that names the topic, the model and the purpose exists (decided by the user; a model or purpose
+   the approval does not name needs a new approval first). The running
    `app` container holds the key: check it as `docs/internal-use.md` says (Branch A: the approved endpoint, the model and a
    non-zero key length; the key is never printed). `OTEL_EXPORTER_OTLP_ENDPOINT` stays empty and the observability profile
    stays off.
@@ -139,10 +149,10 @@ not be produced in this run, for example the limit was not run out. `not sure`: 
    The topic and everything typed hold no real team material or personal data, including every question sent to the model
    (it leaves for the provider). Write the stack in `backend`: `postgres`, unless a Turso dry run has passed the whole
    script (`docs/internal-use.md`, Turso option).
-6. The people who must confirm are known by pseudonym (P1 … Pn) and present for their items, or their items are planned as
-   `not checked`.
+6. In 13.20 the two person items are planned as `not checked`. (In 16.4 the people who must confirm are known by pseudonym
+   (P1 … Pn) and present for their items.)
 
-**The run** (the operator drives; the facilitator watches and writes only outcome words and screen or area names). Do the
+**The run** (the agent or the operator drives; the facilitator, when there is one, watches and writes only outcome words and screen or area names). Do the
 items in this order; one outcome each. A screen name is a note, never what the screen said.
 
 1. `progress`: open **Private questions**, send a question with **Ask privately**, and watch while it waits. Look at: a
@@ -195,26 +205,27 @@ model (a screen error before sending), and then it is the only one recorded.
 **The filled copy and the checker.**
 
 1. Copy the Real-model checklist section outside the repository (the operator's device) and fill the run fields
-   (`run-date` as YYYY-MM-DD, `model`, `locale` `en` or `ko`, `backend`, `case-kind` `synthetic`, `run-by` a role) and each
-   item's `outcome` and `note`. `confirmed-by` is a pseudonym P<n> only when that person has given their confirmation;
-   otherwise `none`. Do not write handles, e-mail addresses, keys, tokens, URLs or any content; a note is at most a screen or
+   (`run-date` as YYYY-MM-DD, `model`, `locale` `en` or `ko`, `backend`, `case-kind` `synthetic`, `run-by` `agent` or
+   `operator`) and each item's `outcome` and `note`. `user-signed` is left for the user, who writes the ISO date once when
+   signing the record. For 13.20 the two person items are `not checked` and `confirmed-by` is `none`. (In 16.4,
+   `confirmed-by` is a pseudonym P<n> only when that person has given their confirmation; otherwise `none`.) Do not write handles, e-mail addresses, keys, tokens, URLs or any content; a note is at most a screen or
    area name.
 2. Run `scripts/check-pilot-evaluation.sh --filled <path>` on the copy. It must exit 0 before the copy is filed. It checks
    the structure and the person gate only; it cannot tell who the pseudonym is. That the pseudonym is the real
    person who confirmed stays the user's responsibility and is signed off with the facilitator.
 3. Follow Recording: file the sanitized copy in the deployment record (the one copy that is kept), delete every working copy
    and confirm that they are gone. Add one line to the Notes of epic pilot readiness (the epic that holds 13.20), in the form
-   of the Notes line in Recording with `synthetic`, plus `SM-C1 record: <date or reference label>` and the outcome counts per
-   word; no content.
+   of the Notes line in Recording with `synthetic`, plus the outcome counts per word; no content.
 
 **Findings become tickets.** Each `failed` item, and each `not sure` the user wants followed up, becomes one ticket in the
 epic that owns the screen. The ticket names the checklist item, the screen or area, the date of the run and the epic
 that owns the screen, and never the text the model or a person wrote. The user decides priority; a finding is not
 resolved by editing or re-running the output.
 
-**Closing.** The ticket 13.20 is closed only by the user, after the filled copy passes `--filled`, is filed, and every
-item holds an outcome from this run. A run in which the two person items are `not checked` is complete as a record; it is not
-a pass, and the existing SM-C1 and SM-C2 waiver is unchanged.
+**Closing.** The ticket 13.20 is closed only by the user, after the filled copy is signed (`user-signed`), passes
+`--filled`, is filed, and every item holds an outcome from this run. In 13.20 the two person items are `not checked` with
+`confirmed-by: none`; the run is complete as a record, they are answered in 16.4, and the existing SM-C1 and SM-C2 waiver
+is unchanged.
 
 ## Participant form
 
@@ -277,8 +288,8 @@ field.
 
 ## Real-model checklist
 
-Copy this section outside the repository. The operator runs it with the real model and a screen open, once on a
-synthetic case (13.20) and again for the real case. Fill each outcome with exactly one of `passed`, `failed`,
+Copy this section outside the repository. For the synthetic case (13.20) an agent or the operator runs it with the real
+model and a screen open; for the real case (16.1) only the operator runs it. Fill each outcome with exactly one of `passed`, `failed`,
 `not checked`, `not run` or `not sure`, and each note with a screen or area name only, never content. An agent may check
 presence and wording on a screen; an agent or the facilitator never fills `confirmed-by` and never marks the two person
 items passed for a person. `confirmed-by` is a pseudonym P<n>, or `none` when that person did not confirm. The steps are in
@@ -290,6 +301,7 @@ items passed for a person. `confirmed-by` is a pseudonym P<n>, or `none` when th
 - backend: <facilitator>
 - case-kind: <facilitator>
 - run-by: <facilitator>
+- user-signed: <user>
 - answer-uncertainty.check: The real model's answer states what it is unsure of and does not present a guess as settled.
 - answer-uncertainty.outcome: <facilitator>
 - answer-uncertainty.note: <facilitator>

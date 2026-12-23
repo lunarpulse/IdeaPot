@@ -9,7 +9,7 @@
 #   --file       the file to check (default docs/pilot-evaluation.md); always checked as a template.
 #   --filled     exit 0 when a FILLED copy of the Real-model checklist (ticket 13.20; the whole document or just that
 #                section, any other section is ignored) is complete: every checklist field exactly once, no placeholder left,
-#                one outcome per item from passed, failed, not checked, not run, not sure; the two person items
+#                `run-by` is agent or operator and `user-signed` an ISO date not in the future (an agent never fills it); one outcome per item from passed, failed, not checked, not run, not sure; the two person items
 #                (korean-meaning, sm-c2-affected-person) are `passed` only when `confirmed-by` names a pseudonym P<n> (`none`
 #                otherwise); values hold no handle, e-mail, key, token or URL and stay short. Not part of `cargo xtask verify`
 #                (a filled copy lives outside the repository). Cannot be combined with --file or --template.
@@ -38,7 +38,7 @@ participant+=" korean-meaning.question:f korean-meaning.response:b"
 participant+=" sm-c2-affected-person.question:f sm-c2-affected-person.response:b self-confirmed:b"
 FIELDS[participant-form]=$participant
 FIELDS[facilitator-observation-form]="date:b session-label:b participants:b locale-and-width:b model-used:b approval-date:b stages-observed:b stuck-points:b questions-received:b participants-answered-themselves:b incidents:b unrecorded-participants:b no-recording:b no-input-logging:b telemetry-export-off:b signed-off:b"
-checklist="run-date:b model:b locale:b backend:b case-kind:b run-by:b"
+checklist="run-date:b model:b locale:b backend:b case-kind:b run-by:b user-signed:b"
 for item in answer-uncertainty missing-perspectives-notice progress limit-exhaustion non-judging-wording \
   no-preselected-verification automatic-question-reasons answer-locale korean-meaning sm-c2-affected-person; do
   checklist+=" $item.check:f $item.outcome:b $item.note:b"
@@ -107,6 +107,7 @@ check_file() {
     if [[ -n ${seen_field[$k]:-} ]]; then add "$file" "$n" "$k" "appears twice"; continue; fi
     seen_field[$k]=$n
     ph=${sec_ph[$cur]}
+    [[ $k == real-model-checklist.user-signed ]] && ph='<user>'
     if [[ ${kind[$k]} == f ]]; then
       if [[ -z $val ]]; then add "$file" "$n" "$k" "fixed text blank"
       elif [[ $val =~ ^\<[^\>]*\>$ ]]; then add "$file" "$n" "$k" "fixed text is a placeholder"; fi
@@ -125,6 +126,19 @@ check_file() {
       [[ -n ${seen_field[$sl.${f%:*}]:-} ]] || add "$file" 0 "$sl.${f%:*}" "missing"
     done
   done
+}
+
+is_date() { # YYYY-MM-DD naming a real day
+  local y m d max
+  [[ $1 =~ ^([0-9]{4})-([0-9]{2})-([0-9]{2})$ ]] || return 1
+  y=$((10#${BASH_REMATCH[1]})) m=$((10#${BASH_REMATCH[2]})) d=$((10#${BASH_REMATCH[3]}))
+  ((m >= 1 && m <= 12 && d >= 1)) || return 1
+  case $m in
+    2) if ((y % 4 == 0 && (y % 100 != 0 || y % 400 == 0))); then max=29; else max=28; fi ;;
+    4 | 6 | 9 | 11) max=30 ;;
+    *) max=31 ;;
+  esac
+  ((d <= max))
 }
 
 # leak_reason <value>: prints a fixed reason when the value looks like an identifier or a secret, nothing otherwise.
@@ -200,6 +214,11 @@ check_filled() {
     if [[ -n $reason ]]; then add "$file" "$n" "$k" "$reason"; continue; fi
     case $name in
       run-date) [[ $val =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || add "$file" "$n" "$k" "not a date YYYY-MM-DD" ;;
+      run-by) [[ $val == agent || $val == operator ]] || add "$file" "$n" "$k" "not an allowed value (agent or operator)" ;;
+      user-signed)
+        if ! is_date "$val"; then add "$file" "$n" "$k" "not a real date YYYY-MM-DD"
+        elif [[ $val > $(date +%F) ]]; then add "$file" "$n" "$k" "date is in the future"; fi
+        ;;
       locale) [[ $val == en || $val == ko ]] || add "$file" "$n" "$k" "not an allowed value (en or ko)" ;;
       backend) [[ $val == postgres || $val == turso ]] || add "$file" "$n" "$k" "not an allowed value (postgres or turso)" ;;
       case-kind) [[ $val == synthetic || $val == real ]] || add "$file" "$n" "$k" "not an allowed value (synthetic or real)" ;;
@@ -242,6 +261,7 @@ gen_doc() {
       for f in ${FIELDS[$sl]}; do
         name=${f%:*}
         if [[ ${f##*:} == f ]]; then printf -- '- %s: Fixed text?\n' "$name"
+        elif [[ $sl.$name == real-model-checklist.user-signed ]]; then printf -- '- %s: <user>\n' "$name"
         else printf -- '- %s: %s\n' "$name" "$ph"; fi
       done
       printf '\n'
@@ -263,7 +283,8 @@ gen_filled() {
         locale) printf -- '- %s: en\n' "$name" ;;
         backend) printf -- '- %s: postgres\n' "$name" ;;
         case-kind) printf -- '- %s: synthetic\n' "$name" ;;
-        run-by) printf -- '- %s: operator\n' "$name" ;;
+        run-by) printf -- '- %s: agent\n' "$name" ;;
+        user-signed) printf -- '- %s: 2026-12-23\n' "$name" ;;
         korean-meaning.outcome | sm-c2-affected-person.outcome) printf -- '- %s: not checked\n' "$name" ;;
         *.outcome) printf -- '- %s: passed\n' "$name" ;;
         *.confirmed-by) printf -- '- %s: none\n' "$name" ;;
@@ -326,6 +347,8 @@ self_test() {
   mutate "participant field empty" "participant-form.date: filled in a template" '0,/^- date: .*/s//- date:/'
   mutate "wrong placeholder" "participant-form.role: filled in a template" 's/^- role: .*/- role: <facilitator>/'
   mutate "facilitator field filled" "facilitator-observation-form.incidents: filled in a template" 's/^- incidents: .*/- incidents: one/'
+  mutate "user-signed with the facilitator placeholder" "real-model-checklist.user-signed: filled in a template" 's/^- user-signed: .*/- user-signed: <facilitator>/'
+  mutate "user-signed filled in a template" "real-model-checklist.user-signed: filled in a template" 's/^- user-signed: .*/- user-signed: 2026-12-23/'
   mutate "checklist field filled" "real-model-checklist.progress.outcome: filled in a template" 's/^- progress\.outcome: .*/- progress.outcome: passed/'
   mutate "fixed text blank" "participant-form.sm-3.question: fixed text blank" 's/^- sm-3\.question: .*/- sm-3.question:/'
   mutate "fixed text placeholder" "real-model-checklist.progress.check: fixed text is a placeholder" 's/^- progress\.check: .*/- progress.check: <facilitator>/'
@@ -394,6 +417,18 @@ self_test() {
   fmutate "note too long" "too long for a name" "s/^- progress\\.note: .*/- progress.note: $(printf 'a%.0s ' $(seq 1 45))/"
   fmutate "content in a fixed check field" "real-model-checklist.progress.check: looks like a URL" 's|^- progress\.check: .*|- progress.check: see https://zqfixed.example|' "zqfixed"
   fmutate "seeded handle in a note" "real-model-checklist.progress.note: looks like a handle" 's/^- progress\.note: .*/- progress.note: iu-zqdev screen/' "zqdev"
+
+  # The record signature.
+  fmutate "unsigned checklist" "real-model-checklist.user-signed: placeholder remains" 's/^- user-signed: .*/- user-signed: <user>/'
+  fmutate "empty signature" "real-model-checklist.user-signed: empty" 's/^- user-signed: .*/- user-signed:/'
+  fmutate "missing signature" "real-model-checklist.user-signed: missing" '/^- user-signed:/d'
+  fmutate "future signature" "real-model-checklist.user-signed: date is in the future" 's/^- user-signed: .*/- user-signed: 2999-01-01/'
+  fmutate "impossible signature date" "real-model-checklist.user-signed: not a real date" 's/^- user-signed: .*/- user-signed: 2026-02-30/'
+  fmutate "bad runner" "real-model-checklist.run-by: not an allowed value" 's/^- run-by: .*/- run-by: someone/' "someone"
+  fmutate "missing runner" "real-model-checklist.run-by: missing" '/^- run-by:/d'
+  gen_filled "$dir/ok5.md"
+  sed -i -e 's/^- run-by: .*/- run-by: operator/' "$dir/ok5.md"
+  expect "operator run is valid" 0 "" --filled "$dir/ok5.md"
 
   # The two human items: never passed without a confirming person.
   fmutate "korean passed with confirmed-by none" "real-model-checklist.korean-meaning.outcome: passed without a confirming person" \
