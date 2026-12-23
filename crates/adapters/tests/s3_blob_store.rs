@@ -1468,7 +1468,8 @@ async fn s3_marker_is_written_create_only_and_read_back() {
 async fn s3_marker_that_is_not_exactly_a_uuid_and_a_line_feed_is_integrity() {
     with_bucket(plain_bucket, |settings| async move {
         let store = connect(settings.clone()).await;
-        let id = Uuid::from_u128(0x32);
+        // Hex letters, so the upper-case spelling differs from the written one.
+        let id = Uuid::from_u128(0xabcd_ef32);
         let hyphenated = id.hyphenated().to_string();
         let invalid: Vec<(&str, Vec<u8>)> = vec![
             ("empty", Vec::new()),
