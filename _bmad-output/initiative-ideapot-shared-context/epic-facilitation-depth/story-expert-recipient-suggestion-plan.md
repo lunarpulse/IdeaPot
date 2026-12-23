@@ -3,7 +3,7 @@ title: 'AI가 전문가 요청 수신자 후보를 추천한다'
 type: 'feature'
 ticket: '13'
 created: '2026-12-22'
-status: in-review
+status: done
 risk: 'high'
 ---
 
@@ -37,3 +37,17 @@ risk: 'high'
 ## Residual risk
 
 성공한 호출의 결과는 저장하지 않으므로 응답이 유실되면 같은 ask를 다시 보낼 수 없고(차감 유지) 새 ask가 새 차감이다. 후보가 많아져 입력 예산을 넘으면 호출 전에 거절된다.
+
+## Review Triage Log
+
+### 2026-12-22 — Review pass
+- verdicts: 2 findings — patch 2
+- findings:
+  - `[P2]` `[patch]` A recommendation survived a changed eligibility reason; candidates are compared whole.
+  - `[P2]` `[patch]` The privacy test did not seed another member's private session; it does now.
+
+## Auto Run Result
+
+**Summary.** On request the model orders the eligible recipients; one debit, nothing preselected.
+
+**Verification.** clippy (pg features and wasm), workspace tests, memory/Turso/PostgreSQL conformance, xtask verify and the Turso compose e2e (381/381) passed at 492c0be; on PostgreSQL every spec that failed in the full run passed in the reruns.

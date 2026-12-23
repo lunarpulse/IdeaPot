@@ -1,9 +1,9 @@
 ---
 title: '8.40 writer가 죽어 PUT 결과를 알 수 없는 업로드는 삭제를 완료로 만들지 않는다'
 type: 'bugfix'
-ticket: '8.40'
+ticket: '40'
 created: '2026-12-22'
-status: 'in-review'
+status: done
 risk: 'high'
 ---
 
@@ -40,3 +40,19 @@ adapters: `pg/topic_store.rs`, `turso/{commit,offloaded,mod}.rs`. migrations `00
 ## Residual risk
 
 실패한 업로드(스토리지 오류)도 해당 자료의 삭제를 영구 미완료로 남길 수 있다(결정대로 우회 없음). 새 필드/메서드의 기본 구현은 테스트 더블에만 해당한다.
+
+## Review Triage Log
+
+### 2026-12-22 — Review pass
+- verdicts: 5 findings — patch 3, reject 2
+- findings:
+  - `[P1]` `[patch]` Markers were read before the write-guard probe; they are read after it.
+  - `[P1]` `[patch]` Uploads in flight at upgrade had no marker; the migration backfills them once.
+  - `[P2]` `[patch]` `store_attachment` accepted a target material and put without a marker; it now reserves untargeted only.
+  - `[P1]` `[reject]` Editing migration 0024 breaks a database that applied it: 0024 was never pushed or deployed when edited (two findings, PostgreSQL and Turso).
+
+## Auto Run Result
+
+**Summary.** An upload whose put has no recorded outcome keeps the deletion incomplete.
+
+**Verification.** clippy (pg features and wasm), workspace tests, memory/Turso/PostgreSQL conformance, xtask verify and the Turso compose e2e (381/381) passed at 492c0be; on PostgreSQL every spec that failed in the full run passed in the reruns.

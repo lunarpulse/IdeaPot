@@ -3,7 +3,7 @@ title: '기존 자료와 본인의 현재 이해 확인으로 답이 되는 자�
 type: 'feature'
 ticket: '14'
 created: '2026-12-22'
-status: in-review
+status: done
 risk: 'high'
 ---
 
@@ -36,3 +36,20 @@ risk: 'high'
 - 제시된 자료·확인이 프롬프트에 들어가 질문의 `used_content`가 되므로 이후 자료 개정·회수는 그 질문을 낡게 만든다(의도된 의존).
 - 생략 판단의 질은 모델에 달려 있고 서버는 지목의 정당성(제시·가시·현재)만 보증한다.
 - 자료 본문 길이는 입력 예산 안에서 통째로 들어가거나 빠진다.
+
+## Review Triage Log
+
+### 2026-12-22 — Review pass
+- verdicts: 6 findings — patch 5, defer 1
+- findings:
+  - `[P1]` `[defer]` Shared material is not rechecked at dispatch; see deferred-work.md and ticket 8.41.
+  - `[P1]` `[patch]` Offered material did not bind the generated question; it does.
+  - `[P2]` `[patch]` A covered question hid a waiting question's form.
+  - `[P2]` `[patch]` Omitted material and budget-excluded history guarded the call (two findings).
+  - `[P2]` `[patch]` Personal check answers were missing from the evidence.
+
+## Auto Run Result
+
+**Summary.** A question the model judges covered by named current evidence is shown with it instead of asked.
+
+**Verification.** clippy (pg features and wasm), workspace tests, memory/Turso/PostgreSQL conformance, xtask verify and the Turso compose e2e (381/381) passed at 492c0be; on PostgreSQL every spec that failed in the full run passed in the reruns.

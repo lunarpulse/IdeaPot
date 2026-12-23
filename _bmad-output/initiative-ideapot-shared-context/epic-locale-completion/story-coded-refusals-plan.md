@@ -3,7 +3,7 @@ title: '15.2 Server refusals travel as closed codes; the screen words them from 
 type: 'feature'
 ticket: '2'
 created: '2026-12-22'
-status: in-review
+status: done
 route: 'full'
 route_source: 'auto'
 risk: 'high'
@@ -79,3 +79,18 @@ The topic read and the workbench command refuse with `TopicUnavailable` (the fra
 ## Verification
 
 - `cargo check` and tests of `ideapot-wire`, `ideapot-application`, `ideapot-web` (server and web features), `ideapot-server` (including `attachment_access` and the `*_access` suites), `cargo xtask experience-check [--self-test]`, fmt and clippy, `typecheck` of `e2e`, then `handoff-redelivery.spec.ts` and the specs that read a refusal's body.
+
+## Review Triage Log
+
+### 2026-12-22 — Review pass
+- verdicts: 13 findings — patch 13
+- findings:
+  - `[P1]` `[patch]` Uncoded errors became definite; they are unknown outcomes again.
+  - `[P1]` `[patch]` An uncoded refusal kept a protected panel visible; it clears it.
+  - `[P2]` `[patch]` Session port, malformed topic id, unknown code wording, handoff settle, job frame arguments, Origin refusal, upload 401/403, extractor rejections, the history guard and the R1 gate (eleven findings).
+
+## Auto Run Result
+
+**Summary.** Refusals cross the server boundary as closed codes; the web words them from its catalog.
+
+**Verification.** clippy (pg features and wasm), workspace tests, memory/Turso/PostgreSQL conformance, xtask verify and the Turso compose e2e (381/381) passed at 492c0be; on PostgreSQL every spec that failed in the full run passed in the reruns.

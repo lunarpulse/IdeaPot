@@ -3,7 +3,7 @@ title: 'SSE 프레임 전달 시점의 세션 재검증'
 type: 'fix'
 ticket: '2'
 created: '2026-12-22'
-status: in-review
+status: done
 risk: 'high'
 ---
 
@@ -27,3 +27,18 @@ risk: 'high'
 - `SessionStore::live_until`(pg, turso, 테스트 fake)가 만료 시각을 반환하고, `AuthState::session_active`는 읽기 완료 후의 시계와 비교한다(대기 중 만료 차단).
 - 전달 시점 세션 확인에 5초 데드라인(`SESSION_CHECK_DEADLINE`): 초과 시 스트림 종료(fail closed).
 - 테스트는 sleep 대신 `ReadProbe`(후속 페이지 읽기 = enqueue 이후)로 동기화. 추가: `session_that_expires_while_the_store_read_waits_is_not_active`, `stalled_session_check_ends_the_stream`.
+
+## Review Triage Log
+
+### 2026-12-22 — Review pass
+- verdicts: 3 findings — patch 3
+- findings:
+  - `[P1]` `[patch]` Expiry was compared with a clock sampled before the session read; `live_until` now returns the expiry and it is compared after the read.
+  - `[P2]` `[patch]` A stalled session check left the body open; the check has a deadline and fails closed.
+  - `[P2]` `[patch]` The queued-frame test relied on a sleep; it now waits for the post-enqueue read.
+
+## Auto Run Result
+
+**Summary.** Every SSE frame is released only while its session is live at delivery time.
+
+**Verification.** clippy (pg features and wasm), workspace tests, memory/Turso/PostgreSQL conformance, xtask verify and the Turso compose e2e (381/381) passed at 492c0be; on PostgreSQL every spec that failed in the full run passed in the reruns.

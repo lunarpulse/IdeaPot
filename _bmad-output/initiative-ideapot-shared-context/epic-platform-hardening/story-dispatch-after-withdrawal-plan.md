@@ -1,9 +1,9 @@
 ---
 title: '승인 철회와 모델 dispatch의 순서 보장'
 type: 'fix'
-ticket: '9.3'
+ticket: '3'
 created: '2026-12-22'
-status: in-review
+status: done
 risk: 'high'
 ---
 
@@ -40,3 +40,19 @@ admission commit 뒤 dispatch 전에 같은 키의 승인 철회가 완료돼도
 - "진입"은 provider future의 첫 poll이다. 어댑터가 그 poll 안에서 요청을 보내므로 그 뒤의 철회는 이미 dispatch된 호출로 본다.
 - dispatch는 provider adapter 진입(future 첫 poll)에서 선형화된다. 첫 poll 이후 TLS 설정 등으로 바이트가 아직 나가기 전에 철회가 완료될 수 있으나 그 호출은 이미 dispatch된 것으로 본다. 응답 헤더까지 gate를 잡는 안은 철회가 생성 한 번 전체를 기다리게 하므로 기각했다.
 - gate 획득/재확인 읽기 실패는 `CallInterrupted`(provider 0회, 차감 유지).
+
+## Review Triage Log
+
+### 2026-12-22 — Review pass
+- verdicts: 4 findings — patch 3, reject 1
+- findings:
+  - `[P1]` `[reject]` The first poll can precede bytes on the wire during TLS setup: dispatch is linearized at entry into the adapter; holding the gate to response headers would block a withdrawal for a whole generation.
+  - `[P1]` `[patch]` The gate took a second slot from the command-guard pool; it has its own pool, documented in the README budget.
+  - `[P1]` `[patch]` Replacement approvals skipped the gate; all four writers take it.
+  - `[P2]` `[patch]` The test did not interleave with the approval read; added.
+
+## Auto Run Result
+
+**Summary.** A withdrawal or replacement of an approval is ordered against provider dispatch.
+
+**Verification.** clippy (pg features and wasm), workspace tests, memory/Turso/PostgreSQL conformance, xtask verify and the Turso compose e2e (381/381) passed at 492c0be; on PostgreSQL every spec that failed in the full run passed in the reruns.

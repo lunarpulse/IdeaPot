@@ -3,7 +3,7 @@ title: '고객 답의 첫 인용과 답 정정의 경합을 막는다'
 type: 'bugfix'
 ticket: '12'
 created: '2026-12-22'
-status: in-review
+status: done
 risk: 'high'
 ---
 
@@ -29,3 +29,16 @@ risk: 'high'
 ## Residual risk
 
 guard는 snapshot 이후 같은 topic의 모든 Claim 이벤트를 디코드해 비교한다(deletion guard와 같은 비용 모델).
+
+## Review Triage Log
+
+### 2026-12-22 — Review pass
+- verdicts: 0 findings
+- findings:
+  - none: the adversarial review found no defect in the citation guard.
+
+## Auto Run Result
+
+**Summary.** A correction or later statement conflicts with a first citation committed after its snapshot.
+
+**Verification.** clippy (pg features and wasm), workspace tests, memory/Turso/PostgreSQL conformance, xtask verify and the Turso compose e2e (381/381) passed at 492c0be; on PostgreSQL every spec that failed in the full run passed in the reruns.

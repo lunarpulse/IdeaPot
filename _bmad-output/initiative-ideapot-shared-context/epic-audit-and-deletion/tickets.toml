@@ -511,3 +511,14 @@ covers = ["AD-4", "AD-12"]
 after = [39]
 hitl = false
 risk = "high"
+
+[[entry]]
+id = 41
+type = "story"
+title = "모델 전송 직전에 입력 자료의 삭제·공유 중지를 다시 확인한다"
+description = "admission 뒤 dispatch를 기다리는 동안 요청에 실린 자료의 삭제가 접수되거나 공유가 멈추면 공급자를 호출하지 않는다. 8.28의 '전송 직전 삭제가 먼저 성립하면 공급자 호출이 없다'와 AD-8의 전달 직전 판정을 모든 모델 서비스에 적용한다. 2026-12-22 종료 재검사에서 확인한 공백."
+verify = "admission commit 뒤 dispatch 전에 삭제 접수·공유 중지를 완료시키는 시험에서 질문·요약·폭깊이·자동 질문의 공급자 호출이 0이고 기존 거절·과금 규칙을 따른다. 관계없는 자료의 변경은 호출을 막지 않는다."
+covers = ["AD-4", "AD-12"]
+after = [40]
+hitl = false
+risk = "high"

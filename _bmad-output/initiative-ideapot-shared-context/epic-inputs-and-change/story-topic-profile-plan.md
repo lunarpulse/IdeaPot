@@ -3,7 +3,7 @@ title: '사안의 요구·제약·산출물·제품 오너 갱신'
 type: 'feature'
 ticket: '18'
 created: '2026-12-22'
-status: in-review
+status: done
 risk: 'high'
 ---
 
@@ -40,3 +40,17 @@ CAP-1/I7: 구성원이 사안의 요구(requirements)·제약(constraints)·원�
 - 현재 오너가 topic 구성원에서 빠지면 오너 재지정은 누구도 못 한다(사용자 결정: 현재 오너만). 텍스트 수정은 계속 가능하다.
 - 프로필 이벤트 golden hex는 이 환경에서 실행 없이 만들 수 없어 더하지 않았다(`workbench_golden.rs`에 케이스를 더하고 파일을 생성해야 한다).
 - AI 프롬프트에 세 텍스트를 넣을지는 별도 결정이다.
+
+## Review Triage Log
+
+### 2026-12-22 — Review pass
+- verdicts: 2 findings — patch 2
+- findings:
+  - `[P2]` `[patch]` Browser locators matched current values and history alike.
+  - `[P2]` `[patch]` Ownership checks were skipped on backends without handles.
+
+## Auto Run Result
+
+**Summary.** Requirements, constraints, outputs and product owner are versioned and editable; only the owner reassigns.
+
+**Verification.** clippy (pg features and wasm), workspace tests, memory/Turso/PostgreSQL conformance, xtask verify and the Turso compose e2e (381/381) passed at 492c0be; on PostgreSQL every spec that failed in the full run passed in the reruns.

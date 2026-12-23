@@ -3,7 +3,7 @@ title: '오프라인·직접 기록의 수정과 원본 첨부'
 type: 'feature'
 ticket: '17'
 created: '2026-12-22'
-status: in-review
+status: done
 risk: 'high'
 ---
 
@@ -41,3 +41,16 @@ CAP-2: 직접 기록(`Record`)과 기록자 설명(`Explanation`)을 같은 ID�
 - 수정 양식은 현재 본문을 미리 채우지 않는다(본문 읽기가 양식 컨텍스트에 없음): 정정 내용을 전부 다시 입력한다.
 - 서버 오류 문구 중 인용·해석 필드에 대한 것은 인라인이 아니라 양식 상태로 표시된다(클라이언트 검증이 먼저 막는다).
 - PG·Turso는 포트·스키마 변경이 없어 새 conformance 시나리오를 추가하지 않았다(첨부 쓰기는 기존 revision-target 시나리오가 다룬다).
+
+## Review Triage Log
+
+### 2026-12-22 — Review pass
+- verdicts: 1 finding — patch 1
+- findings:
+  - `[P2]` `[patch]` The current record's scan link named no version.
+
+## Auto Run Result
+
+**Summary.** A direct record is corrected under one ID, with the original attached to the new version.
+
+**Verification.** clippy (pg features and wasm), workspace tests, memory/Turso/PostgreSQL conformance, xtask verify and the Turso compose e2e (381/381) passed at 492c0be; on PostgreSQL every spec that failed in the full run passed in the reruns.

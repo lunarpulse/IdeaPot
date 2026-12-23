@@ -3,7 +3,7 @@ title: '전문가 요청 작성기: 기존 답 조회가 끝나기 전에는 미
 type: 'bugfix'
 ticket: '12'
 created: '2026-12-22'
-status: in-review
+status: done
 risk: 'low'
 ---
 
@@ -29,3 +29,18 @@ risk: 'low'
 ## Residual risk
 
 질문 길이 3 미만은 조회 없이 즉시 비어 끝난다. 4.13의 AI 수신자 제안은 이 작성기에 따로 더해진다(미구현).
+
+## Review Triage Log
+
+### 2026-12-22 — Review pass
+- verdicts: 3 findings — patch 3
+- findings:
+  - `[P2]` `[patch]` A-B-A edits reused an earlier settlement; settlement follows the lookup instance.
+  - `[P2]` `[patch]` A lookup that never returned blocked Preview; it times out as a failure.
+  - `[P2]` `[patch]` Pasting identical text cleared a settled lookup; only a changed value clears it.
+
+## Auto Run Result
+
+**Summary.** Preview opens only after the earlier-answer lookup of the current question has ended.
+
+**Verification.** clippy (pg features and wasm), workspace tests, memory/Turso/PostgreSQL conformance, xtask verify and the Turso compose e2e (381/381) passed at 492c0be; on PostgreSQL every spec that failed in the full run passed in the reruns.
