@@ -195,7 +195,14 @@ pub struct TursoCommit {
     /// server consumers (reflected-read minimums, SSE `Last-Event-ID`) can
     /// decode them; `None` keeps the conformance `turso:{position}` token.
     cursor: Option<Arc<dyn CursorTokenPort>>,
+    /// Longest wait for a shared lock file before the acquisition fails.
+    lock_deadline: std::time::Duration,
 }
+
+/// Default bound on a shared-file lock wait. Far above the longest legitimate
+/// hold: a command guard kept across three sequential 60-second model calls.
+const LOCK_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+const LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 impl TursoCommit {
     /// Create exactly one commit adapter per database; clone it for other writers.
     pub fn new(database: Arc<::turso::Database>) -> Self {
@@ -204,7 +211,14 @@ impl TursoCommit {
             barrier: Arc::new(Mutex::new(())),
             locking: CommandLocking::ProcessLocal(Arc::new(Mutex::new(HashMap::new()))),
             cursor: None,
+            lock_deadline: LOCK_DEADLINE,
         }
+    }
+    /// Bound shared lock-file waits by `deadline` instead of the default five
+    /// minutes. Has no effect on process-local locking.
+    pub fn with_lock_deadline(mut self, deadline: std::time::Duration) -> Self {
+        self.lock_deadline = deadline;
+        self
     }
     /// Create the shared dev-runtime adapter for a database opened with
     /// [`super::open_dev_database`]. Command execution guards become OS file
@@ -296,7 +310,7 @@ impl CommitPort for TursoCommit {
                 }))
             }
             CommandLocking::SharedFiles(directory) => {
-                let file = file_command_guard(directory, "cmd", key).await?;
+                let file = file_command_guard(directory, "cmd", key, self.lock_deadline).await?;
                 Ok(Box::new(FileCommandGuard { _file: file }))
             }
         }
@@ -310,7 +324,8 @@ impl CommitPort for TursoCommit {
         match &self.locking {
             CommandLocking::ProcessLocal(_) => self.acquire_command_guard(key).await,
             CommandLocking::SharedFiles(directory) => {
-                let file = file_command_guard(directory, "dispatch", key).await?;
+                let file =
+                    file_command_guard(directory, "dispatch", key, self.lock_deadline).await?;
                 Ok(Box::new(FileCommandGuard { _file: file }))
             }
         }
@@ -413,10 +428,13 @@ async fn settle<T>(
 /// transaction is held: the guard spans lookup/decision/commit, whose separate
 /// transaction remains free to acquire its own WAL locks. Lock files must not
 /// be removed while any process uses the database (unlinking splits ownership).
+/// The wait ends with `Unavailable` naming the family and file once `deadline`
+/// has passed; the detail is logged because callers map the error generically.
 async fn file_command_guard(
     directory: &std::path::Path,
     family: &str,
     key: &IdempotencyKey,
+    deadline: std::time::Duration,
 ) -> Result<std::fs::File, PortError> {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
@@ -429,7 +447,8 @@ async fn file_command_guard(
     hasher.update(key.key.as_bytes());
     // Fixed fan-out: the first digest byte selects one of 256 lock files.
     let digest = hasher.finalize();
-    let path = directory.join(format!("{family}-{:02x}.lock", digest[0]));
+    let name = format!("{family}-{:02x}.lock", digest[0]);
+    let path = directory.join(&name);
     let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -437,11 +456,24 @@ async fn file_command_guard(
         .truncate(false)
         .open(path)
         .map_err(storage_error)?;
+    let expiry = tokio::time::Instant::now() + deadline;
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(file),
             Err(std::fs::TryLockError::WouldBlock) => {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                let left = expiry.saturating_duration_since(tokio::time::Instant::now());
+                if left.is_zero() {
+                    tracing::warn!(
+                        family,
+                        lock_file = %name,
+                        deadline_ms = u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX),
+                        "shared lock wait timed out"
+                    );
+                    return Err(PortError::Unavailable(format!(
+                        "Turso {family} lock {name} timed out after {deadline:?}"
+                    )));
+                }
+                tokio::time::sleep(LOCK_POLL.min(left)).await;
             }
             Err(std::fs::TryLockError::Error(error)) => return Err(storage_error(error)),
         }

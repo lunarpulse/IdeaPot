@@ -1166,3 +1166,11 @@
   evidence: closure check of epic-audit-and-deletion, 2026-12-23.
   location: `crates/adapters/src/turso/commit.rs`
   severity: low
+
+## 17.3 Deadline on Turso process-shared lock waits: deferred items (2026-12-23)
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-turso-dev-cost/story-deadline-on-turso-process-shared-lock-waits-plan.md`
+  summary: The CLI shows only its generic failure when a Turso lock wait times out: it installs no tracing subscriber, so the warning that names the lock family and file is lost there.
+  evidence: `crates/cli/src/main.rs` builds the shared Turso adapter and maps the port error to `workbench request failed`; the server logs the same warning. The missing subscriber predates 17.3 and hides every adapter warning in the CLI.
+  location: `crates/cli/src/main.rs`
+  severity: low

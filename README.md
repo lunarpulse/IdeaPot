@@ -189,6 +189,13 @@ of all running server, daemon and CLI processes must fit within PostgreSQL's
 `max_connections`. Guard sessions are named `ideapot-command-guard` in
 `pg_stat_activity`.
 
+The shared development runtime on Turso serializes commands and orders model
+dispatch with OS locks on lock files in `<database file>.locks`: 256 files per
+family, `cmd-XX.lock` for the command guard and `dispatch-XX.lock` for the
+dispatch gate. A wait for one of these files ends after 5 minutes with the
+existing storage error and a warning in the log naming the family and the file;
+the deadline is fixed, with no environment variable.
+
 PostgreSQL projection reads hold the ledger barrier in shared mode when the
 projection is caught up: readers can proceed together and do not update the
 projection version. If the ledger is ahead, the read releases the shared

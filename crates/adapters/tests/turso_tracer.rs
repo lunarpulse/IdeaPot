@@ -1417,6 +1417,97 @@ async fn turso_sessions_expire_exactly_at_expires_at() {
     );
 }
 
+async fn lock_test_commit(deadline: Duration) -> (FileDb, TursoCommit) {
+    let (file, database) = FileDb::open().await;
+    migrate(&database).await.unwrap();
+    let path = file.path.to_str().expect("utf-8 temp path").to_owned();
+    let commit = TursoCommit::new_dev(database.clone(), &path)
+        .unwrap()
+        .with_lock_deadline(deadline);
+    (file, commit)
+}
+fn lock_test_key() -> IdempotencyKey {
+    IdempotencyKey {
+        principal_id: Uuid::new_v4(),
+        command_type: "Tracer".into(),
+        scope_marker: "lock-deadline".into(),
+        key: Uuid::new_v4(),
+    }
+}
+
+#[tokio::test]
+async fn dev_runtime_lock_wait_times_out_naming_the_file() {
+    use ideapot_application::ports::CommitPort;
+
+    let (file, commit) = lock_test_commit(Duration::from_millis(100)).await;
+    let key = lock_test_key();
+    let _cmd = commit.acquire_command_guard(&key).await.unwrap();
+    let _gate = commit.acquire_dispatch_gate(&key).await.unwrap();
+    let locks = format!("{}.locks", file.path.to_str().expect("utf-8 temp path"));
+    let lock_file = |family: &str| {
+        let mut names: Vec<String> = std::fs::read_dir(&locks)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with(&format!("{family}-")) && name.ends_with(".lock"))
+            .collect();
+        assert_eq!(names.len(), 1, "one {family} lock file exists: {names:?}");
+        names.remove(0)
+    };
+    for (family, result) in [
+        (
+            "cmd",
+            tokio::time::timeout(Duration::from_secs(10), commit.acquire_command_guard(&key)).await,
+        ),
+        (
+            "dispatch",
+            tokio::time::timeout(Duration::from_secs(10), commit.acquire_dispatch_gate(&key)).await,
+        ),
+    ] {
+        let Err(PortError::Unavailable(text)) = result.expect("wait must end at the deadline")
+        else {
+            panic!("{family}: expected Unavailable");
+        };
+        let name = lock_file(family);
+        assert!(
+            text.starts_with(&format!("Turso {family} lock {name} timed out after ")),
+            "{text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn dev_runtime_lock_wait_on_the_callers_own_file_times_out() {
+    use ideapot_application::ports::CommitPort;
+
+    let (_file, commit) = lock_test_commit(Duration::from_millis(100)).await;
+    let key = lock_test_key();
+    let _held = commit.acquire_command_guard(&key).await.unwrap();
+    // The same task asks for its own file again: an error, not a hang.
+    let outcome = tokio::time::timeout(Duration::from_secs(10), commit.acquire_command_guard(&key))
+        .await
+        .expect("self-wait must end at the deadline");
+    assert!(matches!(outcome, Err(PortError::Unavailable(text)) if text.contains("cmd-")));
+}
+
+#[tokio::test]
+async fn dev_runtime_lock_released_before_the_deadline_is_acquired() {
+    use ideapot_application::ports::CommitPort;
+
+    let (_file, commit) = lock_test_commit(Duration::from_secs(10)).await;
+    let key = lock_test_key();
+    let held = commit.acquire_command_guard(&key).await.unwrap();
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        drop(held);
+    });
+    let guard = tokio::time::timeout(Duration::from_secs(5), commit.acquire_command_guard(&key))
+        .await
+        .expect("waiter must acquire once the holder drops")
+        .unwrap();
+    release.await.unwrap();
+    drop(guard);
+}
+
 /// A model call holds its command guard while it takes the dispatch gate. Both
 /// are lock files picked by one digest byte, so the gate must not share the
 /// command guards' files: a shared one deadlocks the call forever.

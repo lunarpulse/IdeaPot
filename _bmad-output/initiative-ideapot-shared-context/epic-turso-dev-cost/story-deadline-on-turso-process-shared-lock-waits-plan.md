@@ -3,14 +3,14 @@ title: '17.3 Deadline on Turso process-shared lock waits'
 type: 'bugfix'
 ticket: '3'
 created: '2026-12-23'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '8219799a8b6c6a9f0c8d2dfce9aaec6a4eac8c35'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
-review: ''
-review_source: ''
-lenses_ran: []
+review: 'quick'
+review_source: 'pinned'
+lenses_ran: ['quick']
 review_loop_iteration: 0
 context: []
 ---
@@ -59,9 +59,9 @@ context: []
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `crates/adapters/src/turso/commit.rs` -- add the deadline to the shared-file locking (default constant of 5 minutes, `with_lock_deadline(Duration)` builder for tests); in `file_command_guard` compute the deadline once, sleep the smaller of 10 ms and the time left, and on expiry log a warning and return the named error.
-- [ ] `crates/adapters/tests/turso_tracer.rs` -- add `dev_runtime_lock_wait_times_out_naming_the_file` (both families, lock held by another descriptor), `dev_runtime_lock_wait_on_the_callers_own_file_times_out`, `dev_runtime_lock_released_before_the_deadline_is_acquired`; each uses a short injected deadline and an outer `tokio::time::timeout` so a regression fails instead of hanging.
-- [ ] `README.md` -- beside the PostgreSQL guard bound, document the Turso lock directory, the two families and the deadline.
+- [x] `crates/adapters/src/turso/commit.rs` -- add the deadline to the shared-file locking (default constant of 5 minutes, `with_lock_deadline(Duration)` builder for tests); in `file_command_guard` compute the deadline once, sleep the smaller of 10 ms and the time left, and on expiry log a warning and return the named error.
+- [x] `crates/adapters/tests/turso_tracer.rs` -- add `dev_runtime_lock_wait_times_out_naming_the_file` (both families, lock held by another descriptor), `dev_runtime_lock_wait_on_the_callers_own_file_times_out`, `dev_runtime_lock_released_before_the_deadline_is_acquired`; each uses a short injected deadline and an outer `tokio::time::timeout` so a regression fails instead of hanging.
+- [x] `README.md` -- beside the PostgreSQL guard bound, document the Turso lock directory, the two families and the deadline.
 
 **Acceptance Criteria:**
 - Given a lock file held past the deadline, when a command guard or dispatch gate is requested, then the call returns `Unavailable` naming the family and file within the deadline plus one poll interval.
@@ -70,9 +70,28 @@ context: []
 
 ## Implementation Notes
 
+- The holder in the timeout tests is a second open descriptor of the same process. The OS lock belongs to the open file, so the waiter meets the same refusal as from another process; the existing cross-process test still covers the child process.
+- The cancelled-waiter row of the matrix is covered by `dev_runtime_command_guard_serializes_execution`, which counts open lock descriptors.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+Pass 1 (quick lens, 2026-12-23).
+
+| Verdict | Route | Finding | Evidence |
+|---|---|---|---|
+| false | reject | a waiter that wakes after the deadline may still take a lock that was just released | the criterion is about a lock held past the deadline; taking a free lock is a success, and refusing it would fail a command for nothing |
+| low | defer | the CLI does not show the family and file | the CLI installs no tracing subscriber; this predates the change and hides every adapter warning (deferred-work, "17.3") |
+| low | patch | the timeout test accepted a wrong or missing bucket number | it checked two substrings; it now compares with the lock file that exists on disk |
+
+## Auto Run Result
+
+**Summary.** A wait on a Turso command-guard or dispatch-gate lock file ends after 5 minutes with an error and a server log warning that name the file.
+
+**Verification (2026-12-23, after the review fix; exit status 0 for each).** `cargo fmt --all -- --check`; `cargo clippy -p ideapot-adapters --all-targets --features turso -- -D warnings`; `cargo test -p ideapot-adapters --features turso --test turso_tracer`; `cargo xtask conformance` (616 s): all 3 backends passed, transcripts identical; Turso smoke set: 5 and 1 passed (260 s with the image build); `cargo xtask verify`: `ALL GUARDS PASSED`.
+
+**Residual.** No proven upper bound exists for a legitimate hold; work that keeps a command guard for more than 5 minutes would now make a waiter fail.
 
 ## Verification
 
