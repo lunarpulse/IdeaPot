@@ -3,7 +3,7 @@ title: '8.41 모델 전송 직전에 입력 자료의 삭제·공유 중지를 �
 type: 'fix'
 ticket: '41'
 created: '2026-12-22'
-status: in-review
+status: done
 risk: 'high'
 ---
 
@@ -51,3 +51,17 @@ risk: 'high'
 ## Verification
 
 Not run by the author of this record; the orchestrator's gates apply: `cargo test -p ideapot-application --test deletion_dependents --test ai_session`, the memory persistence conformance, and the PG and Turso conformance suites.
+
+## Review Triage Log
+
+### 2026-12-23 — Review pass
+- verdicts: 2 findings — patch 2
+- findings:
+  - `[P1]` `[patch]` The trait default accepted everything and two production wrappers did not forward it; the method is required.
+  - `[P1]` `[patch]` A deletion or share stop could commit between the recheck reads and the call; the recheck now holds the ledger barrier until the provider is entered.
+
+## Auto Run Result
+
+**Summary.** A deletion request or share stop committed before the provider is entered gives no provider call.
+
+**Verification.** clippy, workspace tests (5,299), xtask verify, memory/Turso/PostgreSQL conformance, PostgreSQL adapter and ignored suites and the RustFS suite passed at bbeb1ad.
