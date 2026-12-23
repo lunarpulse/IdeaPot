@@ -169,7 +169,9 @@ enum CommandLocking {
     ProcessLocal(Arc<Mutex<HashMap<IdempotencyKey, Weak<Mutex<()>>>>>),
     /// OS locks on one of a fixed fan-out of lock files beside the database.
     /// Hashing to a bounded pool keeps the dev tree free of per-command
-    /// files; unrelated keys may share a file and merely serialize.
+    /// files; unrelated keys may share a file and merely serialize. A guard
+    /// held while another is taken must come from a different file family,
+    /// or a shared file would deadlock its holder.
     SharedFiles(std::path::PathBuf),
 }
 
@@ -294,7 +296,21 @@ impl CommitPort for TursoCommit {
                 }))
             }
             CommandLocking::SharedFiles(directory) => {
-                let file = file_command_guard(directory, key).await?;
+                let file = file_command_guard(directory, "cmd", key).await?;
+                Ok(Box::new(FileCommandGuard { _file: file }))
+            }
+        }
+    }
+    /// The caller already holds a command guard, so the gate has lock files of
+    /// its own; process-local guards are one lock per key already.
+    async fn acquire_dispatch_gate(
+        &self,
+        key: &IdempotencyKey,
+    ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
+        match &self.locking {
+            CommandLocking::ProcessLocal(_) => self.acquire_command_guard(key).await,
+            CommandLocking::SharedFiles(directory) => {
+                let file = file_command_guard(directory, "dispatch", key).await?;
                 Ok(Box::new(FileCommandGuard { _file: file }))
             }
         }
@@ -399,6 +415,7 @@ async fn settle<T>(
 /// be removed while any process uses the database (unlinking splits ownership).
 async fn file_command_guard(
     directory: &std::path::Path,
+    family: &str,
     key: &IdempotencyKey,
 ) -> Result<std::fs::File, PortError> {
     use sha2::{Digest, Sha256};
@@ -412,7 +429,7 @@ async fn file_command_guard(
     hasher.update(key.key.as_bytes());
     // Fixed fan-out: the first digest byte selects one of 256 lock files.
     let digest = hasher.finalize();
-    let path = directory.join(format!("cmd-{:02x}.lock", digest[0]));
+    let path = directory.join(format!("{family}-{:02x}.lock", digest[0]));
     let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)

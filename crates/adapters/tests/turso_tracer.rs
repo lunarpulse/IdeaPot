@@ -1416,3 +1416,37 @@ async fn turso_sessions_expire_exactly_at_expires_at() {
         "E+1 is expired"
     );
 }
+
+/// A model call holds its command guard while it takes the dispatch gate. Both
+/// are lock files picked by one digest byte, so the gate must not share the
+/// command guards' files: a shared one deadlocks the call forever.
+#[tokio::test]
+async fn dev_runtime_dispatch_gate_never_waits_on_the_callers_own_command_guard() {
+    use ideapot_application::ports::CommitPort;
+
+    let (file, database) = FileDb::open().await;
+    migrate(&database).await.unwrap();
+    let path = file.path.to_str().expect("utf-8 temp path").to_owned();
+    let commit = TursoCommit::new_dev(database.clone(), &path).unwrap();
+    let gate = IdempotencyKey {
+        principal_id: Uuid::nil(),
+        command_type: "ModelDispatchGate".into(),
+        scope_marker: "openai/demo".into(),
+        key: Uuid::nil(),
+    };
+    // Far more keys than lock files: some command guard shares the gate key's
+    // digest byte.
+    for n in 0..4_000u128 {
+        let command = IdempotencyKey {
+            principal_id: Uuid::nil(),
+            command_type: "AskQuestion".into(),
+            scope_marker: "collision".into(),
+            key: Uuid::from_u128(n),
+        };
+        let _held = commit.acquire_command_guard(&command).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), commit.acquire_dispatch_gate(&gate))
+            .await
+            .unwrap_or_else(|_| panic!("command {n}: the gate waits on the caller's own guard"))
+            .unwrap();
+    }
+}
