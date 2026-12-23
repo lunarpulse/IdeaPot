@@ -551,6 +551,8 @@ DATABASE_URL=postgres://ideapot:ideapot@127.0.0.1:5432/ideapot cargo xtask confo
 Without `DATABASE_URL`, the conformance CI job starts the pinned container.
 The PostgreSQL conformance test is ignored in `cargo test --workspace`, so
 that command needs neither Docker nor a database; the memory suite is always on.
+The Turso contract run (`turso_persistence_conformance`, about three minutes) is
+ignored there too; `cargo xtask conformance` and the CI conformance job run it.
 `IDEAPOT_CONFORMANCE_REPORT` optionally selects the transcript output file when
 running a backend test directly (the xtask sets separate files automatically).
 

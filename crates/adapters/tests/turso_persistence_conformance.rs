@@ -541,6 +541,7 @@ impl CommitPort for HarnessCommitPort {
 // The harness writes a transcript for cross-backend conformance comparison.
 #[allow(clippy::disallowed_methods)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "about three minutes; `cargo xtask conformance` runs it and compares the transcripts"]
 async fn turso_persistence_conformance() {
     let harness = TursoHarness::default();
     let transcript = persistence::run(&harness).await;

@@ -113,6 +113,9 @@ fn cmd_conformance() -> i32 {
                     "--test",
                     "turso_persistence_conformance",
                     "--",
+                    // The contract run is ignored in the default test run; its
+                    // sibling transcripts come from tests that are not.
+                    "--include-ignored",
                     "--nocapture",
                 ],
             ),

@@ -6,6 +6,7 @@ covers: []
 after: []
 assignee: ""
 risk: medium
+status: in-progress
 ---
 
 # Turso development cost: fast gates, full suite off the blocking path
