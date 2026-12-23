@@ -6,6 +6,7 @@ covers: []
 after: []
 assignee: ""
 risk: high
+status: done
 ---
 
 # 오류 계약의 타입 변환: 거절·오류를 닫힌 코드로 전달
@@ -55,3 +56,4 @@ Not: 판정·이벤트·ledger의 변경, 화면 구조(epic-experience-conforma
 - Decision: 이 envelope을 승인했다. 인셉션은 뒤에 한다 (사용자 승인, 2026-11-12).
 - Decision: 범위를 L1(거절·오류의 코드 전달과 타입 분류)로 줄이고 L2–L4는 이월한다. 기본 로케일은 영어로 둔다. epic-pilot-readiness 엔트리 4·5·9와 epic-pilot-run은 이 epic을 기다리지 않는다 (사용자 결정, 2026-11-22, 선택지 C). 이전 Decision의 AI 답변 언어 지시(D80)는 한국어 기본 전환 때까지 보류한다.
 - Decision: 서버 `summarize`가 만드는 요약 제목 여섯의 한국어화를 이 epic이 맡는다. 한국어 화면의 제목이 영어로 남은 것은 에픽 12(12.32)의 구조 검사가 허용 목록의 알려진 간극으로 두었고, 소유 epic을 정하라는 회고 액션 A33의 답이다 (사용자 결정, 2026-12-12). 기본 로케일(영어)은 바뀌지 않는다. 인셉션은 뒤에 한다.
+- Decision: 이 epic을 닫는다. 2026-12-23 종료 재검사 뒤 사용자 결정. Done when 3은 PG(hosted, 492c0be·bbeb1ad)와 Turso(local 381/381, 022a5fa) compose e2e로 충족. L2–L4는 이월 그대로.

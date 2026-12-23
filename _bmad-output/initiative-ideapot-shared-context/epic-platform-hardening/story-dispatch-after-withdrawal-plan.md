@@ -44,12 +44,13 @@ admission commit 뒤 dispatch 전에 같은 키의 승인 철회가 완료돼도
 ## Review Triage Log
 
 ### 2026-12-22 — Review pass
-- verdicts: 4 findings — patch 3, reject 1
+- verdicts: 5 findings — patch 4, reject 1
 - findings:
   - `[P1]` `[reject]` The first poll can precede bytes on the wire during TLS setup: dispatch is linearized at entry into the adapter; holding the gate to response headers would block a withdrawal for a whole generation.
   - `[P1]` `[patch]` The gate took a second slot from the command-guard pool; it has its own pool, documented in the README budget.
   - `[P1]` `[patch]` Replacement approvals skipped the gate; all four writers take it.
   - `[P2]` `[patch]` The test did not interleave with the approval read; added.
+  - `[P1]` `[patch]` Found by the Turso browser suite on 2026-12-23: the gate shared the 256 `cmd-XX.lock` files with command guards, so a call whose two keys met on one file waited on itself forever. The gate has its own `dispatch-XX.lock` files (`dev_runtime_dispatch_gate_never_waits_on_the_callers_own_command_guard`).
 
 ## Auto Run Result
 
